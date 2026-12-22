@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
-from . import cli_registry, credentials, model_catalog
+from . import cli_registry, credentials, model_catalog, review_separation
 from .config import BatonConfig, ProviderConfig
 from .panel import resolve_panel
 from .rfc_checker import extract_verification_commands
@@ -89,7 +89,8 @@ class ReadinessSnapshot:
     fallback). ``eco_lineup`` is the fixed lean small-project team.
     ``implicit_model_targets`` lists role/provider pairs for which the existing
     config can resolve a model without an explicit override; None means that
-    information is unavailable.
+    information is unavailable. ``implicit_model_specs`` carries the resolved
+    model spec for those pairs when known.
     """
 
     providers: tuple[ProviderReadiness, ...]
@@ -109,6 +110,8 @@ class ReadinessSnapshot:
     # The panel as a launch records it (``panel.panel_plan``); None when there is none.
     panel_plan: dict[str, Any] | None = None
     budget_profile: BudgetProfile = "balanced"
+    # Resolved specs for implicit targets: (role, provider, "provider:model[@effort]").
+    implicit_model_specs: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -439,6 +442,156 @@ def _repair_lineup(lineup: WorkflowLineup | None, snapshot: ReadinessSnapshot) -
     return repaired if _lineup_valid(repaired, snapshot) else None
 
 
+_REVIEW_SEPARATION_NOTE = "review_separation_milestone_reviewer_matches_writer"
+_REVIEW_SEPARATION_INCOMPLETE_NOTE = "review_separation_preflight_incomplete"
+_REVIEW_SEPARATION_REVIEW_ROLES = frozenset({
+    "review", "reviewer", "micro_orchestrator", "milestone_reviewer",
+})
+_REVIEW_SEPARATION_EXEC_ROLES = frozenset({
+    "exec", "execute", "executor", "critical_executor", "bulk_worker", "worker_node",
+})
+
+
+def _implicit_model_spec(readiness: ReadinessSnapshot, role: str, provider: str) -> str | None:
+    return next((
+        spec for item_role, item_provider, spec in readiness.implicit_model_specs
+        if item_role == role and item_provider == provider
+    ), None)
+
+
+def _lineup_model_parts(
+    lineup: WorkflowLineup, role: str, readiness: ReadinessSnapshot | None = None,
+) -> tuple[str, str] | None:
+    """Return the role's provider and model (with effort) from a lineup, if usable."""
+    provider = lineup.get("roles", {}).get(role)
+    if not isinstance(provider, str):
+        return None
+    overrides = lineup.get("model_overrides", {})
+    if isinstance(overrides, dict) and role in overrides:
+        spec = overrides[role]
+    elif readiness is not None:
+        spec = _implicit_model_spec(readiness, role, provider)
+    else:
+        spec = None
+    if not isinstance(spec, str):
+        return None
+    spec_provider, model, effort = model_catalog.split_spec(spec, provider)
+    if spec_provider != provider or not model.strip():
+        return None
+    return provider, f"{model}@{effort}" if effort else model
+
+
+def _unresolved_separation_roles(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot,
+) -> list[str]:
+    relevant = _REVIEW_SEPARATION_REVIEW_ROLES | _REVIEW_SEPARATION_EXEC_ROLES
+    return [
+        role for role in lineup.get("roles", {})
+        if role in relevant and _lineup_model_parts(lineup, role, readiness) is None
+    ]
+
+
+def _recommendation_activation(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot,
+) -> tuple[review_separation.ActivationSnapshot, Sequence[model_catalog.ModelCatalogEntry]]:
+    models = readiness.catalog or model_catalog.BUNDLED_MODELS
+    candidates: dict[str, list[tuple[str, str]]] = {}
+    for role in lineup.get("roles", {}):
+        parts = _lineup_model_parts(lineup, role, readiness)
+        if parts is not None:
+            candidates[role] = [parts]
+    ready = set(_ready_providers(readiness))
+    providers_cfg = {provider.provider_id: {"ready": provider.provider_id in ready}
+                     for provider in readiness.providers}
+    activation = review_separation.compute_activation(
+        candidates, models=models, providers_cfg=providers_cfg, subscription_only=False,
+    )
+    return activation, models
+
+
+def _reviewer_conflicts(
+    reviewer_key: str, activation: review_separation.ActivationSnapshot,
+) -> list[review_separation.Conflict]:
+    assignment = review_separation.Assignment(
+        "milestone_reviewer", "milestone", "recommendation", reviewer_key, "milestone_reviewer",
+    )
+    conflicts: list[review_separation.Conflict] = []
+    for writer in sorted(activation.exec_models):
+        ledger = review_separation.WriterLedger([
+            review_separation.WriterRecord("milestone", "recommendation", writer, "execute", True),
+        ])
+        conflicts.extend(review_separation.find_unsatisfiable(
+            "default", activation, ledger, [assignment],
+        ))
+    return conflicts
+
+
+def _reviewer_replacement(
+    readiness: ReadinessSnapshot, models: Sequence[model_catalog.ModelCatalogEntry],
+    blocked: frozenset[str],
+) -> tuple[str, str] | None:
+    catalog = model_catalog.ensure_resolved(list(models))
+    ready = _ready_providers(readiness)
+    ready_set = set(ready)
+    for recommendation in model_catalog.TIER_RECOMMENDATIONS["L1"]:
+        for provider in recommendation["providers"]:
+            if provider not in ready_set:
+                continue
+            model = model_catalog.latest_in_line(provider, recommendation["model"], catalog)
+            entry = model_catalog.find_catalog_model(provider, model, catalog)
+            if entry is None or not model_catalog.is_auto_adoptable(provider, entry):
+                continue
+            key = model_catalog.canonical_model_key(provider, model, models=catalog)
+            if key in blocked:
+                continue
+            spec = model_catalog.normalize_spec(provider, model, recommendation["effort"], catalog)["spec"]
+            return provider, spec
+    for provider in ready:
+        offered = sorted(
+            (entry for entry in catalog
+             if provider in entry["providers"] and model_catalog.is_auto_adoptable(provider, entry)),
+            key=lambda entry: (entry["rank"], entry["id"]),
+        )
+        for entry in offered:
+            if model_catalog.canonical_model_key(provider, entry["id"], models=catalog) in blocked:
+                continue
+            spec = model_catalog.normalize_spec(provider, entry["id"], "", catalog)["spec"]
+            return provider, spec
+    return None
+
+
+def _preflight_review_separation(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot, *, preserve_custom: bool = False,
+) -> tuple[WorkflowLineup, str | None]:
+    if "milestone_reviewer" not in lineup.get("roles", {}):
+        return lineup, None
+    if _unresolved_separation_roles(lineup, readiness):
+        return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
+    activation, models = _recommendation_activation(lineup, readiness)
+    reviewer = _lineup_model_parts(lineup, "milestone_reviewer", readiness)
+    if reviewer is None:
+        return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
+    provider, model = reviewer
+    reviewer_key = review_separation.identity_key(provider, model, models=models)
+    has_conflict = (
+        bool(_reviewer_conflicts(reviewer_key, activation))
+        if activation.active
+        else (reviewer_key in activation.exec_models and _reviewer_replacement(readiness, models, activation.exec_models) is not None)
+    )
+    if not has_conflict:
+        return lineup, None
+    if preserve_custom:
+        return lineup, _REVIEW_SEPARATION_NOTE
+    replacement = _reviewer_replacement(readiness, models, activation.exec_models)
+    if replacement is None:
+        return lineup, _REVIEW_SEPARATION_NOTE
+    new_provider, new_spec = replacement
+    updated = deepcopy(lineup)
+    updated["roles"]["milestone_reviewer"] = new_provider
+    updated["model_overrides"]["milestone_reviewer"] = new_spec
+    return updated, None
+
+
 SizeBasis = Literal["model", "estimated"]
 _BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
 _FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
@@ -571,6 +724,10 @@ def recommend_workflow(
                 substitutions.append(ProviderSubstitution(role, original, chosen))
     if substitutions:
         notes.append("provider_substituted")
+    if lineup is not None:
+        lineup, separation_note = _preflight_review_separation(lineup, readiness, preserve_custom=kept)
+        if separation_note is not None:
+            notes.append(separation_note)
     if lineup is None:
         notes.append("no_ready_provider" if not _ready_providers(readiness) else "lineup_unavailable")
 
@@ -898,6 +1055,11 @@ def build_readiness_snapshot(
         default_lineup = _host_lineup(cfg, scan, provider_tuple)
         if default_lineup is not None:
             default_lineup["budget"] = budget
+    implicit_models = tuple(
+        (role, provider, spec)
+        for role in cfg.roles for provider in cfg.providers
+        if (spec := _configured_override(cfg, role, provider)) is not None
+    )
     return ReadinessSnapshot(
         providers=provider_tuple,
         default_lineup=default_lineup,
@@ -914,8 +1076,6 @@ def build_readiness_snapshot(
         required_roles=tuple(cfg.roles),
         catalog=tuple(catalog),
         budget_profile=budget,
-        implicit_model_targets=tuple(
-            (role, provider) for role in cfg.roles for provider in cfg.providers
-            if _configured_override(cfg, role, provider) is not None
-        ),
+        implicit_model_targets=tuple((role, provider) for role, provider, _ in implicit_models),
+        implicit_model_specs=implicit_models,
     )

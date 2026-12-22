@@ -139,6 +139,8 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         )
         self.assertEqual(body["policies"], {
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+            "review_separation": "default",
+            "review_separation_defaulted": False,
         })
         self.assertEqual(
             body["limits"],

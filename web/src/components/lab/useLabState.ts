@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
 import { addEdge, useEdgesState, useNodesState, type OnConnect } from '@xyflow/react';
-import type { BatonApiClient, ApiMode } from '../../api/client';
+import type { BatonApiClient, ApiMode, GraphValidateReviewSeparation } from '../../api/client';
 import { starter_2tier } from '../../data/presets';
 import { buildOfficialStage1Case, caseSummaryPill, OFFICIAL_STAGE1_CASE_ID, SAVED_CASES_KEY, readSavedCases, writeSavedCases } from '../../engine/caseReplay';
 import { caseReplayReducer, createCaseReplayState } from '../../engine/caseReplayState';
@@ -18,6 +18,35 @@ import type { EdgePatch, NodePatch } from '../types';
 
 export type LabClient = Pick<BatonApiClient,
   'mode' | 'health' | 'listPresets' | 'getPreset' | 'validate' | 'simulate' | 'getRoles' | 'doctorRole'>;
+
+export type LabReviewSeparation = GraphValidateReviewSeparation | { evaluated: false };
+
+const NODE_REVIEW_SEPARATION = Symbol('vibebaton.reviewSeparation');
+
+type ReviewSeparationNode = WorkflowNode & {
+  [NODE_REVIEW_SEPARATION]?: LabReviewSeparation;
+};
+
+/** Attach display-only evaluation state to node copies without changing serialized graph data. */
+function withNodeReviewSeparation(graph: WorkflowGraph, reviewSeparation: LabReviewSeparation): WorkflowGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const displayNode = { ...node };
+      Object.defineProperty(displayNode, NODE_REVIEW_SEPARATION, {
+        value: reviewSeparation,
+        enumerable: false,
+        configurable: true,
+      });
+      return displayNode;
+    }),
+  };
+}
+
+/** Read the evaluation state carried by a node from useLabState's returned graph. */
+export function reviewSeparationForNode(node: WorkflowNode): LabReviewSeparation | undefined {
+  return (node as ReviewSeparationNode)[NODE_REVIEW_SEPARATION];
+}
 
 export interface LabStateOptions {
   client: LabClient;
@@ -118,12 +147,17 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     structure: string;
     result: GraphValidationResult;
   } | null>(null);
+  const [reviewSeparation, setReviewSeparation] = useState<LabReviewSeparation>({ evaluated: false });
   const [simulation, setSimulation] = useState<{
     validation: GraphValidationResult;
     scenario: Scenario;
     trace: GraphTraceEvent[];
   } | null>(null);
   const graph = useMemo(() => flowToGraph(baseGraph, nodes, edges), [baseGraph, nodes, edges]);
+  const displayGraph = useMemo(
+    () => withNodeReviewSeparation(graph, reviewSeparation),
+    [graph, reviewSeparation],
+  );
   const scenarioSupport = useMemo(() => detectScenarioSupport(graph), [graph]);
   const canvasDirty = transferModal === 'import'
     && JSON.stringify(canvasBeforeReplay.current ?? graph) !== initialCanvasJson;
@@ -177,10 +211,17 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     if (apiMode === null) return;
     let active = true;
     setCheckedGraph(null);
+    setReviewSeparation({ evaluated: false });
     const timer = setTimeout(async () => {
       try {
-        const result = await client.validate(getGraph());
-        if (active) setCheckedGraph({ structure, result });
+        const result = apiMode === 'demo'
+          ? await client.validate(getGraph())
+          : await client.validate(getGraph(), true);
+        if (!active) return;
+        setCheckedGraph({ structure, result });
+        setReviewSeparation(apiMode === 'demo'
+          ? { evaluated: false }
+          : result.review_separation ?? { evaluated: false });
       } catch (error) {
         if (active) onToast(errorMessage(error), 'err');
       }
@@ -523,9 +564,9 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
   }
 
   return {
-    graph, presets, nodes, edges, onNodesChange, onEdgesChange, onConnect, onSelectPreset, onAddNode,
+    graph: displayGraph, presets, nodes, edges, onNodesChange, onEdgesChange, onConnect, onSelectPreset, onAddNode,
     selection, setSelection, pane, setPane, paneWidths, setPaneWidths, canvasKey, onUpdateNode, onUpdateEdge,
-    activeEdgeIds, traversedEdgeIds, currentEvent, validation, trace, scenario, onScenarioSelect,
+    activeEdgeIds, traversedEdgeIds, currentEvent, validation, reviewSeparation, trace, scenario, onScenarioSelect,
     scenarioSupport, onSwitchPresetScenario: onSelectPreset,
     replayActive, onToggleReplay, leaveReplay, activeCaseId, activeCase, savedCases, isCustomCaseActive,
     replayCaseLabel, summaryPill, handleSelectReplayCase, handleLoadCase,

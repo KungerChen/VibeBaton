@@ -2,9 +2,11 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import type { ReviewSeparationPreview } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LaunchPolicySummary } from '../../lib/launchPolicy';
 import { collectElements, stubTestDom } from '../../testSupport/reactDom';
+import { policyLabel, REVIEW_SEPARATION_DISMISSED_KEY } from './reviewSeparation';
 import { LaunchPolicySlot, type LaunchPolicySlotProps } from './LaunchPolicySlot';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
@@ -32,12 +34,35 @@ const BLOCKED: LaunchPolicySummary = {
   blocked: true,
 };
 
+const PREVIEW: ReviewSeparationPreview = {
+  policy: 'strict',
+  active: true,
+  conflicts: [{ node_id: 't1', kind: 'self_review', detail: 'same model', suggestions: ['b'] }],
+  alternatives: { t1: ['b'] },
+  disabled_reasons: {},
+};
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const entries = new Map<string, string>(Object.entries(initial));
+  return {
+    entries,
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => { entries.set(key, value); }),
+  };
+}
+
 function baseProps(overrides: Partial<LaunchPolicySlotProps> = {}): LaunchPolicySlotProps {
   return {
     locale: 'en',
     summary: SUMMARY,
     subscriptionOnly: false,
     onToggle: vi.fn(),
+    reviewSeparation: 'relaxed',
+    onReviewSeparationChange: vi.fn(),
+    legacyProject: false,
+    onConverge: vi.fn(),
+    convergeDisabledReason: null,
+    preview: null,
     ...overrides,
   };
 }
@@ -58,10 +83,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountSlot(props: Partial<LaunchPolicySlotProps> = {}) {
+async function mountSlot(
+  props: Partial<LaunchPolicySlotProps> = {},
+  storage?: ReturnType<typeof memoryStorage>,
+) {
   const onToggle = vi.fn();
-  const merged = baseProps({ ...props, onToggle });
+  const onReviewSeparationChange = vi.fn();
+  const onConverge = vi.fn();
+  const merged = baseProps({ ...props, onToggle, onReviewSeparationChange, onConverge });
   const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  if (storage) {
+    (globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage = storage;
+  }
   const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => {
@@ -75,7 +108,14 @@ async function mountSlot(props: Partial<LaunchPolicySlotProps> = {}) {
   const rerender = (next: Partial<LaunchPolicySlotProps>) => act(async () => {
     testRoot.render(createElement(LaunchPolicySlot, { ...merged, ...next }));
   });
-  return { container, onToggle, switchOf, rerender };
+  return {
+    container,
+    onToggle,
+    onReviewSeparationChange,
+    onConverge,
+    switchOf,
+    rerender,
+  };
 }
 
 function click(target: ReturnType<typeof collectElements>[number]) {
@@ -150,6 +190,148 @@ describe('LaunchPolicySlot', () => {
       summary: { roles: [], meteredProviders: [], blocked: false },
     });
     expect(visibleText(html)).toContain(MESSAGES.en.guided.m3.launchPolicy.empty);
+  });
+
+  test('switches between relaxed, default and strict policies through Segmented', async () => {
+    const { container, onReviewSeparationChange, rerender } = await mountSlot({
+      locale: 'en',
+      reviewSeparation: 'relaxed',
+    });
+    const radios = () => collectElements(container, (el) => el.getAttribute('role') === 'radio');
+    expect(radios().map((radio) => radio.textContent)).toEqual(
+      (['relaxed', 'default', 'strict'] as const).map((policy) => policyLabel('en', policy)),
+    );
+    expect(radios().map((radio) => radio.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
+
+    await click(radios()[1]);
+    expect(onReviewSeparationChange).toHaveBeenCalledExactlyOnceWith('default');
+    expect(radios()[0].getAttribute('aria-checked')).toBe('true');
+
+    await rerender({ reviewSeparation: 'default' });
+    expect(radios().map((radio) => radio.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
+    await click(radios()[2]);
+    expect(onReviewSeparationChange).toHaveBeenLastCalledWith('strict');
+  });
+
+  test('offers default separation once to a legacy relaxed project', async () => {
+    const storage = memoryStorage();
+    const copy = MESSAGES.en.launch.reviewSeparation;
+    const { container, onReviewSeparationChange } = await mountSlot(
+      { locale: 'en', reviewSeparation: 'relaxed', legacyProject: true },
+      storage,
+    );
+    expect(container.textContent).toContain(copy.upgrade);
+    const useDefault = collectElements(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent === copy.useDefault,
+    )[0];
+    assert(useDefault);
+    await click(useDefault);
+    expect(onReviewSeparationChange).toHaveBeenCalledExactlyOnceWith('default');
+    expect(storage.setItem).toHaveBeenCalledWith(REVIEW_SEPARATION_DISMISSED_KEY, '1');
+    expect(container.textContent).not.toContain(copy.upgrade);
+
+    const again = renderToStaticMarkup(createElement(LaunchPolicySlot, baseProps({
+      locale: 'en',
+      reviewSeparation: 'relaxed',
+      legacyProject: true,
+    })));
+    expect(again).not.toContain(copy.upgrade);
+  });
+
+  test('dismissing the legacy offer persists the dismissal key', async () => {
+    const storage = memoryStorage();
+    const copy = MESSAGES.zh.launch.reviewSeparation;
+    const { container } = await mountSlot(
+      { locale: 'zh', reviewSeparation: 'relaxed', legacyProject: true },
+      storage,
+    );
+    expect(container.textContent).toContain(copy.upgrade);
+    const dismiss = collectElements(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent === copy.dismiss,
+    )[0];
+    assert(dismiss);
+    await click(dismiss);
+    expect(storage.setItem).toHaveBeenCalledExactlyOnceWith(REVIEW_SEPARATION_DISMISSED_KEY, '1');
+    expect(container.textContent).not.toContain(copy.upgrade);
+  });
+
+  test('only offers the legacy upgrade for a legacy project on relaxed policy', () => {
+    const copy = MESSAGES.en.launch.reviewSeparation;
+    expect(renderSlot({ legacyProject: false })).not.toContain(copy.upgrade);
+    expect(renderSlot({ legacyProject: true, reviewSeparation: 'default' })).not.toContain(copy.upgrade);
+    expect(renderSlot({ legacyProject: true, reviewSeparation: 'strict' })).not.toContain(copy.upgrade);
+  });
+
+  test('renders the converge action only when the preview has conflicts', async () => {
+    const copy = MESSAGES.en.launch.reviewSeparation;
+    expect(visibleText(renderSlot({
+      reviewSeparation: 'strict',
+      preview: { ...PREVIEW, conflicts: [] },
+    }))).not.toContain(copy.converge);
+    expect(visibleText(renderSlot({ reviewSeparation: 'strict', preview: null }))).not.toContain(copy.converge);
+
+    const { container, onConverge } = await mountSlot({
+      locale: 'en',
+      reviewSeparation: 'strict',
+      preview: PREVIEW,
+    });
+    const converge = collectElements(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent === copy.converge,
+    )[0];
+    assert(converge);
+    expect(converge.hasAttribute('disabled')).toBe(false);
+    await click(converge);
+    expect(onConverge).toHaveBeenCalledOnce();
+  });
+
+  test('disables the converge action with the supplied reason', async () => {
+    const copy = MESSAGES.en.launch.reviewSeparation;
+    const { container, onConverge } = await mountSlot({
+      locale: 'en',
+      reviewSeparation: 'strict',
+      preview: PREVIEW,
+      convergeDisabledReason: 'Choose a manual reviewer first.',
+    });
+    const converge = collectElements(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent === copy.converge,
+    )[0];
+    assert(converge);
+    expect(converge.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Choose a manual reviewer first.');
+    await click(converge);
+    expect(onConverge).not.toHaveBeenCalled();
+  });
+
+  test.each(['en', 'zh'] as const)('renders all review separation copy in %s', (locale) => {
+    const copy = MESSAGES[locale].launch.reviewSeparation;
+    const html = renderSlot({
+      locale,
+      reviewSeparation: 'relaxed',
+      legacyProject: true,
+      preview: PREVIEW,
+    });
+    const text = visibleText(html);
+    expect(html).toContain('data-location-id="blueprint.launch-confirm.review-separation"');
+    expect(text).toContain(copy.title);
+    for (const policy of ['relaxed', 'default', 'strict'] as const) {
+      expect(text).toContain(policyLabel(locale, policy));
+      const hint = { relaxed: copy.relaxedHint, default: copy.defaultHint, strict: copy.strictHint }[policy];
+      expect(visibleText(renderSlot({ locale, reviewSeparation: policy, preview: null }))).toContain(hint);
+    }
+    expect(text).toContain(copy.upgrade);
+    expect(text).toContain(copy.useDefault);
+    expect(text).toContain(copy.dismiss);
+    expect(text).toContain(copy.converge);
+    expect(text).toContain(copy.unresolved);
+    expect(visibleText(renderSlot({
+      locale,
+      reviewSeparation: 'default',
+      preview: { ...PREVIEW, active: false, conflicts: [] },
+    }))).toContain(copy.inactive);
   });
 
   test('uses tokenized type sizes and no decorative effects in its stylesheet', () => {

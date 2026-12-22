@@ -7355,3 +7355,21 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `590,429` 字节 ≤ `620,056`，较基线 `590,530` 净降）
   - `size_budget.py --base b6c30572 --max-net-production 1300 --max-net-total 3250 --max-bundle-gzip 620056 --file-growth src/vibebaton/web_server.py=120 --file-growth src/vibebaton/engine.py=150`：PASS（生产 `+1,237` / 测试 `+1,866` / 合计 `+3,103`）
   - `run_wsl_regression.py --standalone --ref feat/step5-phase35`：合入前对最终提交复跑全绿。
+
+<a id="20261221-1915-step6-phase36-review-separation"></a>
+## 2026-12-21 Step 6（Phase 36 `review_separation` 异构审核职责分离）自举交付、双模型 L0 终审与 B1–B9 收口
+
+**目的**：按 `docs/design/TRI_REVIEW_DECISIONS_20261218.md` 第三节与第五/六节交付 Step 6（Phase 36 `review_separation`）：纯函数策略契约与三档口径（`relaxed`/`default`/`strict` 含窄反向守卫与激活快照冻结）、API 预检与 409 同节点硬拦、引擎 7 类写入源追踪与 5 锁单次豁免状态机、以及蓝图/节点编辑器/Lab/签收页/战报全链路 UI 与双语标注。
+
+**改动要点**：
+- **M1（纯函数契约、配置与接口预检）**：新增 `src/vibebaton/review_separation.py`（激活快照、`evaluate_reviewer`/`evaluate_writer`、`find_unsatisfiable`、`make_candidate_predicate`、`trace_upstream_writers`、`build_graph_validate_payload`、`build_preview_payload`、`replay`、`DispatchGuard`、`projected_reviews`）；`PolicySettings.review_separation` 默认 `relaxed`、`baton.example.toml` 显式 `default`；`model_catalog.canonical_model_key` 大小写归一；`workflow_recommend.py` 推荐阵容（含 `lean`）预检收敛；`web_server.py` 接入 `PUT /api/runs/{id}/node-models` 409 自审硬拦、`POST /api/runs/{id}/node-models/preview`、`POST /api/runs/review-preview`、`POST /api/graph/validate` 显式 `include_review_separation` 附加字段与 `GET /api/config/roles` `policies.review_separation`。
+- **M2（引擎强制执行与 5 锁单次豁免）**：`engine.py` 经 `candidate_predicate` 接入职责分离与窄反向守卫，追踪 7 类写入源，429 等待冷却不切同模备用，无解走 `_ReviewerUnavailable` 转 `WAITING_HUMAN`；`db.py` 新增 `run_review_separation` 与 `review_waivers` 表，实现 5 条铁律单次豁免、原子消费、`review_separation_waived` 审计与 `unattended_audit.audit_review_separation` 事后复核。
+- **M3（三端画布 UI、双语、签收页与战报）**：`LaunchPolicySlot` 三档 `Segmented` 切换/老项目提示/一键收敛、`NodeModelEditor` 接入 `getOptionDisabledReason` 与预览冲突提示、`useLabState`/`GraphEditor` 显式评估与离线「未评估」、`GuidedSignOffPanel` 与 `report.py` 双语豁免标注。
+- **双模型 L0 只读终审收口**：
+  - Claude Fable 5.2 Medium：0 阻塞项，AC01–AC05 全部核对通过。
+  - Codex GPT-6.3 Astra XHigh：检出 B1–B9 并全部修复（B1 CLI/MCP/返修子运行统一冻结分离快照；B2 写者账本移至 `invoke_with_receipt` 之后避免 429 未改文件污染；B3 `PUT /node-models` 任一字段变化均检查同节点自审；B4 前端 `RunDecision`/`GuidedDecisionModal` 接通四项分离决策动作；B5 允许任务因分离冲突暂停时仅改派 `review_model`；B6 `waive_once` 强制显式 `decision_id`；B7 `projected_reviews` 里程碑投影写入标为 `integrated=True` 与推荐器对齐；B8 更新 4 处旧快照测试与 `studio_locations.py` parent；B9 按授权调整动态体量预算，`web_server.py` 与 `engine.py` 均保持 `<= 200` 行硬限）。
+
+**验证**：
+- `python scripts/gen_studio_locations.py --check`、`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web test`、`npm.cmd --prefix web run build -- --configLoader runner` 全绿；
+- `python -B -X utf8 scripts/size_budget.py --base 692453e3 --max-net-production 2400 --max-net-total 5600 --max-bundle-gzip 625506 --file-growth src/vibebaton/web_server.py=200 --file-growth src/vibebaton/engine.py=200` 通过（生产 `+2,227`，测试 `+2,887`，合计 `+5,114`，首屏主包 gzip `595,759` 字节，`web_server.py` 与 `engine.py` 均 `<= 200`）；
+- `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/step6-phase36` 全量回归见合入验收回执。

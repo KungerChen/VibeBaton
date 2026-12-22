@@ -260,4 +260,69 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
     });
     expect(toastMalformed).toHaveBeenCalledWith(expect.any(String), 'err');
   });
+
+  test('requests review separation evaluation and stores the top-level response state', async () => {
+    vi.useFakeTimers();
+    stubNodeGlobals();
+    const reviewSeparation = {
+      policy: 'strict' as const,
+      evaluated: true,
+      nodes: [{ node_id: 'gate_1', upstream_writers: ['worker_1'], status: 'conflict' as const }],
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === '/api/health') return Response.json({ status: 'ok', version: 'test' });
+      if (url === '/api/presets') return Response.json({ presets: [] });
+      if (url === '/api/graph/validate') {
+        return Response.json({
+          valid: true, errors: [], warnings: [], entry_nodes: ['plan'], has_cycles: false,
+          review_separation: reviewSeparation,
+        });
+      }
+      if (url === '/api/graph/simulate') {
+        return Response.json({ status: 'completed', visited_nodes: [], trace: [] });
+      }
+      return Response.json({});
+    });
+    const client = new BatonApiClient('', fetchImpl);
+    await client.init();
+    const onToast = vi.fn();
+    let lab!: ReturnType<typeof useLabState>;
+    function Probe() {
+      lab = useLabState({ client, apiMode: 'local', active: true, locale: 'en', onToast });
+      return null;
+    }
+    root = createRoot(createTestContainer() as unknown as HTMLElement);
+    await act(async () => { root!.render(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(301); });
+
+    expect(lab.reviewSeparation).toEqual(reviewSeparation);
+    const validateCall = fetchImpl.mock.calls.find(([url]) => String(url) === '/api/graph/validate');
+    expect(validateCall).toBeDefined();
+    expect(validateCall![1]?.method).toBe('POST');
+    expect(JSON.parse(String(validateCall![1]?.body))).toEqual({
+      graph: lab.graph,
+      include_review_separation: true,
+    });
+  });
+
+  test('demo mode reports review separation as not evaluated without server requests', async () => {
+    vi.useFakeTimers();
+    stubNodeGlobals();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const client = new BatonApiClient('', fetchImpl);
+    const onToast = vi.fn();
+    let lab!: ReturnType<typeof useLabState>;
+    function Probe() {
+      lab = useLabState({ client, apiMode: 'demo', active: true, locale: 'en', onToast });
+      return null;
+    }
+    root = createRoot(createTestContainer() as unknown as HTMLElement);
+    await act(async () => { root!.render(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(301); });
+
+    expect(lab.reviewSeparation).toEqual({ evaluated: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 });

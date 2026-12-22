@@ -26,6 +26,45 @@ const STORAGE_PREFIX = 'vibebaton.signoff.annotations.v1:';
 
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
+/** One audited `review_separation_waived` event: the node, round, model and person who waived it. */
+export interface WaivedAnnotation {
+  node: string;
+  round: number;
+  model: string;
+  actor: string;
+}
+
+function eventPayload(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    try { return eventPayload(JSON.parse(value)); } catch { return null; }
+  }
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The run's `review_separation_waived` events in event order. Events missing a node, non-negative
+ * integer round, model or actor are skipped.
+ */
+export function waivedAnnotations(events: readonly Record<string, unknown>[]): WaivedAnnotation[] {
+  const annotations: WaivedAnnotation[] = [];
+  for (const event of events) {
+    if (event.kind !== 'review_separation_waived') continue;
+    const payload = eventPayload(event.payload) ?? eventPayload(event.payload_json) ?? {};
+    const node = nonEmptyString(payload.node_id) ?? nonEmptyString(event.task_id) ?? nonEmptyString(event.milestone_id);
+    const round = payload.round ?? event.round;
+    const model = nonEmptyString(payload.model_key) ?? nonEmptyString(payload.model);
+    const actor = nonEmptyString(payload.actor) ?? nonEmptyString(event.actor);
+    if (!node || !model || !actor || typeof round !== 'number' || !Number.isSafeInteger(round) || round < 0) continue;
+    annotations.push({ node, round, model, actor });
+  }
+  return annotations;
+}
+
 function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
   return side === 'new' ? line.new : line.old;
 }

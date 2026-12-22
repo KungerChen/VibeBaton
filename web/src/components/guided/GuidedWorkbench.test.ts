@@ -1759,6 +1759,22 @@ describe('GuidedWorkbench live interactions', () => {
   const modelEditor = () => elements(view).find((node) => node.type === NodeModelEditor) as
     ReactElement<NodeModelEditorProps> | undefined;
 
+  test('节点预检绑定当前运行的工作区并把结果传回编辑器', async () => {
+    setup(plannedSnapshot());
+    mode = 'local';
+    const workspace = { path: '/repo', generation: 7 };
+    extra.runWorkspace = workspace;
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    const preview = { policy: 'strict' as const, active: true, conflicts: [], alternatives: {}, disabled_reasons: {} };
+    api.previewNodeModels = vi.fn(async () => preview);
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    const changes = modelEditor()!.props.current;
+    await act(async () => { await modelEditor()!.props.onRequestPreview!(changes); });
+    expect(api.previewNodeModels).toHaveBeenCalledWith('r1', changes, workspace);
+    expect(modelEditor()!.props.reviewSeparationPreview).toEqual(preview);
+  });
+
   test('the task drawer and the milestone panel carry the model editor; marked nodes are the ones chosen by hand', async () => {
     setup(plannedSnapshot());
     const read = vi.fn(async (_runId: string) => nodeModelsOf());

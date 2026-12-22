@@ -26,6 +26,8 @@ require_human_approval_at = ["milestone_amendment", "final_merge"]
 # gate_timeout_sec = 1800  # per gate command; raise it when the full test suite gets slow
 # max_quota_sleep_sec = 21600  # sleep up to 6h for reliable quota resets when no fallback is ready (0 disables)
 # budget_profile = "balanced"  # eco | balanced | max_quality ("max_quality" escalates to flagship targets)
+# relaxed allows self-review; default blocks milestone reviewer from the last writer; strict blocks all self-review.
+review_separation = "default"
 
 # Optional project-default hard limits (0 or omitted means no limit).
 # When a limit is reached, the run pauses before the next invocation and waits for a person.

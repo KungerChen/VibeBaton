@@ -1925,6 +1925,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     summary_index = len(lines) - 1 if run.get("summary") else None
     lines.extend(_repair_section(store, run, events, tasks, locale))
     lines.extend(_human_interventions_section(events, lang=locale))
+    lines.extend(_review_separation_waiver_section(events, lang=locale))
     lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
     lines.extend(_token_cost_section(telemetry["billing"], telemetry["models"], lang=locale))
@@ -2190,6 +2191,66 @@ def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "e
         "Excludes files edited or Git commands run outside Studio."
     )
     return ["", "## Human interventions", "", line]
+
+
+_OPENCODE_WAIVER_REFERENCE_RE = re.compile(r"opencode(?:[-_ ]?(?:cli|go))?", re.IGNORECASE)
+_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D]")
+
+
+def _first_waiver_text(*values: object) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _waiver_display_value(value: str, *, lang: str) -> str:
+    text = _EMOJI_RE.sub("", _inline_code_text(value))
+    text = _DSH_PROVIDER_REFERENCE_RE.sub(
+        lambda match: display_provider_name(match[0], lang), text,
+    )
+    text = _OPENCODE_WAIVER_REFERENCE_RE.sub("DSH", text)
+    if lang == "en":
+        text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    return text or ("n/a" if lang == "en" else "—")
+
+
+def _review_separation_waiver_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """List each explicit human one-time review-separation waiver."""
+    waivers = [event for event in events if event.get("kind") == "review_separation_waived"]
+    if not waivers:
+        return []
+
+    locale = normalize_report_lang(lang)
+    zh = locale == "zh"
+    count_line = (
+        f"- 单次审核分离豁免：**{len(waivers)}** 次"
+        if zh else
+        f"- One-time review separation {'waiver' if len(waivers) == 1 else 'waivers'}: **{len(waivers)}**"
+    )
+    lines = ["", "## 审核职责分离豁免" if zh else "## Review Separation Waivers", "", count_line]
+    labels = ("节点", "轮次", "purpose", "模型", "操作者") if zh else ("Node", "Round", "purpose", "Model", "Actor")
+    separator = " · " if zh else "; "
+    for event in waivers:
+        payload = _parse_json_payload(event.get("payload_json"))
+        node = _first_waiver_text(
+            payload.get("node_id"), payload.get("node"), event.get("task_id"), event.get("milestone_id"),
+        )
+        raw_round = payload.get("round")
+        round_text = str(raw_round) if type(raw_round) is int and raw_round >= 0 else ""
+        purpose = _first_waiver_text(payload.get("purpose"))
+        model = _first_waiver_text(payload.get("model_key"), payload.get("model"))
+        actor = _first_waiver_text(payload.get("actor"), payload.get("operator"), event.get("actor"))
+        values = [
+            _waiver_display_value(value, lang=locale)
+            for value in (node, round_text, purpose, model, actor)
+        ]
+        lines.append(
+            "- " + separator.join(
+                f"{label} `{value}`" for label, value in zip(labels, values, strict=True)
+            )
+        )
+    return lines
 
 
 def _known_limitations_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:

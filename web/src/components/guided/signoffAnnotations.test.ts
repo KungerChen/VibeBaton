@@ -13,11 +13,13 @@ import {
   readDraft,
   sortAnnotations,
   useSignoffAnnotations,
+  waivedAnnotations,
   writeDraft,
   type DraftStorage,
   type LineAnnotation,
   type SignoffAnnotationsController,
   type SignoffAnnotationsOptions,
+  type WaivedAnnotation,
 } from './signoffAnnotations';
 
 const HEAD = 'f'.repeat(40);
@@ -173,6 +175,39 @@ describe('compileLineAnnotations', () => {
     const over = [...notes.slice(0, -1), { ...notes[notes.length - 1], text: 'y'.repeat(901 + missing) }];
     expect(compiledAnnotationsTooLong(over, [])).toBe(true);
     expect(compiledAnnotationsTooLong([], [])).toBe(false);
+  });
+});
+
+describe('waivedAnnotations', () => {
+  test('extracts review separation waivers from payload objects and JSON in event order', () => {
+    const annotations: WaivedAnnotation[] = waivedAnnotations([
+      { kind: 'run_created' },
+      { kind: 'review_separation_waived', actor: 'human', payload: {
+        node_id: 'T1', round: 0, model_key: 'provider/model-a', actor: 'human',
+      } },
+      { kind: 'review_separation_waived', actor: 'human', payload_json: JSON.stringify({
+        node_id: 'M1', round: 2, model_key: 'provider/model-b', actor: 'human',
+      }) },
+      { kind: 'review_separation_waived', task_id: 'T2', actor: 'human', payload_json: JSON.stringify({
+        round: 1, model: 'provider/model-c',
+      }) },
+    ]);
+    expect(annotations).toEqual([
+      { node: 'T1', round: 0, model: 'provider/model-a', actor: 'human' },
+      { node: 'M1', round: 2, model: 'provider/model-b', actor: 'human' },
+      { node: 'T2', round: 1, model: 'provider/model-c', actor: 'human' },
+    ]);
+  });
+
+  test('ignores malformed, incomplete and unrelated events', () => {
+    expect(waivedAnnotations([])).toEqual([]);
+    expect(waivedAnnotations([
+      { kind: 'review_separation_waived', payload_json: '{not json' },
+      { kind: 'review_separation_waived', payload: { node_id: 'T1', round: -1, model_key: 'm', actor: 'human' } },
+      { kind: 'review_separation_waived', payload: { node_id: 'T1', round: '0', model_key: 'm', actor: 'human' } },
+      { kind: 'review_separation_waived', payload: { node_id: 'T1', round: 0, actor: 'human' } },
+      { kind: 'review_separation_waived', payload: { node_id: 'T1', round: 0, model_key: 'm' } },
+    ])).toEqual([]);
   });
 });
 

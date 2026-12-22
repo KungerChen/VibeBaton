@@ -62,6 +62,7 @@ from .config import (
     RoleConfig,
     UnattendedSettings,
     WorktreeSettings,
+    _load_raw_mapping,
     _parse_limits,
     approval_policy_of,
     build_model_catalog,
@@ -123,6 +124,7 @@ from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
 )
 from . import review_repair as rr
+from . import review_separation as rs
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -211,6 +213,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"/api/config/unattended"), "_put_config_unattended"),
     ("POST", re.compile(r"/api/unattended/preview"), "_post_unattended_preview"),
     ("PUT", re.compile(r"/api/config/roles/([^/]+)"), "_put_config_role"),
+    ("PUT", re.compile(r"/api/config/review-separation"), "_put_review_separation"),
     ("PUT", re.compile(r"/api/config/budget"), "_put_config_budget"),
     ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
     ("PATCH", re.compile(r"/api/config/limits"), "_patch_config_limits"),
@@ -322,6 +325,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/node-models/preview"), "_preview_node_models"),
     ("GET", re.compile(r"/api/runs/([^/]+)/node-models"), "_get_run_node_models"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
@@ -334,6 +338,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
+    ("POST", re.compile(r"/api/runs/review-preview"), "_preview_launch_review"),
     ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
@@ -917,7 +922,7 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
-    "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
+    "_preview_launch_review", "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
@@ -2725,6 +2730,12 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
             **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
+        if event.get("reason") == "review_separation_unsatisfiable":
+            payload["options"] = event.get("options", [])
+            if "waive_once" in payload["options"]:
+                payload["option_labels"] = {"waive_once": {
+                    "zh": "仅本次允许同模型独立审核", "en": "Allow a separate review by the same model once",
+                }}
         payloads.append(cast(_OpenDecision, payload))
     return payloads
 
@@ -3014,6 +3025,8 @@ def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role:
     if table == "limits":
         return 200, {"limits": fields, "config_path": str(loader.path)}
     if table == "unattended":
+        return 200, fields
+    if "review_separation" in fields:
         return 200, fields
     if "budget_profile" in fields:
         return 200, _budget_config_payload(server, config)
@@ -4167,7 +4180,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     handler(workspace, *match.groups())
                 elif expected is not None or handler_name in (
                     "_post_run_retry", "_post_run_handoff", "_post_run_resolve", "_post_run_finalize",
-                    "_post_run_request_changes", "_put_run_node_models",
+                    "_post_run_request_changes", "_put_run_node_models", "_preview_node_models",
                     "_post_run_rollback", "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
                     "_post_run_archive", "_post_run_unarchive",
                     "_post_workspace_stash_restore",
@@ -4505,6 +4518,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _post_graph_validate(self) -> None:
+        payload, graph = {}, None
         try:
             payload = self._read_json_body()
             if "graph" in payload:
@@ -4513,14 +4527,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 graph_data = _load_json(payload["graph_json"])
             else:
                 raise _BadRequest("Provide a graph object or a graph_json string")
-            validation = validate_graph(WorkflowGraph.from_dict(graph_data))
+            graph = WorkflowGraph.from_dict(graph_data)
+            validation = validate_graph(graph)
         except _UnsupportedMediaType:
             raise
         except (ValueError, RecursionError) as exc:
             validation = GraphValidationResult(
                 valid=False, errors=[str(exc)], warnings=[], entry_nodes=[], has_cycles=False
             )
-        self._send_json(200, asdict(validation))
+        result = asdict(validation)
+        if payload.get("include_review_separation") is True:
+            cfg = self.server.loader.current
+            result["review_separation"] = rs.build_graph_validate_payload(
+                graph if validation.valid else None, cfg.policies.review_separation,
+                self._effective_lineup({}, cfg)["model_overrides"], self._catalog_models())
+        self._send_json(200, result)
 
     def _post_graph_simulate(self) -> None:
         payload = self._read_json_body()
@@ -4548,9 +4569,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             config = self.server.loader.current
             payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
+            try:
+                legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
+            except (OSError, ValueError):
+                legacy = False  # Hot reload may still be serving the previous valid config.
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
+        if hasattr(config.policies, "review_separation"):
+            payload["policies"].update(review_separation=config.policies.review_separation,
+                                       review_separation_defaulted=legacy)
         if config.policies.subscription_only:
             payload["policies"]["subscription_only"] = True
         if config.unattended != UnattendedSettings():
@@ -4603,6 +4631,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _put_config_role(self, role_name: str) -> None:
         self._config_request(lambda server, body: _put_config_role_locked(server, role_name, body))
+
+    def _put_review_separation(self) -> None:
+        def save(server, body):
+            value = body.get("review_separation")
+            if value not in rs.POLICY_VALUES:
+                raise _BadRequest("Invalid review_separation")
+            return _save_defaults(server, "policies", {"review_separation": value})
+        self._config_request(save)
 
     def _put_config_budget(self) -> None:
         self._config_request(lambda server, body: _put_config_budget_locked(server, body))
@@ -6497,6 +6533,47 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
 
+    def _preview_launch_review(self) -> None:
+        from . import review_separation as rs
+
+        body = self._read_json_body()
+        policy = body.get("review_separation")
+        if policy not in rs.POLICY_VALUES or not body.get("expected_workspace"):
+            raise _BadRequest("Expected review_separation and expected_workspace")
+        with self.server._launch_lock:
+            self._check_run_workspace(self._run_expected)
+            self._check_config_workspace_locked(body)
+            cfg = self.server.loader.current
+            specs = self._structured_lineup(body.get("lineup"), cfg)["model_overrides"]
+            readiness = self._readiness(self.server.repo_path, cfg)
+            models = readiness.catalog or self._catalog_models()
+            snapshot = rs.launch_activation(cfg, specs, _ready_providers(readiness), models,
+                                            _request_flag(body, "subscription_only"))
+        # Before planning, any executor can be the last integrated writer.
+        conflicts, alternatives = [], {}
+        reviewers = {"milestone_reviewer"}
+        if policy == "strict":
+            reviewers.update(("micro_orchestrator", "review", "reviewer"))
+        if snapshot.active and policy != "relaxed":
+            candidates = {}
+            for name in sorted(specs.keys() & reviewers):
+                role, _ = cfg.resolve_role(name, specs)
+                for item in (role, *role.fallback):
+                    key = rs.identity_key(item.provider, item.model, models=models)
+                    spec = f"{item.provider}:{item.model}"
+                    if key in snapshot.review_models - snapshot.exec_models and spec not in snapshot.excluded:
+                        _, _, effort = model_catalog.split_spec(item.model, item.provider)
+                        candidates.setdefault(key, f"{item.provider}:{key}" + (f"@{effort}" if effort else ""))
+            for name, spec in specs.items():
+                if name not in reviewers or rs.identity_key(*spec.split(":", 1), models=models) not in snapshot.exec_models:
+                    continue
+                choices = sorted(candidates.values())
+                alternatives[name] = choices
+                conflicts.append(dict(node_id=name, kind="cross_node" if choices else "unsatisfiable",
+                                      detail=name, suggestions=choices))
+        self._send_json(200, dict(policy=policy, active=snapshot.active, conflicts=conflicts,
+                                  alternatives=alternatives, disabled_reasons={}))
+
     def _post_run_repair_preview(self) -> None:
         """Read-only repair authorization for the launch confirmation: no run, no model call, no secret."""
         payload = self._read_json_body()
@@ -6604,6 +6681,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         try:
             scan = _scan_launch_host(repo, config, self.server.credentials_path)
             snapshot = self._readiness(repo, config, scan_result=scan)
+            self._launch_readiness = snapshot
             hints = provider_hints(snapshot, scan, config)
             readiness = (
                 evaluate_role_readiness(config, snapshot, hints, model_overrides=model_overrides)
@@ -6798,6 +6876,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return True
 
     def _start_run(self, payload: dict[str, Any]) -> None:
+        cfg = self.server.loader.current
+        if "review_separation" in payload:
+            policy = payload["review_separation"]
+            if policy not in rs.POLICY_VALUES:
+                raise _BadRequest("Invalid review_separation")
+        else:
+            raw_policy = getattr(getattr(cfg, "policies", None), "review_separation", None)
+            policy = raw_policy if raw_policy in rs.POLICY_VALUES else "relaxed"
         request_id = payload.get("launch_request_id")
         deterministic_id = None
         if request_id is not None:
@@ -6898,6 +6984,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
         selection["subscription_only"] = subscription_only
+        readiness = getattr(self, "_launch_readiness", None) or self._readiness(repo, cfg)
+        activation = rs.launch_activation(cfg, effective_lineup["model_overrides"], _ready_providers(readiness),
+                                          readiness.catalog or self._catalog_models(), subscription_only)
+        selection["_review_separation_snapshot"] = (policy, activation)
         guided = self._run_expected is not None or selected_lineup is not None
         if "unattended" in payload or (guided and self.server.loader.current.unattended.enabled):
             if not self._run_expected:
@@ -7106,8 +7196,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         guided = "choice" in payload or "task_id" in payload
         decision_field = "choice" if "choice" in payload else "decision"
         decision = payload.get(decision_field)
-        if decision not in ("approve", "reject"):
-            raise _BadRequest(f"{decision_field} must be approve or reject")
+        if decision not in ("approve", "reject", *rs.OPTIONS):
+            raise _BadRequest(f"{decision_field} must be approve, reject or a review separation action")
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _BadRequest("note must be a string")
@@ -7130,7 +7220,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if paths_digest is not None and (not isinstance(paths_digest, str) or not paths_digest):
             raise _BadRequest("repair_paths_digest must be a non-empty string")
 
-        legacy = (decision_id is None and version is None and idempotency_key is None and not auto_approve
+        separation_action = decision in rs.OPTIONS
+        if separation_action and source == "human" and not auto_approve and run["status"] == RunStatus.WAITING_HUMAN.value:
+            _await_executor_exit(store, run_id)
+        legacy = (not separation_action and decision_id is None and version is None and idempotency_key is None and not auto_approve
                   and source == "human" and paths_digest is None)
         if legacy:
             if store.is_stop_requested(run_id):
@@ -7155,7 +7248,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
 
         if (
-            not legacy and not auto_approve and source == "human" and paths_digest is None
+            not separation_action and not legacy and not auto_approve and source == "human" and paths_digest is None
             and decision_id is not None and version is not None and idempotency_key is not None
         ):
             status, body = _resolve_decision_locked(
@@ -7177,7 +7270,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
-                    require_idle_executor=auth_target is not None, repair_paths_digest=paths_digest,
+                    require_idle_executor=separation_action or auth_target is not None, repair_paths_digest=paths_digest,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
@@ -7201,6 +7294,38 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"run_id": run_id, "decision": decision, "daemon_pid": pid})
 
+    def _node_preview(self, run: dict[str, Any], changes: dict[str, Any], *,
+                      for_write: bool = False) -> dict[str, Any]:
+        store = _HandoffReadStore(self.server.store)
+        policy, snapshot = store.load_review_separation_snapshot(run["id"])
+        if for_write and (policy == "relaxed" or not snapshot.active):
+            return {"conflicts": []}
+        lineup = self._run_selection(run)[0]
+        return rs.build_preview_payload(
+            policy, snapshot, changes, lineup["model_overrides"], store.get_tasks(run["id"]),
+            store.get_milestones(run["id"]), store.get_events(run["id"], limit=-1),
+            self._catalog_models())
+
+    def _preview_node_models(self, run_id: str) -> None:
+        body = self._read_json_body()
+        expected = body.get("expected_workspace")
+        if isinstance(expected, str) and expected:
+            self._check_run_workspace((expected, self.server.workspace_generation))
+        else:
+            self._check_run_workspace(_expected_workspace(body))
+        run = _require_run(_HandoffReadStore(self.server.store), run_id)
+        changes = body.get("changes")
+        if not isinstance(changes, dict):
+            raise _BadRequest("changes must be an object")
+        try:
+            result = self._node_preview(run, changes)
+        except LookupError as exc:
+            self._send_json(404, {"error": str(exc)})
+            return
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        self._send_json(200, result)
+
     def _put_run_node_models(self, run_id: str) -> None:
         """Record one node's complete model choice. A rejected request writes no event."""
         try:
@@ -7221,7 +7346,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._check_run_workspace(expected)
         store = self.server.store
-        _require_run(_HandoffReadStore(store), run_id)
+        run = _require_run(_HandoffReadStore(store), run_id)
         cfg = self.server.loader.current
         current = diagnosis.node_models(store.get_events(run_id, limit=-1), node_kind, target_id)
         models = {key: payload[key] for key in fields}
@@ -7244,9 +7369,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except diagnosis.DiagnosisError as exc:
             self._send_json(400, {"error": str(exc), "code": exc.code})
             return
+        if changed:
+            changes = {"node_kind": node_kind, "target_id": target_id, **models}
+            try:
+                preview = self._node_preview(run, changes, for_write=True)
+            except LookupError as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            conflicts = [c for c in preview["conflicts"] if c["kind"] == "self_review" and c["node_id"] == target_id]
+            if conflicts:
+                self._send_json(409, {"code": rs.HTTP_CONFLICT_CODE, "error": conflicts[0]["detail"],
+                                      "conflicts": conflicts})
+                return
         chosen = [f"{key.replace('_model', ' model')} set to {value}" for key, value in models.items() if value is not None]
         message = f"{target_id} {', '.join(chosen)}" if chosen else f"{target_id} models reset to defaults"
-        outcome = store.record_node_models(run_id, node_kind, target_id, models, message=message)
+        outcome = store.record_node_models(
+            run_id, node_kind, target_id, models, message=message, review_only=(changed == ["review_model"]),
+        )
         if outcome == "not_found":
             self._send_json(404, {"error": f"Unknown {node_kind} {target_id!r} in run {run_id!r}"})
             return
@@ -7408,6 +7547,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        parent_sep = store.load_review_separation_snapshot(run_id)
+        if parent_sep[0] != "relaxed" or parent_sep[1].active:
+            selection["_review_separation_snapshot"] = parent_sep
+        if "review_separation" in choices:
+            selection["review_separation"] = choices["review_separation"]
         if store.unattended_snapshot(run_id):
             if unattended is not None and (not isinstance(unattended, dict) or unattended.keys() - {"confirmation"}):
                 raise _BadRequest("Only the inherited budget can be confirmed on a revision")

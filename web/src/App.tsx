@@ -8,6 +8,7 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
+import type { ReviewSettings } from './components/guided/reviewSeparation';
 import { LaunchPolicySlot } from './components/guided/LaunchPolicySlot';
 import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
@@ -179,6 +180,7 @@ function AppContent() {
   const [defaultsVersion, setDefaultsVersion] = useState(0);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null);
   const notificationSettingsSeq = useRef(0);
+  const [reviewSeparation, setReviewSeparation] = useState<ReviewSettings>();
   const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
   const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
@@ -737,6 +739,7 @@ function AppContent() {
     setSceneMode(null);
     setSceneOfferHidden(false);
     setSubscriptionOnly(undefined);
+    setReviewSeparation(undefined);
     setWorkspaceChangeCount((count) => count + 1);
   });
 
@@ -881,6 +884,7 @@ function AppContent() {
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
+            reviewSeparation={reviewSeparation} setReviewSeparation={setReviewSeparation}
             subscriptionOnly={subscriptionOnly}
             onResetSubscriptionOnly={() => setSubscriptionOnly(undefined)}
             policySlot={(props) => <LaunchPolicySlot {...props} locale={locale} onToggle={setSubscriptionOnly} />}
