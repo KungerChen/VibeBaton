@@ -137,7 +137,6 @@ function AppContent() {
   const [, refreshPaletteTargets] = useReducer((version: number) => version + 1, 0);
   const [providersVersion, setProvidersVersion] = useState(0);
   const wasInSettings = useRef(route.view === 'settings');
-  const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
   const lockGuidedSessionRef = useRef<(() => GuidedSessionSwitchLock) | null>(null);
   const lineupDraftRef = useRef<LineupDraft | null>(null);
   const pricingWrite = useRef<Promise<void> | null>(null);
@@ -266,7 +265,7 @@ function AppContent() {
     wasInSettings.current = route.view === 'settings';
   }, [route, effectiveRoute, inLab]);
 
-  function openSettings(section: SettingsSection, query?: { group: 'lineups' | 'tools' | 'run-policy' | 'expression' } | { dialog: 'pricing' }) {
+  function openSettings(section: SettingsSection, query?: Readonly<Record<string, string>>) {
     const switching = route.view === 'settings';
     const base = switching ? baseRouteRef.current : route;
     baseRouteRef.current = base;
@@ -899,7 +898,7 @@ function AppContent() {
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
             onOpenBudget={() => openSettings('project', { group: 'run-policy' })}
-            onOpenPricing={() => openSettings('data', { dialog: 'pricing' })}
+            onOpenPricing={() => openSettings('roles', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={applyScene}
             sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
@@ -913,10 +912,9 @@ function AppContent() {
                     if (write === requests.write) applyScene(updated);
                   }} />
               ) : null}
-            onOpenSceneSettings={() => openSettings('data', { group: 'lineups' })}
+            onOpenSceneSettings={() => openSettings('roles', { group: 'lineups' })}
             onOpenExpressionStyle={() => openSettings('preferences', { group: 'expression' })}
             onOpenProviders={() => openSettings('providers', { group: 'tools' })}
-            resetActionRef={resetActionRef}
             lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}
             followedRunRef={followedRunRef}
@@ -957,8 +955,7 @@ function AppContent() {
         landingPending={landingRequested}
         running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
         defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
-        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
-        resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
+        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current} />}
       {glossaryState && (
         <Suspense fallback={null}>
           <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}

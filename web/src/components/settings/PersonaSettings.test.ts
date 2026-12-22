@@ -88,7 +88,7 @@ describe('PersonaSettings', () => {
 
     const section = byAttribute(container, 'data-persona-settings', 'persona block');
     expect(section.getAttribute('aria-labelledby')).toBeTruthy();
-    const badge = find(container, (el) => el.getAttribute('data-scope') === 'local', 'scope badge');
+    const badge = find(container, (el) => el.getAttribute('data-scope') === 'device', 'scope badge');
     expect(badge.textContent).toBe(copy.settings.localOnly);
     expect(section.textContent).toContain(copy.persona.title);
 

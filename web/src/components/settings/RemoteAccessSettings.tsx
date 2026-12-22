@@ -5,6 +5,7 @@ import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
+import { Switch } from '../ui/switch';
 import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface RemoteAccessSettingsProps {
@@ -18,38 +19,6 @@ export interface RemoteAccessSettingsProps {
 
 function isLocalDesktopError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && 'code' in err && err.code === 'LOCAL_DESKTOP_ONLY';
-}
-
-function SwitchControl({
-  id,
-  label,
-  checked,
-  disabled,
-  testAttr,
-  onToggle,
-}: {
-  id: string;
-  label: string;
-  checked: boolean;
-  disabled: boolean;
-  testAttr: string;
-  onToggle: () => void;
-}) {
-  return (
-    <Button
-      id={id}
-      size="sm"
-      variant={checked ? 'default' : 'outline'}
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      {...{ [testAttr]: checked ? 'true' : 'false' }}
-      onClick={onToggle}
-    >
-      {checked ? 'ON' : 'OFF'}
-    </Button>
-  );
 }
 
 /** Desktop-only controls for enabling authenticated remote access, QR phone pairing, and revocation. */
@@ -170,13 +139,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
               description={`${copy.enableDesc} ${copy.enableHintDesktop}`}
               htmlFor={enableId}
             >
-              <SwitchControl
+              <Switch
                 id={enableId}
-                label={copy.enableLabel}
+                aria-label={copy.enableLabel}
                 checked={config.enabled}
                 disabled={busy}
-                testAttr="data-remote-enable"
-                onToggle={() => void patchConfig({ enabled: !config.enabled })}
+                data-remote-enable={config.enabled ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ enabled: checked })}
               />
             </SettingsRow>
 
@@ -187,13 +156,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
             ) : null}
 
             <SettingsRow label={copy.plaintextLanLabel} description={copy.plaintextLanWarning} htmlFor={lanId}>
-              <SwitchControl
+              <Switch
                 id={lanId}
-                label={copy.plaintextLanLabel}
+                aria-label={copy.plaintextLanLabel}
                 checked={config.allow_plaintext_lan}
                 disabled={busy}
-                testAttr="data-remote-plaintext-lan"
-                onToggle={() => void patchConfig({ allow_plaintext_lan: !config.allow_plaintext_lan })}
+                data-remote-plaintext-lan={config.allow_plaintext_lan ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ allow_plaintext_lan: checked })}
               />
             </SettingsRow>
 
@@ -204,13 +173,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
             ) : null}
 
             <SettingsRow label={copy.remoteFinalizeLabel} description={copy.remoteFinalizeWarning} htmlFor={finalizeId}>
-              <SwitchControl
+              <Switch
                 id={finalizeId}
-                label={copy.remoteFinalizeLabel}
+                aria-label={copy.remoteFinalizeLabel}
                 checked={config.allow_remote_finalize}
                 disabled={busy}
-                testAttr="data-remote-finalize"
-                onToggle={() => void patchConfig({ allow_remote_finalize: !config.allow_remote_finalize })}
+                data-remote-finalize={config.allow_remote_finalize ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ allow_remote_finalize: checked })}
               />
             </SettingsRow>
 
@@ -229,7 +198,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                           {`${cand.kind.toUpperCase()}: ${cand.url}`}
                         </option>
                       ))}
-                      <option value="">Custom</option>
+                      <option value="">{copy.urlCustom}</option>
                     </select>
                   ) : null}
                   <input

@@ -73,9 +73,20 @@ _PROVIDERS = "/settings/providers"
 _ASSISTANT = "/settings/assistant"
 _PROJECT = "/settings/project"
 _DATA = "/settings/data"
+_REMOTE = "/settings/remote"
+_ROLES = "/settings/roles"
 _BUILD = "/run/{runId}/build"
 _SIGNOFF = "/run/{runId}/signoff"
 _GLOBAL_PAGES = ("page.blueprint", "page.lab", "run.build", "run.signoff")
+
+# Addresses that moved to another page. Links saved before the move still open the right place.
+MOVED_ADDRESSES: dict[str, str] = {
+    f"{_PROJECT}?group=roles": f"{_ROLES}?group=roles",
+    f"{_DATA}?group=lineups": f"{_ROLES}?group=lineups",
+    f"{_DATA}?dialog=pricing": f"{_ROLES}?dialog=pricing",
+    f"{_PREFERENCES}?group=advanced": f"{_DATA}?group=advanced",
+    f"{_DATA}?group=session": _BLUEPRINT,
+}
 
 
 # Order follows the RFC table and is the order in which parsed sub-locations land.
@@ -83,12 +94,14 @@ LOCATIONS: tuple[StudioLocation, ...] = (
     _entry("page.blueprint", None, "page", "蓝图", "Blueprint", path=_BLUEPRINT),
     _entry("page.lab", None, "page", "实验室", "Lab", path=_LAB),
     _entry("page.lab.recipe", "page.lab", "page", "实验室", "Lab", path=_RECIPE, assistant="link_only"),
-    _entry("settings.preferences", None, "page", "偏好设置", "Preferences", path=_PREFERENCES),
-    _entry("settings.notifications", None, "page", "通知", "Notifications", path=_NOTIFICATIONS),
-    _entry("settings.providers", None, "page", "模型服务商", "Providers", path=_PROVIDERS),
+    _entry("settings.preferences", None, "page", "偏好", "Preferences", path=_PREFERENCES),
+    _entry("settings.providers", None, "page", "AI 工具与密钥", "AI tools and keys", path=_PROVIDERS),
     _entry("settings.assistant", None, "page", "助手", "Assistant", path=_ASSISTANT),
-    _entry("settings.project", None, "page", "项目默认", "Project", path=_PROJECT),
-    _entry("settings.data", None, "page", "数据", "Data", path=_DATA),
+    _entry("settings.remote", None, "page", "手机与远程", "Phone and remote", path=_REMOTE),
+    _entry("settings.data", None, "page", "系统", "System", path=_DATA),
+    _entry("settings.project", None, "page", "运行策略", "Run policy", path=_PROJECT),
+    _entry("settings.roles", None, "page", "角色与阵容", "Roles and lineups", path=_ROLES),
+    _entry("settings.notifications", None, "page", "通知", "Notifications", path=_NOTIFICATIONS),
     _entry("run.build", None, "page", "施工", "Build", path=_BUILD),
     _entry("run.signoff", None, "page", "验收", "Sign-off", path=_SIGNOFF),
 
@@ -100,10 +113,14 @@ LOCATIONS: tuple[StudioLocation, ...] = (
            path=_PREFERENCES, query={"group": "sound"}),
     _entry("settings.preferences.reading", "settings.preferences", "group", "阅读辅助", "Reading aids",
            path=_PREFERENCES, query={"group": "reading"}),
-    _entry("settings.preferences.advanced", "settings.preferences", "group", "高级", "Advanced",
-           path=_PREFERENCES, query={"group": "advanced"}, requires=("local",)),
     _entry("settings.notifications.permission", "settings.notifications", "group", "通知权限", "Notification permission",
            path=_NOTIFICATIONS, query={"group": "permission"}),
+    _entry("settings.notifications.engine-alerts", "settings.notifications", "group", "提醒方式", "How to alert",
+           path=_NOTIFICATIONS, query={"group": "engine-alerts"}),
+    _entry("settings.notifications.alert-events", "settings.notifications", "group", "提醒哪些事", "What to alert about",
+           path=_NOTIFICATIONS, query={"group": "alert-events"}),
+    _entry("settings.notifications.quiet-hours", "settings.notifications", "group", "安静时段", "Quiet hours",
+           path=_NOTIFICATIONS, query={"group": "quiet-hours"}),
     _entry("settings.notifications.channels", "settings.notifications", "group", "通知通道", "Notification channels",
            path=_NOTIFICATIONS, query={"group": "channels"}),
     _entry("settings.providers.scan", "settings.providers", "group", "扫描", "Scan",
@@ -114,22 +131,27 @@ LOCATIONS: tuple[StudioLocation, ...] = (
            path=_PROVIDERS, query={"group": "tools"}, requires=("local",)),
     _entry("settings.assistant.persona", "settings.assistant", "group", "助手人设", "Assistant persona",
            path=_ASSISTANT, query={"group": "persona"}, requires=("local",)),
-    _entry("settings.project.run-policy", "settings.project", "group", "运行策略", "Run policy",
+    _entry("settings.project.run-policy", "settings.project", "group", "预算与审批", "Budget and approvals",
            path=_PROJECT, query={"group": "run-policy"}, requires=("local",)),
-    _entry("settings.project.roles", "settings.project", "group", "角色与模型", "Roles and models",
-           path=_PROJECT, query={"group": "roles"}, requires=("local",)),
     _entry("settings.project.diagnosis", "settings.project", "group", "失败诊断", "Failure diagnosis",
            path=_PROJECT, query={"group": "diagnosis"}, requires=("local",)),
-    _entry("settings.data.lineups", "settings.data", "group", "已保存的阵容", "Saved lineups",
-           path=_DATA, query={"group": "lineups"}, requires=("local",)),
+    _entry("settings.project.worktree-presets", "settings.project", "group", "任务工作树预置", "Task worktree presets",
+           path=_PROJECT, query={"group": "worktree-presets"}, requires=("local",)),
+    # Ids outlive the page a group sits on, so the moved groups keep theirs.
+    _entry("settings.project.roles", "settings.roles", "group", "角色与模型", "Roles and models",
+           path=_ROLES, query={"group": "roles"}, requires=("local",)),
+    _entry("settings.data.lineups", "settings.roles", "group", "已保存的阵容", "Saved lineups",
+           path=_ROLES, query={"group": "lineups"}, requires=("local",)),
+    _entry("settings.data.pricing", "settings.roles", "dialog", "模型单价", "Model pricing",
+           path=_ROLES, query={"dialog": "pricing"}, requires=("local",)),
+    _entry("settings.data.desktop", "settings.data", "group", "桌面启动与服务", "Desktop launch and service",
+           path=_DATA, query={"group": "desktop"}, requires=("local",)),
     _entry("settings.data.cases", "settings.data", "group", "案例", "Cases",
            path=_DATA, query={"group": "cases"}),
-    _entry("settings.data.session", "settings.data", "group", "会话", "Session",
-           path=_DATA, query={"group": "session"}),
+    _entry("settings.preferences.advanced", "settings.data", "group", "开发选项", "Developer options",
+           path=_DATA, query={"group": "advanced"}, requires=("local",)),
     _entry("settings.data.about", "settings.data", "group", "关于", "About",
            path=_DATA, query={"group": "about"}),
-    _entry("settings.data.pricing", "settings.data", "dialog", "模型单价", "Model pricing",
-           path=_DATA, query={"dialog": "pricing"}, requires=("local",)),
 
     _entry("run.build.overview", "run.build", "panel", "运行总览", "Run overview",
            path=_BUILD, query={"panel": "overview"}),
@@ -202,7 +224,6 @@ LOCATIONS: tuple[StudioLocation, ...] = (
     _entry("run.build.stop-confirm", "run.build", "dialog", "停止施工确认", "Confirm stopping the build", assistant="never"),
     _entry("run.signoff.stop-confirm", "run.signoff", "dialog", "停止运行确认", "Confirm stopping the run", assistant="never"),
     _entry("blueprint.reset-confirm", "page.blueprint", "dialog", "重置蓝图确认", "Confirm blueprint reset", assistant="never"),
-    _entry("settings.data.reset-confirm", "settings.data", "dialog", "重置草稿确认", "Confirm draft reset", assistant="never"),
     _entry("blueprint.install-cli", "page.blueprint", "dialog", "安装命令行工具", "Install CLI", assistant="never"),
     _entry("run.signoff.rollback-preview", "run.signoff", "dialog", "回退预览", "Rollback preview", assistant="never"),
     _entry("blueprint.launch-confirm", "page.blueprint", "dialog", "开始施工确认", "Confirm launch", assistant="never"),
@@ -439,6 +460,7 @@ def parse_route(route: str, *, registry: Sequence[StudioLocation] = LOCATIONS) -
     if not isinstance(route, str) or not route:
         raise _invalid("expected a hash address")
     raw = route.removeprefix("#")
+    raw = MOVED_ADDRESSES.get(raw, raw)
     path, _, raw_query = raw.partition("?")
     page, params = _parse_page(raw, path.rstrip("/"), registry)
     if "recipeHash" in params:

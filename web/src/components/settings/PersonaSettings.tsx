@@ -13,6 +13,8 @@ import {
 import { Button } from '../ui/button';
 import { Input, Label, Select, Textarea } from '../ui/input';
 import { SettingsLoadState } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
+import { ScopeBadge } from './ScopeBadge';
 
 /** The persona endpoints the settings form reads and writes. */
 export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile'>;
@@ -117,6 +119,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
   const id = useId();
   const titleId = `${id}-title`;
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [stored, setStored] = useState<Draft | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -137,6 +140,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
       (result: AssistantProfileResponse) => {
         if (!current) return;
         setDraft(draftFrom(result.profile));
+        setStored(draftFrom(result.profile));
         setReadOnly(!result.path_available);
       },
       (cause: unknown) => {
@@ -167,23 +171,25 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
     return '';
   }
 
-  async function save() {
-    if (!draft || readOnly || busy) return;
+  async function save(): Promise<boolean> {
+    if (!draft || readOnly || busy) return false;
     const problem = problemIn(draft);
     if (problem) {
       setSaved(false);
       setError(problem);
-      return;
+      return false;
     }
     setBusy(true);
     setError('');
     try {
       const result = await api.putProfile(profileFrom(draft));
       setDraft(draftFrom(result.profile));
+      setStored(draftFrom(result.profile));
       setReadOnly(!result.path_available);
       setSaved(true);
       onSaved?.(result.profile);
       onToast?.(persona.saved, 'ok');
+      return true;
     } catch (cause) {
       // A 409 means the profile file cannot exist here; the block stays read-only.
       if (cause instanceof ApiError && cause.code === 'PROFILE_PATH_UNAVAILABLE') {
@@ -195,10 +201,18 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
         setError(messageOf(cause));
         onToast?.(messageOf(cause), 'err');
       }
+      return false;
     } finally {
       setBusy(false);
     }
   }
+
+  const sharedSave = useSettingsForm({
+    dirty: !readOnly && draft !== null && stored !== null
+      && JSON.stringify(profileFrom(draft)) !== JSON.stringify(profileFrom(stored)),
+    save,
+    discard: () => { setDraft(stored); setCustomName(false); setError(''); },
+  });
 
   const previewName = draft?.name.trim() || persona.names.default;
   const previewAvatar: AssistantAvatar = draft ? avatarFrom(draft) : 'default';
@@ -210,12 +224,11 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
     ? RECOMMENDED_NAMES.find((name) => persona.names[name] === draft.name) ?? ''
     : '';
 
-  return <section id="settings-persona" className="persona-settings" data-persona-settings="true" aria-labelledby={titleId}>
-    <h4 id={titleId}>
-      <span>{persona.title}</span>
-      <span className="settings-scope-badge" data-scope="local">{copy.settings.localOnly}</span>
-    </h4>
-    <p className="persona-settings__hint" data-persona-scope-hint="true">{persona.hint}</p>
+  return <section id="settings-persona" className="settings-group persona-settings" data-persona-settings="true" aria-labelledby={titleId}>
+    <div className="settings-group__head">
+      <h3 id={titleId}>{persona.title}<ScopeBadge scope="device" /></h3>
+      <p className="settings-group__note" data-persona-scope-hint="true">{persona.hint}</p>
+    </div>
     {/* The same card as the other settings groups; the heading stays above it. */}
     <div className="settings-card persona-settings__card">
     {readOnly && <p className="persona-settings__hint" data-persona-readonly="true">
@@ -379,12 +392,12 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
         </div>}
       </div>
 
-      <div className="persona-settings__actions">
+      {!sharedSave && <div className="persona-settings__actions">
         <Button data-persona-save="true" disabled={readOnly || busy} onClick={() => void save()}>
           {persona.saveButton}
         </Button>
-      </div>
-      {saved && <p className="persona-settings__saved" role="status" data-persona-saved="true">
+      </div>}
+      {saved && !sharedSave && <p className="persona-settings__saved" role="status" data-persona-saved="true">
         {persona.saved}
       </p>}
     </>}

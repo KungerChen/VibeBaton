@@ -6,6 +6,7 @@ import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
 export interface CredentialSettingsProps {
   client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'>
@@ -20,12 +21,22 @@ export interface CredentialStatusSource {
 }
 
 export const OPENCODE_CREDENTIAL_KEY = 'OPENCODE_API_KEY';
+/** This key belongs to the endpoint chosen on the Assistant page, so it is typed there. */
+const ASSISTANT_CREDENTIAL_KEY = 'VIBEBATON_ASSISTANT_API_KEY';
+
+/** Every mounted key list, so a key saved in one place shows everywhere at once. */
+const statusListeners = new Set<(rows: CredentialStatus[]) => void>();
+const publishStatuses = (rows: CredentialStatus[]) => statusListeners.forEach((listen) => listen(rows));
 
 /** The keys Studio keeps, as the server reports them; null until loaded or when there is no client. */
 export function useCredentialStatuses(client: CredentialSettingsProps['client'] | undefined) {
   const [statuses, setStatuses] = useState<CredentialStatus[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    statusListeners.add(setStatuses);
+    return () => { statusListeners.delete(setStatuses); };
+  }, []);
   useEffect(() => {
     let current = true;
     setFailed(false);
@@ -36,7 +47,7 @@ export function useCredentialStatuses(client: CredentialSettingsProps['client'] 
     );
     return () => { current = false; };
   }, [client, attempt]);
-  return [statuses, setStatuses, { failed, retry: () => setAttempt((count) => count + 1) }] as const;
+  return [statuses, publishStatuses, { failed, retry: () => setAttempt((count) => count + 1) }] as const;
 }
 
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
@@ -112,8 +123,8 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
     return `${base}: ${reason}${result.http_status ? ` (HTTP ${result.http_status})` : ''}`;
   }
 
-  async function write(key: string, next: string) {
-    if (blocked) return;
+  async function write(key: string, next: string): Promise<boolean> {
+    if (blocked) return false;
     setBusy(true);
     onWriteStateChange?.(true);
     // A new or cleared key makes the last check stale.
@@ -123,14 +134,23 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
       onToast(next ? copy.savedToast : copy.clearedToast, 'ok');
       setEditing(null);
       onSaved?.();
+      return true;
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), 'err');
+      return false;
     } finally {
       setValue('');
       setBusy(false);
       onWriteStateChange?.(false);
     }
   }
+
+  // Save sits next to the field; the settings window only steps in when leaving would lose the typed key.
+  useSettingsForm({
+    dirty: editing !== null && value.trim() !== '', inline: true,
+    save: () => editing === null ? Promise.resolve(true) : write(editing, value.trim()),
+    discard: () => { setEditing(null); setValue(''); },
+  });
 
   const labels = copy.keyLabels as Record<string, string>;
   const rows = keys
@@ -165,8 +185,10 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
                 onClick={() => void check(key)}>{checking === key ? copy.checking : copy.check}</Button>
             )}
             {status.source !== 'env' && <>
-            <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
-              onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>
+            {key === ASSISTANT_CREDENTIAL_KEY
+              ? <a className="settings-link" href="#/settings/assistant">{copy.setInAssistant}</a>
+              : <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
+                onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>}
             {status.source === 'local_file' && (
               <ConfirmButton variant="ghost" disabled={blocked} data-credential-clear={key} label={copy.clear}
                 consequence={copy.clearConfirm(labels[key] ?? key)} confirmLabel={copy.clearConfirmAction}

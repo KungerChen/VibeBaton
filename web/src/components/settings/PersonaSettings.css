@@ -4,18 +4,6 @@
   min-width: 0;
 }
 
-/* Matches the settings group heading: a quiet title over the card. */
-.persona-settings h4 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
-}
-
 .persona-settings__card {
   gap: 0.75rem;
   padding: 0.75rem 1rem;
@@ -107,6 +95,10 @@
   cursor: pointer;
 }
 
+/* The outline already shows which one is chosen; the radio stays for keyboard and screen readers. */
+.persona-settings__avatar { position: relative; }
+.persona-settings__avatar > input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.persona-settings__avatar:has(:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
 .persona-settings__avatar[data-selected='true'] {
   border-color: var(--selected-border);
   background: var(--selected-bg);

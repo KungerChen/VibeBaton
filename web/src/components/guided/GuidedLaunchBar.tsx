@@ -1398,9 +1398,9 @@ export function GuidedLaunchBar({
         <p>
           {copy.launch.defaultLineupNotice}{' '}
           {onOpenBudget ? (
-            <button type="button" data-open-project-config className="guided-launch-bar__link" onClick={onOpenBudget}>
+            <a data-open-project-config className="guided-launch-bar__link" href="#/settings/roles?group=roles">
               {copy.launch.defaultLineupOpenConfig}
-            </button>
+            </a>
           ) : null}
         </p>
       ) : null}

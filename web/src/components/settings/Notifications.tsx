@@ -11,7 +11,9 @@ import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } fro
 import { assistantStore } from '../assistant/assistantStore';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus, useMounted } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
 const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_url', 'delivery_failed',
@@ -78,6 +80,9 @@ export function Notifications({ client, permission, requestPermission, local, on
     return () => { loadSeq.current += 1; };
   }, [client, reloadTick]);
 
+  // The groups below only exist once the settings arrive; retry a landing after that commit.
+  useEffect(() => { notifyLandingData(); }, [loadState]);
+
   async function testChannels() {
     setBusy(true); setFailed(false); setResult(null);
     try { setResult(await client.testNotifications()); }
@@ -109,8 +114,8 @@ export function Notifications({ client, permission, requestPermission, local, on
     setSaveNote('');
     setDraft((prev) => prev ? { ...prev, [key]: value } : prev);
   }
-  async function save(patch: Partial<NotificationSettings>) {
-    if (!loaded || !editable) return;
+  async function save(patch: Partial<NotificationSettings>): Promise<boolean> {
+    if (!loaded || !editable) return false;
     setSaving(true); setSaveNote('');
     try {
       const saved = await client.putNotificationSettings(patch, loaded.workspace);
@@ -123,6 +128,7 @@ export function Notifications({ client, permission, requestPermission, local, on
       });
       onToast?.(settings.quietHoursSaved, 'ok');
       onSaved?.();
+      return true;
     } catch (err) {
       let message: string = settings.quietHoursSaveFailed;
       if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_CHANGED') {
@@ -135,14 +141,16 @@ export function Notifications({ client, permission, requestPermission, local, on
       // The note sits below the form; a switch may be flipped far above it, where only a toast is in view.
       if (mounted.current && FORM_KEYS.some((key) => key in patch)) setSaveNote(message);
       else onToast?.(message, 'err');
+      return false;
     } finally { setSaving(false); }
   }
-  function saveForm() {
-    if (!loaded || !draft || !dirty) return;
+  async function saveForm(): Promise<boolean> {
+    if (!loaded || !draft || !dirty) return true;
     const patch: Partial<NotificationSettings> = {};
     for (const key of FORM_KEYS) if (draft[key] !== loaded[key]) patch[key] = draft[key];
-    void save(patch);
+    return save(patch);
   }
+  const sharedSave = useSettingsForm({ dirty, save: saveForm, discard: () => { setSaveNote(''); if (loaded) setDraft(pickForm(loaded)); } });
   const engineOff = loaded?.enabled === false;
   const switchRow = (key: SwitchKey, label: string, description?: ReactNode, blockedBy?: string) => {
     const blockedByMaster = engineOff && blockedBy !== undefined;
@@ -198,10 +206,10 @@ export function Notifications({ client, permission, requestPermission, local, on
             aria-label={settings.quietHoursTimezone} placeholder={settings.quietHoursTimezonePlaceholder}
             onChange={(e) => update('quiet_hours_timezone', e.target.value)} />
         </SettingsRow>
-        {dirty && (
+        {dirty && !sharedSave && (
           <div className="settings-item settings-item--action">
             <Button size="sm" variant="default" data-primary="true" data-quiet-hours-save
-              disabled={!editable} onClick={saveForm}>
+              disabled={!editable} onClick={() => void saveForm()}>
               {saving ? settings.quietHoursSaving : settings.quietHoursSave}
             </Button>
           </div>

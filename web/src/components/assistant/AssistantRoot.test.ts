@@ -1327,7 +1327,8 @@ describe('AssistantRoot integration', () => {
     await act(async () => { await assistantStore.send('Lower the invocation ceiling'); });
     let deliverConfig: (() => void) | undefined;
     if (saveTiming === 'before') delayNextConfigRead = new Promise<void>((resolve) => { deliverConfig = resolve; });
-    await click(find('[data-primary="true"]'));
+    // The unsaved limit keeps the settings save bar up, which has a primary of its own.
+    await click(firstButton(find('[data-card-status="pending"]'))!);
 
     expect(find('[data-card-status="executed"]')).toBeTruthy();
     expect(calls('/api/config/roles')).toHaveLength(readsBefore + 1);

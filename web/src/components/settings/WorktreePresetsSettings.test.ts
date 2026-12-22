@@ -136,7 +136,7 @@ describe('WorktreePresetsSettings', () => {
       (propsOf(sharedBox).onChange as (e: unknown) => void)({ currentTarget: { value: 'node_modules\n.venv' } });
       (propsOf(copyBox).onChange as (e: unknown) => void)({ currentTarget: { value: '.env.test, config/local.test.json' } });
     });
-    const saveBtn = find((el) => el.getAttribute('data-worktree-save') === 'true', 'save button');
+    const saveBtn = find((el) => el.hasAttribute('data-settings-save') || el.hasAttribute('data-worktree-save'), 'save button');
     await act(async () => { saveBtn.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(writes[1]).toEqual({
       shared_dirs: ['node_modules', '.venv'],

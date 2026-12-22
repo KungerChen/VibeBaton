@@ -294,58 +294,14 @@ function maskedKeyPresentation(
     : { state: 'unset', label: settings.unset };
 }
 
-function ProviderKeyPopover({
-  cardId,
-  keys,
-  locale,
-  credentials,
-  statuses,
-  onStatuses,
-}: {
-  cardId: string;
-  keys: readonly string[];
-  locale: Locale;
-  credentials: CredentialSettingsProps & { onSaved(): void };
-  statuses: CredentialStatus[];
-  onStatuses(statuses: CredentialStatus[]): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const copy = MESSAGES[locale].settings.providerCards;
-  return (
-    <>
-      <Button
-        ref={triggerRef}
-        size="xs"
-        variant="outline"
-        aria-expanded={open}
-        data-provider-key-trigger={cardId}
-        onClick={() => setOpen((current) => !current)}
-      >
-        {copy.manageKey}
-      </Button>
-      <Popover
-        open={open}
-        anchorRef={triggerRef}
-        onClose={() => setOpen(false)}
-        className="provider-card__popover"
-        data-provider-key-popover={cardId}
-      >
-        <div className="provider-card__popover-head">
-          <span className="provider-card__popover-title">{copy.apiKeyLabel}</span>
-          <Button size="xs" variant="ghost" onClick={() => setOpen(false)}>{copy.closeKeyPopover}</Button>
-        </div>
-        <CredentialRows
-          client={credentials.client}
-          onToast={credentials.onToast}
-          statuses={statuses}
-          onStatuses={onStatuses}
-          onSaved={credentials.onSaved}
-          keys={keys}
-        />
-      </Popover>
-    </>
-  );
+/** Keys are typed in one place, the key list below the tools. This brings the user to the right row with its field open. */
+function openCredential(key: string) {
+  // The blueprint setup may be mounted behind Settings with the same rows.
+  const edit = document.querySelector<HTMLElement>(`#settings-credentials [data-credential-edit="${key}"]`);
+  edit?.closest('details')?.setAttribute('open', '');
+  edit?.closest('details[data-opencode-settings]')?.setAttribute('open', '');
+  (edit ?? document.getElementById('settings-credentials'))?.scrollIntoView({ block: 'center' });
+  edit?.click();
 }
 
 function ChannelModelsPopover({
@@ -523,6 +479,12 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const cardCopy = settings.providerCards;
   const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
   const [statuses, setStatuses] = useCredentialStatuses(credentials?.client);
+  // A key saved in the list below changes which tools are ready.
+  const seenStatuses = useRef(statuses);
+  useEffect(() => {
+    if (providersOnly && seenStatuses.current && statuses !== seenStatuses.current) credentials?.onSaved();
+    seenStatuses.current = statuses;
+  }, [statuses]);
   const readOnlyRow = (key: string) => {
     const configured = present?.includes(key);
     return <SettingsRow key={key} label={<code>{key}</code>}>
@@ -537,6 +499,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const coveredProviders = new Set<string>();
   const coveredDoctorProviders = new Set<string>();
 
+  const missing = new Set(driverItems.filter(({ entry }) => entry?.status === 'missing' || entry?.status === 'prereq_missing').map(({ driver }) => driver.id));
   const driverCards = providersOnly
     ? driverItems.map(({ driver, entry, element }) => {
       const channels = channelsForDriver(driver, configuredProviders, catalogModels);
@@ -613,14 +576,9 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                 ))}
               </div>
               {credentials && statuses && managedKeys.length > 0 && (
-                <ProviderKeyPopover
-                  cardId={driver.id}
-                  keys={managedKeys}
-                  locale={locale}
-                  credentials={credentials}
-                  statuses={statuses}
-                  onStatuses={setStatuses}
-                />
+                <Button size="xs" variant="outline" data-provider-key-trigger={driver.id} onClick={() => openCredential(managedKeys[0])}>
+                  {cardCopy.manageKey}
+                </Button>
               )}
             </div>
           )}
@@ -692,14 +650,9 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
               </span>
             </div>
             {credentials && statuses && managed && (
-              <ProviderKeyPopover
-                cardId={provider}
-                keys={[envKey]}
-                locale={locale}
-                credentials={credentials}
-                statuses={statuses}
-                onStatuses={setStatuses}
-              />
+              <Button size="xs" variant="outline" data-provider-key-trigger={provider} onClick={() => openCredential(envKey)}>
+                {cardCopy.manageKey}
+              </Button>
             )}
           </div>
         )}
@@ -774,11 +727,17 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           ) : null}
           {providersOnly ? (
             <>
-              {(driverCards.length > 0 || standaloneCards.length > 0) && (
+              {(driverCards.length > missing.size || standaloneCards.length > 0) && (
                 <div className="provider-cards" data-provider-card-grid="true">
-                  {driverCards}
+                  {driverCards.filter((card) => !missing.has(card.key ?? ''))}
                   {standaloneCards}
                 </div>
+              )}
+              {missing.size > 0 && (
+                <details className="provider-tools__missing" open={driverFilter === 'needs_setup'} data-provider-missing="true">
+                  <summary>{cardCopy.notInstalled(missing.size)}</summary>
+                  <div className="provider-cards">{driverCards.filter((card) => missing.has(card.key ?? ''))}</div>
+                </details>
               )}
               {nonDriverChildren.length > 0 && (
                 <ul className="guided-setup__drivers">{nonDriverChildren}</ul>

@@ -25,7 +25,7 @@ _NEXT_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
                ("Review the changed files before you resume.", "恢复运行前先看一遍改动文件。")),
     "WAITING_HUMAN": (("Read each open decision, its reason and the work it blocks.", "逐条查看待决事项、原因和受阻的工作。"),
                       ("Check the related task diff before you decide in Studio.", "先看相关任务的改动，再到 Studio 里做决定。")),
-    "READY_FOR_FINAL_GATE": (("Review the run diff and acceptance evidence on the sign-off page.", "在签收页查看整体改动和验收证据。"),),
+    "READY_FOR_FINAL_GATE": (("Review the run diff and acceptance evidence on the sign-off page.", "在验收页查看整体改动和验收证据。"),),
     "RUNNING": (("The run is still active. Follow its progress and leave its branches and worktrees alone.", "运行仍在进行。先查看进度，不要改动它的分支和工作树。"),),
     "": (("Check the run state and recent events before you act.", "先查看运行状态和最近事件，再决定是否介入。"),),
 }

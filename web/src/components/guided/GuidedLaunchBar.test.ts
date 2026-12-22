@@ -150,10 +150,10 @@ describe('default project lineup notice', () => {
       }));
       const launch = MESSAGES[locale].guided.m3.launch;
       expect(html).toContain(launch.defaultLineupNotice);
-      const button = /<button[^>]*\sdata-open-project-config[^>]*>(.*?)<\/button>/.exec(html);
-      assert(button);
-      expect(button[0]).toContain('guided-launch-bar__link');
-      expect(button[1]).toBe(launch.defaultLineupOpenConfig);
+      const link = /<a[^>]*\sdata-open-project-config[^>]*>(.*?)<\/a>/.exec(html);
+      assert(link);
+      expect(link[0]).toContain('href="#/settings/roles?group=roles"');
+      expect(link[1]).toBe(launch.defaultLineupOpenConfig);
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -183,26 +183,6 @@ describe('default project lineup notice', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true })));
     expect(html).toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
     expect(html).not.toContain('data-open-project-config');
-  });
-
-  test('the project-config link calls onOpenBudget', async () => {
-    const onOpenBudget = vi.fn();
-    const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
-    const root = mounted as unknown as Root;
-    try {
-      await act(async () => root.render(createElement(I18nProvider, {
-        children: createElement(GuidedLaunchBar, props({ configIsDefault: true, onOpenBudget })),
-      })));
-      const link = collectElements(container, (element) => element.tagName === 'BUTTON'
-        && element.hasAttribute('data-open-project-config'))[0];
-      assert(link);
-      expect(link.textContent).toBe(MESSAGES.en.guided.m3.launch.defaultLineupOpenConfig);
-      await act(async () => link.dispatchEvent(new Event('click', { bubbles: true })));
-      expect(onOpenBudget).toHaveBeenCalledOnce();
-    } finally {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    }
   });
 });
 

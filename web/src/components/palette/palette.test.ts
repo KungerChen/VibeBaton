@@ -66,6 +66,8 @@ const EXPECTED_COMMAND_IDS = [
   'settings.assistant',
   'settings.project',
   'settings.data',
+  'settings.remote',
+  'settings.roles',
   'dock.timeline',
   'dock.terminal',
   'dock.gates',
@@ -168,9 +170,22 @@ function clickElement(target: TestElement) {
   });
 }
 
+describe('single settings', () => {
+  test.each([['主题', 'preferences'], ['安静时段', 'notifications'], ['quiet hours', 'notifications'], ['模型单价', 'roles'], ['无人值守', 'project']])(
+    '%s is found by name and opens its group', (query, section) => {
+      const handlers = makeHandlers();
+      const commands = buildPaletteCommands(makeContext({}), handlers);
+      expect(matchPaletteCommands(commands, '').some(({ group }) => group === 'settings')).toBe(false);
+      const hit = matchPaletteCommands(commands, query).find(({ group }) => group === 'settings');
+      assert(hit, `No setting for ${query}`);
+      hit.run();
+      expect(handlers.openSettings).toHaveBeenCalledExactlyOnceWith(section, expect.any(Object));
+    });
+});
+
 describe('1. Command inventory & bilingual labels', () => {
   test('declares the unique static commands in fixed order with valid groups and bilingual labels', () => {
-    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'switches', 'runs', 'terms']);
+    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms']);
     expect(PALETTE_COMMAND_DEFS).toHaveLength(EXPECTED_COMMAND_IDS.length);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
@@ -230,7 +245,7 @@ describe('2. Availability per route & mode', () => {
     const demoIds = buildPaletteCommands(
       makeContext({ serverConnected: false, followedRun: null, inLab: false, dockMounted: false }),
       handlers,
-    ).map((c) => c.id);
+    ).filter((c) => c.group !== 'settings').map((c) => c.id);
     expect(demoIds).toEqual([
       'nav.blueprint',
       'nav.lab',
@@ -240,6 +255,8 @@ describe('2. Availability per route & mode', () => {
       'settings.assistant',
       'settings.project',
       'settings.data',
+      'settings.remote',
+      'settings.roles',
       'nav.glossary',
       'switch.assistant',
     ]);
@@ -853,7 +870,8 @@ describe('8. Palette directory source scan', () => {
       makeContext({ serverConnected: true, followedRun: { runId: 'r-scan', stage: 'build' }, dockMounted: true }),
       makeHandlers(),
     );
-    for (const cmd of allCommands) {
+    // A setting is named after what it controls, but choosing it only opens its page.
+    for (const cmd of allCommands.filter(({ group }) => group !== 'settings')) {
       expect(cmd.id).not.toMatch(FORBIDDEN_ACTION_WORDS);
       expect(cmd.label.en).not.toMatch(FORBIDDEN_ACTION_WORDS);
       for (const kw of cmd.keywords) {
@@ -874,7 +892,6 @@ describe('8. Palette directory source scan', () => {
       ['../guided/LineageTimeMachine.tsx', 1],
       // Reset and shared stop confirmation. GuidedWorkbench.test exercises both stop locations.
       ['../guided/GuidedWorkbench.tsx', 2],
-      ['../settings/DataSection.tsx', 1],
       ['../settings/DesktopSettings.tsx', 1],
       ['../settings/DiagnosisDefaults.tsx', 1],
       ['../transfer/ImportTransferModal.tsx', 1],
@@ -1046,21 +1063,6 @@ describe('App navigation palette', () => {
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('true');
     await chooseAssistant();
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
-  });
-
-  test('Settings Data blocks the shortcut only while the reset confirmation is visible', async () => {
-    const { find, palette } = await mount('#/settings/data');
-    const settings = find('[data-settings-centre]');
-    const copy = MESSAGES.en.guided.m3.session;
-    const button = (label: string) => collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
-    clickElement(button(MESSAGES.en.settings.layout.draftResetButton));
-    find('[data-confirm-open="true"]', settings);
-    expect(dispatchKey(button(copy.cancel), 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
-    expect(palette()).toHaveLength(0);
-    clickElement(button(copy.cancel));
-    dispatchKey(button(MESSAGES.en.settings.layout.draftResetButton), 'k', { ctrlKey: true });
-    await settlePanel();
-    expect(palette()[0]?.open).toBe(true);
   });
 
   test('a Settings term card survives IME composition and yields to the palette shortcut', async () => {

@@ -1,7 +1,8 @@
 .remote-access {
   display: grid;
-  gap: 0.75rem;
 }
+.remote-access > .settings-item + .settings-item { border-top: 1px solid var(--border); }
+.remote-access > :is(.remote-access__note, .remote-access__warning, .remote-access__qr-card) { margin: 0 1rem 0.75rem; }
 
 .remote-access__note,
 .remote-access__warning {
@@ -92,7 +93,11 @@
 .remote-access__devices {
   display: grid;
   gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
 }
+/* An empty list is a plain line, not another box. */
+.remote-access__devices > .remote-access__note { padding: 0; border: 0; background: none; color: var(--muted-foreground); }
 
 .remote-access__devices-head {
   display: flex;

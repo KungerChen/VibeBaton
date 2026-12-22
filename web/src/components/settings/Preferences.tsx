@@ -9,7 +9,6 @@ import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { useTermLensStore, setTermLensOn, resetKnownTerms } from '../term/termStore';
-import { ScopeBadge } from './ScopeBadge';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 const expressionFields = ['tone', 'clarity', 'structure'] as const;
@@ -60,7 +59,6 @@ export function Preferences() {
   const count = locale === 'zh' ? `（${knownTermIds.length}）` : ` (${knownTermIds.length})`;
 
   return <>
-    <p className="settings-hint">{layout.deviceNote} <ScopeBadge scope="device" /></p>
     <SettingsGroup id="settings-appearance" title={layout.appearance}>
       <SettingsRow label={copy.theme} description={layout.themeHelp}>
         <span

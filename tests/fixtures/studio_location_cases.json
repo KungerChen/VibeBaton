@@ -80,9 +80,15 @@
     },
     {
       "id": "settings-preferences-advanced",
+      "route": "#/settings/data?group=advanced",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.preferences.advanced", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.preferences.advanced", "params": { "group": "advanced" } }
+    },
+    {
+      "id": "settings-preferences-advanced-moved",
       "route": "#/settings/preferences?group=advanced",
-      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.advanced", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.advanced", "params": { "group": "advanced" } }
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.preferences.advanced", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.preferences.advanced", "params": { "group": "advanced" } }
     },
     {
       "id": "settings-preferences-expression-invalid-group",
@@ -93,20 +99,8 @@
     {
       "id": "run-build-task",
       "route": "#/run/r1/build?workspace=D%3A%5CStudio+Demo&task=M1-T2",
-      "py": {
-        "page": "run.build",
-        "params": { "runId": "r1" },
-        "subs": [["run.build.task", { "task": "M1-T2" }]],
-        "workspace": "D:\\Studio Demo"
-      },
-      "ts": {
-        "view": "run",
-        "runId": "r1",
-        "stage": "build",
-        "workspacePath": "D:\\Studio Demo",
-        "location": "run.build.task",
-        "params": { "task": "M1-T2" }
-      }
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "M1-T2" }]], "workspace": "D:\\Studio Demo" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "D:\\Studio Demo", "location": "run.build.task", "params": { "task": "M1-T2" } }
     },
     {
       "id": "run-build-task-empty",
@@ -218,9 +212,15 @@
     },
     {
       "id": "settings-project-roles",
+      "route": "#/settings/roles?group=roles",
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.project.roles", "params": { "group": "roles" } }
+    },
+    {
+      "id": "settings-project-roles-moved",
       "route": "#/settings/project?group=roles",
-      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "project", "location": "settings.project.roles", "params": { "group": "roles" } }
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.project.roles", "params": { "group": "roles" } }
     },
     {
       "id": "settings-project-diagnosis",
@@ -230,9 +230,15 @@
     },
     {
       "id": "settings-data-lineups",
+      "route": "#/settings/roles?group=lineups",
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+    },
+    {
+      "id": "settings-data-lineups-moved",
       "route": "#/settings/data?group=lineups",
-      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "data", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.data.lineups", "params": { "group": "lineups" } }
     },
     {
       "id": "settings-data-cases",
@@ -241,10 +247,10 @@
       "ts": { "view": "settings", "section": "data", "location": "settings.data.cases", "params": { "group": "cases" } }
     },
     {
-      "id": "settings-data-session",
+      "id": "settings-data-session-moved",
       "route": "#/settings/data?group=session",
-      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.session", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "data", "location": "settings.data.session", "params": { "group": "session" } }
+      "py": { "page": "page.blueprint", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "blueprint" }
     },
     {
       "id": "settings-data-about",
@@ -254,9 +260,15 @@
     },
     {
       "id": "settings-data-pricing",
+      "route": "#/settings/roles?dialog=pricing",
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+    },
+    {
+      "id": "settings-data-pricing-moved",
       "route": "#/settings/data?dialog=pricing",
-      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "data", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "roles", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
     },
     {
       "id": "run-build-overview",
@@ -851,6 +863,48 @@
       "route": "#/run/r1/signoff?section=unknown",
       "py": { "error": "Invalid Studio route" },
       "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "settings-notifications-engine-alerts",
+      "route": "#/settings/notifications?group=engine-alerts",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.engine-alerts", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.engine-alerts", "params": { "group": "engine-alerts" } }
+    },
+    {
+      "id": "settings-notifications-alert-events",
+      "route": "#/settings/notifications?group=alert-events",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.alert-events", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.alert-events", "params": { "group": "alert-events" } }
+    },
+    {
+      "id": "settings-notifications-quiet-hours",
+      "route": "#/settings/notifications?group=quiet-hours",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.quiet-hours", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.quiet-hours", "params": { "group": "quiet-hours" } }
+    },
+    {
+      "id": "settings-project-worktree-presets",
+      "route": "#/settings/project?group=worktree-presets",
+      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.worktree-presets", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "project", "location": "settings.project.worktree-presets", "params": { "group": "worktree-presets" } }
+    },
+    {
+      "id": "settings-data-desktop",
+      "route": "#/settings/data?group=desktop",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.desktop", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.desktop", "params": { "group": "desktop" } }
+    },
+    {
+      "id": "settings-remote",
+      "route": "#/settings/remote",
+      "py": { "page": "settings.remote", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "remote" }
+    },
+    {
+      "id": "settings-roles",
+      "route": "#/settings/roles",
+      "py": { "page": "settings.roles", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "roles" }
     }
   ]
 }

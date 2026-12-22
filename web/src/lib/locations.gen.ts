@@ -59,24 +59,16 @@ const LOCATION_ROWS: readonly LocationRow[] = [
   {
     "id": "settings.preferences",
     "kind": "page",
-    "label_zh": "偏好设置",
+    "label_zh": "偏好",
     "label_en": "Preferences",
     "route": {"path": "/settings/preferences", "query": {}},
     "requires": []
   },
   {
-    "id": "settings.notifications",
-    "kind": "page",
-    "label_zh": "通知",
-    "label_en": "Notifications",
-    "route": {"path": "/settings/notifications", "query": {}},
-    "requires": []
-  },
-  {
     "id": "settings.providers",
     "kind": "page",
-    "label_zh": "模型服务商",
-    "label_en": "Providers",
+    "label_zh": "AI 工具与密钥",
+    "label_en": "AI tools and keys",
     "route": {"path": "/settings/providers", "query": {}},
     "requires": []
   },
@@ -89,19 +81,43 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": []
   },
   {
-    "id": "settings.project",
+    "id": "settings.remote",
     "kind": "page",
-    "label_zh": "项目默认",
-    "label_en": "Project",
-    "route": {"path": "/settings/project", "query": {}},
+    "label_zh": "手机与远程",
+    "label_en": "Phone and remote",
+    "route": {"path": "/settings/remote", "query": {}},
     "requires": []
   },
   {
     "id": "settings.data",
     "kind": "page",
-    "label_zh": "数据",
-    "label_en": "Data",
+    "label_zh": "系统",
+    "label_en": "System",
     "route": {"path": "/settings/data", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.project",
+    "kind": "page",
+    "label_zh": "运行策略",
+    "label_en": "Run policy",
+    "route": {"path": "/settings/project", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.roles",
+    "kind": "page",
+    "label_zh": "角色与阵容",
+    "label_en": "Roles and lineups",
+    "route": {"path": "/settings/roles", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications",
+    "kind": "page",
+    "label_zh": "通知",
+    "label_en": "Notifications",
+    "route": {"path": "/settings/notifications", "query": {}},
     "requires": []
   },
   {
@@ -157,21 +173,39 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": []
   },
   {
-    "id": "settings.preferences.advanced",
-    "parent": "settings.preferences",
-    "kind": "group",
-    "label_zh": "高级",
-    "label_en": "Advanced",
-    "route": {"path": "/settings/preferences", "query": {"group": "advanced"}},
-    "requires": ["local"]
-  },
-  {
     "id": "settings.notifications.permission",
     "parent": "settings.notifications",
     "kind": "group",
     "label_zh": "通知权限",
     "label_en": "Notification permission",
     "route": {"path": "/settings/notifications", "query": {"group": "permission"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.engine-alerts",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "提醒方式",
+    "label_en": "How to alert",
+    "route": {"path": "/settings/notifications", "query": {"group": "engine-alerts"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.alert-events",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "提醒哪些事",
+    "label_en": "What to alert about",
+    "route": {"path": "/settings/notifications", "query": {"group": "alert-events"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.quiet-hours",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "安静时段",
+    "label_en": "Quiet hours",
+    "route": {"path": "/settings/notifications", "query": {"group": "quiet-hours"}},
     "requires": []
   },
   {
@@ -223,18 +257,9 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "id": "settings.project.run-policy",
     "parent": "settings.project",
     "kind": "group",
-    "label_zh": "运行策略",
-    "label_en": "Run policy",
+    "label_zh": "预算与审批",
+    "label_en": "Budget and approvals",
     "route": {"path": "/settings/project", "query": {"group": "run-policy"}},
-    "requires": ["local"]
-  },
-  {
-    "id": "settings.project.roles",
-    "parent": "settings.project",
-    "kind": "group",
-    "label_zh": "角色与模型",
-    "label_en": "Roles and models",
-    "route": {"path": "/settings/project", "query": {"group": "roles"}},
     "requires": ["local"]
   },
   {
@@ -247,12 +272,48 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": ["local"]
   },
   {
+    "id": "settings.project.worktree-presets",
+    "parent": "settings.project",
+    "kind": "group",
+    "label_zh": "任务工作树预置",
+    "label_en": "Task worktree presets",
+    "route": {"path": "/settings/project", "query": {"group": "worktree-presets"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.roles",
+    "parent": "settings.roles",
+    "kind": "group",
+    "label_zh": "角色与模型",
+    "label_en": "Roles and models",
+    "route": {"path": "/settings/roles", "query": {"group": "roles"}},
+    "requires": ["local"]
+  },
+  {
     "id": "settings.data.lineups",
-    "parent": "settings.data",
+    "parent": "settings.roles",
     "kind": "group",
     "label_zh": "已保存的阵容",
     "label_en": "Saved lineups",
-    "route": {"path": "/settings/data", "query": {"group": "lineups"}},
+    "route": {"path": "/settings/roles", "query": {"group": "lineups"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.data.pricing",
+    "parent": "settings.roles",
+    "kind": "dialog",
+    "label_zh": "模型单价",
+    "label_en": "Model pricing",
+    "route": {"path": "/settings/roles", "query": {"dialog": "pricing"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.data.desktop",
+    "parent": "settings.data",
+    "kind": "group",
+    "label_zh": "桌面启动与服务",
+    "label_en": "Desktop launch and service",
+    "route": {"path": "/settings/data", "query": {"group": "desktop"}},
     "requires": ["local"]
   },
   {
@@ -265,13 +326,13 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": []
   },
   {
-    "id": "settings.data.session",
+    "id": "settings.preferences.advanced",
     "parent": "settings.data",
     "kind": "group",
-    "label_zh": "会话",
-    "label_en": "Session",
-    "route": {"path": "/settings/data", "query": {"group": "session"}},
-    "requires": []
+    "label_zh": "开发选项",
+    "label_en": "Developer options",
+    "route": {"path": "/settings/data", "query": {"group": "advanced"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.data.about",
@@ -281,15 +342,6 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "label_en": "About",
     "route": {"path": "/settings/data", "query": {"group": "about"}},
     "requires": []
-  },
-  {
-    "id": "settings.data.pricing",
-    "parent": "settings.data",
-    "kind": "dialog",
-    "label_zh": "模型单价",
-    "label_en": "Model pricing",
-    "route": {"path": "/settings/data", "query": {"dialog": "pricing"}},
-    "requires": ["local"]
   },
   {
     "id": "run.build.overview",
@@ -606,16 +658,6 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "kind": "dialog",
     "label_zh": "重置蓝图确认",
     "label_en": "Confirm blueprint reset",
-    "route": null,
-    "requires": [],
-    "assistant": "never"
-  },
-  {
-    "id": "settings.data.reset-confirm",
-    "parent": "settings.data",
-    "kind": "dialog",
-    "label_zh": "重置草稿确认",
-    "label_en": "Confirm draft reset",
     "route": null,
     "requires": [],
     "assistant": "never"
@@ -978,3 +1020,12 @@ export const LOCATION_TERM_IDS: readonly string[] = [
   "deadlock",
   "quota-exceeded"
 ];
+
+/** Addresses that moved to another page, old to new. */
+export const MOVED_ADDRESSES: Readonly<Record<string, string>> = {
+  "/settings/project?group=roles": "/settings/roles?group=roles",
+  "/settings/data?group=lineups": "/settings/roles?group=lineups",
+  "/settings/data?dialog=pricing": "/settings/roles?dialog=pricing",
+  "/settings/preferences?group=advanced": "/settings/data?group=advanced",
+  "/settings/data?group=session": "/blueprint"
+};

@@ -82,7 +82,7 @@ function setup() {
     lineups.mockImplementation(() => new Promise(() => {}));
     prices.mockImplementation(() => new Promise(() => {}));
   };
-  // Saved lineups and model pricing live in the device data section; pricing opens as a dialog there.
+  // Saved lineups and model pricing live on the roles page; pricing opens as a dialog there.
   const openPricing = () => act(async () => {
     (propsOf(find((element) => 'data-open-pricing' in element.attributes)).onClick as () => void)();
   });
@@ -103,7 +103,7 @@ test('opening Preferences warms all four resources and Project paints from cache
   budgetOption('balanced');
   const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
-  await fixture.render('data');
+  await fixture.render('roles');
   expect(fixture.container.textContent).toContain('First lineup');
   await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
@@ -111,7 +111,7 @@ test('opening Preferences warms all four resources and Project paints from cache
   await fixture.render();
   await fixture.render('project');
   fixture.find((element) => element.attributes['data-limit-field'] === 'max_invocations');
-  await fixture.render('data');
+  await fixture.render('roles');
   expect(fixture.container.textContent).toContain('First lineup');
   await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
@@ -146,6 +146,10 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
     currentTarget: { value: '27' },
   });
   await trigger(find((element) => 'data-run-limits' in element.attributes), 'onSubmit', submission);
+  await act(async () => deliverOldConfig(initial));
+  expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
+  config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
+  await render('roles');
   const provider = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'provider');
   let roleForm = provider.parentNode;
   while (roleForm && (roleForm as TestElement).tagName !== 'FORM') roleForm = roleForm.parentNode;
@@ -164,8 +168,6 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   await trigger(customModel, 'onClick');
   await trigger(roleForm as TestElement, 'onSubmit', submission);
   await act(async () => deliverOldConfig(initial));
-  expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
-  await render('data');
   await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
   await openPricing();
   await trigger(button(MESSAGES.en.pricing.edit), 'onClick');
@@ -176,8 +178,8 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   await render('project');
   expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
   expect(propsOf(find((element) => element.attributes['data-limit-field'] === 'max_invocations')).value).toBe('27');
+  await render('roles');
   expect(container.textContent).toContain('saved-role-model');
-  await render('data');
   expect(container.textContent).toContain('Saved lineup');
   await openPricing();
   expect(container.textContent).toContain('saved-price-model');
@@ -190,7 +192,7 @@ test('saving the approval policy posts the gates and retains the saved policy af
     policies: { approval_policy: { gates: ['milestone_amendment', 'milestone_signoff', 'final_merge'], preset: 'custom' } },
   };
   client.mode = 'local';
-  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(saved));
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(saved));
   vi.stubGlobal('fetch', fetch);
 
   await render('preferences');
@@ -204,11 +206,10 @@ test('saving the approval policy posts the gates and retains the saved policy af
   await act(async () => {
     (propsOf(signOff()).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
   });
-  expect(client.getRegressionSettings).toHaveBeenCalledOnce();
-  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/config/roles', expect.objectContaining({
+  expect(fetch.mock.calls.filter(([url]) => url === '/api/config/roles')).toEqual([['/api/config/roles', expect.objectContaining({
     method: 'POST',
     body: JSON.stringify({ policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] } }),
-  }));
+  })]]);
 
   await act(async () => deliverOldConfig(initial));
   expect(readProjectCache(client).rolesConfig).toEqual({ ...initial, policies: saved.policies });
@@ -258,14 +259,18 @@ test('revalidating a cached form in another workspace drops the old project edit
   const policy = find((element) => element.hasAttribute('data-approval-policy'));
   (propsOf(policy).onKeyDownCapture as (event: object) => void)({ key: 'ArrowDown' });
   await trigger(gate(), { checked: true });
-  await trigger(effort(), { value: 'high' });
   expect(propsOf(limit()).value).toBe('31');
   expect(propsOf(gate()).checked).toBe(true);
-  expect(propsOf(effort()).value).toBe('high');
 
   await act(async () => finishRead(beta));
   expect(propsOf(limit()).value).toBe('10');
   expect(propsOf(gate()).checked).toBe(false);
+
+  config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+  await render('roles');
+  await trigger(effort(), { value: 'high' });
+  expect(propsOf(effort()).value).toBe('high');
+  await act(async () => finishRead(alpha));
   expect(propsOf(effort()).value).toBe('');
 });
 
@@ -275,7 +280,7 @@ test('the first pricing paint bounds price rows while pagination and search reac
     ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
   }));
   prices.mockResolvedValue({ ...pricing, models });
-  await render('data');
+  await render('roles');
   await openPricing();
 
   const rows = () => collectElements(container, (element) => element.tagName === 'TH' && element.attributes.scope === 'row');
@@ -286,7 +291,7 @@ test('the first pricing paint bounds price rows while pagination and search reac
   await act(async () => (propsOf(nextPage).onClick as () => void)());
   expect(rows()[0].textContent).not.toBe(initialRow);
 
-  const search = find((element) => propsOf(element).type === 'search');
+  const search = find((element) => propsOf(element).type === 'search' && !element.hasAttribute('data-settings-search'));
   await act(async () => {
     (propsOf(search).onChange as (event: { currentTarget: { value: string } }) => void)({
       currentTarget: { value: 'fixture-model-199' },

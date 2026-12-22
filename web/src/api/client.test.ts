@@ -177,7 +177,7 @@ test('init erases the desktop code before exchanging it and probing health', asy
 });
 
 test.each([false, true])('settings startup exchanges the code before health and preserves the group (StrictMode=%s)', async (strict) => {
-  const clean = 'http://localhost/?lang=zh#/settings/data?group=lineups';
+  const clean = 'http://localhost/?lang=zh#/settings/roles?group=lineups';
   const location = new URL(clean + '&desktop=abc');
   const state = { settingsBase: '#/lab' };
   const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
@@ -211,7 +211,7 @@ test.each([false, true])('settings startup exchanges the code before health and 
     expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
     expect(location.href).toBe(clean);
     expect(routes[0]).toEqual({
-      view: 'settings', section: 'data', location: 'settings.data.lineups', params: { group: 'lineups' },
+      view: 'settings', section: 'roles', location: 'settings.data.lineups', params: { group: 'lineups' },
     });
 
     const laterFetch = healthyFetch();

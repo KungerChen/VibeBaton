@@ -19,6 +19,7 @@ import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { SettingsGroup, SettingsLoadState, SettingsRow, SettingsSwitchRow, useKeepFocus, useSettledChoice } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 import { invalidateProjectModelCatalog, invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
@@ -33,6 +34,8 @@ export interface ProjectDefaultsProps {
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
+  /** Settings splits these over two pages; leave it out to show both. */
+  part?: 'policy' | 'roles';
 }
 
 const profiles: readonly BudgetProfile[] = ['eco', 'balanced', 'max_quality'];
@@ -86,7 +89,7 @@ function roleUpgrade(
   return null;
 }
 
-export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
+export function ProjectDefaults({ part, locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
   const messages = MESSAGES[locale];
@@ -128,6 +131,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const customized = unattended && (!unattended.confirm_node_budget || unattended.use_recommended_limits
     || (policyGates && derivePreset(policyGates) !== 'smart_guard'));
   const queue = useRef(Promise.resolve());
+  const last = useRef<Promise<boolean> | null>(null);
   const seenDefaultsVersion = useRef(defaultsVersion);
 
   const loadConfig = useEffectEvent((updated: RolesConfigResponse) => {
@@ -212,20 +216,23 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   }
 
   /** Runs one save after another, in the order they were made. */
-  function save(key: string, write: () => Promise<void>): Promise<void> {
+  function save(key: string, write: () => Promise<void>): Promise<boolean> {
     setSaving(key);
     const turn = queue.current.then(async () => {
       setSaving(key);
       try {
         await write();
         onSaved?.();
+        return true;
       } catch (error) {
         onToast(error instanceof Error ? error.message : String(error), 'err');
+        return false;
       } finally {
-        if (queue.current === turn) setSaving(null);
+        if (last.current === turn) setSaving(null);
       }
     });
-    queue.current = turn;
+    queue.current = turn.then(() => {});
+    last.current = turn;
     return turn;
   }
 
@@ -266,6 +273,84 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     }));
   }
 
+  /** Saves the limits that were edited; false when one of them is not a number. */
+  async function saveLimits(): Promise<boolean> {
+    if (!hasEditedLimits) return true;
+    const parsed: Partial<RunLimits> = {};
+    for (const key of limitKeys) {
+      const edit = editedLimits[key];
+      if (edit === undefined) continue;
+      const value = edit.trim();
+      if (!value) {
+        parsed[key] = 0;
+        continue;
+      }
+      if (key === 'max_invocations') {
+        const numeric = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(numeric)) {
+          setLimitsError(limitsCopy.invalidWhole(limitsCopy.fields[key]));
+          return false;
+        }
+        parsed[key] = numeric;
+        continue;
+      }
+      const numeric = Number(value);
+      if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(numeric)) {
+        setLimitsError(limitsCopy.invalidNumber(limitsCopy.fields[key]));
+        return false;
+      }
+      parsed[key] = numeric;
+    }
+    setLimitsError(null);
+    return save('limits', async () => {
+      // Bind the save to the project the form was read from (absent on older servers).
+      const result = workspace
+        ? await client.updateRunLimits(parsed, workspace)
+        : await client.updateRunLimits(parsed);
+      applyConfig((current) => ({ ...current, limits: result.limits }));
+      setEditedLimits({});
+      onToast(limitsCopy.saved, 'ok');
+    });
+  }
+
+  async function saveRole(role: string): Promise<boolean> {
+    const saved = config?.roles[role];
+    const edits = editedRoles[role];
+    if (!saved || !edits) return true;
+    const draft = { ...saved, ...edits };
+    const parsed = parseRoleSpec(draft.model, draft.provider);
+    if (!parsed.model.trim()) return false;
+    const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
+    const model = modelWithEffort(parsed.model, effort, parsed.speed);
+    return save(role, async () => {
+      const result = await client.updateRole(
+        role, { ...(edits.provider && { provider: edits.provider }), model }, workspace,
+      );
+      applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
+      setEditedRoles((current) => {
+        const next = { ...current };
+        delete next[role];
+        return next;
+      });
+      onToast(messages.toasts.savedRole(role, result.model), 'ok');
+    });
+  }
+
+  const changedRoles = Object.entries(editedRoles).filter(([role, edits]) => {
+    const saved = config?.roles[role];
+    return saved && ((edits.provider ?? saved.provider) !== saved.provider || (edits.model ?? saved.model) !== saved.model);
+  });
+  const sharedSave = useSettingsForm({
+    dirty: hasEditedLimits || changedRoles.length > 0,
+    blocked: changedRoles.some(([, { model }]) => model !== undefined && !parseRoleSpec(model, '').model.trim()),
+    save: async () => {
+      let ok = await saveLimits();
+      for (const [role] of changedRoles) ok = await saveRole(role) && ok;
+      return ok;
+    },
+    discard: () => { setEditedLimits({}); setLimitsError(null); setEditedRoles({}); },
+  });
+
   function catalogSpec(entry: ModelCatalogEntry, provider: string, effort: string, speed = ''): string {
     const options = effortOptionsFor(entry, provider, catalog.efforts);
     const fallback = entry.provider_defaults?.[provider] || entry.default_effort;
@@ -292,14 +377,15 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   return (
     <>
       {!config && (
-        <SettingsGroup id="settings-run-policy" loading={!failed} title={layout.runPolicy} scope="project">
+        <SettingsGroup id={part === 'roles' ? 'settings-roles' : 'settings-run-policy'} loading={!failed}
+          title={part === 'roles' ? layout.rolesAndModels : layout.runPolicy} scope="project">
           <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
         </SettingsGroup>
       )}
       {config && (
         <fieldset className="settings-fieldset" disabled={locked}>
           <legend className="sr-only">{copy.title}</legend>
-          <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
+          {part !== 'roles' && <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
             <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
               <span {...budgetChoice.groupProps}>
               <Segmented
@@ -329,7 +415,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     label={<>{label} {key === 'enabled' && customized && (
                       <span role="status" className="approval-policy-picker__badge">{policyCopy.presets.custom}</span>
                     )}</>}
-                    description={key === 'enabled' && unattendedCopy.description}
+                    description={key === 'enabled' ? unattendedCopy.description : !unattended.enabled && unattendedCopy.needsUnattended}
                     checked={unattended[key]}
                     disabled={locked || (key !== 'enabled' && !unattended.enabled)}
                     onCheckedChange={(checked) => void save('unattended', async () => {
@@ -362,42 +448,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               </summary>
               <form data-run-limits className="grid min-w-0 gap-3 pt-3" onSubmit={(event) => {
                 event.preventDefault();
-                if (!hasEditedLimits) return;
-                const parsed: Partial<RunLimits> = {};
-                for (const key of limitKeys) {
-                  const edit = editedLimits[key];
-                  if (edit === undefined) continue;
-                  const value = edit.trim();
-                  if (!value) {
-                    parsed[key] = 0;
-                    continue;
-                  }
-                  if (key === 'max_invocations') {
-                    const numeric = Number(value);
-                    if (!/^\d+$/.test(value) || !Number.isSafeInteger(numeric)) {
-                      setLimitsError(limitsCopy.invalidWhole(limitsCopy.fields[key]));
-                      return;
-                    }
-                    parsed[key] = numeric;
-                    continue;
-                  }
-                  const numeric = Number(value);
-                  if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(numeric)) {
-                    setLimitsError(limitsCopy.invalidNumber(limitsCopy.fields[key]));
-                    return;
-                  }
-                  parsed[key] = numeric;
-                }
-                setLimitsError(null);
-                void save('limits', async () => {
-                  // Bind the save to the project the form was read from (absent on older servers).
-                  const result = config.workspace
-                    ? await client.updateRunLimits(parsed, config.workspace)
-                    : await client.updateRunLimits(parsed);
-                  applyConfig((current) => ({ ...current, limits: result.limits }));
-                  setEditedLimits({});
-                  onToast(limitsCopy.saved, 'ok');
-                });
+                void saveLimits();
               }}>
                 <div className="grid min-w-0 gap-3 sm:grid-cols-3">
                 {limitKeys.map((key) => (
@@ -421,7 +472,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 </div>
                 <p className="settings-item__description">{limitsCopy.costHint}</p>
                 {limitsError ? <p role="alert">{limitsError}</p> : null}
-                {(hasEditedLimits || saving === 'limits') && (
+                {!sharedSave && (hasEditedLimits || saving === 'limits') && (
                   <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
                     {saving === 'limits' ? copy.saving : limitsCopy.save}
                   </Button>
@@ -429,10 +480,10 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               </form>
               </details>
             ) : null}
-          </SettingsGroup>
-          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
+          </SettingsGroup>}
+          {part !== 'policy' && <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
             {typeof client.syncModelCatalog === 'function' ? (
-              <div className="settings-item settings-role flex items-center justify-end pb-1">
+              <SettingsRow label={layout.modelList} description={layout.modelListHelp}>
                 <Button
                   type="button"
                   size="sm"
@@ -463,7 +514,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 >
                   {saving === 'syncModels' ? messages.guided.setup.syncingModels : messages.guided.setup.syncModels}
                 </Button>
-              </div>
+              </SettingsRow>
             ) : null}
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
@@ -512,21 +563,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    if (!edits || !parsed.model.trim()) return;
-                    const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
-                    const model = modelWithEffort(parsed.model, effort, parsed.speed);
-                    void save(role, async () => {
-                      const result = await client.updateRole(
-                        role, { ...(edits.provider && { provider: edits.provider }), model }, workspace,
-                      );
-                      applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
-                      setEditedRoles((current) => {
-                        const next = { ...current };
-                        delete next[role];
-                        return next;
-                      });
-                      onToast(messages.toasts.savedRole(role, result.model), 'ok');
-                    });
+                    void saveRole(role);
                   }}>
                   <div className="flex min-h-8 items-center justify-between gap-2">
                     <button type="button" className="settings-role__toggle" aria-expanded={expanded} aria-controls={fieldsId}
@@ -534,7 +571,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       <span className="text-sm font-medium text-text-strong">{roleLabel}</span>
                       <span className="settings-role__summary" data-role-summary={role}>{summary}</span>
                     </button>
-                    {(edits || saving === role) && (
+                    {!sharedSave && (edits || saving === role) && (
                       <Button type="submit" variant="outline" size="sm" disabled={!edits || !parsed.model.trim()}>
                         {saving === role ? copy.saving : copy.save}
                       </Button>
@@ -663,7 +700,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 </form>
               );
             })}
-          </SettingsGroup>
+          </SettingsGroup>}
         </fieldset>
       )}
     </>

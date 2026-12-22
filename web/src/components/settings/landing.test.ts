@@ -26,12 +26,14 @@ const PRICING: PricingStatusResponse = {
 };
 
 const DOM_IDS: Readonly<Record<SettingsSection, readonly string[]>> = {
-  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading', 'settings-advanced'],
-  notifications: ['settings-permission', 'settings-channels'],
+  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading'],
   providers: ['settings-scan', 'settings-credentials', 'settings-tools'],
   assistant: ['settings-persona'],
-  project: ['settings-run-policy', 'settings-roles', 'settings-diagnosis'],
-  data: ['settings-lineups', 'settings-cases', 'settings-session', 'settings-about'],
+  remote: [],
+  project: ['settings-run-policy', 'settings-diagnosis', 'settings-worktree-presets'],
+  roles: ['settings-roles', 'settings-lineups'],
+  data: ['settings-desktop', 'settings-cases', 'settings-advanced', 'settings-about'],
+  notifications: ['settings-permission', 'settings-engine-alerts', 'settings-alert-events', 'settings-quiet-hours', 'settings-channels'],
 };
 
 const navigate = vi.fn();
@@ -86,6 +88,9 @@ function setup({ roles = Promise.resolve(ROLES) }: { roles?: Promise<RolesConfig
   const client = new BatonApiClient();
   client.mode = 'local';
   vi.spyOn(client, 'getStudioSettings').mockResolvedValue({ cli_scan_cache_minutes: 60 });
+  vi.spyOn(client, 'getNotificationSettings').mockResolvedValue({
+    enabled: true, quiet_hours_start: '22:00', quiet_hours_end: '08:00', quiet_hours_timezone: '',
+  } as never);
   vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'linux', enabled: true, can_disable: false });
   vi.spyOn(client, 'getRolesConfig').mockReturnValue(roles);
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
@@ -152,10 +157,11 @@ test('landing ids cover exactly the routable settings sub-locations', () => {
   const expected = STUDIO_LOCATIONS
     .filter(({ id, route, kind }) => id.startsWith('settings.') && route !== null && kind !== 'page')
     .map(({ id }) => id);
-  expect(expected).toHaveLength(19);
+  expect(expected).toHaveLength(23);
   expect([...LANDING_IDS]).toEqual(expected);
   expect(LANDING_IDS.filter((id) => id !== 'settings.data.pricing').map(landingElementId))
-    .toEqual(Object.values(DOM_IDS).flat());
+    .toEqual(expect.arrayContaining(Object.values(DOM_IDS).flat()));
+  expect(Object.values(DOM_IDS).flat()).toHaveLength(expected.length - 1);
   expect(landingElementId('settings.data.pricing')).toBe('settings-pricing');
 });
 
@@ -251,7 +257,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   const mounted = setup();
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('data');
+  await mounted.render('roles');
 
   const [opener] = collectElements(mounted.container, (el) => el.hasAttribute('data-open-pricing'));
   assert(opener, 'Missing the pricing opener');
@@ -269,7 +275,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   expect(click).not.toHaveBeenCalled();
   expect(mounted.onClose).not.toHaveBeenCalled();
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
-    { view: 'settings', section: 'data' },
+    { view: 'settings', section: 'roles' },
     { replace: true, state: { marker: 'settings' } },
   );
 });

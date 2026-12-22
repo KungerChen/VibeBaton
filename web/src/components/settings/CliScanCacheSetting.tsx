@@ -1,11 +1,12 @@
 import './CliScanCacheSetting.css';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
 export interface CliScanCacheSettingProps {
   client: Pick<BatonApiClient, 'getStudioSettings' | 'updateStudioSettings'>;
@@ -15,7 +16,7 @@ export interface CliScanCacheSettingProps {
 const MAX_MINUTES = 1440;
 
 /** How long Studio reuses a CLI scan. The server applies it, so it is stored on this device, not in the browser. */
-export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProps) {
+export function CliScanCacheSetting({ client, onToast, children }: CliScanCacheSettingProps & { children?: ReactNode }) {
   const { messages } = useI18n();
   const copy = messages.settings.cliScanCache;
   const id = useId();
@@ -46,25 +47,32 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
   // The group reports loading until its value arrives or fails; retry a landing after that commit.
   useEffect(() => { notifyLandingData(); }, [saved, failed]);
 
-  async function save() {
-    if (!valid || saving) return;
+  async function save(): Promise<boolean> {
+    if (!valid || saving) return false;
     setSaving(true);
     try {
       const result = await client.updateStudioSettings({ cli_scan_cache_minutes: value });
       setSaved(result.cli_scan_cache_minutes);
       setDraft(String(result.cli_scan_cache_minutes));
       onToast(copy.saved, 'ok');
+      return true;
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), 'err');
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
+  const sharedSave = useSettingsForm({
+    dirty: saved !== null && value !== saved, blocked: !valid, save, discard: () => setDraft(String(saved)),
+  });
+
   if (saved === null) {
     return (
       <SettingsGroup id="settings-scan" loading={!failed} title={messages.settings.layout.scanGroup} scope="device">
         <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
+        {children}
       </SettingsGroup>
     );
   }
@@ -75,11 +83,12 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
           description={<>{copy.help}{!valid && <span role="alert" className="settings-field-error"> {copy.invalid}</span>}</>}>
           <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
             aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
-          {(value !== saved || saving) && (
+          {!sharedSave && (value !== saved || saving) && (
             <Button type="submit" variant="outline" size="sm" disabled={!valid || saving}>{copy.save}</Button>
           )}
         </SettingsRow>
       </form>
+      {children}
     </SettingsGroup>
   );
 }

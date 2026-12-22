@@ -42,7 +42,7 @@ test.each([
   ['local', 'onOpenExpressionStyle', '?group=expression', 'settings-expression'],
   ['local', 'onOpenProviders', '?group=tools', 'settings-tools'],
   ['local', 'onOpenBudget', '?group=run-policy', 'settings-run-policy'],
-  ['demo', 'onOpenPricing', '', 'settings-cases'],
+  ['demo', 'onOpenPricing', '', null],
 ] as const)('%s %s opens the settings target and preserves Back', async (mode, action, query, id) => {
   const document = new TestDocument();
   const container = document.createElement('div');
@@ -78,7 +78,7 @@ test.each([
   try {
     await act(async () => root.render(createElement(App)));
     const path = '#/settings/' + (action === 'onOpenExpressionStyle' ? 'preferences'
-      : action === 'onOpenProviders' ? 'providers' : action === 'onOpenBudget' ? 'project' : 'data');
+      : action === 'onOpenProviders' ? 'providers' : action === 'onOpenBudget' ? 'project' : 'roles');
     const props = vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
     expect(props.apiMode).toBe(mode);
     await act(async () => {
@@ -87,16 +87,21 @@ test.each([
       expect(location.hash).toBe(path + query);
     });
     await act(async () => { await vi.dynamicImportSettled(); });
-    const target = getElementById(id);
-    assert(target);
-    if (mode === 'local') expect(target.getAttribute('data-location-highlight')).toBe('true');
-    else expect(getElementById('settings-pricing')).toBeNull();
-    if (query === '?dialog=pricing') expect(target.className).toContain('pricing-modal');
+    if (id) {
+      const target = getElementById(id);
+      assert(target);
+      expect(target.getAttribute('data-location-highlight')).toBe('true');
+      if (query === '?dialog=pricing') expect(target.className).toContain('pricing-modal');
+    } else {
+      // Without a local server the page only says what it needs.
+      expect(container.textContent).toContain(MESSAGES.zh.settings.localOnly);
+      expect(getElementById('settings-pricing')).toBeNull();
+    }
     expect(location.hash).toBe(path);
     expect(vi.mocked(GuidedWorkbench).mock.lastCall?.[0].active).toBe(false);
     await act(async () => history.back());
     expect(location.hash).toBe('#/blueprint');
-    expect(getElementById(id)).toBeNull();
+    if (id) expect(getElementById(id)).toBeNull();
   } finally {
     await act(async () => root.unmount());
     vi.mocked(GuidedWorkbench).mockClear();

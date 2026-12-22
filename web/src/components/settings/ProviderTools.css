@@ -300,3 +300,6 @@
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
 }
+
+.provider-tools__missing > summary { padding: 0.5rem 0.25rem; color: var(--muted-foreground); cursor: pointer; }
+.provider-tools__missing > .provider-cards { margin-top: 0.5rem; }

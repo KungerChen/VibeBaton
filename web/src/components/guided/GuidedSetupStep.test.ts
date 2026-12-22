@@ -348,7 +348,7 @@ describe('GuidedDriverRow', () => {
       needsApiKey: 'GEMINI_API_KEY',
     });
     expect(html).toContain('GEMINI_API_KEY');
-    expect(html).toContain('Settings &gt; Tools &amp; services');
+    expect(html).toContain('Settings &gt; AI tools and keys');
     expect(html).not.toContain('type="password"');
   });
 });

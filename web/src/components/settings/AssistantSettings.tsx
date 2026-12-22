@@ -21,6 +21,7 @@ import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiS
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
 import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 import { formatDshChannelLabel, formatProviderDisplay, isDshProvider } from '../../i18n/presets';
 
 type Mode = AssistantConfig['mode'];
@@ -677,15 +678,17 @@ export function AssistantSettings({
     }
   }
 
-  async function handleSave() {
-    if (!draft || busy) return;
+  async function handleSave(): Promise<boolean> {
+    if (!draft || busy) return false;
     setBusy('save');
     setError('');
     try {
       const saved = await persist();
       if (saved) onToast?.(settings.saved, 'ok');
+      return saved !== null;
     } catch (cause) {
       fail(cause);
+      return false;
     } finally {
       setBusy(null);
     }
@@ -719,12 +722,45 @@ export function AssistantSettings({
     }
   }
 
+  const effectiveSnapshot = (source: Draft, saved: AssistantConfig, ignoreAutoCw: boolean, ignoreAutoSource: boolean) => ({
+    mode: source.mode,
+    showThinking: source.showThinking,
+    advanced: ignoreAutoCw
+      ? { ...source.advanced, contextWindow: String(saved.advanced.context_window_tokens) }
+      : source.advanced,
+    ...(source.mode === 'cli' ? { cli: source.cli } : {}),
+    ...(source.mode === 'api'
+      ? { api: ignoreAutoSource ? fromConfig(saved).api : source.api, headers: source.headers }
+      : {}),
+  });
+  const ignoreAutoCw = !contextWindowEdited.current
+    && config?.advanced.context_window_tokens === DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const dirty = keyDirty || (draft !== null && config !== null && JSON.stringify(
+    effectiveSnapshot(draft, config, ignoreAutoCw, autoSourceSelected.current),
+  ) !== JSON.stringify(effectiveSnapshot(fromConfig(config), config, false, false)));
+  const problems = draft ? advancedProblems(draft.advanced, settings) : {};
+  const problemCount = Object.keys(problems).length;
+  const sharedSave = useSettingsForm({
+    dirty, blocked: problemCount > 0, save: handleSave,
+    discard: () => {
+      if (!config) return;
+      editEpoch.current += 1;
+      setDraft(fromConfig(config));
+      contextWindowEdited.current = false;
+      autoSourceSelected.current = false;
+      setKeyDraft('');
+      setKeyEditing(false);
+      setKeyDirty(false);
+      setError('');
+    },
+  });
+
   const scope = <ScopeBadge scope="device" />;
   // Keyed so the form keeps its state while the rest of the section loads around it.
   const persona = <PersonaSettings key="persona" client={api} onSaved={onProfileSaved} onToast={onToast} />;
   if (!draft) {
     return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
-      <h3 id={titleId}>{copy.title} {scope}</h3>
+      <h3 id={titleId} className={sharedSave ? 'sr-only' : undefined}>{copy.title} {scope}</h3>
       <SettingsGroup title={settings.connection}>
         <SettingsLoadState failed={error !== ''} message={<>{MESSAGES[locale].settings.layout.loadFailed} <span data-assistant-error>{error}</span></>}
           onRetry={() => setAttempt((count) => count + 1)} />
@@ -733,8 +769,6 @@ export function AssistantSettings({
     </section>;
   }
 
-  const problems = advancedProblems(draft.advanced, settings);
-  const problemCount = Object.keys(problems).length;
   const blocked = busy !== null || problemCount > 0;
   const problemId = problemCount > 0 ? `${id}-advanced-invalid` : undefined;
   const clis = models?.clis ?? [];
@@ -786,30 +820,18 @@ export function AssistantSettings({
   const modelsErrorVisible = modelsError !== null && modelsError.source === draft.api.source
     && modelsError.baseUrl === draft.api.base_url;
   const destination = destinationFor(draft, config, models);
-  const effectiveSnapshot = (source: Draft, saved: AssistantConfig, ignoreAutoCw: boolean, ignoreAutoSource: boolean) => ({
-    mode: source.mode,
-    showThinking: source.showThinking,
-    advanced: ignoreAutoCw
-      ? { ...source.advanced, contextWindow: String(saved.advanced.context_window_tokens) }
-      : source.advanced,
-    ...(source.mode === 'cli' ? { cli: source.cli } : {}),
-    ...(source.mode === 'api'
-      ? { api: ignoreAutoSource ? fromConfig(saved).api : source.api, headers: source.headers }
-      : {}),
-  });
-  const ignoreAutoCw = !contextWindowEdited.current
-    && config?.advanced.context_window_tokens === DEFAULT_CONTEXT_WINDOW_TOKENS;
-  const dirty = keyDirty || (config !== null && JSON.stringify(
-    effectiveSnapshot(draft, config, ignoreAutoCw, autoSourceSelected.current),
-  ) !== JSON.stringify(effectiveSnapshot(fromConfig(config), config, false, false)));
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
 
+  const probeButton = <Button data-assistant-probe="true" size={sharedSave ? 'sm' : undefined} disabled={blocked} aria-describedby={problemId}
+    onClick={() => void handleProbe()}>
+    {sharedSave && !dirty ? settings.probeOnly : settings.probe}
+  </Button>;
   // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.
   const select = (fieldId: string, label: string, control: ReactNode, description?: ReactNode) =>
     <SettingsRow label={label} htmlFor={fieldId} description={description}>{control}</SettingsRow>;
 
   return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
-    <h3 id={titleId}>{copy.title} {scope}</h3>
+    <h3 id={titleId} className={sharedSave ? 'sr-only' : undefined}>{copy.title} {scope}</h3>
     {error && <p role="alert" data-assistant-error>{error}</p>}
 
     <SettingsGroup title={settings.connection}>
@@ -1019,6 +1041,7 @@ export function AssistantSettings({
             onChange={(event) => update({ headers: event.currentTarget.value })}
           />
         </SettingsRow>}
+        {sharedSave && <SettingsRow label={settings.probeOnly} description={settings.probeHint}>{probeButton}</SettingsRow>}
         {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
           <h4>{settings.probeResult}</h4>
           <p className="assistant-settings__tier">
@@ -1093,19 +1116,16 @@ export function AssistantSettings({
       </div>
     </section>
 
-    <div className="assistant-settings__actions">
+    {!sharedSave && <div className="assistant-settings__actions">
       <Button primary={dirty} data-assistant-save="true" disabled={blocked} aria-describedby={problemId} onClick={() => void handleSave()}>
         {settings.save}
       </Button>
-      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={blocked} aria-describedby={problemId}
-        onClick={() => void handleProbe()}>
-        {settings.probe}
-      </Button>}
-    </div>
+      {draft.mode === 'api' && probeButton}
+    </div>}
     {problemCount > 0 && <p id={problemId} className="settings-field-error" data-assistant-advanced-invalid="true">
       {settings.advancedInvalid.replace('{count}', String(problemCount))}
     </p>}
-    {draft.mode === 'api' && <p className="assistant-settings__hint" data-assistant-probe-hint="true">{settings.probeHint}</p>}
+    {!sharedSave && draft.mode === 'api' && <p className="assistant-settings__hint" data-assistant-probe-hint="true">{settings.probeHint}</p>}
 
     <SettingsGroup title={settings.usage}>
       <footer className="assistant-settings__footer" data-assistant-footer="true">

@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { SettingsLoadState, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
 export const PTY_QUOTA_INTERVAL_MIN = 1;
 export const PTY_QUOTA_INTERVAL_MAX = 1440;
@@ -13,7 +14,7 @@ export interface PtyQuotaProbeSettingProps {
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
-/** Rows for the experimental PTY quota probe, rendered inside Settings > Preferences > Advanced. */
+/** Rows for the experimental PTY quota probe, rendered inside Settings > AI tools and keys > Scan. */
 export function PtyQuotaProbeSetting({ client, onToast }: PtyQuotaProbeSettingProps) {
   const copy = useI18n().messages.settings.ptyQuota;
   const id = useId();
@@ -33,8 +34,8 @@ export function PtyQuotaProbeSetting({ client, onToast }: PtyQuotaProbeSettingPr
     return () => { current = false; };
   }, [client, attempt]);
 
-  async function save(patch: Partial<PtyQuotaProbeSettings>) {
-    if (saving) return;
+  async function save(patch: Partial<PtyQuotaProbeSettings>): Promise<boolean> {
+    if (saving) return false;
     setSaving(true);
     try {
       const result = await client.setPtyQuotaSettings(patch);
@@ -42,18 +43,25 @@ export function PtyQuotaProbeSetting({ client, onToast }: PtyQuotaProbeSettingPr
       // Flipping a switch must not discard an interval the user is still typing.
       if (patch.interval_minutes !== undefined) setDraft(String(result.interval_minutes));
       onToast(copy.saved, 'ok');
+      return true;
     } catch {
       onToast(copy.saveFailed, 'err');
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
+  const interval = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
+  const valid = interval >= PTY_QUOTA_INTERVAL_MIN && interval <= PTY_QUOTA_INTERVAL_MAX;
+  const sharedSave = useSettingsForm({
+    dirty: Boolean(settings?.enabled) && interval !== settings?.interval_minutes, blocked: !valid,
+    save: () => save({ interval_minutes: interval }), discard: () => setDraft(String(settings?.interval_minutes ?? '')),
+  });
+
   if (!settings) {
     return <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />;
   }
-  const interval = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
-  const valid = interval >= PTY_QUOTA_INTERVAL_MIN && interval <= PTY_QUOTA_INTERVAL_MAX;
   return <>
     <SettingsSwitchRow label={copy.label} description={copy.help} checked={settings.enabled}
       disabled={saving} aria-busy={saving} data-pty-quota="enabled"
@@ -70,7 +78,7 @@ export function PtyQuotaProbeSetting({ client, onToast }: PtyQuotaProbeSettingPr
             step={1} value={draft} disabled={saving} className="w-20 shrink-0 tabular-nums"
             aria-invalid={!valid} aria-describedby={`${id}-help`} onChange={(event) => setDraft(event.target.value)} />
           <span className="shrink-0 text-muted-foreground">{copy.minutes}</span>
-          {interval !== settings.interval_minutes && (
+          {!sharedSave && interval !== settings.interval_minutes && (
             <Button type="submit" size="sm" variant="outline" data-pty-quota="save" disabled={!valid || saving}>{copy.save}</Button>
           )}
         </form>

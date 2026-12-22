@@ -7,6 +7,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { GuidedDriverRow } from '../guided/GuidedSetupStep';
+import { CredentialSettings } from './CredentialSettings';
 import { ProviderTools, type ProviderToolsProps } from './ProviderTools';
 
 function driver(id: string, name: string, providerIds: string[] = [id], envKeys: string[] = []): CliDriver {
@@ -259,18 +260,15 @@ describe('ProviderTools provider cards', () => {
     expect(copy.modelsCount(1)).toBe('1 model');
   });
 
-  test('key popover is write-only and shows only the stored mask', async () => {
+  test('a card shows only the stored mask and sends the user to the one key editor, whose saves reach the card', async () => {
     const stored: CredentialStatus = {
       provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655',
     };
-    const credentials = {
-      client: {
-        listCredentials: vi.fn(async () => [stored]),
-        saveCredentials: vi.fn(async () => [stored]),
-      },
-      onToast: vi.fn(),
-      onSaved: vi.fn(),
+    const client = {
+      listCredentials: vi.fn(async () => [stored]),
+      saveCredentials: vi.fn(async () => [{ ...stored, masked: '****7788' }]),
     };
+    const credentials = { client, onToast: vi.fn(), onSaved: vi.fn() };
     const { doc, container } = await mountProviderTools({
       readyCount: 1, total: 1, present: [], credentials,
       children: createElement(GuidedDriverRow, {
@@ -278,21 +276,23 @@ describe('ProviderTools provider cards', () => {
         entry: entry('claude', 'ready', true), busy: false, login: null, onInstall: () => {}, onLogin: () => {},
       }),
     });
-    const pill = byAttr(container, 'data-provider-key', 'ANTHROPIC_API_KEY');
-    expect(pill.textContent).toBe(`${MESSAGES.en.settings.providerCards.keySaved} ****6655`);
-    expect(pill.attributes['data-state']).toBe('set');
-    await act(async () => {
-      (propsOf(byAttr(container, 'data-provider-key-trigger', 'claude')).onClick as () => void)();
-    });
-    await act(async () => {
-      (propsOf(byAttr(doc.body, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)();
-    });
-    const input = byAttr(doc.body, 'data-credential-input', 'ANTHROPIC_API_KEY');
+    const pill = () => byAttr(container, 'data-provider-key', 'ANTHROPIC_API_KEY');
+    expect(pill().textContent).toBe(`${MESSAGES.en.settings.providerCards.keySaved} ****6655`);
+    const edit = Object.assign(doc.createElement('button'), { click: vi.fn(), scrollIntoView: vi.fn(), closest: () => null });
+    Object.assign(doc, { querySelector: (selector: string) => selector === '#settings-credentials [data-credential-edit="ANTHROPIC_API_KEY"]' ? edit : null });
+    await act(async () => { (propsOf(byAttr(container, 'data-provider-key-trigger', 'claude')).onClick as () => void)(); });
+    expect(edit.click).toHaveBeenCalledOnce();
+    expect(edit.scrollIntoView).toHaveBeenCalledOnce();
+
+    const { container: list } = await mount(createElement(I18nProvider, null, createElement(CredentialSettings, { client, onToast: vi.fn() })));
+    await act(async () => { (propsOf(byAttr(list, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)(); });
+    const input = byAttr(list, 'data-credential-input', 'ANTHROPIC_API_KEY');
     expect(propsOf(input)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
-    await act(async () => {
-      (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } });
-    });
-    expect(doc.body.textContent).not.toContain('sk-live-secret');
-    expect(doc.body.textContent).toContain('****6655');
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } }); });
+    expect(list.textContent).not.toContain('sk-live-secret');
+    const form = collectElements(list, (el) => el.tagName === 'FORM')[0];
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(pill().textContent).toContain('****7788');
+    expect(credentials.onSaved).toHaveBeenCalled();
   });
 });

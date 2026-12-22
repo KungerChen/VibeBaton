@@ -4,6 +4,7 @@ import { BatonApiClient, type PtyQuotaProbeSettings, type RegressionSettings } f
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
 import { RegressionSetting } from './RegressionSetting';
 
 afterEach(() => {
@@ -36,7 +37,7 @@ async function mountRegressionSetting(settings: RegressionSettings, failSave = f
   const save = vi.spyOn(client, 'setRegressionAcceleration');
   const onToast = vi.fn();
   const { container } = await mount(
-    <I18nProvider><RegressionSetting client={client} onToast={onToast} /></I18nProvider>,
+    <I18nProvider><RegressionSetting client={client} onToast={onToast} /><PtyQuotaProbeSetting client={client} onToast={onToast} /></I18nProvider>,
     { locale },
   );
   const toggle = collectElements(container, (el) => el.getAttribute('role') === 'switch')[0];

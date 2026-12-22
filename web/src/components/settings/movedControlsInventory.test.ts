@@ -65,7 +65,7 @@ function resolveRelativeImports(fromPath: string, source: string): string[] {
   return results;
 }
 
-const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
+const SETTINGS_SECTIONS = ['preferences', 'providers', 'assistant', 'remote', 'data', 'project', 'roles', 'notifications'] as const;
 
 describe('settings hash routes (#/settings/<section>)', () => {
   test('parses and formats all settings sections', () => {
@@ -125,7 +125,6 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(prefs).toMatch(/vibebaton\.guided\.typewriter|TYPEWRITER_STORAGE_KEY/);
     expect(prefs).toMatch(/vibebaton\.termLens/);
     expect(prefs).toMatch(/vibebaton\.termLens\.known/);
-    expect(prefs).toMatch(/scope|This device only|仅此设备/);
 
     expect(allProd).toContain('vibebaton.motion');
     expect(allProd).toContain('vibebaton.termLens');
@@ -187,10 +186,11 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(project).toMatch(/\bsaveCustomPricing\b/);
   });
 
-  test('data section hosts imported cases, guided session reset, and version/connection/workspace info', () => {
+  test('data section hosts imported cases and version/connection/workspace info; the blueprint owns its own reset', () => {
     const data = sectionSource('data');
     expect(data).toMatch(/vibebaton\.importedCases\.v1|SAVED_CASES_KEY/);
-    expect(data).toMatch(/\bresetGuidedSession\b/);
+    expect(data).not.toMatch(/\bresetGuidedSession\b/);
+    expect(sources['../guided/GuidedWorkbench.tsx']).toMatch(/\bconfirmReset\b/);
     expect(data).toMatch(/\bversion\b/);
     expect(data).toMatch(/\bgetWorkspaceInfo\b|workspace/);
   });
@@ -303,7 +303,6 @@ describe('mounted Settings Centre', () => {
 
   test.each(['en', 'zh'] as const)('renders all device preference groups and section destinations in %s', async (locale) => {
     setup(locale);
-    vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'windows', enabled: true, can_disable: true });
     const msg = MESSAGES[locale];
     storage.setItem('vibebaton.theme', 'light');
     storage.setItem('vibebaton.soundEnabled', 'true');
@@ -320,16 +319,13 @@ describe('mounted Settings Centre', () => {
       await click(find((el) => el.attributes['data-settings-nav'] === section));
       expect(props.onNavigate).toHaveBeenLastCalledWith(section);
     }
-    // Every preference is per device, so the page says so once instead of on each group.
     const groups = collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'));
     expect(groups.map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent)).toEqual([
       msg.settings.layout.appearance, msg.settings.expression.title, msg.settings.layout.sound, msg.settings.layout.reading,
-      msg.settings.regression.title,
     ]);
-    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
+    expect(container.textContent).toContain(msg.settings.intros.preferences);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
-      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords, msg.settings.regression.label,
-      msg.settings.regression.windows, msg.settings.regression.next])
+      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords])
       expect(container.textContent).toContain(text);
     const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
     expect(styleFields.map((el) => el.attributes['data-pref-expression'])).toEqual(['tone', 'clarity', 'structure']);
@@ -371,7 +367,7 @@ describe('mounted Settings Centre', () => {
     expect(collectElements(dialog, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
 
-  test.each(['en', 'zh'] as const)('navigation groups the six sections under two headings that are not controls in %s', async (locale) => {
+  test.each(['en', 'zh'] as const)('navigation groups the eight sections under two headings that are not controls in %s', async (locale) => {
     setup(locale);
     props.mode = 'demo';
     const copy = MESSAGES[locale].settings;
@@ -386,14 +382,14 @@ describe('mounted Settings Centre', () => {
         expect([heading.tagName, propsOf(heading).tabIndex]).toEqual(['SPAN', undefined]);
         return [heading.textContent, navOf(group).map((el) => el.getAttribute('data-settings-nav'))];
       })).toEqual([
-        [copy.navDevice, ['preferences', 'notifications', 'providers', 'assistant']],
-        [copy.navProject, ['project', 'data']],
+        [copy.navDevice, ['preferences', 'providers', 'assistant', 'remote', 'data']],
+        [copy.navProject, ['project', 'roles', 'notifications']],
       ]);
       expect(nav.textContent).not.toMatch(/团队|team/i);
       expect(collectElements(nav, (el) => el.getAttribute('aria-current') === 'page')
         .map((el) => el.getAttribute('data-settings-nav'))).toEqual([section]);
     }
-    if (locale === 'zh') expect([copy.navDevice, copy.navProject]).toEqual(['本机与连接', '当前项目与数据']);
+    if (locale === 'zh') expect([copy.navDevice, copy.navProject]).toEqual(['这台电脑', '当前项目']);
   });
 
   test('a running build adds a passive notice to the local project section and blocks nothing', async () => {
@@ -439,7 +435,8 @@ describe('mounted Settings Centre', () => {
       mockAssistant();
       props.running = true;
       await renderSection(section);
-      expect(collectElements(container, (el) => el.hasAttribute('data-assistant-save'))).toHaveLength(section === 'assistant' ? 1 : 0);
+      // Nothing is waiting to be saved, so there is no Save anywhere.
+      expect(collectElements(container, (el) => el.hasAttribute('data-assistant-save') || el.hasAttribute('data-settings-savebar'))).toHaveLength(0);
       expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
     });
 
@@ -598,11 +595,11 @@ describe('mounted Settings Centre', () => {
       find((el) => el.attributes.role === 'radio'
         && el.textContent.includes(MESSAGES.en.budgetProfile.options[key].label));
     }
-    expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
     expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.settings.layout.runPolicy)).textContent)
       .toContain(MESSAGES.en.settings.projectDefault);
-    // Saved lineups and model pricing live on this device, so they sit under the device data section.
-    await renderSection('data');
+    // Saved lineups and model pricing sit next to the roles they are for, and say that they stay on this device.
+    await renderSection('roles');
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
     for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.costEstimates]) {
       expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
     }
@@ -695,22 +692,17 @@ describe('mounted Settings Centre', () => {
     expect(collectElements(container, (el) => el.attributes.class?.includes('failure--launch-blocked'))).toHaveLength(0);
   });
 
-  test('data lists device cases, confirms session reset, and shows workspace and version', async () => {
+  test('data lists device cases and shows workspace and version', async () => {
     setup();
     storage.setItem(SAVED_CASES_KEY, JSON.stringify([goldenCase]));
     const workspace = { path: '/sample', generation: 5 };
-    const getWorkspaceInfo = vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ ...workspace, is_git_repo: true } as never);
-    const reset = vi.spyOn(client, 'resetGuidedSession').mockResolvedValue({} as never);
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ ...workspace, is_git_repo: true } as never);
     client.health = { version: '4.2.1' };
     await renderSection('data');
     for (const text of [goldenCase.title, 'This device only', '/sample', '4.2.1', MESSAGES.en.header.localConnected]) expect(container.textContent).toContain(text);
     await click(button(MESSAGES.en.settings.remove));
     expect(JSON.parse(storage.getItem(SAVED_CASES_KEY)!)).toEqual([]);
-    await click(button(MESSAGES.en.settings.layout.draftResetButton));
-    expect(reset).not.toHaveBeenCalled();
-    await click(button(MESSAGES.en.guided.m3.session.confirmReset));
-    expect(reset).toHaveBeenCalledExactlyOnceWith(workspace);
-    expect(getWorkspaceInfo).toHaveBeenCalledOnce();
+    expect(find((el) => el.tagName === 'NAV').textContent).toContain('sample');
   });
 
   test('Assistant mounts local persona and memory settings and Save turns primary after an edit', async () => {
@@ -736,10 +728,14 @@ describe('mounted Settings Centre', () => {
     expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
     expect(propsOf(find((el) => el.getAttribute('data-assistant-advanced-field') === 'memory_inject_chars')).value)
       .toBe('3000');
-    await click(find((el) => el.hasAttribute('data-persona-save')));
-    expect(putProfile).toHaveBeenCalledExactlyOnceWith(profile);
-    expect(updatePanel).toHaveBeenCalledExactlyOnceWith(profile);
-    const primaries = () => collectElements(section, (el) => el.attributes['data-primary'] === 'true');
+    const primaries = () => collectElements(container, (el) => el.attributes['data-primary'] === 'true');
+    expect(primaries()).toHaveLength(0);
+    const renamed = { ...profile, name: '小薇' };
+    putProfile.mockResolvedValue({ ...response, profile: renamed });
+    await act(async () => { (propsOf(find((el) => el.hasAttribute('data-persona-name'))).onChange as (event: object) => void)({ currentTarget: { value: '小薇' } }); });
+    await click(primaries()[0]);
+    expect(putProfile).toHaveBeenCalledExactlyOnceWith(renamed);
+    expect(updatePanel).toHaveBeenCalledExactlyOnceWith(renamed);
     expect(primaries()).toHaveLength(0);
     const cap = find((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap');
     await act(async () => { (propsOf(cap).onChange as (event: object) => void)({ target: { value: '7' }, currentTarget: { value: '7' } }); });

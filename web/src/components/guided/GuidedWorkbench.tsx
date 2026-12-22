@@ -810,7 +810,6 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   upgradeSession?: ModelUpgradeSession;
   onOpenProviders?: () => void;
   onOpenExpressionStyle?: () => void;
-  resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
   lockGuidedSessionRef?: React.RefObject<(() => GuidedSessionSwitchLock) | null>;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   followedRunRef?: React.RefObject<{ runId: string; stage: 'build' | 'signoff' } | null>;
@@ -877,7 +876,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
-  onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
+  onOpenProviders, onOpenExpressionStyle, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
   upgradeSession?: ModelUpgradeSession) {
   const copy = MESSAGES[locale].guided;
@@ -2188,8 +2187,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       if (revision) throw failure;
     }
   }
-
-  useImperativeHandle(resetActionRef, () => resetSession);
 
   async function resetSession() {
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;

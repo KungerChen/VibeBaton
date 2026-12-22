@@ -6,9 +6,10 @@ import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
 import { stepFromRun } from '../guided/GuidedWorkbench';
+import { SETTINGS_ENTRIES } from '../settings/searchIndex';
 
 export const PALETTE_LIST_CAP = 8;
-export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'switches', 'runs', 'terms'] as const;
+export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms'] as const;
 export type PaletteGroup = (typeof PALETTE_GROUP_ORDER)[number];
 
 type PaletteText = Readonly<Record<Locale, string>>;
@@ -32,6 +33,8 @@ export const PALETTE_LOCATION_IDS: Record<CommandId, string | null> = {
   'settings.assistant': 'settings.assistant',
   'settings.project': 'settings.project',
   'settings.data': 'settings.data',
+  'settings.remote': 'settings.remote',
+  'settings.roles': 'settings.roles',
   'dock.timeline': null,
   'dock.terminal': null,
   'dock.gates': null,
@@ -65,7 +68,7 @@ export interface PaletteContext {
 export interface PaletteHandlers {
   navigate(route: Extract<Route, { view: 'blueprint' | 'run' | 'lab' }>): void;
   backToWorkbench(): void;
-  openSettings(section: SettingsSection): void;
+  openSettings(section: SettingsSection, query?: Readonly<Record<string, string>>): void;
   openDockTab(tab: DockTab): void;
   openGlossary(termId?: string): void;
   openBriefing(): void;
@@ -156,7 +159,9 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
   settingsCommand('providers', ['tools', 'models', '模型']),
   settingsCommand('assistant', ['assistant', 'persona', '助手', '人设']),
   settingsCommand('project', ['configuration', 'defaults', '默认配置']),
-  settingsCommand('data', ['cases', 'storage', '存储']),
+  settingsCommand('data', ['cases', 'version', '案例', '版本']),
+  settingsCommand('remote', ['mobile', 'pairing', 'LAN', '配对', '局域网']),
+  settingsCommand('roles', ['lineup', 'pricing', 'models', '模型', '单价']),
   dockCommand('timeline', ['events', 'history', '事件']),
   dockCommand('terminal', ['console', 'output', '输出']),
   dockCommand('gates', ['checks', 'receipts', '回执']),
@@ -194,6 +199,16 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     shortcut: typeof def.shortcut === 'function' ? def.shortcut() : def.shortcut,
     run: () => def.run(context, handlers),
   }));
+  for (const entry of SETTINGS_ENTRIES) {
+    commands.push({
+      id: `setting.${entry.id}`,
+      group: 'settings',
+      label: entry.label,
+      value: entry.where,
+      keywords: [],
+      run: () => handlers.openSettings(entry.section, entry.query),
+    });
+  }
   if (!context.serverConnected) return commands;
 
   for (const item of context.inboxItems ?? []) {
