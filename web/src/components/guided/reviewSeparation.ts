@@ -21,15 +21,23 @@ export function describeConflict(locale: Locale, conflict: ReviewSeparationConfl
   return `${conflict.node_id}: ${MESSAGES[locale].nodeModel.reviewSeparation[conflict.kind]}`;
 }
 
-/** 仅禁用服务端明确标记的同节点选项，跨节点对调仍可分步完成。 */
+const REASON_CODES: readonly string[] = ['self_review', 'cross_node', 'unsatisfiable'] satisfies ReviewSeparationConflict['kind'][];
+
+/**
+ * 仅禁用服务端明确标记的同节点选项，跨节点对调仍可分步完成。
+ * 服务端给的值通常是说明文字而非原因码，未识别的非空值一律按同节点自审显示，不展示原文。
+ */
 export function disabledReasonFor(
-  preview: ReviewSeparationPreview | null | undefined, nodeId: string,
+  locale: Locale, preview: ReviewSeparationPreview | null | undefined, nodeId: string,
   modelKey: (option: ModelPickerOption) => string = option => option.id,
 ): (option: ModelPickerOption) => string | null {
   const reasons = preview?.active ? preview.disabled_reasons[nodeId] : undefined;
   return option => {
     const key = modelKey(option);
-    return reasons && Object.hasOwn(reasons, key) ? reasons[key] : null;
+    const reason = reasons && Object.hasOwn(reasons, key) ? reasons[key] : '';
+    if (!reason) return null;
+    const code = REASON_CODES.includes(reason) ? reason as ReviewSeparationConflict['kind'] : 'self_review';
+    return MESSAGES[locale].nodeModel.reviewSeparation[code];
   };
 }
 

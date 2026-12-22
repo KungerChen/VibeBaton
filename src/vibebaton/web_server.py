@@ -7308,11 +7308,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _preview_node_models(self, run_id: str) -> None:
         body = self._read_json_body()
-        expected = body.get("expected_workspace")
-        if isinstance(expected, str) and expected:
-            self._check_run_workspace((expected, self.server.workspace_generation))
-        else:
-            self._check_run_workspace(_expected_workspace(body))
+        self._check_run_workspace(_expected_workspace(body))
         run = _require_run(_HandoffReadStore(self.server.store), run_id)
         changes = body.get("changes")
         if not isinstance(changes, dict):

@@ -3194,7 +3194,7 @@ export class BatonApiClient {
   }
 
   previewNodeModels(
-    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | string | undefined = this.runWorkspace,
+    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | undefined = this.runWorkspace,
   ): Promise<ReviewSeparationPreview> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
       method: 'POST', body: { changes, expected_workspace: expectedWorkspace },

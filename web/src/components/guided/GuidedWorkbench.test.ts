@@ -10,7 +10,7 @@ import {
   type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
-import type { NodeModelsResponse } from '../../api/client';
+import type { NodeModelsResponse, ReviewSeparationPreview } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import type { BlockedScope, LiveOutputChunk } from '../../api/client';
@@ -66,6 +66,7 @@ import { summarizeRepairFailures } from './FailureRecoverySection';
 import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { compileLineAnnotations, draftKey } from './signoffAnnotations';
 import { Button } from '../ui/button';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
 
 /** Two line notes as the sign-off page compiles them for a revision. */
@@ -589,6 +590,10 @@ describe('GuidedWorkbench live interactions', () => {
     current = relaySnapshot({ tasks }, { ...run, status: 'READY_FOR_FINAL_GATE' });
     await land('#/run/r1/signoff?task=T1', rerender);
     expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ runId: 'r1', taskId: 'T1' });
+    const panel = find((node) => node.type === InspectorPanel);
+    expect(panel.props).toMatchObject({ modal: true, title: MESSAGES.en.guided.nodeDetail.title });
+    await act(async () => { (panel.props.onClose as () => void)(); });
+    expect(elements(view).some((node) => node.type === InspectorPanel || node.type === NodeDetailDrawer)).toBe(false);
     await land('#/run/r1/signoff?task=missing', rerender);
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationId: 'run.signoff.task', reason: 'item_missing' }));
   });
@@ -611,6 +616,37 @@ describe('GuidedWorkbench live interactions', () => {
     await land('#/run/r1/build?panel=failure', rerender);
     expect(dialog().type).toBe(first.type);
     expect(extra.onChangeRun).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])('a failed run shows one banner with its own actions (recovery supported: %s)', async (supported) => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    if (supported) api.getRecovery = vi.fn();
+    api.withRunWorkspace = vi.fn(() => api);
+    api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace: { path: '/repo', generation: 7 } }));
+    const onChangeRun = vi.fn(async () => true);
+    extra.onChangeRun = onChangeRun;
+    await mount();
+    const banners = () => elements(view).filter((node) => node.type === GuidedFailedBanner);
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+    expect(banners()).toHaveLength(1);
+    expect(banners()[0].props.primary).toBe(true);
+    expect(elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true)).toHaveLength(1);
+    const html = renderToStaticMarkup(banners()[0]);
+    expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+    if (supported) {
+      expect(html).toContain('role="status"');
+      expect(html).not.toContain(MESSAGES.en.guided.m3.failed.retry);
+      await act(async () => { (banners()[0].props.recovery as { onOpen(): void }).onOpen(); });
+      expect(find((node) => node.props.runId === 'r1' && node.props.workspacePath === '/repo')).toBeTruthy();
+      expect(onChangeRun).not.toHaveBeenCalled();
+    } else {
+      expect(html).toContain('role="alert"');
+      expect(banners()[0].props.recovery).toBeUndefined();
+      await act(async () => { (banners()[0].props.onRetry as () => void)(); });
+      expect(onChangeRun).toHaveBeenCalledWith('r1', 'retry');
+      await act(async () => { (banners()[0].props.onStopAndReplan as () => void)(); });
+      expect(find((node) => node.props['data-confirm-open'] === 'true')).toBeTruthy();
+    }
   });
 
   test('scrolls a failure landing to diagnosis, then to the banner after Later', async () => {
@@ -1507,6 +1543,21 @@ describe('GuidedWorkbench live interactions', () => {
     expect(stored.open_drawer).toBeNull();
   });
 
+  test('the drawer returns to the overview when the selected object leaves the snapshot', async () => {
+    setup(relaySnapshot());
+    const rerender = await mount();
+    for (const id of ['live-task-T2', 'live-ms-M1']) {
+      current = relaySnapshot();
+      await rerender();
+      await select({ kind: 'node', id });
+      expect(drawer().props.owner).not.toBe('overview');
+      current = relaySnapshot({ milestones: [], tasks: [] });
+      await rerender();
+      expect(drawer().props.owner).toBe('overview');
+      expect(find((node) => node.type === RunOverviewPanel)).toBeTruthy();
+    }
+  });
+
   test('a pending decision owns the drawer and names its task; once answered the selection is back', async () => {
     setup(relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
       { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Keep it?' }));
@@ -1988,7 +2039,7 @@ describe('GuidedWorkbench live interactions', () => {
     // The task's own back button also returns to the card, which then approves the plan.
     await select({ kind: 'node', id: 'live-task-T2' });
     expect(drawer().props.owner).toBe('task');
-    await act(async () => { (find((node) => node.type === NodeDetailDrawer).props.onClose as () => void)(); });
+    await act(async () => { (find((node) => node.type === NodeDetailDrawer).props.onBack as () => void)(); });
     expect(drawer().props.owner).toBe('decision');
     const decide = find((node) => node.type === RunDecisionPanel).props.onDecide as (
       id: string, action: 'approve', note: string, options: Record<string, unknown>,
@@ -2055,6 +2106,62 @@ describe('GuidedWorkbench live interactions', () => {
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
     return store;
   }
+
+  test('乱序返回的节点预览以最后一次请求为准，切换节点或运行后丢弃迟到结果', async () => {
+    setup(plannedSnapshot());
+    mode = 'local';
+    useStore({ runWorkspace: { path: '/repo', generation: 7 } });
+    api.getNodeModels = vi.fn(async (runId: string) => nodeModelsOf({ run_id: runId }));
+    const answers: ReturnType<typeof deferred<ReviewSeparationPreview>>[] = [];
+    api.withRunWorkspace = vi.fn(() => api);
+    api.previewNodeModels = vi.fn(() => {
+      const answer = deferred<ReviewSeparationPreview>();
+      answers.push(answer);
+      return answer.promise;
+    });
+    const preview = (name: string): ReviewSeparationPreview =>
+      ({ policy: 'strict', active: true, conflicts: [], alternatives: { T2: [name] }, disabled_reasons: {} });
+    const request = () => { void modelEditor()!.props.onRequestPreview!(modelEditor()!.props.current); };
+    const answer = (index: number) => act(async () => { answers[index].resolve(preview(String(index))); });
+    const shown = () => modelEditor()!.props.reviewSeparationPreview;
+    const rerender = await mount();
+
+    await select({ kind: 'node', id: 'live-task-T2' });
+    request();
+    request();
+    await answer(1);
+    expect(shown()).toEqual(preview('1'));
+    await answer(0);
+    expect(shown()).toEqual(preview('1'));
+    // A late failure is dropped as well.
+    request();
+    request();
+    await answer(3);
+    await act(async () => { answers[2].reject(new Error('offline')); });
+    expect(shown()).toEqual(preview('3'));
+
+    request();
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    expect(shown()).toBeNull();
+    request();
+    await answer(5);
+    await answer(4);
+    expect(shown()).toEqual(preview('5'));
+
+    await select({ kind: 'node', id: 'live-task-T2' });
+    request();
+    await select(null);
+    await viewOld();
+    current = plannedSnapshot('PENDING', { id: OLD, status: 'RUNNING' });
+    await rerender();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    await answer(6);
+    expect(shown()).toBeNull();
+    request();
+    expect(api.previewNodeModels).toHaveBeenLastCalledWith(OLD, expect.anything(), { path: '/repo', generation: 7 });
+    await answer(7);
+    expect(shown()).toEqual(preview('7'));
+  });
 
   test('a model save answered after another run is shown leaves that run\'s models alone', async () => {
     setup(plannedSnapshot());
@@ -2858,6 +2965,19 @@ describe('GuidedWorkbench live interactions', () => {
       expect(follow).toHaveBeenCalledWith('r1');
     });
 
+    test('sign-off shows the same single archived banner', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE', archived_at: 1797050123, archive_reason: 'External handoff' }));
+      stored.active_stage = 'signoff';
+      api.unarchiveRun = vi.fn();
+      await mount();
+      expect(find((node) => node.type === GuidedSignOffPanel).props.archived).toBe(true);
+      const banners = elements(view).filter((node) => node.props['data-archived-banner'] === 'true');
+      expect(banners).toHaveLength(1);
+      const html = renderToStaticMarkup(banners[0]);
+      expect(html).toContain('External handoff');
+      expect(html).toContain('data-unarchive-run="r1"');
+    });
+
     test('archived run shows read-only banner with Unarchive action and suppresses paused banner', async () => {
       setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 1797050123, archive_reason: 'External handoff' }));
       const unarchiveRun = vi.fn(async () => ({ ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: null, }));
@@ -2940,6 +3060,16 @@ describe('startReplannedRevision with line notes', () => {
 });
 
 describe('workbench and sign-off scroll containment CSS', () => {
+  test('both stages, never the workbench root, are the container that moves the panel below the graph', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./GuidedWorkbench.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(css.match(/[^{}]*\{[^{}]*container: [^{}]*\}/g)?.map((rule) => rule.replace(/\/\*[\s\S]*?\*\//g, '').trim())).toEqual([
+      '.guided-workbench__live,\n.guided-workbench__stage {\n  container: workbench / inline-size;\n}',
+    ]);
+    expect(css).toMatch(/@container workbench \(max-width: 899\.98px\) \{\n  \.guided-workbench__live-main \{/);
+    expect(css).not.toMatch(/1099px|360px/);
+  });
+
   test('clipping and scrollable containers establish position: relative for sr-only and hidden absolute children', async () => {
     const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
     const workbenchCss = readFileSync(new URL('./GuidedWorkbench.css', import.meta.url), 'utf8');

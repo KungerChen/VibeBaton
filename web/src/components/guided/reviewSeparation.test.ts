@@ -32,9 +32,26 @@ it('双语覆盖三档策略、冲突、离线评估与豁免', () => {
 
 it('选择器只禁用同节点自审，允许跨节点分步调整', () => {
   const option = { id: 'channel:a', model: 'a', provider: 'channel', label: 'A' };
-  expect(disabledReasonFor(preview, 't', item => item.model)(option)).toBe('自审');
-  expect(disabledReasonFor(preview, 'm', item => item.model)(option)).toBeNull();
-  expect(disabledReasonFor(null, 't')(option)).toBeNull();
+  expect(disabledReasonFor('zh', preview, 't', item => item.model)(option)).toBe(MESSAGES.zh.nodeModel.reviewSeparation.self_review);
+  expect(disabledReasonFor('zh', preview, 'm', item => item.model)(option)).toBeNull();
+  expect(disabledReasonFor('zh', null, 't')(option)).toBeNull();
+});
+
+it('禁用原因按原因码取双语文案，不展示后端原文', () => {
+  const reasonOf = (locale: 'zh' | 'en', reason: string) => disabledReasonFor(
+    locale, { ...preview, disabled_reasons: { t: { a: reason } } }, 't',
+  )({ id: 'a', model: 'a', provider: 'channel', label: 'A' });
+  for (const locale of ['zh', 'en'] as const) {
+    const copy = MESSAGES[locale].nodeModel.reviewSeparation;
+    for (const code of ['self_review', 'cross_node', 'unsatisfiable'] as const) {
+      expect(reasonOf(locale, code)).toBe(copy[code]);
+    }
+    // 'title' 是文案键但不是原因码。
+    for (const detail of ['后端说明', 'title']) expect(reasonOf(locale, detail)).toBe(copy.self_review);
+    expect(reasonOf(locale, '')).toBeNull();
+  }
+  expect(reasonOf('en', '后端说明')).toMatch(/^[\x20-\x7e]+$/);
+  expect(reasonOf('zh', '后端说明')).toMatch(/[\u4e00-\u9fff]/);
 });
 
 it('按建议替换审核节点，保留写入者和无解节点', () => {

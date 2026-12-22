@@ -22,6 +22,7 @@ import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector
 import { NODE_HANDLES } from '../nodes/BatonNode';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
@@ -65,19 +66,23 @@ export function ShortRunId({ runId }: { runId: string }) {
   return <code className="run-short-id" title={runId}>{shortRunId(runId)}</code>;
 }
 
-/** The fixed side panel of Build: never a layer over the graph, never takes focus. */
+/** The docked panel of Build. Its header names the kind of content; each panel names its own object. */
 export function ContextDrawer({ locale, owner, pendingSelectionNotice = false, children }: {
   locale: Locale; owner: DrawerOwner; pendingSelectionNotice?: boolean; children?: ReactNode;
 }) {
+  const { guided, landing, palette } = MESSAGES[locale];
+  const title = owner === 'overview' ? guided.relay.overview.title
+    : owner === 'task' ? guided.nodeDetail.title
+      : owner === 'decision' ? palette.groups.inbox : guided.relay.drawerAria;
   return (
-    <aside className="context-drawer" aria-label={MESSAGES[locale].guided.relay.drawerAria} data-owner={owner}>
-      {pendingSelectionNotice ? (
-        <p className="context-drawer__notice" role="status" data-pending-selection="true">
-          {MESSAGES[locale].landing.pendingSelection}
-        </p>
-      ) : null}
-      {children}
-    </aside>
+    <InspectorPanel title={title} ariaLabel={guided.relay.drawerAria}>
+      <div className="context-drawer" data-owner={owner}>
+        {pendingSelectionNotice ? (
+          <p className="context-drawer__notice" role="status" data-pending-selection="true">{landing.pendingSelection}</p>
+        ) : null}
+        {children}
+      </div>
+    </InspectorPanel>
   );
 }
 
@@ -716,9 +721,6 @@ export function RunOverviewPanel({
 
   return (
     <>
-      <header className="context-drawer__head">
-        <h2 className="context-drawer__title">{copy.overview.title}</h2>
-      </header>
       <div className="context-drawer__upper">
         <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p className="context-drawer__status-row">

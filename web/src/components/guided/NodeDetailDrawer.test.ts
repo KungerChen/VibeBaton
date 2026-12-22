@@ -8,6 +8,7 @@ import { collectElements, TestDocument, type TestNode as DomNode } from '../../t
 import { SettingsCentre } from '../settings/SettingsCentre';
 import { GuidedTourOverlay } from '../tour/GuidedTourOverlay';
 import { TOUR_STEPS } from '../tour/tourSteps';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Modal } from '../ui/Modal';
 import { GlossaryDrawer } from './GlossaryDrawer';
 import {
@@ -177,7 +178,6 @@ async function renderDrawer(overrides: Partial<NodeDetailDrawerProps> = {}) {
   const props: NodeDetailDrawerProps = {
     runId: RUN_ID,
     taskId: TASK_ID,
-    onClose: vi.fn(),
     locale: 'en',
     ...overrides,
   };
@@ -282,7 +282,7 @@ describe('task cost that may not have been reported', () => {
 describe('NodeDetailDrawer', () => {
   test('keeps the original event message available inside the Chinese audit list', async () => {
     const original = 'Allocated a model for the selected task.\nProvider details follow.';
-    const { container } = await renderDrawer({ inline: true, locale: 'zh', fetcher: vi.fn().mockResolvedValue(detail),
+    const { container } = await renderDrawer({ onBack: vi.fn(), locale: 'zh', fetcher: vi.fn().mockResolvedValue(detail),
       audit: { task: null, events: [{ id: 7, kind: 'task_allocated', message: original }] } });
     const events = container.findByAttr('data-field', 'task-events');
     expect(events?.text).toContain('已为任务分配模型');
@@ -296,7 +296,6 @@ describe('NodeDetailDrawer', () => {
     const html = renderToStaticMarkup(createElement(NodeDetailDrawer, {
       runId: RUN_ID,
       taskId: TASK_ID,
-      onClose: () => {},
       locale: 'en',
       fetcher: vi.fn(),
     }));
@@ -304,7 +303,6 @@ describe('NodeDetailDrawer', () => {
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain(MESSAGES.en.guided.nodeDetail.title);
-    expect(html).toContain(MESSAGES.en.guided.nodeDetail.close);
     expect(html).not.toContain(MESSAGES.en.guided.nodeDetail.changedFiles);
   });
 
@@ -313,7 +311,6 @@ describe('NodeDetailDrawer', () => {
     const html = renderToStaticMarkup(createElement(NodeDetailDrawer, {
       runId: RUN_ID,
       taskId: null,
-      onClose: () => {},
       locale: 'en',
       fetcher,
     }));
@@ -338,6 +335,8 @@ describe('NodeDetailDrawer', () => {
 
     expect(container.find('div', (node) => node.attrs.get('role') === 'status')).toBeUndefined();
     expect(container.find('div', (node) => node.attrs.get('role') === 'alert')).toBeUndefined();
+    // Without a back action (Sign-Off) the facts are shown directly and the panel around them closes it.
+    expect(container.find('button')).toBeUndefined();
     expect(container.text).toContain('Add task detail endpoint');
     expect(container.text).toContain(TASK_ID);
     expect(field(container, 'status')).toBe('PASSED');
@@ -357,14 +356,13 @@ describe('NodeDetailDrawer', () => {
     expect(highlight?.attrs.get('class')).toBe('term-mark');
   });
 
-  test('inside the context drawer it is a plain panel: no scrim, no dialog, no Escape handler, facts under the details', async () => {
+  test('inside the context drawer it is plain content: no dialog, no Escape handler, facts under the details', async () => {
     const addEventListener = vi.fn();
     vi.stubGlobal('document', { addEventListener, removeEventListener: vi.fn() });
-    const { container } = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true });
+    const { container } = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn() });
     expect(addEventListener).not.toHaveBeenCalled();
     expect(container.findByAttr('role', 'dialog')).toBeUndefined();
     expect(container.findByAttr('aria-modal', 'true')).toBeUndefined();
-    expect(container.findByAttr('class', 'node-detail-drawer__scrim')).toBeUndefined();
     expect(container.text).toContain(detail.summary);
     expect(field(container, 'status')).toBe('PASSED');
     const details = container.findByAttr('class', 'context-drawer__details-body');
@@ -372,18 +370,18 @@ describe('NodeDetailDrawer', () => {
     expect(details?.findByAttr('data-field', 'cost')?.text).toBe('$0.04');
     expect(details?.findByAttr('data-field', 'changed-files')).toBeDefined();
     expect(details?.text).not.toContain(detail.summary);
-    const back = container.findByAttr('class', 'node-detail-drawer__close');
+    const back = container.findByAttr('class', 'context-drawer__button');
     expect(back?.text).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
   });
 
-  test('inline, a back label replaces the run overview label; without one the button keeps its label', async () => {
+  test('a back label replaces the run overview label; without one the button keeps its label', async () => {
     const back = (container: Awaited<ReturnType<typeof renderDrawer>>['container']) =>
-      container.findByAttr('class', 'node-detail-drawer__close')?.text;
-    const custom = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true,
+      container.findByAttr('class', 'context-drawer__button')?.text;
+    const custom = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn(),
       backLabel: MESSAGES.en.guided.decision.planSignoff.back });
     expect(back(custom.container)).toBe('Back to plan confirmation');
     act(() => root?.unmount());
-    const plain = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true });
+    const plain = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn() });
     expect(back(plain.container)).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
   });
 
@@ -392,7 +390,7 @@ describe('NodeDetailDrawer', () => {
     const finished = deferred<RunTaskDetail>();
     const fetcher = vi.fn<NodeDetailFetcher>().mockResolvedValueOnce(running).mockReturnValueOnce(finished.promise);
     const audit = (status: string, updatedAt: number) => ({ task: { id: TASK_ID, status, updated_at: updatedAt }, events: [] });
-    const { container, props } = await renderDrawer({ inline: true, fetcher, audit: audit('RUNNING', 1) });
+    const { container, props } = await renderDrawer({ onBack: vi.fn(), fetcher, audit: audit('RUNNING', 1) });
     expect(field(container, 'status')).toBe(summarizeDetail(running, 'en').status);
 
     // A new snapshot of the same task with nothing changed reads nothing.
@@ -423,7 +421,6 @@ describe('NodeDetailDrawer', () => {
     expect(alert?.text).not.toContain(MESSAGES.en.guided.nodeDetail.summary);
     expect(field(container, 'cost')).toBeUndefined();
     expect(container.findByAttr('data-term-id', 'plan-dag')).toBeUndefined();
-    expect(container.text).toContain(MESSAGES.en.guided.nodeDetail.close);
   });
 });
 
@@ -445,9 +442,11 @@ function setupDrawerOverlay() {
   root = renderer;
   const onClose = vi.fn();
   const fetcher = vi.fn(async () => detail);
-  const drawer = (taskId: string | null) => createElement(NodeDetailDrawer, {
-    key: 'drawer', runId: RUN_ID, taskId, onClose, locale: 'en', fetcher,
-  });
+  // The Sign-Off call: a modal inspector panel around the details, unmounted by its caller on close.
+  const drawer = (taskId: string | null) => taskId ? createElement(InspectorPanel, {
+    key: 'drawer', modal: true, title: MESSAGES.en.guided.nodeDetail.title, onClose,
+    children: createElement(NodeDetailDrawer, { runId: RUN_ID, taskId, locale: 'en', fetcher }),
+  }) : null;
   return { document, renderer, trigger, drawer, onClose };
 }
 
@@ -478,28 +477,21 @@ function expectTabWrapsInside(panel: DomNode, document: { activeElement: DomNode
 }
 
 describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
-  test('focuses the drawer when it opens and restores the trigger after switching tasks and closing', async () => {
+  test('keeps focus while tasks switch and restores the trigger on close', async () => {
     const { document, renderer, trigger, drawer } = setupDrawerOverlay();
     await act(async () => { renderer.render(drawer(TASK_ID)); });
-    const panel = collectElements(document, (el) => el.getAttribute('role') === 'dialog')[0];
+    const panel = collectElements(document, (el) => el.tagName === 'DIALOG')[0];
     assert(panel);
-    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(panel.open).toBe(true);
 
     const closeButton = collectElements(panel, (el) => el.tagName === 'BUTTON')[0];
     closeButton.focus();
     await act(async () => { renderer.render(drawer('M1/T2')); });
+    expect(collectElements(document, (el) => el.tagName === 'DIALOG')).toEqual([panel]);
     expect(document.activeElement).toBe(closeButton);
 
     await act(async () => { renderer.render(drawer(null)); });
     expect(document.activeElement).toBe(trigger);
-  });
-
-  test('keeps Tab and Shift+Tab inside the modal drawer', async () => {
-    const { document, renderer, drawer } = setupDrawerOverlay();
-    await act(async () => { renderer.render(drawer(TASK_ID)); });
-    const panel = collectElements(document, (el) => el.getAttribute('role') === 'dialog')[0];
-    assert(panel);
-    expectTabWrapsInside(panel, document);
   });
 
   test('keeps Tab and Shift+Tab inside the guided tour popover', async () => {
@@ -514,17 +506,12 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
     expectTabWrapsInside(popover, document);
   });
 
-  test('ignores document Escape while a native dialog is open and handles it once that dialog closes', async () => {
+  test('Escape inside the drawer closes it once', async () => {
     const { document, renderer, drawer, onClose } = setupDrawerOverlay();
     await act(async () => { renderer.render(drawer(TASK_ID)); });
-    const dialog = document.createElement('dialog');
-    document.body.appendChild(dialog);
-    dialog.showModal();
-    pressEscape(dialog);
-    expect(onClose).not.toHaveBeenCalled();
-
-    dialog.close();
-    pressEscape(document);
+    const closeButton = collectElements(document, (el) => el.className.includes('sheet__close'))[0];
+    assert(closeButton);
+    expect(pressEscape(closeButton).defaultPrevented).toBe(true);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -536,17 +523,15 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
     })],
     ['Glossary', (onClose: () => void) => createElement(GlossaryDrawer, { key: 'top', open: true, locale: 'en', onClose })],
     ['Modal', (onClose: () => void) => createElement(Modal, { key: 'top', open: true, title: 'Confirm', onClose, children: null })],
-    ['Guided tour', (onClose: () => void) => createElement(GuidedTourOverlay, {
-      key: 'top', steps: [TOUR_STEPS[6]], stepIndex: 0, onStepChange: vi.fn(), onClose,
-    })],
-  ] as const)('consumes Escape inside %s before it reaches document listeners', async (_label, topOverlay) => {
+  ] as const)('%s replaces the open drawer and consumes its own Escape before it reaches document listeners', async (_label, topOverlay) => {
     const { document, renderer, drawer, onClose } = setupDrawerOverlay();
     await act(async () => { renderer.render(drawer(TASK_ID)); });
     const closeTop = vi.fn();
     await act(async () => { renderer.render([drawer(TASK_ID), topOverlay(closeTop)]); });
+    expect(onClose).toHaveBeenCalledOnce();
+    await act(async () => { renderer.render([topOverlay(closeTop)]); });
 
-    const top = collectElements(document, (el) => (el.tagName === 'DIALOG' && el.open)
-      || el.className === 'guided-tour__popover')[0];
+    const top = collectElements(document, (el) => el.tagName === 'DIALOG' && el.open)[0];
     assert(top);
     const control = collectElements(top, (el) => el.tagName === 'BUTTON')[0];
     assert(control);
@@ -555,7 +540,7 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
 
     expect(pressEscape(control).defaultPrevented).toBe(true);
     expect(closeTop).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
     expect(onDocumentKey).not.toHaveBeenCalled();
   });
 });

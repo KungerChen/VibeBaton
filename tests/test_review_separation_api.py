@@ -43,9 +43,15 @@ class NodeReviewTests(NodeModelsApiCase):
         before = self.tables()
         here = {"path": str(self.repo), "generation": self.server.workspace_generation}
         changes = {"M1": {"review_model": CODEX}, "M1-T1": {"review_model": CODEX}}
-        for stale in (str(self.fixture.root), {**here, "generation": here["generation"] + 1}):
+        for string in (str(self.fixture.root), str(self.repo)):
+            status, body = self.request("POST", path, {"changes": changes, "expected_workspace": string})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(set(body), {"error"})
+            self.assertIsInstance(body["error"], str)
+        for stale in ({**here, "path": str(self.fixture.root)}, {**here, "generation": here["generation"] + 1}):
             self.assert_rejected(self.request("POST", path, {"changes": changes, "expected_workspace": stale}),
                                  409, "WORKSPACE_CHANGED")
+        self.assertEqual(before, self.tables())
         status, result = self.request("POST", path, {"changes": changes, "expected_workspace": here})
         self.assertEqual(status, 200, result)
         self.assertEqual(set(result), {"policy", "active", "conflicts", "alternatives", "disabled_reasons"})

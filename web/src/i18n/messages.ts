@@ -2567,6 +2567,7 @@ function messages(locale: Locale) {
         enterRelativePath: text('Enter a path relative to the repository.', '请输入相对于仓库根目录的路径。'),
       },
       modalCloseAria: text('Close dialog', '关闭弹窗'),
+      panelCloseAria: text('Close panel', '关闭面板'),
     },
     toasts: {
       imported: (name: string) =>

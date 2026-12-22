@@ -1,13 +1,11 @@
-import { useOverlay } from '../../lib/overlay';
 import './NodeDetailDrawer.css';
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { BatonApiClient, type RunTaskDetail } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import type { Locale } from '../../i18n/messages';
 import { MESSAGES } from '../../i18n/messages';
 import { formatProviderModel } from '../../i18n/presets';
-import { containTabFocus } from '../../lib/focusTrap';
 import { DrawerDetails } from './ContextDrawer';
 import { TermScope } from '../term/TermScope';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
@@ -19,18 +17,17 @@ export type NodeDetailFetcher = (runId: string, taskId: string) => Promise<RunTa
 export interface NodeDetailDrawerProps {
   runId: string;
   taskId: string | null;
-  onClose(): void;
   locale: Locale;
   /** Injected in tests and by the Guided workbench; the default probes the local API first. */
   fetcher?: NodeDetailFetcher;
   /** Whether an event of this task carried a cost (see `taskCostReported`); only then is a zero shown as $0.00. */
   costReported?: boolean;
-  /** Inside the context drawer: no scrim, no dialog, no Escape handler; the facts go under technical details. */
-  inline?: boolean;
+  /** Given inside the context drawer: shows the back button and puts the facts under technical details. */
+  onBack?(): void;
   primary?: boolean;
-  /** Inline only: replaces the back button's label when it returns somewhere other than the run overview. */
+  /** Replaces the back button's label when it returns somewhere other than the run overview. */
   backLabel?: string;
-  /** Inline only: what the run snapshot recorded for this task, shown with the technical details. */
+  /** With `onBack` only: what the run snapshot recorded for this task, shown with the technical details. */
   audit?: { task: Record<string, unknown> | null; events: readonly Record<string, unknown>[] };
 }
 
@@ -67,7 +64,7 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
   const lastError = typeof task?.last_error === 'string' ? task.last_error : '';
   const files = parseAllowedFiles(task?.allowed_files);
   return (
-    <section className="node-detail-drawer__section" data-field="audit">
+    <section className="context-drawer__section" data-field="audit">
       {task ? (
         <p data-field="counters">
           {copy.taskDetailCounters(count(task.self_heal_count), count(task.review_reject_count), count(task.escalated))}
@@ -82,14 +79,14 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
       {files.length ? (
         <>
           <h3>{copy.taskDetailFiles}</h3>
-          <ul className="node-detail-drawer__files" data-field="allowed-files">
+          <ul className="context-drawer__rows node-detail-drawer__files" data-field="allowed-files">
             {files.map((file) => <li key={file} data-term-skip="true"><code>{file}</code></li>)}
           </ul>
         </>
       ) : null}
       <h3>{copy.taskDetailEvents}</h3>
       {events.length ? (
-        <ul className="node-detail-drawer__events" data-field="task-events">
+        <ul className="context-drawer__rows node-detail-drawer__events" data-field="task-events">
           {events.map((event, index) => {
             const kind = typeof event.kind === 'string' ? event.kind : 'event';
             const message = typeof event.message === 'string' ? event.message : '';
@@ -109,7 +106,7 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
             );
           })}
         </ul>
-      ) : <p className="node-detail-drawer__empty">{copy.taskDetailNoEvents}</p>}
+      ) : <p className="context-drawer__label">{copy.taskDetailNoEvents}</p>}
     </section>
   );
 }
@@ -200,25 +197,21 @@ function taskKey(runId: string, taskId: string, locale: Locale): string {
 }
 
 /**
- * Read-only inspector for one run task. It loads `RunTaskDetail` on open and presents the
+ * Read-only details of one run task; the caller supplies the InspectorPanel around it. It loads `RunTaskDetail` on open and presents the
  * summary, status, model, runtime, cost, tests, changed files and review verdict in plain words.
  */
 export function NodeDetailDrawer({
   runId,
   taskId,
-  onClose,
   locale,
   fetcher,
   costReported,
-  inline,
+  onBack,
   audit,
   primary = false,
   backLabel,
 }: NodeDetailDrawerProps) {
   const copy = MESSAGES[locale].guided.nodeDetail;
-  const headingId = useId();
-  const drawerRef = useRef<HTMLElement>(null);
-  const overlayOpen = Boolean(taskId) && !inline;
   const [state, setState] = useState<LoadState | null>(null);
   // Read again when the live task moves on; the previous detail stays shown until the new one arrives.
   const liveStatus = audit?.task?.status;
@@ -247,13 +240,6 @@ export function NodeDetailDrawer({
     };
   }, [runId, taskId, locale, liveStatus, liveUpdatedAt]);
 
-  useOverlay(headingId, overlayOpen, onClose, 'background');
-  useLayoutEffect(() => {
-    const drawer = drawerRef.current;
-    if (!overlayOpen || !drawer || typeof document === 'undefined') return;
-    if (!drawer.contains(document.activeElement)) drawer.focus({ preventScroll: true });
-  }, [overlayOpen]);
-
   const key = taskId ? taskKey(runId, taskId, locale) : null;
   const current = key !== null && state?.key === key ? state : null;
   const detail = current !== null && current.phase === 'ready' ? current.detail : null;
@@ -265,122 +251,87 @@ export function NodeDetailDrawer({
 
   const facts = detail && summary ? (
     <>
-      <dl className="node-detail-drawer__facts">
-        <div className="node-detail-drawer__fact">
-          <dt>{copy.model}</dt>
-          <dd data-field="model"><code>{summary.model}</code></dd>
-        </div>
-        <div className="node-detail-drawer__fact">
-          <dt>{copy.elapsed}</dt>
-          <dd data-field="elapsed">{summary.elapsed}</dd>
-        </div>
-        <div className="node-detail-drawer__fact">
-          <dt>{copy.cost}</dt>
-          <dd data-field="cost">{summary.cost}</dd>
-        </div>
-        <div className="node-detail-drawer__fact">
-          <dt>{copy.tests}</dt>
-          <dd data-field="tests" data-test-status={detail.test_status}>{summary.tests}</dd>
-        </div>
-        <div className="node-detail-drawer__fact">
-          <dt>{copy.verdict}</dt>
-          <dd data-field="verdict">{summary.verdict}</dd>
-        </div>
+      <dl className="context-drawer__facts">
+        <dt>{copy.model}</dt>
+        <dd data-field="model"><code>{summary.model}</code></dd>
+        <dt>{copy.elapsed}</dt>
+        <dd data-field="elapsed">{summary.elapsed}</dd>
+        <dt>{copy.cost}</dt>
+        <dd data-field="cost">{summary.cost}</dd>
+        <dt>{copy.tests}</dt>
+        <dd data-field="tests" data-test-status={detail.test_status}>{summary.tests}</dd>
+        <dt>{copy.verdict}</dt>
+        <dd data-field="verdict">{summary.verdict}</dd>
       </dl>
-
-      <section className="node-detail-drawer__section">
+      <section className="context-drawer__section">
         <h3>{copy.changedFiles}</h3>
         {summary.changedFiles.length > 0 ? (
-          <ul className="node-detail-drawer__files" data-field="changed-files" data-term-skip="true">
+          <ul className="context-drawer__rows node-detail-drawer__files" data-field="changed-files" data-term-skip="true">
             {summary.changedFiles.map((file, index) => (
               <li key={`${file}-${index}`}><code>{file}</code></li>
             ))}
           </ul>
         ) : (
-          <p className="node-detail-drawer__empty" aria-hidden="true">—</p>
+          <p className="context-drawer__label" aria-hidden="true">—</p>
         )}
       </section>
     </>
   ) : null;
 
-  const content = (
-    <>
-        <header className="node-detail-drawer__header">
-          <div className="node-detail-drawer__heading">
-            {!inline ? <p className="node-detail-drawer__eyebrow">{copy.title}</p> : null}
-            <h2 id={headingId} className="node-detail-drawer__title">
-              <MarkdownInline text={detail?.title ?? taskId ?? ''} locale={locale} />
-            </h2>
-            <div className="node-detail-drawer__meta-row">
-              {detail && summary && (
-                <span className="node-detail-drawer__status-pill" data-status={detail.status} data-field="status">
-                  {summary.status}
-                </span>
-              )}
-              <code className="node-detail-drawer__task-id" title={detail?.task_id ?? taskId}>
-                {detail?.task_id ?? taskId}
-              </code>
-            </div>
-          </div>
-          <button type="button" className="node-detail-drawer__close" data-primary={primary ? 'true' : undefined} onClick={onClose}>
-            {inline ? backLabel ?? copy.backToOverview : copy.close}
-          </button>
-        </header>
-
-        {hasError ? (
-          <div className="node-detail-drawer__error" role="alert">
-            <p className="node-detail-drawer__error-label">{copy.loadFailed}</p>
-            <p>{errorMessage}</p>
-          </div>
-        ) : detail && summary ? (
-          <>
-            <section className="node-detail-drawer__section">
-              <h3>{copy.summary}</h3>
-              <MarkdownAuto
-                className="node-detail-drawer__summary"
-                text={summary.summary}
-                locale={locale}
-                termLocale={locale}
-              />
-            </section>
-
-            {inline ? (
-              <DrawerDetails panel="task" locale={locale}>
-                {facts}
-                {audit ? <TaskAudit audit={audit} locale={locale} /> : null}
-              </DrawerDetails>
-            ) : facts}
-          </>
-        ) : (
-          <div className="node-detail-drawer__loading" role="status" aria-busy="true" aria-label={copy.title}>
-            <span className="node-detail-drawer__spinner" aria-hidden="true" />
-          </div>
-        )}
-    </>
-  );
-
-  if (inline) {
-    return (
-      <section className="node-detail-drawer node-detail-drawer--inline" aria-label={copy.title}>
-        {content}
-      </section>
-    );
-  }
-
   return (
-    <div className="node-detail-drawer__root" data-term-host="true">
-      <div className="node-detail-drawer__scrim" onClick={onClose} aria-hidden="true" />
-      <aside
-        ref={drawerRef}
-        className="node-detail-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={headingId}
-        tabIndex={-1}
-        onKeyDown={(event) => containTabFocus(event.currentTarget, event)}
-      >
-        {content}
-      </aside>
-    </div>
+    <section className="node-detail-drawer" aria-label={copy.title}>
+      <header className="node-detail-drawer__header">
+        <div className="context-drawer__head">
+          <h2 className="context-drawer__title">
+            <MarkdownInline text={detail?.title ?? taskId} locale={locale} />
+          </h2>
+          <div className="context-drawer__status-row">
+            {detail && summary && (
+              <span className="context-drawer__badge" data-status={detail.status} data-field="status">
+                {summary.status}
+              </span>
+            )}
+            <code className="node-detail-drawer__task-id" title={detail?.task_id ?? taskId}>
+              {detail?.task_id ?? taskId}
+            </code>
+          </div>
+        </div>
+        {onBack ? (
+          <button type="button" className="context-drawer__button" data-primary={primary ? 'true' : undefined} onClick={onBack}>
+            {backLabel ?? copy.backToOverview}
+          </button>
+        ) : null}
+      </header>
+
+      {hasError ? (
+        <div className="node-detail-drawer__error" role="alert">
+          <p className="node-detail-drawer__error-label">{copy.loadFailed}</p>
+          <p>{errorMessage}</p>
+        </div>
+      ) : detail && summary ? (
+        <>
+          <section className="context-drawer__section">
+            <h3>{copy.summary}</h3>
+            <MarkdownAuto
+              className="node-detail-drawer__summary"
+              text={summary.summary}
+              locale={locale}
+              termLocale={locale}
+            />
+          </section>
+
+          {onBack ? (
+            <DrawerDetails panel="task" locale={locale}>
+              {facts}
+              {audit ? <TaskAudit audit={audit} locale={locale} /> : null}
+            </DrawerDetails>
+          ) : facts}
+        </>
+      ) : (
+        <div className="node-detail-drawer__loading" role="status" aria-busy="true" aria-label={copy.title}>
+          <span className="node-detail-drawer__spinner" aria-hidden="true" />
+        </div>
+      )}
+    </section>
   );
 }

@@ -4,8 +4,7 @@ import type { PostRunHandoffRequest, RetryModelOption, RunHandoffInfo, RunHandof
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
-import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
-import type { ProviderQuotaEntry } from '../../types/graph';
+import { cooldownProviderSet } from '../../lib/providerQuota';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import type { QuotaRowInput } from './QuotaStatus';
@@ -26,21 +25,6 @@ export interface FailureRecoverySectionProps {
   /** Provider quota rows used only to label cooling channels in the retry model picker. */
   quotas?: readonly QuotaRowInput[] | null;
   nowSec?: number;
-}
-
-function cooldownProviderSet(quotas: readonly QuotaRowInput[] | null | undefined, nowSec: number): Set<string> {
-  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
-  const cooldowns = (quotas ?? []).map((row): ProviderQuotaEntry => ({
-    provider: typeof row.provider === 'string' ? row.provider : '',
-    cooldown_until: numeric(row.cooldown_until) ?? 0,
-    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
-    reset_at: numeric(row.reset_at),
-    updated_at: numeric(row.updated_at),
-    last_rate_limit_at: numeric(row.last_rate_limit_at),
-    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
-    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
-  }));
-  return new Set(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map((entry) => entry.provider));
 }
 
 /** One node's repair facts from its events: open issue IDs, rounds used and why repair stopped. */

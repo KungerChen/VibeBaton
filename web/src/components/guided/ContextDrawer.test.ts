@@ -66,6 +66,33 @@ describe('drawer owner', () => {
   });
 });
 
+describe('drawer frame', () => {
+  test('is a docked InspectorPanel that keeps its label and owner, with a header naming the kind of content', () => {
+    for (const locale of ['en', 'zh'] as const) {
+      const { guided, palette } = MESSAGES[locale];
+      const titles: Record<DrawerOwner, string> = {
+        overview: guided.relay.overview.title, task: guided.nodeDetail.title, decision: palette.groups.inbox,
+        node: guided.relay.drawerAria, handoff: guided.relay.drawerAria,
+      };
+      for (const owner of Object.keys(titles) as DrawerOwner[]) {
+        const html = renderToStaticMarkup(createElement(ContextDrawer, { locale, owner }, 'Drawer body'));
+        expect(html).toMatch(new RegExp(`^<aside class="inspector-panel"[^>]* aria-label="${guided.relay.drawerAria}">`));
+        expect(html).toContain(`data-owner="${owner}"`);
+        expect(html).toMatch(new RegExp(`<h2 class="inspector-panel__title"[^>]*>${titles[owner]}</h2>`));
+        expect(html).not.toContain('<dialog');
+        expect(html).not.toContain('sheet__close');
+      }
+    }
+  });
+
+  test('the run overview does not repeat the title of the frame', () => {
+    const snap = { run: { id: 'r1', status: 'RUNNING' }, milestones: [], tasks: [], events: [], quotas: [] } as LiveRunSnapshot;
+    const html = renderToStaticMarkup(createElement(ContextDrawer, { locale: 'en', owner: 'overview' },
+      createElement(RunOverviewPanel, { snapshot: snap, view: buildLiveRunGraph(snap, 'en'), locale: 'en' })));
+    expect(html.split(`>${MESSAGES.en.guided.relay.overview.title}<`)).toHaveLength(2);
+  });
+});
+
 describe('pending selection note', () => {
   test('names the selected task in both languages while a decision owns the drawer', () => {
     const notes = {

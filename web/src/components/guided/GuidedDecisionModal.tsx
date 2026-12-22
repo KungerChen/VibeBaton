@@ -20,7 +20,6 @@ import { Button } from '../ui/button';
 import { Label, Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
-import { Modal } from '../ui/Modal';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 
 export interface GuidedDecisionOption {
@@ -446,11 +445,6 @@ async function defaultResolver(payload: GuidedResolvePayload): Promise<unknown> 
   });
 }
 
-function ignoreClose(): false {
-  // A human gate can only be left through onResolved, after the decision succeeds.
-  return false;
-}
-
 /** A consumed decision or stale policy version; distinct from a superseded/stale run. */
 function isDecisionConflictError(failure: unknown): boolean {
   if (typeof failure !== 'object' || failure === null || !('status' in failure) || failure.status !== 409) return false;
@@ -872,15 +866,4 @@ export function useGuidedDecisionContent({
         </form>
       </div>
   );
-}
-
-/** Compatibility modal; the workbench uses the same decision form in a non-modal drawer. */
-export function GuidedDecisionModal(props: GuidedDecisionModalProps) {
-  const content = useGuidedDecisionContent(props);
-  if (!props.open) return null;
-  const copy = MESSAGES[props.locale].guided.decision;
-  const planSignoff = openDecisionFor(props.openDecisions, props.taskId, props.decisionId)?.decision_kind === 'plan_signoff';
-  return <Modal open={props.open} title={planSignoff ? copy.planSignoff.title : copy.title} onClose={ignoreClose}>
-    <div data-confirm-open="true">{content}</div>
-  </Modal>;
 }

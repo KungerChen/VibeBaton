@@ -58,6 +58,7 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
 import { launchReadiness } from './launchReadiness';
 import { type LaunchShellSlots, fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
@@ -2293,6 +2294,16 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     </div>
   ) : null;
 
+  const archivedBanner = isArchived && shownRunId ? (
+    <div className="guided-workbench__notice" role="status" data-archived-banner="true">
+      <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
+      {typeof runClient.unarchiveRun === 'function' ? (
+        <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
+          disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>{copy.inbox.unarchive}</button>
+      ) : null}
+    </div>
+  ) : null;
+
   const decisionClient = recoveryOpen && recoveryClient ? recoveryClient : runClient;
   const humanDecision = snapshot && shownRunId && (decisionOpen || runDecisionOpen) ? (
     <>
@@ -2668,17 +2679,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 <span><MarkdownInline text={reasonNotice.text} /></span>
               </div>
             ) : null}
-            {isArchived && shownRunId ? (
-              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
-                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
-                {typeof runClient.unarchiveRun === 'function' ? (
-                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
-                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
-                    {copy.inbox.unarchive}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            {archivedBanner}
             {recoveryOpen && failurePanel && (
               <Suspense fallback={<p role="status">{recoveryCopy[locale].loading}</p>}>
                 <RecoveryDialog key={recoveryKey} {...failurePanel} client={recoveryClient} workspacePath={recoveryWorkspace?.path}
@@ -2687,18 +2688,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 </RecoveryDialog>
               </Suspense>
             )}
-            {supportsRecovery && failurePanel && !stale && !isArchived && !stopPending &&
-              !failedDecisionOpen && !repairExit && (
-              <div className="guided-workbench__notice" role="status">
-                <ShortRunId runId={failurePanel.runId} />
-                <button className="guided-workbench__button" aria-haspopup="dialog" onClick={openRecovery}
-                  data-primary={primaryTarget === 'failed_banner' ? 'true' : undefined}>{recoveryCopy[locale].title}</button>
-              </div>
-            )}
-            {!supportsRecovery && failedDecidable && !isArchived && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
+            {!stale && !isArchived && (supportsRecovery
+              ? failurePanel && !stopPending && !failedDecisionOpen && !repairExit
+              : failedDecidable && snapshot?.run?.status === 'FAILED' && (!stopPending || stopBusy)) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
-                onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
+                recovery={supportsRecovery ? { runId: shownRunId, onOpen: openRecovery } : undefined}
+                onRetry={onChangeRun ? () => void onChangeRun(shownRunId, 'retry') : undefined}
                 onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined} />
             ) : null}
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
@@ -2754,14 +2750,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   </DrawerPanel>
                   <DrawerPanel panel="task" owner={owner}>
                     <NodeDetailDrawer
-                      inline
                       primary={primaryTarget === 'task'}
                       runId={shownRunId}
                       taskId={detailTaskId}
                       locale={locale}
                       costReported={detailTaskId ? taskCostReported(snapshot.events, detailTaskId) : undefined}
                       fetcher={(id, taskId) => runClient.getRunTaskDetail(id, taskId, locale)}
-                      onClose={() => selectRelay(null)}
+                      onBack={() => selectRelay(null)}
                       backLabel={planSignoffAside ? MESSAGES[locale].guided.decision.planSignoff.back : undefined}
                       audit={detailTaskId ? {
                         task: snapshot.tasks.find((task) => task.id === detailTaskId) ?? null,
@@ -2855,17 +2850,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         {shownStep === 'signoff' && shownRunId && snapshot && (
           <div className="guided-workbench__stage">
             {launchNotice}
-            {isArchived && (
-              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
-                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
-                {typeof runClient.unarchiveRun === 'function' ? (
-                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
-                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
-                    {copy.inbox.unarchive}
-                  </button>
-                ) : null}
-              </div>
-            )}
+            {archivedBanner}
             <div className="guided-workbench__panel">
               <GuidedSignOffPanel
                 runId={shownRunId}
@@ -2919,10 +2904,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   refreshShownRun(shownRunId);
                 }}
               />
-              <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
-                costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
-                fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)}
-                onClose={() => setSignOffTask(null)} />
+              {signOffTaskId ? (
+                <InspectorPanel modal title={copy.nodeDetail.title} onClose={() => setSignOffTask(null)}>
+                  <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
+                    costReported={taskCostReported(snapshot.events, signOffTaskId)}
+                    fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)} />
+                </InspectorPanel>
+              ) : null}
               {pausedBanner}
             </div>
           </div>
