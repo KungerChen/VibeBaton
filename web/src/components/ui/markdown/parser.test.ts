@@ -161,4 +161,24 @@ describe('inline adapter', () => {
   test('strips inline Markdown', () => {
     expect(stripInlineMarkdown('Run **`pytest`** and [*docs*](https://a.com)<br>now')).toBe('Run pytest and docs now');
   });
+
+  test('L0 regressions: nested def labels, linear alternating lists, table row validation, nested ordered tasks, adjacent defs, spaced alerts', () => {
+    expect(blocks('- [P0]: 修复登录\n- [P1]: done')).toEqual([{ kind: 'list', ordered: false, items: ['[P0]: 修复登录', '[P1]: done'] }]);
+    const alt = '- a\n* b\n'.repeat(1500);
+    const t0 = performance.now();
+    expect(blocks(alt).length).toBe(3000);
+    expect(performance.now() - t0).toBeLessThan(500);
+    const nonTable = blocks('| heading |\n| - | OK |\n| - | FAIL |');
+    expect(nonTable[0].kind).toBe('paragraph');
+    expect(JSON.stringify(nonTable)).toContain('OK');
+    const nestedTask = blocks('- [ ] a\n  2) [x] verify\n  3) [ ] merge\n- [x] b');
+    expect(nestedTask[0]).toMatchObject({ kind: 'list', ordered: false, checks: [false, true] });
+    expect((nestedTask[0] as { children?: unknown[] }).children?.[0]).toEqual([
+      { kind: 'list', ordered: true, start: 2, items: ['verify', 'merge'], checks: [true, false] },
+    ]);
+    const adj = parseMarkdownDocument('[Guide][id]\n[id]: https://example.com');
+    expect(adj.blocks).toEqual([{ kind: 'paragraph', text: '[Guide][id]' }]);
+    expect(adj.definitions.get('id')).toEqual({ href: 'https://example.com' });
+    expect(blocks('>  [!NOTE]\n> body')[0]).toMatchObject({ kind: 'blockquote', alert: 'note' });
+  });
 });

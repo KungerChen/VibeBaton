@@ -32,7 +32,22 @@ import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 import { useAssistantScroll } from './useAssistantScroll';
 
-const MemoryDrawer = lazy(() => import('./MemoryDrawer').then(({ MemoryDrawer }) => ({ default: MemoryDrawer })));
+import type { MemoryDrawerProps } from './MemoryDrawer';
+
+function FailedMemoryDrawer({ onClose, locale }: MemoryDrawerProps) {
+  return (
+    <div className="assistant-panel__notice" role="alert">
+      <span>{locale === 'zh' ? '记忆抽屉加载失败，请刷新重试。' : 'Failed to load memory drawer. Refresh and try again.'}</span>
+      <button type="button" onClick={onClose}>{locale === 'zh' ? '关闭' : 'Close'}</button>
+    </div>
+  );
+}
+
+const MemoryDrawer = lazy<React.ComponentType<MemoryDrawerProps>>(() =>
+  import('./MemoryDrawer')
+    .then(({ MemoryDrawer: Drawer }) => ({ default: Drawer }))
+    .catch(() => ({ default: FailedMemoryDrawer })),
+);
 
 type OpenMemoryPanel = () => 'pending' | 'unavailable';
 let openMemoryPanel: OpenMemoryPanel | undefined;

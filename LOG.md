@@ -7429,3 +7429,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M1**：`GuidedSignOffPanel` 重构为「结论（Verdict）→ 证据（Evidence）→ 变更（Changes）」三段骨架，长战报/交付成果/原始记录收进模态 `InspectorPanel`，展示 `review_separation_waived` 豁免明细；合并文件打开/定位操作至 `SignOffFileActions.tsx`；`signoffAnnotations.ts` 落地未保存编辑恢复缓冲区（工作区 `v2` 隔离、损坏/过期自清、存储失败内存保底、100 条上限合并截断），提交修订前拦截未保存草稿并提供显式放弃入口防静默丢失；修复 `MobileWorkbench.tsx` 延迟 Diff 竞态（按 `runId` / `signOffVisible` / `head_sha` / `base_sha` + 路径序号 + 响应身份校验过滤迟到响应）。
   - **M2**：`src/vibebaton/report.py` 原生接受预加载 `events` / `milestones` / `tasks` / `artifacts` 行参数（空列表不回退查库），移除 `web_server.py:134-188` 运行时 monkey-patch；按需懒加载 `CanvasWorkspace`（`@xyflow/react` 独立分包），首屏主包 gzip 压至 `485,036 B`（`< 500 KB`）。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（未保存编辑跨工作区 `v1` 键隔离）、B2（提交修订防静默丢失未保存编辑）、B3（移动端同路径重展/切态/响应身份校验）与 N3 全部修复并补齐单测，全量 232 文件 / 3,848 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-4`、合计 `-4`、gzip `485,036 B <= 510 KB`）全部通过。
+
+## 20261222-024700-step9-5-markdown
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step9-5-markdown`（自举运行 `run-20261222-014201-8f876a502fe04737bc79de0b1721a01b`，基线 `main@9fe4099f`）
+- **交付范围（Step 9.5：Markdown 解析器换库 `marked`）**：
+  - 删除自研 `web/src/components/ui/markdown/blocks.ts`（694 行）与 `inline.ts`（651 行），引入 `marked`（`18.4.4`）并在 `web/src/components/ui/markdown/parser.ts` 实现零 `dangerouslySetInnerHTML` 词法适配层，完整保留 `render.tsx` React 渲染、KaTeX 公式与货币区分、5 种 GFM 提示块、安全链接白名单（`http:`/`https:`/`mailto:`）、表格对齐元数据与流式尾部修复。
+  - `AssistantPanel.tsx` 懒加载 `MemoryDrawer` 并补齐 chunk 失败回退组件与焦点归还，保持首屏主包 `< 500 KB`（`498,480 B`）。
+- **双模型 L0 终审收口**：全部修复 Claude Opus 5.6 High（B1 列表/引用内 `[标签]:` 禁被 `def` 吞掉、B2 `alignListChildren` 同级异型标记及时终止消除平方级耗时、B3 `MemoryDrawer` 加载失败防白屏）与 Codex GPT-6.3 Astra XHigh（B1–B5 + N1 流式表格正则防回溯 + N3 `>  [!NOTE]` 前导空格兼容），补齐回归测试；全量 233 文件 / 3,865 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-819`、合计 `-628`、主包 `498,480 B < 500 KB`）全部通过。

@@ -16,8 +16,7 @@ const DOLLAR_MATH = String.raw`\$(?![\s$])(?:\\[\s\S]|[^\\$\s]|[^\S\n](?!\$))+\$
 const DOLLAR_MATH_RE = new RegExp(`^${DOLLAR_MATH}`);
 const PAREN_MATH_RE = /^\\\(((?:\\[^)]|[^\\\n])+)\\\)/;
 const DISPLAY_MATH_RE = /^[ \t]*(?:\$\$([\s\S]*?)(\$\$[ \t]*(?:\n|$)|$)|\\\[([\s\S]*?)(\\\][ \t]*(?:\n|$)|$))/;
-const DISPLAY_MATH_LINE_RE = /\n(?=[ \t]*(?:\$\$|\\\[))/g;
-const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i;
+const ALERT_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i;
 const QUOTE_LINES_RE = /^(?: {0,3}>[^\n]*(?:\n|$))+/;
 const PIPE_LINES_RE = /^(?:[^\n|]*\|[^\n]*(?:\n|$))+/;
 const SETEXT_LINE_RE = /^[^\n]+\n {0,3}(?:=+|-{2,})[ \t]*(?:\n|$)/;
@@ -102,6 +101,19 @@ const extensions: TokenizerExtension[] = [
     },
   },
   {
+    name: 'adjacentDef',
+    level: 'block',
+    tokenizer(src) {
+      if (blockDepth > 0 || this.lexer.state.lastToken?.type !== 'paragraph') return undefined;
+      const def = base.def.call(this.lexer.tokenizer, src);
+      if (!def) return undefined;
+      if (!this.lexer.tokens.links[def.tag]) {
+        this.lexer.tokens.links[def.tag] = { href: def.href, title: def.title };
+      }
+      return { type: 'adjacentDef', raw: def.raw };
+    },
+  },
+  {
     name: 'alertMarker',
     level: 'block',
     tokenizer(src, tokens) {
@@ -125,8 +137,15 @@ const extensions: TokenizerExtension[] = [
  * Line up under-indented children (`10. a` followed by `   - b`), which models write often, with their item's
  * content. Only the leading list is returned, so the caller maps the token back by line count.
  */
+function markerKind(marker: string): string {
+  const trimmed = marker.trim();
+  return /^\d/.test(trimmed) ? trimmed.slice(-1) : trimmed[0];
+}
+
 function alignListChildren(src: string): string {
   const siblingIndent = src.search(/\S/) + 1;
+  const firstMarker = LIST_MARKER_RE.exec(src)?.[0];
+  const listKind = firstMarker ? markerKind(firstMarker) : '';
   let result = '';
   let content = 0;
   let shift: number | null = 0; // null until the item's first indented line sets it
@@ -137,6 +156,7 @@ function alignListChildren(src: string): string {
     if (!blank && indent <= siblingIndent) {
       const marker = LIST_MARKER_RE.exec(line)?.[0];
       if (!marker && afterBlank) break;
+      if (marker && listKind && markerKind(marker) !== listKind) break;
       content = marker?.length ?? content;
       shift = marker ? null : 0;
     } else if (!blank) {
@@ -217,23 +237,34 @@ const grammar: MarkedExtension = {
   tokenizer: {
     code: decline,
     html: decline,
+    def(src) {
+      return blockDepth > 0 ? undefined : base.def.call(this, src);
+    },
     blockquote(src) {
       const lines = QUOTE_LINES_RE.exec(src)?.[0];
       return lines ? nested(() => base.blockquote.call(this, lines)) : undefined;
     },
     list(src) {
-      if (!LIST_MARKER_RE.test(src)) return nested(() => base.list.call(this, src));
-      const token = nested(() => base.list.call(this, alignListChildren(src)));
-      return token && { ...token, raw: src.split('\n', token.raw.split('\n').length).join('\n') };
+      const state = this.lexer.state;
+      const saved = blockDepth > 0 && state.lastToken?.type === 'text' ? state.lastToken : undefined;
+      if (saved) state.lastToken = undefined;
+      try {
+        if (!LIST_MARKER_RE.test(src)) return nested(() => base.list.call(this, src));
+        const token = nested(() => base.list.call(this, alignListChildren(src)));
+        return token && { ...token, raw: src.split('\n', token.raw.split('\n').length).join('\n') };
+      } finally {
+        if (saved) state.lastToken = saved;
+      }
     },
     table(src) {
       const lines = PIPE_LINES_RE.exec(src)?.[0].replace(/\n$/, '').split('\n') ?? [];
       if (lines.length < 2) return undefined;
       const rule = splitTableRow(lines[1]);
       const headers = splitTableRow(lines[0], rule.length);
+      if (rule.length !== headers.length || !rule.every((cell) => /^:?-+:?$/.test(cell))) return undefined;
       // marked decides where the table ends and how columns align; cells are split again from the raw rows.
       const row = (cells: string[]) => `|${cells.join('|')}|`;
-      const shape = [row(headers.map(() => 'x')), row(headers.map((_, i) => rule[i] ?? '-')), ...lines.slice(2)];
+      const shape = [row(headers.map(() => 'x')), row(rule), ...lines.slice(2)];
       const token = base.table.call(this, shape.join('\n'));
       if (!token) return undefined;
       const toCell = (text: string) => ({ text, tokens: [], header: false, align: null });
@@ -250,8 +281,13 @@ const grammar: MarkedExtension = {
     },
     paragraph(src) {
       const token = base.paragraph.call(this, src);
-      for (const { index } of token?.raw.matchAll(DISPLAY_MATH_LINE_RE) ?? []) {
-        if (matchDisplayMath(src.slice(index + 1))) {
+      if (!token) return token;
+      for (const { index } of token.raw.matchAll(/\n/g)) {
+        const rest = src.slice(index + 1);
+        const interrupts = Boolean(matchDisplayMath(rest))
+          || (blockDepth === 0 && /^ {0,3}\[[^\]\n]+\]:[ \t]+\S/.test(rest) && Boolean(base.def.call(this, rest)))
+          || (blockDepth > 0 && /^ {0,3}\d{1,9}[.)] {1,4}\S/.test(rest));
+        if (interrupts) {
           this.lexer.inlineQueue.pop();
           return base.paragraph.call(this, src.slice(0, index));
         }
