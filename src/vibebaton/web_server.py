@@ -3012,7 +3012,10 @@ def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role:
         return 200, fields
     if "budget_profile" in fields:
         return 200, _budget_config_payload(server, config)
-    return 200, {"policies": {"approval_policy": approval_policy_of(config.policies)}}
+    policies_payload: dict[str, Any] = {"approval_policy": approval_policy_of(config.policies)}
+    if config.policies.subscription_only:
+        policies_payload["subscription_only"] = True
+    return 200, {"policies": policies_payload}
 
 
 def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str, Any]) -> _JsonResponse:

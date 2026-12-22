@@ -131,7 +131,7 @@
 }
 
 .model-picker__chip--hint {
-  font-size: max(12px, var(--fs-badge));
+  font-size: var(--fs-badge);
 }
 
 .model-picker__chip--warning {
