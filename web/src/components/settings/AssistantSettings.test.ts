@@ -239,7 +239,7 @@ describe('AssistantSettings modes', () => {
     expect(byAttribute(container, 'data-scope', 'device scope badge').textContent)
       .toBe(MESSAGES.en.settings.device);
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
-    expect(primaries(container)).toHaveLength(1);
+    expect(primaries(container)).toHaveLength(0);
 
     await click(modeRadio(container, 'cli'));
 
@@ -265,6 +265,40 @@ describe('AssistantSettings modes', () => {
       mode: 'api',
       api: expect.objectContaining({ source: 'custom', base_url: 'https://model.example/v1' }),
     }));
+    expect(primaries(container)).toHaveLength(0);
+  });
+
+  test('Save is primary only while the form differs from the saved configuration', async () => {
+    const { container } = await mountAssistant({
+      client: makeClient({
+        getConfig: vi.fn(async () => ({
+          ...structuredClone(CONFIG), mode: 'cli' as const,
+          cli: { effort: null, model: 'fixture-cli', provider: 'codex_sub' },
+        })),
+      }),
+    });
+    const choose = (name: string) => change(find(
+      container, (el) => el.getAttribute('data-assistant-cli-choice') === name, name,
+    ), name);
+    const save = byAttribute(container, 'data-assistant-save', 'save button');
+    expect(primaries(container)).toHaveLength(0);
+    expect(propsOf(save).disabled).toBe(false);
+
+    await choose('claude_sub');
+    expect(primaries(container)).toEqual([save]);
+    await choose('codex_sub');
+    expect(primaries(container)).toHaveLength(0);
+
+    await click(modeRadio(container, 'api'));
+    await click(save);
+    expect(primaries(container)).toHaveLength(0);
+    const key = byAttribute(container, 'data-assistant-api-key', 'key field');
+    await focus(key);
+    expect(primaries(container)).toHaveLength(0);
+    await change(key, RAW_KEY);
+    expect(primaries(container)).toEqual([save]);
+    await click(save);
+    expect(primaries(container)).toHaveLength(0);
   });
 
   test('selecting a ready CLI fills the model and effort pickers', async () => {
@@ -642,7 +676,8 @@ describe('AssistantSettings probe and usage', () => {
     expect(byAttribute(container, 'data-assistant-tier', 'tier label').textContent)
       .toBe(copy.tierLabels.query_on_demand);
     expect(container.textContent).toContain(copy.settings.effortFallback);
-    expect(primaries(container)).toHaveLength(1);
+    // Probing saves the form first, so nothing is left to save.
+    expect(primaries(container)).toHaveLength(0);
   });
 
   test('the footer shows the data destination and the usage totals with unreported calls apart', async () => {
@@ -742,9 +777,11 @@ describe('AssistantSettings probe and usage', () => {
     expect(onToast).toHaveBeenCalledWith(ASSISTANT_STRINGS.en.settings.saved, 'ok');
   });
 
-  test('mounts the local persona form without adding a second primary action', async () => {
+  test('mounts the local persona form without adding a primary action', async () => {
     const { container } = await mountAssistant();
     expect(byAttribute(container, 'data-persona-settings', 'persona block')).toBeDefined();
+    expect(primaries(container)).toHaveLength(0);
+    await click(byAttribute(container, 'data-assistant-show-thinking', 'show thinking switch'));
     expect(primaries(container)).toHaveLength(1);
   });
 

@@ -418,12 +418,28 @@ describe('mounted Settings Centre', () => {
     expect(notices()).toHaveLength(0);
   });
 
-  // The assistant section is not listed: its Save button is always primary (asserted by the assistant test below).
-  test.each(['preferences', 'notifications', 'providers', 'project', 'data'] as const)(
+  function mockAssistant() {
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
+      mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      probes: {}, api_key_masked: '',
+      advanced: { context_window_tokens: 128_000, compact_ratio: 0.8, tool_call_cap: 50, max_message_chars: 100_000, session_idle_hours: 24 },
+    });
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({
+      source: 'custom', providers: [], readiness: [], models: [], allow_manual: true, clis: [
+        { name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] },
+      ],
+    });
+    vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+  }
+
+  test.each(SETTINGS_SECTIONS)(
     'a clean %s section has no primary action', async (section) => {
       setup();
+      mockAssistant();
       props.running = true;
       await renderSection(section);
+      expect(collectElements(container, (el) => el.hasAttribute('data-assistant-save'))).toHaveLength(section === 'assistant' ? 1 : 0);
       expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
     });
 
@@ -697,21 +713,10 @@ describe('mounted Settings Centre', () => {
     expect(getWorkspaceInfo).toHaveBeenCalledOnce();
   });
 
-  test('Assistant mounts local persona and memory settings with one primary action', async () => {
+  test('Assistant mounts local persona and memory settings and Save turns primary after an edit', async () => {
     setup('zh');
     props.running = true;
-    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
-      mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
-      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
-      probes: {}, api_key_masked: '',
-      advanced: { context_window_tokens: 128_000, compact_ratio: 0.8, tool_call_cap: 50, max_message_chars: 100_000, session_idle_hours: 24 },
-    });
-    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({
-      source: 'custom', providers: [], readiness: [], models: [], allow_manual: true, clis: [
-        { name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] },
-      ],
-    });
-    vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+    mockAssistant();
     const profile = { name: '米拉', avatar: 'book', personality: 'concise_engineer' } as const;
     const response = { profile, path_available: true, scope: 'local' } as const;
     const fetchProfile = vi.spyOn(assistantApi, 'fetchProfile').mockResolvedValue(response);
@@ -734,7 +739,10 @@ describe('mounted Settings Centre', () => {
     await click(find((el) => el.hasAttribute('data-persona-save')));
     expect(putProfile).toHaveBeenCalledExactlyOnceWith(profile);
     expect(updatePanel).toHaveBeenCalledExactlyOnceWith(profile);
-    expect(collectElements(section, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(1);
+    const primaries = () => collectElements(section, (el) => el.attributes['data-primary'] === 'true');
+    expect(primaries()).toHaveLength(0);
+    await click(find((el) => el.hasAttribute('data-assistant-show-thinking')));
+    expect(primaries()).toHaveLength(1);
   });
 
   test('keeps local persona settings reachable when assistant configuration fails to load', async () => {

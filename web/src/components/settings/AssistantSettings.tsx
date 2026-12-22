@@ -557,7 +557,7 @@ export function AssistantSettings({
     const allowed = modelOption?.efforts ?? [];
     const effort = current.provider === cli.name && allowed.includes(current.effort ?? '')
       ? current.effort : null;
-    const nextCli = { provider: cli.name, model, effort };
+    const nextCli = { ...current, provider: cli.name, model, effort };
     const cw = positiveContextWindow(modelOption, cli.name);
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
@@ -762,6 +762,8 @@ export function AssistantSettings({
   const modelsErrorVisible = modelsError !== null && modelsError.source === draft.api.source
     && modelsError.baseUrl === draft.api.base_url;
   const destination = destinationFor(draft, config, models);
+  // Every draft edit spreads the previous value, so key order stays stable for this comparison.
+  const dirty = keyDirty || (config !== null && JSON.stringify(draft) !== JSON.stringify(fromConfig(config)));
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
 
   // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.
@@ -1104,7 +1106,7 @@ export function AssistantSettings({
     </section>
 
     <div className="assistant-settings__actions">
-      <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
+      <Button primary={dirty} data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
         {settings.save}
       </Button>
       {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={busy !== null}
