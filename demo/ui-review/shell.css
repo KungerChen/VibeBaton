@@ -26,3 +26,6 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .box{position:relative;flex:1;width:100%;min-height:0}
 .box iframe{position:absolute;top:0;left:50%;border:1px solid var(--line);border-radius:8px;background:var(--bg);transform-origin:top left}
 .wait{position:absolute;inset:0;display:grid;place-content:center;color:var(--dim);text-align:center}
+
+#list em { margin-left: auto; font-style: normal; font-size: 12px; opacity: .75; white-space: nowrap; }
+#card .since b { color: inherit; }

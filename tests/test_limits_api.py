@@ -464,7 +464,7 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
                 self.assertEqual(snapshot["approval_policy"], approval_policy)
                 self.assertEqual(snapshot["open_decisions"], [{
                     "decision_id": decision_id, "decision_kind": "general",
-                    "task_id": None, "milestone_id": None, "candidate_sha": None,
+                    "task_id": None, "milestone_id": None, "candidate_sha": None, "prompt": "Review required",
                 }])
                 expected_limit_state = compute_run_limit_state(snapshot["events"])
                 self.assertEqual(snapshot["telemetry"]["limit_state"], expected_limit_state)

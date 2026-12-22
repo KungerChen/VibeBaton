@@ -12,7 +12,7 @@ NEW_ROOT = HERE.parents[1]
 RUN = NEW_ROOT.parent / "VibeBaton-ui-demo-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
 BASE = "28da14db"  # 目前的项目：main 加上已完成、待合入的 Step 9
 OLD_ROOT = RUN / f"src-{BASE}"
-SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready"]
+SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready", "paused"]
 FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css")}
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 lock = threading.RLock()
@@ -138,6 +138,7 @@ if __name__ == "__main__":
     prepare(args.rebuild)
     print(f"审核页：http://127.0.0.1:{args.port}", flush=True)
     try:
+        ThreadingHTTPServer.request_queue_size = 128  # 默认只排 5 个，几个场景同时打开会被拒连
         ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
     finally:
         for key in list(live): stop(key)

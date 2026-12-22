@@ -57,7 +57,7 @@ async function show() {
       const { origin, runs } = await act('open', version);
       if (mine !== turn) return;
       const here = item();
-      const start = here.scene === view.scene ? here.at?.(runs) ?? '' : runs[view.scene] ? `#/run/${runs[view.scene]}/${view.scene === 'ready' ? 'signoff' : 'build'}` : '';
+      const start = here.scene === view.scene ? here.at?.(runs) ?? '' : runs[view.scene] ? `#/run/${runs[view.scene]}/${['ready', 'paused'].includes(view.scene) ? 'signoff' : 'build'}` : '';
       const state = encodeURIComponent(JSON.stringify({ theme: view.theme, locale: view.locale, fail: view.fail ? here.fail : [] }));
       const frame = document.createElement('iframe');
       frame.dataset.version = version; frame.title = NAMES[version]; frame.allow = 'clipboard-write';

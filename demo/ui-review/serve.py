@@ -170,7 +170,7 @@ def seed(ws):
     write(ws, BASE)
     git(ws, "init", "-q", "-b", "main"); git(ws, "add", "."); git(ws, "commit", "-qm", "init")
     store = StateStore(ws / ".baton/state.sqlite", workspace=ws)
-    ids = {k: f"run-20261221-{h}-{x}" for k, h, x in (("completed", "090001", "c0ffee"), ("waiting", "100002", "a115ed"), ("two", "103002", "2dec1d"), ("ready", "110003", "5e1ec7"), ("running", "120004", "b011d0"), ("failed", "130005", "fa11ed"))}
+    ids = {k: f"run-20261221-{h}-{x}" for k, h, x in (("completed", "090001", "c0ffee"), ("waiting", "100002", "a115ed"), ("two", "103002", "2dec1d"), ("ready", "110003", "5e1ec7"), ("running", "120004", "b011d0"), ("failed", "130005", "fa11ed"), ("paused", "111003", "9a05ed"))}
     ids = {k: v for k, v in ids.items() if k in ("completed", scene)}
     sha = git(ws, "rev-parse", "HEAD").decode().strip()
     for r in ids.values():
@@ -184,9 +184,11 @@ def seed(ws):
     store.log_event(r, "final_gate_approved", actor="human", message="ok", payload={"base_branch": "main", "pre_merge_head": sha, "merged_commit": sha})
     store.update_run_status(r, RunStatus.COMPLETED, summary="已合入 main")
     # 待签收：真实差异
-    if "ready" in ids:
-        r = ids["ready"]; passed(store, ws, r, 99)
-        finish(store, ws, r)
+    for key in ("ready", "paused"):
+        if key in ids:
+            r = ids[key]; passed(store, ws, r, 99)
+            finish(store, ws, r)
+            if key == "paused": force(ws, r, "PAUSED", "验收前暂停")
     # 运行中
     if "running" in ids:
         r = ids["running"]; passed(store, ws, r, 3)
@@ -222,7 +224,7 @@ def seed(ws):
         exec(compile(code, p16.__file__, "exec"), p16.__dict__); p16.TASK_ID = "M2-T3"; p16.record_diagnosis(store, ws, r)
     stretch(ws)
     s = guided_session.default_session(); s["workspace_path"] = str(ws)
-    if scene in ids: s.update(active_stage="signoff" if scene == "ready" else "build", active_run_id=ids[scene])
+    if scene in ids: s.update(active_stage="signoff" if scene in ("ready", "paused") else "build", active_run_id=ids[scene])
     if scene in ids: s["brainstorm"]["latest_rfc_draft"] = RFC  # 「要求修改」需要这次运行的蓝图草稿
     guided_session.save_session(ws, s)
     return ids
