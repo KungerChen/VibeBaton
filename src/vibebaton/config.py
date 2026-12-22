@@ -68,6 +68,7 @@ class PolicySettings:
     # Legacy runs still use the int-coerced value. V1 also checks its original type.
     review_limit_coerced: bool = field(default=False, repr=False)
     subscription_only: bool = False
+    review_separation: str = "relaxed"
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -607,6 +608,11 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     p_raw = raw.get("policies", {})
+    from .review_separation import POLICY_VALUES
+
+    review_separation = p_raw.get("review_separation", PolicySettings.review_separation)
+    if review_separation not in POLICY_VALUES:
+        raise ValueError("Invalid policies.review_separation. Expected relaxed, default or strict.")
     subscription_only = p_raw.get("subscription_only", PolicySettings.subscription_only)
     if not isinstance(subscription_only, bool):
         raise ValueError("Invalid policies.subscription_only. Expected true or false.")
@@ -639,6 +645,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         gate_timeout_sec=gate_timeout_sec,
         max_quota_sleep_sec=raw_max_quota_sleep,
         subscription_only=subscription_only,
+        review_separation=review_separation,
     )
 
     n_raw = raw.get("notifications", {})

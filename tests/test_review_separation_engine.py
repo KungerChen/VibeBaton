@@ -1,12 +1,12 @@
 """使用离线 CLI、真实候选和 SQLite 验证职责分离。"""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_node_models_engine as nodes, test_repair_engine as repair
 from tests.test_repair_routing import BACKUP, EXPERT
 from vibebaton import review_separation as rs
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import FallbackTarget
+from vibebaton.config import FallbackTarget, parse_config_dict
 from vibebaton.engine import _ReviewerUnavailable
 from vibebaton.schemas import RunStatus
 
@@ -14,6 +14,36 @@ from vibebaton.schemas import RunStatus
 def freeze(store, rid, policy="strict", active=True):
     models = frozenset({"author", "independent"})
     store.save_review_separation_snapshot(rid, policy, rs.ActivationSnapshot(active, models, models, {}))
+
+
+class ConfiguredDispatchTests(unittest.TestCase):
+    def test_resolve_routes_all_card_actions_to_the_bound_decision(self):
+        from vibebaton.web_server import _CanvasRequestHandler
+
+        for action in ("reassign_reviewer", "redo", "abort", "waive_once"):
+            with self.subTest(action=action):
+                handler = Mock()
+                store = handler.server.store
+                store.get_run.return_value = dict(status="WAITING_HUMAN", start_sha=None)
+                store.resolve_decision.return_value = dict(run_status="PAUSED", should_start_daemon=False)
+                handler._read_json_body.return_value = dict(decision=action, decision_id="D1")
+                with patch("vibebaton.web_server._await_executor_exit"):
+                    _CanvasRequestHandler._post_run_resolve(handler, "run")
+                call = store.resolve_decision.call_args
+                self.assertEqual(call.args[:2], ("run", action))
+                self.assertEqual(call.kwargs["decision_id"], "D1")
+                self.assertTrue(call.kwargs["require_idle_executor"])
+                self.assertEqual(handler._send_json.call_args.args[0], 200)
+
+    def test_strict_blocks_same_writer_across_channels_case_and_effort(self):
+        cfg = parse_config_dict({"policies": {"review_separation": "strict"}})
+        keys = frozenset({"gpt-6.2-sol", "gemini-4-carbon"})
+        snapshot = rs.ActivationSnapshot(True, keys, keys, {})
+        ledger = rs.replay([(rs.WRITER_EVENT, dict(scope="task", target_id="T1",
+                            model_key="gpt-6.2-sol", source="fallback", integrated=False))])
+        guard = rs.dispatch_guard(cfg.policies.review_separation, snapshot, ledger, "T1", "M1", None)
+        self.assertFalse(guard("CODEX_SUB", "GPT-6.2-SOL@HIGH"))
+        self.assertTrue(guard("agy_sub", "gemini-4-carbon"))
 
 
 class DispatchTests(nodes.NodeModelEngineCase):

@@ -7355,3 +7355,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `590,429` 字节 ≤ `620,056`，较基线 `590,530` 净降）
   - `size_budget.py --base b6c30572 --max-net-production 1300 --max-net-total 3250 --max-bundle-gzip 620056 --file-growth src/vibebaton/web_server.py=120 --file-growth src/vibebaton/engine.py=150`：PASS（生产 `+1,237` / 测试 `+1,866` / 合计 `+3,103`）
   - `run_wsl_regression.py --standalone --ref feat/step5-phase35`：合入前对最终提交复跑全绿。
+
+## 20261221-180114-p36-m2-remediation
+
+2026-12-21 18:01 PST，分支 `baton/686bde/ms-p36-m2`，基线 `c3c63c8e`。修复 P36-M2 门禁与 AC03 决策入口。原门禁仅留 WSL 退出码 1，无法确认唯一失败原因。当前分支缺少门禁引用的 API 测试模块、M1 配置及 Web 契约。
+
+- 从 M1 `5cb9e055` 同步 config.py、model_catalog.py、web_server.py 所需变更和 tests/test_review_separation_api.py，保留 M2 豁免逻辑。tests/test_review_separation_engine.py 新增严格模式同模拦截及决策卡回归。
+- 改派、重做、中止均复现 Web 拒绝。四项操作现按 rs.OPTIONS 交给存储层核验人工决策及执行锁。新增两例在 Windows 原生通过。10 模块收集 171 例，无加载错误。
+- 前端构建及指定体量检查通过，生产 +944、合计 +1944、首屏 gzip 590782 字节。临时用轮询替代 asyncio 回环唤醒，四个 M2 模块 32 例通过（含同模拦截，早于决策卡修复）。首次诊断 100 秒超时，后续完整用时 147.689 秒。诊断未修改项目运行环境，不能签收门禁。
+- WSL2 预检 E_ACCESSDENIED，首次定向回落 Windows 后阻塞在 asyncio 创建 socketpair 的 accept，已停止。修复后重试因公共 Git 目录 vibebaton-regression/targeted 写入被拒而退出。--milestone 入口要求上层目录 VibeBaton，当前为 VibeBaton-wt-p36，修复进程无 Studio 门禁上下文。待引擎重新登记执行定向和全量，未验收。回退范围为本轮工作树差异，未提交。
