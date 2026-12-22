@@ -947,8 +947,6 @@ function guidedM3Messages(locale: Locale) {
       ),
       cancel: text('Cancel', '取消'),
       confirmReset: text('Discard and reset', '丢弃并重置'),
-      draftTitle: text('Blueprint draft', '蓝图草稿'),
-      resetFailed: text('Could not reset the session. Try again.', '重置会话失败，请重试。'),
     },
     errors: {
       RUN_SUPERSEDED: text('This run has been replaced by a newer run.', '此运行已被新的运行替代。'),
@@ -1122,9 +1120,6 @@ function diagnosisSettingsMessages(locale: Locale) {
 function notificationSettingsMessages(locale: Locale) {
   const text = textFor(locale);
   return {
-    permission: text('Browser notifications', '浏览器通知'),
-    granted: text('Allowed', '已允许'),
-    denied: text('Blocked', '已阻止'),
     default: text('Permission needed', '尚未授权'),
     unsupported: text('Unavailable', '不可用'),
     test: text('Notification channel test', '通知通道测试'),
@@ -1217,7 +1212,6 @@ function settingsMessages(locale: Locale) {
     dark: text('Dark', '深色'),
     light: text('Light', '浅色'),
     language: text('Language', '语言'),
-    motion: text('Motion', '动效'),
     expression: {
       title: text('Sign-off style', '验收风格'),
     },
@@ -1259,7 +1253,6 @@ function settingsMessages(locale: Locale) {
       typewriterHelp: text('Assistant and brainstorm replies appear as if typed.', '助手和头脑风暴的回复逐字显示。'),
       lensHelp: text('Mark technical terms and explain them when you point at them.', '标出专业术语，指向时显示解释。'),
       knownWords: text('Words you know', '已认识的词'),
-      browserNotifications: text('Run alert pop-ups', '运行提醒弹窗'),
       runTestAgain: text('Test again', '重新测试'),
       runTest: text('Send test', '发送测试'),
       check: text('Check', '自检'),
@@ -1369,7 +1362,6 @@ function settingsMessages(locale: Locale) {
       healthVerified: text('Health: Verified', '连通：已核实'),
       healthUnchecked: text('Health: Unchecked', '连通：待核实'),
       healthOffline: text('Health: Unavailable', '连通：未就绪'),
-      apiKeyLabel: text('API key', 'API 密钥'),
       keyFromEnv: text('Environment', '环境变量'),
       keySaved: text('Saved', '已保存'),
       keyNotSet: text('Not set', '未设置'),
@@ -2489,7 +2481,6 @@ function messages(locale: Locale) {
         locale === 'en' ? `${id} - ${status} (${passed}/${total} - ${elapsed})` : `${id} · ${status}（${passed}/${total} 任务 · ${elapsed}）`,
       stageTimingTitle: text('Stage timing', '阶段耗时明细'),
       modelRuntimeTitle: text('Model runtime', '模型运行统计'),
-      billingTitle: text('Token usage & cost', 'Token 用量与费用'),
       billingTotalCost: (usd: string) =>
         locale === 'en' ? `Total cost ${usd}` : `总费用 ${usd}`,
       billingTokens: (prompt: string, completion: string, cached: string) =>
@@ -2997,7 +2988,6 @@ function messages(locale: Locale) {
         inputHint: text('Enter to send, Shift+Enter for a new line', 'Enter 发送，Shift+Enter 换行'),
         send: text('Send', '发送'),
         notSure: text("I'm not sure, you decide", '暂不确定，由 AI 拟定'),
-        typewriter: text('Typing effect', '打字效果'),
         restart: text('Start over', '重新开始'),
         restartConfirm: text('Clear this conversation and the blueprint draft?', '确认清空本次对话与蓝图草稿？'),
         restartConfirmBody: text('This cannot be undone. Runs already in progress are not affected.', '清空后无法恢复，进行中的运行不受影响。'),

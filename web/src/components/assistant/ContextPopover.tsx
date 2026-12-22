@@ -7,6 +7,7 @@ import {
 } from './assistantStore';
 import { CompactSpinner } from './CompactBanner';
 import { ASSISTANT_STRINGS, formatDollars, formatQuotaRecovery, formatTokenCount } from './strings';
+import { Chevron } from '../ui/Chevron';
 import './assistantMetrics.css';
 
 interface ContextPopoverProps {
@@ -201,9 +202,7 @@ export function ContextPopover({ store, locale, windowTokens }: ContextPopoverPr
           <button type="button" className="assistant-metrics__flat flex w-full cursor-pointer items-center justify-between gap-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>
             <span className="inline-flex items-center gap-1.5">
-              <svg className="assistant-metrics__chevron size-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Chevron open={detailsOpen} />
               <span>{copy.details}</span>
             </span>
             <span className="tabular-nums text-[var(--foreground)]" title={cachePercent == null ? undefined : `${copy.cacheHit} ${cachePercent}%`}>

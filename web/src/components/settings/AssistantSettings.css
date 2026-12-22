@@ -4,62 +4,6 @@
   min-width: 0;
 }
 
-/* The folded limits open into one quiet panel instead of more full-width rows. */
-.advanced-limits {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--card);
-}
-
-.advanced-limits__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 1rem;
-}
-
-.advanced-limits__row > label { color: var(--text-strong); font-size: var(--fs-body); }
-.advanced-limits__row > small { grid-column: 1 / -1; color: var(--muted-foreground); font-size: var(--fs-meta); }
-.advanced-limits > button { justify-self: end; }
-
-.advanced-limits__input {
-  display: flex;
-  align-items: center;
-  width: 11rem;
-  border: 1px solid var(--input);
-  border-radius: 0.5rem;
-  background: var(--background);
-}
-
-.advanced-limits__input:focus-within { border-color: var(--ring); }
-.advanced-limits__input[data-invalid] { border-color: var(--status-failed); }
-
-.settings-centre .advanced-limits__input > input {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: none;
-  box-shadow: none;
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-  appearance: textfield;
-}
-
-.advanced-limits__input > input::-webkit-inner-spin-button { appearance: none; }
-
-.advanced-limits__input > span {
-  flex: none;
-  width: 3.5rem;
-  padding-inline-end: 0.75rem;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
 .usage-totals { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin: 0; }
 .usage-totals dt { color: var(--muted-foreground); font-size: var(--fs-meta); }
 .usage-totals dd { margin: 0; color: var(--text-strong); font-size: var(--fs-title); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }

@@ -94,14 +94,6 @@
   justify-self: start;
 }
 
-.context-drawer__details-toggle::before {
-  content: '▸ ';
-}
-
-.context-drawer__details-toggle[aria-expanded='true']::before {
-  content: '▾ ';
-}
-
 .context-drawer__details-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

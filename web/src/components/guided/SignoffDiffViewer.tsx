@@ -1,8 +1,8 @@
 import './SignoffDiffViewer.css';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { RunDiffFile, RunDiffHunk, RunDiffLine, RunDiffMilestone, RunDiffReason, RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
+import { Chevron } from '../ui/Chevron';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
@@ -498,7 +498,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
               if (element) toggles.current.set(file.path, element);
               else toggles.current.delete(file.path);
             } : undefined}>
-            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+            <Chevron open={open} />
             <code className="signoff-diff__path">{file.path}</code>
           </button>
           <LineCounts additions={file.additions} deletions={file.deletions} copy={copy} />

@@ -229,20 +229,10 @@
   align-items: center;
   gap: 0.5rem 1.5rem;
   cursor: pointer;
-  list-style: none;
 }
-.settings-details > summary::-webkit-details-marker { display: none; }
-.settings-details > summary::after {
-  content: '';
-  width: 0.5rem;
-  height: 0.5rem;
-  margin: 0 0.25rem;
-  border: solid var(--muted-foreground);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(-45deg);
-  transition: transform 150ms;
-}
-.settings-details[open] > summary::after { transform: rotate(45deg); }
+.settings-details > summary::before { order: 1; margin: 0; }
+.settings-details > summary + .settings-item { margin-top: 0.75rem; border-top: 1px solid var(--border); }
+.settings-details > .settings-item:last-child { margin-bottom: -0.75rem; }
 .settings-details__value { color: var(--muted-foreground); font-size: var(--fs-meta); text-align: end; }
 .settings-role { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
 .settings-lineup-save { grid-template-columns: minmax(0, 1fr) auto; }
@@ -261,7 +251,7 @@
 .settings-placeholder { padding: 0.75rem 1rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 
 .settings-path { display: block; margin-top: 0.25rem; color: var(--text-strong); font-size: var(--fs-meta); }
-.settings-content [data-font] { width: 12.5rem; }
+.settings-content :is([data-font], .settings-number) { width: 12.5rem; }
 .settings-card > .settings-item + .settings-code-sample { border-top: 0; padding-top: 0; }
 .settings-code-sample pre { background: var(--card); }
 .settings-time-range { display: flex; align-items: center; gap: 0.5rem; }
@@ -349,13 +339,11 @@
   text-align: start;
   cursor: pointer;
 }
-.settings-centre .settings-role__toggle::after { content: '›'; color: var(--muted-foreground); transition: transform 150ms; }
-.settings-centre .settings-role__toggle[aria-expanded='true']::after { transform: rotate(90deg); }
 .settings-role__summary { min-width: 0; margin-inline-start: auto; color: var(--muted-foreground); font-size: var(--fs-meta); text-align: end; overflow-wrap: anywhere; }
 /* On a phone the summary moves under the name so neither has to break mid-word. */
 @media (max-width: 30rem) {
   .settings-centre .settings-role__toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.125rem; }
-  .settings-centre .settings-role__toggle::after { grid-row: 1; grid-column: 2; }
+  .settings-role__toggle > .chevron { grid-row: 1; grid-column: 2; }
   .settings-role__summary { grid-row: 2; grid-column: 1 / -1; margin-inline-start: 0; text-align: start; }
 }
 .settings-desktop__confirm {

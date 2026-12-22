@@ -12,6 +12,7 @@ import { derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
+import { Chevron } from '../ui/Chevron';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
@@ -462,6 +463,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                       onClick={() => setOpenRoles((current) => ({ ...current, [role]: !expanded }))}>
                       <span className="text-sm font-medium text-text-strong">{roleLabel}</span>
                       <span className="settings-role__summary" data-role-summary={role}>{summary}</span>
+                      <Chevron open={expanded} />
                     </button>
                     {!sharedSave && (edits || saving === role) && (
                       <Button type="submit" variant="outline" size="sm" disabled={!edits || !parsed.model.trim()}>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
+import { Chevron } from '../ui/Chevron';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownView } from '../ui/MarkdownView';
 import { PANEL_COPY } from './panelCopy';
@@ -48,7 +48,7 @@ export function ContextDivider({ divider, locale: localeOverride, onToggle }: Co
         }}
       >
         <span className="context-divider__label">
-          <ChevronRight className="context-divider__chevron" size={14} strokeWidth={1.5} aria-hidden="true" />
+          <Chevron open={expanded} className="context-divider__chevron" />
           {label}{released && ` · ${released}`}
         </span>
       </summary>

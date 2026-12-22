@@ -11,6 +11,7 @@ import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents
 import { typewriterFrames } from '../guided/GuidedBrainstormStep';
 import { useTypewriterPref } from '../guided/typewriterStore';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
+import { Chevron } from '../ui/Chevron';
 import { MarkdownView } from '../ui/MarkdownView';
 import { detectSecret } from './api';
 import {
@@ -196,9 +197,7 @@ export function ThinkingBox({
           setOpen((current) => !current);
         }}
       >
-        <svg className="assistant-thinking-box__chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Chevron open={open} />
         <span className="assistant-thinking-box__label">{label}</span>
         {thinking && <ThinkingDots />}
       </button>

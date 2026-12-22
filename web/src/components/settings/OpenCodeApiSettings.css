@@ -41,22 +41,9 @@
   gap: 0.5rem 1rem;
   padding: 0.6rem 0.75rem;
   cursor: pointer;
-  list-style: none;
 }
 
-.opencode-settings__sub > summary::-webkit-details-marker {
-  display: none;
-}
-
-.opencode-settings__sub > summary::after {
-  content: '›';
-  color: var(--muted-foreground);
-  transition: transform 150ms;
-}
-
-.opencode-settings__sub[open] > summary::after {
-  transform: rotate(90deg);
-}
+.opencode-settings__sub > summary::before { order: 1; margin: 0; }
 
 .opencode-settings__sub-title {
   color: var(--text-strong);

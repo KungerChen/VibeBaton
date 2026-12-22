@@ -7,6 +7,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEve
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { Chevron } from './Chevron';
 import { Popover } from './Popover';
 import { classifyOption, sortModelPickerOptions, type ModelPickerSortContext } from './modelPickerSort';
 import './ModelPicker.css';
@@ -192,7 +193,7 @@ export function ModelPicker({
         onClick={() => (open ? close() : show())}
       >
         <span className="model-picker__value">{triggerText}</span>
-        <span className="model-picker__caret" aria-hidden="true">▾</span>
+        <Chevron />
       </button>
       <Popover open={open} anchorRef={triggerRef} onClose={dismiss} className="model-picker__popover"
         data-assistant-popup={assistantPopup} aria-label={ariaLabel ?? copy.placeholder}>

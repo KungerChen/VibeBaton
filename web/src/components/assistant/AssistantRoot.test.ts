@@ -1682,6 +1682,47 @@ describe('docked panel width', () => {
     expect(handle.getAttribute('aria-valuenow')).toBe('480');
   });
 
+  test('the title bar and the grip move the panel, which stays in the window and remembers its place', async () => {
+    const { render, click, launcher, find, press, document } = setup();
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+    const surface = find('.assistant-root__surface');
+    let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
+    Object.assign(surface, { setPointerCapture: vi.fn(), getBoundingClientRect: () => box });
+    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
+    const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, clientX: number, clientY: number) => act(async () => {
+      target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 3, button: 0, clientX, clientY }));
+    });
+    const place = () => saved.get('vibebaton.assistant.position');
+    const header = find('.assistant-panel__header');
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 1001, 181);
+    await drag(header, 'pointerup', 1001, 181);
+    expect(place()).toBeUndefined();
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 800, 230);
+    await drag(header, 'pointerup', 800, 230);
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 214 });
+    expect(surface.getAttribute('data-moved')).toBe('true');
+    box = { ...box, left: 744, right: 1224, top: 214 };
+    await drag(header, 'pointerdown', 800, 230);
+    await drag(header, 'pointermove', -5000, 5000);
+    await drag(header, 'pointerup', -5000, 5000);
+    expect(JSON.parse(place()!)).toEqual({ end: 952, top: 572 });
+    await click(find('.assistant-root__move'));
+    await press('ArrowUp');
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 198 });
+    await press('Home');
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
+    expect(document.activeElement).toBe(find('.assistant-root__move'));
+  });
+
   test('keeps the resize range at 320–480 px', async () => {
     const { clampPanelWidth } = await import('./AssistantRoot');
     expect(clampPanelWidth(200, 1600)).toBe(320);

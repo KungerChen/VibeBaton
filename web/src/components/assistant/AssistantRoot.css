@@ -23,7 +23,9 @@
 }
 
 /* The top bar holds the assistant's button. A floating one remains only over dialogs, which cover the bar. */
+/* The panel cannot be dragged over that button either. */
 :root:has(.header-bar__assistant) :not(dialog) > .assistant-root {
+  --assistant-ceiling: calc(44px + 0.5rem);
   --assistant-launcher-size: 0px;
   --assistant-launcher-bottom: 0.5rem;
 }
@@ -83,6 +85,50 @@
   border-radius: 12px;
   overflow: hidden;
   background: var(--card);
+}
+
+/* Dragged elsewhere: the panel stays whole in the window, and gets shorter as it moves down. */
+.assistant-root__move { display: none; }
+
+@media (min-width: 601px) {
+  .assistant-root__surface[data-moved] {
+    --assistant-floor: calc(var(--assistant-launcher-bottom) + var(--assistant-launcher-size) + 0.5rem);
+    --assistant-top: clamp(var(--assistant-ceiling, 0.5rem), var(--assistant-moved-top), calc(100% - var(--assistant-floor) - 20rem));
+    inset-block: var(--assistant-top) auto;
+    inset-inline-end: clamp(0.5rem, var(--assistant-moved-end), calc(100% - var(--assistant-panel-width, 30rem) - 0.5rem));
+    height: calc(100% - var(--assistant-top) - var(--assistant-floor));
+    margin-block-start: 0;
+  }
+
+  .assistant-root__move {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: calc(50% - 1.5rem);
+    z-index: 14;
+    display: block;
+    width: 3rem;
+    height: 1rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .assistant-root__move::before {
+    content: '';
+    position: absolute;
+    inset: 0.25rem 0.5rem auto;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--border-strong);
+    transition: background-color 140ms;
+  }
+
+  .assistant-root__surface:is(:hover, [data-moving]) .assistant-root__move::before { background: var(--muted-foreground); }
+  .assistant-root__surface .assistant-panel__header { cursor: grab; touch-action: none; user-select: none; }
+  .assistant-root__surface[data-moving],
+  .assistant-root__surface[data-moving] :is(.assistant-panel__header, .assistant-root__move) { cursor: grabbing; }
 }
 
 .assistant-root__surface:has(.assistant-root__resize[data-dragging="true"]) {

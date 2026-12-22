@@ -1,6 +1,7 @@
 import './AssistantToolbar.css';
 import { useReducedMotion } from '../../lib/motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { Chevron } from '../ui/Chevron';
 import { Menu } from '../ui/Menu';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Popover } from '../ui/Popover';
@@ -70,12 +71,6 @@ export function withModelLimits(current: AssistantConnection | null, config: Ass
 
 type Popup = 'effort' | 'context' | 'quota';
 const widths = { effort: 260, context: 356, quota: 320 } satisfies Record<Popup, number>;
-
-function Chevron() {
-  return <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>;
-}
 
 function MenuMark({ active }: { active: boolean }) {
   return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">

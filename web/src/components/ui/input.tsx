@@ -23,5 +23,5 @@ export function Textarea({ className, ...props }: ComponentProps<'textarea'>) {
 }
 
 export function Select({ className, ...props }: ComponentProps<'select'>) {
-  return <select className={cn(fieldBaseClass, 'ui-select h-8.5 cursor-pointer', className)} {...props} />;
+  return <select className={cn(fieldBaseClass, 'h-8.5 cursor-pointer', className)} {...props} />;
 }

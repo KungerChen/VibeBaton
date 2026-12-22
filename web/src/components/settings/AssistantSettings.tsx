@@ -150,7 +150,8 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
   function problem({ name, min, max }: (typeof ADVANCED)[number]): string {
     const typed = text(name).trim();
     const value = Number(typed);
-    if (!typed || Number.isNaN(value)) return settings.fieldEmpty;
+    if (!typed) return settings.fieldEmpty;
+    if (Number.isNaN(value)) return settings.fieldNotNumber;
     if (name === 'compact_ratio' ? value <= 0 || value >= 100 : value < min || value > max) return settings.fieldOutOfRange;
     return name !== 'compact_ratio' && !Number.isInteger(value) ? settings.fieldNotWhole : '';
   }
@@ -236,27 +237,21 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
           <span className="settings-item__label">{copy.advanced}</span>
           <span className="settings-details__value">{changed ? copy.advancedChanged.replace('{count}', String(changed)) : copy.advancedDefault}</span>
         </summary>
-        <div className="advanced-limits">
-          {ADVANCED.map((field) => {
-            const { name, hint, min, max } = field;
-            const [label, unit] = copy.fields[name];
-            const issue = problem(field);
-            const range = name === 'compact_ratio' ? settings.rangePercent : settings.rangeWhole
-              .replace('{min}', min.toLocaleString('en')).replace('{max}', max.toLocaleString('en'));
-            return <div key={name} className="advanced-limits__row">
-              <label htmlFor={`${id}-${name}`}>{label}</label>
-              <span className="advanced-limits__input" data-invalid={issue !== '' || undefined}>
-                <Input id={`${id}-${name}`} type="number" min={min} max={max} data-assistant-advanced-field={name} value={text(name)} title={range}
-                  aria-describedby={`${id}-${name}-help`} aria-invalid={issue !== '' || undefined}
-                  onChange={(event) => { const { value } = event.currentTarget; setEdits((current) => ({ ...current, [name]: value })); }} />
-                <span aria-hidden="true">{unit}</span>
-              </span>
-              <small id={`${id}-${name}-help`}>{issue
-                ? <span role="alert" className="settings-field-error" data-assistant-field-error={name}>{issue} {range}</span> : hint && settings[hint]}</small>
-            </div>;
-          })}
-          {changed > 0 && <Button size="sm" variant="ghost" data-advanced-reset onClick={() => setEdits(Object.fromEntries(ADVANCED.map(({ name, standard }) => [name, standard])))}>{copy.reset}</Button>}
-        </div>
+        {ADVANCED.map((field) => {
+          const { name, hint, min, max } = field;
+          const issue = problem(field);
+          const range = name === 'compact_ratio' ? settings.rangePercent : settings.rangeWhole
+            .replace('{min}', min.toLocaleString('en')).replace('{max}', max.toLocaleString('en'));
+          return <SettingsRow key={name} label={copy.fields[name]} htmlFor={`${id}-${name}`} description={issue
+            ? <span role="alert" className="settings-field-error" data-assistant-field-error={name}>{issue} {range}</span> : hint && settings[hint]}>
+            <Input id={`${id}-${name}`} inputMode="numeric" className="settings-number" data-assistant-advanced-field={name} value={text(name)} title={range}
+              aria-invalid={issue !== '' || undefined}
+              onChange={(event) => { const { value } = event.currentTarget; setEdits((current) => ({ ...current, [name]: value })); }} />
+          </SettingsRow>;
+        })}
+        {changed > 0 && <div className="settings-item settings-item--action">
+          <Button size="sm" variant="ghost" data-advanced-reset onClick={() => setEdits(Object.fromEntries(ADVANCED.map(({ name, standard }) => [name, standard])))}>{copy.reset}</Button>
+        </div>}
       </details>
     </SettingsGroup>
 

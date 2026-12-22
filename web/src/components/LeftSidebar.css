@@ -78,10 +78,6 @@
   cursor: pointer;
 }
 
-.left-sidebar__validation-toggle[aria-expanded='true'] .left-sidebar__validation-chevron {
-  transform: rotate(180deg);
-}
-
 .sidebar-transfer-subtitle {
   margin: 0;
   color: var(--muted-foreground);

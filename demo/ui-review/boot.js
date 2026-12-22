@@ -49,6 +49,11 @@
     if (kind === 'click') element.click();
     if (kind === 'on' && element.getAttribute('aria-checked') !== 'true') { element.click(); await rest(900); }
     if (kind === 'focus') element.focus();
+    if (kind === 'move') {
+      const { left, top, width, height } = element.getBoundingClientRect(), x = left + width / 2, y = top + height / 2;
+      const surface = element.parentElement; surface.setPointerCapture = () => {};
+      for (const [type, dx, dy] of [['pointerdown', 0, 0], ['pointermove', ...value], ['pointerup', ...value]]) element.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: x + dx, clientY: y + dy }));
+    }
     if (kind === 'fill') {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
       element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true }));

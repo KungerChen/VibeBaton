@@ -27,7 +27,7 @@ const en = {
     ready: 'Available', readyTools: 'Available, can query the project', readyPage: 'Available, answers from the current page', failed: 'Check failed',
     unavailable: 'No available model', destination: 'Messages go to {name}', saved: 'Assistant model saved',
     behavior: 'Behavior', advanced: 'Advanced limits', advancedDefault: 'Default', advancedChanged: '{count} changed', reset: 'Restore defaults',
-    fields: { context_window_tokens: ['Context length', 'tokens'], compact_ratio: ['Compact the conversation at', '%'], tool_call_cap: ['Tool calls per question', 'calls'], max_message_chars: ['Message length', 'characters'], session_idle_hours: ['End an idle conversation after', 'hours'] },
+    fields: { context_window_tokens: 'Context length (tokens)', compact_ratio: 'Compact the conversation at (%)', tool_call_cap: 'Tool calls per question', max_message_chars: 'Message length (characters)', session_idle_hours: 'End an idle conversation after (hours)' },
   },
   persona: {
     title: 'Persona', hint: 'Affects how the assistant is presented and how it writes, not what it can do.', identity: 'Name and avatar', customAvatar: 'Text or emoji',
@@ -125,7 +125,7 @@ const zh: typeof en = {
     ready: '可用', readyTools: '可用，支持查询项目', readyPage: '可用，依据当前页面回答', failed: '检测未通过',
     unavailable: '暂无可用模型', destination: '消息发送至 {name}', saved: '已保存助手模型',
     behavior: '行为', advanced: '高级限制', advancedDefault: '默认', advancedChanged: '已修改 {count} 项', reset: '恢复默认',
-    fields: { context_window_tokens: ['上下文长度', 'Token'], compact_ratio: ['自动压缩阈值', '%'], tool_call_cap: ['单次提问的工具调用', '次'], max_message_chars: ['单条消息长度', '字符'], session_idle_hours: ['空闲后结束会话', '小时'] },
+    fields: { context_window_tokens: '上下文长度（Token）', compact_ratio: '自动压缩阈值（%）', tool_call_cap: '单次提问的工具调用（次）', max_message_chars: '单条消息长度（字符）', session_idle_hours: '空闲后结束会话（小时）' },
   },
   persona: {
     title: '人设', hint: '只影响称呼和表达方式，不影响助手能力。', identity: '名称与头像', customAvatar: '文字或表情',

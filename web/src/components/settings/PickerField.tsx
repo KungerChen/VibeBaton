@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChevronDown, Clock } from 'lucide-react';
+import { Clock } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { Chevron } from '../ui/Chevron';
 import { Popover } from '../ui/Popover';
 import '../ui/ModelPicker.css';
 import { SETTINGS_COPY } from './copy';
@@ -96,7 +97,7 @@ export function TimeZonePicker({ label, value, disabled, onChange, ...data }: {
   const { locale } = useI18n();
   const copy = SETTINGS_COPY[locale].notify;
   const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return <PickerField {...data} label={`${label} ${value || copy.zoneLocal}`} disabled={disabled} className="picker-field--zone" icon={<ChevronDown size={14} aria-hidden="true" />}
+  return <PickerField {...data} label={`${label} ${value || copy.zoneLocal}`} disabled={disabled} className="picker-field--zone" icon={<Chevron />}
     value={value ? `${value.replaceAll('_', ' ')} (${describeZone(value, locale).offset})` : copy.zoneLocal}>
     {(close) => <ZoneList own={own} value={value} onPick={(id) => { onChange(id); close(); }} />}
   </PickerField>;

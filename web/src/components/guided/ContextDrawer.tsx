@@ -22,6 +22,7 @@ import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector
 import { NODE_HANDLES } from '../nodes/nodeHandles';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
+import { Chevron } from '../ui/Chevron';
 import { InspectorPanel } from '../ui/InspectorPanel';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
@@ -135,7 +136,7 @@ export function DrawerDetails({ panel, locale, children, primary = false }: {
       <button type="button" className="context-drawer__details-toggle" aria-expanded={open} aria-controls={bodyId}
         data-primary={primary ? 'true' : undefined}
         onClick={() => { setOpen(!open); writeDrawerDetails(browserStorage(), panel, !open); }}>
-        {MESSAGES[locale].guided.relay.details}
+        <Chevron open={open} /> {MESSAGES[locale].guided.relay.details}
       </button>
       <div id={bodyId} className="context-drawer__details-body" hidden={!open}>{children}</div>
     </div>

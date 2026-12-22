@@ -1,7 +1,7 @@
 import { openDialog } from '../../lib/topLayerHost';
 import { useOverlay } from '../../lib/overlay';
 import './AssistantRoot.css';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
@@ -109,6 +109,35 @@ export function clampPanelWidth(width: number, viewport: number): number {
 export function settingsCenterRightEdge(viewportWidth: number): number {
   const settingsWidth = Math.min(1152, viewportWidth * 0.92, Math.max(0, viewportWidth - 24));
   return (viewportWidth + settingsWidth) / 2;
+}
+
+const PANEL_POSITION_KEY = 'vibebaton.assistant.position';
+/** Where the user dragged the panel: its distance from the window's right and top edges. */
+export interface PanelPosition { end: number; top: number }
+const EDGE_PX = 8;
+/** Room the panel keeps below its top edge, so the composer never leaves the window. */
+const MIN_PANEL_HEIGHT = 320;
+
+/** Keep the whole panel inside the window. CSS repeats this for a window that shrinks later. */
+export function clampPanelPosition({ end, top }: PanelPosition, panelWidth: number, viewport: { width: number; height: number }): PanelPosition {
+  const fit = (value: number, room: number) => Math.round(Math.max(EDGE_PX, Math.min(value, room - EDGE_PX)));
+  return { end: fit(end, viewport.width - panelWidth), top: fit(top, viewport.height - MIN_PANEL_HEIGHT) };
+}
+
+function readPanelPosition(): PanelPosition | null {
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(PANEL_POSITION_KEY) ?? 'null') as PanelPosition | null;
+    return saved && Number.isFinite(saved.end) && Number.isFinite(saved.top) ? { end: saved.end, top: saved.top } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePanelPosition(position: PanelPosition | null) {
+  try {
+    if (position) globalThis.localStorage?.setItem?.(PANEL_POSITION_KEY, JSON.stringify(position));
+    else globalThis.localStorage?.removeItem?.(PANEL_POSITION_KEY);
+  } catch { /* Storage may be unavailable. */ }
 }
 
 /** Fit the floating card to the right-side whitespace when wide enough, unless the user resized it. */
@@ -367,6 +396,72 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   function endResize(event: ReactPointerEvent<HTMLDivElement>) {
     if (drag.current?.id === event.pointerId) finishResize();
   }
+
+  const [position, setPosition] = useState<PanelPosition | null>(readPanelPosition);
+  const moving = useRef<{ id: number; x: number; y: number; start: PanelPosition; last: PanelPosition | null } | null>(null);
+
+  function measurePosition(): { at: PanelPosition; width: number; viewport: { width: number; height: number } } | null {
+    const box = surface.current?.getBoundingClientRect?.();
+    const root = outlet?.getBoundingClientRect?.();
+    return box && root ? { at: { end: root.right - box.right, top: box.top - root.top }, width: box.width, viewport: root } : null;
+  }
+
+  function move(to: PanelPosition): PanelPosition | null {
+    const now = measurePosition();
+    if (!now) return null;
+    const next = clampPanelPosition(to, now.width, now.viewport);
+    setPosition(next);
+    return next;
+  }
+
+  function putBack() {
+    setPosition(null);
+    writePanelPosition(null);
+  }
+
+  /** The title bar and the grip move the panel. Buttons in the title bar keep their own clicks. */
+  function onMoveArea(target: EventTarget): boolean {
+    const element = target as Element;
+    return Boolean(element.closest?.('.assistant-root__move')
+      || (element.closest?.('.assistant-panel__header') && !element.closest('button, a, input')));
+  }
+
+  function startMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || moving.current || !onMoveArea(event.target)) return;
+    const now = measurePosition();
+    if (!now || now.viewport.width <= 600) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.dataset.moving = 'true';
+    moving.current = { id: event.pointerId, x: event.clientX, y: event.clientY, start: now.at, last: null };
+  }
+
+  function dragMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const active = moving.current;
+    if (active?.id !== event.pointerId) return;
+    const [dx, dy] = [event.clientX - active.x, event.clientY - active.y];
+    // A click on the title bar is not a move.
+    if (!active.last && Math.hypot(dx, dy) < 4) return;
+    active.last = move({ end: active.start.end - dx, top: active.start.top + dy });
+  }
+
+  function endMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const active = moving.current;
+    if (active?.id !== event.pointerId) return;
+    moving.current = null;
+    delete event.currentTarget.dataset.moving;
+    if (active.last) writePanelPosition(active.last);
+  }
+
+  function moveByKey(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const step = ({ ArrowLeft: [16, 0], ArrowRight: [-16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] } as Record<string, number[]>)[event.key];
+    if (event.altKey || (!step && event.key !== 'Home')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!step) return putBack();
+    const now = measurePosition();
+    if (now) writePanelPosition(move({ end: now.at.end + step[0], top: now.at.top + step[1] }));
+  }
   const copy = ASSISTANT_STRINGS[locale];
 
   const wasOpen = useRef(false);
@@ -570,7 +665,12 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         {open ? <X size={18} aria-hidden="true" /> : <PersonaAvatar avatar={profile?.avatar ?? 'default'} name="" size={28} />}
       </Button>
       {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true"
-        data-entering={entering ? 'true' : undefined} onAnimationEnd={() => setEntering(false)}>
+        data-entering={entering ? 'true' : undefined} onAnimationEnd={() => setEntering(false)}
+        data-moved={position ? 'true' : undefined}
+        style={position ? { '--assistant-moved-end': `${position.end}px`, '--assistant-moved-top': `${position.top}px` } as CSSProperties : undefined}
+        onPointerDown={startMove} onPointerMove={dragMove} onPointerUp={endMove} onPointerCancel={endMove} onLostPointerCapture={endMove}
+        onDoubleClick={(event) => { if (onMoveArea(event.target)) putBack(); }}>
+        <button type="button" className="assistant-root__move" aria-label={copy.movePanel} title={copy.movePanelHint} onKeyDown={moveByKey} />
         <div className="assistant-root__resize" role="separator" aria-orientation="vertical" aria-label={copy.resizePanel}
           title={locale === 'zh' ? '拖拽或 ←/→ 调宽（双击恢复 480px）' : 'Drag or use ←/→ to resize. Double-click for 480px.'}
           tabIndex={0} aria-valuemin={MIN_PANEL_WIDTH} aria-valuemax={DEFAULT_PANEL_WIDTH} aria-valuenow={panelWidth}
