@@ -1213,7 +1213,7 @@ function settingsMessages(locale: Locale) {
     data: text('This device', '本机数据'),
     navDevice: text('Device & connections', '本机与连接'),
     navProject: text('Current project & data', '当前项目与数据'),
-    runningNotice: text('Changes take effect at the next launch.', '修改将在下次发车生效'),
+    runningNotice: text('Changes take effect at the next launch.', '修改将在下次开始施工时生效'),
     device: text('This device only', '仅此设备'),
     projectDefault: guided.launch.projectDefault,
     theme: text('Theme', '主题'),
@@ -2629,6 +2629,7 @@ function messages(locale: Locale) {
         enterRelativePath: text('Enter a path relative to the repository.', '请输入相对于仓库根目录的路径。'),
       },
       modalCloseAria: text('Close dialog', '关闭弹窗'),
+      panelCloseAria: text('Close panel', '关闭面板'),
     },
     toasts: {
       dismiss: text('Dismiss', '关闭提示'),
@@ -3505,6 +3506,11 @@ function messages(locale: Locale) {
         gatesFailed: text('Could not load the gate receipts.', '门禁回执加载失败。'),
         relayNote: text('Model call timeline', '各模型调用时间线'),
         relayFailed: text('Could not load the relay timeline.', '无法加载接力泳道时间线。'),
+        enterSignOff: text('Go to sign-off', '进入验收'),
+        signOffNotReady: text('Available once the run is ready for sign-off.', '运行到达验收阶段后才能进入。'),
+        actionBusy: text('The run is updating. Try again in a moment.', '运行状态正在更新，请稍后再试。'),
+        newestEvent: (count: number) =>
+          locale === 'en' ? `Go to the latest event, ${count} new` : `回到最新事件，新增 ${count} 条`,
       },
       signOff: {
         ...signOffSummaryMessages(locale),

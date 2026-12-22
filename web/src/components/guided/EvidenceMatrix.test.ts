@@ -1,10 +1,10 @@
 import { receiptCases } from './gateReceipt.testSupport';
 import { act, createElement, type ReactElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { EvidenceMatrix, EvidenceTable, criteriaChangeNote, evidenceCell, plainCriterionDescription } from './EvidenceMatrix';
 import signOffSource from './GuidedSignOffPanel.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -141,51 +141,19 @@ describe('the Sign-Off evidence matrix', () => {
 
 describe('loading the matrix', () => {
   test('reads the evidence of the shown run, again when its status changes, and offers a retry on failure', async () => {
-    type TestNode = {
-      nodeType: number; tagName: string; children: TestNode[]; textContent: string; parentNode: TestNode | null;
-      [key: string]: unknown;
-    };
-    const document: Record<string, unknown> = { addEventListener() {} };
-    const node = (tag: string, value = ''): TestNode => ({
-      nodeType: tag === '#text' ? 3 : 1, tagName: tag, children: [], style: {}, ownerDocument: document, parentNode: null,
-      textContent: value,
-      setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
-      appendChild(child: TestNode) { (this as unknown as TestNode).children.push(child); child.parentNode = this as unknown as TestNode; },
-      insertBefore(child: TestNode, before: TestNode | null) {
-        const self = this as unknown as TestNode;
-        self.children.splice(before ? self.children.indexOf(before) : self.children.length, 0, child);
-        child.parentNode = self;
-      },
-      removeChild(child: TestNode) { const self = this as unknown as TestNode; self.children.splice(self.children.indexOf(child), 1); },
-    });
-    document.createElement = (tag: string) => node(tag);
-    document.createElementNS = (_: string, tag: string) => node(tag);
-    document.createTextNode = (value: string) => node('#text', value);
-    const shown = (item: TestNode): string => item.textContent + item.children.map(shown).join(' ');
-
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' } });
     const loader = vi.fn(async (runId: string) => evidence({ run_id: runId, criteria: [ROWS[0]] }));
-    const container = node('DIV');
-    const root = createRoot(container as unknown as HTMLElement);
-    const render = (runId: string, runStatus: string) =>
-      act(async () => root.render(createElement(EvidenceMatrix, { runId, runStatus, locale: 'en', loader })));
-    try {
-      await render('r1', 'READY_FOR_FINAL_GATE');
-      expect(loader.mock.calls).toEqual([['r1']]);
-      expect(shown(container)).toContain('Gate receipt: passed');
-      await render('r1', 'COMPLETED');
-      expect(loader).toHaveBeenCalledTimes(2);
-      loader.mockRejectedValueOnce(new Error('offline'));
-      await render('r2', 'COMPLETED');
-      expect(loader).toHaveBeenLastCalledWith('r2');
-      // Another run's rows never stand in while this run's evidence is missing.
-      expect(shown(container)).toContain(MESSAGES.en.guided.evidence.failed);
-      expect(shown(container)).not.toContain('Gate receipt: passed');
-    } finally {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    }
+    const matrix = (runId: string, runStatus: string) => createElement(EvidenceMatrix, { runId, runStatus, locale: 'en', loader });
+    const { container, render } = await mount(matrix('r1', 'READY_FOR_FINAL_GATE'));
+    expect(loader.mock.calls).toEqual([['r1']]);
+    expect(container.textContent).toContain('Gate receipt: passed');
+    await render(matrix('r1', 'COMPLETED'));
+    expect(loader).toHaveBeenCalledTimes(2);
+    loader.mockRejectedValueOnce(new Error('offline'));
+    await render(matrix('r2', 'COMPLETED'));
+    expect(loader).toHaveBeenLastCalledWith('r2');
+    // Another run's rows never stand in while this run's evidence is missing.
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.failed);
+    expect(container.textContent).not.toContain('Gate receipt: passed');
   });
 
   test('Sign-Off shows the matrix through the evidence endpoint of the shown run', () => {
@@ -198,82 +166,19 @@ describe('loading the matrix', () => {
 const CHECK = 'python -m unittest discover -s tests';
 const copy = MESSAGES.en.guided.evidence;
 
-type Listener = (event: Record<string, unknown>) => void;
-
-class MatrixNode {
-  readonly nodeType: number;
-  readonly children: MatrixNode[] = [];
-  readonly style: Record<string, string> = {};
-  parentNode: MatrixNode | null = null;
-  checked = false;
-  value = '';
-
-  constructor(readonly tagName: string, public textContent: string, readonly ownerDocument: Record<string, unknown>) {
-    this.nodeType = tagName === '#text' ? 3 : 1;
-  }
-
-  setAttribute() {}
-  removeAttribute() {}
-  addEventListener(_type: string, _callback: Listener, _capture = false) {}
-  removeEventListener() {}
-  focus() {}
-  appendChild(child: MatrixNode) { this.insertBefore(child, null); }
-  insertBefore(child: MatrixNode, before: MatrixNode | null) {
-    const index = before ? this.children.indexOf(before) : this.children.length;
-    this.children.splice(index, 0, child);
-    child.parentNode = this;
-  }
-  removeChild(child: MatrixNode) {
-    this.children.splice(this.children.indexOf(child), 1);
-    child.parentNode = null;
-  }
-  findAll(tag: string, predicate: (node: MatrixNode) => boolean = () => true, out: MatrixNode[] = []): MatrixNode[] {
-    if (this.tagName === tag && predicate(this)) out.push(this);
-    for (const child of this.children) child.findAll(tag, predicate, out);
-    return out;
-  }
-  find(tag: string, predicate?: (node: MatrixNode) => boolean): MatrixNode | undefined {
-    return this.findAll(tag, predicate)[0];
-  }
-  get text(): string { return this.textContent + this.children.map((child) => child.text).join(''); }
-}
+afterEach(() => {
+  unmountAll();
+  vi.unstubAllGlobals();
+});
 
 async function mountMatrix(element: ReactElement) {
-  const listeners = new Map<string, Listener>();
-  const document: Record<string, unknown> = { addEventListener() {} };
-  class BoundNode extends MatrixNode {
-    override addEventListener(type: string, callback: Listener, capture = false) {
-      if (!capture) listeners.set(type, callback);
-    }
-  }
-  document.createElement = (tag: string) => new BoundNode(tag, '', document);
-  document.createElementNS = (_: string, tag: string) => new BoundNode(tag, '', document);
-  document.createTextNode = (value: string) => new BoundNode('#text', value, document);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' },
-    matchMedia: () => ({ matches: false }),
-  });
-  const container = new BoundNode('DIV', '', document);
-  const root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root.render(element));
+  const { container } = await mount(element, { setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: false }) }); } });
   const click = async (label: string) => {
-    const target = container.find('button', (node) => node.text.trim() === label);
+    const target = container.find('button', (node) => node.textContent.trim() === label);
     expect(target, `button ${label}`).toBeDefined();
-    await act(async () => {
-      listeners.get('click')?.({ type: 'click', target, button: 0, preventDefault() {}, stopPropagation() {} });
-      await Promise.resolve();
-    });
+    await act(async () => { target!.dispatchEvent(new Event('click', { bubbles: true })); });
   };
-  return {
-    container,
-    root,
-    click,
-    async dispose() {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    },
-  };
+  return { container, click };
 }
 
 describe('confirmed bindings and rework controls', () => {
@@ -340,17 +245,13 @@ describe('confirmed bindings and rework controls', () => {
     const view = await mountMatrix(createElement(EvidenceMatrix, {
       runId: 'r1', locale: 'en', loader, onConfirmBinding,
     }));
-    try {
-      expect(view.container.text).toContain(copy.proposalAwaiting);
-      expect(view.container.text).toContain(CHECK);
-      await view.click(copy.confirmBinding);
-      expect(onConfirmBinding).toHaveBeenCalledWith({
-        criterion_index: 1, criterion_text: 'The import works.', gate_commands: [CHECK],
-      });
-      expect(loader).toHaveBeenCalledTimes(2);
-    } finally {
-      await view.dispose();
-    }
+    expect(view.container.textContent).toContain(copy.proposalAwaiting);
+    expect(view.container.textContent).toContain(CHECK);
+    await view.click(copy.confirmBinding);
+    expect(onConfirmBinding).toHaveBeenCalledWith({
+      criterion_index: 1, criterion_text: 'The import works.', gate_commands: [CHECK],
+    });
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 
   test('only a row that did not pass offers a tick, and the rework action waits for a tick', () => {
@@ -389,15 +290,11 @@ describe('confirmed bindings and rework controls', () => {
       locale,
       onOpenTask,
     }));
-    try {
-      const label = MESSAGES[locale].guided.evidence.openTask;
-      expect(view.container.text).toContain(label(locale === 'en' ? 'T1' : '1'));
-      expect(view.container.text).toContain(label(locale === 'en' ? 'T2' : '2'));
-      await view.click(label(locale === 'en' ? 'T1' : '1'));
-      expect(onOpenTask).toHaveBeenCalledWith('T1');
-    } finally {
-      await view.dispose();
-    }
+    const label = MESSAGES[locale].guided.evidence.openTask;
+    expect(view.container.textContent).toContain(label(locale === 'en' ? 'T1' : '1'));
+    expect(view.container.textContent).toContain(label(locale === 'en' ? 'T2' : '2'));
+    await view.click(label(locale === 'en' ? 'T1' : '1'));
+    expect(onOpenTask).toHaveBeenCalledWith('T1');
   });
 
   test('changed files no criterion cites are listed as run-level changed files', () => {
@@ -455,12 +352,8 @@ describe('markdown rendering and plain-language descriptions', () => {
     const view = await mountMatrix(createElement(EvidenceMatrix, {
       runId: 'r1', locale, loader,
     }));
-    try {
-      const guide = view.container.find('p', (node) => node.text.includes(MESSAGES[locale].guided.evidence.plainGuide));
-      expect(guide).toBeDefined();
-    } finally {
-      await view.dispose();
-    }
+    const guide = view.container.find('p', (node) => node.textContent.includes(MESSAGES[locale].guided.evidence.plainGuide));
+    expect(guide).toBeDefined();
   });
 
   test('provides beginner-friendly plain descriptions for technical criteria and omits them for plain prose', () => {

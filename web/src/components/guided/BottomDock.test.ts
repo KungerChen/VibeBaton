@@ -463,6 +463,79 @@ describe('dock interactions', () => {
     expect(reopened.scrollTop).toBe(1300);
   });
 
+  test('counts events by ID while scrolled up, past the event limit, and starts over on return, reopening or another run', async () => {
+    /** The latest 200 events, the newest being `last`. */
+    const page = (last: number) => ({ ...snapshot,
+      events: Array.from({ length: 200 }, (_, index) => ({ id: last - 199 + index, kind: 'task_progress' })) });
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' }, { snapshot: page(200) });
+    const show = (last: number, extra: Partial<BottomDockProps> = {}) => dock.rerender({ snapshot: page(last), ...extra });
+    type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
+    const list = () => dock.one((el) => el.tagName === 'OL') as Scrollable;
+    const scroll = (scrollTop: number) => {
+      const target = Object.assign(list(), { scrollHeight: 1000, clientHeight: 200, scrollTop });
+      act(() => { (propsOf(target).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: target }); });
+    };
+    const button = () => collectElements(dock.container, (el) => el.className === 'bottom-dock__unread')[0];
+    const press = (el: TestElement) => act(async () => { (propsOf(el).onClick as () => void)(); });
+
+    scroll(760);
+    expect(button()).toBeUndefined();
+    scroll(759);
+    expect(button().textContent).toBe('↓ 0');
+    // The list stays at 200 events while its oldest are dropped; reading the same events again adds nothing.
+    await show(203);
+    await show(203);
+    expect(button().textContent).toBe('↓ 3');
+    expect(button().getAttribute('aria-label')).toBe(copy.newestEvent(3));
+    await show(353);
+    await show(503);
+    expect(button().textContent).toBe('↓ 303');
+    expect(list().scrollTop).toBe(759);
+    expect(dock.container.ownerDocument.activeElement).not.toBe(list());
+
+    await press(button());
+    expect(list().scrollTop).toBe(1000);
+    expect(button()).toBeUndefined();
+    expect(dock.container.ownerDocument.activeElement).toBe(list());
+    await show(504);
+    expect(button()).toBeUndefined();
+
+    const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
+    const toggle = () => dock.one((el) => el.className === 'bottom-dock__toggle');
+    for (const leave of [
+      async () => { await press(tab('gates')); await press(tab('timeline')); },
+      async () => { await press(toggle()); await press(toggle()); },
+      () => show(505, { runId: 'run-other' }),
+    ]) {
+      scroll(100);
+      expect(button()).toBeTruthy();
+      await leave();
+      expect(button()).toBeUndefined();
+    }
+  });
+
+  test('shows the action it is given; a disabled one stays focusable, says why and does nothing', async () => {
+    const onAct = vi.fn();
+    const dock = await renderDock({}, { action: { label: 'Go', primary: true, onAct } });
+    const button = () => dock.one((el) => el.className === 'bottom-dock__action');
+    const press = () => act(async () => { (propsOf(button()).onClick as () => void)(); });
+    await press();
+    expect(onAct).toHaveBeenCalledOnce();
+    expect(propsOf(button())['data-primary']).toBe('true');
+
+    await dock.rerender({ action: { label: 'Go', primary: false, disabledReason: 'Not yet', onAct } });
+    await press();
+    expect(onAct).toHaveBeenCalledOnce();
+    expect(propsOf(button())).toMatchObject({ 'aria-disabled': true, title: 'Not yet' });
+    expect(propsOf(button()).disabled).toBeUndefined();
+    expect(propsOf(button())['data-primary']).toBeUndefined();
+    const reasonId = propsOf(button())['aria-describedby'];
+    expect(dock.one((el) => propsOf(el).id === reasonId).textContent).toBe('Not yet');
+
+    await dock.rerender({ action: null });
+    expect(collectElements(dock.container, (el) => el.className === 'bottom-dock__action')).toEqual([]);
+  });
+
   test('a new snapshot does not reformat the output and prompt already on screen', async () => {
     const output = '{"verdict":"PASS","summary":"Checks passed"}';
     const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',

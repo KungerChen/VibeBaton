@@ -1,11 +1,11 @@
 import { act, createElement, StrictMode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import {
   BUILTIN_MODEL_CATALOG,
@@ -737,71 +737,6 @@ describe('saved lineup profiles & last-used restoration', () => {
   });
 });
 
-type SetupListener = (event: { key?: string; target?: SetupNode }) => void;
-interface SetupDocument {
-  documentElement: { lang: string };
-  title: string;
-  createElement(tag: string): SetupNode;
-  createElementNS(namespace: string, tag: string): SetupNode;
-  createTextNode(text: string): SetupNode;
-  addEventListener(type: string, listener: SetupListener): void;
-  removeEventListener(type: string, listener: SetupListener): void;
-}
-
-// A small host DOM lets the actual component, effects and event handlers run in Vitest's node environment.
-class SetupNode {
-  readonly nodeType: number;
-  readonly children: SetupNode[] = [];
-  readonly style: Record<string, string | number> = {};
-  readonly attrs = new Map<string, string>();
-  parentNode: SetupNode | null = null;
-  private content = '';
-  private classValue = '';
-  value = '';
-
-  constructor(readonly tagName: string, readonly ownerDocument: SetupDocument, text = '') {
-    this.nodeType = tagName === '#text' ? 3 : 1;
-    this.content = text;
-  }
-  get className() { return this.classValue; }
-  set className(value: string) { this.classValue = value; this.attrs.set('class', value); }
-  get textContent(): string { return this.content + this.children.map((child) => child.textContent).join(''); }
-  set textContent(value: string) { this.content = value; this.children.length = 0; }
-  get nodeValue() { return this.content; }
-  set nodeValue(value: string) { this.content = value; }
-  addEventListener() {}
-  removeEventListener() {}
-  setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); if (name === 'class') this.classValue = String(value); }
-  removeAttribute(name: string) { this.attrs.delete(name); if (name === 'class') this.classValue = ''; }
-  getAttribute(name: string) { return this.attrs.get(name) ?? null; }
-  appendChild(child: SetupNode) { this.insertBefore(child, null); }
-  insertBefore(child: SetupNode, sibling: SetupNode | null) {
-    if (child.parentNode) child.parentNode.removeChild(child);
-    const index = sibling ? this.children.indexOf(sibling) : this.children.length;
-    this.children.splice(index, 0, child);
-    child.parentNode = this;
-  }
-  removeChild(child: SetupNode) {
-    const index = this.children.indexOf(child);
-    if (index >= 0) this.children.splice(index, 1);
-    child.parentNode = null;
-  }
-  contains(node: SetupNode): boolean { return node === this || this.children.some((child) => child.contains(node)); }
-  find(predicate: (node: SetupNode) => boolean): SetupNode | undefined {
-    if (predicate(this)) return this;
-    for (const child of this.children) {
-      const match = child.find(predicate);
-      if (match) return match;
-    }
-    return undefined;
-  }
-  reactProps(): Record<string, unknown> {
-    const key = Object.keys(this).find((name) => name.startsWith('__reactProps$'));
-    if (!key) throw new Error(`Missing React props for ${this.tagName}`);
-    return (this as unknown as Record<string, Record<string, unknown>>)[key];
-  }
-}
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
@@ -836,63 +771,38 @@ function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
   };
 }
 
-let setupRoot: Root | undefined;
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
-  const windowListeners = new Map<string, Set<SetupListener>>();
-  const documentListeners = new Map<string, Set<SetupListener>>();
-  const documentObj: SetupDocument = {
-    documentElement: { lang: '' }, title: '',
-    createElement: (tag) => new SetupNode(tag, documentObj),
-    createElementNS: (_namespace, tag) => new SetupNode(tag, documentObj),
-    createTextNode: (text) => new SetupNode('#text', documentObj, text),
-    addEventListener(type, listener) {
-      const listeners = documentListeners.get(type) ?? new Set<SetupListener>();
-      listeners.add(listener);
-      documentListeners.set(type, listeners);
-    },
-    removeEventListener(type, listener) { documentListeners.get(type)?.delete(listener); },
-  };
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', documentObj);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => 'en' },
-    addEventListener(type: string, listener: SetupListener) {
-      const listeners = windowListeners.get(type) ?? new Set<SetupListener>();
-      listeners.add(listener);
-      windowListeners.set(type, listeners);
-    },
-    removeEventListener(type: string, listener: SetupListener) { windowListeners.get(type)?.delete(listener); },
+  const focusListeners = new Set<EventListener>();
+  const content = createElement(I18nProvider, {
+    children: createElement(GuidedSetupStep, { ...extra, locale: 'en', api, onReady }),
   });
-  const container = new SetupNode('DIV', documentObj);
-  setupRoot = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    const content = createElement(I18nProvider, {
-      children: createElement(GuidedSetupStep, { ...extra, locale: 'en', api, onReady }),
+  const { container, unmount } = await mount(strict ? createElement(StrictMode, null, content) : content, { setup: ({ doc, win }) => {
+    // Without a body the install popover renders in place, so each card holds its own dialog.
+    Object.assign(doc, { body: undefined });
+    Object.assign(win, {
+      addEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.add(listener); },
+      removeEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.delete(listener); },
     });
-    setupRoot!.render(strict ? createElement(StrictMode, null, content) : content);
-  });
-  function button(label: string, within: SetupNode = container): SetupNode {
-    const node = within.find((item) => item.tagName === 'button' && item.textContent === label);
+  } });
+  function button(label: string, within: TestElement = container): TestElement {
+    const node = within.find('button', (item) => item.textContent === label);
     if (!node) throw new Error(`Missing button ${label}; rendered: ${within.textContent}`);
     return node;
   }
-  async function click(node: SetupNode) {
-    const props = node.reactProps();
+  async function click(node: TestElement) {
+    const props = propsOf(node);
     expect(props.disabled).not.toBe(true);
     await act(async () => { (props.onClick as (event: object) => void)({ currentTarget: node }); });
   }
   return {
-    container, button, click, onReady,
-    focus() { for (const listener of windowListeners.get('focus') ?? []) listener({}); },
-    focusListenerCount() { return windowListeners.get('focus')?.size ?? 0; },
-    async unmount() { await act(async () => { setupRoot?.unmount(); }); setupRoot = undefined; },
+    container, button, click, onReady, unmount,
+    focus() { for (const listener of focusListeners) listener(new Event('focus')); },
+    focusListenerCount: () => focusListeners.size,
   };
 }
 
 afterEach(() => {
-  if (setupRoot) act(() => setupRoot?.unmount());
-  setupRoot = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -900,22 +810,22 @@ describe('GuidedSetupStep interactions', () => {
   test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
     const api = setupApi(['missing', 'installed_unauthenticated']);
     const screen = await mountSetup(api);
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__role-grid' || node.tagName === 'table')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
   test('one ready CLI collapses cards, opens on demand and can collapse again', async () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__role-grid' || node.tagName === 'table')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
     await screen.click(screen.button(MESSAGES.en.glossary.close));
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
@@ -924,24 +834,24 @@ describe('GuidedSetupStep interactions', () => {
     const install = deferred<CliInstallResult>();
     api.installCli.mockReturnValue(install.promise);
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    let dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    let dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.cancel, dialog));
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button('Install', card));
-    dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     const confirm = screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog);
-    const onConfirm = confirm.reactProps().onClick as (event: object) => void;
+    const onConfirm = propsOf(confirm).onClick as (event: object) => void;
     await act(async () => { onConfirm({}); onConfirm({}); });
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
     expect(api.loginCli).not.toHaveBeenCalled();
     await act(async () => { install.resolve({ id: 'dsh', ok: true, command: dsh.install_cmd, returncode: 0, output: '' }); });
     const signIn = screen.button(MESSAGES.en.guided.setup.login, card);
     expect(signIn.className).toContain('guided-setup__button--sign-in');
-    expect(card.find((node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
+    expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
     expect(api.loginCli).not.toHaveBeenCalled();
     await screen.click(signIn);
     expect(api.loginCli).toHaveBeenCalledExactlyOnceWith('dsh');
@@ -951,9 +861,9 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     expect(api.loginCli).not.toHaveBeenCalled();
@@ -963,9 +873,9 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.loginCli.mockResolvedValue({ id: 'dsh', launched: false, command: [], message_en: 'Unavailable', message_zh: '' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     await screen.click(screen.button(MESSAGES.en.guided.setup.login, card));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -978,12 +888,12 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.installCli.mockResolvedValue({ id: 'dsh', ok: false, command: dsh.install_cmd, returncode: 1, output: 'Install failed' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     expect(dialog.textContent).toContain('Install failed');
-    expect(card.find((node) => node.tagName === 'button' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
@@ -1001,7 +911,7 @@ describe('GuidedSetupStep interactions', () => {
     await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     await screen.unmount();
     expect(screen.focusListenerCount()).toBe(0);
     screen.focus();
@@ -1107,7 +1017,7 @@ function prereqApi() {
 }
 
 function dshCard(screen: Awaited<ReturnType<typeof mountSetup>>) {
-  return screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+  return screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
 }
 
 describe('GuidedSetupStep installs, prerequisites and keys', () => {
@@ -1118,7 +1028,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const catalogReads = getModelCatalog.mock.calls.length;
     const card = dshCard(screen);
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.title);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.description);
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
@@ -1138,11 +1048,11 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api);
     const card = dshCard(screen);
     await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find((node) => node.getAttribute('role') === 'dialog')!));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain('Key missing');
     expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
-    expect(card.find((node) => node.tagName === 'button' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
     // Not counted as ready: the full tool list stays open and reports none ready.
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
   });
@@ -1154,12 +1064,12 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api, onReady, { autoContinue: true });
     const card = dshCard(screen);
     await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find((node) => node.getAttribute('role') === 'dialog')!));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     // Nothing from that scan is used: Claude Code still reads as missing, no team is offered and nothing moves on.
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
     expect(onReady).not.toHaveBeenCalled();
@@ -1171,7 +1081,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api);
     const card = dshCard(screen);
     await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find((node) => node.getAttribute('role') === 'dialog')!));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -1182,21 +1092,21 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = prereqApi();
     const screen = await mountSetup(api);
     const card = dshCard(screen);
-    const link = card.find((node) => node.tagName === 'a')!;
+    const link = card.find('*', (node) => node.tagName === 'A')!;
     expect(link.getAttribute('href')).toBe('https://nodejs.org/en/download');
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noreferrer');
     expect(link.textContent).toBe('Download Node.js');
     await screen.click(screen.button('Install Node.js', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
-    expect(dialog.find((node) => node.tagName === 'h2')!.textContent).toBe('Install Node.js');
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    expect(dialog.find('*', (node) => node.tagName === 'H2')!.textContent).toBe('Install Node.js');
     expect(dialog.textContent).toContain(MESSAGES.en.guided.setup.prereqInstallNote);
     expect(dialog.textContent).toContain('winget install --id OpenJS.NodeJS.LTS');
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ prereq: 'node', confirmed: true });
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
-    expect(card.find((node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
+    expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
     expect(card.textContent).toContain('Installed, restart Studio to use it');
     expect(card.textContent).toContain('Download Node.js');
   });
@@ -1207,7 +1117,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api);
     const card = dshCard(screen);
     await screen.click(screen.button('Install Node.js', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
     expect(dialog.textContent).toContain('winget failed');
@@ -1222,7 +1132,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
     const card = dshCard(screen);
     await screen.click(screen.button('Install Node.js', card));
-    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, card.find((node) => node.getAttribute('role') === 'dialog')!));
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(screen.container.textContent).toContain('Scan unavailable');
     expect(card.textContent).not.toContain('Installed, restart Studio to use it');
@@ -1242,12 +1152,12 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     ] });
     const screen = await mountSetup(api);
     const card = dshCard(screen);
-    const section = (id: string) => card.find((node) => node.getAttribute('data-prereq') === id)!;
-    expect(section('node').find((node) => node.tagName === 'a')!.getAttribute('href')).toBe('https://nodejs.org/en/download');
-    expect(section('git').find((node) => node.tagName === 'a')!.getAttribute('href')).toBe('https://git-scm.com/downloads');
+    const section = (id: string) => card.find('*', (node) => node.getAttribute('data-prereq') === id)!;
+    expect(section('node').find('*', (node) => node.tagName === 'A')!.getAttribute('href')).toBe('https://nodejs.org/en/download');
+    expect(section('git').find('*', (node) => node.tagName === 'A')!.getAttribute('href')).toBe('https://git-scm.com/downloads');
     screen.button('Install Node.js', section('node'));
     await screen.click(screen.button('Install Git', section('git')));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     expect(section('git').contains(dialog)).toBe(true);
     expect(dialog.textContent).toContain('winget install --id Git.Git');
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
@@ -1261,7 +1171,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api);
     const card = dshCard(screen);
     expect(card.textContent).toContain('Download Node.js');
-    expect(card.find((node) => node.tagName === 'button' && node.textContent === 'Install Node.js')).toBeUndefined();
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === 'Install Node.js')).toBeUndefined();
   });
 
   test('the key list edits the keys Studio keeps, leaves the rest read-only, and rescans after a save or clear', async () => {
@@ -1284,7 +1194,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = { ...setupApi(['missing', 'missing']), ...credentialApi };
     const screen = await mountSetup(api, vi.fn(), { onToast });
     const copy = MESSAGES.en.credentials;
-    const attr = (name: string, key: string) => screen.container.find((node) => node.getAttribute(name) === key);
+    const attr = (name: string, key: string) => screen.container.find('*', (node) => node.getAttribute(name) === key);
 
     // Stored keys are editable; others in the list keep the read-only status pill.
     expect(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!.textContent).toBe(copy.set);
@@ -1292,7 +1202,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(attr('data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
     expect(attr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
     expect(screen.container.textContent).toContain('GEMINI_API_KEY');
-    expect(screen.container.find((node) => node.getAttribute('id') === 'settings-credentials')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.getAttribute('id') === 'settings-credentials')).toBeUndefined();
 
     await screen.click(attr('data-credential-check', 'OPENAI_API_KEY')!);
     expect(credentialApi.verifyCredential).toHaveBeenCalledExactlyOnceWith('OPENAI_API_KEY');
@@ -1300,10 +1210,10 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 
     await screen.click(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!);
     const input = attr('data-credential-input', 'DEEPSEEK_API_KEY')!;
-    expect(input.reactProps().type).toBe('password');
-    await act(async () => { (input.reactProps().onChange as (event: object) => void)({ currentTarget: { value: ' sk-new ' } }); });
-    const form = screen.container.find((node) => node.tagName === 'form')!;
-    await act(async () => { (form.reactProps().onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(propsOf(input).type).toBe('password');
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: ' sk-new ' } }); });
+    const form = screen.container.find('*', (node) => node.tagName === 'FORM')!;
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
     expect(credentialApi.saveCredentials).toHaveBeenLastCalledWith({ DEEPSEEK_API_KEY: 'sk-new' });
     expect(onToast).toHaveBeenLastCalledWith(copy.savedToast, 'ok');
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
@@ -1321,19 +1231,14 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = { ...setupApi(['missing', 'missing']), listCredentials, saveCredentials: vi.fn() };
     const screen = await mountSetup(api);
     expect(listCredentials).not.toHaveBeenCalled();
-    expect(screen.container.find((node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
     expect(screen.container.textContent).toContain('DEEPSEEK_API_KEY');
   });
 
   test('the editable key list keeps the read-only list rows and order, ignoring stored keys outside it', async () => {
     const keyNames = (screen: Awaited<ReturnType<typeof mountSetup>>) => {
-      const names: string[] = [];
-      const walk = (node: SetupNode) => {
-        if (node.tagName === 'code' && /^[A-Z][A-Z0-9_]*_(KEY|TOKEN)$/.test(node.textContent)) names.push(node.textContent);
-        node.children.forEach(walk);
-      };
-      walk(screen.container);
-      return names;
+      const isKey = (node: TestElement) => /^[A-Z][A-Z0-9_]*_(KEY|TOKEN)$/.test(node.textContent);
+      return screen.container.findAll('code', isKey).map((node) => node.textContent);
     };
     const readOnly = await mountSetup(setupApi(['missing', 'missing']));
     const expected = keyNames(readOnly);
@@ -1352,7 +1257,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
     expect(keyNames(screen)).toEqual(expected);
     expect(screen.container.textContent).not.toContain('VIBEBATON_ASSISTANT_API_KEY');
-    const editable = (key: string) => screen.container.find((node) => node.getAttribute('data-credential-edit') === key);
+    const editable = (key: string) => screen.container.find('*', (node) => node.getAttribute('data-credential-edit') === key);
     expect(editable('OPENAI_API_KEY')).toBeDefined();
     expect(editable('DEEPSEEK_API_KEY')).toBeDefined();
     // A listed key the server did not report stays read-only.
@@ -1372,16 +1277,16 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const earlier = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(scanResponse(['ready', 'missing']));
     const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
-    const attr = (name: string, key: string) => screen.container.find((node) => node.getAttribute(name) === key);
+    const attr = (name: string, key: string) => screen.container.find('*', (node) => node.getAttribute(name) === key);
     await screen.click(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!);
     const input = attr('data-credential-input', 'DEEPSEEK_API_KEY')!;
-    await act(async () => { (input.reactProps().onChange as (event: object) => void)({ currentTarget: { value: 'sk-new' } }); });
-    const form = screen.container.find((node) => node.tagName === 'form')!;
-    await act(async () => { (form.reactProps().onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-new' } }); });
+    const form = screen.container.find('*', (node) => node.tagName === 'FORM')!;
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
     // The scan from before the save answers last and is dropped.
     await act(async () => { earlier.resolve(before); });
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.keysMissing);
   });
 });
@@ -1391,10 +1296,10 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const api = setupApi(['missing', 'ready']);
     api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
     const screen = await mountSetup(api);
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(true);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
     await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
     expect(api.initGitWorkspace).toHaveBeenCalledOnce();
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(false);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
   });
 
   test('preserves the existing initial role and model overrides when continuing', async () => {
@@ -1435,16 +1340,16 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
     const { create, createHint } = MESSAGES.en.unattended;
     expect(screen.container.textContent).toContain(createHint);
-    const input = screen.container.find(node => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    const change = input.reactProps().onChange as (event: { target: { value: string } }) => void;
+    const input = screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    const change = propsOf(input).onChange as (event: { target: { value: string } }) => void;
     await act(async () => change({ target: { value: 'relative' } }));
-    expect(screen.button(create).reactProps().disabled).toBe(true);
+    expect(propsOf(screen.button(create)).disabled).toBe(true);
     await act(async () => change({ target: { value: 'D:\\Projects\\New Project' } }));
     await screen.click(screen.button(create));
-    expect(screen.container.find(node => node.getAttribute('role') === 'alert')?.textContent).toContain('Folder contains hidden files');
-    expect(input.reactProps().value).toBe('D:\\Projects\\New Project');
-    expect(screen.button(create).reactProps().disabled).toBe(false);
+    expect(screen.container.find('*', (node) => node.getAttribute('role') === 'alert')?.textContent).toContain('Folder contains hidden files');
+    expect(propsOf(input).value).toBe('D:\\Projects\\New Project');
+    expect(propsOf(screen.button(create)).disabled).toBe(false);
     expect(api.selectWorkspace).not.toHaveBeenCalled();
     expect(api.initGitWorkspace).not.toHaveBeenCalled();
     expect(onWorkspaceChanged).not.toHaveBeenCalled();
@@ -1515,9 +1420,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
     expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
-    const folderInput = screen.container.find((node) => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    expect(folderInput.reactProps().value).toBe(actual.path);
+    const folderInput = screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    expect(propsOf(folderInput).value).toBe(actual.path);
     expect(screen.container.textContent).toContain(message);
     expect(screen.onReady).not.toHaveBeenCalled();
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
@@ -1565,9 +1470,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     api.selectWorkspace.mockReturnValueOnce(selection.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const input = screen.container.find((node) => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    await act(async () => { (input.reactProps().onChange as (event: object) => void)({ target: { value: '/next' } }); });
+    const input = screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ target: { value: '/next' } }); });
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
     const oldScan = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(scanResponse(['missing', 'missing']));
@@ -1575,8 +1480,8 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await act(async () => { selection.resolve({ ...repo, path: '/next' }); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
     await act(async () => { oldScan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
   });
 
   test('reselecting the same path starts a fresh scan after invalidating the old one', async () => {
@@ -1591,9 +1496,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await act(async () => screen.focus());
     await act(async () => { selection.resolve(repo); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     await act(async () => { oldScan.resolve(scanResponse(['missing', 'missing'])); });
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
   });
 
   test('a sign-in that does not launch does not schedule a focus rescan', async () => {
@@ -1608,16 +1513,16 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
     const api = setupApi(['ready', 'missing']);
     const screen = await mountSetup(api);
-    const input = () => screen.container.find((node) => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    const input = () => screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
 
-    await act(async () => { (input().reactProps().onChange as (event: object) => void)({ target: { value: '/edited/path' } }); });
-    expect(input().reactProps().value).toBe('/edited/path');
+    await act(async () => { (propsOf(input()).onChange as (event: object) => void)({ target: { value: '/edited/path' } }); });
+    expect(propsOf(input()).value).toBe('/edited/path');
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.resetPath);
 
     await screen.click(screen.button(MESSAGES.en.guided.setup.resetPath));
-    expect(input().reactProps().value).toBe(repo.path);
+    expect(propsOf(input()).value).toBe(repo.path);
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
   });
 });
@@ -1664,7 +1569,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const first = reports.at(-1)!;
     expect(first.checking).toBe(false);
     expect(workspaceReadiness(first.input)).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(true);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
 
     let fresh: SetupReadinessInput | null = null;
     await act(async () => { fresh = await first.recheck(); });
@@ -1672,7 +1577,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(workspaceReadiness(fresh!)).toEqual({ state: 'ready', reasons: [] });
     expect(workspaceReadiness(reports.at(-1)!.input)).toEqual({ state: 'ready', reasons: [] });
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(false);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
   });
 
   test('reports checking until the first load has read the folder, so nothing looks like a failed check', async () => {
@@ -1732,8 +1637,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('the button that hands the team on takes another label when the wizard is opened over a stage', async () => {
     const setupScreen = await mountSetup(setupApi(['missing', 'ready']));
     expect(setupScreen.container.textContent).toContain(MESSAGES.en.guided.setup.nextStepNote);
-    expect(setupScreen.container.find((node) => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!.reactProps().placeholder)
+    expect(propsOf(setupScreen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!).placeholder)
       .toBe(MESSAGES.en.guided.setup.pathPlaceholder);
     await setupScreen.unmount();
 
@@ -1790,9 +1695,9 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const api = { ...setupApi(['ready', 'ready']), getModelCatalog };
     const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
     expect(getModelCatalog).toHaveBeenCalled();
-    expect(screen.container.find((node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
+    expect(screen.container.find('*', (node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
       .toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
-    expect(screen.container.find((node) => node.getAttribute('data-channel-window') === 'claude_sub')?.textContent)
+    expect(screen.container.find('*', (node) => node.getAttribute('data-channel-window') === 'claude_sub')?.textContent)
       .toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
     await screen.unmount();
   });

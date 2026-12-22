@@ -1,7 +1,6 @@
 import {
   act, Children, createElement, isValidElement, useEffect, useLayoutEffect, type ReactElement, type ReactNode, type RefObject,
 } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
@@ -10,18 +9,19 @@ import {
   type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
-import type { NodeModelsResponse } from '../../api/client';
+import type { NodeModelsResponse, ReviewSeparationPreview } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import type { BlockedScope, LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
+import { mount as mountDom, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { RunListItem } from '../../types/graph';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
-import { BottomDock, type BottomDockProps } from './BottomDock';
+import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   TaskDecisionPolicyEditor,
@@ -33,13 +33,14 @@ import { LiveCallOutput, type LiveCallOutputProps } from './LiveCallOutput';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedSetupStep, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
-import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import { NodeDetailDrawer } from './NodeDetailDrawer';
 import { NodeModelEditor, type NodeModelEditorProps } from './NodeModelEditor';
 import { ReadinessCapsule } from './ReadinessCapsule';
+import { recoveryCopy } from './recoveryCopy';
 import type { GuidedSessionState } from './useGuidedSession';
 import {
   canonicalLandingRoute,
+  dockActionFor,
   GUIDED_STEPS,
   GuidedWorkbench,
   LaunchWarningsNotice,
@@ -66,7 +67,13 @@ import { summarizeRepairFailures } from './FailureRecoverySection';
 import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { compileLineAnnotations, draftKey } from './signoffAnnotations';
 import { Button } from '../ui/button';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
+
+/** The sign-off page is lazy, so its element is known by the props only it takes. */
+function isSignOffPanel(node: ReactElement<Record<string, unknown>>): boolean {
+  return 'lineageLoader' in node.props && 'finalizer' in node.props;
+}
 
 /** Two line notes as the sign-off page compiles them for a revision. */
 const LINE_NOTES = compileLineAnnotations([
@@ -411,7 +418,6 @@ function readinessInput(options: { ready?: boolean; workspace?: Partial<Workspac
 
 describe('GuidedWorkbench live interactions', () => {
   const localStudio = { local: true, onLab: false };
-  let root: Root | undefined;
   let view: ReactNode;
   let stored: GuidedSession;
   let current: LiveRunSnapshot;
@@ -429,10 +435,6 @@ describe('GuidedWorkbench live interactions', () => {
   }
 
   async function mount(findTarget?: (selector: string) => Element | null) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() {
       const workbench = useGuidedWorkbenchView({
         locale: 'en', client: api, apiMode: mode, liveSnapshot: current, onFollowRun: follow, onResetSession: resetSpy,
@@ -447,8 +449,8 @@ describe('GuidedWorkbench live interactions', () => {
       }, [ref]);
       return null;
     }
-    await act(async () => { root!.render(createElement(Probe)); });
-    return async () => { await act(async () => { root!.render(createElement(Probe)); }); };
+    const { render } = await mountDom(createElement(Probe));
+    return () => render(createElement(Probe));
   }
 
   function setup(run: LiveRunSnapshot) {
@@ -476,8 +478,7 @@ describe('GuidedWorkbench live interactions', () => {
     dispatchLanding({ view: 'none' }, localStudio);
     setLandingNavigator();
     setLandingNotifier();
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -591,6 +592,10 @@ describe('GuidedWorkbench live interactions', () => {
     current = relaySnapshot({ tasks }, { ...run, status: 'READY_FOR_FINAL_GATE' });
     await land('#/run/r1/signoff?task=T1', rerender);
     expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ runId: 'r1', taskId: 'T1' });
+    const panel = find((node) => node.type === InspectorPanel);
+    expect(panel.props).toMatchObject({ modal: true, title: MESSAGES.en.guided.nodeDetail.title });
+    await act(async () => { (panel.props.onClose as () => void)(); });
+    expect(elements(view).some((node) => node.type === InspectorPanel || node.type === NodeDetailDrawer)).toBe(false);
     await land('#/run/r1/signoff?task=missing', rerender);
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationId: 'run.signoff.task', reason: 'item_missing' }));
   });
@@ -613,6 +618,37 @@ describe('GuidedWorkbench live interactions', () => {
     await land('#/run/r1/build?panel=failure', rerender);
     expect(dialog().type).toBe(first.type);
     expect(extra.onChangeRun).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])('a failed run shows one banner with its own actions (recovery supported: %s)', async (supported) => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    if (supported) api.getRecovery = vi.fn();
+    api.withRunWorkspace = vi.fn(() => api);
+    api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace: { path: '/repo', generation: 7 } }));
+    const onChangeRun = vi.fn(async () => true);
+    extra.onChangeRun = onChangeRun;
+    await mount();
+    const banners = () => elements(view).filter((node) => node.type === GuidedFailedBanner);
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+    expect(banners()).toHaveLength(1);
+    expect(banners()[0].props.primary).toBe(true);
+    expect(elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true)).toHaveLength(1);
+    const html = renderToStaticMarkup(banners()[0]);
+    expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+    if (supported) {
+      expect(html).toContain('role="status"');
+      expect(html).not.toContain(MESSAGES.en.guided.m3.failed.retry);
+      await act(async () => { (banners()[0].props.recovery as { onOpen(): void }).onOpen(); });
+      expect(find((node) => node.props.runId === 'r1' && node.props.workspacePath === '/repo')).toBeTruthy();
+      expect(onChangeRun).not.toHaveBeenCalled();
+    } else {
+      expect(html).toContain('role="alert"');
+      expect(banners()[0].props.recovery).toBeUndefined();
+      await act(async () => { (banners()[0].props.onRetry as () => void)(); });
+      expect(onChangeRun).toHaveBeenCalledWith('r1', 'retry');
+      await act(async () => { (banners()[0].props.onStopAndReplan as () => void)(); });
+      expect(find((node) => node.props['data-confirm-open'] === 'true')).toBeTruthy();
+    }
   });
 
   test('scrolls a failure landing to diagnosis, then to the banner after Later', async () => {
@@ -649,7 +685,7 @@ describe('GuidedWorkbench live interactions', () => {
 
     current = snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }, { events });
     await rerender();
-    expect(find((node) => node.type === GuidedSignOffPanel).props.repair).toEqual(summarizeRepairFailures(events));
+    expect(find(isSignOffPanel).props.repair).toEqual(summarizeRepairFailures(events));
   });
 
   test('a legacy run hands a contract-less repair state, keeping the old retry form', async () => {
@@ -694,8 +730,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(find((node) => node.type === GuidedDecisionDrawer)).toBeTruthy();
     expect(stored.open_drawer).toEqual({ run_id: 'r1', task_id: 'T1' });
     expect(stored.open_human_gate).toEqual({ run_id: 'r1', task_id: 'T1' });
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     await mount();
     expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T1');
     expect(find((node) => node.type === GuidedDecisionDrawer).props.open).toBe(true);
@@ -939,8 +974,7 @@ describe('GuidedWorkbench live interactions', () => {
     const back = find((node) => node.type === 'button' && node.props.children === 'Go to current run');
     await act(async () => { (back.props.onClick as () => void)(); });
     // The workbench is keyed by workspace, so a switch unmounts this instance.
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     await act(async () => { reading.resolve({ ...structuredClone(stored), active_run_id: 'r2' }); });
     expect(follow).not.toHaveBeenCalledWith('r2');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
@@ -1026,8 +1060,7 @@ describe('GuidedWorkbench live interactions', () => {
     const resume = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.workbench.resumeRun);
     await act(async () => { (resume.props.onClick as () => void)(); });
     expect(api.controlRun).toHaveBeenCalledWith('r1', 'resume');
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     await act(async () => { resuming.resolve({}); });
     expect(follow).not.toHaveBeenCalled();
   });
@@ -1074,8 +1107,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(elements(view).some((node) => node.props.children === 'Go to current run')).toBe(false);
     expect(stored.replan_pending).toEqual({ r1: JSON.stringify({ run_id: 'r1', result: null }) });
     current = snapshot({ id: 'r1', status: 'PAUSED' });
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     await mount();
     expect(find((node) => node.props.children === 'Retry stop')).toBeTruthy();
     expect(elements(view).some((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun)).toBe(false);
@@ -1420,7 +1452,7 @@ describe('GuidedWorkbench live interactions', () => {
       total_cost_usd: 0, has_exact_billing: true, total_calls: 3, reported_calls: 1 };
     current = snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }, { telemetry: { elapsed_sec: 1, stages: [], models: [], billing } });
     await rerender();
-    const panel = find((node) => node.type === GuidedSignOffPanel);
+    const panel = find(isSignOffPanel);
     expect(panel.props.summary).toMatchObject({ totalCostUsd: 0, usage: billing });
   });
 
@@ -1506,6 +1538,21 @@ describe('GuidedWorkbench live interactions', () => {
     expect(patches.length).toBeGreaterThan(0);
     expect(patches.every((patch) => Object.keys(patch).join() === 'open_drawer')).toBe(true);
     expect(stored.open_drawer).toBeNull();
+  });
+
+  test('the drawer returns to the overview when the selected object leaves the snapshot', async () => {
+    setup(relaySnapshot());
+    const rerender = await mount();
+    for (const id of ['live-task-T2', 'live-ms-M1']) {
+      current = relaySnapshot();
+      await rerender();
+      await select({ kind: 'node', id });
+      expect(drawer().props.owner).not.toBe('overview');
+      current = relaySnapshot({ milestones: [], tasks: [] });
+      await rerender();
+      expect(drawer().props.owner).toBe('overview');
+      expect(find((node) => node.type === RunOverviewPanel)).toBeTruthy();
+    }
   });
 
   test('a pending decision owns the drawer and names its task; once answered the selection is back', async () => {
@@ -1807,14 +1854,14 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'node', id: 'live-task-T2' });
     expect(modelEditor()?.props.editable).toBe(false);
     for (const status of ['PASSED', 'FAILED', 'SKIPPED']) {
-      act(() => root?.unmount());
+      unmountAll();
       setup(relaySnapshot({ milestones: [{ id: 'M1', title: 'Core', status }] }));
       api.getNodeModels = vi.fn(async () => nodeModelsOf());
       await mount();
       await select({ kind: 'node', id: 'live-ms-M1' });
       expect(modelEditor()?.props.editable, status).toBe(false);
     }
-    act(() => root?.unmount());
+    unmountAll();
     setup(plannedSnapshot());
     api.getNodeModels = vi.fn(async () => nodeModelsOf({ editable: false }));
     await mount();
@@ -1924,7 +1971,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(modelEditor()).toBeUndefined();
     expect(relay().props.manualModels).toBeUndefined();
 
-    act(() => root?.unmount());
+    unmountAll();
     setup(plannedSnapshot());
     api.getNodeModels = vi.fn(async () => { throw new ApiError(500, 'boom'); });
     await mount();
@@ -1989,7 +2036,7 @@ describe('GuidedWorkbench live interactions', () => {
     // The task's own back button also returns to the card, which then approves the plan.
     await select({ kind: 'node', id: 'live-task-T2' });
     expect(drawer().props.owner).toBe('task');
-    await act(async () => { (find((node) => node.type === NodeDetailDrawer).props.onClose as () => void)(); });
+    await act(async () => { (find((node) => node.type === NodeDetailDrawer).props.onBack as () => void)(); });
     expect(drawer().props.owner).toBe('decision');
     const decide = find((node) => node.type === RunDecisionPanel).props.onDecide as (
       id: string, action: 'approve', note: string, options: Record<string, unknown>,
@@ -2012,7 +2059,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(find((node) => node.type === NodeDetailDrawer).props.backLabel)
       .toBe(MESSAGES.en.guided.decision.planSignoff.back);
 
-    act(() => root?.unmount());
+    unmountAll();
     setup(plannedSnapshot());
     api.getNodeModels = vi.fn(async () => nodeModelsOf());
     await mount();
@@ -2057,6 +2104,62 @@ describe('GuidedWorkbench live interactions', () => {
     return store;
   }
 
+  test('乱序返回的节点预览以最后一次请求为准，切换节点或运行后丢弃迟到结果', async () => {
+    setup(plannedSnapshot());
+    mode = 'local';
+    useStore({ runWorkspace: { path: '/repo', generation: 7 } });
+    api.getNodeModels = vi.fn(async (runId: string) => nodeModelsOf({ run_id: runId }));
+    const answers: ReturnType<typeof deferred<ReviewSeparationPreview>>[] = [];
+    api.withRunWorkspace = vi.fn(() => api);
+    api.previewNodeModels = vi.fn(() => {
+      const answer = deferred<ReviewSeparationPreview>();
+      answers.push(answer);
+      return answer.promise;
+    });
+    const preview = (name: string): ReviewSeparationPreview =>
+      ({ policy: 'strict', active: true, conflicts: [], alternatives: { T2: [name] }, disabled_reasons: {} });
+    const request = () => { void modelEditor()!.props.onRequestPreview!(modelEditor()!.props.current); };
+    const answer = (index: number) => act(async () => { answers[index].resolve(preview(String(index))); });
+    const shown = () => modelEditor()!.props.reviewSeparationPreview;
+    const rerender = await mount();
+
+    await select({ kind: 'node', id: 'live-task-T2' });
+    request();
+    request();
+    await answer(1);
+    expect(shown()).toEqual(preview('1'));
+    await answer(0);
+    expect(shown()).toEqual(preview('1'));
+    // A late failure is dropped as well.
+    request();
+    request();
+    await answer(3);
+    await act(async () => { answers[2].reject(new Error('offline')); });
+    expect(shown()).toEqual(preview('3'));
+
+    request();
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    expect(shown()).toBeNull();
+    request();
+    await answer(5);
+    await answer(4);
+    expect(shown()).toEqual(preview('5'));
+
+    await select({ kind: 'node', id: 'live-task-T2' });
+    request();
+    await select(null);
+    await viewOld();
+    current = plannedSnapshot('PENDING', { id: OLD, status: 'RUNNING' });
+    await rerender();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    await answer(6);
+    expect(shown()).toBeNull();
+    request();
+    expect(api.previewNodeModels).toHaveBeenLastCalledWith(OLD, expect.anything(), { path: '/repo', generation: 7 });
+    await answer(7);
+    expect(shown()).toEqual(preview('7'));
+  });
+
   test('a model save answered after another run is shown leaves that run\'s models alone', async () => {
     setup(plannedSnapshot());
     useStore();
@@ -2095,8 +2198,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(overview().props.history).toBeTruthy();
     expect(topHistory()).toBeUndefined();
     expect(building.onSelectRun).not.toHaveBeenCalled();
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
 
     // Sign-Off has no drawer: the parent run stays reachable from the top row.
     setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
@@ -2110,8 +2212,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(signing.onSelectRun).toHaveBeenCalledWith(OLD);
     expect(find((node) => node.props['data-viewing-run'] === OLD)).toBeTruthy();
     expect(vi.mocked(api.saveGuidedSession).mock.calls.length).toBe(saved);
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
 
     // Blueprint with no run: an older run opens, and the way back leads to the blueprint.
     atStage('blueprint');
@@ -2133,8 +2234,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     expect(body().props['data-step']).toBe('brainstorm');
     expect(has((node) => node.type === BottomDock)).toBe(false);
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
 
     setup(relaySnapshot());
     const receipt = { event_id: 7, scope: 'task' as const, target_id: 'T1', command: 'npm test', exit_code: 1, passed: false,
@@ -2143,8 +2243,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     expect(body().props['data-step']).toBe('live');
     expect(find((node) => node.type === BottomDock).props).toMatchObject({ runId: 'r1', receipts: [receipt] });
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
 
     setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
     stored.active_stage = 'signoff';
@@ -2152,8 +2251,130 @@ describe('GuidedWorkbench live interactions', () => {
     api.getRunHandoffs = vi.fn(async () => ({ run_id: 'r1', handoffs: [] }));
     await mount();
     expect(body().props['data-step']).toBe('signoff');
-    expect(find((node) => node.type === GuidedSignOffPanel)).toBeTruthy();
+    expect(find(isSignOffPanel)).toBeTruthy();
     expect(find((node) => node.type === BottomDock).props).toMatchObject({ runId: 'r1', receipts: [] });
+  });
+
+  describe('the main action of the dock', () => {
+    const dockCopy = MESSAGES.en.guided.dock;
+    const action = () => find((node) => node.type === BottomDock).props.action as DockAction | null;
+    const press = (shown = action()) => act(async () => { shown!.onAct(); });
+    const primaries = () => elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true
+      || node.props.primaryAction === true || (node.props.action as DockAction | undefined)?.primary);
+
+    test('a run ready for sign-off or completed offers sign-off; an unknown state offers nothing', () => {
+      const enterSignOff = vi.fn();
+      for (const status of ['READY_FOR_FINAL_GATE', 'COMPLETED']) {
+        expect(dockActionFor(status, 'zh', { enterSignOff })).toEqual({ label: '进入验收', onAct: enterSignOff });
+      }
+      expect(dockActionFor('SUPERSEDED', 'en', { enterSignOff })).toBeNull();
+    });
+
+    test('names sign-off but keeps it unavailable while the run is under way', async () => {
+      setup(relaySnapshot());
+      const store = useStore();
+      await mount();
+      expect(action()).toMatchObject({ label: dockCopy.enterSignOff, disabledReason: dockCopy.signOffNotReady, primary: false });
+      vi.mocked(api.saveGuidedSession).mockClear();
+      await press();
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(api.saveGuidedSession).not.toHaveBeenCalled();
+      expect(store.onChangeRun).not.toHaveBeenCalled();
+      expect(primaries()).toHaveLength(1);
+    });
+
+    test('resumes a paused run; a click on it after the run moved on does nothing', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED' }));
+      useStore();
+      const controlRun = vi.fn(async () => ({}));
+      Object.assign(api, { controlRun });
+      const rerender = await mount();
+      const paused = action();
+      expect(paused).toMatchObject({ label: MESSAGES.en.guided.workbench.resumeRun, primary: false });
+      expect(paused!.disabledReason).toBeUndefined();
+      expect(primaries()).toHaveLength(1);
+      await press();
+      expect(controlRun.mock.calls).toEqual([['r1', 'resume']]);
+
+      extra = { ...extra, syncStatus: 'loading' };
+      await rerender();
+      expect(action()?.disabledReason).toBe(dockCopy.actionBusy);
+      extra = { ...extra, syncStatus: 'synced' };
+      current = relaySnapshot();
+      await rerender();
+      await press(paused);
+      expect(controlRun).toHaveBeenCalledOnce();
+    });
+
+    test.each([true, false])('a failed run opens recovery or retries (recovery supported: %s)', async (supported) => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'FAILED' }));
+      const store = useStore();
+      if (supported) api.getRecovery = vi.fn();
+      api.withRunWorkspace = vi.fn(() => api);
+      api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace: { path: '/repo', generation: 7 } }));
+      await mount();
+      expect(action()).toMatchObject({ primary: false,
+        label: supported ? recoveryCopy.en.title : MESSAGES.en.guided.m3.failed.retry });
+      expect(primaries()).toHaveLength(1);
+      await press();
+      expect(store.onChangeRun.mock.calls).toEqual(supported ? [] : [['r1', 'retry']]);
+      expect(has((node) => node.props.runId === 'r1' && node.props.workspacePath === '/repo')).toBe(supported);
+    });
+
+    test('is the main button when the page has no other: a failed run launched without a saved session', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'FAILED' }));
+      const store = useStore();
+      api.getGuidedSession = vi.fn(async () => { throw new Error('offline'); });
+      await mount();
+      await act(async () => { (find((node) => node.type === GuidedSetupStep).props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
+      await act(async () => { (find((node) => node.type === GuidedBrainstormStep).props.onLaunched as (id: string) => void)('r1'); });
+      await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+      expect(action()?.primary).toBe(true);
+      expect(primaries()).toHaveLength(1);
+      await press();
+      expect(store.onChangeRun).toHaveBeenCalledWith('r1', 'retry');
+    });
+
+    test('is absent on Sign-Off', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+      useStore();
+      await mount();
+      expect(action()).toBeNull();
+      expect(primaries()).toHaveLength(1);
+    });
+
+    test('is absent for archived and stopping runs, and when nothing can retry', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 5 }));
+      useStore();
+      const rerender = await mount();
+      expect(action()).toBeNull();
+      current = relaySnapshot({}, { id: 'r1', status: 'FAILED' });
+      extra = { ...extra, onChangeRun: undefined };
+      await rerender();
+      expect(action()).toBeNull();
+
+      current = relaySnapshot({}, { id: 'r1', status: 'PAUSED' });
+      await rerender();
+      expect(action()).not.toBeNull();
+      api.stopAndReplan = vi.fn(() => new Promise<never>(() => {}));
+      const replan = MESSAGES.en.guided.m3.failed.replan;
+      const click = (node: ReactElement<Record<string, unknown>>) => act(async () => { (node.props.onClick as () => void)(); });
+      await click(find((node) => node.type === 'button' && node.props.children === replan));
+      expect(primaries()).toHaveLength(1);
+      await click(find((node) => node.props['data-primary'] === 'true'));
+      expect(action()).toBeNull();
+    });
+
+    test('is absent for an older run', async () => {
+      setup(relaySnapshot());
+      useStore();
+      const rerender = await mount();
+      await viewOld();
+      current = relaySnapshot({}, { id: OLD, status: 'PAUSED' });
+      await rerender();
+      expect(find((node) => node.type === BottomDock).props.runId).toBe(OLD);
+      expect(action()).toBeNull();
+    });
   });
 
   test('a paused run linked at Sign-Off keeps that stage and the dock reads that run', async () => {
@@ -2169,7 +2390,7 @@ describe('GuidedWorkbench live interactions', () => {
     current = snapshot({ id: OLD, status: 'PAUSED' });
     await rerender();
     expect(body().props['data-step']).toBe('signoff');
-    expect(find((node) => node.type === GuidedSignOffPanel).props.runId).toBe(OLD);
+    expect(find(isSignOffPanel).props.runId).toBe(OLD);
     expect(onRouteChange).not.toHaveBeenCalled();
     const { loadRelayTimeline } = find((node) => node.type === BottomDock).props as Pick<BottomDockProps, 'loadRelayTimeline'>;
     expect(api.getRelayTimeline).not.toHaveBeenCalled();
@@ -2219,7 +2440,7 @@ describe('GuidedWorkbench live interactions', () => {
     current = snapshot({ id: OLD, status: 'COMPLETED' });
     await rerender();
     expect(body().props['data-step']).toBe('signoff');
-    expect(find((node) => node.type === GuidedSignOffPanel).props.runId).toBe(OLD);
+    expect(find(isSignOffPanel).props.runId).toBe(OLD);
     expect(find((node) => node.type === BottomDock).props.runId).toBe(OLD);
     const rail = find((node) => node.type === 'ol');
     expect(elements(rail.props.children as ReactNode).filter((node) => node.type === 'li')
@@ -2230,7 +2451,7 @@ describe('GuidedWorkbench live interactions', () => {
       { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Other run asks' });
     await rerender();
     expect(has((node) => node.type === GuidedDecisionDrawer || node.type === RunDecisionPanel
-      || node.type === GuidedSignOffPanel || node.type === RunOverviewPanel)).toBe(false);
+      || isSignOffPanel(node) || node.type === RunOverviewPanel)).toBe(false);
     expect(find((node) => node.props['data-viewing-run'] === OLD)).toBeTruthy();
     expect(find((node) => node.props.children === relayCopy.loadingRun('abc123'))).toBeTruthy();
 
@@ -2513,7 +2734,7 @@ describe('GuidedWorkbench live interactions', () => {
     if (linked) extra.runWorkspace = workspace;
     extra.liveSnapshot = { ...current, unattended: { ...unattended, merge_sha: 'a'.repeat(40) } };
     const render = await mount();
-    const panel = () => find(node => node.type === GuidedSignOffPanel).props as unknown as GuidedSignOffPanelProps;
+    const panel = () => find(isSignOffPanel).props as unknown as GuidedSignOffPanelProps;
     const before = panel().lineageLoader;
     extra.liveSnapshot = { ...current, unattended };
     await render();
@@ -2531,9 +2752,8 @@ describe('GuidedWorkbench live interactions', () => {
     setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
     stored.active_stage = 'signoff';
     await mount();
-    expect(find((node) => node.type === GuidedSignOffPanel).props.diffLoader).toBeUndefined();
-    act(() => root!.unmount());
-    root = undefined;
+    expect(find(isSignOffPanel).props.diffLoader).toBeUndefined();
+    unmountAll();
 
     setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
     stored.active_stage = 'signoff';
@@ -2541,7 +2761,7 @@ describe('GuidedWorkbench live interactions', () => {
       files: [], milestones: [] };
     api.getRunDiff = vi.fn(async () => diff);
     await mount();
-    const loader = find((node) => node.type === GuidedSignOffPanel).props.diffLoader as
+    const loader = find(isSignOffPanel).props.diffLoader as
       (runId: string, file?: string) => Promise<unknown>;
     await expect(loader('r1')).resolves.toBe(diff);
     await expect(loader('r1', 'src/a.ts')).resolves.toBe(diff);
@@ -2559,7 +2779,7 @@ describe('GuidedWorkbench live interactions', () => {
       failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '' };
     api.stopAndReplan = vi.fn(async () => context);
     await mount();
-    const panel = find((node) => node.type === GuidedSignOffPanel);
+    const panel = find(isSignOffPanel);
     const request = panel.props.onRequestRevision as SignOffRevisionHandler;
     await act(async () => {
       await expect(request({ runId: 'r1', prior_rfc: '# Original RFC', requested_changes: 'Add coverage',
@@ -2596,14 +2816,6 @@ describe('GuidedWorkbench live interactions', () => {
         base_ref: 'main', start_sha: 'a'.repeat(40), result_sha: head }, events: [] })),
       stopAndReplan: vi.fn(),
     });
-    const drafts = new Map<string, string>();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), {
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      localStorage: { getItem: (key: string) => drafts.get(key) ?? null,
-        setItem: (key: string, value: string) => { drafts.set(key, value); },
-        removeItem: (key: string) => { drafts.delete(key); } },
-    }));
     let signOff: ReactNode = null;
     let signOffMounts = 0;
     function SignOff(props: GuidedSignOffPanelProps) {
@@ -2615,13 +2827,11 @@ describe('GuidedWorkbench live interactions', () => {
     function Host() {
       view = useGuidedWorkbenchView({ locale: 'en', client: api, liveSnapshot: current, onFollowRun: follow,
         onResetSession: resetSpy });
-      const panel = elements(view).find((node) => node.type === GuidedSignOffPanel);
+      const panel = elements(view).find(isSignOffPanel);
       if (!panel) signOff = null;
       return panel ? createElement(SignOff, panel.props as unknown as GuidedSignOffPanelProps) : null;
     }
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Host)); });
+    await mountDom(createElement(Host));
     await act(async () => {});
     const signOffCopy = MESSAGES.en.guided.signOff;
     const viewer = () => elements(signOff).find((node) => node.type === SignoffDiffViewer) as
@@ -2643,14 +2853,14 @@ describe('GuidedWorkbench live interactions', () => {
     });
     const notes = viewer()!.props.annotations.annotations;
     expect(notes.map(({ text }) => text)).toEqual(['Use one constant.', '这一行要保留。']);
-    expect(JSON.parse(drafts.get(draftKey('r1'))!)).toEqual({ head_sha: head, annotations: notes });
+    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!)).toEqual({ head_sha: head, annotations: notes });
 
     // stopAndReplan turns busy first, so Sign-Off leaves the screen while the session is read.
     const read = deferred<GuidedSession>();
     vi.mocked(api.getGuidedSession).mockReturnValueOnce(read.promise);
     await press(signOffCopy.revise);
     await press(signOffCopy.reviseSubmit);
-    expect(elements(view).some((node) => node.type === GuidedSignOffPanel)).toBe(false);
+    expect(elements(view).some(isSignOffPanel)).toBe(false);
     expect(signOff).toBeNull();
 
     await act(async () => { read.reject(new Error('session read failed')); });
@@ -2662,7 +2872,7 @@ describe('GuidedWorkbench live interactions', () => {
     const actions = elements(signOff).find((node) => node.props.className === 'guided-sign-off__actions');
     assert(actions, 'Expected the sign-off action bar');
     expect(renderToStaticMarkup(actions)).toContain(signOffCopy.diff.notesTitle(2));
-    expect(JSON.parse(drafts.get(draftKey('r1'))!).annotations).toEqual(notes);
+    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!).annotations).toEqual(notes);
   });
 
   describe('live output of the call a task or milestone runs', () => {
@@ -2830,8 +3040,7 @@ describe('GuidedWorkbench live interactions', () => {
       expect(find((node) => node.type === GuidedDecisionDrawer).props).toMatchObject({
         decisionId: 'task-1', decisionBlocking: blocking,
       });
-      act(() => root!.unmount());
-      root = undefined;
+      unmountAll();
 
       setup(waiting(milestone, { decision_blocking: blocking }));
       await mount();
@@ -2847,8 +3056,7 @@ describe('GuidedWorkbench live interactions', () => {
       const drawerProps = find((node) => node.type === GuidedDecisionDrawer).props;
       expect(drawerProps.decisionId).toBe('task-1');
       expect(drawerProps.decisionBlocking).toBeUndefined();
-      act(() => root!.unmount());
-      root = undefined;
+      unmountAll();
 
       setup(waiting(milestone));
       await mount();
@@ -2877,6 +3085,19 @@ describe('GuidedWorkbench live interactions', () => {
       expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
       expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.archivedToast, 'ok');
       expect(follow).toHaveBeenCalledWith('r1');
+    });
+
+    test('sign-off shows the same single archived banner', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE', archived_at: 1797050123, archive_reason: 'External handoff' }));
+      stored.active_stage = 'signoff';
+      api.unarchiveRun = vi.fn();
+      await mount();
+      expect(find(isSignOffPanel).props.archived).toBe(true);
+      const banners = elements(view).filter((node) => node.props['data-archived-banner'] === 'true');
+      expect(banners).toHaveLength(1);
+      const html = renderToStaticMarkup(banners[0]);
+      expect(html).toContain('External handoff');
+      expect(html).toContain('data-unarchive-run="r1"');
     });
 
     test('archived run shows read-only banner with Unarchive action and suppresses paused banner', async () => {
@@ -2961,6 +3182,16 @@ describe('startReplannedRevision with line notes', () => {
 });
 
 describe('workbench and sign-off scroll containment CSS', () => {
+  test('both stages, never the workbench root, are the container that moves the panel below the graph', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./GuidedWorkbench.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(css.match(/[^{}]*\{[^{}]*container: [^{}]*\}/g)?.map((rule) => rule.replace(/\/\*[\s\S]*?\*\//g, '').trim())).toEqual([
+      '.guided-workbench__live,\n.guided-workbench__stage {\n  container: workbench / inline-size;\n}',
+    ]);
+    expect(css).toMatch(/@container workbench \(max-width: 899\.98px\) \{\n  \.guided-workbench__live-main \{/);
+    expect(css).not.toMatch(/1099px|360px/);
+  });
+
   test('clipping and scrollable containers establish position: relative for sr-only and hidden absolute children', async () => {
     const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
     const workbenchCss = readFileSync(new URL('./GuidedWorkbench.css', import.meta.url), 'utf8');

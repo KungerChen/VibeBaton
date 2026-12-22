@@ -1,17 +1,8 @@
-/* Fixed to the right of the Build stage (below it on narrow windows); never a layer over the graph. */
 .context-drawer {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
-  box-sizing: border-box;
-  min-width: 0;
-  min-height: 0;
-  padding: 1rem;
-  overflow-y: auto;
-  border-inline-start: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -168,7 +159,10 @@
 }
 
 .context-drawer__badge[data-status='PLANNING'],
-.context-drawer__badge[data-status='RUNNING'] {
+.context-drawer__badge[data-status='RUNNING'],
+.context-drawer__badge[data-status='IN_PROGRESS'],
+.context-drawer__badge[data-status='REVIEWING'],
+.context-drawer__badge[data-status='GATE_CHECKING'] {
   border-color: var(--status-progress-border);
   background: var(--status-progress-soft);
   color: var(--status-progress);
@@ -181,7 +175,9 @@
   color: var(--status-waiting);
 }
 
-.context-drawer__badge[data-status='FAILED'] {
+.context-drawer__badge[data-status='FAILED'],
+.context-drawer__badge[data-status='REJECTED'],
+.context-drawer__badge[data-status='HALTED'] {
   border-color: var(--status-failed-border);
   background: var(--status-failed-soft);
   color: var(--status-failed);
@@ -486,13 +482,6 @@
   overflow: visible;
   border: 0;
   background: transparent;
-}
-
-@media (max-width: 1099px) {
-  .context-drawer {
-    border-inline-start: 0;
-    border-top: 1px solid var(--border);
-  }
 }
 
 .context-drawer__quota-badge {

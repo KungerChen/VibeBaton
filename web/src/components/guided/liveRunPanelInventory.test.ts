@@ -113,7 +113,7 @@ async function taskPanel(audit: NodeDetailDrawerProps['audit']): Promise<string>
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   const root = createRoot(container as unknown as HTMLElement);
-  const props: NodeDetailDrawerProps = { inline: true, runId: RUN_ID, taskId: 'T1', locale: 'en', onClose: () => {},
+  const props: NodeDetailDrawerProps = { runId: RUN_ID, taskId: 'T1', locale: 'en', onBack: () => {},
     fetcher: async () => taskDetail, audit };
   function Probe() { view = NodeDetailDrawer(props); return null; }
   await act(async () => { root.render(createElement(Probe)); });
@@ -347,7 +347,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Task details: model and time',
-    to: 'Task panel (NodeDetailDrawer inline) technical details, from the task detail endpoint',
+    to: 'Task panel (NodeDetailDrawer in ContextDrawer) technical details, from the task detail endpoint',
     keys: ['taskDetailModel', 'taskDetailDuration'],
     check: () => {
       expect(places.taskPanel).toContain('<dd data-field="model"><code>OpenAI Codex / gpt-5</code></dd>');
@@ -356,7 +356,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Task details: self-heal, review fix and escalation counters; allowed files; last error; task events',
-    to: 'Task panel (NodeDetailDrawer inline) technical details, from the snapshot',
+    to: 'Task panel (NodeDetailDrawer in ContextDrawer) technical details, from the snapshot',
     keys: ['taskDetailCounters', 'taskDetailFiles', 'taskDetailLastError', 'taskDetailEvents', 'taskDetailNoEvents'],
     check: () => {
       expect(places.taskPanel).toContain(inspector.taskDetailCounters(2, 1, 1));

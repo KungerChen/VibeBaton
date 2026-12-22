@@ -1,8 +1,8 @@
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import links from '../../../tests/fixtures/deep_link_cases.json';
 import fixture from '../../../tests/fixtures/studio_location_cases.json';
+import { mount } from '../testSupport/reactDom';
 import { formatRoute, locationOf, parseHash, useHashRoute, type Route } from './hashRoute';
 import { STUDIO_LOCATIONS } from './locations.gen';
 
@@ -244,7 +244,6 @@ describe('useHashRoute', () => {
       }
     });
     const windowStub = {
-      HTMLIFrameElement: class HTMLIFrameElement {},
       location: locationStub,
       history: { replaceState },
       addEventListener: vi.fn((type: string, cb: () => void) => {
@@ -255,56 +254,14 @@ describe('useHashRoute', () => {
       }),
     };
 
-    const documentObj = {
-      createElement: (tag: string) => new TestNode(tag),
-      createElementNS: (_ns: string, tag: string) => new TestNode(tag),
-      createTextNode: (text: string) => new TestNode('#text', text),
-      addEventListener() {},
-      removeEventListener() {},
-    };
-    class TestNode {
-      readonly nodeType: number;
-      readonly ownerDocument = documentObj;
-      readonly children: TestNode[] = [];
-      readonly style = {};
-      readonly attrs = new Map<string, string>();
-      parentNode: TestNode | null = null;
-      constructor(readonly tagName: string, public textContent = '') {
-        this.nodeType = tagName === '#text' ? 3 : 1;
-      }
-      addEventListener() {}
-      removeEventListener() {}
-      setAttribute(k: string, v: string) { this.attrs.set(k, v); }
-      removeAttribute(k: string) { this.attrs.delete(k); }
-      appendChild(c: TestNode) { this.insertBefore(c, null); }
-      insertBefore(c: TestNode, s: TestNode | null) {
-        const idx = s ? this.children.indexOf(s) : this.children.length;
-        this.children.splice(idx, 0, c);
-        c.parentNode = this;
-      }
-      removeChild(c: TestNode) {
-        this.children.splice(this.children.indexOf(c), 1);
-        c.parentNode = null;
-      }
-    }
-
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', documentObj);
-    vi.stubGlobal('window', windowStub);
-
     let snapshot!: ReturnType<typeof useHashRoute>;
     function Harness() {
       snapshot = useHashRoute();
       return createElement('div', null, snapshot.route.view);
     }
 
-    const container = new TestNode('DIV');
-    const root = createRoot(container as unknown as HTMLElement);
-
+    const { unmount } = await mount(createElement(Harness), { setup: ({ win }) => { Object.assign(win, windowStub); } });
     try {
-      await act(async () => {
-        root.render(createElement(Harness));
-      });
       expect(snapshot?.route).toEqual({ view: 'run', runId: 'run-20261129-abc123', stage: 'build' });
 
       // Simulate browser Back/Forward changing location.hash and firing hashchange.
@@ -341,9 +298,7 @@ describe('useHashRoute', () => {
         expect(pushCount).toBe(pushesBeforeReplace);
       }
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
+      unmount();
       expect(windowStub.removeEventListener).toHaveBeenCalled();
     }
   });

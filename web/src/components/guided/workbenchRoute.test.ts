@@ -309,6 +309,11 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(lookingAt()).toBe('live');
     await rerender({ route: build, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
     expect(lookingAt()).toBe('live');
+    // The dock leads back too: the run is already at Sign-Off, so saving that stage again would change nothing.
+    const enter = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.dock.enterSignOff)[0];
+    await press(enter);
+    expect(lookingAt()).toBeUndefined();
+    expect(onRouteChange).toHaveBeenLastCalledWith(signoff, expect.anything());
     await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
     expect(lookingAt()).toBeUndefined();
   });

@@ -7410,3 +7410,13 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M1**：新建 `web/src/components/ui/OverflowMenu.tsx`（基于 `ui/Menu`，展开时禁用触发器 `Tooltip` 避免吞掉首次 Escape，视口变宽隐藏触发器时自动关闭并转移焦点，选中前同步卸载并回焦解决始终挂载 Modal 焦点丢失）；`HeaderBar` 收敛为 44px 单行与 28px 无框图标按钮；`CommandPalette` 移除与设置重复的 6 个偏好开关；`GlossaryDrawer` 改为 `React.lazy()` 按需加载。
   - **M2**：设置中心维持全部 6 个 `SETTINGS_SECTIONS` 分区并加「本机与连接 / 当前项目与数据」两级视觉组头与 `aria-current="page"`，全 6 分区干净态 0 主按钮（含 `AssistantSettings.tsx` 按当前模式有效字段与自动回填判定 `dirty`），运行中显示非阻塞提示；`ScopeBadge.tsx` 升级为 `16px` 图标 + `Tooltip` + `.sr-only` + `data-scope`；44 份前端测试本地 `mount` 模板收拢至 `web/src/testSupport/reactDom.ts`。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High（B1）与 Codex GPT-6.3 Astra XHigh（B1–B4）全部阻塞项已修复并重跑全量五联门禁与体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 590 KB`）。
+
+## 20261222-001600-step8-ui-p3
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step8-uip3`（自举运行 `run-20261221-224513-8d2fcede5ebe45df97b9ceeb684c6d17`，基线 `main@a5f423cc`）
+- **交付范围（Step 8 `UI-P3` + Phase 36 非阻塞 4a/4b）**：
+  - **M1**：`BatonEdge` 接入 `useReducedMotion()` 门控 `<animateMotion>` 与运行态守卫，限制并发流动粒子数（上限 6 条），施工画布四态视觉派生态（暂停态中性色虚线）。
+  - **M2**：新建 `web/src/components/ui/InspectorPanel.tsx`（44px 头、380px 默认可拖拽 320–480px、双击复位记忆、CSS 容器查询 `< 900px` 退化为底部 Sheet），收编 `ContextDrawer` 与 `NodeDetailDrawer` 及施工/签收两处调用；退役 `GuidedDecisionModal` 死包装、去重 `GuidedFailedBanner`、4 处 `cooldownProviderSet` 收敛至 `providerQuota.ts`；落地 Phase 36 4a（`NodeModelEditor` 首开预拉 preview、失活清空防旧草稿污染、`reviewSeparation.ts` 双语原因码）与 4b（`web_server.py` `_preview_node_models` 强制对象型 `expected_workspace` 校验 `path + generation`、`client.ts` 收紧类型）。
+  - **M3**：`BottomDock` 主行动（按钮按操作态 `key` 隔离防跨状态误触）与按事件 ID 未读跟随；按需懒加载 `GuidedSignOffPanel` / `FailureDiagnosisDialog` 等压低主包 gzip 至 `<= 560 KB`。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1–B3 全部修复并重跑全量五联门禁与硬体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 560 KB`）。

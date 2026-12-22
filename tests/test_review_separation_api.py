@@ -43,9 +43,15 @@ class NodeReviewTests(NodeModelsApiCase):
         before = self.tables()
         here = {"path": str(self.repo), "generation": self.server.workspace_generation}
         changes = {"M1": {"review_model": CODEX}, "M1-T1": {"review_model": CODEX}}
-        for stale in (str(self.fixture.root), {**here, "generation": here["generation"] + 1}):
+        for string in (str(self.fixture.root), str(self.repo)):
+            status, body = self.request("POST", path, {"changes": changes, "expected_workspace": string})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(set(body), {"error"})
+            self.assertIsInstance(body["error"], str)
+        for stale in ({**here, "path": str(self.fixture.root)}, {**here, "generation": here["generation"] + 1}):
             self.assert_rejected(self.request("POST", path, {"changes": changes, "expected_workspace": stale}),
                                  409, "WORKSPACE_CHANGED")
+        self.assertEqual(before, self.tables())
         status, result = self.request("POST", path, {"changes": changes, "expected_workspace": here})
         self.assertEqual(status, 200, result)
         self.assertEqual(set(result), {"policy", "active", "conflicts", "alternatives", "disabled_reasons"})
@@ -57,7 +63,8 @@ class NodeReviewTests(NodeModelsApiCase):
         self.assertEqual(before, self.tables())
         self.assertEqual(self.put_milestone(review=CODEX)[0], 200)
         self.assertEqual(self.put_task(execute=AGY)[0], 200)
-        self.assertEqual(self.request("POST", path, {"changes": {}})[1]["conflicts"], [])
+        self.assertEqual(self.request("POST", path, {"changes": {}})[0], 400)
+        self.assertEqual(self.request("POST", path, {"changes": {}, "expected_workspace": here})[1]["conflicts"], [])
 
     def test_default_only_considers_integrated_writes(self):
         keys = frozenset({"gpt-6.2-sol", "gemini-4-carbon"})
@@ -67,8 +74,9 @@ class NodeReviewTests(NodeModelsApiCase):
             self.store.log_event(self.run_id, "candidate_writer_recorded", payload={
                 "scope": "milestone", "target_id": "M1", "model_key": key, "integrated": integrated,
             })
+        here = {"path": str(self.repo), "generation": self.server.workspace_generation}
         changes = {"node_kind": "milestone", "target_id": "M1", "review_model": CODEX}
-        status, body = self.request("POST", self.path + "/preview", {"changes": changes})
+        status, body = self.request("POST", self.path + "/preview", {"changes": changes, "expected_workspace": here})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["conflicts"][0]["kind"], "cross_node")
         self.assertEqual(self.put_milestone(review=CODEX)[0], 200)

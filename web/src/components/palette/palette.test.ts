@@ -869,7 +869,6 @@ describe('8. Palette directory source scan', () => {
       eager: true,
     });
     const requiredConfirmSurfaces: readonly [string, number][] = [
-      ['../guided/GuidedDecisionModal.tsx', 1],
       ['../guided/InstallConfirmPopover.tsx', 1],
       ['../guided/GuidedLaunchBar.tsx', 1],
       ['../guided/LineageTimeMachine.tsx', 1],

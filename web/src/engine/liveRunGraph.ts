@@ -1,4 +1,5 @@
 import type { RepairNodePhase, RoleCallPurpose } from '../api/client';
+import type { CanvasRunState } from '../components/edges/BatonEdge';
 import { MESSAGES, type Locale } from '../i18n/messages';
 import type {
   ExecutionState,
@@ -10,7 +11,7 @@ import type {
   WorkflowGraph,
   WorkflowNode,
 } from '../types/graph';
-import { computeLiveSeconds } from './liveClock';
+import { computeLiveSeconds, isRunStatusActive } from './liveClock';
 import { taskDomain } from './taskDomain';
 
 export const LIVE_GRAPH_ID = '__live_run__';
@@ -64,6 +65,10 @@ export interface LiveRunGraphView {
   nodeStates: Record<string, ExecutionState>;
   activeEdgeIds: Set<string>;
   traversedEdgeIds: Set<string>;
+  /** What the run is doing as a whole; edges flow only while it is `running`. */
+  runState: CanvasRunState;
+  /** Edges into the nodes that failed; empty unless `runState` is `failed`. */
+  failedEdgeIds: Set<string>;
 }
 
 /** Keep snapshot timings out of the canvas layout and the editable recipe. */
@@ -149,6 +154,15 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
   if (upper === 'ESCALATED') return 'escalated';
   if (upper === 'FAILED' || upper === 'REJECTED' || upper === 'CANCELLED') return 'failed';
   return 'idle';
+}
+
+/** The canvas state of a whole run. An unknown or empty status is `complete`, so it never shows as flowing. */
+export function mapRunStatusToCanvasRunState(status: unknown): CanvasRunState {
+  const upper = asText(status).toUpperCase();
+  if (isRunStatusActive(upper)) return 'running';
+  if (upper === 'PAUSED' || upper === 'WAITING_HUMAN') return 'paused';
+  if (upper === 'FAILED' || upper === 'REJECTED' || upper === 'CANCELLED') return 'failed';
+  return 'complete';
 }
 
 type Assignment = { provider?: string; model?: string };
@@ -752,6 +766,8 @@ export function buildLiveRunGraph(
   const nodes: WorkflowNode[] = [];
   const edges: WorkflowEdge[] = [];
   const nodeStates: Record<string, ExecutionState> = {};
+  // A failed task or milestone waiting for a person shows as escalated, so its own status is kept here.
+  const failedStatusNodeIds = new Set<string>();
 
   const plannerId = 'live-planner';
 
@@ -935,6 +951,7 @@ export function buildLiveRunGraph(
       nodeStates[nodeId] = repairPhase
         ? repairPhaseToExecutionState(repairPhase)
         : mapRunStatusToExecutionState(task.status);
+      if (mapRunStatusToExecutionState(task.status) === 'failed') failedStatusNodeIds.add(nodeId);
 
       const deps = depsById.get(taskId) ?? [];
       if (deps.length === 0) {
@@ -1015,6 +1032,7 @@ export function buildLiveRunGraph(
           : msPhase === 'passed'
             ? 'passed'
             : baseMsState;
+    if (baseMsState === 'failed') failedStatusNodeIds.add(reviewerId);
 
     prevReviewerId = reviewerId;
     prevSourceHandle = 'approve';
@@ -1050,6 +1068,8 @@ export function buildLiveRunGraph(
 
   const activeEdgeIds = new Set<string>();
   const traversedEdgeIds = new Set<string>();
+  const runState = mapRunStatusToCanvasRunState(runStatus);
+  const failedEdgeIds = new Set<string>();
   for (const edge of edges) {
     const src = nodeStates[edge.source] ?? 'idle';
     const tgt = nodeStates[edge.target] ?? 'idle';
@@ -1058,6 +1078,9 @@ export function buildLiveRunGraph(
     }
     if ((src === 'active' || tgt === 'active' || tgt === 'retrying') && src !== 'idle') {
       activeEdgeIds.add(edge.id);
+    }
+    if (runState === 'failed' && (tgt === 'failed' || (tgt !== 'passed' && failedStatusNodeIds.has(edge.target)))) {
+      failedEdgeIds.add(edge.id);
     }
   }
 
@@ -1076,6 +1099,8 @@ export function buildLiveRunGraph(
     nodeStates,
     activeEdgeIds,
     traversedEdgeIds,
+    runState,
+    failedEdgeIds,
   };
 }
 

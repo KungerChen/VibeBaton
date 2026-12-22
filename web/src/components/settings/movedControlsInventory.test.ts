@@ -398,7 +398,7 @@ describe('mounted Settings Centre', () => {
 
   test('a running build adds a passive notice to the local project section and blocks nothing', async () => {
     setup('zh');
-    const text = '修改将在下次发车生效';
+    const text = '修改将在下次开始施工时生效';
     const notices = () => collectElements(container, (el) => el.getAttribute('role') === 'status' && el.textContent === text);
     const controls = () => collectElements(find((el) => el.getAttribute('class') === 'settings-content'),
       (el) => ['BUTTON', 'INPUT', 'SELECT', 'FIELDSET'].includes(el.tagName)).map((el) => !!propsOf(el).disabled);

@@ -138,10 +138,19 @@
   max-width: 90rem;
 }
 
+/* The inspector panel follows the stage's own width. The workbench root must not be the container:
+   it would become the containing block of the Blueprint's fixed bottom dock. */
+.guided-workbench__live,
+.guided-workbench__stage {
+  container: workbench / inline-size;
+}
+
 .guided-workbench__live {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow-y: auto;
 }
 
 .guided-workbench__live[hidden] {
@@ -220,7 +229,7 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 1099px) {
+@container workbench (max-width: 899.98px) {
   .blueprint-review {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -332,10 +341,10 @@
   overflow: clip;
 }
 
-/* Build: the relay graph with the context drawer fixed on its right. */
+/* Build: the relay graph with the inspector panel, which sets its own width, docked on its right. */
 .guided-workbench__live-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
 }
@@ -390,23 +399,12 @@
   stroke-width: 3.5px !important;
 }
 
-@media (max-width: 1099px) {
+/* The panel moves under the graph; a stage too short for both scrolls. */
+@container workbench (max-width: 899.98px) {
   .guided-workbench__live-main {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(22rem, 1fr) auto;
+    grid-template-rows: minmax(14rem, 1fr) auto;
     min-height: auto;
-  }
-
-  /* The page scrolls here; its last line of news and the assistant's button in it stay in view. */
-  .guided-workbench__body .bottom-dock {
-    position: sticky;
-    bottom: 0;
-    z-index: 6;
-  }
-
-  /* The drawer sits under the graph here, so Build grows with it and the body scrolls; the dock follows. */
-  .guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live {
-    flex: 1 0 auto;
   }
 }
 

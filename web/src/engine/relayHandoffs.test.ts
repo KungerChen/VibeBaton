@@ -76,7 +76,7 @@ describe('recorded and planned-only edges', () => {
 
   test('a recorded handoff keeps the live look; recorded=false, a missing entry and a list not loaded are dashed', () => {
     const handoffs = [handoff('planner>task:T1', true), handoff('task:T1>milestone:M1', false), handoff('planner>task:T2', true)];
-    const shown = relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds);
+    const shown = relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds);
     expect(byId(shown.edges, intoT1)).toMatchObject({ data: { recorded: true } });
     expect(byId(shown.edges, intoT1)?.style).toBeUndefined();
     expect(byId(shown.edges, intoT1)?.className).toBeUndefined();
@@ -89,15 +89,23 @@ describe('recorded and planned-only edges', () => {
     expect(shown.traversedEdgeIds).toEqual(new Set([intoT1, intoT2]));
     expect(shown.activeEdgeIds).toEqual(new Set([intoT2]));
 
-    const notLoaded = relayEdges(edges, null, view.activeEdgeIds, view.traversedEdgeIds);
+    const notLoaded = relayEdges(edges, null, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds);
     expect(notLoaded.edges.every((edge) => edge.data?.recorded === false && edge.style?.strokeDasharray === '6 5')).toBe(true);
     expect(notLoaded.activeEdgeIds.size).toBe(0);
     expect(notLoaded.traversedEdgeIds.size).toBe(0);
   });
 
+  test('only a recorded handoff can show as failed', () => {
+    const failed = new Set([intoT1, t1Out, intoT2]);
+    const handoffs = [handoff('planner>task:T1', true), handoff('task:T1>milestone:M1', false)];
+    const shown = relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, failed);
+    expect(shown.failedEdgeIds).toEqual(new Set([intoT1]));
+    expect(relayEdges(edges, null, view.activeEdgeIds, view.traversedEdgeIds, failed).failedEdgeIds.size).toBe(0);
+  });
+
   test('a passed node does not make its edge recorded', () => {
     expect(view.nodeStates['live-task-T1']).toBe('passed');
-    const shown = relayEdges(edges, [], view.activeEdgeIds, view.traversedEdgeIds);
+    const shown = relayEdges(edges, [], view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds);
     expect(byId(shown.edges, t1Out)?.data?.recorded).toBe(false);
     expect(shown.traversedEdgeIds.has(t1Out)).toBe(false);
   });

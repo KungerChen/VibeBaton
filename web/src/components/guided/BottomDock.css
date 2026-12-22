@@ -89,6 +89,8 @@
 }
 
 .bottom-dock__toggle,
+.bottom-dock__action,
+.bottom-dock__unread,
 .bottom-dock__tab,
 .bottom-dock__call {
   border: 1px solid var(--border);
@@ -99,9 +101,38 @@
   cursor: pointer;
 }
 
-.bottom-dock__toggle {
+.bottom-dock__toggle,
+.bottom-dock__action {
   flex-shrink: 0;
   padding: 0.125rem 0.5rem;
+}
+
+.bottom-dock__action {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bottom-dock__action[data-primary='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: var(--fw-strong);
+}
+
+.bottom-dock__action[aria-disabled='true'] {
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+
+/* Over the corner of the timeline, so it comes and goes without moving the events. */
+.bottom-dock__unread {
+  position: absolute;
+  inset-inline-end: 1.75rem;
+  bottom: 0.75rem;
+  padding: 0.125rem 0.625rem;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Expanded: resizable height that scrolls inside, so the stage above keeps its own scroll area. */
@@ -201,6 +232,7 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
 }
 
 .bottom-dock__panel {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

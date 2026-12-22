@@ -25,6 +25,20 @@ export interface SheetProps {
   children: ReactNode;
 }
 
+export type InspectorPanelProps = {
+  title: ReactNode;
+  /** 头部操作区，位于标题与关闭按钮之间。 */
+  actions?: ReactNode;
+  /** 省略时以标题命名。 */
+  ariaLabel?: string;
+  children: ReactNode;
+} & (
+  /** 停靠面板：不抢焦点、无遮罩、不注册浮层。省略 onClose 时不显示关闭按钮。 */
+  | { modal?: false; onClose?(): void }
+  /** 模态面板：挂载即打开，调用方在 onClose 中卸载，返回 false 拒绝关闭。 */
+  | { modal: true; onClose(): void | boolean }
+);
+
 export interface ActionDockProps {
   summary: ReactNode;
   /** 仅放次级动作，不声明 data-primary。 */

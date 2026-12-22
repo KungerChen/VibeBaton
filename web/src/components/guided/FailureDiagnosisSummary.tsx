@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import type { RunDiagnosisResponse } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
@@ -6,13 +6,14 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import { renderMarkdownAuto } from '../ui/MarkdownAuto';
 import {
-  currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, failedTaskSummary, primaryFailureAction, retryRequestFor,
+  currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, diagnosisStatusText, failedTaskSummary, primaryFailureAction, retryRequestFor,
   type ConfirmedRetryAction, type FailureActionId,
 } from './failureDiagnosis';
-import { diagnosisStatusText, FailureDiagnosisDialog } from './FailureDiagnosisDialog';
 import { localizeGuidedError } from './guidedErrors';
 import { createLaunchRequestId } from './useGuidedSession';
 import './FailureDiagnosis.css';
+
+const FailureDiagnosisDialog = lazy(() => import('./FailureDiagnosisDialog').then(({ FailureDiagnosisDialog }) => ({ default: FailureDiagnosisDialog })));
 
 export type FailureDiagnosisClient = Pick<
   BatonApiClient, 'getRunDiagnosis' | 'startRunDiagnosis' | 'sendDiagnosisChat' | 'retryRun' | 'getL0Models'
@@ -361,10 +362,12 @@ export function FailureDiagnosisSummary({
       {actionError ? <p className="failure-diagnosis__error" role="alert">{actionError}</p> : null}
 
       {binding && dialogOpen ? (
-        <FailureDiagnosisDialog nested={advanced} title={copy.dialog.title(shortId)} locale={locale} data={diagnosis.data} load={diagnosis.load}
-          client={binding.client} diagnosing={diagnosing || blocked} sending={sending || blocked} error={chatError ?? actionError}
-          returnFocusTo={viewRef} onRediagnose={(model) => void startDiagnosis(model)} onSend={sendChat}
-          onClose={() => setDialogOpen(false)} />
+        <Suspense fallback={<p className="failure-diagnosis__status" role="status">{copy.loading}</p>}>
+          <FailureDiagnosisDialog nested={advanced} title={copy.dialog.title(shortId)} locale={locale} data={diagnosis.data} load={diagnosis.load}
+            client={binding.client} diagnosing={diagnosing || blocked} sending={sending || blocked} error={chatError ?? actionError}
+            returnFocusTo={viewRef} onRediagnose={(model) => void startDiagnosis(model)} onSend={sendChat}
+            onClose={() => setDialogOpen(false)} />
+        </Suspense>
       ) : null}
     </section>
   );

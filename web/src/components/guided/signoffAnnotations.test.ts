@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { RunDiffLine } from '../../api/client';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
@@ -255,37 +255,32 @@ describe('drafts in local storage', () => {
 });
 
 describe('useSignoffAnnotations', () => {
-  let root: Root | undefined;
   let controller: SignoffAnnotationsController;
   let options: SignoffAnnotationsOptions;
 
   afterEach(() => {
-    if (root) act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
   /** Without `storage` the window has no localStorage, as in the sign-off tests. */
-  async function mount(initial: SignoffAnnotationsOptions, storage?: object) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, ...(storage ? { localStorage: storage } : {}) });
+  async function mountAnnotations(initial: SignoffAnnotationsOptions, storage?: object) {
     options = initial;
     function Probe() { controller = useSignoffAnnotations(options); return null; }
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-    const render = async (next: Partial<SignoffAnnotationsOptions> = {}) => {
+    const { render } = await mount(createElement(Probe), {
+      setup: ({ win }) => { Object.assign(win, { localStorage: storage }); },
+    });
+    return async (next: Partial<SignoffAnnotationsOptions> = {}) => {
       options = { ...options, ...next };
-      await act(async () => { root!.render(createElement(Probe)); });
+      await render(createElement(Probe));
     };
-    await render();
-    return render;
   }
 
   const draft = { path: 'src/a.py', side: 'new' as const, start: 3, end: 3, quote: '+x' };
 
   test('never touches storage while disabled', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: false }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: false }, storage);
     expect(controller.annotations).toEqual([]);
     await act(async () => controller.add({ ...draft, text: 'ignored' }));
     expect(controller.annotations).toEqual([]);
@@ -296,7 +291,7 @@ describe('useSignoffAnnotations', () => {
 
   test('restores a saved draft, saves each change and survives a refresh', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.annotations).toEqual([note()]);
     expect(controller.storageAvailable).toBe(true);
 
@@ -310,9 +305,8 @@ describe('useSignoffAnnotations', () => {
     expect(controller.annotations).toEqual([{ ...added, text: 'Rename this function.' }]);
     expect(JSON.parse(storage.data.get(draftKey('run-1'))!).annotations).toEqual(controller.annotations);
 
-    act(() => root!.unmount());
-    root = undefined;
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    unmountAll();
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.annotations).toEqual([{ ...added, text: 'Rename this function.' }]);
 
     await act(async () => controller.clear());
@@ -322,7 +316,7 @@ describe('useSignoffAnnotations', () => {
 
   test('clearing after the run stops being revisable still removes the saved draft', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    const render = await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const render = await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     await render({ enabled: false });
     await act(async () => controller.clear());
     expect(storage.data.has(draftKey('run-1'))).toBe(false);
@@ -331,18 +325,17 @@ describe('useSignoffAnnotations', () => {
 
   test('clear() removes the saved draft at once, even when the page goes away in the same update', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     act(() => {
       controller.clear();
-      root!.unmount();
+      unmountAll();
     });
-    root = undefined;
     expect(storage.data.has(draftKey('run-1'))).toBe(false);
   });
 
   test('clear() leaves storage alone when the notes were never loaded', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: false }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: false }, storage);
     await act(async () => controller.clear());
     expect(storage.removeItem).not.toHaveBeenCalled();
     expect(storage.data.has(draftKey('run-1'))).toBe(true);
@@ -351,7 +344,7 @@ describe('useSignoffAnnotations', () => {
   test('a storage that refuses removal does not break clear()', async () => {
     const storage = { ...memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) }),
       removeItem: vi.fn(() => { throw new Error('denied'); }) };
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     await act(async () => controller.clear());
     expect(storage.removeItem).toHaveBeenCalledOnce();
     expect(controller.annotations).toEqual([]);
@@ -359,27 +352,26 @@ describe('useSignoffAnnotations', () => {
 
   test('a draft for another result commit is dropped', async () => {
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: OTHER_HEAD, annotations: [note()] }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.annotations).toEqual([]);
     expect(storage.data.has(draftKey('run-1'))).toBe(false);
   });
 
   test('without storage the notes stay in memory and say so', async () => {
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true });
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true });
     expect(controller.storageAvailable).toBe(false);
     await act(async () => controller.add({ ...draft, text: 'Kept in memory.' }));
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Kept in memory.']);
 
     const throwing = { getItem: () => { throw new Error('denied'); }, setItem: vi.fn(), removeItem: vi.fn() };
-    act(() => root!.unmount());
-    root = undefined;
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, throwing);
+    unmountAll();
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, throwing);
     expect(controller.storageAvailable).toBe(false);
   });
 
   test('a write that fails switches to memory without losing the note', async () => {
     const storage = { ...memoryStorage(), setItem: vi.fn(() => { throw new Error('quota'); }) };
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.storageAvailable).toBe(true);
     await act(async () => controller.add({ ...draft, text: 'Still here.' }));
     expect(controller.storageAvailable).toBe(false);
@@ -388,7 +380,7 @@ describe('useSignoffAnnotations', () => {
 
   test('turned off, the notes stay readable but cannot change; turned on again, storage is not read again', async () => {
     const storage = memoryStorage();
-    const render = await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const render = await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     await act(async () => controller.add({ ...draft, text: 'Survives a busy moment.' }));
     const saved = controller.annotations;
     const writes = storage.setItem.mock.calls.length;
@@ -409,7 +401,7 @@ describe('useSignoffAnnotations', () => {
     expect([MAX_ANNOTATIONS, MAX_ANNOTATION_CHARS, MAX_COMPILED_CHARS]).toEqual([100, 2000, 40000]);
     const full = Array.from({ length: MAX_ANNOTATIONS }, (_, index) => note({ id: `n${index}`, start: index + 1, end: index + 1 }));
     const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: full }) });
-    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.annotations).toHaveLength(MAX_ANNOTATIONS);
     expect(controller.limitReached).toBe(true);
     await act(async () => controller.add({ ...draft, text: 'One too many.' }));
@@ -431,7 +423,7 @@ describe('useSignoffAnnotations', () => {
       [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note({ id: 'one' })] }),
       [draftKey('run-2')]: JSON.stringify({ head_sha: OTHER_HEAD, annotations: [note({ id: 'two' })] }),
     });
-    const render = await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const render = await mountAnnotations({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     expect(controller.annotations.map(({ id }) => id)).toEqual(['one']);
     await render({ runId: 'run-2', headSha: OTHER_HEAD });
     expect(controller.annotations.map(({ id }) => id)).toEqual(['two']);

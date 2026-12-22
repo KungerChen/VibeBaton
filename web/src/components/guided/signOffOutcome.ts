@@ -3,6 +3,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
 import { engineeringText, needsTranslation, type Translations } from './engineeringText';
 import type { SignOffSummary } from './GuidedSignOffPanel';
+import { isCompletedTask } from './signOffLineage';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
 
@@ -23,10 +24,6 @@ export interface SignOffOutcome {
   incomplete: OutcomeItem[];
   /** Original texts that still read in the other language and have no model translation yet. */
   untranslated: string[];
-}
-
-export function isCompletedTask(status: unknown): boolean {
-  return status === 'PASSED' || status === 'COMPLETED';
 }
 
 /** `keepLines` keeps the line breaks a Markdown summary needs for its headings and lists. */

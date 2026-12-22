@@ -9,20 +9,17 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { Modal } from '../ui/Modal';
 import {
   buildResolvePayload,
   cleanHumanPrompt,
-  GuidedDecisionModal,
   optionsFromEvent,
   toResolveRunRequest,
+  useGuidedDecisionContent,
   type GuidedDecisionModalProps,
   type GuidedDecisionOption,
   type GuidedResolvePayload,
 } from './GuidedDecisionModal';
 import { waitingDecision } from './GuidedWorkbench';
-
-vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
 const OPTIONS: GuidedDecisionOption[] = [
   {
@@ -92,6 +89,12 @@ function createTestRoot(): Root {
 }
 
 let root: Root | undefined;
+let view: ReactNode;
+
+function Probe(props: GuidedDecisionModalProps): null {
+  view = useGuidedDecisionContent(props);
+  return null;
+}
 
 afterEach(() => {
   try {
@@ -99,29 +102,24 @@ afterEach(() => {
   } finally {
     root = undefined;
     vi.unstubAllGlobals();
-    vi.mocked(Modal).mockClear();
   }
 });
 
 async function mount(props: GuidedDecisionModalProps): Promise<void> {
   root ??= createTestRoot();
   await act(async () => {
-    root!.render(createElement(I18nProvider, { children: createElement(GuidedDecisionModal, props) }));
+    root!.render(createElement(I18nProvider, { children: createElement(Probe, props) }));
   });
 }
 
-function modalContent(): ReactNode {
-  return vi.mocked(Modal).mock.lastCall?.[0].children;
-}
-
 function findNode(predicate: (node: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> {
-  const found = elements(modalContent()).find(predicate);
-  assert(found, 'Expected the modal to render a matching node');
+  const found = elements(view).find(predicate);
+  assert(found, 'Expected the form to render a matching node');
   return found;
 }
 
 function markup(): string {
-  return renderToStaticMarkup(createElement(I18nProvider, { children: modalContent() }));
+  return renderToStaticMarkup(createElement(I18nProvider, { children: view }));
 }
 
 function decisionProps(overrides: Partial<GuidedDecisionModalProps> = {}): GuidedDecisionModalProps {
@@ -138,11 +136,11 @@ function decisionProps(overrides: Partial<GuidedDecisionModalProps> = {}): Guide
 }
 
 function sameKindCheckbox(): ReactElement<Record<string, unknown>> | undefined {
-  return elements(modalContent()).find((node) => node.type === 'input' && node.props.type === 'checkbox');
+  return elements(view).find((node) => node.type === 'input' && node.props.type === 'checkbox');
 }
 
 async function chooseOption(value: string): Promise<void> {
-  const option = elements(modalContent()).find((node) => node.type === 'input' && node.props.value === value);
+  const option = elements(view).find((node) => node.type === 'input' && node.props.value === value);
   assert(option, `Expected the ${value} radio`);
   await act(async () => {
     (option.props as ComponentProps<'input'>).onChange!({} as never);
@@ -158,7 +156,7 @@ async function toggleSameKind(checked = true): Promise<void> {
 }
 
 async function submitDecision(): Promise<void> {
-  const form = elements(modalContent()).find((node) => node.type === 'form');
+  const form = elements(view).find((node) => node.type === 'form');
   assert(form, 'Expected the decision form');
   const onSubmit = (form.props as ComponentProps<'form'>).onSubmit;
   assert(onSubmit, 'Expected the decision form submit handler');
@@ -313,7 +311,6 @@ describe('GuidedDecisionModal', () => {
 
     const copy = MESSAGES.en.guided.decision;
     const html = markup();
-    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(copy.title);
     expect(html).toContain(copy.noteLabel);
     expect(html).toContain(copy.submit);
     expect(html).toContain('role="radiogroup"');
@@ -321,7 +318,7 @@ describe('GuidedDecisionModal', () => {
     const doc = new TestDocument();
     const questionRoot = createRoot(doc.body as unknown as HTMLElement);
     try {
-      await act(async () => { questionRoot.render(modalContent()); });
+      await act(async () => { questionRoot.render(view); });
       const marks = collectElements(doc.body, (el) => el.className === 'term-mark');
       expect(marks.map((el) => [el.getAttribute('data-term-id'), el.textContent])).toEqual([['rfc', 'RFC']]);
     } finally {
@@ -329,7 +326,7 @@ describe('GuidedDecisionModal', () => {
     }
     expect(html).toContain(OPTIONS[0].label_en);
     expect(html).toContain(OPTIONS[0].hint_en);
-    const submitButton = elements(modalContent()).find((node) => node.type === Button && node.props.type === 'submit');
+    const submitButton = elements(view).find((node) => node.type === Button && node.props.type === 'submit');
     expect(submitButton?.props.disabled).toBe(true);
   });
 
@@ -845,7 +842,6 @@ describe('GuidedDecisionModal plan_signoff', () => {
       resolver,
     }));
 
-    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(plan.title);
     const html = markup();
     expect(html).toContain('data-decision-kind="plan_signoff"');
     for (const text of [plan.title, plan.approve, plan.approveHint, plan.reject, plan.rejectHint]) expect(html).toContain(text);
@@ -862,11 +858,6 @@ describe('GuidedDecisionModal plan_signoff', () => {
     await submitDecision();
     expect(resolver).toHaveBeenCalledOnce();
     expect(resolver.mock.calls[0][0]).toMatchObject({ choice: 'reject', decisionId: 'decision-1', autoApproveSameKind: false });
-  });
-
-  test('other decisions keep the general title', async () => {
-    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
-    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(MESSAGES.en.guided.decision.title);
   });
 });
 

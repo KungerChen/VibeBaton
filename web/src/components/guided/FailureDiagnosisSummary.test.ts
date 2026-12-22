@@ -7,7 +7,6 @@ import type {
 } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { FailedRunDecisionPanel } from './ContextDrawer';
-import { FailureDiagnosisDialog } from './FailureDiagnosisDialog';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding, type FailureDiagnosisSummaryProps } from './FailureDiagnosisSummary';
 
 // Vitest stubs `.css?raw` as an empty string, so the sheet is read from disk.
@@ -20,6 +19,9 @@ function elements(node: ReactNode): Tree[] {
   return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
     ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
+
+/** The dialog is lazy, so its element is known by the props only it takes. */
+const isDiagnosisDialog = (node: Tree) => 'onRediagnose' in node.props && 'returnFocusTo' in node.props;
 
 function facts(exitCodes: number[] = [1, 1, 1], hasSession = false): DiagnosisFacts {
   return {
@@ -295,7 +297,7 @@ describe('drawer summary', () => {
   test('the dialog opens from the summary and chats with the current diagnosis', async () => {
     const view = await mountSummary({});
     await view.click(view.button('view_diagnosis'));
-    const dialog = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    const dialog = view.tree().find(isDiagnosisDialog);
     assert(dialog);
     expect(dialog.props).toMatchObject({ title: MESSAGES.en.guided.m3.diagnosis.dialog.title('abc123'), diagnosing: false });
     let sent = false;
@@ -304,7 +306,7 @@ describe('drawer summary', () => {
     expect(view.client.sendDiagnosisChat).toHaveBeenCalledWith('run-abc123', expect.objectContaining({
       diagnosis_id: 'd1', message: 'Why this file?', locale: 'en', expression_style: expect.any(Object),
     }));
-    const reopened = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    const reopened = view.tree().find(isDiagnosisDialog);
     expect((reopened?.props.data as RunDiagnosisResponse).chat).toEqual([
       { role: 'user', content: 'Why this file?' },
       { role: 'assistant', content: 'It pins six keys.', model: 'agy_sub:g@medium' },
@@ -312,7 +314,7 @@ describe('drawer summary', () => {
     await act(async () => { (reopened?.props.onRediagnose as (model: string | null) => void)('two:second@high'); });
     expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', expect.objectContaining({ model: 'two:second@high' }));
     await act(async () => { (reopened?.props.onClose as () => void)(); });
-    expect(view.tree().some((node) => node.type === FailureDiagnosisDialog)).toBe(false);
+    expect(view.tree().some(isDiagnosisDialog)).toBe(false);
   });
 });
 
