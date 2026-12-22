@@ -51,7 +51,7 @@
     if (kind === 'focus') element.focus();
     if (kind === 'move') {
       const { left, top, width, height } = element.getBoundingClientRect(), x = left + width / 2, y = top + height / 2;
-      const surface = element.parentElement; surface.setPointerCapture = () => {};
+      element.setPointerCapture = () => {};
       for (const [type, dx, dy] of [['pointerdown', 0, 0], ['pointermove', ...value], ['pointerup', ...value]]) element.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: x + dx, clientY: y + dy }));
     }
     if (kind === 'fill') {

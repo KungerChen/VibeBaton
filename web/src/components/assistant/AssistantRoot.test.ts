@@ -1693,13 +1693,15 @@ describe('docked panel width', () => {
     await click(launcher());
     const surface = find('.assistant-root__surface');
     let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
-    Object.assign(surface, { setPointerCapture: vi.fn(), getBoundingClientRect: () => box });
+    const holdPanel = vi.fn();
+    Object.assign(surface, { setPointerCapture: holdPanel, getBoundingClientRect: () => box });
     Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
     const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, clientX: number, clientY: number) => act(async () => {
       target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 3, button: 0, clientX, clientY }));
     });
     const place = () => saved.get('vibebaton.assistant.position');
     const header = find('.assistant-panel__header');
+    Object.assign(header, { setPointerCapture: vi.fn() });
     await drag(header, 'pointerdown', 1000, 180);
     await drag(header, 'pointermove', 1001, 181);
     await drag(header, 'pointerup', 1001, 181);
@@ -1709,6 +1711,11 @@ describe('docked panel width', () => {
     await drag(header, 'pointerup', 800, 230);
     expect(JSON.parse(place()!)).toEqual({ end: 216, top: 214 });
     expect(surface.getAttribute('data-moved')).toBe('true');
+    // The browser reports a double click on the element that holds the pointer, so that must be the title bar.
+    expect(holdPanel).not.toHaveBeenCalled();
+    await act(async () => { header.dispatchEvent(new Event('dblclick', { bubbles: true })); });
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
     box = { ...box, left: 744, right: 1224, top: 214 };
     await drag(header, 'pointerdown', 800, 230);
     await drag(header, 'pointermove', -5000, 5000);

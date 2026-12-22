@@ -420,18 +420,20 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   }
 
   /** The title bar and the grip move the panel. Buttons in the title bar keep their own clicks. */
-  function onMoveArea(target: EventTarget): boolean {
+  function moveArea(target: EventTarget): Element | null {
     const element = target as Element;
-    return Boolean(element.closest?.('.assistant-root__move')
-      || (element.closest?.('.assistant-panel__header') && !element.closest('button, a, input')));
+    return element.closest?.('.assistant-root__move')
+      ?? (element.closest?.('button, a, input') ? null : element.closest?.('.assistant-panel__header') ?? null);
   }
 
   function startMove(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || moving.current || !onMoveArea(event.target)) return;
+    const area = moveArea(event.target);
+    if (event.button !== 0 || moving.current || !area) return;
     const now = measurePosition();
     if (!now || now.viewport.width <= 600) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    // Captured by the pressed part, not the panel: a double click is reported on whatever holds the pointer.
+    area.setPointerCapture(event.pointerId);
     event.currentTarget.dataset.moving = 'true';
     moving.current = { id: event.pointerId, x: event.clientX, y: event.clientY, start: now.at, last: null };
   }
@@ -669,7 +671,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         data-moved={position ? 'true' : undefined}
         style={position ? { '--assistant-moved-end': `${position.end}px`, '--assistant-moved-top': `${position.top}px` } as CSSProperties : undefined}
         onPointerDown={startMove} onPointerMove={dragMove} onPointerUp={endMove} onPointerCancel={endMove} onLostPointerCapture={endMove}
-        onDoubleClick={(event) => { if (onMoveArea(event.target)) putBack(); }}>
+        onDoubleClick={(event) => { if (moveArea(event.target)) putBack(); }}>
         <button type="button" className="assistant-root__move" aria-label={copy.movePanel} title={copy.movePanelHint} onKeyDown={moveByKey} />
         <div className="assistant-root__resize" role="separator" aria-orientation="vertical" aria-label={copy.resizePanel}
           title={locale === 'zh' ? '拖拽或 ←/→ 调宽（双击恢复 480px）' : 'Drag or use ←/→ to resize. Double-click for 480px.'}
