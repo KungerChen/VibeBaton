@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type NodeModelsResponse, type PutNodeModelRequest, type SceneTargetOption } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { closeAllOverlays } from '../../lib/overlay';
+import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { manualModelsTitle, NodeModelEditor, nodeModelText, type NodeModelEditorProps } from './NodeModelEditor';
 
@@ -109,7 +110,11 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
       const groups = collectElements(document.body, (el) => el.getAttribute('class')?.split(/\s+/).includes('model-picker__group') === true)
         .map((group) => group.textContent);
       const saved = rows().find((row) => row.getAttribute('data-model-picker-option') === 'saved');
-      const result = { labels, groups, savedLabel: saved ? optionLabel(saved) : undefined };
+      const result = {
+        labels, groups, savedLabel: saved ? optionLabel(saved) : undefined,
+        ids: rows().map((row) => row.getAttribute('data-model-picker-option') ?? row.getAttribute('data-model-picker-row') ?? ''),
+        texts: rows().map((row) => row.textContent ?? ''),
+      };
       await closePicker(name);
       return result;
     },
@@ -137,6 +142,22 @@ describe('NodeModelEditor', () => {
     expect(editor.disabled('apply')).toBe(true);
     expect(editor.disabled('reset')).toBe(true);
     expect(editor.onSave).not.toHaveBeenCalled();
+  });
+
+  test('a cooling provider sorts after ready providers and carries the cooldown hint', async () => {
+    const editor = await mount({
+      quotas: [{
+        provider: 'claude_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+      }],
+      nowSec: LAUNCH_NOW_SEC,
+    });
+    const execute = await editor.modelMenu('execute_model');
+    expect(execute.ids).toEqual(['auto', 'codex_sub:gpt-6.2-sol', 'claude_sub:claude-opus-5-5']);
+    expect(execute.labels).toEqual([EN.useDefault, 'GPT-6.2 Sol', 'Claude Opus 5.5']);
+    const cooling = execute.texts[2];
+    expect(cooling).toContain(MESSAGES.en.modelPicker.cooldown);
+    expect(execute.texts[1]).not.toContain(MESSAGES.en.modelPicker.cooldown);
   });
 
   test('picking a model takes its default effort; Apply sends the whole choice with the other slot as it was', async () => {

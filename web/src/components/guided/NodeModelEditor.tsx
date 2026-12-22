@@ -5,7 +5,10 @@ import type {
 } from '../../api/client';
 import { MESSAGES, type Locale, type NodeModelErrorCode } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
+import type { ProviderQuotaEntry } from '../../types/graph';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
+import type { QuotaRowInput } from './QuotaStatus';
 import { effortDisplayName } from './GuidedSetupStep';
 
 type Slot = 'execute_model' | 'review_model' | 'fix_model';
@@ -21,6 +24,21 @@ const SLOTS = {
 /** The model select's value for a saved choice the lists cannot show as written. */
 const SAVED = 'saved';
 
+function cooldownProviderSet(quotas: readonly QuotaRowInput[] | null | undefined, nowSec: number): Set<string> {
+  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
+  const cooldowns = (quotas ?? []).map((row): ProviderQuotaEntry => ({
+    provider: typeof row.provider === 'string' ? row.provider : '',
+    cooldown_until: numeric(row.cooldown_until) ?? 0,
+    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
+    reset_at: numeric(row.reset_at),
+    updated_at: numeric(row.updated_at),
+    last_rate_limit_at: numeric(row.last_rate_limit_at),
+    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
+    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
+  }));
+  return new Set(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map((entry) => entry.provider));
+}
+
 export interface NodeModelEditorProps {
   locale: Locale;
   /** The node's choice as saved; a slot left alone is sent back exactly as it is here. */
@@ -30,6 +48,9 @@ export interface NodeModelEditorProps {
   editable: boolean;
   /** Resolves once the server saved the whole choice; a rejection's `code` picks the message shown. */
   onSave(body: PutNodeModelRequest): Promise<unknown>;
+  /** Provider quota rows used only to label cooling channels in the model pickers. */
+  quotas?: readonly QuotaRowInput[] | null;
+  nowSec?: number;
 }
 
 /** The body that keeps a task's or milestone's choice as the server reported it. */
@@ -142,9 +163,11 @@ function errorText(failure: unknown, copy: Copy): string {
 }
 
 /** One task's or milestone's models, picked from the run's lists; nothing is sent until Apply or Reset. */
-export function NodeModelEditor({ locale, current, options, editable, onSave }: NodeModelEditorProps) {
+export function NodeModelEditor({ locale, current, options, editable, onSave, quotas, nowSec }: NodeModelEditorProps) {
   const copy = MESSAGES[locale].guided.relay.nodeModels;
   const titleId = useId();
+  const quotaNowSec = nowSec ?? Math.floor(Date.now() / 1000);
+  const cooldownProviders = cooldownProviderSet(quotas, quotaNowSec);
   const kind = current.node_kind;
   const saved = valuesOf(current);
   const savedKey = JSON.stringify(current);
@@ -233,6 +256,10 @@ export function NodeModelEditor({ locale, current, options, editable, onSave }: 
           });
         }
         const pickerValue = match ? optionId(match.option) : value === null ? '' : SAVED;
+        const sortContext = {
+          readyProviders: options[list].map((option) => option.provider),
+          cooldownProviders,
+        };
         return (
           <fieldset key={slot} className="node-model-editor__slot" data-slot={slot} disabled={saving}>
             <legend>{slotLabel(kind, slot, copy)}</legend>
@@ -242,6 +269,7 @@ export function NodeModelEditor({ locale, current, options, editable, onSave }: 
                 <ModelPicker
                   className="context-drawer__select"
                   options={modelOptions}
+                  sortContext={sortContext}
                   value={pickerValue}
                   allowAuto
                   autoLabel={copy.useDefault}

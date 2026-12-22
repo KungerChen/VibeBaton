@@ -5,7 +5,7 @@ import { formatQuotaPillText } from './QuotaStatus';
 import { Term } from '../term/Term';
 import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import type { LaunchReadinessResult } from './launchReadiness';
-import { type ReactNode, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, createContext, isValidElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
   ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, UpgradeQuery, WorkflowLineup, WorkflowMode,
@@ -26,6 +26,9 @@ import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import { useLaunchBudget, type LaunchBudgetSource } from './LaunchBudget';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
+import type { ProviderQuotaEntry } from '../../types/graph';
+import type { QuotaRowInput } from './QuotaStatus';
 import { REPAIR_COPY, type RepairPreviewView } from './repairPreview';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
@@ -40,6 +43,26 @@ type RecommendationCopy = GuidedM3Messages['recommendation'];
 const MAX_REASONS = 3;
 const ARRANGEMENTS = ['small_eco', 'medium_relay', 'large_panel', 'large_relay', 'custom_lineup_kept'] as const;
 type Arrangement = typeof ARRANGEMENTS[number];
+
+function cooldownProviderSet(quotas: readonly QuotaRowInput[] | null | undefined, nowSec: number): Set<string> {
+  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
+  const cooldowns = (quotas ?? []).map((row): ProviderQuotaEntry => ({
+    provider: typeof row.provider === 'string' ? row.provider : '',
+    cooldown_until: numeric(row.cooldown_until) ?? 0,
+    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
+    reset_at: numeric(row.reset_at),
+    updated_at: numeric(row.updated_at),
+    last_rate_limit_at: numeric(row.last_rate_limit_at),
+    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
+    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
+  }));
+  return new Set(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map((entry) => entry.provider));
+}
+
+function policySlotSubscriptionOnly(slot: ReactNode): boolean | undefined {
+  return isValidElement<{ subscriptionOnly?: unknown }>(slot) && typeof slot.props.subscriptionOnly === 'boolean'
+    ? slot.props.subscriptionOnly : undefined;
+}
 
 export interface TeamRow {
   role: string;
@@ -480,6 +503,11 @@ export interface GuidedLaunchBarProps extends LaunchShellProps {
   onOpenSceneSettings?: () => void;
   /** The repair path for this launch, from the read-only server preview; shown inside the confirmation. */
   repairPreview?: RepairPreviewView | null;
+  /** Provider quota rows used only to label cooling channels in the model pickers. */
+  quotas?: readonly QuotaRowInput[] | null;
+  nowSec?: number;
+  /** The project/run subscription-only lock, when the parent knows it. */
+  subscriptionOnly?: boolean;
 }
 
 type UpgradeCopy = GuidedM3Messages['launch']['upgrades'];
@@ -941,7 +969,7 @@ export function GuidedLaunchBar({
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
   launchResult, active = true, sceneOffer, policySlot, configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
-  pauseAfterPlan, repairPreview, budgetSource,
+  pauseAfterPlan, repairPreview, budgetSource, quotas, nowSec, subscriptionOnly: suppliedSubscriptionOnly,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -1268,6 +1296,17 @@ export function GuidedLaunchBar({
 
   const pickerDisabledReason = (option: ModelPickerOption) =>
     providers.length === 0 || providers.includes(option.provider) ? null : messages.guided.m3.l0Model.toolNotReady;
+  const quotaNowSec = nowSec ?? Math.floor(Date.now() / 1000);
+  const cooldownSet = cooldownProviderSet(quotas, quotaNowSec);
+  for (const item of launchResult?.items ?? []) {
+    if (item.code === 'cooldown') cooldownSet.add(item.quota.provider);
+  }
+  const subscriptionLock = suppliedSubscriptionOnly ?? policySlotSubscriptionOnly(policySlot);
+  const sortContext = {
+    readyProviders: [...providers],
+    cooldownProviders: cooldownSet,
+    ...(subscriptionLock === undefined ? {} : { subscriptionOnly: subscriptionLock }),
+  };
 
   function modelOptionsFor(provider: string, models: ReturnType<typeof modelsForProvider>,
     parsed: ReturnType<typeof parseRoleSpec>): ModelPickerOption[] {
@@ -1472,6 +1511,7 @@ export function GuidedLaunchBar({
                   id={`${modelFieldId}-role-${role}`}
                   className="guided-setup__input"
                   options={modelOptionsFor(provider, models, parsed)}
+                  sortContext={sortContext}
                   value={parsed.model}
                   allowAuto
                   autoLabel={setup.modelGroupLatest}
@@ -1635,6 +1675,7 @@ export function GuidedLaunchBar({
                         id={`${modelFieldId}-panelist-${member.id}`}
                         className="guided-setup__input"
                         options={modelOptionsFor(member.provider, models, parsed)}
+                        sortContext={sortContext}
                         value={parsed.model}
                         allowCustom
                         ariaLabel={`${copy.lineup.model} ${label}`}

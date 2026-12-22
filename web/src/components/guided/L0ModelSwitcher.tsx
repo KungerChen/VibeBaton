@@ -1,10 +1,13 @@
 import { useId, type ChangeEvent } from 'react';
 import type { L0ModelOption, ModelCatalogResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
+import type { ProviderQuotaEntry } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { effortDisplayName, effortOptionsFor, effortSourceFor, modelsForProvider } from './GuidedSetupStep';
+import type { QuotaRowInput } from './QuotaStatus';
 import './L0ModelSwitcher.css';
 
 export interface L0ModelSwitcherOption extends L0ModelOption {
@@ -27,6 +30,24 @@ export interface L0ModelSwitcherProps {
   label?: string;
   onChange(spec: string | null): void;
   onRetry(): void;
+  /** Provider quota rows used only to label cooling channels in the model picker. */
+  quotas?: readonly QuotaRowInput[] | null;
+  nowSec?: number;
+}
+
+function cooldownProviderSet(quotas: readonly QuotaRowInput[] | null | undefined, nowSec: number): Set<string> {
+  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
+  const cooldowns = (quotas ?? []).map((row): ProviderQuotaEntry => ({
+    provider: typeof row.provider === 'string' ? row.provider : '',
+    cooldown_until: numeric(row.cooldown_until) ?? 0,
+    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
+    reset_at: numeric(row.reset_at),
+    updated_at: numeric(row.updated_at),
+    last_rate_limit_at: numeric(row.last_rate_limit_at),
+    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
+    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
+  }));
+  return new Set(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map((entry) => entry.provider));
 }
 
 function splitL0Spec(spec: string): { provider: string; model: string; effort: string; base: string } {
@@ -50,6 +71,8 @@ export function L0ModelSwitcher({
   label,
   onChange,
   onRetry,
+  quotas,
+  nowSec,
 }: L0ModelSwitcherProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3.l0Model;
@@ -120,6 +143,11 @@ export function L0ModelSwitcher({
       disabledReason: unavailableReason,
     });
   }
+  const quotaNowSec = nowSec ?? Math.floor(Date.now() / 1000);
+  const sortContext = {
+    readyProviders: models.filter((model) => model.ready !== false).map((model) => model.provider),
+    cooldownProviders: cooldownProviderSet(quotas, quotaNowSec),
+  };
 
   function handleModelChange(spec: string) {
     if (spec === modelSelectValue) return;
@@ -143,6 +171,7 @@ export function L0ModelSwitcher({
         id={selectId}
         className="l0-model-switcher__select w-auto"
         options={modelOptions}
+        sortContext={sortContext}
         value={modelSelectValue}
         allowAuto
         autoLabel={copy.auto}
