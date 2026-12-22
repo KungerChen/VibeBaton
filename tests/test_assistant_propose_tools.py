@@ -247,7 +247,7 @@ class AssistantProposalToolsTests(AssistantChatCase):
         signoff = boundary_text(BOUNDARY_FINAL_MERGE, "zh")
         signoff["entry_route"] = f"#/run/{self.runs.run_a}/signoff"
         self.assertEqual([(event, body) for event, body in events if event in ("card", "boundary", "navigate")], [
-            ("navigate", {**session, "route": "#/settings/providers", "label": "模型提供方"}),
+            ("navigate", {**session, "route": "#/settings/providers", "label": "模型服务商"}),
             ("boundary", {**session, "code": code, **boundary_text(code, "zh")}),
             ("boundary", {**session, "code": BOUNDARY_FINAL_MERGE, **signoff}),
         ])

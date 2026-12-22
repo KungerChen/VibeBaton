@@ -54,13 +54,22 @@ def stop(key):
         child.kill(); child.wait()
 
 
+def save_lineup(port):
+    """预存一个阵容，用来试「删除后撤销」。"""
+    base = f"http://127.0.0.1:{port}/api/"
+    roles = json.load(urllib.request.urlopen(base + "config/roles", timeout=20))["roles"]
+    body = {"name": "日常阵容", "roles": {k: v["provider"] for k, v in roles.items()}, "model_overrides": {k: v["model"] for k, v in roles.items()}}
+    urllib.request.urlopen(urllib.request.Request(base + "lineup-profiles", json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=20).read()
+
+
 def start(version, scene, fresh=False):
     key = (version, scene)
     with lock:
         child, run_dir, port = live.get(key), RUN / f"{version}-{scene}", port_of(version, scene)
         if fresh or not (child and child.poll() is None):
             stop(key)
-            if fresh or not (run_dir / "server.json").is_file():
+            new_data = not (run_dir / "server.json").is_file()
+            if fresh or new_data:
                 shutil.rmtree(run_dir, onexc=lambda f, p, e: (os.chmod(p, 0o700), f(p))) if run_dir.exists() else None
                 run_dir.mkdir(parents=True)
             root = OLD_ROOT if version == "old" else NEW_ROOT
@@ -76,6 +85,7 @@ def start(version, scene, fresh=False):
                     if child.poll() is not None or time.time() > deadline:
                         raise RuntimeError(f"场景没有启动成功，日志在 {log.name}")
                     time.sleep(.15)
+            if fresh or new_data: save_lineup(port)
         runs = json.loads((run_dir / "server.json").read_text(encoding="utf-8"))["runs"]
         return {"origin": f"http://127.0.0.1:{port}", "runs": runs}
 

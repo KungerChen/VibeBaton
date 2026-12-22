@@ -85,8 +85,8 @@ class TestReportReviewSeparation(unittest.TestCase):
         self.assertNotRegex(en_section, _EMOJI_RE)
 
         zh_report = generate_battle_report(self.store, run_id, lang="zh")
-        zh_section = self._section(zh_report, "## 审核职责分离豁免")
-        self.assertIn("- 单次审核分离豁免：**2** 次", zh_section)
+        zh_section = self._section(zh_report, "## 评审职责分离豁免")
+        self.assertIn("- 单次评审分离豁免：**2** 次", zh_section)
         for expected in (
             "节点 `M1-T1`", "轮次 `0`", "purpose `task_review`",
             "模型 `deepseek-v4.1-flash`", "操作者 `human`",
@@ -109,8 +109,8 @@ class TestReportReviewSeparation(unittest.TestCase):
         self.assertNotIn("review_separation_waived", en_report)
 
         zh_report = generate_battle_report(self.store, run_id, lang="zh")
-        self.assertNotIn("## 审核职责分离豁免", zh_report)
-        self.assertNotIn("单次审核分离豁免", zh_report)
+        self.assertNotIn("## 评审职责分离豁免", zh_report)
+        self.assertNotIn("单次评审分离豁免", zh_report)
         self.assertNotIn("review_separation_waived", zh_report)
 
 
