@@ -129,7 +129,7 @@
 }
 
 .assistant-panel :is(.assistant-panel__icon, .assistant-panel__nav, .assistant-thinking-box__toggle, .assistant-suggestion,
-  .context-divider__summary, .assistant-panel__toast button):focus-visible {
+  .context-divider__summary, .assistant-panel__toast button, .assistant-panel__carry):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
@@ -379,7 +379,8 @@
   transition-delay: 0s, 0s, 180ms;
 }
 
-.assistant-panel__toast button {
+.assistant-panel__toast button,
+.assistant-panel__carry {
   padding: 0;
   border: 0;
   background: transparent;
@@ -390,9 +391,12 @@
   transition: transform 140ms var(--assistant-prototype-ease);
 }
 
-.assistant-panel__toast button:hover {
+.assistant-panel__toast button:hover,
+.assistant-panel__carry:hover {
   text-decoration: underline;
 }
+
+.assistant-panel__carry { justify-self: start; font-size: var(--fs-meta); }
 
 .assistant-panel__toast button:active:not(:disabled) {
   transform: scale(0.95);

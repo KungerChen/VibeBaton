@@ -17,6 +17,7 @@ import {
   annotationQuote,
   compiledAnnotationsTooLong,
   lineNumber,
+  sameEdit,
   sortAnnotations,
   type AnnotationSide,
   type LineAnnotation,
@@ -145,8 +146,9 @@ interface Editor extends Omit<PendingEdit, 'text'> {
 interface NoteEditorProps {
   copy: DiffCopy;
   title: string;
-  /** The viewer's copy of what is typed, read when the field mounts. */
+  /** The viewer's copy of what is typed, read when the field mounts or `source` changes. */
   draft: RefObject<string>;
+  source: Editor | null;
   field: RefObject<HTMLTextAreaElement | null>;
   /** No more notes fit, so a new one cannot be saved. */
   full: boolean;
@@ -158,8 +160,9 @@ interface NoteEditorProps {
 }
 
 /** The note field. It owns what is typed, so typing renders the field alone and not the whole diff. */
-function NoteEditor({ copy, title, draft, field, full, returnTo, onType, onSave, onCancel }: NoteEditorProps) {
+function NoteEditor({ copy, title, source, draft, field, full, returnTo, onType, onSave, onCancel }: NoteEditorProps) {
   const [text, setText] = useState(() => draft.current);
+  useEffect(() => setText(draft.current), [source]);
   const box = useRef<HTMLDivElement>(null);
   const length = text.trim().length;
   const tooLong = length > MAX_ANNOTATION_CHARS;
@@ -211,8 +214,8 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   const [editor, setEditor] = useState<Editor | null>(null);
   const editorText = useRef('');
   const editorField = useRef<HTMLTextAreaElement>(null);
-  /** Once an unsaved edit was reopened or the user opened a field, no other edit reopens by itself. */
-  const restored = useRef(false);
+  /** The `stagedEdits` count when a field last opened: no other edit opens by itself until it goes up. */
+  const restored = useRef(-1);
   const opener = useOpenPath(onOpenPath);
   const [focusRequest, setFocusRequest] = useState<{ path: string } | null>(null);
   const anchor = useRef<{ instance: string; hunk: number; side: AnnotationSide; line: number } | null>(null);
@@ -245,13 +248,18 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   }
 
   // After a refresh the last unsaved edit shows again. `notes` changes once the page's drafts are loaded.
+  // A staged suggestion shows at once, unless the user is typing in a field elsewhere.
   useEffect(() => {
-    const edit = canAnnotate && !restored.current ? annotations.latestEdit() : null;
+    const edit = canAnnotate && restored.current !== annotations.stagedEdits ? annotations.latestEdit() : null;
     if (!edit) return;
     const { text, ...target } = edit;
-    showEditor({ ...target, instance: `priority\u0000${edit.path}`, returnLine: edit.end, takeFocus: false }, text);
+    const shown = editorField.current ? editor : null;
+    const same = shown && sameEdit(shown, edit);
+    if (shown && !same && editorText.current.trim()) return;
+    showEditor({ ...target, takeFocus: false, instance: same ? shown.instance : located.get(edit.path) ?? '',
+      returnLine: same ? shown.returnLine : edit.end }, text);
     setOpen(edit.path, true);
-  }, [canAnnotate, notes]);
+  }, [canAnnotate, notes, annotations.stagedEdits]);
 
   // Not on mount of the field: it also mounts when its view, its file or the right to annotate comes back.
   useEffect(() => {
@@ -286,7 +294,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   }
 
   function showEditor(next: Editor, text: string) {
-    restored.current = true;
+    restored.current = annotations.stagedEdits;
     editorText.current = text;
     setEditor(next);
   }
@@ -349,7 +357,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   function renderEditor({ id, path, side, start, end, quote, returnLine }: Editor) {
     return (
       <NoteEditor key={`${id}:${side}:${start}:${end}`} copy={copy} title={rangeLabel(copy, side, start, end)}
-        draft={editorText} field={editorField} full={id === null && limitReached} returnTo={{ side, line: returnLine }}
+        source={editor} draft={editorText} field={editorField} full={id === null && limitReached} returnTo={{ side, line: returnLine }}
         onType={(text) => {
           editorText.current = text;
           annotations.writeEdit({ id, path, side, start, end, quote, text });
@@ -474,12 +482,12 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   }
 
   // The first instance of each file takes the focus when a note in the list is followed to it.
-  const located = new Set<string>();
+  const located = new Map<string, string>();
   function renderFile(file: RunDiffFile, group: string) {
     const instance = `${group}\u0000${file.path}`;
     const open = isOpen(file.path);
     const first = !located.has(file.path);
-    located.add(file.path);
+    if (first) located.set(file.path, instance);
     return (
       <section key={instance} className="signoff-diff__file" data-diff-file={file.path} data-open={open ? 'true' : 'false'}>
         <div className="signoff-diff__file-head">

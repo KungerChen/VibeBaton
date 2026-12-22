@@ -14,7 +14,7 @@ ACTION, READY = "suggest_signoff_annotation", RunStatus.READY_FOR_FINAL_GATE
 class SignoffAnnotationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.fixture = self.enterContext(LineageFixture())
-        root, repo, self.base = self.fixture.root, self.fixture.repo, self.fixture.initial_sha
+        root, repo, self.base = self.fixture.root, self.fixture.repo, self.fixture.add_commit("src/a.py", "A\nB\n", "Base")
         self.head = self.fixture.add_commit("src/a.py", "KEY = 1\nNAME = 2\n", "Add")
         self.server = self.enterContext(create_server(
             repo, port=0, credentials_path=root / "credentials.json", assistant_config_path=root / "a.json"))
@@ -50,6 +50,17 @@ class SignoffAnnotationTests(unittest.TestCase):
         receipt = {"ok": True, "run_id": self.run_id, "head_sha": self.head, "draft": draft}
         self.assertEqual(self.confirm(card.card_id), (200, {"status": "executed", "receipt": receipt}))
         self.assertEqual(self.snapshot(), before)
+
+    def test_quote_is_rebuilt_from_the_diff_as_the_page_formats_it(self) -> None:
+        self.base = self.fixture.add_commit("src/a.py", "old\n" + "same\n" * 20 + "end\n", "Long base")
+        self.set_run(READY, self.fixture.add_commit("src/a.py", "\n".join("abcdefghi") + "\n" + "same\n" * 20 + "z\n", "Long"))
+        six = "+a\n+b\n+c\n+d\n+e\n+f"
+        for side, start, end, given, quote in (("new", 1, 9, six + "\n+g\n+h\n+i", six + "\n... (3 more lines)"),
+                                               ("new", 1, 6, "+ a", six), ("old", 1, 2, "", "-old\n same")):
+            card = self.propose({**self.params, "side": side, "start": start, "end": end, "quote": given})
+            self.assertEqual(self.confirm(card.card_id)[1]["receipt"]["draft"]["quote"], quote)
+        for start, end in ((20, 20), (9, 14), (1, 30), (99, 99)):  # unchanged, past a hunk, across hunks, no such line
+            self.assertRaisesRegex(ActionError, "lines_not_in_diff", self.propose, {**self.params, "start": start, "end": end})
 
     def test_invalid_parameters_are_rejected(self) -> None:
         cases = [{"side": "both"}, {"start": 0}, {"start": 3}, {"start": True}, {"end": True}, {"end": 2.0},

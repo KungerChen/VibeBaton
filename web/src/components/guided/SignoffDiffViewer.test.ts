@@ -14,6 +14,7 @@ import {
   compileLineAnnotations,
   draftKey,
   EDITS_PREFIX,
+  stageAssistantSignoffEdit,
   useSignoffAnnotations,
   type LineAnnotation,
   type PendingEdit,
@@ -296,7 +297,7 @@ describe('views', () => {
     const markup = renderToStaticMarkup(createElement(SignoffDiffViewer, {
       diff: diffOf(), locale: 'zh', canAnnotate: false, loadFile: vi.fn(),
       annotations: { annotations: [], add: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(),
-        readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), clearEdits: vi.fn(), storageAvailable: true, limitReached: false },
+        readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), clearEdits: vi.fn(), stagedEdits: 0, storageAvailable: true, limitReached: false },
     }));
     expect(markup).toContain(ZH.viewPriority);
     expect(markup).toContain(ZH.viewTask);
@@ -930,6 +931,26 @@ describe('unsaved edits', () => {
     await view.write('src/core.py', 'new', 10, 'Still works');
     await view.click(view.button('save'));
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Still works']);
+  });
+
+  test('a staged suggestion shows at once in either view, joins text at its place and never takes over typing elsewhere', async () => {
+    const scope = { workspace: '/repo', runId: 'run-42', headSha: HEAD };
+    const stage = (edit: PendingEdit) => act(async () => { stageAssistantSignoffEdit(scope, edit); });
+    const lines = Array.from('abcdefghi', (text, index) => ({ type: 'add' as const, old: null, new: index + 1, text }));
+    const view = await mountDiffViewer({ diff: diffOf([...FILES, file('src/long.py', { hunks: [{ ...BIG_HUNKS![0], lines }] })]) }, memoryStorage());
+    await view.click(view.all((el) => el.attributes['data-view'] === 'task')[0]);
+    await stage(pending({ text: 'Suggested' }));
+    expect([typed(view), focusOnBody(), controller.annotations]).toEqual(['Suggested', true, []]);
+    await view.type('Mine');
+    await stage(pending({ text: 'Suggested' }));
+    expect(typed(view)).toBe('Mine\n\nSuggested');
+    await stage(pending({ path: 'src/retry.py', start: 1, end: 1, quote: '+new src/retry.py', text: 'Elsewhere' }));
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(12, 12), 'Mine\n\nSuggested']);
+    await view.click(view.button('save'));
+    expect([typed(view), controller.annotations.map(({ text }) => text)]).toEqual(['Elsewhere', ['Mine\n\nSuggested']]);
+    await view.click(view.button('save'));
+    await stage(pending({ path: 'src/long.py', start: 1, end: 9, quote: '+a\n+b\n+c\n+d\n+e\n+f\n... (3 more lines)', text: 'Long' }));
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(1, 9), 'Long']);
   });
 
   test('at 100 notes an unsaved new note shows but cannot be saved', async () => {

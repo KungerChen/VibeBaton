@@ -29,7 +29,7 @@ _ANNOTATION_SCHEMA = {
     "start": {"type": "integer", "minimum": 1, "description": "First line, counted from 1."},
     "end": {"type": "integer", "minimum": 1, "description": "Last line, inclusive; not below start."},
     "text": {"type": "string", "description": "The suggested note, 1 to 2,000 characters."},
-    "quote": {"type": "string", "description": "The covered diff lines, each with its +, - or space prefix."},
+    "quote": {"type": "string", "description": "The covered diff lines; replaced by the exact lines of the run's diff."},
 }
 
 
@@ -428,12 +428,19 @@ def _validate_signoff_annotation(params: Mapping[str, object], ctx: ActionContex
     _signoff_state(params, ctx)
     try:
         path = validate_relative_filter_path(path)
-        signoff_diff.run_diff(ctx.server.store, ctx.server.store.get_run(params["run_id"]), file=path)
+        diff = signoff_diff.run_diff(ctx.server.store, ctx.server.store.get_run(params["run_id"]), file=path)
     except (RepoPathError, signoff_diff.UnknownDiffFile) as exc:
         raise ActionError("invalid_path") from exc
     except (signoff_diff.DiffUnavailable, GitError) as exc:
         raise ActionError("diff_unavailable") from exc
-    return {**params, "path": path, "text": text.strip()}
+    # The page shows a draft only where its quote equals `annotationQuote` in signoffAnnotations.ts.
+    for hunk in diff["files"][0]["hunks"] or ():
+        lines = {line[side]: {"add": "+", "del": "-"}.get(line["type"], " ") + line["text"] for line in hunk["lines"]}
+        if start in lines and end in lines:
+            quoted = [lines[number] for number in range(start, end + 1)]
+            more = [f"... ({len(quoted) - 6} more lines)"] if len(quoted) > 6 else []
+            return {**params, "path": path, "text": text.strip(), "quote": "\n".join(quoted[:6] + more)}
+    raise ActionError("lines_not_in_diff")
 
 
 def _preview_signoff_annotation(params: dict[str, object], ctx: ActionContext) -> Preview:

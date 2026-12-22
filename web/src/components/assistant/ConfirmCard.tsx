@@ -53,6 +53,10 @@ function receiptEntries(action: CardAction, receipt: CardReceipt, language: Loca
       const role = receiptFields(receipt.role);
       return [[copy.role, receipt.role_name], [copy.provider, role.provider], [copy.model, role.model]];
     }
+    case 'suggest_signoff_annotation': {
+      const { path, start, end } = receiptFields(receipt.draft);
+      return [[copy.file, path], [copy.lines, start === end ? start : `${start}-${end}`]];
+    }
   }
   const { scan } = receipt;
   const toolsChecked = scan !== null && typeof scan === 'object' && 'drivers' in scan && Array.isArray(scan.drivers)

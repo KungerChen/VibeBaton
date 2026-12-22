@@ -2,12 +2,19 @@ import type { BatonApiClient, HumanInterventions, OutlierResult, RunLineageField
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { ApprovalActivityCounts } from './BriefingRunBlock';
 import type { LineageRevision } from './lineageTargets';
-import { waivedAnnotations, type WaivedAnnotation } from './signoffAnnotations';
 
 // The workbench needs these before the sign-off page loads, so nothing here may import that page.
 
 export function isCompletedTask(status: unknown): boolean {
   return status === 'PASSED' || status === 'COMPLETED';
+}
+
+/** One audited `review_separation_waived` event: the node, round, model and person who waived it. */
+export interface WaivedAnnotation {
+  node: string;
+  round: number;
+  model: string;
+  actor: string;
 }
 
 /** The current base SHA must come from an API response, not the historical approval event. */
@@ -40,6 +47,25 @@ export function eventPayload(value: unknown): Record<string, unknown> | null {
   }
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
+}
+
+/**
+ * The run's `review_separation_waived` events in event order. Events missing a node, non-negative
+ * integer round, model or actor are skipped.
+ */
+export function waivedAnnotations(events: readonly Record<string, unknown>[]): WaivedAnnotation[] {
+  const annotations: WaivedAnnotation[] = [];
+  for (const event of events) {
+    if (event.kind !== 'review_separation_waived') continue;
+    const payload = eventPayload(event.payload) ?? eventPayload(event.payload_json) ?? {};
+    const node = stringField(payload.node_id) ?? stringField(event.task_id) ?? stringField(event.milestone_id);
+    const round = payload.round ?? event.round;
+    const model = stringField(payload.model_key) ?? stringField(payload.model);
+    const actor = stringField(payload.actor) ?? stringField(event.actor);
+    if (!node || !model || !actor || typeof round !== 'number' || !Number.isSafeInteger(round) || round < 0) continue;
+    annotations.push({ node, round, model, actor });
+  }
+  return annotations;
 }
 
 export function signOffApprovalActivity(events: readonly Record<string, unknown>[]): ApprovalActivityCounts | undefined {

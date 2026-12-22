@@ -29,47 +29,9 @@ export const MAX_COMPILED_CHARS = 40000;
 const QUOTE_LINES = 6;
 const ANNOTATIONS_PREFIX = 'vibebaton.signoff.annotations.';
 export const EDITS_PREFIX = 'vibebaton.signoff.edits.';
+const DRAFT_UPDATED = 'vibebaton:signoff-draft-updated';
 
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-
-/** One audited `review_separation_waived` event: the node, round, model and person who waived it. */
-export interface WaivedAnnotation {
-  node: string;
-  round: number;
-  model: string;
-  actor: string;
-}
-
-function eventPayload(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    try { return eventPayload(JSON.parse(value)); } catch { return null; }
-  }
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
-function nonEmptyString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-/**
- * The run's `review_separation_waived` events in event order. Events missing a node, non-negative
- * integer round, model or actor are skipped.
- */
-export function waivedAnnotations(events: readonly Record<string, unknown>[]): WaivedAnnotation[] {
-  const annotations: WaivedAnnotation[] = [];
-  for (const event of events) {
-    if (event.kind !== 'review_separation_waived') continue;
-    const payload = eventPayload(event.payload) ?? eventPayload(event.payload_json) ?? {};
-    const node = nonEmptyString(payload.node_id) ?? nonEmptyString(event.task_id) ?? nonEmptyString(event.milestone_id);
-    const round = payload.round ?? event.round;
-    const model = nonEmptyString(payload.model_key) ?? nonEmptyString(payload.model);
-    const actor = nonEmptyString(payload.actor) ?? nonEmptyString(event.actor);
-    if (!node || !model || !actor || typeof round !== 'number' || !Number.isSafeInteger(round) || round < 0) continue;
-    annotations.push({ node, round, model, actor });
-  }
-  return annotations;
-}
 
 /** The line's number in the result (`new`) or start (`old`) commit; null where that commit has no such line. */
 export function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
@@ -226,6 +188,20 @@ export function writeDraft(storage: DraftStorage | null, { workspace, runId, hea
   }
 }
 
+const appended = (text: string, addition: string) => !text ? addition : text.includes(addition.trim()) ? text : `${text}\n\n${addition}`;
+
+/** Stage a suggestion as an unsaved edit, after any text already there, and tell an open page. False when not stored. */
+export function stageAssistantSignoffEdit(scope: DraftScope, edit: PendingEdit): boolean {
+  const valid = storedEdit(edit);
+  if (!valid || !scope.workspace || !scope.runId || !scope.headSha) return false;
+  const stored = readStored(browserStorage(), scope, storedEdit, EDITS_PREFIX);
+  const known = stored?.find((item) => sameEdit(item, valid));
+  const next = { ...valid, text: appended(known?.text ?? '', valid.text) };
+  if (!stored || !writeDraft(browserStorage(), scope, [...stored.filter((item) => item !== known), next], EDITS_PREFIX)) return false;
+  window.dispatchEvent(new CustomEvent(DRAFT_UPDATED, { detail: { ...scope, edit: next } }));
+  return true;
+}
+
 export interface SignoffAnnotationsOptions extends DraftScope {
   /**
    * True while the run can be revised and its diff is loaded. Only then is storage read or written, and
@@ -261,6 +237,8 @@ export interface SignoffAnnotationsController {
   removeEdit(target: EditTarget): void;
   /** Drop all unsaved edits without touching saved annotations. */
   clearEdits(): void;
+  /** Goes up when a suggestion was staged; `latestEdit` is then that edit. */
+  stagedEdits: number;
   /** False when notes cannot be saved on this computer and live only in memory. */
   storageAvailable: boolean;
   limitReached: boolean;
@@ -280,7 +258,7 @@ function covers(held: DraftScope, scope: DraftScope): boolean {
   return held.runId === scope.runId && held.headSha === scope.headSha && (!held.workspace || held.workspace === scope.workspace);
 }
 
-function sameEdit(a: EditTarget, b: EditTarget): boolean {
+export function sameEdit(a: EditTarget, b: EditTarget): boolean {
   return a.id !== null || b.id !== null ? a.id === b.id
     : a.path === b.path && a.side === b.side && a.start === b.start && a.end === b.end;
 }
@@ -299,6 +277,7 @@ function newAnnotationId(): string {
 export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: SignoffAnnotationsOptions): SignoffAnnotationsController {
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [storageAvailable, setStorageAvailable] = useState(true);
+  const [stagedEdits, setStagedEdits] = useState(0);
   const live = useRef({ workspace, runId, headSha, enabled });
   live.current = { workspace, runId, headSha, enabled };
   const latestDraft = useRef(draft);
@@ -391,7 +370,19 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
     held.items = [];
     writeDraft(browserStorage(), held, [], EDITS_PREFIX);
   }, [loadEdits]);
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const { edit, ...scope } = (event as CustomEvent<DraftScope & { edit: PendingEdit }>).detail;
+      if (!live.current.enabled || !covers(scope, live.current)) return;
+      // Text whose own write failed is only in memory, so the stored draft may lack it.
+      const held = readEdit(edit)?.text ?? '';
+      replaceEdit(edit, [{ ...edit, text: edit.text.includes(held) ? edit.text : appended(held, edit.text) }]);
+      setStagedEdits((count) => count + 1);
+    };
+    window.addEventListener(DRAFT_UPDATED, receive);
+    return () => window.removeEventListener(DRAFT_UPDATED, receive);
+  }, [readEdit, replaceEdit]);
   const annotations = draft && covers(draft, live.current) ? draft.annotations : NO_ANNOTATIONS;
-  return { annotations, add, update, remove, clear, readEdit, latestEdit, writeEdit, removeEdit, clearEdits, storageAvailable,
+  return { annotations, add, update, remove, clear, readEdit, latestEdit, writeEdit, removeEdit, clearEdits, stagedEdits, storageAvailable,
     limitReached: annotations.length >= MAX_ANNOTATIONS };
 }
