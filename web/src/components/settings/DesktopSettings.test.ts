@@ -1,17 +1,13 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type StudioSettings } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { DesktopSettings } from './DesktopSettings';
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -46,29 +42,15 @@ async function mountDesktopSettings({
   client.mode = 'local';
 
   const reload = vi.fn();
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc,
-    HTMLIFrameElement: class {},
-    location: { reload },
-    localStorage: { getItem: () => 'en' },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
   vi.stubGlobal('fetch', fetchImpl);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
-  root = testRoot;
 
   const onToast = vi.fn();
-  await act(async () => {
-    testRoot.render(createElement(
-      I18nProvider,
-      { children: createElement(DesktopSettings, { client, onToast }) },
-    ));
+  const { container } = await mount(createElement(
+    I18nProvider,
+    { children: createElement(DesktopSettings, { client, onToast }) },
+  ), {
+    locale: 'en',
+    setup: ({ win }) => { Object.assign(win, { location: { reload } }); },
   });
   await act(async () => { await Promise.resolve(); });
 

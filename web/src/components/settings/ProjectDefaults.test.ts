@@ -1,11 +1,10 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import type { ModelCatalogEntry, ModelCatalogResponse, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { ProviderQuotaEntry } from '../../types/graph';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { sortModelPickerOptions, type ModelPickerSortContext } from '../ui/modelPickerSort';
 import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
@@ -25,11 +24,8 @@ vi.mock('../ui/ModelPicker', async (importOriginal) => {
   };
 });
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   capturedPicker.sortContexts.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -86,23 +82,9 @@ interface MountOptions {
   subscriptionOnly?: boolean;
 }
 
-async function mount(options: MountOptions = {}) {
+async function mountProjectDefaults(options: MountOptions = {}) {
   const config = baseConfig(options.subscriptionOnly);
   const catalog = baseCatalog();
-  const document = new TestDocument();
-  const stored = new Map<string, string>([['vibebaton.locale', 'en']]);
-  const localStorage = {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => { stored.set(key, value); },
-    removeItem: (key: string) => { stored.delete(key); },
-  };
-  const windowStub = Object.assign(new EventTarget(), {
-    document, localStorage, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: false }),
-  });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', windowStub);
-  vi.stubGlobal('localStorage', localStorage);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
   const quotas = options.quotas ?? [];
   const cachedQuotas = vi.fn(() => quotas);
@@ -127,20 +109,22 @@ async function mount(options: MountOptions = {}) {
     getRolesConfig, getModelCatalog, updateRole, updateRolesConfig, setBudgetProfile, updateRunLimits, cachedQuotas,
   } as unknown as Client;
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
   const onToast = vi.fn();
   const onSaved = vi.fn();
+  const element = (defaultsVersion?: number) => createElement(I18nProvider, {
+    children: createElement(ProjectDefaults, { locale: 'en', client, onToast, onSaved, defaultsVersion }),
+  });
+  const { container, render: renderMounted } = await mount(element(), {
+    locale: 'en',
+    setup: ({ win }) => {
+      Object.assign(win, { matchMedia: () => ({ matches: false }) });
+      vi.stubGlobal('localStorage', win.localStorage);
+    },
+  });
   const render = async (defaultsVersion?: number) => {
-    await act(async () => {
-      root!.render(createElement(I18nProvider, {
-        children: createElement(ProjectDefaults, { locale: 'en', client, onToast, onSaved, defaultsVersion }),
-      }));
-      await Promise.resolve();
-    });
+    await renderMounted(element(defaultsVersion));
+    await act(async () => { await Promise.resolve(); });
   };
-  await render();
   await act(async () => { await Promise.resolve(); });
 
   const row = (role: string) => {
@@ -167,7 +151,7 @@ async function mount(options: MountOptions = {}) {
 
 test('active cached channel cooldowns mark the cooled provider as cooling in the model picker', async () => {
   const nowSec = Date.now() / 1000;
-  const mounted = await mount({
+  const mounted = await mountProjectDefaults({
     quotas: [{
       provider: 'codex_sub', cooldown_until: nowSec + 600, consecutive_429s: 2, reset_at: null,
       quota_kind: 'window_cooldown', rate_limit_summary: '429 capacity',
@@ -191,7 +175,7 @@ test('active cached channel cooldowns mark the cooled provider as cooling in the
 
 test('expired cached channel cooldowns do not mark the provider as cooling', async () => {
   const nowSec = Date.now() / 1000;
-  const mounted = await mount({
+  const mounted = await mountProjectDefaults({
     quotas: [{
       provider: 'codex_sub', cooldown_until: nowSec - 60, consecutive_429s: 1, reset_at: null,
       quota_kind: 'window_cooldown', rate_limit_summary: '',
@@ -204,7 +188,7 @@ test('expired cached channel cooldowns do not mark the provider as cooling', asy
 });
 
 test('the project subscription-only policy locks metered providers in the model picker', async () => {
-  const mounted = await mount({ subscriptionOnly: true });
+  const mounted = await mountProjectDefaults({ subscriptionOnly: true });
   await mounted.openModelPicker('tactical_planner');
   const rows = mounted.modelRows();
   expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-http']);
@@ -215,7 +199,7 @@ test('cooling clears when a cached channel cooldown expires without a config cha
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   const start = 1_800_000_000;
   vi.setSystemTime(start * 1000);
-  const mounted = await mount({
+  const mounted = await mountProjectDefaults({
     quotas: [{
       provider: 'codex_sub', cooldown_until: start + 3, consecutive_429s: 1, reset_at: null,
       quota_kind: 'window_cooldown', rate_limit_summary: '',
@@ -230,7 +214,7 @@ test('cooling clears when a cached channel cooldown expires without a config cha
 });
 
 test('saving the approval policy keeps the subscription-only lock when the config refresh fails', async () => {
-  const mounted = await mount({ subscriptionOnly: true });
+  const mounted = await mountProjectDefaults({ subscriptionOnly: true });
   mounted.getRolesConfig.mockRejectedValue(new Error('refresh failed'));
   const approval = collectElements(mounted.container, (el) => el.hasAttribute('data-approval-policy'))[0];
   assert(approval);

@@ -1,20 +1,16 @@
 /** First-use guard on the auto-team switch in Saved lineups (Phase 31, M3-T04). */
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import {
   BatonApiClient, emptySceneTable, type LastUsedLineup, type LineupProfilesResponse, type SceneModeResponse,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { ProjectLineups } from './ProjectLineups';
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -41,7 +37,7 @@ async function flush() {
   });
 }
 
-async function mount({ locale = 'en', lastUsed = null }: {
+async function mountProjectLineups({ locale = 'en', lastUsed = null }: {
   locale?: Locale;
   lastUsed?: LastUsedLineup | null;
 } = {}) {
@@ -72,15 +68,10 @@ async function mount({ locale = 'en', lastUsed = null }: {
   Object.assign(client, { getLineupProfiles, saveLastUsedLineup, getRolesConfig, getSceneMode });
   const onSaved = vi.fn();
 
-  const { container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
-  root = mounted as unknown as Root;
-  await act(async () => {
-    root!.render(createElement(
-      I18nProvider,
-      null,
-      createElement(ProjectLineups, { client, draft: null, onSaved }),
-    ));
-  });
+  const { container } = await mount(
+    createElement(I18nProvider, null, createElement(ProjectLineups, { client, draft: null, onSaved })),
+    { locale },
+  );
   await flush();
   return { container, onSaved, saveLastUsedLineup, getRolesConfig, fetch };
 }
@@ -108,7 +99,7 @@ test.each([
     lastUsed: { roles: {}, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1 } satisfies LastUsedLineup,
   },
 ])('$name keeps auto-team unavailable and never seeds a lineup', async ({ locale, lastUsed }) => {
-  const { container, onSaved, saveLastUsedLineup, getRolesConfig, fetch } = await mount({ locale, lastUsed });
+  const { container, onSaved, saveLastUsedLineup, getRolesConfig, fetch } = await mountProjectLineups({ locale, lastUsed });
   const copy = MESSAGES[locale];
   const control = autoTeamSwitch(container, locale);
 
@@ -141,7 +132,7 @@ test('an existing last used lineup keeps the switch and saves only that lineup',
     panel_auto_team: false,
     updated_at: 1,
   };
-  const { container, onSaved, saveLastUsedLineup, getRolesConfig, fetch } = await mount({ lastUsed });
+  const { container, onSaved, saveLastUsedLineup, getRolesConfig, fetch } = await mountProjectLineups({ lastUsed });
   const control = autoTeamSwitch(container, 'en');
 
   expect(propsOf(control).disabled).not.toBe(true);

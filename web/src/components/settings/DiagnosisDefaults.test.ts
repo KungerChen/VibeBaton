@@ -1,12 +1,11 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type RolesConfigResponse, type UnattendedClient } from '../../api/client';
 import type { DiagnosisConfigResponse, DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ProviderQuotaEntry } from '../../types/graph';
-import { collectElements, findAncestor, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { clearProjectCache, readProjectCache } from './projectCache';
@@ -15,16 +14,13 @@ const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encodin
 
 const CONFIG_PATH = '/project/baton.toml';
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount({
+async function mountSettingsCentre({
   locale = 'en',
   initial = { auto_on_failure: true, auto_apply: false },
   availableModels,
@@ -75,17 +71,15 @@ async function mount({
     cache: { path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24, auto_sync: false, source_url: '' },
   });
 
-  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
     section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
     onToast, onDefaultsSaved: vi.fn(), onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
-  const render = (defaultsVersion = 0) => act(async () => testRoot.render(createElement(I18nProvider, null,
-    createElement(SettingsCentre, { ...props, defaultsVersion }))));
-  await render();
+  const element = (defaultsVersion = 0) => createElement(I18nProvider, null,
+    createElement(SettingsCentre, { ...props, defaultsVersion }));
+  const { doc, container, render: renderMounted } = await mount(element(), { locale });
+  const render = (defaultsVersion = 0) => renderMounted(element(defaultsVersion));
 
   const find = (predicate: (el: TestElement) => boolean, label: string) => {
     const [element] = collectElements(container, predicate);
@@ -155,7 +149,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     const defaults = await client.getRolesConfig();
     expect(defaults.unattended).toEqual(unattended);
     const write = vi.fn<UnattendedClient['setUnattendedConfig']>(async next => next);
-    const { find, render } = await mount({ defaults, setUnattendedConfig: write });
+    const { find, render } = await mountSettingsCentre({ defaults, setUnattendedConfig: write });
     const master = () => find(el => el.getAttribute('data-unattended-setting') === 'enabled', 'master');
     expect(write).not.toHaveBeenCalled();
     await click(master());
@@ -176,7 +170,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
       defaults.unattended = next;
       return next;
     });
-    const { props, container, find, settingSwitch, puts, render, button } = await mount({
+    const { props, container, find, settingSwitch, puts, render, button } = await mountSettingsCentre({
       locale, defaults, setUnattendedConfig: write, initial: { auto_on_failure: true, auto_apply: true },
     });
     const { unattended: copy, approvalPolicy } = MESSAGES[locale];
@@ -229,7 +223,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     const write = vi.fn<UnattendedClient['setUnattendedConfig']>()
       .mockRejectedValueOnce(new Error('workspace changed'))
       .mockImplementation((next) => new Promise((resolve) => { finish = () => resolve(next); }));
-    const { props, find, render, onToast } = await mount({ defaults, setUnattendedConfig: write });
+    const { props, find, render, onToast } = await mountSettingsCentre({ defaults, setUnattendedConfig: write });
     const master = find((el) => el.getAttribute('data-unattended-setting') === 'enabled', 'master switch');
     await click(master);
     expect(onToast).toHaveBeenCalledWith('workspace changed', 'err');
@@ -249,7 +243,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     ['workspace identity', { unattended }, vi.fn<UnattendedClient['setUnattendedConfig']>()],
     ['server settings', { workspace }, vi.fn<UnattendedClient['setUnattendedConfig']>()],
   ] as const)('without %s the existing settings remain usable', async (_, defaults, setUnattendedConfig) => {
-    const { container, settingSwitch } = await mount({ defaults, setUnattendedConfig });
+    const { container, settingSwitch } = await mountSettingsCentre({ defaults, setUnattendedConfig });
     expect(collectElements(container, (el) => el.hasAttribute('data-unattended-setting'))).toHaveLength(0);
     if (setUnattendedConfig) expect(setUnattendedConfig).not.toHaveBeenCalled();
     expect(settingSwitch('auto_on_failure').hasAttribute('disabled')).toBe(false);
@@ -258,7 +252,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
 
 describe('DiagnosisDefaults in the project settings', () => {
   test('两次独立的 Escape 依次关闭自动应用确认框和设置窗口', async () => {
-    const { props, settingSwitch, confirmDialogs, button, puts } = await mount();
+    const { props, settingSwitch, confirmDialogs, button, puts } = await mountSettingsCentre();
     const control = settingSwitch('auto_apply');
     control.focus();
     await click(control);
@@ -273,7 +267,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('shows both switches with the project scope and the server values', async () => {
-    const { settingSwitch, settingsPanel } = await mount();
+    const { settingSwitch, settingsPanel } = await mountSettingsCentre();
     const copy = MESSAGES.en.settings.diagnosis;
     for (const [key, label, checked] of [
       ['auto_on_failure', copy.autoDiagnose, 'true'], ['auto_apply', copy.autoApply, 'false'],
@@ -293,7 +287,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('turning on auto apply warns first and writes nothing until Enable anyway', async () => {
-    const { doc, props, settingSwitch, confirmDialogs, button, puts, writes, settingsPanel } = await mount();
+    const { doc, props, settingSwitch, confirmDialogs, button, puts, writes, settingsPanel } = await mountSettingsCentre();
     const control = settingSwitch('auto_apply');
     control.focus();
     await click(control);
@@ -326,7 +320,7 @@ describe('DiagnosisDefaults in the project settings', () => {
     ['Escape', (dialog: TestElement) => escape(dialog)],
     ['the backdrop', (dialog: TestElement) => click(dialog)],
   ] as const)('%s keeps auto apply off, writes nothing and restores focus', async (_route, dismiss) => {
-    const { doc, props, settingSwitch, confirmDialogs, button, puts } = await mount();
+    const { doc, props, settingSwitch, confirmDialogs, button, puts } = await mountSettingsCentre();
     const control = settingSwitch('auto_apply');
     control.focus();
     await click(control);
@@ -344,7 +338,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('turning auto apply off and switching auto diagnosis need no confirmation', async () => {
-    const { settingSwitch, confirmDialogs, writes } = await mount({ initial: { auto_on_failure: true, auto_apply: true } });
+    const { settingSwitch, confirmDialogs, writes } = await mountSettingsCentre({ initial: { auto_on_failure: true, auto_apply: true } });
     await click(settingSwitch('auto_apply'));
     expect(confirmDialogs()).toHaveLength(0);
     await click(settingSwitch('auto_on_failure'));
@@ -358,13 +352,13 @@ describe('DiagnosisDefaults in the project settings', () => {
 
   test('a save echoes the workspace the page read, so it cannot land in a project switched to since', async () => {
     const workspace = { path: '/project', generation: 3 };
-    const { settingSwitch, writes } = await mount({ workspace });
+    const { settingSwitch, writes } = await mountSettingsCentre({ workspace });
     await click(settingSwitch('auto_on_failure'));
     expect(writes).toEqual([{ auto_on_failure: false, auto_apply: false, expected_workspace: workspace }]);
   });
 
   test.each(['en', 'zh'] as const)('with automatic diagnosis off, auto apply says it has no effect and stays operable (%s)', async (locale) => {
-    const { settingSwitch, settingsPanel, writes } = await mount({ locale, initial: { auto_on_failure: false, auto_apply: true } });
+    const { settingSwitch, settingsPanel, writes } = await mountSettingsCentre({ locale, initial: { auto_on_failure: false, auto_apply: true } });
     const copy = MESSAGES[locale].settings.diagnosis;
     const toggle = settingSwitch('auto_apply');
     const help = collectElements(settingsPanel, (el) => el.getAttribute('id') === toggle.getAttribute('aria-describedby'))[0];
@@ -377,7 +371,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('the Chinese warning names the same consequences and one primary action', async () => {
-    const { settingSwitch, confirmDialogs, button } = await mount({ locale: 'zh' });
+    const { settingSwitch, confirmDialogs, button } = await mountSettingsCentre({ locale: 'zh' });
     await click(settingSwitch('auto_apply'));
     const [dialog] = confirmDialogs();
     assert(dialog);
@@ -387,7 +381,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('a failed read leaves the switches out and says so', async () => {
-    const { container, puts } = await mount({ failRead: true });
+    const { container, puts } = await mountSettingsCentre({ failRead: true });
     expect(container.textContent).toContain(MESSAGES.en.settings.diagnosis.loadFailed);
     expect(collectElements(container, (el) => el.hasAttribute('data-diagnosis-setting'))).toHaveLength(0);
     expect(puts()).toHaveLength(0);
@@ -398,7 +392,7 @@ describe('DiagnosisDefaults in the project settings', () => {
       { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
       { provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max', spec: 'codex_sub:gpt-6.2-sol@max', label: 'GPT 6.2 Sol' },
     ];
-    const { modelSelect, toggleModelPicker, modelRows, chooseModel, settingSwitch, writes } = await mount({
+    const { modelSelect, toggleModelPicker, modelRows, chooseModel, settingSwitch, writes } = await mountSettingsCentre({
       initial: { auto_on_failure: true, auto_apply: false, model: null },
       availableModels,
     });
@@ -425,7 +419,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('shows a custom configured model even if not in available_models', async () => {
-    const { container, modelSelect, toggleModelPicker, modelRows } = await mount({
+    const { container, modelSelect, toggleModelPicker, modelRows } = await mountSettingsCentre({
       initial: { auto_on_failure: true, auto_apply: false, model: 'custom_http:my-model' },
       availableModels: [],
     });
@@ -439,7 +433,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('shows a recognized provider for a custom configured model in its display group', async () => {
-    const { container, modelSelect, toggleModelPicker, modelRows } = await mount({
+    const { container, modelSelect, toggleModelPicker, modelRows } = await mountSettingsCentre({
       initial: { auto_on_failure: true, auto_apply: false, model: 'claude_sub:claude-custom@high' },
       availableModels: [],
     });
@@ -459,7 +453,7 @@ describe('DiagnosisDefaults in the project settings', () => {
       { provider: 'dsh_qianwen', model: 'qwen-plus', effort: '', spec: 'dsh_qianwen:qwen-plus', label: 'Qwen Plus' },
       { provider: 'agy_sub', model: 'gemini-4-neon', effort: 'medium', spec: 'agy_sub:gemini-4-neon@medium', label: 'Gemini 4 Neon' },
     ];
-    const { container, toggleModelPicker, modelRows, writes } = await mount({
+    const { container, toggleModelPicker, modelRows, writes } = await mountSettingsCentre({
       initial: { auto_on_failure: true, auto_apply: false, model: null },
       availableModels,
     });
@@ -482,7 +476,7 @@ describe('DiagnosisDefaults in the project settings', () => {
       { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
       { provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max', spec: 'codex_sub:gpt-6.2-sol@max', label: 'GPT 6.2 Sol' },
     ];
-    const { toggleModelPicker, modelRows } = await mount({
+    const { toggleModelPicker, modelRows } = await mountSettingsCentre({
       initial: { auto_on_failure: true, auto_apply: false, model: null },
       availableModels,
       quotas: [{

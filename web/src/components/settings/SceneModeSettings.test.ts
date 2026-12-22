@@ -1,15 +1,12 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse, type SceneTable } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { ProviderQuotaEntry } from '../../types/graph';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { SceneModeSettings } from './SceneModeSettings';
 
-let root: Root | undefined;
-
-afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
+afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
 function baseResponse(overrides: Partial<SceneModeResponse> = {}): SceneModeResponse {
   const table = emptySceneTable();
@@ -59,20 +56,16 @@ async function mountSettings(
   });
   const onSaved = vi.fn();
 
-  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
-  await act(async () => {
-    testRoot.render(
-      createElement(
-        I18nProvider,
-        null,
-        createElement(SceneModeSettings, {
-          client: { getSceneMode, updateSceneMode, cachedQuotas: () => quotas }, onSaved, describedBy: 'scope-device',
-        }),
-      ),
-    );
-  });
+  const { container } = await mount(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(SceneModeSettings, {
+        client: { getSceneMode, updateSceneMode, cachedQuotas: () => quotas }, onSaved, describedBy: 'scope-device',
+      }),
+    ),
+    { locale: 'en' },
+  );
   await act(async () => { await Promise.resolve(); });
   return { container, getSceneMode, updateSceneMode, onSaved };
 }
@@ -232,8 +225,7 @@ describe('SceneModeSettings', () => {
     assert(restoreBefore);
     expect(Boolean(propsOf(restoreBefore).disabled || restoreBefore.hasAttribute('disabled'))).toBe(true);
 
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
 
     const customMount = await mountSettings(baseResponse({ customized: true }));
     const [restoreAfter] = collectElements(customMount.container, (el) => el.attributes['data-action'] === 'scene-restore');

@@ -1,8 +1,7 @@
 import { act, createElement, type ComponentProps } from 'react';
-import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { collectElements, stubTestDom, type TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { PricingModelEntry, PricingStatusResponse, ProviderQuotaEntry } from '../../types/graph';
 import { ProjectPricing } from './ProjectPricing';
 
@@ -29,24 +28,21 @@ function mockClient({
   };
 }
 
-let root: ReturnType<typeof stubTestDom>['root'];
-
-afterEach(async () => {
-  if (root) await act(async () => root?.unmount());
+afterEach(() => {
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount(client: PricingClient, pending: Promise<void> | null = null, id?: string) {
-  const { container, doc, root: mounted } = stubTestDom(createRoot, { locale: 'zh', stubGlobal: vi.stubGlobal });
-  root = mounted;
+async function mountProjectPricing(client: PricingClient, pending: Promise<void> | null = null, id?: string) {
   const onClose = vi.fn();
-  await act(async () => {
-    root.render(createElement(I18nProvider, null, createElement(ProjectPricing, {
+  const { container, doc } = await mount(
+    createElement(I18nProvider, null, createElement(ProjectPricing, {
       client, pendingChange: { current: pending }, onClose, id,
-    })));
-  });
+    })),
+    { locale: 'zh' },
+  );
   return { container, doc, onClose };
 }
 
@@ -73,7 +69,7 @@ test('renders metered and subscription labels with provider quota summaries', as
     ],
   });
 
-  const { container, doc } = await mount(client);
+  const { container, doc } = await mountProjectPricing(client);
 
   const metered = providerRow(doc, 'openai_http');
   expect(metered).toBeDefined();
@@ -105,7 +101,7 @@ test('Sheet keeps the landing id and waits for pendingChange before locating pri
   let resolve!: () => void;
   const pending = new Promise<void>(done => { resolve = done; });
   const client = mockClient({ models: [model('deep-link-model')] });
-  const { container, doc, onClose } = await mount(client, pending, 'settings-pricing');
+  const { container, doc, onClose } = await mountProjectPricing(client, pending, 'settings-pricing');
 
   const dialog = collectElements(doc.body, (el) => el.tagName === 'DIALOG'
     && (el.getAttribute('class') ?? '').split(/\s+/).includes('sheet'))[0];
