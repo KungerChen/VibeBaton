@@ -26,7 +26,9 @@ async function open(overrides: Partial<PersonaSettingsClient> = {}, available = 
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const get = (test: (el: TestElement) => boolean, label: string) => { const [el] = collectElements(container, test); assert(el, `Missing ${label}`); return el; };
   const type = (attribute: string, value: string) => act(async () => {
-    (propsOf(get((el) => el.hasAttribute(attribute), attribute)).onChange as (event: object) => void)({ currentTarget: { value } });
+    const event: { currentTarget: { value: string } | null } = { currentTarget: { value } };
+    (propsOf(get((el) => el.hasAttribute(attribute), attribute)).onChange as (event: object) => void)(event);
+    event.currentTarget = null;
   });
   const style = (value: string) => act(async () => {
     (propsOf(get((el) => el.tagName === 'INPUT' && propsOf(el).value === value, value)).onChange as () => void)();

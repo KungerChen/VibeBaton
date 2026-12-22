@@ -70,7 +70,7 @@ function Instructions({ client, onToast }: { client: Client; onToast: Toast }) {
     const long = length > FIELDS[name];
     const props = {
       id: `${id}-${name}`, value: value(name), placeholder, readOnly, 'data-instruction': name, 'aria-invalid': long || undefined,
-      onChange: (event: { currentTarget: { value: string } }) => setEdits((current) => ({ ...current, [name]: event.currentTarget.value })),
+      onChange: ({ currentTarget: { value: typed } }: { currentTarget: { value: string } }) => setEdits((current) => ({ ...current, [name]: typed })),
     };
     return <SettingsRow label={label} htmlFor={props.id} stacked={name !== 'call_me'}
       description={(name === 'instructions' || long) && <span className={long ? 'settings-field-error' : undefined} role={long ? 'alert' : undefined}>

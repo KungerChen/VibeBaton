@@ -26,7 +26,12 @@ async function open(element: ReactElement) {
     el.dispatchEvent(new Event('click', { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
-  const type = (el: TestElement, value: string) => act(async () => { (propsOf(el).onChange as (event: object) => void)({ currentTarget: { value } }); });
+  const type = (el: TestElement, value: string) => act(async () => {
+    const event: { currentTarget: { value: string } | null } = { currentTarget: { value } };
+    (propsOf(el).onChange as (event: object) => void)(event);
+    // React clears currentTarget after the handler, before deferred state updates run.
+    event.currentTarget = null;
+  });
   return { container, forms, find, has, press, type };
 }
 

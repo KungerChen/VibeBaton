@@ -213,7 +213,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
           <SettingsRow label={copy.status} description={<>
             <span data-assistant-status role="status">{state}</span>
             {probeFailed && <span className="settings-field-error"> {probeFailed}</span>}
-            {connection && !probeFailed && <> · <span data-assistant-destination>{copy.destination.replace('{name}', connection.dataDestination ?? '')}</span></>}
+            {connection && !probeFailed && <> · <span data-assistant-destination>{copy.destination.replace('{name}', connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? '')}</span></>}
             {running && config.mode === 'cli' && <> · {settings.sharedQuota}</>}</>}>
             {config.mode === 'api' && <Button size="sm" variant="outline" title={copy.checkHelp} data-assistant-probe disabled={busy !== null}
               onClick={() => void probe(config)}>{copy.check}</Button>}

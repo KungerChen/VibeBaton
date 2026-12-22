@@ -199,7 +199,7 @@ class NavigationToolParityTests(AssistantChatCase):
                 [task_location] = [item for item in directory["data"]["locations"] if item["id"] == "run.build.task"]
                 self.assertEqual(task_location["example_route"], "#/run/{runId}/build?task={taskId}")
                 task = {"route": f"#/run/{RUN_B}/build?task={TASK_B}", "label": "Build task", "navigate_now": True}
-                pricing = {"route": "#/settings/roles?dialog=pricing", "label": "Model pricing"}
+                pricing = {"route": "#/settings/workflow?dialog=pricing", "label": "Model pricing"}
                 self.assertEqual([
                     {key: value for key, value in data.items() if key != "session_id"}
                     for event, data in events if event == "navigate"

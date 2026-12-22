@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const SAVE = 'vb-ui-review-2', ROUND = 3;
+const SAVE = 'vb-ui-review-2', ROUND = 4;
 const saved = JSON.parse(localStorage.getItem(SAVE) ?? '{}');
 const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'running', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
 let chosen = view.theme;  // 你选的主题；个别条目会临时换成浅色
@@ -129,7 +129,7 @@ function list() {
       button.dataset.v = v; button.setAttribute('aria-current', entry.id === view.item);
       button.innerHTML = `<i aria-hidden="true">${v === 'ok' ? '✓' : v === 'no' ? '✕' : '·'}</i><span></span>`;
       button.lastChild.textContent = entry.title;
-      if (entry.redo || entry.since) button.append(Object.assign(document.createElement('em'), { textContent: entry.redo ? '按意见改了' : entry.batch === '设置重排' ? '新加' : '有变化' }));
+      if (entry.redo || entry.since) button.append(Object.assign(document.createElement('em'), { textContent: entry.redo ? '按意见改了' : entry.batch.startsWith('设置') ? '新加' : '有变化' }));
       button.onclick = () => pick(entry.id);
       nodes.push(button);
     }

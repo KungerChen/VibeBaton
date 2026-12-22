@@ -428,7 +428,7 @@ class AssistantQuestionToolTests(AssistantChatCase):
         events = list(self.turn.events)
         self.assertEqual([kind for kind, _ in events], ["question", "navigate", "navigate", "boundary"])
         self.assertNotIn("navigate_now", events[1][1])
-        self.assertEqual(events[2][1], {"route": "#/settings/providers", "label": "AI tools and keys"})
+        self.assertEqual(events[2][1], {"route": "#/settings/providers", "label": "Providers"})
 
         turn, context = self.fresh_context()
         early = call_tool("open_view", context, {"route": "#/blueprint", "navigate_now": True})

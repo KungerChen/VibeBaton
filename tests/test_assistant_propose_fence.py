@@ -128,7 +128,7 @@ class AssistantProposalFenceTests(AssistantChatCase):
         session = {"session_id": done["session_id"]}
         self.assertEqual([(kind, body) for kind, body in events if kind in {"boundary", "navigate"}], [
             ("boundary", {**session, "code": BOUNDARY_CREDENTIALS, **boundary_text(BOUNDARY_CREDENTIALS, "en")}),
-            ("navigate", {**session, "route": "#/settings/providers", "label": "AI tools and keys"}),
+            ("navigate", {**session, "route": "#/settings/providers", "label": "Providers"}),
         ])
 
     def test_prefetch_gate_output_marks_cards_and_card_limit_applies(self) -> None:
