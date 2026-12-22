@@ -1115,10 +1115,17 @@ export function useGuidedSignOffView({
     setReviseOpen(false);
   }
 
+  const [unsavedEditsBlock, setUnsavedEditsBlock] = useState(false);
+
   async function requestRevision() {
     const requested = note.trim();
     if (inFlight.current.has(runId) || !canRevise || (!requested && lineNotes.length === 0) || lineNotesTooLong
       || !priorRfc || !onRequestRevision) return;
+    if (annotations.latestEdit()) {
+      setUnsavedEditsBlock(true);
+      return;
+    }
+    setUnsavedEditsBlock(false);
     // Compiled now: turning busy closes the notes until the request settles.
     const compiled = compileLineAnnotations(lineNotes, diffFileOrder);
     const revision: SignOffRevisionContext = {
@@ -1608,6 +1615,21 @@ export function useGuidedSignOffView({
               {lineNotesTooLong ? (
                 <p className="guided-sign-off__error">{copy.diff.limitCompiled(MAX_COMPILED_CHARS)}</p>
               ) : null}
+              {unsavedEditsBlock ? (
+                <div className="guided-sign-off__error" role="alert">
+                  <span>
+                    {locale === 'zh'
+                      ? '存在未保存的行批注草稿，请先保存或放弃草稿后再退回修改。'
+                      : 'Unsaved line-note edits exist. Save or discard them before requesting changes.'}
+                  </span>
+                  <Button variant="ghost" size="xs" data-action="discard-unsaved-edits" onClick={() => {
+                    annotations.clearEdits();
+                    setUnsavedEditsBlock(false);
+                  }}>
+                    {locale === 'zh' ? '放弃未保存草稿' : 'Discard unsaved edits'}
+                  </Button>
+                </div>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
@@ -1687,6 +1709,7 @@ export function useGuidedSignOffView({
                   disabled={!canRevise}
                   onClick={() => {
                     setError(null);
+                    setUnsavedEditsBlock(false);
                     setConfirmation(null);
                     setReviseOpen(true);
                   }}

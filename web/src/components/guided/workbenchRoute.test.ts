@@ -208,7 +208,9 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(getRunRfc).toHaveBeenCalledWith(current.runId);
     expect(container.textContent).toContain('What was agreed');
     // The run's own stage stays mounted underneath, with whatever was typed there.
-    expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+    });
     await rerender({ route: current });
     expect(lookBack()).toBeUndefined();
     expect(onRouteChange).not.toHaveBeenCalled();

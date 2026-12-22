@@ -602,5 +602,15 @@ describe('useSignoffAnnotations', () => {
         expect([...storage.data.keys()].sort()).toEqual([draftKey(WS, 'run-1'), editsKey].sort());
         expect(readDraft(storage, on)).toEqual(controller.annotations);
       });
+
+    test('never leak via shared v1 key when workspace is unknown', async () => {
+      const storage = memoryStorage();
+      await mountAnnotations({ ...on, workspace: '' }, storage);
+      controller.writeEdit(edit({ text: 'secret draft' }));
+      expect(storage.data.has(draftKey('', 'run-1', EDITS_PREFIX))).toBe(false);
+      unmountAll();
+      await mountAnnotations({ ...on, workspace: '/other' }, storage);
+      expect(controller.latestEdit()).toBeNull();
+    });
   });
 });

@@ -9,10 +9,7 @@ type OpenPath = NonNullable<Parameters<typeof useOpenPath>[0]>;
 describe('SignOffFileActions', () => {
   let opener: ReturnType<typeof useOpenPath>;
 
-  afterEach(() => {
-    unmountAll();
-    vi.unstubAllGlobals();
-  });
+  afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
   async function mountActions(onOpenPath?: OpenPath) {
     function Page() {
@@ -22,15 +19,12 @@ describe('SignOffFileActions', () => {
     }
     const { container } = await mount(createElement(Page));
     const buttons = () => collectElements(container, (el) => el.tagName === 'BUTTON');
-    const click = (index: number) => (propsOf(buttons()[index]).onClick as () => void)();
-    return { container, buttons, click };
+    return { container, buttons, click: (index: number) => (propsOf(buttons()[index]).onClick as () => void)() };
   }
 
   function deferred() {
-    let resolve!: () => void;
-    let reject!: (reason: unknown) => void;
-    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
-    return { promise, resolve, reject };
+    let resolve!: () => void, reject!: (reason: unknown) => void;
+    return { promise: new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }), resolve, reject };
   }
 
   test('each file has an open and a reveal button that pass its path', async () => {

@@ -7420,3 +7420,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M2**：新建 `web/src/components/ui/InspectorPanel.tsx`（44px 头、380px 默认可拖拽 320–480px、双击复位记忆、CSS 容器查询 `< 900px` 退化为底部 Sheet），收编 `ContextDrawer` 与 `NodeDetailDrawer` 及施工/签收两处调用；退役 `GuidedDecisionModal` 死包装、去重 `GuidedFailedBanner`、4 处 `cooldownProviderSet` 收敛至 `providerQuota.ts`；落地 Phase 36 4a（`NodeModelEditor` 首开预拉 preview、失活清空防旧草稿污染、`reviewSeparation.ts` 双语原因码）与 4b（`web_server.py` `_preview_node_models` 强制对象型 `expected_workspace` 校验 `path + generation`、`client.ts` 收紧类型）。
   - **M3**：`BottomDock` 主行动（按钮按操作态 `key` 隔离防跨状态误触）与按事件 ID 未读跟随；按需懒加载 `GuidedSignOffPanel` / `FailureDiagnosisDialog` 等压低主包 gzip 至 `<= 560 KB`。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1–B3 全部修复并重跑全量五联门禁与硬体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 560 KB`）。
+
+## 20261222-014000-step9-ui-p4
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step9-uip4`（自举运行 `run-20261222-002256-1e41d5621cb14033ae7a5a05bc035953`，基线 `main@97e138ee`）
+- **交付范围（Step 9 `UI-P4`：签收面三段式骨架、批注草稿恢复、移动端 Diff 竞态与报告去补丁）**：
+  - **M1**：`GuidedSignOffPanel` 重构为「结论（Verdict）→ 证据（Evidence）→ 变更（Changes）」三段骨架，长战报/交付成果/原始记录收进模态 `InspectorPanel`，展示 `review_separation_waived` 豁免明细；合并文件打开/定位操作至 `SignOffFileActions.tsx`；`signoffAnnotations.ts` 落地未保存编辑恢复缓冲区（工作区 `v2` 隔离、损坏/过期自清、存储失败内存保底、100 条上限合并截断），提交修订前拦截未保存草稿并提供显式放弃入口防静默丢失；修复 `MobileWorkbench.tsx` 延迟 Diff 竞态（按 `runId` / `signOffVisible` / `head_sha` / `base_sha` + 路径序号 + 响应身份校验过滤迟到响应）。
+  - **M2**：`src/vibebaton/report.py` 原生接受预加载 `events` / `milestones` / `tasks` / `artifacts` 行参数（空列表不回退查库），移除 `web_server.py:134-188` 运行时 monkey-patch；按需懒加载 `CanvasWorkspace`（`@xyflow/react` 独立分包），首屏主包 gzip 压至 `485,036 B`（`< 500 KB`）。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（未保存编辑跨工作区 `v1` 键隔离）、B2（提交修订防静默丢失未保存编辑）、B3（移动端同路径重展/切态/响应身份校验）与 N3 全部修复并补齐单测，全量 232 文件 / 3,848 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-4`、合计 `-4`、gzip `485,036 B <= 510 KB`）全部通过。

@@ -277,7 +277,6 @@ export function MobileWorkbench({
 
   useEffect(() => {
     setExpandedFile(null);
-    setLoadedFileDiff({});
     setDiff(null);
     setDiffUnavailable(false);
     setEvidence(null);
@@ -292,13 +291,18 @@ export function MobileWorkbench({
     setReviseNote('');
   }, [runId]);
 
-  // Leaving a run (or unmounting) bumps seq, so its pending file diffs are dropped even after returning to it.
-  const diffGuard = useRef({ runId, seq: 0 });
+  const diffGuard = useRef({ runId, seq: 0, headSha: '', baseSha: '', pathSeq: new Map<string, number>() });
+  const signOffVisible = status === 'READY_FOR_FINAL_GATE' || status === 'COMPLETED';
   useEffect(() => {
     const guard = diffGuard.current;
     guard.runId = runId;
-    return () => { guard.seq += 1; };
-  }, [runId]);
+    guard.headSha = diff?.head_sha ?? '';
+    guard.baseSha = diff?.base_sha ?? '';
+    guard.seq += 1;
+    guard.pathSeq.clear();
+    setLoadedFileDiff({});
+    return () => { guard.seq += 1; guard.pathSeq.clear(); };
+  }, [runId, signOffVisible, diff?.head_sha, diff?.base_sha]);
 
   useEffect(() => {
     if (isRemoteSession || !runId || status !== 'FAILED' || typeof client.getRunHandoff !== 'function') return;
@@ -349,7 +353,6 @@ export function MobileWorkbench({
     if (next?.state === 'failed') reportMergeFailure(new ApiError(409, next.error, { ...next.details, code: next.code }));
   }
 
-  const signOffVisible = status === 'READY_FOR_FINAL_GATE' || status === 'COMPLETED';
   useEffect(() => {
     if (!runId || !signOffVisible) return;
     let active = true;
@@ -404,10 +407,20 @@ export function MobileWorkbench({
     }
     setExpandedFile(file.path);
     if (file.deferred && !loadedFileDiff[file.path] && runId && typeof client.getRunDiff === 'function') {
-      const { seq } = diffGuard.current;
+      const guard = diffGuard.current;
+      const { seq, headSha, baseSha } = guard;
+      const reqId = (guard.pathSeq.get(file.path) ?? 0) + 1;
+      guard.pathSeq.set(file.path, reqId);
       try {
         const single = await client.getRunDiff(runId, file.path);
-        if (diffGuard.current.seq !== seq || diffGuard.current.runId !== runId) return;
+        if (
+          diffGuard.current.seq !== seq
+          || diffGuard.current.runId !== runId
+          || diffGuard.current.pathSeq.get(file.path) !== reqId
+          || (single.run_id && single.run_id !== runId)
+          || (headSha && single.head_sha && single.head_sha !== headSha)
+          || (baseSha && single.base_sha && single.base_sha !== baseSha)
+        ) return;
         const found = single.files.find((item) => item.path === file.path);
         if (found) setLoadedFileDiff((prev) => ({ ...prev, [file.path]: found }));
       } catch {

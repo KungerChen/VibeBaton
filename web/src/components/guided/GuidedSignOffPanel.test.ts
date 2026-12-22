@@ -2187,6 +2187,19 @@ describe('code changes and line notes', () => {
     await click(en.signOff.revise);
     expect(html().match(/data-primary="true"/g)).toHaveLength(1);
   });
+
+  test('blocks revision submit when unsaved line-note edits exist until discarded', async () => {
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()), onRequestRevision: transition }, draftStorage(TWO_NOTES));
+    viewer()!.props.annotations.writeEdit({ id: 'a', path: 'src/example.ts', side: 'old', start: 1, end: 1, quote: '-old', text: 'unsaved edit' });
+    await click(en.signOff.revise);
+    await click(en.signOff.reviseSubmit);
+    expect(transition).not.toHaveBeenCalled();
+    expect(actionsHtml()).toContain('Unsaved line-note edits exist');
+    await click('Discard unsaved edits');
+    await click(en.signOff.reviseSubmit);
+    expect(transition).toHaveBeenCalledOnce();
+  });
 });
 
 test('sign-off ApprovalActivity loads scope deferrals through passed BatonApiClient', async () => {

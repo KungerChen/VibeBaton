@@ -40,20 +40,8 @@ function makeSnapshot(status = 'WAITING_HUMAN', runId = 'run-mobile-01'): LiveRu
       'dec-1': { in_milestone: 2, later_milestones: 1, later_tasks: 4 },
     },
     telemetry: {
-      server_now: nowSec,
-      elapsed_sec: 95,
-      stages: [],
-      models: [],
-      billing: {
-        has_exact_billing: true,
-        reported_calls: 2,
-        total_calls: 2,
-        total_cost_usd: 0.42,
-        total_prompt_tokens: 100,
-        total_completion_tokens: 50,
-        total_cached_tokens: 0,
-        total_tokens: 150,
-      },
+      server_now: nowSec, elapsed_sec: 95, stages: [], models: [],
+      billing: { has_exact_billing: true, reported_calls: 2, total_calls: 2, total_cost_usd: 0.42, total_prompt_tokens: 100, total_completion_tokens: 50, total_cached_tokens: 0, total_tokens: 150 },
     },
   };
 }
@@ -102,13 +90,20 @@ function twoDecisionSnapshot() {
   } as unknown as LiveRunSnapshot;
 }
 
+function mobileProps(client: BatonApiClient, overrides: Partial<Parameters<typeof MobileWorkbench>[0]> = {}) {
+  return {
+    client, locale: 'en' as const, snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), recentRuns: [], inboxItems: [],
+    liveNowSec: 1_800_000_000, controlsBusy: false, isRemoteSession: true, allowRemoteFinalize: true,
+    onChangeLocale: vi.fn(), onSelectRun: vi.fn(), onChangeRun: vi.fn().mockResolvedValue(true),
+    onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast: vi.fn(), ...overrides,
+  };
+}
+
 async function renderSignOff(client: BatonApiClient, locale: Locale = 'en', allowRemoteFinalize = true) {
   const onToast = vi.fn();
-  const element = (runId?: string) => createElement(MobileWorkbench, {
-    client, locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE', runId), recentRuns: [], inboxItems: [], liveNowSec: 1_800_000_000,
-    controlsBusy: false, isRemoteSession: true, allowRemoteFinalize, onChangeLocale: vi.fn(), onSelectRun: vi.fn(),
-    onChangeRun: vi.fn().mockResolvedValue(true), onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast,
-  });
+  const element = (runId?: string) => createElement(MobileWorkbench, mobileProps(client, {
+    locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE', runId), allowRemoteFinalize, onToast,
+  }));
   const { container, render } = await mount(element(), { innerWidth: 390 });
   await flush();
   const switchRun = async (runId: string) => { await render(element(runId)); await flush(); };
@@ -368,23 +363,10 @@ describe('MobileWorkbench', () => {
     });
     const resolveSpy = vi.spyOn(client, 'resolveRun').mockResolvedValue({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: null });
 
-    const { container } = await mount(createElement(MobileWorkbench, {
-      client,
-      locale: 'zh',
-      snapshot: makeSnapshot('WAITING_HUMAN'),
+    const { container } = await mount(createElement(MobileWorkbench, mobileProps(client, {
+      locale: 'zh', snapshot: makeSnapshot('WAITING_HUMAN'), allowRemoteFinalize: false,
       recentRuns: [{ id: 'run-mobile-01', status: 'WAITING_HUMAN', created_at: 100, updated_at: 200 } as never],
-      inboxItems: [],
-      liveNowSec: 1_800_000_000,
-      controlsBusy: false,
-      isRemoteSession: true,
-      allowRemoteFinalize: false,
-      onChangeLocale: vi.fn(),
-      onSelectRun: vi.fn(),
-      onChangeRun: vi.fn().mockResolvedValue(true),
-      onOpenSettings: vi.fn(),
-      onSignOut: vi.fn(),
-      onToast: vi.fn(),
-    }), { innerWidth: 390 });
+    })), { innerWidth: 390 });
     await flush();
 
     expect(container.textContent).toContain('Claude Code');
@@ -406,31 +388,17 @@ describe('MobileWorkbench', () => {
       call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
     });
     vi.spyOn(client, 'getRunEvidence').mockResolvedValue({
-      run_id: 'run-mobile-01',
-      rfc_available: true,
-      criteria: [],
+      run_id: 'run-mobile-01', rfc_available: true, criteria: [],
       run_level_receipts: [{ event_id: 10, scope: 'milestone', target_id: 'M1', command: 'pytest -q', exit_code: 0, passed: true, duration_sec: 1.2, output_tail: '', created_at: 100 }],
       summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1 },
     });
     vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     vi.spyOn(client, 'getRunDiff').mockResolvedValue({
-      run_id: 'run-mobile-01',
-      base_sha: 'aaa',
-      head_sha: 'bbb',
-      totals: { files: 1, additions: 2, deletions: 1 },
+      run_id: 'run-mobile-01', base_sha: 'aaa', head_sha: 'bbb', totals: { files: 1, additions: 2, deletions: 1 },
       milestones: [{ id: 'M1', title: 'Core API', tasks: [{ id: 'T1', title: 'Setup DB' }] }],
       files: [{
-        path: 'src/app.py',
-        status: 'modified',
-        binary: false,
-        additions: 2,
-        deletions: 1,
-        priority: 1,
-        reasons: [{ kind: 'core_task', task_id: 'T1' }],
-        task_ids: ['T1'],
-        milestone_ids: ['M1'],
-        deferred: false,
-        truncated: false,
+        path: 'src/app.py', status: 'modified', binary: false, additions: 2, deletions: 1, priority: 1,
+        reasons: [{ kind: 'core_task', task_id: 'T1' }], task_ids: ['T1'], milestone_ids: ['M1'], deferred: false, truncated: false,
         hunks: [{ old_start: 1, old_lines: 2, new_start: 1, new_lines: 3, header: '@@ -1,2 +1,3 @@', lines: [{ type: 'add', old: null, new: 2, text: 'new_line()' }] }],
       }],
     });
@@ -441,23 +409,7 @@ describe('MobileWorkbench', () => {
     });
     const finalizeSpy = vi.spyOn(client, 'finalizeRun').mockResolvedValue({ accepted: true } as never);
 
-    const { container, render } = await mount(createElement(MobileWorkbench, {
-      client,
-      locale: 'en',
-      snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
-      recentRuns: [],
-      inboxItems: [],
-      liveNowSec: 1_800_000_000,
-      controlsBusy: false,
-      isRemoteSession: true,
-      allowRemoteFinalize: false,
-      onChangeLocale: vi.fn(),
-      onSelectRun: vi.fn(),
-      onChangeRun: vi.fn().mockResolvedValue(true),
-      onOpenSettings: vi.fn(),
-      onSignOut: vi.fn(),
-      onToast: vi.fn(),
-    }), { innerWidth: 390 });
+    const { container, render } = await mount(createElement(MobileWorkbench, mobileProps(client, { allowRemoteFinalize: false })), { innerWidth: 390 });
     await flush();
 
     expect(container.textContent).toContain('pytest -q');
@@ -481,23 +433,7 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).toContain('new_line()');
 
     // Enabling allowRemoteFinalize lets mobile approve background merge.
-    await render(createElement(MobileWorkbench, {
-      client,
-      locale: 'en',
-      snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
-      recentRuns: [],
-      inboxItems: [],
-      liveNowSec: 1_800_000_000,
-      controlsBusy: false,
-      isRemoteSession: true,
-      allowRemoteFinalize: true,
-      onChangeLocale: vi.fn(),
-      onSelectRun: vi.fn(),
-      onChangeRun: vi.fn().mockResolvedValue(true),
-      onOpenSettings: vi.fn(),
-      onSignOut: vi.fn(),
-      onToast: vi.fn(),
-    }));
+    await render(createElement(MobileWorkbench, mobileProps(client, { allowRemoteFinalize: true })));
     const enabledMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
     expect(propsOf(enabledMergeBtn).disabled).toBe(false);
     expect(enabledMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
@@ -594,5 +530,17 @@ describe('MobileWorkbench', () => {
     await toggleFile(container, 'src/a.py');
     await requests[1].succeed('retried_line()');
     expect(container.textContent).toContain('retried_line()');
+  });
+
+  test('drops earlier same-path diff response when re-expanded before settlement', async () => {
+    const { requests, container } = await renderWithDeferredDiffs();
+    await toggleFile(container, 'src/a.py');
+    await toggleFile(container, 'src/a.py');
+    await toggleFile(container, 'src/a.py');
+    expect(requests).toHaveLength(2);
+    await requests[1].succeed('newer_line()');
+    await requests[0].succeed('older_line()');
+    expect(container.textContent).toContain('newer_line()');
+    expect(container.textContent).not.toContain('older_line()');
   });
 });
