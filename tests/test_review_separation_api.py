@@ -63,7 +63,8 @@ class NodeReviewTests(NodeModelsApiCase):
         self.assertEqual(before, self.tables())
         self.assertEqual(self.put_milestone(review=CODEX)[0], 200)
         self.assertEqual(self.put_task(execute=AGY)[0], 200)
-        self.assertEqual(self.request("POST", path, {"changes": {}})[1]["conflicts"], [])
+        self.assertEqual(self.request("POST", path, {"changes": {}})[0], 400)
+        self.assertEqual(self.request("POST", path, {"changes": {}, "expected_workspace": here})[1]["conflicts"], [])
 
     def test_default_only_considers_integrated_writes(self):
         keys = frozenset({"gpt-6.2-sol", "gemini-4-carbon"})
@@ -73,8 +74,9 @@ class NodeReviewTests(NodeModelsApiCase):
             self.store.log_event(self.run_id, "candidate_writer_recorded", payload={
                 "scope": "milestone", "target_id": "M1", "model_key": key, "integrated": integrated,
             })
+        here = {"path": str(self.repo), "generation": self.server.workspace_generation}
         changes = {"node_kind": "milestone", "target_id": "M1", "review_model": CODEX}
-        status, body = self.request("POST", self.path + "/preview", {"changes": changes})
+        status, body = self.request("POST", self.path + "/preview", {"changes": changes, "expected_workspace": here})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["conflicts"][0]["kind"], "cross_node")
         self.assertEqual(self.put_milestone(review=CODEX)[0], 200)

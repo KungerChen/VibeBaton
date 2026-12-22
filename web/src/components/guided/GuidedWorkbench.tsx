@@ -1518,6 +1518,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     return (
       <NodeModelEditor key={key} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
         reviewSeparationPreview={nodePreview?.key === key ? nodePreview.data : null}
+        onClearPreview={() => {
+          previewSequence.current += 1;
+          setNodePreview((prev) => (prev?.key === key ? undefined : prev));
+        }}
         onRequestPreview={async changes => {
           if (!recoveryWorkspace || mode !== 'local') return;
           const ticket = ++previewSequence.current;

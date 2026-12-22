@@ -811,7 +811,8 @@ export function BottomDock({
         </span>
         {action ? (
           <>
-            <button type="button" className="bottom-dock__action" data-primary={action.primary ? 'true' : undefined}
+            <button key={`${action.label}:${action.primary ? '1' : '0'}:${action.disabledReason ?? ''}`}
+              type="button" className="bottom-dock__action" data-primary={action.primary ? 'true' : undefined}
               aria-disabled={action.disabledReason ? true : undefined} title={action.disabledReason}
               aria-describedby={action.disabledReason ? `${id}-action-reason` : undefined}
               onClick={() => { if (!action.disabledReason) action.onAct(); }}>

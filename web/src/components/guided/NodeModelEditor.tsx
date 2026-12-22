@@ -42,6 +42,7 @@ export interface NodeModelEditorProps {
   /** Asks the host to preview the whole choice: at once for the saved one, after the edit settles for a draft.
    * The host drops late answers, so an earlier request never replaces a later one. */
   onRequestPreview?: (changes: PutNodeModelRequest) => void | Promise<unknown>;
+  onClearPreview?: () => void;
 }
 
 /** The body that keeps a task's or milestone's choice as the server reported it. */
@@ -188,7 +189,7 @@ function suggestedModel(suggestion: string, options: readonly SceneTargetOption[
 
 /** One task's or milestone's models, picked from the run's lists; nothing is sent until Apply or Reset. */
 export function NodeModelEditor({
-  locale, current, options, editable, onSave, quotas, nowSec, reviewSeparationPreview, onRequestPreview,
+  locale, current, options, editable, onSave, quotas, nowSec, reviewSeparationPreview, onRequestPreview, onClearPreview,
 }: NodeModelEditorProps) {
   const copy = MESSAGES[locale].guided.relay.nodeModels;
   const separationCopy = MESSAGES[locale].nodeModel.reviewSeparation;
@@ -203,6 +204,7 @@ export function NodeModelEditor({
   const [error, setError] = useState<string | null>(null);
   const savePending = useRef(false);
   const requestPreviewRef = useRef(onRequestPreview);
+  const clearPreviewRef = useRef(onClearPreview);
   const slots = SLOTS[kind];
   // A draft lives while the saved choice it started from stays and the lists still offer each pick in it.
   // Otherwise it is dropped for good, so an abandoned pick never comes back with a later refetch.
@@ -235,19 +237,16 @@ export function NodeModelEditor({
 
   useEffect(() => {
     requestPreviewRef.current = onRequestPreview;
-  }, [onRequestPreview]);
+    clearPreviewRef.current = onClearPreview;
+  }, [onRequestPreview, onClearPreview]);
+
+  useEffect(() => () => clearPreviewRef.current?.(), []);
 
   useEffect(() => {
+    clearPreviewRef.current?.();
     if (!previewRequestKey) return;
-    const send = () => {
-      const request = requestPreviewRef.current;
-      if (!request) return;
-      void Promise.resolve(request(JSON.parse(previewRequestKey) as PutNodeModelRequest)).catch(() => undefined);
-    };
-    if (!draftValid) {
-      send();
-      return;
-    }
+    const send = () => void Promise.resolve(requestPreviewRef.current?.(JSON.parse(previewRequestKey) as PutNodeModelRequest)).catch(() => undefined);
+    if (!draftValid) { send(); return; }
     const timer = setTimeout(send, PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(timer);
     // savedKey: saving a draft leaves the request body as it was, but the saved choice still needs a fresh preview.
