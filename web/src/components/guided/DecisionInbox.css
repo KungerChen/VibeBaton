@@ -215,10 +215,6 @@
 .overnight-briefing__run-heading { min-width: 0; }
 .overnight-briefing__run-meta { justify-content: flex-end; color: var(--muted-foreground); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .overnight-briefing__event-ids code, .overnight-briefing__waiting-message { white-space: normal; overflow-wrap: anywhere; }
-.overnight-briefing__counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.5rem; margin: 0; }
-.overnight-briefing__count { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; padding: 0.5rem; border: 1px solid var(--border); border-radius: 0.6rem; background: var(--card); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
-.overnight-briefing__count dt { min-width: 0; overflow-wrap: anywhere; }
-.overnight-briefing__count dd { flex: none; margin: 0; }
 .overnight-briefing__section { display: grid; gap: 0.5rem; min-width: 0; }
 .overnight-briefing__notable-list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
 .overnight-briefing__notable { display: grid; gap: 0.25rem; min-width: 0; padding-inline-start: 0.75rem; border-inline-start: 2px solid var(--border-strong); }

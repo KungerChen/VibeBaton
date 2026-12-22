@@ -271,7 +271,6 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
 }
 
 .bottom-dock__timeline,
-.bottom-dock__receipts,
 .bottom-dock__calls {
   display: flex;
   flex-direction: column;
@@ -399,31 +398,9 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
   font-family: var(--font-mono);
 }
 
-.bottom-dock__receipt {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.45rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.bottom-dock__receipt p {
-  margin: 0;
-}
-
 .bottom-dock code.bottom-dock__command {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
-}
-
-/* Only a receipt with exit code 0 is green; everything else that is not a failure stays neutral. */
-.bottom-dock__pass {
-  color: var(--status-passed);
-}
-
-.bottom-dock__fail {
-  color: var(--status-failed);
 }
 
 .bottom-dock__sr-only {

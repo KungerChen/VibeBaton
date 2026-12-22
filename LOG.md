@@ -7447,3 +7447,13 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M1**：新增纯只读模块 `src/vibebaton/assistant_takeover.py` 与 `get_takeover_brief` 工具（脱敏结构化 JSON + 中英文交接单 Markdown）；`assistant_tools_repo.py` 新增 `get_project_conventions` 只读约定扫描（有界、防符号链接越界、BOM 兼容、支持 ≥3 反引号围栏）；`assistant_actions_run.py` 新增 `suggest_signoff_annotation` 确认卡动作（严格校验 `READY_FOR_FINAL_GATE` 并按真实 diff 重建规范 `quote`，纯只读预览不触发执行锁回收）。
   - **M2**：`signoffAnnotations.ts` 导出 `stageAssistantSignoffEdit`（v2 工作区隔离 + `vibebaton:signoff-draft-updated` 同步），解耦 `signOffLineage.ts` 使 `signoffAnnotations` 独立分包（首屏主包降至 `497,509 B`）；`EmptyStage` / `panelCopy` 接入交接单与项目约定双语配方；新增 `blueprintCarryIn.ts` 非破坏性追加带入蓝图草稿。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（`case_export.py` 补齐 HTTP Basic 与 DB 连接串凭据脱敏）、B2（`db.py:get_run(..., recover_stale=False)` 保证预览纯只读）、B3（禁用期间收到建议缓存失效并在恢复后重放）、B4（自动打开建议前重置旧 `anchor.current`）及 N2–N4 全部修复；全量 234 文件 / 3,877 前端测试、4,792 Python 独立回归与体量预算（生产 `+393 <= 400`、合计 `+798 <= 800`、主包 `497,509 B < 500 KB`）全部通过。
+
+## 20261222-041600-step12-ui-p5c
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step12-uip5c`（基线 `main@6dc804c9`；Step 11 `UI-P5A` 按决议默认跳过）
+- **交付范围（Step 12 `UI-P5C`：契约安全收口、旧 CSS 清理、经验库归档与全矩阵终验）**：
+  - 全仓扫描并清理 6 份样式表中零消费者旧 CSS 规则（`GuidedSignOffPanel.css`、`DecisionInbox.css`、`DiagnosisDefaults.css`、`LeftSidebar.css`、`RightInspector.css`、`BottomDock.css`，共净删 `115` 行）；确认 `CommandPalette` 6 个重复偏好开关已在 Step 7 删净，`groups.switches` 仍服务于语言/主题命令予以保留。
+  - 在 `docs/ENGINEERING_LESSONS.md` 归档 Step 6.5–10 关键工程经验（`ENGINE-001`、`UI-014`、`DATA-004`），运行 `python scripts/search_lessons.py --build` / `--check` 与 `test_search_lessons` 校验通过。
+  - 完成 `scripts/clean_worktrees.py` 只读盘点（`eligible_worktrees=43`、`eligible_shells=0`、`dirty_worktrees=33`、`kept_worktrees=49`）。
+  - 执行最终全量五联门禁（位置注册表、`tsc --noEmit`、全量前端 vitest 含明暗/中英/动效/多分辨率矩阵契约、`vite build`、独立 Python 全量回归）与 `size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 500000` 及双模型 L0 只读终审。

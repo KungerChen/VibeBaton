@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sha256": "0d0fc5c2dfa16fec808cdbbb988dda7db4494334810ca7be20c72e4c5a22e458",
+  "sha256": "7d882e682277709ae5f0685934cd864713efbec5d3e5ebef93d371f16c66cff4",
   "entries": [
     {
       "id": "HTTP-001",
@@ -1522,6 +1522,69 @@
       "related": [],
       "start": 378,
       "end": 378
+    },
+    {
+      "id": "ENGINE-001",
+      "title": "并发 WAITING_HUMAN 兄弟任务停放与交付链校验",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "WAITING_HUMAN",
+        "unregistered_task_checkout",
+        "里程碑",
+        "交付链",
+        "read_merge_facts"
+      ],
+      "files": [
+        "src/vibebaton/engine.py",
+        "src/vibebaton/db.py"
+      ],
+      "related": [],
+      "start": 382,
+      "end": 382
+    },
+    {
+      "id": "UI-014",
+      "title": "懒加载分包必须断开静态共享链并加失败回退",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "lazy",
+        "分包",
+        "主包",
+        "gzip",
+        "ErrorBoundary",
+        "fallback",
+        "signoffAnnotations",
+        "MemoryDrawer"
+      ],
+      "files": [
+        "web/src/components/assistant/AssistantPanel.tsx",
+        "web/src/components/guided/signOffLineage.ts"
+      ],
+      "related": [],
+      "start": 384,
+      "end": 384
+    },
+    {
+      "id": "DATA-004",
+      "title": "只读预览禁触发生效写副作用并覆盖全类凭据脱敏",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "只读",
+        "预览",
+        "get_run",
+        "recover_stale",
+        "脱敏",
+        "Basic",
+        "数据库连接串"
+      ],
+      "files": [
+        "src/vibebaton/db.py",
+        "src/vibebaton/case_export.py",
+        "src/vibebaton/assistant_actions_run.py"
+      ],
+      "related": [],
+      "start": 386,
+      "end": 386
     }
   ]
 }

@@ -27,10 +27,6 @@
   font-weight: var(--fw-strong);
 }
 
-[aria-busy='true'] .left-sidebar__budget-segment {
-  cursor: progress;
-}
-
 .left-sidebar__presets {
   display: flex;
   flex-direction: column;
@@ -84,19 +80,6 @@
 
 .left-sidebar__validation-toggle[aria-expanded='true'] .left-sidebar__validation-chevron {
   transform: rotate(180deg);
-}
-
-.left-sidebar__validation-toggle[aria-expanded='true'] .left-sidebar__validation-chevron {
-  transform: rotate(180deg);
-}
-
-.left-sidebar__live-pulse {
-  display: inline-block;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 999px;
-  background: currentColor;
-  animation: baton-live-pulse 1.5s ease-in-out infinite;
 }
 
 .sidebar-transfer-subtitle {
