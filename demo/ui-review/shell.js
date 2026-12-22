@@ -87,7 +87,7 @@ async function show() {
       const { origin, runs } = await act('open', version);
       if (mine !== turn) return;
       const here = item();
-      const start = here.scene === view.scene ? here.at?.(runs) ?? '' : runs[view.scene] ? `#/run/${runs[view.scene]}/${['ready', 'paused'].includes(view.scene) ? 'signoff' : 'build'}` : '';
+      const start = here.scene === view.scene ? frames()[0]?.[version]?.url ?? here.at?.(runs) ?? '' : runs[view.scene] ? `#/run/${runs[view.scene]}/${['ready', 'paused'].includes(view.scene) ? 'signoff' : 'build'}` : '';
       const state = encodeURIComponent(JSON.stringify({ theme: view.theme, locale: view.locale, fail: view.fail ? here.fail : [] }));
       const frame = document.createElement('iframe');
       frame.dataset.version = version; frame.title = NAMES[version]; frame.allow = 'clipboard-write';
@@ -120,7 +120,7 @@ function list() {
       button.dataset.v = v; button.setAttribute('aria-current', entry.id === view.item);
       button.innerHTML = `<i aria-hidden="true">${v === 'ok' ? '✓' : v === 'no' ? '✕' : '·'}</i><span></span>`;
       button.lastChild.textContent = entry.title;
-      if (entry.since) button.append(Object.assign(document.createElement('em'), { textContent: '有变化' }));
+      if (entry.since) button.append(Object.assign(document.createElement('em'), { textContent: entry.batch === '设置重排' ? '新加' : '有变化' }));
       button.onclick = () => pick(entry.id);
       nodes.push(button);
     }

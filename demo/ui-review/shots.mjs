@@ -23,7 +23,7 @@ await Promise.all(Object.entries(queues).map(async ([key, jobs]) => {
       await p.s.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1.5, mobile: false });
       if (frame.key) await fetch(`${origin}/api/credentials`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ OPENAI_API_KEY: 'fake-key-for-demo' }) }).then(async (r) => { if (!r.ok) throw new Error(`密钥 ${r.status} ${await r.text()}`); });
       const state = encodeURIComponent(JSON.stringify({ theme: frame.theme ?? 'dark', locale: 'zh', fail: item.fail && !item.late ? item.fail : [] }));
-      await p.goto(`${origin}/?demo=${state}${typeof frame.at === 'function' ? frame.at(runs) : frame.at ?? (frame.scene ? `#/run/${runs[scene]}/build` : item.at(runs))}`, 2600);
+      await p.goto(`${origin}/?demo=${state}${spec.url ?? frame.url ?? (typeof frame.at === 'function' ? frame.at(runs) : frame.at ?? (frame.scene ? `#/run/${runs[scene]}/build` : item.at(runs)))}`, 2600);
       for (const action of spec.server ?? []) await act(action, version, scene);
       for (const each of [...spec.go ?? [], ...spec.shot ?? []]) await (each[0] === 'fail' ? p.ev((fail) => postMessage({ type: 'vb-demo', fail }, '*'), item.fail) : p.ev((s) => vbDemo.step(s), each));
       await delay(500); await p.ev((marks, old) => vbDemo.begin({ marks, old }), spec.at, version === 'old'); await delay(350);

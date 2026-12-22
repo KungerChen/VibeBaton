@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 NEW_ROOT = HERE.parents[1]
 RUN = NEW_ROOT.parent / "VibeBaton-ui-demo-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
-BASE = "9fe4099f"  # 目前的项目：已合入 Step 9 的 main
+BASE = "d00d4e1e"  # 目前的项目：已合入 Step 12 的 main
 OLD_ROOT = RUN / f"src-{BASE}"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready", "paused"]
 FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css"), "/marks.js": ("marks.js", "text/javascript"), "/all": ("shell.html", "text/html")}
