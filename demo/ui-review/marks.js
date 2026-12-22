@@ -20,7 +20,7 @@ const MARKS = {
       at: [['[data-persona-custom-personality]', '写一句描述'], ['.persona-preview__head', '点「生成预览」，先提示可能产生费用，确认后才请求模型'], ['.persona-preview__reply', '生成的回复显示在这里']] } }],
   S1k: [{ old: { go: [['wait', 1200], ['click', '[data-assistant-advanced] > summary'], ['scroll', '[data-assistant-advanced]']], at: [['[data-assistant-advanced]', '宽窄不一，说明很长']] },
     new: { go: [['wait', 1200], ['click', '[data-assistant-advanced] > summary'], ['scroll', '[data-assistant-advanced]']], at: [['[data-assistant-advanced]', '和其他设置行一样，输入框统一']] } }],
-  S1m: [{ old: { url: '#/settings/project', go: [['wait', 1500], ['scroll', '.settings-role >> 思考强度']], at: [['.settings-role >> 思考强度', '一行里就有好几种箭头']] },
+  S1m: [{ old: { url: '#/settings/project', go: [['wait', 1500], ['click', '.settings-role__toggle, .settings-role button[aria-expanded]']], at: [['.settings-role:has(select)', '一行里就有好几种箭头']] },
     new: { go: [['wait', 900], ['click', '.settings-role__toggle']], at: [['.settings-role', '下拉框和折叠行用同一种箭头']] } },
   { scene: 'running', old: { at: [['.context-drawer__select', '系统自带的箭头'], ['.context-drawer__details-toggle', '小三角']] },
     new: { at: [['.context-drawer__select', '同一种箭头'], ['.context-drawer__details-toggle', '收起时朝右']] } }],
