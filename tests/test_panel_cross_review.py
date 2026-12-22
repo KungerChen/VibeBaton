@@ -114,6 +114,7 @@ class PlanningContractTests(unittest.TestCase):
         self.assertEqual(canonical_model_key(*B), "gemini-4-neon")
         self.assertEqual(canonical_model_key("agy_sub", "agy_sub:gemini-4-neon@xhigh"), "gemini-4-neon")
         self.assertEqual(canonical_model_key("openai_http", "gpt-6.2-sol@high"), canonical_model_key(*C))
+        self.assertEqual(canonical_model_key("custom_http", "Unlisted-Max@high"), "Unlisted-Max")
         self.assertEqual(canonical_model_key("custom_http", "unlisted-max@high"), "unlisted-max")
         self.assertEqual(distinct_models(_members(B, A, A_OTHER_CHANNEL)), ["gemini-4-neon", "claude-opus-5-5"])
 

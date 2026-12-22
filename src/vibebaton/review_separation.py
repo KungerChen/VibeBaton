@@ -9,6 +9,8 @@ from .graph_schema import WorkflowGraph
 
 if TYPE_CHECKING:
     from .config import BatonConfig
+    from .schemas import PlanDAG
+    from .scene_mode import SceneTable
 
 POLICY_VALUES = ("relaxed", "default", "strict")
 EVENT_PREFIX = "review_separation_"
@@ -19,6 +21,23 @@ Scope = Literal["task", "milestone"]
 Source = Literal["execute", "fallback", "escalate", "expert", "repair", "round0_repair", "conflict_resolver"]
 WriterPurpose = Literal["takeover", "repair", "repair_seat"]
 ReviewPurpose = Literal["review", "milestone_reviewer"]
+
+
+class WaiverBinding(TypedDict):
+    run_id: str
+    node_id: str
+    candidate_sha: str
+    round: int
+    purpose: str
+
+
+def waiver_matches(binding: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    return (type(binding.get("round")) is int and binding["round"] >= 0
+            and type(current.get("round")) is int and binding["round"] == current["round"]
+            and all(isinstance(binding.get(k), str) and binding[k] and binding[k] == current.get(k)
+                    for k in ("run_id", "node_id", "candidate_sha", "purpose")))
+
+
 Models = Sequence[model_catalog.ModelCatalogEntry]
 
 
@@ -50,7 +69,7 @@ def snapshot_from_dict(data: SnapshotDict | None) -> ActivationSnapshot:
 
 
 def identity_key(provider: str, model: str, *, models: Models) -> str:
-    return model_catalog.canonical_model_key(provider, model, models=models)
+    return model_catalog.canonical_model_key(provider, model, models=models).lower()
 
 
 def is_human_gate_role(role: str) -> bool:
@@ -365,3 +384,112 @@ def build_preview_payload(
                  for c in conflicts]
     return dict(policy=policy, active=snapshot.active, conflicts=[asdict(c) for c in conflicts],
                 alternatives={c.node_id: c.suggestions for c in conflicts}, disabled_reasons=disabled)
+
+
+WRITER_EVENT = "candidate_writer_recorded"
+REVIEWER_EVENT = "candidate_reviewer_recorded"
+OPTIONS = ["reassign_reviewer", "waive_once", "redo", "abort"]
+
+
+def replay(events: Iterable[tuple[str, dict[str, Any]]]) -> WriterLedger:
+    ledger = WriterLedger()
+    reviewed_sha: dict[str, str] = {}
+    for kind, data in events:
+        scope, target, key = data["scope"], data["target_id"], data["model_key"]
+        if kind == WRITER_EVENT:
+            ledger.records.append(WriterRecord(scope, target, key, data["source"], data["integrated"]))
+        elif kind == REVIEWER_EVENT:
+            if scope == "task" and data.get("candidate_sha") != reviewed_sha.get(target):
+                ledger.reviewers.pop((scope, target), None)
+                reviewed_sha[target] = data["candidate_sha"]
+            ledger.reviewers.setdefault((scope, target), set()).add(key)
+    return ledger
+
+
+@dataclass
+class DispatchGuard:
+    scope: Scope
+    target_id: str
+    purpose: ReviewPurpose | WriterPurpose
+    predicate: Callable[[str, str], bool]
+    source: Source | None = None
+    enforced: bool = False
+    blocked: bool = False
+    allow_same_model_once: bool = False
+
+    def __call__(self, provider: str, model: str) -> bool:
+        allowed = (self.allow_same_model_once and self.source is None) or self.predicate(provider, model)
+        self.blocked |= not allowed
+        return allowed
+
+
+def dispatch_guard(policy: str, snapshot: ActivationSnapshot, ledger: WriterLedger,
+                   task_id: str | None, milestone_id: str, source: Source | None) -> DispatchGuard:
+    scope: Scope = "task" if task_id else "milestone"
+    target = task_id or milestone_id
+    purpose: ReviewPurpose | WriterPurpose
+    if source is None:
+        purpose = "review" if task_id else "milestone_reviewer"
+    elif source == "execute":
+        # 首次执行不属于接管。
+        purpose = "takeover"
+        ledger = WriterLedger(ledger.records)
+    else:
+        purpose = ("repair" if source == "repair" else "takeover") if task_id else "repair_seat"
+    return DispatchGuard(scope, target, purpose, make_candidate_predicate(
+        policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source, snapshot.active and policy != "relaxed")
+
+
+def projected_reviews(plan: "PlanDAG", cfg: "BatonConfig", overrides: dict[str, str], events: list[dict],
+                      ledger: WriterLedger, policy: str, snapshot: ActivationSnapshot,
+                      scenes: "SceneTable | None") -> Iterable[tuple[str, list[tuple[str, str]], DispatchGuard]]:
+    """首次派发前模拟计划中的写入，派发时重新检查。"""
+    from . import diagnosis, scene_mode
+    projected = WriterLedger(list(ledger.records), ledger.reviewers)
+    for milestone in plan.milestones:
+        for node in (*milestone.tasks, milestone):
+            task = node is not milestone
+            scope: Scope = "task" if task else "milestone"
+            choice = diagnosis.node_models(events, scope, node.id)
+            scene = None
+            if task:
+                role = node.assignee_role
+                if scenes:
+                    scene_id = scene_mode.scene_for(node.domain or "backend", role)
+                    scene = scenes.get(scene_id) if scene_id else None
+                preferred = scene["execute"] if scene else ()
+                spec = choice.execute_model or (node.assigned_model if node.pinned else None)
+                if not spec:
+                    spec = next((s for s in preferred if s.partition(":")[0] in cfg.providers), None)
+                if role in cfg.roles:
+                    writer, provider = cfg.resolve_role(role, model_overrides={role: spec} if spec else overrides)
+                    if provider:
+                        key = identity_key(provider.name, writer.model, models=model_catalog.BUNDLED_MODELS)
+                        projected.records.extend((WriterRecord("task", node.id, key, "execute", False),
+                                                  WriterRecord("milestone", milestone.id, key, "execute", False)))
+            role = node.reviewer_role
+            if role not in cfg.roles or is_human_gate_role(role):
+                continue
+            spec = choice.review_model
+            reviewer, provider = cfg.resolve_role(role, model_overrides={role: spec} if spec else overrides)
+            if provider:
+                seats = [(provider.name, reviewer.model)]
+                seats.extend((f.provider, f.model) for f in reviewer.fallback if f.provider in cfg.providers)
+                if scene and not spec:
+                    for seat in scene["review"]:
+                        name, _, model = seat.partition(":")
+                        if name in cfg.providers:
+                            seats.append((name, model))
+                guard = dispatch_guard(policy, snapshot, projected, node.id if task else None, milestone.id, None)
+                yield role, seats, guard
+
+
+def repair_source(plan: dict[str, Any]) -> Source:
+    if plan["candidate_target"] != plan["planned_target"]:
+        return "fallback"
+    if plan["reason"] in ("regression", "major_rework", "repeated_rejection"):
+        origin = plan.get("original_target")
+        if origin and origin["role"] != plan["candidate_target"]["role"]:
+            return "expert"
+        return "escalate"
+    return "repair"

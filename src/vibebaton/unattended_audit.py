@@ -7,9 +7,39 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TypedDict
 
+from . import review_separation as rs
 from .db import _TEST_PATH
 from .git_ops import _matches_any_glob, _run_git, repair_source, resolve_ref_sha
 from .schemas import PlanDAG
+
+
+def audit_review_separation(events: Sequence[dict[str, Any]]) -> bool:
+    """按事件顺序核对人工授权，每条决策仅能证明一次派发。"""
+    grants: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event["kind"] not in ("human_decision", "review_separation_waived"):
+            continue
+        try:
+            data = json.loads(event["payload_json"])
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        key = data.get("decision_id")
+        if event["kind"] == "human_decision":
+            if (event.get("actor") == "human" and data.get("source") == "human"
+                    and data.get("separation_action") == "waive_once" and data.get("status") == "consumed"
+                    and data.get("decision") == "approve" and data.get("run_id") == event["run_id"]
+                    and data.get("node_id") == (event["task_id"] or event["milestone_id"])
+                    and isinstance(key, str) and key and data.get("review_id")):
+                grants[key] = data
+            continue
+        grant = grants.pop(key, None) if isinstance(key, str) else None
+        if (not grant or not rs.waiver_matches(grant, data) or grant["review_id"] != data.get("review_id")
+                or data["run_id"] != event["run_id"] or data["node_id"] != (event["task_id"] or event["milestone_id"])
+                or data.get("actor") != "human" or not data.get("model_key")):
+            return False
+    return True
 
 
 class Change(TypedDict):

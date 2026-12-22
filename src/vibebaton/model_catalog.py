@@ -2243,7 +2243,11 @@ def canonical_model_key(
     base ID. Callers resolve model readiness against the active catalog before
     planning a dispatch.
     """
-    return _model_and_effort(provider.strip().lower(), model.strip().lower(), models)[0]
+    provider, model = provider.strip().lower(), model.strip()
+    key = _model_and_effort(provider, model.lower(), models)[0]
+    if key in _BUNDLED_IDS or any(entry["id"] == key for entry in models):
+        return key
+    return _model_and_effort(provider, model, models)[0]
 
 
 def allowed_speeds(entry: ModelCatalogEntry, provider: str) -> list[str] | None:

@@ -155,6 +155,13 @@ CREATE TABLE IF NOT EXISTS run_review_separation (
     snapshot_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS review_waivers (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    review_id TEXT PRIMARY KEY,
+    decision_id TEXT NOT NULL UNIQUE,
+    binding_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
     run_id TEXT NOT NULL,
     milestone_id TEXT NOT NULL,
@@ -805,10 +812,44 @@ class StateStore:
             raise RunLimitPause()
         return events, limits["reached"]
 
+    @staticmethod
+    def _waiver_binding(state: NodeState, purpose: str) -> rs.WaiverBinding:
+        return rs.WaiverBinding(run_id=state.node.run_id, node_id=state.node.target_id,
+                                candidate_sha=state.candidate.candidate_sha,
+                                round=len(state.rounds), purpose=purpose)
+
+    def review_waiver(self, request: ReviewRequest, purpose: str) -> bool:
+        node = request.candidate.node
+        with self._connect() as conn:
+            row = conn.execute("SELECT binding_json FROM review_waivers WHERE run_id=? AND review_id=?",
+                               (node.run_id, request.review_id)).fetchone()
+            if not row:
+                return False
+            state = self._repair_state(conn, node)
+            if (state and state.pending == Pending("review", request)
+                    and rs.waiver_matches(json.loads(row[0]), self._waiver_binding(state, purpose))):
+                return True
+            conn.execute("DELETE FROM review_waivers WHERE run_id=? AND review_id=?",
+                         (node.run_id, request.review_id))
+            return False
+
+    def audit_review_waivers(self, run_id: str) -> None:
+        from .unattended_audit import audit_review_separation
+
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN "
+                                "('human_decision','review_separation_waived') ORDER BY id", (run_id,))
+            events = [dict(row) for row in rows]
+        if any(e["kind"] == "review_separation_waived" for e in events):
+            passed = audit_review_separation(events)
+            self.log_event(run_id, "review_separation_audited",
+                           payload={"passed": passed, "checks": {"review_separation": passed}})
+
     @contextmanager
     def review_dispatch(
         self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
         milestone_id: str | None, payload: dict[str, Any], expected_attempts: int,
+        waived_model: str | None = None,
     ) -> Iterator[int | None]:
         """Reserve one metered invocation. Only prepare files inside this transaction.
 
@@ -858,6 +899,17 @@ class StateStore:
                 raise SchemaValidationError("Review already dispatched or awaiting result processing")
             if attempt != expected_attempts + 1:
                 raise SchemaValidationError("Stale review attempt history")
+            # Any first invocation retires the grant, including an independent replacement.
+            grant = conn.execute("DELETE FROM review_waivers WHERE run_id=? AND review_id=? "
+                                 "RETURNING decision_id,binding_json", (rid, request.review_id)).fetchone()
+            if waived_model is not None:
+                current = self._waiver_binding(state, payload["purpose"])
+                if not grant or not rs.waiver_matches(json.loads(grant[1]), current):
+                    raise SchemaValidationError("Missing or stale review waiver")
+                self._log_event_in_conn(conn, rid, "review_separation_waived", actor="human",
+                                        task_id=task_id, milestone_id=milestone_id,
+                                        payload=dict(current, decision_id=grant[0], actor="human",
+                                                     review_id=request.review_id, model_key=waived_model))
             payload.update(binding, attempt=attempt, candidate_sha=state.candidate.candidate_sha,
                            tree_sha=state.candidate.tree_sha, base_sha=state.candidate.base_sha)
             yield attempt
@@ -1470,7 +1522,8 @@ class StateStore:
                                     (f"审核未完成。{change.error}。" if change.unavailable else
                                      f"审核补正仍无效。{change.diagnostic}。")
                                     + "批准仅对原候选重新审核，拒绝将保持暂停。"),
-                            reason="review_only",
+                            reason=rs.ERROR_UNSATISFIABLE if change.error.startswith(rs.ERROR_UNSATISFIABLE)
+                            else "review_only",
                         )
                         state = self._repair_state(conn, node)
                         event.update(action="wait", decision_id=decision_id)
@@ -1975,6 +2028,22 @@ class StateStore:
         if row is None:
             return "relaxed", rs.snapshot_from_dict(None)
         return row[0], rs.snapshot_from_dict(json.loads(row[1]))
+
+    def repair_writer_source(self, run_id: str, call_id: str) -> rs.Source:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='repair_routing' "
+                                "ORDER BY id DESC", (run_id,))
+            for row in rows:
+                plan = json.loads(row[0])
+                if plan.get("routing_id") == call_id and plan.get("phase") == "plan":
+                    return rs.repair_source(plan)
+        return "repair"
+
+    def writer_ledger(self, run_id: str) -> rs.WriterLedger:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN (?,?) ORDER BY id",
+                                (run_id, rs.WRITER_EVENT, rs.REVIEWER_EVENT))
+            return rs.replay((row[0], json.loads(row[1])) for row in rows)
 
     def _log_run_creation(
         self, conn: sqlite3.Connection, run_id: str, mode: str,
@@ -3789,6 +3858,8 @@ class StateStore:
         if kind not in get_args(DecisionKind):
             raise ValueError(f"Unknown decision kind: {kind!r}")
         run = self._require_decision_run(conn, run_id)
+        if reason == rs.ERROR_UNSATISFIABLE:
+            prompt = "当前没有符合职责分离要求的模型。请改派审核模型、申请单次豁免、重做或中止。"
         if run["status"] in _TERMINAL_RUN_STATUSES:
             raise RunTerminalError(run_id, run["status"])
         if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
@@ -3836,7 +3907,8 @@ class StateStore:
                     "task_scope_amendment": ApprovalPurpose.SCOPE, "milestone_amendment": ApprovalPurpose.SCOPE,
                     "merge_conflict": ApprovalPurpose.CONFLICT, "milestone_signoff": ApprovalPurpose.MILESTONE,
                 }.get(kind)
-                if kind == "general" and reason == "review_only":
+                if kind == "general" and (reason == "review_only" or (
+                        reason == rs.ERROR_UNSATISFIABLE and current.pending and current.pending.kind == "review")):
                     purpose = ApprovalPurpose.REVIEW_RETRY
                 if (kind == "general" and reason == "auth_expired" and details and current.pending
                         and details.get("review_id") == current.pending.request.review_id):
@@ -3867,6 +3939,11 @@ class StateStore:
                                            node.target_id, current.revision))
                     if cursor.rowcount != 1:
                         raise SchemaValidationError("Repair revision update failed")
+        if reason == rs.ERROR_UNSATISFIABLE:
+            payload["options"] = [option for option in rs.OPTIONS
+                                  if option != "waive_once" or payload.get("purpose") == ApprovalPurpose.REVIEW_RETRY]
+            self._log_event_in_conn(conn, run_id, reason, task_id=task_id, milestone_id=milestone_id,
+                                    message=prompt, payload=payload)
         if reason:
             payload["reason"] = reason
             if details:
@@ -4037,6 +4114,11 @@ class StateStore:
         An exact path request is approved only by a human who names the decision, the policy
         version, an idempotency key and the digest of the stored request.
         """
+        if decision == "waive_once" and (source != "human" or auto_approve_same_kind):
+            self.log_event(run_id, "review_separation_waive_rejected", actor="engine",
+                           payload=dict(decision_id=decision_id, source=source,
+                                        auto_approve_same_kind=auto_approve_same_kind))
+            raise ValueError("Only an explicit human decision can waive review separation")
         _validate_policy_version(expected_policy_version)
         named = decision_id is not None
         if idempotency_key is not None:
@@ -4070,6 +4152,12 @@ class StateStore:
                 raise RunTerminalError(run_id, status)
             if status == RunStatus.READY_FOR_FINAL_GATE.value:
                 raise ValueError(f"Run {run_id} is {status}; use finalize instead of resolve")
+            separation_action = None
+            if target["decision_kind"] == "general" and self._opening_reason(conn, target) == rs.ERROR_UNSATISFIABLE:
+                if source != "human" or decision not in rs.OPTIONS:
+                    raise ValueError("Explicit human review separation decision required")
+                separation_action = decision
+                decision = "reject" if decision == "abort" else "approve"
             if decision not in ("approve", "reject", "revise"):
                 raise ValueError(f"Unknown human decision: {decision!r}")
             if source not in get_args(DecisionSource):
@@ -4111,7 +4199,7 @@ class StateStore:
             payload = self._consume_decision_in_conn(
                 conn, target, decision, note, source=source, now=now,
                 policy_event_id=snapshot.event_id if source == "policy_apply" and snapshot else None,
-                repair_paths_digest=repair_paths_digest,
+                repair_paths_digest=repair_paths_digest, separation_action=separation_action,
             )
             if auto_approve_same_kind:
                 if not v1_update:
@@ -4126,7 +4214,12 @@ class StateStore:
 
             remaining = len(self._list_open_decisions_in_conn(conn, run_id))
             should_start = False
-            if decision != "approve":
+            if separation_action:
+                payload["separation_action"] = separation_action
+                self._log_event_in_conn(conn, run_id, "review_separation_resolved", actor="human", payload=payload)
+            if separation_action == "abort":
+                status = RunStatus.FAILED.value
+            elif decision != "approve":
                 status = RunStatus.PAUSED.value
             elif status != RunStatus.PAUSED.value:
                 if remaining or self._has_waiting_tasks(conn, run_id):
@@ -4184,7 +4277,7 @@ class StateStore:
     def _consume_decision_in_conn(
         self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
         source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
-        repair_paths_digest: str | None = None,
+        repair_paths_digest: str | None = None, separation_action: str | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
         if source != "human" and self._requires_rfc_confirmation(conn, waiting):
@@ -4192,6 +4285,7 @@ class StateStore:
         next_status = TaskStatus.PENDING
         reconsider = None
         binding = None
+        waiver = None
         confirmed: dict[str, Any] | None = None
         if repair_paths_digest is not None and not self._paths_binding_in_conn(conn, waiting):
             raise ValueError("repair_paths_digest only confirms an exact path request")
@@ -4231,7 +4325,16 @@ class StateStore:
                         or decision not in ("approve", "reject")
                         or current.candidate.candidate_sha != waiting["candidate_sha"]):
                     raise ValueError("Only a human can approve re-review of this candidate or pause")
-            if review_wait or scope_review:
+            if separation_action == "redo" and current:
+                if current.candidate.candidate_sha != waiting["candidate_sha"] or current.merge_intent:
+                    raise ValueError("Cannot redo a changed or merging candidate")
+                if review_wait:
+                    current = replace(current, pending=None, approval=None, correction_error="",
+                                      revision=current.revision + 1)
+                    conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                                 "WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (current.revision, json.dumps(asdict(current)), run_id, node.node_kind, node.target_id))
+            elif (review_wait or scope_review) and separation_action != "abort":
                 if decision == "approve":
                     next_status = TaskStatus.REVIEWING
                     kind = current.pending.request.review_kind
@@ -4240,6 +4343,12 @@ class StateStore:
                         # decision authorizes neither a new worker nor additional paths.
                         kind = "scene_core_review" if current.duty.scene_slot and not current.duty.original_role else "task"
                     request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0, review_kind=kind)
+                    if separation_action == "waive_once" and review_wait:
+                        purpose = ("milestone_review" if not task_id else "task_scope_review"
+                                   if kind in ("scope", "scope_review", "task_scope_review") else "task_review")
+                        waiver = self._waiver_binding(current, purpose)
+                        conn.execute("INSERT INTO review_waivers VALUES (?, ?, ?, ?)",
+                                     (run_id, request.review_id, waiting["decision_id"], json.dumps(waiver)))
                     resumed = replace(current, pending=Pending("review", request), correction_error="",
                                       approval=replace(binding, revision=current.revision + 1) if scope_review else binding,
                                       revision=current.revision + 1)
@@ -4265,6 +4374,10 @@ class StateStore:
             payload.update(repair_paths_digest=binding.repair_paths_digest, repair_grants=[
                 dict(issue_id=p["issue_id"], operation=p["operation"], path=p["path"]) for p in confirmed["missing"]])
         payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
+        if separation_action == "waive_once":
+            if not waiver:
+                raise ValueError("A waiver requires a pending review of this candidate")
+            payload.update(waiver, separation_action=separation_action, review_id=request.review_id)
         if policy_event_id is not None:
             payload["policy_event_id"] = policy_event_id
         actor = "human" if source == "human" else "engine"
@@ -4283,14 +4396,18 @@ class StateStore:
         if decision != "approve":
             return payload
 
-        if (waiting["decision_kind"] == "general" and read_snapshot(conn, run_id)
+        if (separation_action == "redo" and (task_id or milestone_id)) or (
+                waiting["decision_kind"] == "general" and read_snapshot(conn, run_id)
                 and self._opening_reason(conn, waiting) == "budget_exhausted"):
             if task_id:
                 conn.execute("UPDATE tasks SET self_heal_count=0, review_reject_count=0, escalated=0, "
                              "current_role=assignee_role WHERE run_id=? AND id=?", (run_id, task_id))
+            redo = separation_action == "redo"
             self._log_event_in_conn(
-                conn, run_id, "failure_retried", actor="human", message="Retry after repair budget approval",
+                conn, run_id, "failure_retried", actor="human",
+                message="职责分离无解后人工选择重做" if redo else "Retry after repair budget approval",
                 payload={"source": "human", "decision_id": waiting["decision_id"],
+                         **({"separation_redo": True} if redo else {}),
                          "task_ids": [task_id] if task_id else [], "milestone_ids": [] if task_id else [milestone_id]},
             )
 
@@ -5010,12 +5127,34 @@ class StateStore:
                     raise
                 time.sleep(0.05)
 
+    def integrate_milestone_writer(self, run_id: str, mid: str, sha: str) -> None:
+        with self._write_transaction() as conn:
+            self._integrate_writer(conn, run_id, None, mid, sha)
+
+    @staticmethod
+    def _integrate_writer(conn, run_id: str, task_id: str | None, milestone_id: str, sha: str | None) -> None:
+        # 按合入事务顺序登记，避免并行任务的派发顺序影响判断。
+        row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind=? AND task_id IS ? "
+                           "AND milestone_id=? ORDER BY id DESC LIMIT 1",
+                           (run_id, rs.WRITER_EVENT, task_id, milestone_id)).fetchone()
+        if not row:
+            return
+        data = json.loads(row[0])
+        data.update(integrated=True, candidate_sha=sha or data.get("candidate_sha"))
+        if task_id:
+            StateStore._log_event_in_conn(conn, run_id, rs.WRITER_EVENT, task_id=task_id, milestone_id=milestone_id,
+                                          payload=dict(data, scope="task", target_id=task_id))
+        StateStore._log_event_in_conn(conn, run_id, rs.WRITER_EVENT, milestone_id=milestone_id,
+                                      payload=dict(data, scope="milestone", target_id=milestone_id))
+
     @staticmethod
     def _log_event_in_conn(
         conn: sqlite3.Connection, run_id: str, kind: str, *, message: str = "",
         actor: str = "engine", task_id: str | None = None, milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> int:
+        if kind in ("task_passed", "milestone_fix_applied") and milestone_id:
+            StateStore._integrate_writer(conn, run_id, task_id, milestone_id, (payload or {}).get("commit_sha"))
         if kind == "role_invoked" and payload and payload.get("call_id") and read_snapshot(conn, run_id):
             # 同一进程释放运行锁后，诊断和追问仍可继续。每笔诊断独立持锁至结算。
             # 调度方用同一份调用身份写入完成回执，审核会逐项核对启动时的字段。
