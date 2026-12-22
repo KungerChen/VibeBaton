@@ -10,7 +10,8 @@ import { collectElements, TestDocument, type TestElement } from '../../testSuppo
 import type { PricingStatusResponse } from '../../types/graph';
 import { assistantApi } from '../assistant/api';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
-import { pickSetting, SETTINGS_ENTRIES } from './searchIndex';
+import { SETTINGS_ENTRIES } from './searchIndex';
+import { pickSetting } from './settingsEntry';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
 
@@ -27,14 +28,15 @@ const PRICING: PricingStatusResponse = {
 };
 
 const DOM_IDS: Readonly<Record<SettingsSection, readonly string[]>> = {
-  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading'],
-  providers: ['settings-scan', 'settings-credentials', 'settings-tools'],
-  assistant: ['settings-persona'],
+  preferences: ['settings-storage', 'settings-sound'],
+  appearance: ['settings-appearance', 'settings-motion'],
+  providers: ['settings-tools', 'settings-credentials'],
+  assistant: ['settings-model', 'settings-persona'],
+  personalization: ['settings-instructions', 'settings-expression', 'settings-reading', 'settings-memory'],
+  workflow: ['settings-roles', 'settings-automatic', 'settings-lineups', 'settings-run-policy', 'settings-limits', 'settings-diagnosis', 'settings-worktree-presets'],
+  notifications: ['settings-alert-events', 'settings-permission', 'settings-quiet-hours'],
   remote: [],
-  project: ['settings-run-policy', 'settings-diagnosis', 'settings-worktree-presets'],
-  roles: ['settings-roles', 'settings-lineups'],
   data: ['settings-desktop', 'settings-cases', 'settings-advanced', 'settings-about'],
-  notifications: ['settings-permission', 'settings-engine-alerts', 'settings-alert-events', 'settings-quiet-hours', 'settings-channels'],
 };
 
 const navigate = vi.fn();
@@ -158,7 +160,7 @@ test('landing ids cover exactly the routable settings sub-locations', () => {
   const expected = STUDIO_LOCATIONS
     .filter(({ id, route, kind }) => id.startsWith('settings.') && route !== null && kind !== 'page')
     .map(({ id }) => id);
-  expect(expected).toHaveLength(23);
+  expect(expected).toHaveLength(27);
   expect([...LANDING_IDS]).toEqual(expected);
   expect(LANDING_IDS.filter((id) => id !== 'settings.data.pricing').map(landingElementId))
     .toEqual(expect.arrayContaining(Object.values(DOM_IDS).flat()));
@@ -184,15 +186,16 @@ test('project groups stay pending until the config commits, then scroll and high
   const mounted = setup({ roles });
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('project');
+  await mounted.render('workflow');
 
   const hash = '#/settings/project?group=run-policy';
   mounted.window.location.hash = hash;
   const route = parseHash(hash);
   await act(async () => { dispatchLanding(route, { local: true, onLab: false }); });
 
-  const [loading] = mounted.findId('settings-run-policy');
-  assert(loading, 'Missing the run-policy loading group');
+  const [loading] = mounted.findId('settings-roles');
+  assert(loading, 'Missing the loading group');
+  expect(mounted.findId('settings-run-policy')).toHaveLength(0);
   expect(loading.attributes['data-settings-loading']).toBe('true');
   expect(loading.hasAttribute('data-location-highlight')).toBe(false);
   expect(navigate).not.toHaveBeenCalled();
@@ -208,7 +211,7 @@ test('project groups stay pending until the config commits, then scroll and high
   expect(target.hasAttribute('data-settings-loading')).toBe(false);
   expect(target.attributes['data-location-highlight']).toBe('true');
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
-    { view: 'settings', section: 'project' },
+    { view: 'settings', section: 'workflow' },
     { replace: true, state: { marker: 'settings' } },
   );
 });
@@ -240,12 +243,12 @@ test('a searched setting marks its own row, not the whole group', async () => {
   const mounted = setup();
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('preferences');
+  await mounted.render('appearance');
 
   const theme = SETTINGS_ENTRIES.find(({ id }) => id === 'settings.preferences.appearance.0');
   assert(theme, 'Missing the theme entry');
   pickSetting(theme);
-  mounted.window.location.hash = '#/settings/preferences?group=appearance';
+  mounted.window.location.hash = '#/settings/appearance?group=appearance';
   await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
 
   const marked = () => collectElements(mounted.container, (el) => el.hasAttribute('data-location-highlight'));
@@ -258,26 +261,23 @@ test('a searched setting marks its own row, not the whole group', async () => {
   expect(marked().map((el) => el.getAttribute('id'))).toContain('settings-appearance');
 });
 
-test('the assistant key is listed after every key the runs use', async () => {
+test('each key is typed once: the assistant key with the custom provider, the others in the provider cards', async () => {
   const mounted = setup();
   vi.mocked(mounted.client.listCredentials).mockResolvedValue(
-    ['OPENAI_API_KEY', 'OPENCODE_API_KEY', 'VIBEBATON_ASSISTANT_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']
+    ['OPENAI_API_KEY', 'VIBEBATON_ASSISTANT_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']
       .map((provider_key) => ({ provider_key, configured: false, source: 'none' as const, masked: '' })),
   );
   await mounted.render('providers');
-  const text = mounted.findId('settings-credentials')[0]?.textContent ?? '';
-  const last = text.indexOf('VIBEBATON_ASSISTANT_API_KEY');
-  for (const earlier of ['OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OpenCode API']) {
-    expect(text.indexOf(earlier)).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf(earlier)).toBeLessThan(last);
-  }
+  const edits = collectElements(mounted.container, (el) => el.hasAttribute('data-credential-edit')).map((el) => el.getAttribute('data-credential-edit'));
+  expect(edits.sort()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY']);
+  expect(collectElements(mounted.container, (el) => el.getAttribute('data-custom-field') === 'key')).toHaveLength(1);
 });
 
 test('a diagnosis landing stays pending after the config request fails', async () => {
   const mounted = setup();
   vi.mocked(mounted.client.getDiagnosisConfig).mockRejectedValue(new Error('Config unavailable'));
   setLandingNavigator(navigate);
-  await mounted.render('project');
+  await mounted.render('workflow');
 
   const [target] = mounted.findId('settings-diagnosis');
   assert(target, 'Missing the diagnosis group');
@@ -295,7 +295,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   const mounted = setup();
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('roles');
+  await mounted.render('workflow');
 
   const [opener] = collectElements(mounted.container, (el) => el.hasAttribute('data-open-pricing'));
   assert(opener, 'Missing the pricing opener');
@@ -313,7 +313,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   expect(click).not.toHaveBeenCalled();
   expect(mounted.onClose).not.toHaveBeenCalled();
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
-    { view: 'settings', section: 'roles' },
+    { view: 'settings', section: 'workflow' },
     { replace: true, state: { marker: 'settings' } },
   );
 });

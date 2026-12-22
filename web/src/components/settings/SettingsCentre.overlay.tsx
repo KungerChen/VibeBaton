@@ -1,36 +1,40 @@
 import { TermHostProvider } from '../term/TermHost';
 import './SettingsCentre.css';
 import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from 'react';
-import { Search, X } from 'lucide-react';
+import { Bell, Bot, Cpu, Palette, Plug, Search, Settings2, Smartphone, UserRound, Workflow, X, type LucideIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { SETTINGS_SECTIONS } from '../../lib/hashRoute';
+import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
 import { useOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { syncAssistantHost } from '../assistant/AssistantRoot';
-import { ProjectDefaults } from './ProjectDefaults';
 import { warmProjectCache } from './projectCache';
 import { SettingsScopeProvider } from './ScopeBadge';
-import { pickSetting, searchSettings, type SettingsEntry } from './searchIndex';
+import { pickSetting, type SettingsEntry } from './settingsEntry';
 import { SettingsDraftsProvider, SettingsSaveBar, useSettingsDrafts } from './settingsDrafts';
 import type { SettingsCentreProps } from './SettingsCentre';
 
-const PROJECT_FROM = SETTINGS_SECTIONS.indexOf('project');
-const NAV_GROUPS = [['navDevice', SETTINGS_SECTIONS.slice(0, PROJECT_FROM)], ['navProject', SETTINGS_SECTIONS.slice(PROJECT_FROM)]] as const;
+const ICONS: Record<SettingsSection, LucideIcon> = {
+  preferences: Settings2, appearance: Palette, providers: Plug, assistant: Bot, personalization: UserRound, workflow: Workflow,
+  notifications: Bell, remote: Smartphone, data: Cpu,
+};
 
 // The modal owns focus, the assistant host and unsaved edits while sections load.
 export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCentreProps & {
   content: ComponentType<SettingsCentreProps>;
 }) {
-  const { section, onNavigate, onClose, client, mode, onToast, defaultsVersion, onDefaultsSaved, running } = props;
+  const { section, onNavigate, onClose, client, mode, running } = props;
   const { locale, messages } = useI18n();
   const copy = messages.settings;
   const title = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const activeNavRef = useRef<HTMLButtonElement>(null);
   const local = mode === 'local';
-  const scope = SETTINGS_SECTIONS.indexOf(section) < PROJECT_FROM ? 'device' : 'project';
+  const scope = section === 'workflow' || section === 'notifications' ? 'project' : 'device';
   const draftState = useSettingsDrafts(section);
   const [query, setQuery] = useState('');
-  const found = searchSettings(query);
+  // The index carries the text of every page, so it loads with them instead of with the first screen.
+  const [search, setSearch] = useState<((query: string) => SettingsEntry[]) | null>(null);
+  useEffect(() => { void import('./searchIndex').then(({ searchSettings }) => setSearch(() => searchSettings), () => {}); }, []);
+  const found = search?.(query) ?? [];
   function openResult(entry: SettingsEntry) {
     pickSetting(entry);
     onNavigate(entry.section, entry.query);
@@ -90,13 +94,15 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
             onClick={() => openResult(entry)}>
             {entry.label[locale]}<small>{entry.where[locale]}</small>
           </button>)}
-          <p role="status">{found.length ? '' : copy.search.none}</p>
-        </div> : NAV_GROUPS.map(([group, sections]) => <div key={group} role="group" className="settings-nav-group" aria-labelledby={title + group}>
-          <span id={title + group} className="settings-nav-group__title">{copy[group]}</span>
-          {sections.map((item) => <button key={item} ref={section === item ? activeNavRef : undefined} type="button"
-            data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
-            onClick={() => onNavigate(item)}>{copy[item]}</button>)}
-        </div>)}
+          <p role="status">{found.length || !search ? '' : copy.search.none}</p>
+        </div> : <div className="settings-nav-group">
+          {SETTINGS_SECTIONS.map((item) => {
+            const Icon = ICONS[item];
+            return <button key={item} ref={section === item ? activeNavRef : undefined} type="button"
+              data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
+              onClick={() => onNavigate(item)}><Icon size={16} aria-hidden="true" />{copy[item]}</button>;
+          })}
+        </div>}
       </nav>
       <SettingsScopeProvider value={scope}><SettingsDraftsProvider value={draftState.drafts}>
       <section className="settings-content" key={section} aria-label={copy[section]}>
@@ -105,10 +111,6 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
           <p className="settings-hint">{copy.intros[section]}</p>
           {scope === 'project' && local && running && <p role="status" className="settings-hint">{copy.runningNotice}</p>}
         </div>
-        {(section === 'project' || section === 'roles') && local && (
-          <ProjectDefaults part={section === 'project' ? 'policy' : 'roles'} client={client} onToast={onToast}
-            defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
-        )}
         <Suspense fallback={<p role="status">{copy.working}</p>}>
           <Content {...props} />
         </Suspense>

@@ -103,9 +103,9 @@ afterEach(async () => {
 });
 
 test('settings registers its appearance group on mount', async () => {
-  const { container, register, render } = setup('#/settings/preferences?group=appearance');
+  const { container, register, render } = setup('#/settings/appearance?group=appearance');
   await render(createElement(ThemeProvider, null, createElement(I18nProvider, null, createElement(SettingsCentre, {
-    section: 'preferences', client: new BatonApiClient(), mode: 'demo', permission: 'unsupported',
+    section: 'appearance', client: new BatonApiClient(), mode: 'demo', permission: 'unsupported',
     onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: async () => {}, onToast: vi.fn(),
     lineup: null, pricingWrite: { current: null },
   }))));
@@ -115,12 +115,12 @@ test('settings registers its appearance group on mount', async () => {
 });
 
 test('a cold settings deep link highlights its group and consumes the address once', async () => {
-  const { container, render, replaceState, state } = setup('#/settings/preferences?group=appearance');
+  const { container, render, replaceState, state } = setup('#/settings/appearance?group=appearance');
   await render(createElement(App));
   await act(async () => { await vi.dynamicImportSettled(); });
   const [group] = collectElements(container, (el) => el.getAttribute('id') === 'settings-appearance');
   expect(group?.getAttribute('data-location-highlight')).toBe('true');
-  expect(replaceState.mock.calls).toEqual([[state, '', '#/settings/preferences']]);
+  expect(replaceState.mock.calls).toEqual([[state, '', '#/settings/appearance']]);
 });
 
 /** Serves a paused run and gives the shared test DOM the one selector method it lacks. */

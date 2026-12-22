@@ -194,6 +194,15 @@ export function isQuietHours(
   }
 }
 
+const EVENT_SWITCHES = {
+  waiting_human: 'on_waiting_human', ready_for_final_gate: 'on_ready_for_final_gate', failed: 'on_failed', paused: 'on_paused',
+} as const;
+
+/** The events chosen in Settings > Notifications apply to every way of notifying, this browser included. */
+function isTurnedOff(category: AttentionCategory, settings?: Partial<NotificationSettings> | null): boolean {
+  return category in EVENT_SWITCHES && settings?.[EVENT_SWITCHES[category as keyof typeof EVENT_SWITCHES]] === false;
+}
+
 export function isSilencedByQuietHours(
   category: string,
   settings?: Partial<NotificationSettings> | null,
@@ -211,7 +220,7 @@ export function dispatchBrowserNotification(
   now?: Date,
 ): boolean {
   if (permission !== 'granted' || !readBrowserNotificationsEnabled()) return false;
-  if (isSilencedByQuietHours(alert.category, settings, now)) return false;
+  if (isSilencedByQuietHours(alert.category, settings, now) || isTurnedOff(alert.category, settings)) return false;
   try {
     const Ctor = NotificationCtor ?? globalThis.Notification;
     if (!Ctor) return false;

@@ -77,7 +77,7 @@ async function mountSettings({
 
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
-    section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
+    section: 'workflow', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
     onToast, onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
   const { container } = await mount(

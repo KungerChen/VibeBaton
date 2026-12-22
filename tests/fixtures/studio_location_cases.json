@@ -51,8 +51,8 @@
     {
       "id": "settings-project",
       "route": "#/settings/project",
-      "py": { "page": "settings.project", "params": {}, "subs": [], "workspace": null },
-      "ts": { "view": "settings", "section": "project" }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow" }
     },
     {
       "id": "settings-data",
@@ -75,8 +75,8 @@
     {
       "id": "settings-preferences-expression",
       "route": "#/settings/preferences?group=expression",
-      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.expression", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.expression", "params": { "group": "expression" } }
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.preferences.expression", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.preferences.expression", "params": { "group": "expression" } }
     },
     {
       "id": "settings-preferences-advanced",
@@ -153,8 +153,8 @@
     {
       "id": "settings-preferences-appearance",
       "route": "#/settings/preferences?group=appearance",
-      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.appearance", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.appearance", "params": { "group": "appearance" } }
+      "py": { "page": "settings.appearance", "params": {}, "subs": [["settings.preferences.appearance", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "appearance", "location": "settings.preferences.appearance", "params": { "group": "appearance" } }
     },
     {
       "id": "settings-preferences-sound",
@@ -165,8 +165,8 @@
     {
       "id": "settings-preferences-reading",
       "route": "#/settings/preferences?group=reading",
-      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.reading", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.reading", "params": { "group": "reading" } }
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.preferences.reading", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.preferences.reading", "params": { "group": "reading" } }
     },
     {
       "id": "settings-notifications-permission",
@@ -177,14 +177,14 @@
     {
       "id": "settings-notifications-channels",
       "route": "#/settings/notifications?group=channels",
-      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.channels", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.channels", "params": { "group": "channels" } }
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.permission", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.permission", "params": { "group": "permission" } }
     },
     {
       "id": "settings-providers-scan",
       "route": "#/settings/providers?group=scan",
-      "py": { "page": "settings.providers", "params": {}, "subs": [["settings.providers.scan", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "providers", "location": "settings.providers.scan", "params": { "group": "scan" } }
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.preferences.advanced", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.preferences.advanced", "params": { "group": "advanced" } }
     },
     {
       "id": "settings-providers-credentials",
@@ -207,38 +207,38 @@
     {
       "id": "settings-project-run-policy",
       "route": "#/settings/project?group=run-policy",
-      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.run-policy", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "project", "location": "settings.project.run-policy", "params": { "group": "run-policy" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.run-policy", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.run-policy", "params": { "group": "run-policy" } }
     },
     {
       "id": "settings-project-roles",
       "route": "#/settings/roles?group=roles",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.project.roles", "params": { "group": "roles" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.roles", "params": { "group": "roles" } }
     },
     {
       "id": "settings-project-roles-moved",
       "route": "#/settings/project?group=roles",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.project.roles", "params": { "group": "roles" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.roles", "params": { "group": "roles" } }
     },
     {
       "id": "settings-project-diagnosis",
       "route": "#/settings/project?group=diagnosis",
-      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.diagnosis", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "project", "location": "settings.project.diagnosis", "params": { "group": "diagnosis" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.diagnosis", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.diagnosis", "params": { "group": "diagnosis" } }
     },
     {
       "id": "settings-data-lineups",
       "route": "#/settings/roles?group=lineups",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.lineups", "params": { "group": "lineups" } }
     },
     {
       "id": "settings-data-lineups-moved",
       "route": "#/settings/data?group=lineups",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.lineups", "params": { "group": "lineups" } }
     },
     {
       "id": "settings-data-cases",
@@ -261,14 +261,14 @@
     {
       "id": "settings-data-pricing",
       "route": "#/settings/roles?dialog=pricing",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
     },
     {
       "id": "settings-data-pricing-moved",
       "route": "#/settings/data?dialog=pricing",
-      "py": { "page": "settings.roles", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "roles", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
     },
     {
       "id": "run-build-overview",
@@ -544,19 +544,19 @@
       "id": "settings-project-run-policy-unregistered-param",
       "route": "#/settings/project?group=run-policy&foo=1",
       "py": { "error": "Invalid Studio route" },
-      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
     },
     {
       "id": "settings-project-roles-unregistered-param",
       "route": "#/settings/project?group=roles&foo=1",
       "py": { "error": "Invalid Studio route" },
-      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
     },
     {
       "id": "settings-project-diagnosis-unregistered-param",
       "route": "#/settings/project?group=diagnosis&foo=1",
       "py": { "error": "Invalid Studio route" },
-      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
     },
     {
       "id": "settings-data-lineups-unregistered-param",
@@ -867,8 +867,8 @@
     {
       "id": "settings-notifications-engine-alerts",
       "route": "#/settings/notifications?group=engine-alerts",
-      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.engine-alerts", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.engine-alerts", "params": { "group": "engine-alerts" } }
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.permission", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.permission", "params": { "group": "permission" } }
     },
     {
       "id": "settings-notifications-alert-events",
@@ -885,8 +885,8 @@
     {
       "id": "settings-project-worktree-presets",
       "route": "#/settings/project?group=worktree-presets",
-      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.worktree-presets", {}]], "workspace": null },
-      "ts": { "view": "settings", "section": "project", "location": "settings.project.worktree-presets", "params": { "group": "worktree-presets" } }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.worktree-presets", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.worktree-presets", "params": { "group": "worktree-presets" } }
     },
     {
       "id": "settings-data-desktop",
@@ -903,8 +903,122 @@
     {
       "id": "settings-roles",
       "route": "#/settings/roles",
-      "py": { "page": "settings.roles", "params": {}, "subs": [], "workspace": null },
-      "ts": { "view": "settings", "section": "roles" }
+      "py": { "page": "settings.workflow", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow" }
+    },
+    {
+      "id": "settings-appearance",
+      "route": "#/settings/appearance",
+      "py": { "page": "settings.appearance", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "appearance" }
+    },
+    {
+      "id": "settings-personalization",
+      "route": "#/settings/personalization",
+      "py": { "page": "settings.personalization", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization" }
+    },
+    {
+      "id": "settings-workflow",
+      "route": "#/settings/workflow",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow" }
+    },
+    {
+      "id": "settings-preferences-storage-current",
+      "route": "#/settings/preferences?group=storage",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.storage", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.storage", "params": { "group": "storage" } }
+    },
+    {
+      "id": "settings-preferences-appearance-current",
+      "route": "#/settings/appearance?group=appearance",
+      "py": { "page": "settings.appearance", "params": {}, "subs": [["settings.preferences.appearance", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "appearance", "location": "settings.preferences.appearance", "params": { "group": "appearance" } }
+    },
+    {
+      "id": "settings-appearance-motion-current",
+      "route": "#/settings/appearance?group=motion",
+      "py": { "page": "settings.appearance", "params": {}, "subs": [["settings.appearance.motion", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "appearance", "location": "settings.appearance.motion", "params": { "group": "motion" } }
+    },
+    {
+      "id": "settings-assistant-model-current",
+      "route": "#/settings/assistant?group=model",
+      "py": { "page": "settings.assistant", "params": {}, "subs": [["settings.assistant.model", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "assistant", "location": "settings.assistant.model", "params": { "group": "model" } }
+    },
+    {
+      "id": "settings-personalization-instructions-current",
+      "route": "#/settings/personalization?group=instructions",
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.personalization.instructions", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.personalization.instructions", "params": { "group": "instructions" } }
+    },
+    {
+      "id": "settings-preferences-expression-current",
+      "route": "#/settings/personalization?group=expression",
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.preferences.expression", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.preferences.expression", "params": { "group": "expression" } }
+    },
+    {
+      "id": "settings-preferences-reading-current",
+      "route": "#/settings/personalization?group=reading",
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.preferences.reading", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.preferences.reading", "params": { "group": "reading" } }
+    },
+    {
+      "id": "settings-personalization-memory-current",
+      "route": "#/settings/personalization?group=memory",
+      "py": { "page": "settings.personalization", "params": {}, "subs": [["settings.personalization.memory", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "personalization", "location": "settings.personalization.memory", "params": { "group": "memory" } }
+    },
+    {
+      "id": "settings-project-roles-current",
+      "route": "#/settings/workflow?group=roles",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.roles", "params": { "group": "roles" } }
+    },
+    {
+      "id": "settings-workflow-automatic-current",
+      "route": "#/settings/workflow?group=automatic",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.workflow.automatic", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.workflow.automatic", "params": { "group": "automatic" } }
+    },
+    {
+      "id": "settings-data-lineups-current",
+      "route": "#/settings/workflow?group=lineups",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+    },
+    {
+      "id": "settings-project-run-policy-current",
+      "route": "#/settings/workflow?group=run-policy",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.run-policy", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.run-policy", "params": { "group": "run-policy" } }
+    },
+    {
+      "id": "settings-workflow-limits-current",
+      "route": "#/settings/workflow?group=limits",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.workflow.limits", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.workflow.limits", "params": { "group": "limits" } }
+    },
+    {
+      "id": "settings-data-pricing-current",
+      "route": "#/settings/workflow?dialog=pricing",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+    },
+    {
+      "id": "settings-project-diagnosis-current",
+      "route": "#/settings/workflow?group=diagnosis",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.diagnosis", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.diagnosis", "params": { "group": "diagnosis" } }
+    },
+    {
+      "id": "settings-project-worktree-presets-current",
+      "route": "#/settings/workflow?group=worktree-presets",
+      "py": { "page": "settings.workflow", "params": {}, "subs": [["settings.project.worktree-presets", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "workflow", "location": "settings.project.worktree-presets", "params": { "group": "worktree-presets" } }
     }
   ]
 }

@@ -27,7 +27,6 @@
 }
 .settings-header h2 { font-size: var(--fs-stage); font-weight: var(--fw-strong); }
 .settings-centre nav, .settings-nav-group { display: flex; flex-direction: column; gap: 0.25rem; }
-.settings-nav-group__title { padding: 0.25rem 0.5rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 .settings-centre nav {
   grid-row: 2 / -1;
   gap: 1rem;
@@ -74,6 +73,9 @@
 }
 .settings-centre nav button:not([class]):not([role='radio']) { border-color: transparent; background: transparent; border-radius: 0.5rem; text-align: start; }
 .settings-centre nav button:not([class]):not([role='radio']):hover { background: var(--muted); }
+.settings-centre .settings-nav-group button:not([class]):not([role='radio']) { display: flex; align-items: center; gap: 0.625rem; min-height: 2rem; }
+.settings-nav-group svg { flex: none; color: var(--muted-foreground); }
+.settings-nav-group [aria-current='page'] svg { color: inherit; }
 .settings-centre :is(nav, .settings-content) button:is([aria-current='page'], [aria-pressed='true'], [aria-checked='true']):not([class]):not([role='radio']) {
   background: var(--selected-bg);
   border-color: var(--selected-border);
@@ -249,10 +251,39 @@
 .settings-details > .settings-item { margin-inline: -1rem; }
 .settings-placeholder { padding: 0.75rem 1rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 
+.settings-path { display: block; margin-top: 0.25rem; color: var(--text-strong); font-size: var(--fs-meta); }
+.settings-content [data-font] { width: 12.5rem; }
+.settings-font-sample { display: block; margin-top: 0.25rem; color: var(--text-strong); font-size: var(--fs-title); }
+[data-font-sample='code'] { font-family: var(--font-mono); font-size: var(--fs-body); }
+/* Options that belong to the switch above them. */
+.settings-card > [role='group'] { border-top: 1px solid var(--border); }
+.settings-subrows { border-top: 1px solid var(--border); padding-inline-start: 1.25rem; }
+.settings-choice { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+.settings-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0.5rem; }
+.settings-choices__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+.settings-choices__option:has(input:checked) { border-color: var(--selected-border); background: var(--selected-bg); }
+.settings-choices__option:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.settings-choices__option input { flex: none; margin-top: 0.1875rem; accent-color: var(--primary); }
+.settings-choices__option small, .settings-preview small { display: block; color: var(--muted-foreground); font-size: var(--fs-meta); }
+.settings-preview { display: grid; gap: 0.375rem; margin: 0; padding: 0.75rem; border: 1px dashed var(--border-strong); border-radius: 0.5rem; color: var(--text-strong); font-size: var(--fs-body); line-height: 1.6; }
+.settings-preview figcaption { color: var(--muted-foreground); font-size: var(--fs-meta); }
+.settings-preview :is(p, ul) { margin: 0; }
+.settings-preview ul { padding-inline-start: 1.25rem; list-style: disc; }
+
 @media (max-width: 40rem) {
   .settings-shell { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 90dvh; }
   .settings-nav-group { flex-direction: row; flex-wrap: wrap; }
-  .settings-nav-group__title { flex-basis: 100%; padding-block: 0; }
   .settings-centre nav { grid-row: auto; gap: 0.5rem; max-height: 40dvh; border-inline-end: 0; border-bottom: 1px solid var(--border); }
   .settings-savebar { grid-column: 1; padding-inline: 0.75rem; }
   .settings-savebar p { flex-basis: 100%; }

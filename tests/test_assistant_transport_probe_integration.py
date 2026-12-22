@@ -222,7 +222,8 @@ model = "workspace-model@low"
         self.assertEqual(result["source"], "fixture_http")
         self.assertEqual(
             [provider["name"] for provider in result["providers"]],
-            ["fixture_http", "openai_http", "gemini_http", "opencode_http"],
+            # The custom provider stays set up while another one is selected.
+            ["custom", "fixture_http", "openai_http", "gemini_http", "opencode_http"],
         )
         providers_by_name = {provider["name"]: provider for provider in result["providers"]}
         self.assertTrue(providers_by_name["fixture_http"]["configured"])

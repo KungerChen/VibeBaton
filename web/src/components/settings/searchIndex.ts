@@ -2,47 +2,43 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { SettingsSection } from '../../lib/hashRoute';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
-
-/** One setting the user can look for: its name on screen and where it sits. */
-export interface SettingsEntry {
-  id: string;
-  section: SettingsSection;
-  query: Readonly<Record<string, string>>;
-  label: Readonly<Record<Locale, string>>;
-  where: Readonly<Record<Locale, string>>;
-}
+import { SETTINGS_COPY } from './copy';
+import type { SettingsEntry } from './settingsEntry';
 
 /** Names come from the same messages the settings pages show, so search never drifts from the screen. */
 const NAMES: Readonly<Record<string, (locale: Locale) => readonly string[]>> = {
-  'settings.preferences.appearance': (l) => { const s = MESSAGES[l].settings; return [s.theme, s.language, s.motion]; },
-  'settings.preferences.expression': (l) => { const s = MESSAGES[l].settings.expression; return [s.title, s.tone.title, s.clarity.title, s.structure.title]; },
-  'settings.preferences.sound': (l) => { const h = MESSAGES[l].header; return [h.soundTitle, h.soundVolumeLabel]; },
-  'settings.preferences.reading': (l) => [MESSAGES[l].guided.brainstorm.typewriter, MESSAGES[l].settings.lens],
-  'settings.providers.tools': (l) => [MESSAGES[l].guided.setup.aiTools, MESSAGES[l].guided.setup.syncModels],
-  'settings.providers.credentials': (l) => [MESSAGES[l].credentials.title, ...Object.values(MESSAGES[l].credentials.keyLabels)],
-  'settings.providers.scan': (l) => [MESSAGES[l].settings.cliScanCache.label, MESSAGES[l].settings.ptyQuota.label],
-  'settings.assistant': (l) => { const s = ASSISTANT_STRINGS[l].settings; return [s.connection, s.showThinking, s.advanced, s.usage]; },
-  'settings.assistant.persona': (l) => { const p = ASSISTANT_STRINGS[l].persona; return [p.title, p.name, p.avatar, p.personality]; },
+  'settings.preferences.storage': (l) => { const s = SETTINGS_COPY[l].storage; return [s.project, s.data]; },
+  'settings.preferences.sound': (l) => [MESSAGES[l].settings.language, MESSAGES[l].header.soundTitle],
+  'settings.preferences.appearance': (l) => { const f = SETTINGS_COPY[l].fonts; return [MESSAGES[l].settings.theme, f.ui, f.code, f.size]; },
+  'settings.appearance.motion': (l) => { const m = SETTINGS_COPY[l].motion; return [m.motion, m.typing]; },
+  'settings.providers.tools': (l) => [SETTINGS_COPY[l].providers.connected, MESSAGES[l].guided.setup.syncModels],
+  'settings.providers.credentials': (l) => { const p = SETTINGS_COPY[l].providers; return [p.available, p.custom, ...Object.values(MESSAGES[l].credentials.keyLabels)]; },
+  'settings.assistant.model': (l) => [SETTINGS_COPY[l].model.label],
+  'settings.assistant.persona': (l) => { const p = SETTINGS_COPY[l].persona; return [p.title, ASSISTANT_STRINGS[l].persona.name, p.style, ...Object.values(p.traits)]; },
+  'settings.assistant': (l) => { const s = ASSISTANT_STRINGS[l].settings; return [s.showThinking, s.advanced, s.usage]; },
+  'settings.personalization.instructions': (l) => { const i = SETTINGS_COPY[l].instructions; return [i.title, i.callMe, i.about, i.text]; },
+  'settings.preferences.expression': (l) => [SETTINGS_COPY[l].signoff.title],
+  'settings.preferences.reading': (l) => [MESSAGES[l].settings.lens],
+  'settings.personalization.memory': (l) => { const m = SETTINGS_COPY[l].memory; return [m.use, m.manage]; },
+  'settings.project.roles': (l) => [MESSAGES[l].settings.layout.rolesAndModels],
+  'settings.workflow.automatic': (l) => [SETTINGS_COPY[l].workflow.budget, MESSAGES[l].settings.layout.autoTeam],
+  'settings.data.lineups': (l) => [MESSAGES[l].guided.setup.savedProfilesTitle],
+  'settings.project.run-policy': (l) => {
+    const m = MESSAGES[l];
+    return [m.approvalPolicy.projectTitle, m.unattended.title, m.unattended.confirmNodeBudget, m.unattended.useRecommended];
+  },
+  'settings.workflow.limits': (l) => [MESSAGES[l].guided.limits.title],
+  'settings.data.pricing': (l) => [MESSAGES[l].settings.layout.pricing],
+  'settings.project.diagnosis': (l) => [MESSAGES[l].settings.layout.diagnosis],
+  'settings.project.worktree-presets': (l) => { const w = MESSAGES[l].projectDefaults.worktreePresets; return [w.title, w.sharedDirsLabel, w.copyFilesLabel]; },
+  'settings.notifications.alert-events': (l) => { const n = SETTINGS_COPY[l].notify; return [n.events, n.approval, n.ready, n.failed, n.paused]; },
+  'settings.notifications.permission': (l) => { const n = SETTINGS_COPY[l].notify; return [n.browser, n.background]; },
+  'settings.notifications.quiet-hours': (l) => [SETTINGS_COPY[l].notify.dndSwitch],
   'settings.remote': (l) => { const r = MESSAGES[l].guided.remoteAccess; return [r.groupTitle, r.enableLabel, r.plaintextLanLabel, r.remoteFinalizeLabel]; },
   'settings.data.desktop': (l) => { const d = MESSAGES[l].settings.desktop; return [d.showConsoleLabel, d.restartLabel]; },
   'settings.data.cases': (l) => [MESSAGES[l].settings.cases],
-  'settings.preferences.advanced': (l) => [MESSAGES[l].settings.regression.label],
+  'settings.preferences.advanced': (l) => { const s = MESSAGES[l].settings; return [SETTINGS_COPY[l].experiments.title, s.cliScanCache.label, s.ptyQuota.label, s.regression.label]; },
   'settings.data.about': (l) => [MESSAGES[l].settings.version, MESSAGES[l].settings.workspace],
-  'settings.project.run-policy': (l) => {
-    const m = MESSAGES[l];
-    return [m.projectDefaults.budget, m.unattended.title, m.unattended.confirmNodeBudget, m.unattended.useRecommended,
-      m.approvalPolicy.projectTitle, m.guided.limits.title];
-  },
-  'settings.project.diagnosis': (l) => [MESSAGES[l].settings.layout.diagnosis],
-  'settings.project.worktree-presets': (l) => { const w = MESSAGES[l].projectDefaults.worktreePresets; return [w.title, w.sharedDirsLabel, w.copyFilesLabel]; },
-  'settings.project.roles': (l) => [MESSAGES[l].settings.layout.rolesAndModels],
-  'settings.data.lineups': (l) => [MESSAGES[l].guided.setup.savedProfilesTitle, MESSAGES[l].settings.layout.autoTeam],
-  'settings.data.pricing': (l) => [MESSAGES[l].settings.layout.pricing],
-  'settings.notifications.permission': (l) => [MESSAGES[l].settings.layout.browserNotifications],
-  'settings.notifications.engine-alerts': (l) => { const s = MESSAGES[l].settings; return [s.prefsEnabled, s.prefsDesktopToast, s.prefsTerminalBell]; },
-  'settings.notifications.alert-events': (l) => { const s = MESSAGES[l].settings; return [s.prefsEvents, s.prefsWaitingHuman, s.prefsFinalGate, s.prefsFailed, s.prefsPaused]; },
-  'settings.notifications.quiet-hours': (l) => { const s = MESSAGES[l].settings; return [s.quietHoursTitle, s.quietHoursTimezone]; },
-  'settings.notifications.channels': (l) => [MESSAGES[l].settings.projectChannels],
 };
 
 export const SETTINGS_ENTRIES: readonly SettingsEntry[] = STUDIO_LOCATIONS.flatMap((location) => {
@@ -58,21 +54,6 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = STUDIO_LOCATIONS.flatM
     where: { en: page.label_en, zh: page.label_zh },
   }));
 });
-
-let picked: SettingsEntry | null = null;
-
-/** Remember the chosen result, so the page it opens can point at that one row. */
-export function pickSetting(entry: SettingsEntry): void {
-  picked = entry;
-}
-
-/** The names of the row chosen under this location, handed out once. */
-export function takePickedNames(locationId: string): readonly string[] {
-  if (!picked || picked.id.slice(0, picked.id.lastIndexOf('.')) !== locationId) return [];
-  const names = Object.values(picked.label);
-  picked = null;
-  return names;
-}
 
 export function searchSettings(query: string): SettingsEntry[] {
   const text = query.trim().toLowerCase();

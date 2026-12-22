@@ -1,3 +1,4 @@
+import { SETTINGS_COPY } from './copy';
 import { act, createElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { APPROVAL_GATES } from '../../policy/approvalPolicy';
@@ -266,7 +267,7 @@ describe('budget choice', () => {
   async function openBudget() {
     const mounted = await mountProjectDefaults();
     const group = () => collectElements(mounted.container, (el) => el.attributes.role === 'radiogroup'
-      && el.attributes['aria-label'] === MESSAGES.en.projectDefaults.budget)[0];
+      && el.attributes['aria-label'] === SETTINGS_COPY.en.workflow.budget)[0];
     const checked = () => collectElements(group(), (el) => el.attributes['aria-checked'] === 'true')[0].textContent;
     const options = () => collectElements(group(), (el) => el.attributes.role === 'radio');
     const press = async (key: string) => {

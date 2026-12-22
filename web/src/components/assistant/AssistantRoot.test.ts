@@ -1271,7 +1271,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test.each(['before', 'after'] as const)('keeps the assistant and manual limit edits when saving %s the refresh', async (saveTiming) => {
-    const { render, launcher, click, find } = setup('#/settings/project');
+    const { render, launcher, click, find } = setup('#/settings/workflow');
     loadedWorkspace = FIRST_WORKSPACE;
     const baseline = { max_invocations: 25, max_model_minutes: 0, max_reported_cost_usd: 5 };
     let limits = { ...baseline };
@@ -1308,6 +1308,8 @@ describe('AssistantRoot integration', () => {
     vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
     await act(async () => { assistantStore.newConversation(); });
     await render(createElement(App));
+    // The settings pages load on demand.
+    await act(async () => { await import('../settings/SettingsCentre'); });
     const calls = (path: string) => fetch.mock.calls.filter(([url]) => url === path);
     const field = (key: string) => find(`[data-limit-field="${key}"]`);
     const minutes = field('max_model_minutes');

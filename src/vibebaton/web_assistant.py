@@ -58,20 +58,23 @@ def _apply_settings(config: AssistantConfig, body: dict[str, object]) -> Assista
         if not isinstance(body["show_thinking"], bool):
             raise _BadRequest("show_thinking must be a boolean")
         document["show_thinking"] = body["show_thinking"]
-    for section in ("cli", "api", "advanced"):
+    for section in ("cli", "api", "custom", "advanced"):
         if section in body:
             edits = body[section]
             if not isinstance(edits, dict):
                 raise _BadRequest(f"{section} must be a JSON object")
             document[section] = {**asdict(getattr(config, section)), **edits}
+            # An address sent with the selection itself also belongs to the saved endpoint.
+            if section == "api" and document["api"]["source"] == "custom":
+                document["custom"] = {**asdict(config.custom), **{k: edits[k] for k in ("base_url", "headers") if k in edits}}
     return AssistantConfig.from_dict(document)
 
 
 def _reject_key_in_settings(config: AssistantConfig, *keys: str | None) -> None:
     from .web_server import _BadRequest
 
-    api, cli = config.api, config.cli
-    texts = (api.source, api.base_url, api.model, api.effort or "", *api.headers, *api.headers.values(),
+    api, cli, custom = config.api, config.cli, config.custom
+    texts = (custom.base_url, *custom.headers, *custom.headers.values(), *custom.models, api.source, api.base_url, api.model, api.effort or "", *api.headers, *api.headers.values(),
              cli.provider, cli.model, cli.effort or "")
     if any(key and key in text for key in keys for text in texts):
         raise _BadRequest("Enter the credential in api_key only")
@@ -265,10 +268,11 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
     from .web_server import _BadRequest, _model_catalog_cache_path
 
     with server.config_lock:
-        api = assistant_config.load(server.assistant_config_path).api
+        assistant = assistant_config.load(server.assistant_config_path)
+        api, custom = assistant.api, assistant.custom
         config = server.loader.current
         repo_root, generation = server.repo_path, server.workspace_generation
-        key = resolve_http_api_key(CUSTOM_API_PROVIDER, server.credentials_path) if api.source == "custom" else None
+        key = resolve_http_api_key(CUSTOM_API_PROVIDER, server.credentials_path) if custom.base_url else None
 
     from . import opencode_api, studio_settings
 
@@ -339,9 +343,9 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
     models = providers.get(api.source)
     models_error = ""
     models_status = 200
-    if api.source == "custom" and api.base_url.strip():
+    if custom.base_url.strip():
         try:
-            models = _custom_models(api, key)
+            models = _custom_models(ApiConfig(base_url=custom.base_url, headers=custom.headers), key)
         except _BadRequest as exc:
             # A malformed saved address cannot list models, but the local CLI
             # and workspace provider choices must stay available.
@@ -354,6 +358,13 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
             models = None
             models_error = exc.reason
             models_status = 502
+        listed = models or [ModelOption(id=name, label=name, efforts=[]) for name in custom.models]
+        provider_options.insert(0, {"name": "custom", "base_url": custom.base_url, "models": listed, "configured": True,
+                                    **({"error": models_error} if models_error else {})})
+        # Another selected provider still works when this service does not answer.
+        models = listed if api.source == "custom" else providers.get(api.source)
+        if api.source != "custom" or listed:
+            models_error, models_status = "", 200
 
     body: dict[str, object] = {
         "workspace": {"path": str(repo_root), "generation": generation},

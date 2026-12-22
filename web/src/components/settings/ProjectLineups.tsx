@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Switch } from '../ui/switch';
 import { ApiError, type BatonApiClient, type LineupProfilesResponse, type SavedLineupProfile } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { SETTINGS_COPY } from './copy';
 import { ScopeBadge } from './ScopeBadge';
 import { SceneModeSettings } from './SceneModeSettings';
 import { SettingsGroup, SettingsLoadState, SettingsRow, useMounted } from './SettingsLayout';
@@ -17,11 +18,11 @@ interface DeletedLineup {
   wasLastUsed: boolean;
 }
 
-export function ProjectLineups({ client, draft, onSaved, onToast }: {
-  client: BatonApiClient; draft: LineupDraft | null; onSaved?(): void;
+export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
+  client: BatonApiClient; budget?: ReactNode; draft: LineupDraft | null; onSaved?(): void;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
 }) {
-  const { messages: { settings, guided: { setup, m3 } } } = useI18n();
+  const { locale, messages: { settings, guided: { setup, m3 } } } = useI18n();
   const project = readProjectCache(client);
   const [lineups, setLineups] = useState(() => project.lineupProfiles);
   const { profiles, last_used: lastUsed } = lineups ?? {};
@@ -135,7 +136,16 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
 
   const panelAutoTeam = lastUsed?.panel_auto_team !== false;
 
-  return <SettingsGroup id="settings-lineups" title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
+  return <><SettingsGroup id="settings-automatic" title={SETTINGS_COPY[locale].workflow.automatic} scope="project">
+    {budget}
+    {lineups && <SettingsRow label={settings.layout.autoTeam}
+      description={hasLastUsedLineup ? settings.layout.autoTeamHelp : m3.lineup.firstUse.autoTeamHint}>
+      <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
+        checked={panelAutoTeam} disabled={busy || !hasLastUsedLineup} onCheckedChange={(on) => void toggleAutoTeam(on)} />
+    </SettingsRow>}
+    <SceneModeSettings client={client} onSaved={onSaved} onToast={onToast} describedBy={scopeId} />
+  </SettingsGroup>
+  <SettingsGroup id="settings-lineups" title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
     {!lineups && <SettingsLoadState failed={loadFailed} onRetry={() => setAttempt((count) => count + 1)} />}
     {lineups && rows.length === 0 && <p className="settings-placeholder">{settings.noProfiles}</p>}
     {rows.map(({ profile, deleted: item }, index) => item
@@ -151,12 +161,6 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
       <Input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" variant="outline" aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</Button>
     </form>
-    {lineups && <SettingsRow label={settings.layout.autoTeam}
-      description={hasLastUsedLineup ? settings.layout.autoTeamHelp : m3.lineup.firstUse.autoTeamHint}>
-      <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
-        checked={panelAutoTeam} disabled={busy || !hasLastUsedLineup} onCheckedChange={(on) => void toggleAutoTeam(on)} />
-    </SettingsRow>}
-    <SceneModeSettings client={client} onSaved={onSaved} onToast={onToast} describedBy={scopeId} />
     {failed && <p className="settings-placeholder" role="alert">{failed}</p>}
-  </SettingsGroup>;
+  </SettingsGroup></>;
 }

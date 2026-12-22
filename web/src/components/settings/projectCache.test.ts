@@ -65,7 +65,7 @@ function setup() {
     editable_venv_warnings: [],
   });
   const settings: SettingsCentreProps = {
-    section: 'project', client, mode: 'local', permission: 'default', lineup: null,
+    section: 'workflow', client, mode: 'local', permission: 'default', lineup: null,
     pricingWrite: { current: null }, onToast: vi.fn(), onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
   const render = (section?: SettingsCentreProps['section']) => act(async () => root!.render(
@@ -96,22 +96,22 @@ test('opening Preferences warms all four resources and Project paints from cache
     expect(request).toHaveBeenCalledOnce();
   }
   fixture.refreshPending();
-  await fixture.render('project');
+  await fixture.render('workflow');
   const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => fixture.find((element) =>
     element.attributes.role === 'radio'
     && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
   budgetOption('balanced');
   const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
-  await fixture.render('roles');
+  await fixture.render('workflow');
   expect(fixture.container.textContent).toContain('First lineup');
   await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
 
   await fixture.render();
-  await fixture.render('project');
+  await fixture.render('workflow');
   fixture.find((element) => element.attributes['data-limit-field'] === 'max_invocations');
-  await fixture.render('roles');
+  await fixture.render('workflow');
   expect(fixture.container.textContent).toContain('First lineup');
   await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
@@ -126,12 +126,12 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   vi.spyOn(client, 'saveCustomPricing').mockResolvedValue({
     ...pricing, models: [{ ...pricing.models[0], model: 'saved-price-model', source: 'custom' }],
   });
-  await render('project');
+  await render('workflow');
   await render();
   refreshPending();
   let deliverOldConfig!: (value: RolesConfigResponse) => void;
   config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
-  await render('project');
+  await render('workflow');
 
   const trigger = (element: TestElement, handler: string, event?: unknown) => act(async () => {
     (propsOf(element)[handler] as (event?: unknown) => void)(event);
@@ -149,7 +149,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   await act(async () => deliverOldConfig(initial));
   expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
   config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
-  await render('roles');
+  await render('workflow');
   const provider = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'provider');
   let roleForm = provider.parentNode;
   while (roleForm && (roleForm as TestElement).tagName !== 'FORM') roleForm = roleForm.parentNode;
@@ -175,10 +175,10 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
 
   refreshPending();
   await render();
-  await render('project');
+  await render('workflow');
   expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
   expect(propsOf(find((element) => element.attributes['data-limit-field'] === 'max_invocations')).value).toBe('27');
-  await render('roles');
+  await render('workflow');
   expect(container.textContent).toContain('saved-role-model');
   expect(container.textContent).toContain('Saved lineup');
   await openPricing();
@@ -199,7 +199,7 @@ test('saving the approval policy posts the gates and retains the saved policy af
   refreshPending();
   let deliverOldConfig!: (value: RolesConfigResponse) => void;
   config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
-  await render('project');
+  await render('workflow');
 
   const signOff = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
   expect(propsOf(signOff()).checked).toBe(false);
@@ -214,7 +214,7 @@ test('saving the approval policy posts the gates and retains the saved policy af
   await act(async () => deliverOldConfig(initial));
   expect(readProjectCache(client).rolesConfig).toEqual({ ...initial, policies: saved.policies });
   await render();
-  await render('project');
+  await render('workflow');
   expect(propsOf(signOff()).checked).toBe(true);
   const policyStatus = find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(copy.presets.custom);
@@ -246,7 +246,7 @@ test('revalidating a cached form in another workspace drops the old project edit
 
   let finishRead!: (value: RolesConfigResponse) => void;
   config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
-  await render('project');
+  await render('workflow');
   const limit = () => find((element) => element.attributes['data-limit-field'] === 'max_invocations');
   const gate = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
   const effort = () => find((element) => element.tagName === 'SELECT' && propsOf(element).name === 'effort');
@@ -266,8 +266,9 @@ test('revalidating a cached form in another workspace drops the old project edit
   expect(propsOf(limit()).value).toBe('10');
   expect(propsOf(gate()).checked).toBe(false);
 
+  await render('preferences');
   config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
-  await render('roles');
+  await render('workflow');
   await trigger(effort(), { value: 'high' });
   expect(propsOf(effort()).value).toBe('high');
   await act(async () => finishRead(alpha));
@@ -280,7 +281,7 @@ test('the first pricing paint bounds price rows while pagination and search reac
     ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
   }));
   prices.mockResolvedValue({ ...pricing, models });
-  await render('roles');
+  await render('workflow');
   await openPricing();
 
   const rows = () => collectElements(container, (element) => element.tagName === 'TH' && element.attributes.scope === 'row');

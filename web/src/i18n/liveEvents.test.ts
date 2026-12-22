@@ -237,10 +237,10 @@ describe('human_attention_required', () => {
   });
 
   test.each([
-    ['waiting_human', 'Human decision · Human decision required', '人工裁决 · 等待人工裁决'],
-    ['ready_for_final_gate', 'Final gate · Ready for final gate', '验收 · 等待验收'],
+    ['waiting_human', 'Human decision · Approval needed', '人工裁决 · 等待审批'],
+    ['ready_for_final_gate', 'Final gate · Ready to merge', '验收 · 等待合并'],
     ['failed', 'Failed · Run failed', '失败 · 运行失败'],
-    ['paused', 'Paused · Run paused', '暂停 · 运行已暂停'],
+    ['paused', 'Paused · Run paused', '暂停 · 运行暂停'],
     ['long_cooldown', 'Quota cooldown · Provider quota cooldown', '配额冷却 · 服务商配额冷却中'],
   ])('uses localized fallback copy for %s', (category, en, zh) => {
     const payload = { category, title: ' ' };

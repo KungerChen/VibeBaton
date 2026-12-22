@@ -12,7 +12,7 @@
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-strong: 600;
-  --font-mono: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
+  --font-mono: var(--font-code, ui-monospace), ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-press: 140ms;
   --dur-menu: 200ms;
@@ -104,7 +104,7 @@
   --edge-escalate-active: var(--status-progress);
   --edge-escalate-traversed: var(--border-strong);
 
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  font-family: var(--font-ui, 'Segoe UI Variable Text'), 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   color: var(--foreground);
   background-color: var(--background);
   color-scheme: light;

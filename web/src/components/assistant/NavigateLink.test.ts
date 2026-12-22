@@ -141,8 +141,8 @@ test('cancels the countdown and keeps the same link available after reopening', 
 });
 
 test.each([
-  { route: '#/settings/roles?dialog=pricing', label: 'Model pricing' },
-  { route: '#/settings/roles?dialog=pricing', label: 'Model pricing', navigate_now: true, navigate_now_ignored: 'dialog' as const },
+  { route: '#/settings/workflow?dialog=pricing', label: 'Model pricing' },
+  { route: '#/settings/workflow?dialog=pricing', label: 'Model pricing', navigate_now: true, navigate_now_ignored: 'dialog' as const },
   { route: '#/blueprint?overlay=briefing', label: 'Morning briefing', navigate_now: true },
 ])('renders dialog address $route as a link without a countdown', async (payload) => {
   const navigate = await streamedLink(payload);

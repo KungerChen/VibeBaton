@@ -296,7 +296,7 @@ class AssistantProfileTests(unittest.TestCase):
         self.assertFalse(self.local.exists())
         self.local.mkdir()
         for bad in (b"{", b"\xff", b"[]", b'{"name":"x"}',
-                    json.dumps({**asdict(DEFAULT_PROFILE()), "personality": "x" * 301}).encode()):
+                    json.dumps({**DEFAULT_PROFILE().to_dict(), "personality": "x" * 301}).encode()):
             with self.subTest(raw=bad):
                 self.profile_path.write_bytes(bad)
                 self.assertEqual(load_profile(self.profile_path, "zh"), DEFAULT_PROFILE("zh"))
@@ -319,7 +319,7 @@ class AssistantProfileTests(unittest.TestCase):
                 self.assertEqual(profile.personality, "温" * 300)
 
     def test_profile_rejects_invalid_names_avatar_values_and_personalities(self) -> None:
-        valid = asdict(DEFAULT_PROFILE())
+        valid = DEFAULT_PROFILE().to_dict()
         cases = {
             "name": ("", " " * 4, "a" * 25, "\nName", "Name\t", "Name\u202e", "Name\u2028"),
             "avatar": ("unknown", {"kind": "initials", "value": "ABC"}, {"kind": "initials", "value": "A\0"},
@@ -344,7 +344,7 @@ class AssistantProfileTests(unittest.TestCase):
             self.assertEqual(destination, self.profile_path)
             self.assertEqual(temporary.parent, destination.parent)
             self.assertEqual(destination.read_bytes(), previous)
-            self.assertEqual(json.loads(temporary.read_bytes()), asdict(custom))
+            self.assertEqual(json.loads(temporary.read_bytes()), custom.to_dict())
             real_replace(temporary, destination)
 
         with patch.object(os, "replace", side_effect=check_replace) as replace:

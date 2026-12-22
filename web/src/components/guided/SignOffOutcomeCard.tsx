@@ -86,7 +86,7 @@ export function SignOffOutcomeCard({ outcome, evidenceStatus, criteriaNote, tran
     data-outcome-structure={structure} data-expanded={expanded} data-overflow={overflow} aria-labelledby={heading}>
     <header className="guided-sign-off__outcome-header">
       <h3 id={heading}>{copy.title}</h3>
-      <a className="guided-sign-off__report" href={formatRoute({ view: 'settings', section: 'preferences' })}
+      <a className="guided-sign-off__report" href={formatRoute({ view: 'settings', section: 'personalization' })}
         onClick={(event) => {
           if (!onOpenPreferences || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();

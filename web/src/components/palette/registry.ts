@@ -6,7 +6,7 @@ import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
 import { stepFromRun } from '../guided/GuidedWorkbench';
-import { pickSetting, SETTINGS_ENTRIES } from '../settings/searchIndex';
+import { pickSetting, type SettingsEntry } from '../settings/settingsEntry';
 
 export const PALETTE_LIST_CAP = 8;
 export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms'] as const;
@@ -31,10 +31,11 @@ export const PALETTE_LOCATION_IDS: Record<CommandId, string | null> = {
   'settings.notifications': 'settings.notifications',
   'settings.providers': 'settings.providers',
   'settings.assistant': 'settings.assistant',
-  'settings.project': 'settings.project',
+  'settings.appearance': 'settings.appearance',
+  'settings.personalization': 'settings.personalization',
   'settings.data': 'settings.data',
   'settings.remote': 'settings.remote',
-  'settings.roles': 'settings.roles',
+  'settings.workflow': 'settings.workflow',
   'dock.timeline': null,
   'dock.terminal': null,
   'dock.gates': null,
@@ -63,6 +64,8 @@ export interface PaletteContext {
   recentRuns?: readonly PaletteRunItem[];
   inboxItems?: readonly PaletteInboxItem[];
   dockMounted: boolean;
+  /** Single settings, once their index has loaded. */
+  settings?: readonly SettingsEntry[];
 }
 
 export interface PaletteHandlers {
@@ -154,14 +157,15 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     available: ({ inLab }) => inLab,
     run: (_, { backToWorkbench }) => backToWorkbench(),
   },
-  settingsCommand('preferences', ['personal', 'device', '设备']),
+  settingsCommand('preferences', ['general', 'language', '偏好', '语言']),
   settingsCommand('notifications', ['alerts', '提醒']),
-  settingsCommand('providers', ['tools', 'models', '模型']),
+  settingsCommand('providers', ['tools', 'keys', 'models', '供应商', '密钥', '模型']),
   settingsCommand('assistant', ['assistant', 'persona', '助手', '人设']),
-  settingsCommand('project', ['configuration', 'defaults', '默认配置']),
-  settingsCommand('data', ['cases', 'version', '案例', '版本']),
+  settingsCommand('appearance', ['theme', 'font', '主题', '字体']),
+  settingsCommand('personalization', ['memory', 'instructions', '记忆', '指令']),
+  settingsCommand('data', ['cases', 'version', 'experiments', '案例', '版本', '实验']),
   settingsCommand('remote', ['mobile', 'pairing', 'LAN', '配对', '局域网']),
-  settingsCommand('roles', ['lineup', 'pricing', 'models', '模型', '单价']),
+  settingsCommand('workflow', ['lineup', 'pricing', 'approvals', 'limits', '阵容', '角色', '审批', '单价']),
   dockCommand('timeline', ['events', 'history', '事件']),
   dockCommand('terminal', ['console', 'output', '输出']),
   dockCommand('gates', ['checks', 'receipts', '回执']),
@@ -199,7 +203,7 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     shortcut: typeof def.shortcut === 'function' ? def.shortcut() : def.shortcut,
     run: () => def.run(context, handlers),
   }));
-  for (const entry of SETTINGS_ENTRIES) {
+  for (const entry of context.settings ?? []) {
     commands.push({
       id: `setting.${entry.id}`,
       group: 'settings',

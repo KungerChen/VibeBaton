@@ -24,7 +24,7 @@ function Field({ save, inline, blocked }: { save(value: string): Promise<boolean
   return <><input value={value} onChange={(event) => setValue(event.target.value)} />{!shared && <button type="button">own save</button>}</>;
 }
 
-function Page({ section = 'project', ...field }: { section?: SettingsSection } & Parameters<typeof Field>[0]) {
+function Page({ section = 'workflow', ...field }: { section?: SettingsSection } & Parameters<typeof Field>[0]) {
   const state = useSettingsDrafts(section);
   return <><SettingsDraftsProvider value={state.drafts}><Field {...field} /></SettingsDraftsProvider><SettingsSaveBar state={state} /></>;
 }
@@ -68,7 +68,7 @@ test('leaving with unsaved edits is held until the user saves, drops or stays', 
   const { type, bar, click, button, leave, input } = await open({ save });
   await type('new');
   // Landing on another group of the same page loses nothing.
-  expect((await leave({ view: 'settings', section: 'project' })).held).toBe(false);
+  expect((await leave({ view: 'settings', section: 'workflow' })).held).toBe(false);
 
   const first = await leave({ view: 'settings', section: 'data' });
   expect(first.held).toBe(true);

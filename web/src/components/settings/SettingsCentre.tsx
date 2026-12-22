@@ -7,20 +7,21 @@ import { assistantStore } from '../assistant/assistantStore';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { SettingsCentreOverlay } from './SettingsCentre.overlay';
-import { takePickedNames } from './searchIndex';
+import { takePickedNames } from './settingsEntry';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
-import { Preferences } from './Preferences';
-import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
 import { RemoteAccessSettings } from './RemoteAccessSettings';
 import { ProjectLineups } from './ProjectLineups';
 import { ModelPricingGroup } from './ModelPricingGroup';
 import { Notifications } from './Notifications';
 import { DiagnosisDefaults } from './DiagnosisDefaults';
 import { WorktreePresetsSettings } from './WorktreePresetsSettings';
+import { CustomProvider, useCustomProvider } from './CustomProvider';
+import { General } from './General';
+import { Personalization } from './Personalization';
+import { ProjectDefaults } from './ProjectDefaults';
 import { DataSection } from './DataSection';
+import { Appearance } from './Appearance';
 import { AssistantSettings } from './AssistantSettings';
-import { CliScanCacheSetting } from './CliScanCacheSetting';
-import { CredentialSettings } from './CredentialSettings';
 import { OpenCodeApiSettings } from './OpenCodeApiSettings';
 import { invalidateProjectModelCatalog } from './projectCache';
 
@@ -58,7 +59,7 @@ function namedRow(scope: Element, names: readonly string[]): Element | undefined
   const labels = [...scope.querySelectorAll('.settings-item__label, label, legend, h2, h3, button')];
   const label = labels.find((el) => names.includes(el.textContent!.trim()))
     ?? labels.find((el) => names.some((name) => el.textContent!.trim().startsWith(name)));
-  label?.closest('details:not([open])')?.setAttribute('open', '');
+  for (let fold = label?.closest('details'); fold; fold = fold.parentElement?.closest('details')) fold.setAttribute('open', '');
   const row = label?.closest('.settings-item, .settings-expression-list__row, .settings-group__head');
   // A row that holds a whole form is marked by its name only.
   return row?.hasAttribute('data-stacked') || row?.tagName === 'DETAILS' ? label : row ?? label;
@@ -67,8 +68,9 @@ function namedRow(scope: Element, names: readonly string[]): Element | undefined
 /** Lists above often finish loading after the landing and push the target away; hold it until they settle or the user moves. */
 function holdInView(scope: Element, names: readonly string[], fallback?: Element) {
   let marked: Element | undefined;
+  const pane = scope.closest?.('.settings-content');
   const align = () => {
-    const row = names.length ? namedRow(scope, names) : undefined;
+    const row = names.length ? namedRow(scope, names) ?? (pane ? namedRow(pane, names) : undefined) : undefined;
     const target = row ?? fallback;
     if (!target) return;
     if (target !== marked) {
@@ -79,7 +81,6 @@ function holdInView(scope: Element, names: readonly string[], fallback?: Element
     target.scrollIntoView?.({ block: row ? 'center' : 'start' });
   };
   align();
-  const pane = scope.closest?.('.settings-content');
   if (!pane || typeof ResizeObserver === 'undefined') return;
   const sizes = new ResizeObserver(align);
   const rows = new MutationObserver(align);
@@ -100,12 +101,13 @@ export function SettingsCentre(props: SettingsCentreProps) {
   return <SettingsCentreOverlay {...props} content={SettingsContent} />;
 }
 
-export default function SettingsContent({ section, client, mode, permission, requestPermission,
-  onToast, onDefaultsSaved, lineup, pricingWrite, running, landingPending }: SettingsCentreProps) {
+export default function SettingsContent({ section, onNavigate, client, mode, permission, requestPermission,
+  onToast, onDefaultsSaved, defaultsVersion, lineup, pricingWrite, running, landingPending }: SettingsCentreProps) {
   const { locale, messages } = useI18n();
   const copy = messages.settings;
   const local = mode === 'local';
   const [providerCatalogVersion, setProviderCatalogVersion] = useState(0);
+  const custom = useCustomProvider();
   const handleProviderModelsChanged = useCallback(() => {
     invalidateProjectModelCatalog(client);
     setProviderCatalogVersion((version) => version + 1);
@@ -125,34 +127,26 @@ export default function SettingsContent({ section, client, mode, permission, req
     if (pane) holdInView(pane, names);
   });
   return <>
-    {section === 'preferences' && <Preferences />}
-    {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local, onSaved: onDefaultsSaved, onToast }} />}
-    {section === 'providers' && local && <>
-      {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
-      <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
-        activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved}
-        onToast={onToast} catalogVersion={providerCatalogVersion} />
-      <CredentialSettings client={client} onToast={onToast}
-        renderOpenCode={(credentials) => (
-          <OpenCodeApiSettings credentials={credentials} onToast={onToast}
-            onModelsChanged={handleProviderModelsChanged} />
-        )} />
-      <CliScanCacheSetting client={client} onToast={onToast}>
-        <PtyQuotaProbeSetting client={client} onToast={onToast} />
-      </CliScanCacheSetting>
-    </>}
-    {section === 'remote' && local && <RemoteAccessSettings client={client} onToast={onToast} />}
+    {section === 'preferences' && <General client={client} local={local} onToast={onToast} />}
+    {section === 'appearance' && <Appearance />}
+    {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
+      activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved} onToast={onToast} catalogVersion={providerCatalogVersion}
+      openCode={<OpenCodeApiSettings credentials={{ client }} onToast={onToast} onModelsChanged={handleProviderModelsChanged} />}
+      custom={{ ready: custom.ready, card: <CustomProvider provider={custom} onToast={onToast} /> }} />}
     {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
-      onProfileSaved={assistantStore.setProfile} />}
-    {section === 'project' && local && <>
+      onOpenProviders={() => onNavigate('providers')} onProfileSaved={assistantStore.setProfile} />}
+    {section === 'personalization' && <Personalization local={local} onToast={onToast} />}
+    {/* In the order a run meets them: who does the work, when it stops to ask, how far it may go, what happens on failure. */}
+    {section === 'workflow' && local && <>
+      <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved}
+        afterRoles={(budget) => <ProjectLineups client={client} budget={budget} draft={lineup} onSaved={onDefaultsSaved} onToast={onToast} />}
+        pricing={<ModelPricingGroup client={client} pricingWrite={pricingWrite} />} />
       <DiagnosisDefaults client={client} onToast={onToast} />
       <WorktreePresetsSettings client={client} onToast={onToast} />
     </>}
-    {section === 'roles' && local && <>
-      <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} onToast={onToast} />
-      <ModelPricingGroup client={client} pricingWrite={pricingWrite} />
-    </>}
-    {!local && ['project', 'roles', 'providers', 'assistant', 'remote'].includes(section) && <p>{mode === null ? copy.working : copy.localOnly}</p>}
+    {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local, onSaved: onDefaultsSaved, onToast }} />}
+    {section === 'remote' && local && <RemoteAccessSettings client={client} onToast={onToast} />}
+    {!local && ['providers', 'assistant', 'workflow', 'remote'].includes(section) && <p>{mode === null ? copy.working : copy.localOnly}</p>}
     {section === 'data' && <DataSection client={client} mode={mode} onToast={onToast} />}
   </>;
 }

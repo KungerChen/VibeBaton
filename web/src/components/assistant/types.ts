@@ -40,6 +40,8 @@ export interface AssistantConfig {
     effort: string | null;
     headers: Record<string, string>;
   };
+  /** The provider the user added; absent until it has an address. */
+  custom?: { base_url: string; headers: Record<string, string>; models: string[] };
   // The backend groups probe records by base URL, then by model ID.
   probes: Record<string, Record<string, ProbeResult>>;
   advanced: AdvancedConfig;
@@ -51,6 +53,7 @@ export interface AssistantConfigUpdate {
   mode?: AssistantConfig['mode'];
   cli?: Partial<AssistantConfig['cli']>;
   api?: Partial<AssistantConfig['api']>;
+  custom?: Partial<NonNullable<AssistantConfig['custom']>>;
   advanced?: Partial<AssistantConfig['advanced']>;
   show_thinking?: boolean;
   /** An omitted key keeps the saved credential. An empty string clears it. */
@@ -107,6 +110,8 @@ export interface AssistantProviderOption {
   models: AssistantModelOption[];
   /** True when the provider's API key is already configured via credentials or env. */
   configured?: boolean;
+  /** Why the models of the custom provider could not be listed. */
+  error?: string;
 }
 
 export interface AssistantCliOption {
@@ -414,17 +419,25 @@ export type AssistantAvatar = BuiltinAvatarId
   | { kind: 'initials'; value: string };
 
 export const PERSONALITY_PRESETS = [
-  'patient_mentor', 'concise_engineer', 'warm_companion', 'rigorous_architect',
+  'concise_engineer', 'rigorous_architect', 'warm_companion', 'candid_partner', 'terse_operator', 'patient_mentor',
 ] as const;
 export type PersonalityPresetId = typeof PERSONALITY_PRESETS[number];
 
 // The API uses strings for both variants. Keep completions for the preset IDs.
 export type AssistantPersonality = PersonalityPresetId | (string & Record<never, never>);
 
+export type PersonaTrait = 'warmth' | 'detail' | 'lists' | 'emoji';
+export type TraitLevel = 'less' | 'default' | 'more';
+
+/** Optional fields are absent while unset; a save that leaves them out keeps the stored ones. */
 export interface AssistantProfile {
   name: string;
   avatar: AssistantAvatar;
   personality: AssistantPersonality;
+  traits?: Partial<Record<PersonaTrait, TraitLevel>>;
+  call_me?: string;
+  about_me?: string;
+  instructions?: string;
 }
 
 export interface AssistantProfileResponse {

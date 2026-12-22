@@ -1,4 +1,5 @@
 /** Red-first contract tests for Studio Workbench Phase 5, Milestones 1 & 2 (Ctrl+K Navigation Palette). */
+import { SETTINGS_ENTRIES } from '../settings/searchIndex';
 import { PaletteLauncher } from './PaletteLauncher';
 import * as launcherModule from './PaletteLauncher';
 import { act, createElement, lazy, StrictMode } from 'react';
@@ -64,10 +65,11 @@ const EXPECTED_COMMAND_IDS = [
   'settings.notifications',
   'settings.providers',
   'settings.assistant',
-  'settings.project',
+  'settings.appearance',
+  'settings.personalization',
   'settings.data',
   'settings.remote',
-  'settings.roles',
+  'settings.workflow',
   'dock.timeline',
   'dock.terminal',
   'dock.gates',
@@ -171,10 +173,10 @@ function clickElement(target: TestElement) {
 }
 
 describe('single settings', () => {
-  test.each([['主题', 'preferences'], ['安静时段', 'notifications'], ['quiet hours', 'notifications'], ['模型单价', 'roles'], ['无人值守', 'project']])(
+  test.each([['主题', 'appearance'], ['免打扰', 'notifications'], ['do not disturb', 'notifications'], ['模型单价', 'workflow'], ['无人值守', 'workflow'], ['数据存储目录', 'preferences']])(
     '%s is found by name and opens its group', (query, section) => {
       const handlers = makeHandlers();
-      const commands = buildPaletteCommands(makeContext({}), handlers);
+      const commands = buildPaletteCommands(makeContext({ settings: SETTINGS_ENTRIES }), handlers);
       expect(matchPaletteCommands(commands, '').some(({ group }) => group === 'settings')).toBe(false);
       const hit = matchPaletteCommands(commands, query).find(({ group }) => group === 'settings');
       assert(hit, `No setting for ${query}`);
@@ -253,10 +255,11 @@ describe('2. Availability per route & mode', () => {
       'settings.notifications',
       'settings.providers',
       'settings.assistant',
-      'settings.project',
+      'settings.appearance',
+  'settings.personalization',
       'settings.data',
       'settings.remote',
-      'settings.roles',
+      'settings.workflow',
       'nav.glossary',
       'switch.assistant',
     ]);
@@ -1021,7 +1024,7 @@ describe('App navigation palette', () => {
   });
 
   test('a switch over Settings takes effect without closing Settings and restores focus there', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/appearance');
     await act(async () => assistantStore.setOpen(true));
     const settings = find('[data-settings-centre]');
     const reduced = collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced)[0];
@@ -1033,15 +1036,15 @@ describe('App navigation palette', () => {
     expect(palette()).toHaveLength(0);
     expect(find('[data-settings-centre]')).toBe(settings);
     expect(settings.open).toBe(true);
-    expect(window.location.hash).toBe('#/settings/preferences');
+    expect(window.location.hash).toBe('#/settings/appearance');
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
     expect(doc.activeElement).toBe(reduced);
   });
 
   test('the assistant command opens and closes the floating surface while Settings stays open', async () => {
-    const { find, palette } = await mount('#/settings/preferences');
+    const { find, palette } = await mount('#/settings/personalization');
     const settings = find('dialog[data-settings-centre]');
-    const trigger = find('[data-settings-nav="preferences"]');
+    const trigger = find('[data-settings-nav="personalization"]');
 
     async function chooseAssistant() {
       trigger.focus();
@@ -1066,7 +1069,7 @@ describe('App navigation palette', () => {
   });
 
   test('a Settings term card survives IME composition and yields to the palette shortcut', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
@@ -1195,7 +1198,7 @@ describe('App navigation palette', () => {
   });
 
   test('pressing Escape after opening palette from a Settings term card restores focus inside the open Settings dialog', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
@@ -1209,7 +1212,7 @@ describe('App navigation palette', () => {
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');
     expect(palette()).toHaveLength(0);
     expect(settings.open).toBe(true);
-    expect(doc.activeElement).toBe(find('button[data-settings-nav="preferences"]', settings));
+    expect(doc.activeElement).toBe(find('button[data-settings-nav="personalization"]', settings));
   });
 });
 

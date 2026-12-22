@@ -1,11 +1,10 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { ConfirmButton, SettingsLoadState, SettingsRow } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 
 export interface CredentialSettingsProps {
@@ -21,8 +20,6 @@ export interface CredentialStatusSource {
 }
 
 export const OPENCODE_CREDENTIAL_KEY = 'OPENCODE_API_KEY';
-/** This key belongs to the endpoint chosen on the Assistant page, so it is typed there. */
-const ASSISTANT_CREDENTIAL_KEY = 'VIBEBATON_ASSISTANT_API_KEY';
 
 /** Every mounted key list, so a key saved in one place shows everywhere at once. */
 const statusListeners = new Set<(rows: CredentialStatus[]) => void>();
@@ -48,36 +45,6 @@ export function useCredentialStatuses(client: CredentialSettingsProps['client'] 
     return () => { current = false; };
   }, [client, attempt]);
   return [statuses, publishStatuses, { failed, retry: () => setAttempt((count) => count + 1) }] as const;
-}
-
-/** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
-export function CredentialSettings({ client, onToast, renderOpenCode }: CredentialSettingsProps & {
-  renderOpenCode?(credentials: CredentialStatusSource): ReactNode;
-}) {
-  const { messages } = useI18n();
-  const copy = messages.credentials;
-  const [statuses, setStatuses, load] = useCredentialStatuses(client);
-
-  // The group reports loading until the list arrives or fails; let a pending landing retry then.
-  useEffect(() => { if (statuses || load.failed) notifyLandingData(); }, [statuses, load.failed]);
-
-  if (!statuses) {
-    return (
-      <SettingsGroup id="settings-credentials" loading={!load.failed} title={copy.title} scope="device" note={copy.help}>
-        <SettingsLoadState failed={load.failed} onRetry={load.retry} />
-      </SettingsGroup>
-    );
-  }
-  const listed = renderOpenCode ? statuses.filter(({ provider_key }) => provider_key !== OPENCODE_CREDENTIAL_KEY) : statuses;
-  const isAssistant = ({ provider_key }: CredentialStatus) => provider_key === ASSISTANT_CREDENTIAL_KEY;
-  return (
-    <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
-      <CredentialRows client={client} onToast={onToast} statuses={listed.filter((row) => !isAssistant(row))} onStatuses={setStatuses} />
-      {renderOpenCode?.({ client, statuses, onStatuses: setStatuses })}
-      {/* Last: the runs do not use this key and it is typed on another page. */}
-      <CredentialRows client={client} onToast={onToast} statuses={listed.filter(isAssistant)} onStatuses={setStatuses} />
-    </SettingsGroup>
-  );
 }
 
 export interface CredentialRowsProps extends CredentialSettingsProps {
@@ -188,10 +155,8 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
                 onClick={() => void check(key)}>{checking === key ? copy.checking : copy.check}</Button>
             )}
             {status.source !== 'env' && <>
-            {key === ASSISTANT_CREDENTIAL_KEY
-              ? <a className="settings-link" href="#/settings/assistant">{copy.setInAssistant}</a>
-              : <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
-                onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>}
+            <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
+              onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>
             {status.source === 'local_file' && (
               <ConfirmButton variant="ghost" disabled={blocked} data-credential-clear={key} label={copy.clear}
                 consequence={copy.clearConfirm(labels[key] ?? key)} confirmLabel={copy.clearConfirmAction}

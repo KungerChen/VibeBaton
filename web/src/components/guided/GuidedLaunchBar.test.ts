@@ -152,7 +152,7 @@ describe('default project lineup notice', () => {
       expect(html).toContain(launch.defaultLineupNotice);
       const link = /<a[^>]*\sdata-open-project-config[^>]*>(.*?)<\/a>/.exec(html);
       assert(link);
-      expect(link[0]).toContain('href="#/settings/roles?group=roles"');
+      expect(link[0]).toContain('href="#/settings/workflow?group=roles"');
       expect(link[1]).toBe(launch.defaultLineupOpenConfig);
     } finally { vi.unstubAllGlobals(); }
   });

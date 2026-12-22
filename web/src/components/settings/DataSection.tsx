@@ -4,7 +4,10 @@ import type { ApiMode, BatonApiClient, WorkspaceInfo } from '../../api/client';
 import { readSavedCases, writeSavedCases, SAVED_CASES_KEY } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { CliScanCacheSetting } from './CliScanCacheSetting';
+import { SETTINGS_COPY } from './copy';
 import { DesktopSettings } from './DesktopSettings';
+import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
 import { RegressionSetting } from './RegressionSetting';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
@@ -12,8 +15,9 @@ export function DataSection({ client, mode, onToast }: {
   client: BatonApiClient; mode: ApiMode | null;
   onToast: (message: string, kind?: 'ok' | 'err') => void;
 }) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = messages.settings;
+  const own = SETTINGS_COPY[locale].experiments;
   const [cases, setCases] = useState(() => readSavedCases());
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const local = mode === 'local';
@@ -38,7 +42,11 @@ export function DataSection({ client, mode, onToast }: {
         <Button size="sm" variant="ghost" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</Button>
       </SettingsRow>)}
     </SettingsGroup>
-    {local && <RegressionSetting client={client} onToast={onToast} />}
+    {local && <SettingsGroup id="settings-advanced" title={own.title} note={own.note} scope="device">
+      <CliScanCacheSetting client={client} onToast={onToast} />
+      <PtyQuotaProbeSetting client={client} onToast={onToast} />
+      <RegressionSetting client={client} onToast={onToast} />
+    </SettingsGroup>}
     <SettingsGroup id="settings-about" title={copy.layout.about}>
       <SettingsRow label={copy.version}><span>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</span></SettingsRow>
       <SettingsRow label={copy.connection}><span>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</span></SettingsRow>

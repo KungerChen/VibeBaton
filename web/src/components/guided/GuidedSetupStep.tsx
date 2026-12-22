@@ -1,6 +1,6 @@
 import { clearProjectCache, invalidateProjectModelCatalog } from '../settings/projectCache';
 import './GuidedSetupStep.css';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BatonApiClient,
   cliEntryReady,
@@ -954,6 +954,9 @@ export interface GuidedSetupStepProps {
   continueLabel?: string;
   activePrimary?: boolean;
   providersOnly?: boolean;
+  /** Settings only, handed to the provider cards. */
+  openCode?: ReactNode;
+  custom?: { ready: boolean; card: ReactNode };
   onCatalogSynced?: () => void;
   /** Increment when another settings control updates the remote model catalog so providersOnly cards reload it. */
   catalogVersion?: number;
@@ -990,7 +993,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
@@ -1807,7 +1810,7 @@ function GuidedSetupBody({
         catalogModels={modelCatalog.models}
         configuredProviders={configuredProviders}
         doctorProviders={providersOnly ? configuredProviders?.filter((provider) => !provider.endsWith('_http')) : undefined}
-        doctorRole={api.doctorRole?.bind(api)}>
+        doctorRole={api.doctorRole?.bind(api)} openCode={openCode} custom={custom}>
             {visibleDrivers.map((driver) => (
               <GuidedDriverRow key={driver.id} locale={locale} driver={driver} entry={entries[driver.id]}
                 primary={primaryTarget === 'provider' && driver.id === primaryDriver?.id}

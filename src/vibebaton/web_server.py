@@ -41,6 +41,7 @@ from . import (
     handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, pty_quota_probe,
     rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
+    studio_storage,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
     web_notifications, web_unattended, web_workspace_create,
@@ -221,6 +222,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("GET", re.compile(r"/api/studio-settings/storage"), "_get_studio_storage"),
+    ("PUT", re.compile(r"/api/studio-settings/storage"), "_put_studio_storage"),
+    ("POST", re.compile(r"/api/studio-settings/storage/(pick|open)"), "_post_studio_storage"),
     ("GET", re.compile(r"/api/studio-settings/regression"), "_get_regression_settings"),
     ("PUT", re.compile(r"/api/studio-settings/regression"), "_put_regression_settings"),
     ("GET", re.compile(r"/api/studio-settings/pty-quota"), "_get_pty_quota_settings"),
@@ -891,6 +895,9 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_assistant_config",
     "_post_assistant_probe",
     "_post_studio_restart",
+    "_get_studio_storage",
+    "_put_studio_storage",
+    "_post_studio_storage",
     "_get_regression_settings",
     "_put_regression_settings",
     "_get_pty_quota_settings",
@@ -4883,6 +4890,42 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_studio_settings(self) -> None:
         self._send_json(200, studio_settings.load(self.server.credentials_path))
+
+    def _get_studio_storage(self) -> None:
+        self._send_json(200, studio_storage.describe(self.server.credentials_path))
+
+    def _put_studio_storage(self) -> None:
+        payload = self._read_json_body()
+        if len(payload) != 1 or not set(payload) <= {"default_workspace", "data_dir"}:
+            raise _BadRequest("Send either default_workspace or data_dir")
+        credentials_path = self.server.credentials_path
+        try:
+            with self.server.config_lock:
+                if "default_workspace" in payload:
+                    studio_storage.save_default_workspace(credentials_path, payload["default_workspace"])
+                else:
+                    studio_storage.move_data_dir(credentials_path, payload["data_dir"], self.server.repo_path)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError as exc:
+            self._send_json(500, {"error": f"The folder could not be used: {exc}"})
+            return
+        self._send_json(200, studio_storage.describe(credentials_path))
+
+    def _post_studio_storage(self, action: str) -> None:
+        self._read_json_body(optional=True)
+        folder = self.server.credentials_path.parent
+        try:
+            if action == "open":
+                (getattr(self.server, "path_opener", None) or _open_local_path)(folder, reveal=False)
+                self._send_json(200, {"path": str(folder)})
+                return
+            picker = getattr(self.server, "folder_picker", None) or _pick_workspace_directory
+            picked = picker(self.server.repo_path)
+        except Exception as exc:
+            self._send_json(500, {"error": f"Folder dialog failed: {exc}"})
+            return
+        self._send_json(200, {"path": picked.strip() if picked and picked.strip() else None})
 
     def _get_regression_settings(self) -> None:
         self._send_regression_settings(studio_settings.regression_settings(self.server.credentials_path))

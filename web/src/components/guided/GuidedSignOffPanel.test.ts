@@ -567,7 +567,7 @@ test('shows completed and pending work first and responds to all three device st
   }
   const original = card();
   expect(original).toContain('What was completed and what remains');
-  expect(original).toContain('href="#/settings/preferences"');
+  expect(original).toContain('href="#/settings/personalization"');
   expect(original).toContain('Add search');
   expect(original).toContain('Keyboard navigation');
   expect(original).toContain(en.signOff.bar.criteria(0, 0, 1));

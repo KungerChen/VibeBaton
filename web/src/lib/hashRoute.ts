@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LOCATION_TERM_IDS, MOVED_ADDRESSES, STUDIO_LOCATIONS, type LocationParam, type StudioLocation } from './locations.gen';
 
-/** This computer's sections first, then the current project's (see SETTINGS_SCOPES). */
-export const SETTINGS_SECTIONS = ['preferences', 'providers', 'assistant', 'remote', 'data', 'project', 'roles', 'notifications'] as const;
+/** In the order the settings navigation lists them. */
+export const SETTINGS_SECTIONS = ['preferences', 'appearance', 'providers', 'assistant', 'personalization', 'workflow', 'notifications', 'remote', 'data'] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type RouteMeta = {

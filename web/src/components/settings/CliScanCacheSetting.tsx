@@ -1,11 +1,10 @@
 import './CliScanCacheSetting.css';
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { SettingsLoadState, SettingsRow } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 
 export interface CliScanCacheSettingProps {
@@ -16,7 +15,7 @@ export interface CliScanCacheSettingProps {
 const MAX_MINUTES = 1440;
 
 /** How long Studio reuses a CLI scan. The server applies it, so it is stored on this device, not in the browser. */
-export function CliScanCacheSetting({ client, onToast, children }: CliScanCacheSettingProps & { children?: ReactNode }) {
+export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProps) {
   const { messages } = useI18n();
   const copy = messages.settings.cliScanCache;
   const id = useId();
@@ -64,31 +63,20 @@ export function CliScanCacheSetting({ client, onToast, children }: CliScanCacheS
     }
   }
 
-  const sharedSave = useSettingsForm({
+  useSettingsForm({
     dirty: saved !== null && value !== saved, blocked: !valid, save, discard: () => setDraft(String(saved)),
   });
 
   if (saved === null) {
-    return (
-      <SettingsGroup id="settings-scan" loading={!failed} title={messages.settings.layout.scanGroup} scope="device">
-        <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
-        {children}
-      </SettingsGroup>
-    );
+    return <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />;
   }
   return (
-    <SettingsGroup id="settings-scan" title={messages.settings.layout.scanGroup} scope="device">
-      <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <SettingsRow label={copy.label} htmlFor={id}
-          description={<>{copy.help}{!valid && <span role="alert" className="settings-field-error"> {copy.invalid}</span>}</>}>
-          <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
-            aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
-          {!sharedSave && (value !== saved || saving) && (
-            <Button type="submit" variant="outline" size="sm" disabled={!valid || saving}>{copy.save}</Button>
-          )}
-        </SettingsRow>
-      </form>
-      {children}
-    </SettingsGroup>
+    <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <SettingsRow label={copy.label} htmlFor={id}
+        description={<>{copy.help}{!valid && <span role="alert" className="settings-field-error"> {copy.invalid}</span>}</>}>
+        <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
+          aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
+      </SettingsRow>
+    </form>
   );
 }

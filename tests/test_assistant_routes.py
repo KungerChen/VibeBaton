@@ -28,7 +28,7 @@ class AssistantRoutesTests(unittest.TestCase):
     def test_returns_canonical_route_and_labels(self) -> None:
         for route, expected in (
             ("#/blueprint", ("#/blueprint", "蓝图", "Blueprint")),
-            ("/settings/", ("#/settings/preferences", "偏好", "Preferences")),
+            ("/settings/", ("#/settings/preferences", "常规", "General")),
             ("#/settings/assistant", ("#/settings/assistant", "助手", "Assistant")),
             ("#/run/run%2fa b/build/", ("#/run/run%2Fa%20b/build", "施工", "Build")),
             ("#/run/run-a/signoff", ("#/run/run-a/signoff", "验收", "Sign-off")),

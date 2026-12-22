@@ -406,7 +406,9 @@ def resolve_catalog_cache_path(cache_path: str | Path | None = None) -> Path:
     text = str(cache_path).strip() if cache_path is not None else ""
     if text:
         return Path(text).expanduser()
-    return Path(DEFAULT_CATALOG_CACHE_PATH).expanduser()
+    from .studio_storage import expand
+
+    return expand(DEFAULT_CATALOG_CACHE_PATH)
 
 
 def _default_fetcher(url: str, timeout_sec: float) -> bytes:

@@ -322,6 +322,15 @@ export interface StudioSettings {
   show_console_on_launch?: boolean;
 }
 
+/** The project Studio opens first and the folder that holds its local files (`/api/studio-settings/storage`). */
+export interface StudioStorage {
+  default_workspace: string | null;
+  data_dir: string;
+  is_default_data_dir: boolean;
+  /** Set after a move: used once Studio restarts. */
+  pending_data_dir: string | null;
+}
+
 export interface RestartStudioResult {
   ok: boolean;
   restarting: boolean;
@@ -2858,6 +2867,24 @@ export class BatonApiClient {
 
   setPtyQuotaSettings(patch: Partial<PtyQuotaProbeSettings>): Promise<PtyQuotaProbeSettings> {
     return this.requestJson('/api/studio-settings/pty-quota', { method: 'PUT', body: patch });
+  }
+
+  getStudioStorage(): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage');
+  }
+
+  /** Send one of the two; null goes back to the default. */
+  updateStudioStorage(change: { default_workspace: string | null } | { data_dir: string | null }): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage', { method: 'PUT', body: change });
+  }
+
+  /** Opens the system folder dialog on the computer that runs Studio. */
+  pickFolder(): Promise<{ path: string | null }> {
+    return this.requestJson('/api/studio-settings/storage/pick', { method: 'POST', body: {} });
+  }
+
+  openDataFolder(): Promise<{ path: string }> {
+    return this.requestJson('/api/studio-settings/storage/open', { method: 'POST', body: {} });
   }
 
   updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {

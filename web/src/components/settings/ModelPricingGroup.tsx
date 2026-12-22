@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import { highlightElement, notifyLandingData, registerLanding } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { ProjectPricing } from './ProjectPricing';
-import { landingElementId, SettingsGroup, SettingsRow } from './SettingsLayout';
+import { landingElementId, SettingsRow } from './SettingsLayout';
 
 const pricingLocation = 'settings.data.pricing';
 const pricingId = landingElementId(pricingLocation);
@@ -28,10 +28,10 @@ export function ModelPricingGroup({ client, pricingWrite }: {
     queueMicrotask(notifyLandingData);
     return unregister;
   }, [open]);
-  return <SettingsGroup title={layout.costEstimates} scope="device">
+  return <>
     <SettingsRow label={layout.pricing} description={layout.pricingHelp}>
       <Button size="sm" variant="outline" data-open-pricing onClick={() => setOpen(true)}>{layout.pricingOpen}</Button>
     </SettingsRow>
     {open && <ProjectPricing id={pricingId} nested client={client} pendingChange={pricingWrite} onClose={() => setOpen(false)} />}
-  </SettingsGroup>;
+  </>;
 }

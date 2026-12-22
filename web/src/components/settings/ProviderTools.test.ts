@@ -7,7 +7,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { GuidedDriverRow } from '../guided/GuidedSetupStep';
-import { CredentialSettings } from './CredentialSettings';
+import { SETTINGS_COPY } from './copy';
 import { ProviderTools, type ProviderToolsProps } from './ProviderTools';
 
 function driver(id: string, name: string, providerIds: string[] = [id], envKeys: string[] = []): CliDriver {
@@ -260,39 +260,42 @@ describe('ProviderTools provider cards', () => {
     expect(copy.modelsCount(1)).toBe('1 model');
   });
 
-  test('a card shows only the stored mask and sends the user to the one key editor, whose saves reach the card', async () => {
-    const stored: CredentialStatus = {
-      provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655',
-    };
+  test('a card takes its own keys, write-only, and a saved key shows up as a mask', async () => {
+    const stored: CredentialStatus = { provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655' };
     const client = {
       listCredentials: vi.fn(async () => [stored]),
       saveCredentials: vi.fn(async () => [{ ...stored, masked: '****7788' }]),
     };
     const credentials = { client, onToast: vi.fn(), onSaved: vi.fn() };
-    const { doc, container } = await mountProviderTools({
+    const { container } = await mountProviderTools({
       readyCount: 1, total: 1, present: [], credentials,
       children: createElement(GuidedDriverRow, {
         locale: 'en', driver: driver('claude', 'Claude Code', ['claude_sub'], ['ANTHROPIC_API_KEY']),
         entry: entry('claude', 'ready', true), busy: false, login: null, onInstall: () => {}, onLogin: () => {},
       }),
     });
-    const pill = () => byAttr(container, 'data-provider-key', 'ANTHROPIC_API_KEY');
-    expect(pill().textContent).toBe(`${MESSAGES.en.settings.providerCards.keySaved} ****6655`);
-    const edit = Object.assign(doc.createElement('button'), { click: vi.fn(), scrollIntoView: vi.fn(), closest: () => null });
-    Object.assign(doc, { querySelector: (selector: string) => selector === '#settings-credentials [data-credential-edit="ANTHROPIC_API_KEY"]' ? edit : null });
-    await act(async () => { (propsOf(byAttr(container, 'data-provider-key-trigger', 'claude')).onClick as () => void)(); });
-    expect(edit.click).toHaveBeenCalledOnce();
-    expect(edit.scrollIntoView).toHaveBeenCalledOnce();
-
-    const { container: list } = await mount(createElement(I18nProvider, null, createElement(CredentialSettings, { client, onToast: vi.fn() })));
-    await act(async () => { (propsOf(byAttr(list, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)(); });
-    const input = byAttr(list, 'data-credential-input', 'ANTHROPIC_API_KEY');
+    const card = byAttr(container, 'data-provider-card', 'claude');
+    expect(card.textContent).toContain('****6655');
+    await act(async () => { (propsOf(byAttr(card, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)(); });
+    const input = byAttr(card, 'data-credential-input', 'ANTHROPIC_API_KEY');
     expect(propsOf(input)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
     await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } }); });
-    expect(list.textContent).not.toContain('sk-live-secret');
-    const form = collectElements(list, (el) => el.tagName === 'FORM')[0];
+    expect(container.textContent).not.toContain('sk-live-secret');
+    const form = collectElements(card, (el) => el.tagName === 'FORM')[0];
     await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
-    expect(pill().textContent).toContain('****7788');
+    expect(card.textContent).toContain('****7788');
     expect(credentials.onSaved).toHaveBeenCalled();
+    // One place per key: nothing else on the page edits it.
+    expect(collectElements(container, (el) => el.getAttribute('data-credential-edit') === 'ANTHROPIC_API_KEY')).toHaveLength(1);
+  });
+
+  test('keys that cannot be read say so and can be tried again', async () => {
+    const client = { listCredentials: vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue([]), saveCredentials: vi.fn() };
+    const { container } = await mountProviderTools({ readyCount: 0, total: 0, present: [], credentials: { client, onToast: vi.fn(), onSaved: vi.fn() }, children: null });
+    expect(container.textContent).toContain(SETTINGS_COPY.en.providers.keysFailed);
+    const retry = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.layout.retry)[0];
+    await act(async () => { (propsOf(retry).onClick as () => void)(); });
+    expect(client.listCredentials).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(SETTINGS_COPY.en.providers.keysFailed);
   });
 });

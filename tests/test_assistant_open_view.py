@@ -185,7 +185,7 @@ class OpenViewTests(unittest.TestCase):
         self.assert_fallback({"route": f"{matrix}&criterion=1000"}, "criterion", matrix, "Evidence matrix")
 
     def test_rejects_never_and_link_only_locations(self) -> None:
-        self.assert_fallback({"location": "settings.project.diagnosis-confirm"}, "never", "#/settings/project", "Run policy")
+        self.assert_fallback({"location": "settings.project.diagnosis-confirm"}, "never", "#/settings/workflow", "Workflow")
         self.assert_fallback(
             {"location": "run.build.failure.retry-confirm", "params": {"runId": self.failed}},
             "never", f"#/run/{self.failed}/build", "Build",
@@ -215,7 +215,7 @@ class OpenViewTests(unittest.TestCase):
 
     def test_dialogs_drop_navigate_now_and_report_it_only_in_tool_result(self) -> None:
         for arguments, route, label in (
-            ({"location": "settings.data.pricing"}, "#/settings/roles?dialog=pricing", "Model pricing"),
+            ({"location": "settings.data.pricing"}, "#/settings/workflow?dialog=pricing", "Model pricing"),
             ({"route": f"#/run/{self.running}/build?overlay=briefing&dock=gates"},
              f"#/run/{self.running}/build?dock=gates&overlay=briefing", "Morning briefing"),
         ):

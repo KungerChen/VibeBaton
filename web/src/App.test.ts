@@ -41,7 +41,7 @@ test.each([
   ['local', 'onOpenSceneSettings', '?group=lineups', 'settings-lineups'],
   ['local', 'onOpenExpressionStyle', '?group=expression', 'settings-expression'],
   ['local', 'onOpenProviders', '?group=tools', 'settings-tools'],
-  ['local', 'onOpenBudget', '?group=run-policy', 'settings-run-policy'],
+  ['local', 'onOpenBudget', '?group=roles', 'settings-roles'],
   ['demo', 'onOpenPricing', '', null],
 ] as const)('%s %s opens the settings target and preserves Back', async (mode, action, query, id) => {
   const document = new TestDocument();
@@ -77,8 +77,8 @@ test.each([
   const root = createRoot(container as unknown as HTMLElement);
   try {
     await act(async () => root.render(createElement(App)));
-    const path = '#/settings/' + (action === 'onOpenExpressionStyle' ? 'preferences'
-      : action === 'onOpenProviders' ? 'providers' : action === 'onOpenBudget' ? 'project' : 'roles');
+    const path = '#/settings/' + (action === 'onOpenExpressionStyle' ? 'personalization'
+      : action === 'onOpenProviders' ? 'providers' : 'workflow');
     const props = vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
     expect(props.apiMode).toBe(mode);
     await act(async () => {

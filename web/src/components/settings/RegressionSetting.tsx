@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Badge } from '../ui/badge';
 import { Switch } from '../ui/switch';
-import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 interface Props {
   client: Pick<BatonApiClient, 'getRegressionSettings' | 'setRegressionAcceleration'>;
@@ -50,7 +50,7 @@ export function RegressionSetting({ client, onToast }: Props) {
     && Array.isArray(runtime.protections) && runtime.protections.length === 4
     && ['plan', 'dispatch', 'discovery', 'receipt'].every(key => runtime.protections.includes(key));
   return (
-    <SettingsGroup id="settings-advanced" title={copy.title} loading={!settings && !failed}>
+    <>
       {!settings && <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt(attempt + 1)} />}
       {settings && <details className="settings-item settings-details" data-landing-open="true">
         <summary>
@@ -70,6 +70,6 @@ export function RegressionSetting({ client, onToast }: Props) {
         <Badge variant={verified ? 'passed' : 'idle'}>{verified ? copy.passed : copy.unverified}</Badge>
       </SettingsRow>
       </details>}
-    </SettingsGroup>
+    </>
   );
 }

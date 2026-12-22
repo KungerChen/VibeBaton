@@ -59,16 +59,24 @@ const LOCATION_ROWS: readonly LocationRow[] = [
   {
     "id": "settings.preferences",
     "kind": "page",
-    "label_zh": "偏好",
-    "label_en": "Preferences",
+    "label_zh": "常规",
+    "label_en": "General",
     "route": {"path": "/settings/preferences", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.appearance",
+    "kind": "page",
+    "label_zh": "外观",
+    "label_en": "Appearance",
+    "route": {"path": "/settings/appearance", "query": {}},
     "requires": []
   },
   {
     "id": "settings.providers",
     "kind": "page",
-    "label_zh": "AI 工具与密钥",
-    "label_en": "AI tools and keys",
+    "label_zh": "配置",
+    "label_en": "Providers",
     "route": {"path": "/settings/providers", "query": {}},
     "requires": []
   },
@@ -78,6 +86,30 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "label_zh": "助手",
     "label_en": "Assistant",
     "route": {"path": "/settings/assistant", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.personalization",
+    "kind": "page",
+    "label_zh": "个性化",
+    "label_en": "Personalization",
+    "route": {"path": "/settings/personalization", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.workflow",
+    "kind": "page",
+    "label_zh": "工作流",
+    "label_en": "Workflow",
+    "route": {"path": "/settings/workflow", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications",
+    "kind": "page",
+    "label_zh": "通知",
+    "label_en": "Notifications",
+    "route": {"path": "/settings/notifications", "query": {}},
     "requires": []
   },
   {
@@ -97,30 +129,6 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": []
   },
   {
-    "id": "settings.project",
-    "kind": "page",
-    "label_zh": "运行策略",
-    "label_en": "Run policy",
-    "route": {"path": "/settings/project", "query": {}},
-    "requires": []
-  },
-  {
-    "id": "settings.roles",
-    "kind": "page",
-    "label_zh": "角色与阵容",
-    "label_en": "Roles and lineups",
-    "route": {"path": "/settings/roles", "query": {}},
-    "requires": []
-  },
-  {
-    "id": "settings.notifications",
-    "kind": "page",
-    "label_zh": "通知",
-    "label_en": "Notifications",
-    "route": {"path": "/settings/notifications", "query": {}},
-    "requires": []
-  },
-  {
     "id": "run.build",
     "kind": "page",
     "label_zh": "施工",
@@ -137,111 +145,66 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": []
   },
   {
-    "id": "settings.preferences.expression",
+    "id": "settings.preferences.storage",
     "parent": "settings.preferences",
     "kind": "group",
-    "label_zh": "表达风格",
-    "label_en": "Expression style",
-    "route": {"path": "/settings/preferences", "query": {"group": "expression"}},
-    "requires": []
-  },
-  {
-    "id": "settings.preferences.appearance",
-    "parent": "settings.preferences",
-    "kind": "group",
-    "label_zh": "外观",
-    "label_en": "Appearance",
-    "route": {"path": "/settings/preferences", "query": {"group": "appearance"}},
-    "requires": []
+    "label_zh": "项目与数据",
+    "label_en": "Project and data",
+    "route": {"path": "/settings/preferences", "query": {"group": "storage"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.preferences.sound",
     "parent": "settings.preferences",
     "kind": "group",
-    "label_zh": "声音",
-    "label_en": "Sound",
+    "label_zh": "语言与声音",
+    "label_en": "Language and sound",
     "route": {"path": "/settings/preferences", "query": {"group": "sound"}},
     "requires": []
   },
   {
-    "id": "settings.preferences.reading",
-    "parent": "settings.preferences",
+    "id": "settings.preferences.appearance",
+    "parent": "settings.appearance",
     "kind": "group",
-    "label_zh": "阅读辅助",
-    "label_en": "Reading aids",
-    "route": {"path": "/settings/preferences", "query": {"group": "reading"}},
+    "label_zh": "主题与字体",
+    "label_en": "Theme and fonts",
+    "route": {"path": "/settings/appearance", "query": {"group": "appearance"}},
     "requires": []
   },
   {
-    "id": "settings.notifications.permission",
-    "parent": "settings.notifications",
+    "id": "settings.appearance.motion",
+    "parent": "settings.appearance",
     "kind": "group",
-    "label_zh": "通知权限",
-    "label_en": "Notification permission",
-    "route": {"path": "/settings/notifications", "query": {"group": "permission"}},
+    "label_zh": "动效",
+    "label_en": "Motion",
+    "route": {"path": "/settings/appearance", "query": {"group": "motion"}},
     "requires": []
   },
   {
-    "id": "settings.notifications.engine-alerts",
-    "parent": "settings.notifications",
-    "kind": "group",
-    "label_zh": "提醒方式",
-    "label_en": "How to alert",
-    "route": {"path": "/settings/notifications", "query": {"group": "engine-alerts"}},
-    "requires": []
-  },
-  {
-    "id": "settings.notifications.alert-events",
-    "parent": "settings.notifications",
-    "kind": "group",
-    "label_zh": "提醒哪些事",
-    "label_en": "What to alert about",
-    "route": {"path": "/settings/notifications", "query": {"group": "alert-events"}},
-    "requires": []
-  },
-  {
-    "id": "settings.notifications.quiet-hours",
-    "parent": "settings.notifications",
-    "kind": "group",
-    "label_zh": "安静时段",
-    "label_en": "Quiet hours",
-    "route": {"path": "/settings/notifications", "query": {"group": "quiet-hours"}},
-    "requires": []
-  },
-  {
-    "id": "settings.notifications.channels",
-    "parent": "settings.notifications",
-    "kind": "group",
-    "label_zh": "通知通道",
-    "label_en": "Notification channels",
-    "route": {"path": "/settings/notifications", "query": {"group": "channels"}},
-    "requires": []
-  },
-  {
-    "id": "settings.providers.scan",
+    "id": "settings.providers.tools",
     "parent": "settings.providers",
     "kind": "group",
-    "label_zh": "扫描",
-    "label_en": "Scan",
-    "route": {"path": "/settings/providers", "query": {"group": "scan"}},
+    "label_zh": "已配置的供应商",
+    "label_en": "Configured providers",
+    "route": {"path": "/settings/providers", "query": {"group": "tools"}},
     "requires": ["local"]
   },
   {
     "id": "settings.providers.credentials",
     "parent": "settings.providers",
     "kind": "group",
-    "label_zh": "凭据",
-    "label_en": "Credentials",
+    "label_zh": "待配置的供应商",
+    "label_en": "Providers to set up",
     "route": {"path": "/settings/providers", "query": {"group": "credentials"}},
     "requires": ["local"]
   },
   {
-    "id": "settings.providers.tools",
-    "parent": "settings.providers",
+    "id": "settings.assistant.model",
+    "parent": "settings.assistant",
     "kind": "group",
-    "label_zh": "工具",
-    "label_en": "Tools",
-    "route": {"path": "/settings/providers", "query": {"group": "tools"}},
+    "label_zh": "助手模型",
+    "label_en": "Assistant model",
+    "route": {"path": "/settings/assistant", "query": {"group": "model"}},
     "requires": ["local"]
   },
   {
@@ -254,65 +217,146 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "requires": ["local"]
   },
   {
-    "id": "settings.project.run-policy",
-    "parent": "settings.project",
+    "id": "settings.personalization.instructions",
+    "parent": "settings.personalization",
     "kind": "group",
-    "label_zh": "预算与审批",
-    "label_en": "Budget and approvals",
-    "route": {"path": "/settings/project", "query": {"group": "run-policy"}},
+    "label_zh": "自定义指令",
+    "label_en": "Custom instructions",
+    "route": {"path": "/settings/personalization", "query": {"group": "instructions"}},
     "requires": ["local"]
   },
   {
-    "id": "settings.project.diagnosis",
-    "parent": "settings.project",
+    "id": "settings.preferences.expression",
+    "parent": "settings.personalization",
     "kind": "group",
-    "label_zh": "失败诊断",
-    "label_en": "Failure diagnosis",
-    "route": {"path": "/settings/project", "query": {"group": "diagnosis"}},
-    "requires": ["local"]
+    "label_zh": "验收风格",
+    "label_en": "Sign-off style",
+    "route": {"path": "/settings/personalization", "query": {"group": "expression"}},
+    "requires": []
   },
   {
-    "id": "settings.project.worktree-presets",
-    "parent": "settings.project",
+    "id": "settings.preferences.reading",
+    "parent": "settings.personalization",
     "kind": "group",
-    "label_zh": "任务工作树预置",
-    "label_en": "Task worktree presets",
-    "route": {"path": "/settings/project", "query": {"group": "worktree-presets"}},
+    "label_zh": "术语透镜",
+    "label_en": "Term Lens",
+    "route": {"path": "/settings/personalization", "query": {"group": "reading"}},
+    "requires": []
+  },
+  {
+    "id": "settings.personalization.memory",
+    "parent": "settings.personalization",
+    "kind": "group",
+    "label_zh": "记忆",
+    "label_en": "Memory",
+    "route": {"path": "/settings/personalization", "query": {"group": "memory"}},
     "requires": ["local"]
   },
   {
     "id": "settings.project.roles",
-    "parent": "settings.roles",
+    "parent": "settings.workflow",
     "kind": "group",
-    "label_zh": "角色与模型",
+    "label_zh": "模型分工",
     "label_en": "Roles and models",
-    "route": {"path": "/settings/roles", "query": {"group": "roles"}},
+    "route": {"path": "/settings/workflow", "query": {"group": "roles"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.workflow.automatic",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "自动分配",
+    "label_en": "Automatic assignment",
+    "route": {"path": "/settings/workflow", "query": {"group": "automatic"}},
     "requires": ["local"]
   },
   {
     "id": "settings.data.lineups",
-    "parent": "settings.roles",
+    "parent": "settings.workflow",
     "kind": "group",
     "label_zh": "已保存的阵容",
     "label_en": "Saved lineups",
-    "route": {"path": "/settings/roles", "query": {"group": "lineups"}},
+    "route": {"path": "/settings/workflow", "query": {"group": "lineups"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.run-policy",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "审批",
+    "label_en": "Approvals",
+    "route": {"path": "/settings/workflow", "query": {"group": "run-policy"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.workflow.limits",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "用量上限",
+    "label_en": "Usage limits",
+    "route": {"path": "/settings/workflow", "query": {"group": "limits"}},
     "requires": ["local"]
   },
   {
     "id": "settings.data.pricing",
-    "parent": "settings.roles",
+    "parent": "settings.workflow",
     "kind": "dialog",
     "label_zh": "模型单价",
     "label_en": "Model pricing",
-    "route": {"path": "/settings/roles", "query": {"dialog": "pricing"}},
+    "route": {"path": "/settings/workflow", "query": {"dialog": "pricing"}},
     "requires": ["local"]
+  },
+  {
+    "id": "settings.project.diagnosis",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "失败诊断",
+    "label_en": "Failure diagnosis",
+    "route": {"path": "/settings/workflow", "query": {"group": "diagnosis"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.worktree-presets",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "任务工作树预置",
+    "label_en": "Task worktree presets",
+    "route": {"path": "/settings/workflow", "query": {"group": "worktree-presets"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.notifications.alert-events",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "通知事项",
+    "label_en": "What to notify about",
+    "route": {"path": "/settings/notifications", "query": {"group": "alert-events"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.permission",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "通知方式",
+    "label_en": "How to notify",
+    "route": {"path": "/settings/notifications", "query": {"group": "permission"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.quiet-hours",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "免打扰",
+    "label_en": "Do not disturb",
+    "route": {"path": "/settings/notifications", "query": {"group": "quiet-hours"}},
+    "requires": []
   },
   {
     "id": "settings.data.desktop",
     "parent": "settings.data",
     "kind": "group",
-    "label_zh": "桌面启动与服务",
-    "label_en": "Desktop launch and service",
+    "label_zh": "启动与重启",
+    "label_en": "Launch and restart",
     "route": {"path": "/settings/data", "query": {"group": "desktop"}},
     "requires": ["local"]
   },
@@ -329,8 +373,8 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "id": "settings.preferences.advanced",
     "parent": "settings.data",
     "kind": "group",
-    "label_zh": "开发选项",
-    "label_en": "Developer options",
+    "label_zh": "实验功能",
+    "label_en": "Experiments",
     "route": {"path": "/settings/data", "query": {"group": "advanced"}},
     "requires": ["local"]
   },
@@ -764,7 +808,7 @@ const LOCATION_ROWS: readonly LocationRow[] = [
   },
   {
     "id": "settings.project.diagnosis-confirm",
-    "parent": "settings.project",
+    "parent": "settings.workflow",
     "kind": "dialog",
     "label_zh": "诊断设置确认",
     "label_en": "Confirm diagnosis settings",
@@ -1023,9 +1067,23 @@ export const LOCATION_TERM_IDS: readonly string[] = [
 
 /** Addresses that moved to another page, old to new. */
 export const MOVED_ADDRESSES: Readonly<Record<string, string>> = {
-  "/settings/project?group=roles": "/settings/roles?group=roles",
-  "/settings/data?group=lineups": "/settings/roles?group=lineups",
-  "/settings/data?dialog=pricing": "/settings/roles?dialog=pricing",
+  "/settings/preferences?group=appearance": "/settings/appearance?group=appearance",
+  "/settings/preferences?group=reading": "/settings/personalization?group=reading",
+  "/settings/preferences?group=expression": "/settings/personalization?group=expression",
   "/settings/preferences?group=advanced": "/settings/data?group=advanced",
-  "/settings/data?group=session": "/blueprint"
+  "/settings/providers?group=scan": "/settings/data?group=advanced",
+  "/settings/project": "/settings/workflow",
+  "/settings/project?group=run-policy": "/settings/workflow?group=run-policy",
+  "/settings/project?group=diagnosis": "/settings/workflow?group=diagnosis",
+  "/settings/project?group=worktree-presets": "/settings/workflow?group=worktree-presets",
+  "/settings/project?group=roles": "/settings/workflow?group=roles",
+  "/settings/roles": "/settings/workflow",
+  "/settings/roles?group=roles": "/settings/workflow?group=roles",
+  "/settings/roles?group=lineups": "/settings/workflow?group=lineups",
+  "/settings/roles?dialog=pricing": "/settings/workflow?dialog=pricing",
+  "/settings/data?group=lineups": "/settings/workflow?group=lineups",
+  "/settings/data?dialog=pricing": "/settings/workflow?dialog=pricing",
+  "/settings/data?group=session": "/blueprint",
+  "/settings/notifications?group=engine-alerts": "/settings/notifications?group=permission",
+  "/settings/notifications?group=channels": "/settings/notifications?group=permission"
 };

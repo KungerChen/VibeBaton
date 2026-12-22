@@ -14,6 +14,7 @@ import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
+import type { SettingsEntry } from './components/settings/settingsEntry';
 import type { SettingsCentreProps } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
@@ -131,6 +132,10 @@ function AppContent() {
   const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string } | null>(null);
   const openGlossary = useCallback((termId?: string) => setGlossaryState({ open: true, termId }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsIndex, setSettingsIndex] = useState<readonly SettingsEntry[]>([]);
+  useEffect(() => {
+    if (paletteOpen) void import('./components/settings/searchIndex').then(({ SETTINGS_ENTRIES }) => setSettingsIndex(SETTINGS_ENTRIES), () => {});
+  }, [paletteOpen]);
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
   const followedRunRef = useRef<{ runId: string; stage: 'build' | 'signoff' } | null>(null);
@@ -765,6 +770,7 @@ function AppContent() {
   const commands = paletteOpen ? buildPaletteCommands({
     serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
     shownRun: effectiveRoute.view === 'run' ? { runId: effectiveRoute.runId, stage: effectiveRoute.stage } : null,
+    settings: settingsIndex,
     recentRuns,
     inboxItems: inboxState.items.map((item) => ({
       ...item,
@@ -897,8 +903,8 @@ function AppContent() {
             }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
-            onOpenBudget={() => openSettings('project', { group: 'run-policy' })}
-            onOpenPricing={() => openSettings('roles', { dialog: 'pricing' })}
+            onOpenBudget={() => openSettings('workflow', { group: 'roles' })}
+            onOpenPricing={() => openSettings('workflow', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={applyScene}
             sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
@@ -912,8 +918,8 @@ function AppContent() {
                     if (write === requests.write) applyScene(updated);
                   }} />
               ) : null}
-            onOpenSceneSettings={() => openSettings('roles', { group: 'lineups' })}
-            onOpenExpressionStyle={() => openSettings('preferences', { group: 'expression' })}
+            onOpenSceneSettings={() => openSettings('workflow', { group: 'lineups' })}
+            onOpenExpressionStyle={() => openSettings('personalization', { group: 'expression' })}
             onOpenProviders={() => openSettings('providers', { group: 'tools' })}
             lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}

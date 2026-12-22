@@ -188,7 +188,7 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
       <p className="scene-mode-offer__note">{copy.offer.fallback}</p>
       {rankingDate && <p className="scene-mode-offer__note">{copy.offer.ranking(rankingDate)}</p>}
       <p className="scene-mode-offer__note">
-        {copy.offer.where(messages.settings.title, messages.settings.roles, messages.guided.setup.savedProfilesTitle)}
+        {copy.offer.where(messages.settings.title, messages.settings.workflow, messages.guided.setup.savedProfilesTitle)}
       </p>
 
       {saveFailed && (

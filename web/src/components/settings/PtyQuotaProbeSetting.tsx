@@ -14,7 +14,7 @@ export interface PtyQuotaProbeSettingProps {
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
-/** Rows for the experimental PTY quota probe, rendered inside Settings > AI tools and keys > Scan. */
+/** Rows for the experimental PTY quota probe, rendered inside Settings > System > Experiments. */
 export function PtyQuotaProbeSetting({ client, onToast }: PtyQuotaProbeSettingProps) {
   const copy = useI18n().messages.settings.ptyQuota;
   const id = useId();

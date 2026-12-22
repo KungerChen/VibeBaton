@@ -1,5 +1,5 @@
 import { Term } from '../term/Term';
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
 import type { BatonApiClient, ModelCatalogEntry, ModelUpgrade, RolesConfigResponse, UpgradeSlot } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -19,6 +19,7 @@ import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { SettingsGroup, SettingsLoadState, SettingsRow, SettingsSwitchRow, useKeepFocus, useSettledChoice } from './SettingsLayout';
+import { SETTINGS_COPY } from './copy';
 import { useSettingsForm } from './settingsDrafts';
 import { invalidateProjectModelCatalog, invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
@@ -29,13 +30,15 @@ import {
 export interface ProjectDefaultsProps {
   locale?: Locale;
   client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'>
-    & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'
+    & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'
       | 'cachedQuotas'>>;
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
-  /** Settings splits these over two pages; leave it out to show both. */
-  part?: 'policy' | 'roles';
+  /** Shown under the roles: what is assigned automatically, this setting included, and the saved lineups. */
+  afterRoles?(budget: ReactNode): ReactNode;
+  /** The price list the cost limit is measured with. */
+  pricing?: ReactNode;
 }
 
 const profiles: readonly BudgetProfile[] = ['eco', 'balanced', 'max_quality'];
@@ -89,7 +92,7 @@ function roleUpgrade(
   return null;
 }
 
-export function ProjectDefaults({ part, locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
+export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
   const messages = MESSAGES[locale];
@@ -374,148 +377,37 @@ export function ProjectDefaults({ part, locale: requestedLocale, client, default
     nowSec,
   };
 
+  const budgetRow = config && <SettingsRow label={<Term id="budget-profile">{SETTINGS_COPY[locale].workflow.budget}</Term>} description={layout.budgetHelp}>
+      <span {...budgetChoice.groupProps}>
+      <Segmented
+        aria-label={SETTINGS_COPY[locale].workflow.budget}
+        value={shownBudget ?? config.budget_profile}
+        options={profiles.map((profile) => ({
+          value: profile,
+          label: (
+            <span title={messages.budgetProfile.options[profile].tooltip}>
+              <span className="sr-only">{copy.scope}: </span>
+              {messages.budgetProfile.options[profile].label}
+            </span>
+          ),
+        }))}
+        onChange={budgetChoice.choose}
+      />
+      </span>
+    </SettingsRow>;
+
   return (
     <>
       {!config && (
-        <SettingsGroup id={part === 'roles' ? 'settings-roles' : 'settings-run-policy'} loading={!failed}
-          title={part === 'roles' ? layout.rolesAndModels : layout.runPolicy} scope="project">
+        <SettingsGroup id="settings-roles" loading={!failed} title={layout.rolesAndModels} scope="project">
           <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
         </SettingsGroup>
       )}
       {config && (
         <fieldset className="settings-fieldset" disabled={locked}>
           <legend className="sr-only">{copy.title}</legend>
-          {part !== 'roles' && <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
-            <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
-              <span {...budgetChoice.groupProps}>
-              <Segmented
-                aria-label={copy.budget}
-                value={shownBudget ?? config.budget_profile}
-                options={profiles.map((profile) => ({
-                  value: profile,
-                  label: (
-                    <span title={messages.budgetProfile.options[profile].tooltip}>
-                      <span className="sr-only">{copy.scope}: </span>
-                      {messages.budgetProfile.options[profile].label}
-                    </span>
-                  ),
-                }))}
-                onChange={budgetChoice.choose}
-              />
-              </span>
-            </SettingsRow>
-            {unattended && workspace && setUnattended && (
-              <div role="group" aria-label={unattendedCopy.title} className="border-t border-border">
-                {([
-                  ['enabled', unattendedCopy.title],
-                  ['confirm_node_budget', unattendedCopy.confirmNodeBudget],
-                  ['use_recommended_limits', unattendedCopy.useRecommended],
-                ] as const).map(([key, label]) => (
-                  <SettingsSwitchRow key={key} data-unattended-setting={key}
-                    label={<>{label} {key === 'enabled' && customized && (
-                      <span role="status" className="approval-policy-picker__badge">{policyCopy.presets.custom}</span>
-                    )}</>}
-                    description={key === 'enabled' ? unattendedCopy.description : !unattended.enabled && unattendedCopy.needsUnattended}
-                    checked={unattended[key]}
-                    disabled={locked || (key !== 'enabled' && !unattended.enabled)}
-                    onCheckedChange={(checked) => void save('unattended', async () => {
-                      const updated = await setUnattended({ ...unattended, [key]: checked }, workspace);
-                      applyConfig((current) => ({ ...current, unattended: updated }));
-                      onToast(layout.saved, 'ok');
-                    })}
-                  />
-                ))}
-              </div>
-            )}
-            <div className="settings-item" data-stacked>
-            <fieldset className="grid min-w-0 gap-3" data-approval-policy {...policyChoice.groupProps}>
-              {/* The picker's own legend carries the title. */}
-              <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
-              {policyGates ? (
-                <ApprovalPolicyPicker gates={policyGates} scope="project" description={copy.policyHelp}
-                  disabled={locked} onChange={policyChoice.choose} />
-              ) : <p>{policyCopy.unavailable}</p>}
-            </fieldset>
-            </div>
-            {config.limits ? (
-              <details className="settings-item settings-details" open={hasEditedLimits || limitsError !== null || undefined}>
-              <summary>
-                <span className="settings-item__text">
-                  <span className="settings-item__label">{limitsCopy.title}</span>
-                  <span className="settings-item__description">{limitsCopy.description}</span>
-                </span>
-                <span className="settings-details__value">{limitsSummary}</span>
-              </summary>
-              <form data-run-limits className="grid min-w-0 gap-3 pt-3" onSubmit={(event) => {
-                event.preventDefault();
-                void saveLimits();
-              }}>
-                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
-                {limitKeys.map((key) => (
-                  <label key={key} className="grid gap-1 text-xs">
-                    {limitsCopy.fields[key]}<span className="sr-only"> ({copy.scope})</span>
-                    <Input
-                      type="text"
-                      inputMode={key === 'max_invocations' ? 'numeric' : 'decimal'}
-                      name={key}
-                      data-limit-field={key}
-                      placeholder={limitsCopy.none}
-                      value={limitsDraft[key]}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        setLimitsError(null);
-                        setEditedLimits((current) => ({ ...current, [key]: value }));
-                      }}
-                    />
-                  </label>
-                ))}
-                </div>
-                <p className="settings-item__description">{limitsCopy.costHint}</p>
-                {limitsError ? <p role="alert">{limitsError}</p> : null}
-                {!sharedSave && (hasEditedLimits || saving === 'limits') && (
-                  <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
-                    {saving === 'limits' ? copy.saving : limitsCopy.save}
-                  </Button>
-                )}
-              </form>
-              </details>
-            ) : null}
-          </SettingsGroup>}
-          {part !== 'policy' && <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
-            {typeof client.syncModelCatalog === 'function' ? (
-              <SettingsRow label={layout.modelList} description={layout.modelListHelp}>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() => {
-                    const syncCatalog = client.syncModelCatalog;
-                    if (!syncCatalog) return;
-                    void save('syncModels', async () => {
-                      const res = await syncCatalog.call(client, true);
-                      invalidateProjectModelCatalog(client);
-                      if (res.catalog) {
-                        await refreshProjectCache(client, 'modelCatalog', async () => res.catalog);
-                        setRemoteCatalog(res.catalog);
-                      } else if (client.getModelCatalog) {
-                        await refreshProjectCache(client, 'modelCatalog', () => client.getModelCatalog!());
-                        setRemoteCatalog(readProjectCache(client).modelCatalog);
-                      }
-                      if (res.ok) onSaved?.();
-                      onToast(
-                        res.ok
-                          ? messages.guided.setup.modelsSyncedDone(res.added_count)
-                          : messages.guided.setup.modelsSyncFailed,
-                        res.ok ? 'ok' : 'err',
-                      );
-                    });
-                  }}
-                >
-                  {saving === 'syncModels' ? messages.guided.setup.syncingModels : messages.guided.setup.syncModels}
-                </Button>
-              </SettingsRow>
-            ) : null}
+          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
+            {!afterRoles && budgetRow}
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
@@ -700,7 +592,89 @@ export function ProjectDefaults({ part, locale: requestedLocale, client, default
                 </form>
               );
             })}
-          </SettingsGroup>}
+          </SettingsGroup>
+          {afterRoles?.(budgetRow)}
+          <SettingsGroup id="settings-run-policy" title={SETTINGS_COPY[locale].workflow.approvals} scope="project">
+            <div className="settings-item" data-stacked>
+            <fieldset className="grid min-w-0 gap-3" data-approval-policy {...policyChoice.groupProps}>
+              {/* The picker's own legend carries the title. */}
+              <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
+              {policyGates ? (
+                <ApprovalPolicyPicker gates={policyGates} scope="project" description={copy.policyHelp}
+                  disabled={locked} onChange={policyChoice.choose} />
+              ) : <p>{policyCopy.unavailable}</p>}
+            </fieldset>
+            </div>
+            {unattended && workspace && setUnattended && (
+              <div role="group" aria-label={unattendedCopy.title}>
+                {([
+                  ['enabled', unattendedCopy.title],
+                  ['confirm_node_budget', unattendedCopy.confirmNodeBudget],
+                  ['use_recommended_limits', unattendedCopy.useRecommended],
+                ] as const).filter(([key]) => key === 'enabled' || unattended.enabled).map(([key, label]) => (
+                  <SettingsSwitchRow key={key} data-unattended-setting={key}
+                    label={<>{label} {key === 'enabled' && customized && (
+                      <span role="status" className="approval-policy-picker__badge">{policyCopy.presets.custom}</span>
+                    )}</>}
+                    description={key === 'enabled' ? unattendedCopy.description : undefined}
+                    checked={unattended[key]}
+                    disabled={locked}
+                    onCheckedChange={(checked) => void save('unattended', async () => {
+                      const updated = await setUnattended({ ...unattended, [key]: checked }, workspace);
+                      applyConfig((current) => ({ ...current, unattended: updated }));
+                      onToast(layout.saved, 'ok');
+                    })}
+                  />
+                ))}
+              </div>
+            )}
+          </SettingsGroup>
+          <SettingsGroup id="settings-limits" title={SETTINGS_COPY[locale].workflow.limits} scope="project">
+            {config.limits ? (
+              <details className="settings-item settings-details" open={hasEditedLimits || limitsError !== null || undefined}>
+              <summary>
+                <span className="settings-item__text">
+                  <span className="settings-item__label">{limitsCopy.title}</span>
+                  <span className="settings-item__description">{limitsCopy.description}</span>
+                </span>
+                <span className="settings-details__value">{limitsSummary}</span>
+              </summary>
+              <form data-run-limits className="grid min-w-0 gap-3 pt-3" onSubmit={(event) => {
+                event.preventDefault();
+                void saveLimits();
+              }}>
+                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                {limitKeys.map((key) => (
+                  <label key={key} className="grid gap-1 text-xs">
+                    {limitsCopy.fields[key]}<span className="sr-only"> ({copy.scope})</span>
+                    <Input
+                      type="text"
+                      inputMode={key === 'max_invocations' ? 'numeric' : 'decimal'}
+                      name={key}
+                      data-limit-field={key}
+                      placeholder={limitsCopy.none}
+                      value={limitsDraft[key]}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        setLimitsError(null);
+                        setEditedLimits((current) => ({ ...current, [key]: value }));
+                      }}
+                    />
+                  </label>
+                ))}
+                </div>
+                <p className="settings-item__description">{limitsCopy.costHint}</p>
+                {limitsError ? <p role="alert">{limitsError}</p> : null}
+                {!sharedSave && (hasEditedLimits || saving === 'limits') && (
+                  <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
+                    {saving === 'limits' ? copy.saving : limitsCopy.save}
+                  </Button>
+                )}
+              </form>
+              </details>
+            ) : null}
+            {pricing}
+          </SettingsGroup>
         </fieldset>
       )}
     </>
