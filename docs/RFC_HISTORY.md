@@ -4,9 +4,16 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| Step 10 (助手第二批) | [RFC_STEP10_ASSISTANT2.md](RFC_STEP10_ASSISTANT2.md) | 只读人工接手交接单（`assistant_takeover.py`）、签收批注建议卡直写批注草稿、项目约定只读扫描与带入蓝图；2026-12-22 合入 `main`（`6dc804c9`） | — |
+| Step 9.5 (Markdown) | [RFC_STEP9_5_MARKDOWN.md](RFC_STEP9_5_MARKDOWN.md) | 自研 Markdown 解析器换成 `marked`，保留自己的 React 渲染、公式、提示块与安全链接过滤，生产代码净减 819 行；2026-12-22 合入 `main`（`28673365`） | — |
+| Step 9 (UI-P4) | [RFC_STEP9_UI_P4.md](RFC_STEP9_UI_P4.md) | 签收页改为「结论 → 证据 → 变更」三段，未保存的批注可恢复，修手机端切换运行后错收旧 Diff，`report.py` 支持预加载并移除运行时补丁；2026-12-22 合入 `main`（`9fe4099f`） | — |
+| Step 8 (UI-P3) | [RFC_STEP8_UI_P3.md](RFC_STEP8_UI_P3.md) | 施工页与共用画布：连线动画遵从减少动态效果并限制数量、`InspectorPanel` 统一右侧面板、底栏主行动与未读跟随，并入 Phase 36 的 4a/4b 两项收口；2026-12-22 合入 `main`（`97e138ee`） | — |
+| Step 7 (UI-P1b) | [RFC_STEP7_UI_P1B.md](RFC_STEP7_UI_P1B.md) | 44px 单行顶栏与「更多」菜单、命令面板去掉与设置重复的 6 个开关、设置中心分组；2026-12-21 合入 `main`（`a5f423cc`） | — |
+| Step 6 (Phase 36) | [RFC_STEP6_PHASE36.md](RFC_STEP6_PHASE36.md) | 评审职责分离 `review_separation`（`relaxed` / `default` / `strict`）：发车预检、改派拦截、引擎按写入来源过滤评审模型、单次豁免与战报标注；双模型终审 B1–B9 闭环，2026-12-21 合入 `main`（`196deb55`） | — |
 | Step 5 (Phase 35) | [RFC_STEP5_PHASE35.md](RFC_STEP5_PHASE35.md) | 多渠道备用、费用锁（`dispatch_policy.py` + `subscription_only` + 预留钩子④ `candidate_predicate`）、三域隔离 `lib/providerQuota.ts`、`ProjectPricing` `Sheet` 与 `<ModelPicker />` 排序建议；双异族终审 B1–B5 闭环，2026-12-21 合入 `main`（`692453e3`） | — |
 | Step 4 (UI-P2) | [RFC_STEP4_UI_P2.md](RFC_STEP4_UI_P2.md) | 蓝图发车面外壳定型：`Sheet` / `ActionDock` / `launchReadiness` 单一真相源、确认弹窗与策略预留位③、非模态内联 `SceneModeOffer` 及 Phase 35b 4 项收口；双异族终审 B1–B5 闭环，2026-12-21 合入 `main`（`b6c30572`） | — |
 | P35a (CLI 配额) | [RFC_PHASE35A_CLI_QUOTA.md](RFC_PHASE35A_CLI_QUOTA.md) | 全 CLI 三档通用额度面板（`agy_quota.py` 官方直查 + 多窗口采集 + `UsageLedger` 本地台账兜底）与极简 `QuotaPopover` 新鲜度状态机；2026-12-21 合入 `main`（`4040c125`） | — |
+| Step 2 (UI-P0 + UI-P1a) | [RFC_STEP2_UI_P0_P1A.md](RFC_STEP2_UI_P0_P1A.md) | 浮层与基础组件统一（`Popover` / `Menu` / `IconButton` / `Tooltip` / `Segmented`、统一 `Escape` 栈）与设置深链直达；M1、M2 自举通过，M3 由宿主收口，2026-12-21 合入 `main` | — |
 | P34c | [RFC_STUDIO_WORKBENCH_P34C.md](RFC_STUDIO_WORKBENCH_P34C.md) | 无 handler 锁内助手、移除 6 处 `local_desktop=True` 默认值、受控 `resolve_decision` 卡（排除 `/finalize`）与受控 `execute_recovery` 卡（复用 `plan_id`）；2026-12-20 合入 `main`（`cc76f495`，净增 `+612`） | — |
 | P34b | [RFC_STUDIO_WORKBENCH_P34B.md](RFC_STUDIO_WORKBENCH_P34B.md) | 共享只读查询层 `run_queries.py`（`assistant_tools_run.py` 瘦身至 1,750 行、`web_server.py` 净减 14 行）、四态分诊（含死锁归入 `waiting_recovery`）、只读 `get_run_facts`（剥离 `plan_id`）、拔除 `App.tsx` DOM 爬虫改为受控 `onSelectedTaskChange(runId, taskId)`、运行级对话跨任务/跨 `tool_tier` 连续、聊天日志 `run_id` 兼容旧日志、3 套中英文对称只读配方及非默认预设「先给结论」；2026-12-20 合入 `main`（`2327a242`，净增 `+875`） | — |
 | P34a | [RFC_STUDIO_WORKBENCH_P34A.md](RFC_STUDIO_WORKBENCH_P34A.md) | 失败通知外部投递后置、零依赖安静时段（含 Windows `winreg` `TZI` 回退）、`#03` 手机签收目标透明、`#05` 通用决策定位协议、只读 `/api/inbox-briefing` 消除 5 秒双轮询、晨报并入 `DecisionInbox`（净减旧弹窗三件套）与 `#09` 暂停态在途审核；2026-12-20 合入 `main`（`6ad89fd8`，净增 `+452`） | — |
@@ -48,5 +55,7 @@
 | P1 | [RFC_STUDIO_WORKBENCH_P1.md](RFC_STUDIO_WORKBENCH_P1.md) | — | — |
 | Guided 2.0 | [guided2/RFC_GUIDED_MODE_2.md](guided2/RFC_GUIDED_MODE_2.md) | — | — |
 | 阶段 3 | [RFC_STAGE3_DRAFT.md](RFC_STAGE3_DRAFT.md) | — | — |
+
+Step 3（Phase 35a、35b：渠道上下文窗口隔离、供应商卡片页、统一 `ModelPicker`）、Step 6.5（自举引擎可靠性）、Step 12（收口核验）以及之后的界面审查、设置重做与缺陷修复没有单独的 RFC，见[三方会审决议](design/TRI_REVIEW_DECISIONS_20261218.md)第五、七节和 [LOG-INDEX.md](../LOG-INDEX.md)。
 
 简介栏写「—」的，是原 AGENTS.md 里没有附简介的各期；需要时看对应 RFC 的开头。
