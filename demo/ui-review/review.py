@@ -1,7 +1,7 @@
 """UI 审核页：左边逐条清单，右边是真实的 Studio（目前的项目与优化后的分支各一套真实后端）。
 
 用法（在本目录）：python review.py            打开 http://127.0.0.1:7880
-首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 ../VibeBaton-ui-distinct-run/ 里，不碰真实项目。
+首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 ../VibeBaton-small-defects-run/ 里，不碰真实项目。
 """
 import argparse, io, json, os, shutil, subprocess, sys, tarfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,8 +9,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NEW_ROOT = HERE.parents[1]
-RUN = NEW_ROOT.parent / "VibeBaton-ui-distinct-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
-BASE = "b521e87f"  # 目前的项目：2026-12-22 的 main
+RUN = NEW_ROOT.parent / "VibeBaton-small-defects-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
+BASE = "db786cd3"  # 目前的项目：2026-12-23 的 main
 OLD_ROOT = RUN / f"src-{BASE}"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready", "paused"]
 FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css"), "/marks.js": ("marks.js", "text/javascript"), "/all": ("shell.html", "text/html")}
@@ -23,6 +23,10 @@ def port_of(version, scene):
     return (7881 if version == "old" else 7891) + SCENES.index(scene)
 
 
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=demo", "-c", "user.email=demo@example.invalid", *args], check=True, capture_output=True, **HIDDEN)
+
+
 def build(root, name):
     out = RUN / f"dist-{name}"
     subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--configLoader", "runner", "--outDir", str(out), "--emptyOutDir", "--logLevel", "error"], cwd=root / "web", check=True, **HIDDEN)
@@ -33,6 +37,10 @@ def build(root, name):
 
 def prepare(rebuild):
     RUN.mkdir(exist_ok=True)
+    second = RUN / "second-project"  # 用来试切换项目
+    if not (second / ".git").is_dir():
+        second.mkdir(exist_ok=True)
+        git(second, "init", "-q", "-b", "main"); git(second, "commit", "-q", "--allow-empty", "-m", "init")
     if not OLD_ROOT.is_dir():
         data = subprocess.run(["git", "archive", BASE, "src", "tests", "presets", "web", "baton.example.toml", "docs"], cwd=NEW_ROOT, check=True, capture_output=True, **HIDDEN).stdout
         tarfile.open(fileobj=io.BytesIO(data)).extractall(OLD_ROOT, filter="data")
@@ -55,12 +63,15 @@ def stop(key):
         child.kill(); child.wait()
 
 
-def save_lineup(port):
+def save_lineup(port, confirmed):
     """预存一个阵容，用来试「删除后撤销」。"""
     base = f"http://127.0.0.1:{port}/api/"
     roles = json.load(urllib.request.urlopen(base + "config/roles", timeout=20))["roles"]
     body = {"name": "日常阵容", "roles": {k: v["provider"] for k, v in roles.items()}, "model_overrides": {k: v["model"] for k, v in roles.items()}}
     urllib.request.urlopen(urllib.request.Request(base + "lineup-profiles", json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=20).read()
+    if confirmed:  # 已确认过阵容，发车不再被首次确认挡住
+        body = {"roles": body["roles"], "model_overrides": body["model_overrides"], "profile_id": None, "profile_name": None}
+        urllib.request.urlopen(urllib.request.Request(base + "lineup-profiles/last-used", json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=20).read()
 
 
 def start(version, scene, fresh=False):
@@ -86,7 +97,12 @@ def start(version, scene, fresh=False):
                     if child.poll() is not None or time.time() > deadline:
                         raise RuntimeError(f"场景没有启动成功，日志在 {log.name}")
                     time.sleep(.15)
-            if fresh or new_data: save_lineup(port)
+            if fresh or new_data:
+                save_lineup(port, scene == "blueprint")
+                if scene == "blueprint":  # 停在另一个分支上，还有一处没提交
+                    repo = run_dir / "invoice-studio"
+                    git(repo, "switch", "-q", "-c", "feature/print"); git(repo, "commit", "-q", "--allow-empty", "-m", "print layout")
+                    act("dirty", version, scene)
         runs = json.loads((run_dir / "server.json").read_text(encoding="utf-8"))["runs"]
         return {"origin": f"http://127.0.0.1:{port}", "runs": runs}
 

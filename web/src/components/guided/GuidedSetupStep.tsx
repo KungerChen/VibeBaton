@@ -1331,6 +1331,8 @@ function GuidedSetupBody({
   // A typed path changes nothing until it is opened, so nothing may act on the current project meanwhile.
   const pathPending = !providersOnly && workspace !== null && path !== workspace.path;
   const workspaceSettled = workspaceSaved && !pathPending;
+  const pathNote = pathPending ? copy.pathPending.replace('{path}', workspace.path) : null;
+  const continueNote = pathNote ?? (historyAllowsBuild(workspace) ? null : copy.continueNeedsHistory);
   const canCreate = createSource && path !== createSource.path && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
   const selectFolder = (action: 'workspace' | 'browse' | 'create' = 'workspace') => run(action, async () => {
     const epoch = workspaceEpoch.current;
@@ -1743,9 +1745,7 @@ function GuidedSetupBody({
           </button>
         </div>
         {createError && <p className="guided-setup__error" role="alert">{createError}</p>}
-        {pathPending && !workspaceBusyLabel ? (
-          <p className="guided-setup__git" data-git={false} role="status">{copy.pathPending.replace('{path}', workspace.path)}</p>
-        ) : null}
+        {pathNote && !workspaceBusyLabel ? <p className="guided-setup__git" data-git={false} role="status">{pathNote}</p> : null}
         {workspaceBusyLabel ? (
           <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
             <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
@@ -1900,7 +1900,7 @@ function GuidedSetupBody({
                       onClick={configureManually}>
                       {MESSAGES[locale].guided.m3.lineup.firstUse.manual}
                     </button>
-                    {!historyAllowsBuild(workspace) ? <p className="guided-setup__git" data-git={false}>{copy.continueNeedsHistory}</p> : null}
+                    {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
                   </div>
                 </div>
               ) : (
@@ -1914,7 +1914,7 @@ function GuidedSetupBody({
                       onClick={handleConfirmLineup}>
                       {continueLabel ?? copy.useLineup}
                     </button>
-                    {!historyAllowsBuild(workspace) ? <p className="guided-setup__git" data-git={false}>{copy.continueNeedsHistory}</p> : null}
+                    {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
                   </div>
                 </>
               )}

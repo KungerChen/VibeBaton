@@ -1539,7 +1539,8 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await typePath(screen, '/next');
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
     expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
-    expect(screen.container.textContent).toContain(repo.path);
+    // Said under the path field and again beside the button it holds.
+    expect(screen.container.textContent!.split(setup.pathPending.replace('{path}', repo.path))).toHaveLength(3);
 
     await screen.click(screen.button(setup.resetPath));
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
