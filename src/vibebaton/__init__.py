@@ -7,4 +7,4 @@ RESOURCE_ROOT = Path(__file__).resolve().parent / "_assets"
 if not (RESOURCE_ROOT / "baton.example.toml").is_file():
     RESOURCE_ROOT = Path(__file__).resolve().parents[2]
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

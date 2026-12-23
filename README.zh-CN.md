@@ -268,16 +268,16 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ## 版本演进与开发验证
 
-**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。`v1.3.0` 之后的改动已合入 `main`、尚未发布版本，其中多数又由自举运行完成，见[更新日志](CHANGELOG.md)的 `Unreleased` 一节。
+**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。**`v1.4.0`** 的内容多数又由自举运行完成，明细见[更新日志](CHANGELOG.md)。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/timeline-light.svg" />
-  <img src="./docs/assets/timeline-light.svg" alt="2026 年 11 月 21 日至 12 月 12 日 12 个版本标签演进时间线，从 v0.1-seed 标准库核心至 v1.3.0 三阶段工作台与手机端签收。" width="1280" />
+  <img src="./docs/assets/timeline-light.svg" alt="2026 年 11 月 21 日至 12 月 23 日 13 个版本标签演进时间线，从 v0.1-seed 标准库核心至 v1.4.0 无人值守与统一恢复。" width="1280" />
 </picture>
 
 <details>
-<summary>全部 12 个版本标签（<code>v0.1-seed</code> → <code>v1.3.0</code>）</summary>
+<summary>全部 13 个版本标签（<code>v0.1-seed</code> → <code>v1.4.0</code>）</summary>
 
 | 版本标签 | 日期 | 核心交付 |
 | :--- | :--- | :--- |
@@ -293,6 +293,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 | [`v1.1.0`](https://github.com/KungerChen/VibeBaton/tree/v1.1.0) | 2026-11-24 | 多专家并发会诊 `00_PANEL` 模式、确定性 `trace.json` 溯源与 `specialist_panel` 预设。 |
 | [`v1.2.0`](https://github.com/KungerChen/VibeBaton/tree/v1.2.0) | 2026-11-24 | 引导模式工作台、通用 CLI 注册表与 220+ 条双语技术术语表。 |
 | [`v1.3.0`](https://github.com/KungerChen/VibeBaton/tree/v1.3.0) | 2026-12-12 | Studio Workbench 第 1–29 期：助手、风险排序 Diff 与批注、节点改派模型、实时输出与阻塞计数、`[worktree]` 预置、配额休眠到重置时刻、外网扫码与手机端签收。 |
+| [`v1.4.0`](https://github.com/KungerChen/VibeBaton/tree/v1.4.0) | 2026-12-23 | 无人值守与整期上限、「修复并继续」统一恢复、评审职责分离与套餐锁、随目录更新的推荐阵容、九页设置与三段式验收页。 |
 
 </details>
 

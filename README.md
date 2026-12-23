@@ -268,16 +268,16 @@ CLI tools whose command template includes `{speed}` (configured in [baton.exampl
 
 ## Release History & Development
 
-Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were built by self-hosting: VibeBaton ran on its own repository. Phases 24–29 were built with a host-architect workflow instead, and **`v1.3.0`** ships Phases 1–29 together. Self-hosting remains a product capability (`baton promote-seed --dest <dir>`). Work after `v1.3.0` is merged into `main` but not released yet, most of it again built by self-hosting; see the `Unreleased` section of the [CHANGELOG](CHANGELOG.md).
+Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were built by self-hosting: VibeBaton ran on its own repository. Phases 24–29 were built with a host-architect workflow instead, and **`v1.3.0`** ships Phases 1–29 together. Self-hosting remains a product capability (`baton promote-seed --dest <dir>`). Most of **`v1.4.0`** was again built by self-hosting; see the [CHANGELOG](CHANGELOG.md) for details.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/timeline-light.svg" />
-  <img src="./docs/assets/timeline-light.svg" alt="Twelve tagged releases from v0.1-seed stdlib core on Nov 21 through v1.3.0 three-stage Studio workbench and mobile sign-off on Dec 12, 2026." width="1280" />
+  <img src="./docs/assets/timeline-light.svg" alt="Thirteen tagged releases from v0.1-seed stdlib core on Nov 21 through v1.4.0 unattended mode and run recovery on Dec 23, 2026." width="1280" />
 </picture>
 
 <details>
-<summary>All 12 Tagged Releases (<code>v0.1-seed</code> → <code>v1.3.0</code>)</summary>
+<summary>All 13 Tagged Releases (<code>v0.1-seed</code> → <code>v1.4.0</code>)</summary>
 
 | Tag | Date | Highlights |
 | :--- | :--- | :--- |
@@ -293,6 +293,7 @@ Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were b
 | [`v1.1.0`](https://github.com/KungerChen/VibeBaton/tree/v1.1.0) | 2026-11-24 | Multi-Specialist `00_PANEL` consultation mode, `trace.json`, and `specialist_panel` preset. |
 | [`v1.2.0`](https://github.com/KungerChen/VibeBaton/tree/v1.2.0) | 2026-11-24 | Guided Mode workbench loop, Universal CLI Registry, and 220+ term bilingual Glossary. |
 | [`v1.3.0`](https://github.com/KungerChen/VibeBaton/tree/v1.3.0) | 2026-12-12 | Studio Workbench Phases 1–29: Studio Assistant, risk-sorted Diff & annotations, node overrides, live output & blocking counts, `[worktree]` presets, quota sleep-until-reset, and QR mobile sign-off. |
+| [`v1.4.0`](https://github.com/KungerChen/VibeBaton/tree/v1.4.0) | 2026-12-23 | Unattended mode with phase limits, Repair and continue, review separation and subscription-only mode, teams that follow the model catalog, nine-page Settings, and three-part Sign-Off. |
 
 </details>
 
