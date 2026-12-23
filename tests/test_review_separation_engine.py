@@ -48,6 +48,17 @@ class ConfiguredDispatchTests(unittest.TestCase):
         self.assertFalse(guard("CODEX_SUB", "GPT-6.2-SOL@HIGH"))
         self.assertTrue(guard("agy_sub", "gemini-4-carbon"))
 
+    def test_default_lets_an_earlier_writer_relieve_only_the_milestone_reviewer(self):
+        ledger = rs.replay((rs.WRITER_EVENT, dict(scope=scope, target_id=target, model_key=key, source="execute",
+                                                  integrated=True))
+                           for scope, target, key in (("task", "T1", "author"), ("milestone", "M1", "author"),
+                                                      ("milestone", "M1", "last")))
+        snapshot = rs.ActivationSnapshot(True, frozenset({"author", "last"}), frozenset({"author"}), {})
+        for task, relieves in ((None, True), ("T1", False)):
+            guard = rs.dispatch_guard("default", snapshot, ledger, task, "M1", None)
+            self.assertTrue(guard("local", "author"))
+            self.assertEqual(guard.relieves("local", "author"), relieves)
+
 
 class DispatchTests(nodes.NodeModelEngineCase):
     async def dispatch(self, policy, *, active=True, limited=False):

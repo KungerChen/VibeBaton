@@ -69,18 +69,21 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
 
         self.enterContext(patch.object(module, "build_readiness_snapshot", without_login))
 
-    def make_repo(self, name: str) -> Path:
+    def make_repo(self, name: str, config: str = CONFIG) -> Path:
         self.repo = make_repo_with_policy(self.tmp / name, None)
-        (self.repo / ".baton/baton.toml").write_text(CONFIG, encoding="utf-8")
+        self.configure(config)
         return self.repo
 
-    def launch(self, entry: str):
+    def configure(self, text: str) -> None:
+        (self.repo / ".baton/baton.toml").write_text(text, encoding="utf-8")
+
+    def launch(self, entry: str, *args: str, config: str = CONFIG):
         """返回冻结的策略、启用快照和给用户的提示。"""
-        repo = self.make_repo(entry)
+        repo = self.make_repo(entry, config)
         if entry == "cli":
             with (patch.object(cli, "_spawn_detached_daemon", return_value=42), redirect_stdout(io.StringIO()),
                   redirect_stderr(io.StringIO()) as err):
-                self.assertEqual(cli.main(["run", "--repo", str(repo), "--rfc", ".baton/00_RFC.md", "--detach"]), 0,
+                self.assertEqual(cli.main(["run", "--repo", str(repo), "--rfc", ".baton/00_RFC.md", "--detach", *args]), 0,
                                  err.getvalue())
             notice = err.getvalue()
         else:
@@ -130,7 +133,8 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
                 self.assertEqual((policy, snapshot.active), ("default", False))
                 self.assertEqual(snapshot.excluded, {f"codex_sub:{ASTRA}@high": "provider_not_ready"})
                 self.assertIn("review_separation_inactive", notice)
-                self.assertIn(f"codex_sub:{ASTRA}@high", notice)
+                self.assertIn(f"not ready at launch (not installed, not signed in or missing its key): codex_sub:{ASTRA}@high",
+                              notice)
 
     def test_unknown_models_are_reported(self) -> None:
         self.catalog.unlink()
@@ -172,6 +176,19 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
         with (self.subTest("off, reviewer signed in since"), all_ready_host()):
             policy, snapshot = self.revise_in_studio()
             self.assertEqual((policy, snapshot.active, snapshot.review_models), ("default", True, {OPUS, ASTRA}))
+
+    def test_revision_checks_with_the_models_and_lock_of_its_parent_run(self) -> None:
+        with self.subTest("model chosen for the run"):
+            _, parent, _ = self.launch("cli", "--override", f"milestone_reviewer=codex_sub:{ASTRA}@high")
+            self.assertEqual((parent.active, parent.review_models), (False, {ASTRA}))
+            self.assertEqual(self.revise_in_studio(), ("default", parent))
+        with self.subTest("lock lifted in the settings since"):
+            metered = CONFIG.replace('command = ["codex"]', 'command = ["codex"]\nbilling_kind = "metered"')
+            _, parent, _ = self.launch(
+                "mcp", config=metered.replace("[policies]", "[policies]\nsubscription_only = true"))
+            self.assertEqual(parent.excluded, {f"codex_sub:{ASTRA}@high": "blocked_by_subscription_lock"})
+            self.configure(metered)
+            self.assertEqual(self.revise_in_studio(), ("default", parent))
 
 
 if __name__ == "__main__":

@@ -2124,6 +2124,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
+        def _keep_writer_out() -> None:
+            """A rate limit waits rather than hand the review to the model that wrote the change."""
+            if guard:
+                remaining_fallbacks[:] = [fb for fb in remaining_fallbacks if guard.relieves(fb.provider, fb.model)]
+
         def _ready_fallback_available() -> bool:
             for fb in remaining_fallbacks:
                 if fb.provider not in cfg.providers:
@@ -2173,6 +2178,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if remaining_fallbacks:
                 cooldown = self.store.get_provider_cooldown(active_provider.name)
                 exhausted = self._provider_is_billing_exhausted(active_provider.name)
+                if cooldown > 0 and not exhausted:
+                    _keep_writer_out()
                 recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
@@ -2285,6 +2292,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = record_cooldown(active_provider, active_model, res)
+                if not is_billing:
+                    _keep_writer_out()
                 if following_auth_failure and not review_call and not self.store.unattended_snapshot(run_id):
                     return res, actor
                 if is_billing or (wait_sec > cfg.policies.max_quota_sleep_sec and self.store.unattended_snapshot(run_id)):

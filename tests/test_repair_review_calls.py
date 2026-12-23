@@ -162,23 +162,39 @@ class ReviewCalls(EngineHarness):
         self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
 
     async def test_limited_reviewer_yields_only_to_a_compliant_one(self):
-        """职责分离只禁止换到写代码的模型，不禁止换到其他评审模型。"""
+        """限流时只换到没写这段代码的评审模型。default 平时不限制任务评审，这时也一样。"""
         pool = frozenset({"model", "second", "third"})
-        self.store.save_review_separation_snapshot("v1", "strict", rs.ActivationSnapshot(True, pool, pool, {}))
         self.engine._record_candidate_writer("v1", "task", TASK.target_id, "second", "execute", False)
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
-        self.role.fallback.append(FallbackTarget("ready", "third"))
-        for waited, seats in ((0, ["main", "ready"]), (1, ["main", "main"])):
-            with self.subTest(seats=seats), patch.object(
-                    self.engine, "_wait_provider_cooldown",
-                    side_effect=lambda *a, **kw: self.store.reset_provider_backoff("main")) as wait:
-                self.cli.side_effect = [result("rate_limited"), result()]
-                await self.call()
-                self.assertEqual([e["provider"] for e in self.events()][-2:], seats)
-                self.assertEqual(wait.await_count, waited)
-            self.role.fallback.pop()
-            self.store.reset_provider_backoff("main")
-            self.next_request()
+        writer, spare = self.role.fallback[-1], FallbackTarget("ready", "third")
+        limited, broken, done = result("rate_limited"), result("error"), result()
+        too_long = result("rate_limited", retry_after_sec=self.cfg.policies.max_quota_sleep_sec + 1000)
+        for policy in ("default", "strict"):
+            for case, fallback, cooling, replies, seats, waits in (
+                ("short", [writer, spare], 0, [limited, done], ["main", "ready"], 0),
+                ("past the wait budget", [writer, spare], 0, [too_long, done], ["main", "ready"], 0),
+                ("cooling before the call", [writer, spare], 300, [done], ["ready"], 0),
+                ("replacement fails", [writer, spare], 0, [limited, broken, done], ["main", "ready", "main"], 1),
+                ("only the writer left", [writer], 0, [limited, done], ["main", "main"], 1),
+                ("only the writer left, too long", [writer], 0, [too_long], ["main"], 0),
+            ):
+                self.role.fallback, self.cli.side_effect, before = list(fallback), replies, len(self.events())
+                if cooling:
+                    self.store.trigger_provider_cooldown("main", [cooling], "busy", explicit_wait_sec=cooling)
+                with (self.subTest(policy=policy, case=case),
+                      patch.object(self.store, "load_review_separation_snapshot",
+                                   return_value=(policy, rs.ActivationSnapshot(True, pool, pool, {}))),
+                      patch.object(self.engine, "_wait_provider_cooldown",
+                                   side_effect=lambda *a, **kw: self.store.reset_provider_backoff("main")) as wait):
+                    if replies[-1] is done:
+                        await self.call()
+                    else:
+                        with self.assertRaises(_ProviderQuotaExhausted):
+                            await self.call()
+                    self.assertEqual([e["provider"] for e in self.events()][before:], seats)
+                    self.assertEqual(wait.await_count, waits)
+                self.store.reset_provider_backoff("main")
+                self.next_request()
 
     async def test_ready_fallback_failure_preserves_short_wait_target(self):
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")

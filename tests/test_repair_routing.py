@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
-from vibebaton import review_repair as rr
+from vibebaton import review_repair as rr, review_separation as rs
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
-from vibebaton.engine import RepairStopped, _NodeModelReassigned
+from vibebaton.engine import RepairStopped, _NodeModelReassigned, _ProviderQuotaExhausted
 from vibebaton.model_catalog import ModelCatalogEntry
 from vibebaton.panel_ranking import normalize_model_name
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, RunStatus, TaskSpec, VerdictKind
@@ -1029,6 +1029,20 @@ class RepairDispatchTests(EngineHarness):
                 self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 1)
                 self.assertFalse(self.events("task_step_up"))
                 self.store.reset_provider_backoff(WORKER.provider)
+
+    async def test_long_cooldown_waits_for_approval_when_separation_excludes_the_other_seat(self):
+        """审过这个里程碑的模型不能修，能修的又长时间限流：停下等人，不判失败。"""
+        self.cfg.roles[EXPERT.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+        self.start(milestone=True)
+        models = frozenset({EXPERT.model, BACKUP.model})
+        self.store.save_review_separation_snapshot(self.rid, "strict", rs.ActivationSnapshot(True, models, models, {}))
+        self.store.log_event(self.rid, rs.REVIEWER_EVENT, milestone_id="M1", payload=dict(
+            scope="milestone", target_id="M1", model_key=BACKUP.model, candidate_sha="abc"))
+        delay = self.cfg.policies.max_quota_sleep_sec + 1000
+        self.store.trigger_provider_cooldown(EXPERT.provider, [delay], "busy", explicit_wait_sec=delay)
+        with self.assertRaises(_ProviderQuotaExhausted):
+            await self.invoke(unchanged=lambda: True)
+        self.cli.assert_not_called()
 
     async def test_waiting_approval_preempts_route(self):
         self.start()

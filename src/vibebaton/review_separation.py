@@ -443,11 +443,16 @@ class DispatchGuard:
     enforced: bool = False
     blocked: bool = False
     allow_same_model_once: bool = False
+    writers: set[str] = field(default_factory=set)
 
     def __call__(self, provider: str, model: str) -> bool:
         allowed = (self.allow_same_model_once and self.source is None) or self.predicate(provider, model)
         self.blocked |= not allowed
         return allowed
+
+    def relieves(self, provider: str, model: str) -> bool:
+        """评审限流时能否换成这个模型。写这段改动的模型不行。"""
+        return identity_key(provider, model, models=model_catalog.BUNDLED_MODELS) not in self.writers
 
 
 def dispatch_guard(policy: str, snapshot: ActivationSnapshot, ledger: WriterLedger,
@@ -463,8 +468,11 @@ def dispatch_guard(policy: str, snapshot: ActivationSnapshot, ledger: WriterLedg
         ledger = WriterLedger(ledger.records)
     else:
         purpose = ("repair" if source == "repair" else "takeover") if task_id else "repair_seat"
-    return DispatchGuard(scope, target, purpose, make_candidate_predicate(
+    guard = DispatchGuard(scope, target, purpose, make_candidate_predicate(
         policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source, snapshot.active and policy != "relaxed")
+    if guard.enforced and policy == "default" and purpose == "review":
+        guard.writers = ledger.writers(scope, target)  # default 平时不限制任务评审，限流换人时才用到。
+    return guard
 
 
 def projected_reviews(plan: "PlanDAG", cfg: "BatonConfig", overrides: dict[str, str], events: list[dict],
