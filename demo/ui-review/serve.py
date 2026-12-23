@@ -101,6 +101,7 @@ def passed(store, ws, rid, upto):
             gate(store, ws, rid, t.id, m.id, t.verify_cmd, 0)
             call(store, ws, rid, "micro_orchestrator", "agy_sub", "gemini-4-neon@high", t.id, m.id, sec=64, purpose="review")
             store.update_task(rid, t.id, status=TaskStatus.PASSED, attempts=1, last_provider=prov, last_model=model) if False else store.update_task(rid, t.id, status=TaskStatus.PASSED, attempts=1)
+            store.log_event(rid, "task_passed", task_id=t.id, milestone_id=m.id)  # 画布据此把走过的线画成实线
         if n <= upto: pass_milestone(ws, rid, m.id)
 
 def force(ws, rid, status, summary):
@@ -151,6 +152,7 @@ def advance(ws, r):
         gate(store, ws, r, t.id, m.id, t.verify_cmd, 0, n=9)
         call(store, ws, r, str(t.assignee_role), *model(t), t.id, m.id)
         store.update_task(r, t.id, status=TaskStatus.PASSED, attempts=1); status[t.id] = "PASSED"
+        store.log_event(r, "task_passed", task_id=t.id, milestone_id=m.id)
         if all(status[x.id] == "PASSED" for x in m.tasks): pass_milestone(ws, r, m.id)
     if any(v in ("RUNNING", "GATE_CHECKING") for v in status.values()): return
     ready = next(((m, t) for m, t in tasks if status[t.id] == "PENDING" and all(status[d] == "PASSED" for d in t.depends_on)), None)
@@ -199,6 +201,7 @@ def seed(ws):
             {"type": "item.completed", "item": {"id": f"c{i}", "type": "command_execution", "command": f"rg -n \"font\" src/invoice --max-count {i}", "exit_code": 0, "aggregated_output": "ok"}},
             {"type": "item.completed", "item": {"id": f"m{i}", "type": "agent_message", "text": f"第 {i+1} 步：检查 PDF 页脚的合计行，确认折扣明细在各币种下对齐。"}})])
         call(store, ws, r, "critical_executor", "codex_sub", "gpt-6.3-astra@medium", "M2-T2", "M2", done=False, live=live, purpose="task_execute")
+        call(store, ws, r, "bulk_worker", "opencode_cli", "deepseek-v4.1-flash@max", "M2-T1", "M2")
         gate(store, ws, r, "M2-T1", "M2", CMD[1], 1)
         store.log_event(r, "gate_started", task_id="M2-T1", milestone_id="M2", payload={"scope": "task", "target_id": "M2-T1", "index": 1, "total": 1, "command": CMD[1], "timeout_sec": 600, "log_key": "task-M2-T1-aud-2"})
     # 等待决策
@@ -216,6 +219,7 @@ def seed(ws):
     # 失败
     if "failed" in ids:
         r = ids["failed"]; passed(store, ws, r, 5)
+        call(store, ws, r, "bulk_worker", "opencode_cli", "deepseek-v4.1-flash@max", "M2-T3", "M2")
         gate(store, ws, r, "M2-T3", "M2", CMD[3], 1)
         store.update_task(r, "M2-T3", status=TaskStatus.FAILED, attempts=3, last_error="Verification gate failed: AssertionError: 1099 != 1100")
         store.update_milestone(r, "M2", TaskStatus.FAILED); store.update_run_status(r, RunStatus.FAILED, summary="读回金额不一致")
@@ -226,6 +230,21 @@ def seed(ws):
     s = guided_session.default_session(); s["workspace_path"] = str(ws)
     if scene in ids: s.update(active_stage="signoff" if scene in ("ready", "paused") else "build", active_run_id=ids[scene])
     if scene in ids: s["brainstorm"]["latest_rfc_draft"] = RFC  # 「要求修改」需要这次运行的蓝图草稿
+    if scene == "blueprint":  # 一段已经问完的对话，可以直接看气泡、清单和开工准备
+        goal, answers = "给发票工具加上按币种导出 PDF 的功能，折扣明细在每个币种下都要对齐", ["财务同事", "先做一个最小能用的版本", "不要引入新的依赖", "跑一遍项目现有的自动测试"]
+        asks = ["这个东西主要给谁用？", "这一次先做到什么程度？", "有没有不能动的东西？比如不能改的文件、不能加的新依赖。", "做完以后，怎么确认它真的好了？", "该问的都问完了。看看右边的蓝图，没问题就可以开工了。"]
+        s["active_stage"] = "blueprint"
+        team = {"brainstorm_and_final_gate": "agy_sub:gemini-4-carbon@medium", "tactical_planner": "claude_sub:claude-opus-5-5@medium", "milestone_reviewer": "claude_sub:claude-opus-5-5@medium",
+                "micro_orchestrator": "codex_sub:gpt-6.2-sol@high", "critical_executor": "codex_sub:gpt-6.2-sol@high", "bulk_worker": "opencode_cli:deepseek-v4.1-flash@max"}
+        lineup = {"roles": {k: v.split(":")[0] for k, v in team.items()}, "model_overrides": team, **{'budget': 'balanced', 'size': 'medium'}}
+        s["workflow"].update(mode="overnight", lineup=lineup)
+        checklist = [{"id": i, "status": "clear", "value": v} for i, v in zip(("what", "who", "scope", "limits", "done"), [goal, *answers])]
+        turn = {"reply": asks[-1], "rfc_markdown": RFC, "provider_used": None, "offline": True, "error": None, "guide": {"question": "", "options": [], "checklist": checklist},
+                "blueprint": {"title": goal, "summary": "", "deliverables": [], "touched_areas": [], "verification_plan": [], "readiness_score": 100, "ready_to_launch": True},
+                "recommendation": {"lineup": lineup, **{'mode': 'overnight', 'preset': None, 'size': 'medium', 'reason_code': 'medium_relay', 'explanation_key': 'workflow.medium_relay', 'fallback': False, 'size_changed': None, 'explanation_codes': ['size_estimated', 'medium_relay'], 'substitutions': [], 'missing_panelists': [], 'effort_changes': [], 'panelists': [{'id': 'ux_copy', 'perspective': 'UX & Copy', 'provider': 'claude_sub', 'model': 'claude-fable-5-2@medium'}, {'id': 'visual_structure', 'perspective': 'Visual & Structure', 'provider': 'agy_sub', 'model': 'gemini-4-carbon@medium'}, {'id': 'source_safety', 'perspective': 'Source & Safety', 'provider': 'codex_sub', 'model': 'gpt-6.2-astra@medium'}], 'panel_blocked': None, 'panel_ranking_as_of': None, 'panel_synthesizer': None, 'flow': 'full', 'flow_reason': 'size_not_small'}}}
+        s["brainstorm"].update(
+            guided_turn_snapshot=json.dumps(turn, ensure_ascii=False), messages=[m for said, ask in zip([goal, *answers], asks) for m in ({"role": "user", "content": said}, {"role": "assistant", "content": f"记下了，蓝图已更新。\n\n{ask}"})],
+            checklist=checklist, latest_rfc_draft=RFC)
     guided_session.save_session(ws, s)
     return ids
 
