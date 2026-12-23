@@ -803,11 +803,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if config.policies.subscription_only:
             selection.setdefault("subscription_only", True)
         if "_review_separation_snapshot" not in selection:
-            if parent_run_id:
-                parent_sep = self.store.load_review_separation_snapshot(parent_run_id)
-                if parent_sep[0] != "relaxed" or parent_sep[1].active:
-                    selection["_review_separation_snapshot"] = parent_sep
-            elif config.policies.review_separation != "relaxed":
+            policy, snap = (self.store.load_review_separation_snapshot(parent_run_id) if parent_run_id
+                            else (config.policies.review_separation, None))
+            # A revision keeps a rule in force as frozen, and checks again one its parent could not enforce.
+            if policy != "relaxed" and not (snap and snap.active):
                 specs = {r: (model_overrides or {}).get(r) or f"{rc.provider}:{rc.model}"
                          for r, rc in config.roles.items()}
                 snap = rs.launch_activation(
@@ -815,7 +814,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     _local_catalog(self.credentials_path),
                     bool(selection.get("subscription_only", config.policies.subscription_only)),
                 )
-                selection["_review_separation_snapshot"] = (config.policies.review_separation, snap)
+            if snap and (policy != "relaxed" or snap.active):
+                selection["_review_separation_snapshot"] = (policy, snap)
         try:
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
@@ -1899,7 +1899,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         A preflight only checks the seats and never reserves a provider call.
-        Active review separation waits on a rate-limited reviewer within the configured budget.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
         cfg = self.cfg if cfg is None else cfg
@@ -1913,7 +1912,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if not select(preflight) and guard and guard.blocked:
                 raise self._no_candidate(guard.target_id)
             return None
-        wait_for_review = bool(guard and not guard.source and guard.enforced)
         if repair_call:
             # Consume preferred, primary and fallback seats exclusively through the frozen plan.
             return await self._invoke_repair_targets(
@@ -2178,8 +2176,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
-                if wait_for_review and not exhausted:
-                    switch = False
             if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
@@ -2223,7 +2219,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 active_model = alternative.model
                 continue
             except _ProviderQuotaExhausted:
-                if wait_for_review or (not review_call and not self.store.unattended_snapshot(run_id)):
+                if not review_call and not self.store.unattended_snapshot(run_id):
                     raise
                 alternative = _pop_next_fallback()
                 if alternative is None:
@@ -2289,12 +2285,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = record_cooldown(active_provider, active_model, res)
-                if wait_for_review and not is_billing:
-                    if rate_limit_attempts >= max_rate_limit_waits or wait_sec > cfg.policies.max_quota_sleep_sec:
-                        raise _ProviderQuotaExhausted(actor, res)
-                    rate_limit_attempts += 1
-                    retries[active_provider.name, active_model] = rate_limit_attempts
-                    continue
                 if following_auth_failure and not review_call and not self.store.unattended_snapshot(run_id):
                     return res, actor
                 if is_billing or (wait_sec > cfg.policies.max_quota_sleep_sec and self.store.unattended_snapshot(run_id)):

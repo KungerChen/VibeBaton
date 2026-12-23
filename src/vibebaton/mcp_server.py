@@ -434,6 +434,7 @@ class VibeBatonMCPServer:
                 )
                 record_model_upgrades(store, run_id, cfg, mode, model_overrides or {})
             with store.daemon_launch(run_id, RunStatus.FAILED):
+                notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
                 budget = _phase_budget(store, run_id)
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
@@ -446,7 +447,6 @@ class VibeBatonMCPServer:
             if budget is not None:
                 response["phase_budget"] = budget
             warnings: list[Any] = list(readiness.warnings)
-            notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
             if notice:
                 warnings.append({"code": "review_separation_inactive", "message": notice})
             if warnings:

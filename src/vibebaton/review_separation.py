@@ -267,9 +267,10 @@ def launch_activation(cfg: "BatonConfig", specs: Mapping[str, str], ready: Seque
 
 EXCLUDED_REASONS = {
     "host_native": ("runs in the host chat", "在宿主对话中执行"),
-    "provider_not_ready": ("not installed or not signed in", "未安装或未登录"),
-    "unverified_identity": ("not in the synced model catalog; open Studio to refresh it",
-                            "不在已同步的模型目录里，打开 Studio 可刷新"),
+    "provider_not_ready": ("not ready at launch (not installed, not signed in or missing its key)",
+                           "发车时未就绪，可能没有安装、没有登录或缺少密钥"),
+    "unverified_identity": ("not found in the model catalog at launch (open Studio to refresh it; some providers are "
+                            "never listed)", "发车时在型号目录里没有查到。打开 Studio 可更新目录，有些渠道不收录"),
     "blocked_by_subscription_lock": ("excluded by the subscription-only lock", "被「仅用已确认套餐」排除"),
 }
 

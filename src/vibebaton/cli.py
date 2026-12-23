@@ -300,9 +300,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 cli_panel_plan=cli_panel_plan,
                 ready_providers=workflow_recommend._ready_providers(snapshot),
             )
-            notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
-            if notice:
-                print(f"[warn] review_separation_inactive {notice}", file=sys.stderr)
         else:
             run_id = store.create_run(
                 repo_path=repo,
@@ -315,6 +312,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
             record_model_upgrades(store, run_id, cfg, args.mode, overrides, panel_plan=cli_panel_plan)
         with store.daemon_launch(run_id, RunStatus.FAILED):
+            notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
+            if notice:
+                print(f"[warn] review_separation_inactive {notice}", file=sys.stderr)
             budget = _phase_budget(store, run_id)
             if budget is not None:
                 print(f"[phase_budget] {json.dumps(budget)}", flush=True)

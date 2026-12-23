@@ -123,10 +123,11 @@ class TestReportReviewSeparation(unittest.TestCase):
             run_id = self._create_run(f"run-{name}")
             self.store.save_review_separation_snapshot(run_id, policy, ActivationSnapshot(active, one, one, excluded))
             for lang, heading, unlisted, other in (
-                ("en", "## Review Separation Not Enforced", "- Not counted, not in the synced model catalog; open Studio to "
-                 "refresh it: `claude_sub:claude-opus-99@high`, `claude_sub:claude-opus-99@medium`",
+                ("en", "## Review Separation Not Enforced", "- Not counted, not found in the model catalog at launch (open "
+                 "Studio to refresh it; some providers are never listed): `claude_sub:claude-opus-99@high`, "
+                 "`claude_sub:claude-opus-99@medium`",
                  "- Not counted, later_reason: `codex_sub:gpt-99@high`"),
-                ("zh", "## 评审职责分离未执行", "- 未计入（不在已同步的模型目录里，打开 Studio 可刷新）："
+                ("zh", "## 评审职责分离未执行", "- 未计入（发车时在型号目录里没有查到。打开 Studio 可更新目录，有些渠道不收录）："
                  "`claude_sub:claude-opus-99@high`、`claude_sub:claude-opus-99@medium`",
                  "- 未计入（later_reason）：`codex_sub:gpt-99@high`"),
             ):

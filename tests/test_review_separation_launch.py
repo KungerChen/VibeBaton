@@ -4,16 +4,20 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
 from tests.approval_policy_fixtures import make_repo_with_policy
 from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
-from vibebaton import cli, mcp_server, model_catalog, workflow_recommend
+from tests.repair_fixtures import legacy_sample
+from vibebaton import cli, mcp_server, model_catalog, web_server, workflow_recommend
 from vibebaton.db import StateStore
+from vibebaton.schemas import RunStatus
 
 # 比内置表更新的型号，只有同步下来的目录里才有。
 OPUS, ASTRA = "claude-opus-99", "gpt-99-astra"
@@ -56,19 +60,23 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
             {"id": ASTRA, "family": "openai", "providers": ["codex_sub"]},
         ]}), encoding="utf-8")
 
-    def sign_out(self, provider: str) -> None:
-        build = workflow_recommend.build_readiness_snapshot
+    def sign_out(self, provider: str, module=workflow_recommend) -> None:
+        build = module.build_readiness_snapshot
 
         def without_login(repo, cfg, *args, **kwargs):
             return replace(build(repo, cfg, *args, **kwargs),
                            providers=make_readiness_snapshot(cfg, not_ready={provider}).providers)
 
-        self.enterContext(patch.object(workflow_recommend, "build_readiness_snapshot", without_login))
+        self.enterContext(patch.object(module, "build_readiness_snapshot", without_login))
+
+    def make_repo(self, name: str) -> Path:
+        self.repo = make_repo_with_policy(self.tmp / name, None)
+        (self.repo / ".baton/baton.toml").write_text(CONFIG, encoding="utf-8")
+        return self.repo
 
     def launch(self, entry: str):
         """返回冻结的策略、启用快照和给用户的提示。"""
-        repo = make_repo_with_policy(self.tmp / entry, None)
-        (repo / ".baton/baton.toml").write_text(CONFIG, encoding="utf-8")
+        repo = self.make_repo(entry)
         if entry == "cli":
             with (patch.object(cli, "_spawn_detached_daemon", return_value=42), redirect_stdout(io.StringIO()),
                   redirect_stderr(io.StringIO()) as err):
@@ -85,6 +93,24 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
             notice = json.dumps(json.loads(reply["result"]["content"][0]["text"]).get("warnings", ""))
         store = StateStore(repo / ".baton/state.sqlite", workspace=repo)
         return *store.load_review_separation_snapshot(store.get_latest_run()["id"]), notice
+
+    def revise_in_studio(self):
+        """在 Studio 对刚发起的运行「要求修改」，返回子运行冻结的策略和启用快照。"""
+        store = StateStore(self.repo / ".baton/state.sqlite", workspace=self.repo)
+        parent = store.get_latest_run()
+        store.set_run_result_sha(parent["id"], parent["start_sha"])
+        legacy_sample(store, parent["id"])
+        store.update_run_status(parent["id"], RunStatus.READY_FOR_FINAL_GATE)
+        server = web_server.create_server(
+            self.repo, port=0, daemon_spawner=lambda *args: 43, credentials_path=self.catalog.with_name("credentials.json"),
+            assistant_config_path=self.tmp / "assistant.json")
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        with closing(HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)) as conn:
+            conn.request("POST", f"/api/runs/{parent['id']}/request-changes", json.dumps({"note": "Shorter."}),
+                         {"Content-Type": "application/json"})
+            reply = json.loads(conn.getresponse().read())
+        return store.load_review_separation_snapshot(reply["revision_run_id"])
 
     def test_models_newer_than_the_bundled_table_count(self) -> None:
         self.assertFalse({OPUS, ASTRA} & {entry["id"] for entry in model_catalog.BUNDLED_MODELS})
@@ -114,6 +140,38 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
                 self.assertFalse(snapshot.active)
                 self.assertIn("review_separation_inactive", notice)
                 self.assertIn(f"claude_sub:{OPUS}@high", notice)
+
+    def test_unreadable_rule_state_stops_the_launch(self) -> None:
+        for entry in ("cli", "mcp"):
+            with (self.subTest(entry=entry), patch.object(cli, "_spawn_detached_daemon") as from_cli,
+                  patch.object(mcp_server, "_spawn_detached_daemon") as from_mcp,
+                  patch.object(StateStore, "load_review_separation_snapshot", side_effect=ValueError("bad row"))):
+                repo = self.make_repo(entry)
+                if entry == "cli":
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        self.assertEqual(
+                            cli.main(["run", "--repo", str(repo), "--rfc", ".baton/00_RFC.md", "--detach"]), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "bad row"):
+                        mcp_server.VibeBatonMCPServer(repo).dispatch_tool(
+                            "baton_start", {"rfc_path": ".baton/00_RFC.md"})
+                from_cli.assert_not_called()
+                from_mcp.assert_not_called()
+                self.assertEqual(StateStore(repo / ".baton/state.sqlite").get_latest_run()["status"], "FAILED")
+
+    def test_revision_checks_again_a_rule_the_parent_run_had_off(self) -> None:
+        with self.subTest("in force: kept as frozen"):
+            _, parent, _ = self.launch("mcp")
+            self.sign_out("codex_sub", web_server)
+            self.assertEqual(self.revise_in_studio(), ("default", parent))
+        self.sign_out("codex_sub")
+        with self.subTest("off, reviewer still signed out"):
+            _, parent, _ = self.launch("cli")
+            self.assertFalse(parent.active)
+            self.assertEqual(self.revise_in_studio(), ("default", parent))
+        with (self.subTest("off, reviewer signed in since"), all_ready_host()):
+            policy, snapshot = self.revise_in_studio()
+            self.assertEqual((policy, snapshot.active, snapshot.review_models), ("default", True, {OPUS, ASTRA}))
 
 
 if __name__ == "__main__":

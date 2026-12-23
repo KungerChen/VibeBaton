@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from tests.repair_fixtures import TASK, V1_RUN, awaiting_review
 from tests.test_engine_poll_and_cleanup import EngineHarness
+from vibebaton import review_separation as rs
 from vibebaton.cli_runner import CLIResult, run_provider_cli
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
 from vibebaton.db import StateStore
@@ -159,6 +160,25 @@ class ReviewCalls(EngineHarness):
         self.cli.return_value = result()
         await self.call()
         self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
+
+    async def test_limited_reviewer_yields_only_to_a_compliant_one(self):
+        """职责分离只禁止换到写代码的模型，不禁止换到其他评审模型。"""
+        pool = frozenset({"model", "second", "third"})
+        self.store.save_review_separation_snapshot("v1", "strict", rs.ActivationSnapshot(True, pool, pool, {}))
+        self.engine._record_candidate_writer("v1", "task", TASK.target_id, "second", "execute", False)
+        self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
+        self.role.fallback.append(FallbackTarget("ready", "third"))
+        for waited, seats in ((0, ["main", "ready"]), (1, ["main", "main"])):
+            with self.subTest(seats=seats), patch.object(
+                    self.engine, "_wait_provider_cooldown",
+                    side_effect=lambda *a, **kw: self.store.reset_provider_backoff("main")) as wait:
+                self.cli.side_effect = [result("rate_limited"), result()]
+                await self.call()
+                self.assertEqual([e["provider"] for e in self.events()][-2:], seats)
+                self.assertEqual(wait.await_count, waited)
+            self.role.fallback.pop()
+            self.store.reset_provider_backoff("main")
+            self.next_request()
 
     async def test_ready_fallback_failure_preserves_short_wait_target(self):
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
