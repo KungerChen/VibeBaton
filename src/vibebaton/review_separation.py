@@ -265,6 +265,32 @@ def launch_activation(cfg: "BatonConfig", specs: Mapping[str, str], ready: Seque
     return compute_activation(lineup, models=models, providers_cfg=providers, subscription_only=subscription_only)
 
 
+EXCLUDED_REASONS = {
+    "host_native": ("runs in the host chat", "在宿主对话中执行"),
+    "provider_not_ready": ("not installed or not signed in", "未安装或未登录"),
+    "unverified_identity": ("not in the synced model catalog; open Studio to refresh it",
+                            "不在已同步的模型目录里，打开 Studio 可刷新"),
+    "blocked_by_subscription_lock": ("excluded by the subscription-only lock", "被「仅用已确认套餐」排除"),
+}
+
+
+def excluded_specs(snapshot: ActivationSnapshot, lang: int) -> list[tuple[str, list[str]]]:
+    """Models left out of the activation check, grouped under the reason in English (0) or Chinese (1)."""
+    grouped: dict[str, list[str]] = {}
+    for spec, reason in snapshot.excluded.items():
+        grouped.setdefault(EXCLUDED_REASONS.get(reason, (reason, reason))[lang], []).append(spec)
+    return list(grouped.items())
+
+
+def inactive_notice(policy: str, snapshot: ActivationSnapshot) -> str:
+    """Tell the launching terminal or host why a chosen policy has no effect; empty when it has."""
+    if policy == "relaxed" or snapshot.active:
+        return ""
+    return (f"The '{policy}' review separation policy is not enforced in this run. It needs two different ready "
+            f"review models and a ready executor; found reviewers: {', '.join(sorted(snapshot.review_models)) or 'none'}."
+            + "".join(f" Not counted, {reason}: {', '.join(specs)}." for reason, specs in excluded_specs(snapshot, 0)))
+
+
 def _key(spec: str | None, models: Models) -> str:
     if not spec:
         return ""

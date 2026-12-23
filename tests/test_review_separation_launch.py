@@ -1,0 +1,120 @@
+"""命令行和 MCP 发车时，评审职责分离按已同步的目录和就绪渠道决定是否执行。"""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.approval_policy_fixtures import make_repo_with_policy
+from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
+from vibebaton import cli, mcp_server, model_catalog, workflow_recommend
+from vibebaton.db import StateStore
+
+# 比内置表更新的型号，只有同步下来的目录里才有。
+OPUS, ASTRA = "claude-opus-99", "gpt-99-astra"
+CONFIG = f"""
+[daemon]
+prevent_sleep_windows = false
+[notifications]
+enabled = false
+[pricing]
+auto_sync = false
+[policies]
+review_separation = "default"
+[providers.claude_sub]
+command = ["claude"]
+[providers.codex_sub]
+command = ["codex"]
+[roles.tactical_planner]
+provider = "claude_sub"
+model = "{OPUS}@high"
+[roles.critical_executor]
+provider = "claude_sub"
+model = "{OPUS}@medium"
+[roles.milestone_reviewer]
+provider = "claude_sub"
+model = "{OPUS}@high"
+fallback = [{{ provider = "codex_sub", model = "{ASTRA}@high" }}]
+"""
+
+
+class ReviewSeparationLaunchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                     VIBEBATON_DISABLE_MODEL_SYNC="1", HOME=str(self.tmp), USERPROFILE=str(self.tmp)))
+        self.enterContext(all_ready_host())
+        self.catalog = self.tmp / ".vibebaton/model_catalog_cache.json"
+        self.catalog.parent.mkdir()
+        self.catalog.write_text(json.dumps({"models": [
+            {"id": OPUS, "family": "claude", "providers": ["claude_sub"]},
+            {"id": ASTRA, "family": "openai", "providers": ["codex_sub"]},
+        ]}), encoding="utf-8")
+
+    def sign_out(self, provider: str) -> None:
+        build = workflow_recommend.build_readiness_snapshot
+
+        def without_login(repo, cfg, *args, **kwargs):
+            return replace(build(repo, cfg, *args, **kwargs),
+                           providers=make_readiness_snapshot(cfg, not_ready={provider}).providers)
+
+        self.enterContext(patch.object(workflow_recommend, "build_readiness_snapshot", without_login))
+
+    def launch(self, entry: str):
+        """返回冻结的策略、启用快照和给用户的提示。"""
+        repo = make_repo_with_policy(self.tmp / entry, None)
+        (repo / ".baton/baton.toml").write_text(CONFIG, encoding="utf-8")
+        if entry == "cli":
+            with (patch.object(cli, "_spawn_detached_daemon", return_value=42), redirect_stdout(io.StringIO()),
+                  redirect_stderr(io.StringIO()) as err):
+                self.assertEqual(cli.main(["run", "--repo", str(repo), "--rfc", ".baton/00_RFC.md", "--detach"]), 0,
+                                 err.getvalue())
+            notice = err.getvalue()
+        else:
+            with patch.object(mcp_server, "_spawn_detached_daemon", return_value=42):
+                reply = mcp_server.VibeBatonMCPServer(repo).handle_request({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "baton_start", "arguments": {"rfc_path": ".baton/00_RFC.md"}},
+                })
+            self.assertFalse(reply["result"]["isError"], reply)
+            notice = json.dumps(json.loads(reply["result"]["content"][0]["text"]).get("warnings", ""))
+        store = StateStore(repo / ".baton/state.sqlite", workspace=repo)
+        return *store.load_review_separation_snapshot(store.get_latest_run()["id"]), notice
+
+    def test_models_newer_than_the_bundled_table_count(self) -> None:
+        self.assertFalse({OPUS, ASTRA} & {entry["id"] for entry in model_catalog.BUNDLED_MODELS})
+        for entry in ("cli", "mcp"):
+            with self.subTest(entry=entry):
+                policy, snapshot, notice = self.launch(entry)
+                self.assertEqual((policy, snapshot.excluded), ("default", {}))
+                self.assertTrue(snapshot.active)
+                self.assertEqual(snapshot.review_models, {OPUS, ASTRA})
+                self.assertNotIn("review_separation", notice)
+
+    def test_reviewer_without_login_does_not_count_and_is_reported(self) -> None:
+        self.sign_out("codex_sub")
+        for entry in ("cli", "mcp"):
+            with self.subTest(entry=entry):
+                policy, snapshot, notice = self.launch(entry)
+                self.assertEqual((policy, snapshot.active), ("default", False))
+                self.assertEqual(snapshot.excluded, {f"codex_sub:{ASTRA}@high": "provider_not_ready"})
+                self.assertIn("review_separation_inactive", notice)
+                self.assertIn(f"codex_sub:{ASTRA}@high", notice)
+
+    def test_unknown_models_are_reported(self) -> None:
+        self.catalog.unlink()
+        for entry in ("cli", "mcp"):
+            with self.subTest(entry=entry):
+                _, snapshot, notice = self.launch(entry)
+                self.assertFalse(snapshot.active)
+                self.assertIn("review_separation_inactive", notice)
+                self.assertIn(f"claude_sub:{OPUS}@high", notice)
+
+
+if __name__ == "__main__":
+    unittest.main()

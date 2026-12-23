@@ -20,7 +20,9 @@ from typing import Any, Callable
 from urllib.parse import SplitResult, urlsplit
 
 from vibebaton import RESOURCE_ROOT
-from . import __version__, case_export, cli_registry, model_catalog, pricing, web_auth, workflow_recommend
+from . import (
+    __version__, case_export, cli_registry, model_catalog, pricing, review_separation, web_auth, workflow_recommend,
+)
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
@@ -296,7 +298,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 model_overrides=overrides,
                 approval_policy=approval_policy,
                 cli_panel_plan=cli_panel_plan,
+                ready_providers=workflow_recommend._ready_providers(snapshot),
             )
+            notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
+            if notice:
+                print(f"[warn] review_separation_inactive {notice}", file=sys.stderr)
         else:
             run_id = store.create_run(
                 repo_path=repo,
