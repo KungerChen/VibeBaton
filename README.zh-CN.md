@@ -12,7 +12,7 @@
 你写需求契约（RFC），VibeBaton 把它编译为依赖图（`PlanDAG`），让每个任务在各自的 Git 工作树里执行，先过路径白名单和确定性测试门禁，再送 AI 评审，最后由你确认才合入 `main`。
 
 [![版本](https://img.shields.io/github/v/tag/KungerChen/VibeBaton?sort=semver&label=version&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/tags)
-[![测试：5,868 项（2,792 UI + 3,076 Py）](https://img.shields.io/badge/tests-5%2C868%20%282%2C792%20UI%20%2B%203%2C076%20Py%29-0e7490?style=flat-square)](#版本演进与开发验证)
+[![测试：8,776 项（3,954 UI + 4,822 Py）](https://img.shields.io/badge/tests-8%2C776%20%283%2C954%20UI%20%2B%204%2C822%20Py%29-0e7490?style=flat-square)](#版本演进与开发验证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · macOS · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -103,41 +103,59 @@ flowchart TB
 
 ## Studio 工作台
 
-<img src="docs/assets/studio-overview.png" alt="VibeBaton v1.3.0 Studio 施工界面，展示蓝图/施工/验收导航、实时 PlanDAG 图、绿色就绪胶囊与右侧实时输出抽屉。" width="100%" />
+<img src="docs/assets/studio-overview.png" alt="VibeBaton Studio 施工界面：左侧蓝图、施工、验收三个阶段，中间任务图上两个任务正在运行，右侧是任务详情与实时输出。" width="100%" />
 
-<p align="center"><em><code>v1.3.0</code> 施工页（<code>#/run/&lt;id&gt;/build</code>）：三阶段导航、顶栏就绪胶囊、实时任务 DAG、右侧流式输出抽屉与底栏时间线摘要。截图取自由替身 CLI 驱动的演示运行，未调用任何模型。</em></p>
+<p align="center"><em>施工页（<code>#/run/&lt;id&gt;/build</code>）：铜色表示已交出的阶段与连线，蓝色表示正在运行，虚线表示还没轮到。右侧是任务详情、交接关系与实时输出。截图使用演示数据，未调用任何模型。</em></p>
 
 ### 引导模式（`1 蓝图` · `2 施工` · `3 验收`）
 
 **1 · 蓝图**（`#/blueprint`）：把想法变成可以发车的规范。
 
 - 通过对话起草需求，或直接粘贴已有的 RFC。
+- 选择已有项目，或用**新建项目**创建一个带 Git 和默认配置的空项目。
 - 通过**通用 CLI 注册表**检查仓库与凭据是否就绪（覆盖 **9 种 CLI 驱动**：`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`、`agy`）。
+- 第一次使用时先确认推荐阵容。推荐随模型目录更新；同一产品线出了新型号，发车时会提醒，不会自动更换已保存的配置。
 - 可先做一次只读的三视角 `00_PANEL` 专家会诊（`baton run --mode panel`，产出 `master_spec.md` 与 `trace.json`）。
 - 在 6 格「领域 × 级别」的**任务分工**表里指定模型，并把 RFC 验收条件绑定到验证命令。
 - 可在规划完成后暂停（`pause_after_plan`），查看或改派各节点的模型后再开跑。
+- 发车前核对阵容、上限和**施工起点**：从哪个分支的哪个提交开始，哪些提交和未提交改动不包含在内。
 
 **2 · 施工**（`#/run/<id>/build`）：跟踪运行并随时干预。
 
 - 点击任务、里程碑或交接连线，查看提示词、改动文件与回执。
 - 在抽屉和**终端**底坞里实时跟随脱敏后的 CLI 输出。
 - 为未开始或冷却中的任务、里程碑改派模型，并监控运行硬上限。
-- 在**决策收件箱**处理待决事项，每项都标出它阻塞了多少个下游任务（`decision_blocking`）。
-- 阅读**离开期间**简报：由服务端根据你上次会话游标之后的事件确定性汇总。
+- 在**决策收件箱**逐件处理待决事项，每项都标出它阻塞了多少个下游任务（`decision_blocking`）。**离开期间**简报也在这里，由服务端根据你上次会话游标之后的事件确定性汇总。
+- 运行失败或停下时，从**修复并继续**恢复；不再需要的运行可以归档。
 
 **3 · 验收**（`#/run/<id>/signoff`）：审阅结果，决定是否合入。
 
-- 在按五级风险排序的**代码变更（Diff）**审阅器里核对差异；多行批注会原样传入修订运行。
-- 对照 RFC 验收条件与门禁回执，逐条核对**证据矩阵**。
+- 页面按**结论 → 证据 → 变更**排列，先看判断，再看依据。
+- 对照 RFC 验收条件与门禁回执，逐条核对**证据矩阵**。无人值守的运行还会列出**中途发生了什么**。
+- 在按五级风险排序的**代码变更**（Diff）审阅器里核对差异；多行批注会原样传入修订运行，没保存的批注可以恢复。
 - 在后台批准合并，并实时查看门禁进度。
 - 使用**谱系时间机器**：`revert_revision`、`abandon_all`，以及合并后的 `undo`——只要批准的那次合并仍是基准分支的最新提交，就恢复到批准前记录的基准提交。`baton-backup/<run_id>` 标签始终保留，可用于手动恢复。
 
 <table><tr>
-  <td width="72%" valign="top"><img src="docs/assets/studio-signoff.png" alt="VibeBaton v1.3.0 桌面端验收页，展示按风险排序的代码变更 Diff、归属任务标签、门禁汇总与批准合并按钮。" width="100%" /><br /><sub><strong>桌面端验收页：</strong>风险排序 Diff 审阅器、任务归属标注、门禁回执汇总与终审合入控制。</sub></td>
-  <td width="28%" valign="top"><img src="docs/assets/studio-mobile.png" alt="VibeBaton v1.3.0 小于 640px 单列手机端工作台，展示实时输出尾行、时间线事件、门禁通过标签与展开的代码 Diff。" width="100%" /><br /><sub><strong>手机端工作台（&lt; 640px）：</strong>单列呈现进度尾行、门禁状态徽章与可展开单列 Diff。</sub></td>
+  <td width="72%" valign="top"><img src="docs/assets/studio-signoff.png" alt="VibeBaton 桌面端验收页：结论一节列出已完成和仍需核对的事项、任务数、改动文件、费用与人工介入次数，底部是要求修改和批准合并按钮。" width="100%" /><br /><sub><strong>桌面端验收页：</strong>先看结论，再往下是证据与代码变更；批准按钮固定在底部，并写明将合入多少个文件。</sub></td>
+  <td width="28%" valign="top"><img src="docs/assets/studio-mobile.png" alt="VibeBaton 手机端工作台：运行状态、目标分支与候选提交，以及逐条门禁结果。" width="100%" /><br /><sub><strong>手机端工作台（&lt; 640px）：</strong>单列显示进度、合入目标、候选提交与门禁结果。</sub></td>
 </tr></table>
 
+### 无人值守与整期上限
+
+打开**无人值守**后，正常情况下只需确认两次：发车前和合入前。中途遇到临时故障时，引擎在已授权的范围内自动重试，必要时把相关测试加入修改范围，或延长已超时的门禁。涉及改目标、花钱或扩大授权的，仍会停下来等你。
+
+- **本期上限**：调用次数、模型时长、已报费用和返工次数各有提醒线和停车线。推荐值来自本项目的历史运行；项目第一次运行只提醒，不停车。到达停车线后不会自动恢复。
+- **默认值**：用**新建项目**创建的项目默认打开，已有项目保持原样。可在**设置 → 工作流**修改，也可在发车时单独调整。
+
+### 评审职责分离与费用锁
+
+- **评审职责分离**（`[policies] review_separation`）：`default` 要求里程碑评审模型与最后写入并合并代码的模型不同；`strict` 排除范围内写过代码的全部模型；`relaxed` 不限制。发车和改派模型时先检查，引擎执行时再过滤。确实没有可用模型时可以单次豁免，战报会标注。
+- **仅用已确认套餐**（`[policies] subscription_only`）：本次运行只用已确认有套餐的服务商，额度用尽或限流时也不会切换到按量计费的 API。
+
 ### 故障恢复与配额调度
+
+- **修复并继续**：失败或停下的运行统一从这里恢复。先说明停在哪里、保住了什么和下一步，确认后由服务端执行一次，只重做受影响的部分。换模型、人工接手等在「进阶操作」里。
 
 - **[自动升级与专精修复](docs/RFC_STUDIO_WORKBENCH_P32.md)** 会保留跨轮未解决的问题，限制修复可改的文件，并对修复后的提交重新审核。发车时可以允许同一模型在本次返修中提高推理强度，默认关闭。已获授权的专家接管和备用模型仍然可用。
 - **只读失败诊断**：运行失败时，在一次性的隔离检出中完成诊断（优先换用与刚失败者不同的就绪模型），可在宽弹窗里只读追问，并给出一个明确的下一步：普通重试、带说明重试、扩大 `allowed_paths` 或延长门禁超时。重试时还可以单次换用别的模型（`retry_model`）。
@@ -158,15 +176,16 @@ flowchart TB
 2. 用 `baton ui --host 0.0.0.0` 让 Studio 监听非回环地址，或经 HTTPS 反向代理 / Tailscale 转发到 `127.0.0.1`。
 3. 用手机扫描二维码（纯标准库生成的内联 SVG），输入 12 位一次性配对码。
 
-- **认证**：本机回环访问继续免登录。远程客户端用一次性配对码换取 `HttpOnly; SameSite=Strict` 会话 Cookie；服务端只保存它的 SHA-256 摘要，并按 IP 限流防爆破。
+- **认证**：远程访问关闭时，本机免登录，其他设备一律拒绝。开启后，本机也凭桌面会话访问：打开开关的浏览器直接获得，其他窗口用 `baton open` 打开。远程客户端用一次性配对码换取 `HttpOnly; SameSite=Strict` 会话 Cookie；服务端只保存它的 SHA-256 摘要，并按 IP 限流防爆破。
 - **传输**：默认放行 HTTPS 隧道与 Tailscale（`100.64.0.0/10`、`.ts.net`）。局域网明文 HTTP 须在桌面端显式勾选风险后才可用。
 - **权限**：凭据、CLI 安装与登录、工作区切换只能在本机桌面操作（`LOCAL_DESKTOP_ONLY`）。远程批准合入与回退默认关闭（`REMOTE_FINALIZE_DISABLED`），须在桌面端开启。
 - **布局**：视口窄于 `640px` 时切换为单列四卡片的手机端视图。
 
 ### Studio 助手、双语术语表与实验室
 
-- **Studio 助手（`Ctrl+/`）**：从顶栏打开，面板可以拖到任意位置。它基于工作区记录回答项目与运行的问题，可走已验证的 HTTP 端点或只读命令行。它能提议 13 项白名单操作，每项都要经过服务端生成的确认卡，并受工作区与引擎状态边界约束。项目记忆和脱敏后的聊天导出保存在 `<repo>/.baton/assistant/`（`memory.json`、`logs/*.jsonl`，已加入 `.gitignore`）；助手人设按设备保存在本机。
+- **Studio 助手（`Ctrl+/`）**：从顶栏打开，面板可以拖到任意位置。它基于工作区记录回答项目与运行的问题，可走已验证的 HTTP 端点或只读命令行。它能提议 15 项白名单操作，每项都要经过服务端生成的确认卡，并受工作区与引擎状态边界约束，包括处理待决事项和执行「修复并继续」。信息不够时会列出选项反问。它还可以为停下的运行整理人工接手交接单，梳理项目约定并带入蓝图，或对签收页的代码给出批注建议。对话变长后可以手动或自动压缩。工具栏里的额度面板显示订阅类 CLI 的 5 小时与每周额度，读不到时显示本地用量。项目记忆和脱敏后的聊天导出保存在 `<repo>/.baton/assistant/`（`memory.json`、`logs/*.jsonl`，已加入 `.gitignore`）；助手人设按设备保存在本机。
 - **双语术语表、术语透镜与命令面板**：内置 220+ 条中英双语的工程与 VibeBaton **术语**，可在**术语表**抽屉或 **Ctrl+K** 命令面板里检索，并可用 **Alt+T** 开关行内**术语透镜**高亮。Studio 的地址路由统一声明在 `src/vibebaton/studio_locations.py`。
+- **设置（`#/settings`）**：九页，依次为常规、外观、配置、助手、个性化、工作流、通知、远程控制、系统，可以搜索设置项。数据目录、启动时打开的项目、字体、自定义指令和回复风格都在这里修改。
 - **工作流实验室（`#/lab`）**：预览 8 套内置预设，离线校验自定义节点拓扑，导出和导入 `#recipe=` 分享链接，并用**案例回放播放器**播放脱敏的 `.baton-case.json`（由 `baton export-case` 导出）。
 
 <details>
@@ -206,6 +225,8 @@ type = "http"
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
 ```
+只有 DeepSeek 官方密钥时，可以用 `dsh_deepseek`（通过 DeepSeek Harness 调用）；批量任务默认使用 `opencode_cli`。两者的配置都在 [baton.example.toml](baton.example.toml) 里。
+
 命令模板包含 `{speed}` 占位符的 CLI（见 [baton.example.toml](baton.example.toml) 中的 Codex 配置）可在界面开启**快速**档（`model@effort+fast`）。
 
 </details>
@@ -213,7 +234,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 <summary>三层定价、通宵通知、容器沙箱与 Antigravity MCP</summary>
 
 - **三层 API 定价**：按 `custom > official_cache > builtin` 的顺序解析费率（`baton pricing sync --repo .`、`baton pricing show --repo .`），汇总 CLI JSON/JSONL 与 HTTP 的用量费用。
-- **通知通道**：在 `.baton/baton.toml` 配置 `[notifications]`，支持飞书、企业微信、钉钉、Slack、Discord、通用 Webhook、Windows 桌面弹窗与终端响铃（`baton notify-test --repo .`）。
+- **通知通道**：在 `.baton/baton.toml` 配置 `[notifications]`，支持飞书、企业微信、钉钉、Slack、Discord、通用 Webhook、Windows 桌面弹窗与终端响铃（`baton notify-test --repo .`）。失败通知等自动诊断结束后再发，并附上处置建议。**免打扰**时段内只压下不急的通知，待决策和需要处理的失败照常发送。
 - **容器沙箱**：`baton sandbox init --repo .` 生成 Compose 与 DevContainer 配置（`sandbox/docker-compose.yml`），只挂载 `/workspace`、丢弃 Linux capabilities、启用 `no-new-privileges` 并以非 root 用户运行。
 - **MCP 服务**：`baton mcp --repo <path>` 提供 9 个工具（`baton_health`、`baton_start`、`baton_status`、`baton_logs`、`baton_resolve`、`baton_control`、`baton_final_package`、`baton_list_presets`、`baton_validate_graph`），配置模板见 [agy_integration/mcp_config.snippet.json](agy_integration/mcp_config.snippet.json)。
 
@@ -226,7 +247,10 @@ api_key_env = "DEEPSEEK_API_KEY"
 | `GET/PUT /api/scene-mode` | 读取或保存 6 格「领域 × 级别」任务分工表。 |
 | `GET /api/runs/{id}/live-output` | 推送运行中任务或里程碑的脱敏 CLI 输出。 |
 | `GET/PUT /api/runs/{id}/node-models` | 读取或改派节点模型（限未开始或冷却中的节点）。 |
-| `GET /api/briefing` | **离开期间**简报，根据会话游标之后的事件汇总。 |
+| `GET /api/inbox-briefing` | 决策收件箱与**离开期间**简报，根据会话游标之后的事件汇总。 |
+| `GET/POST /api/runs/{id}/recovery` | 读取恢复方案，或按方案执行一次「修复并继续」。 |
+| `PUT /api/config/unattended` · `PUT /api/config/review-separation` | 保存无人值守与评审职责分离的项目默认值。 |
+| `GET /api/workspace/launch-base` | 发车起点，以及不包含的未提交改动数。 |
 | `GET /api/runs/{id}/diff` | 验收页按风险排序的差异。 |
 | `GET /api/runs/{id}/approval` | 后台批准合并的进度（以 `background: true` 发起，返回 `202`）。 |
 | `POST /api/runs/{id}/retry` | 重试失败的运行，可带单次 `retry_model`。 |
@@ -244,7 +268,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ## 版本演进与开发验证
 
-**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。
+**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。`v1.3.0` 之后的改动已合入 `main`、尚未发布版本，其中多数又由自举运行完成，见[更新日志](CHANGELOG.md)的 `Unreleased` 一节。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />

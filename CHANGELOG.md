@@ -314,3 +314,91 @@ isolation, and turnkey Windows installation.
 - Routed `api.anthropic.com` requests through native `/v1/messages` with `output_config.effort`,
   filtered false-positive streaming `rate_limit_event` lines with 16 MiB UTF-8 tail buffering for
   Claude/AGY/DSH, and overlaid live Codex & `/models` catalog discovery.
+
+## [Unreleased]
+
+Everything merged into `main` after `v1.3.0` (2026-12-13 to 2026-12-23).
+
+### Added
+
+- **Unattended Mode**: with the switch on, a run normally asks twice, before launch and before
+  merge. In between the engine retries temporary failures, adds related tests to a task's scope or
+  extends a gate that timed out, within what you authorized. Each phase has warn and pause limits
+  for calls, model minutes, reported USD and rework, recommended from the project's own history;
+  the first run of a project only warns. Sign-Off lists everything that happened during the run.
+  On by default only for projects created with the new **New project** button.
+- **Focused Review Repair**: unresolved findings are tracked across rounds, repairs are limited to
+  approved paths, and a repaired candidate is always reviewed again. After repeated rejections the
+  repair can move to an authorized specialist.
+- **Repair and Continue**: one recovery window for failed and stopped runs, whichever page it is
+  opened from (`GET/POST /api/runs/{id}/recovery`). The server prepares the plan, runs it once, and
+  redoes only the affected work.
+- **Review Separation** (`[policies] review_separation`): `relaxed`, `default` (the milestone
+  reviewer differs from the last model whose code was integrated) or `strict` (no model that wrote
+  code in scope reviews it). Checked at launch and when a node's model is changed, enforced by the
+  engine, with one-time waivers recorded in the battle report.
+- **Subscription-Only Mode**: per launch or per project, a run uses only providers confirmed to be
+  subscriptions and never falls back to a pay-as-you-go API.
+- **Default Model Resolution**: recommended teams follow the live model catalog instead of fixed
+  model names. The first recommended team needs your confirmation, and newer models in the same
+  product line are offered at launch without changing saved settings by themselves.
+- **Onboarding with DeepSeek Harness**: new `dsh_deepseek` provider for a DeepSeek API key alone,
+  inline key editing in the first step, and download links or one-click install for missing
+  prerequisites.
+- **OpenCode**: native `opencode_cli` provider with live output, plus OpenCode status, models
+  and usage in Settings.
+- **Quota Panel** in the assistant toolbar: 5-hour and weekly windows for subscription CLIs where
+  the tool reports them, with local usage as fallback. An experimental terminal probe for Claude
+  and Codex is off by default.
+- **Studio Assistant, second and third round**: run-level conversations that survive task switches,
+  clarifying questions with options, cards for open decisions and for Repair and Continue, a
+  read-only takeover brief, project-convention scanning with carry-in to the Blueprint, sign-off
+  annotation suggestions, manual and automatic context compaction, and usage per model. 15
+  allowlisted actions in total.
+- **Notifications**: failure alerts wait for the automatic diagnosis and include its advice, links
+  open the exact decision, and **Do not disturb** hours hold back what is not urgent.
+- **Desktop Session**: with remote access on, this computer needs a desktop session as well, and
+  desktop-only permissions follow it; `baton open` opens a window with a one-time login.
+- **Settings Redesign**: nine pages (General, Appearance, Providers, Assistant, Personalization,
+  Workflow, Notifications, Remote control, System) with search, a single save bar and a warning
+  before unsaved edits are lost. New: default project, movable data folder, fonts, custom
+  instructions and reply styles. Old addresses redirect.
+- **Sign-Off in three parts** (Verdict, Evidence, Changes) with recoverable unsaved annotations.
+- **Launch confirmation** names the start commit, commits found only on the current branch, and
+  uncommitted changes that are left out.
+- Runs can be archived and restored.
+
+### Changed
+
+- `baton resolve` and the MCP `baton_resolve` tool require `--decision-id` / a decision ID when a
+  run has more than one open decision.
+- `baton.example.toml` now uses `opencode_cli` for `bulk_worker`, with `dsh_opencode` as the first
+  fallback, and sets `review_separation = "default"`. Existing configurations are not modified and
+  keep `relaxed`.
+- The **Since you left** briefing moved into the Decision Inbox.
+- The Command Palette no longer repeats six switches that Settings already has.
+- Markdown is parsed by `marked`; raw HTML in the source is still escaped.
+- Milestone repair prompts ask for the affected tests only; the engine runs the full gates.
+- Surfaces, states and headings are easier to tell apart: four background layers, copper only for
+  work already handed on, yellow for decisions waiting for you.
+- On Windows the full Python regression runs in WSL2 when available (about 3 minutes).
+
+### Fixed
+
+- Typing another project path without opening it no longer lets setup continue with the old one.
+- Failure diagnosis works on a new project whose configured roles are not set up, using the team
+  the run was launched with.
+- A gate that ran zero tests or exited 0 without passing is no longer shown as passed.
+- Review and final-gate cards on the canvas no longer mirror the state of the milestone or run
+  before their turn.
+- A slow or disconnected client no longer blocks launches, pauses and approvals for up to 30
+  seconds. Live updates carry the latest 200 events instead of the whole history, and static files
+  are compressed.
+- The assistant's questions and proposals are no longer rejected as malformed on tool-less channels.
+
+### Security
+
+- Turning remote access off now refuses other computers at once. Until this fix, pairing was
+  disabled together with the switch while the port stayed open on the local network until restart.
+- Assistant configuration, connection tests and cards that switch workspaces or initialize Git are
+  limited to the desktop, as are recovery actions.
