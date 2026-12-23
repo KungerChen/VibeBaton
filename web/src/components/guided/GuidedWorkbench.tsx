@@ -1906,8 +1906,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ...(replanContext ? {} : {
       previewRepair: (body: RepairPreviewRequest, signal: AbortSignal) =>
         (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
+      ...(apiMode === 'demo' ? {} : { getLaunchBase: () => client.getLaunchBase() }),
     }),
-  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
+  }), [client, apiMode, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
     loadedWorkspace, rawSaveSession, onToast, launchVisit]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.

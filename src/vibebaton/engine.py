@@ -4850,11 +4850,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prompt = (
             f"# Milestone {label}: {milestone.id} — {milestone.title}\n\n"
             "Fix the blocking issues and any open scope deferrals directly in this milestone worktree. "
-            "You may modify any repository path needed by the existing RFC. Add regression tests and run the gates.\n\n"
+            "You may modify any repository path needed by the existing RFC. Add regression tests. "
+            "Reproduce each failure and run only the tests that cover your changes. Do not run the full suite: "
+            "the engine runs every milestone gate on your result.\n\n"
             f"{deferral_section}"
             f"{retry_section}"
             f"## Blocking Feedback\n{feedback}\n\n"
-            f"## Milestone Gate Commands\n{gates_hint}\n"
+            f"## Milestone Gate Commands (run by the engine)\n{gates_hint}\n"
         )
 
         # A run limit may pause before the specialist is dispatched. Claim the round only after that check.

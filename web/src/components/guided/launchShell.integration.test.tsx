@@ -56,6 +56,7 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     return saved;
   });
   vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue(workspace);
+  vi.spyOn(client, 'getLaunchBase').mockResolvedValue({ branch: 'main', sha: '1a2b3c4d5e6f', current_branch: 'main', uncommitted: 0 });
   vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [codex], tags: [] });
   vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({
     scan: { drivers: [{ id: 'codex', status: 'ready', binary_path: null, version: null, prereq_missing: [],
@@ -164,6 +165,33 @@ test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一开�
   await show(slots);
   expect(find('policy')).toBeUndefined();
   expect(primary()[0].textContent).toBe(MESSAGES.en.guided.m3.launch.action);
+});
+
+test('确认弹窗写明施工起点和不包含的改动', async () => {
+  const { click, primary, client, doc } = await mountShell();
+  const launch = MESSAGES.en.guided.m3.launch;
+  const start = () => collectElements(doc.body, el => el.hasAttribute('data-launch-start'))[0].textContent;
+  const reopen = async () => {
+    await click(collectElements(doc.body, el => el.tagName === 'BUTTON' && el.textContent === launch.back)[0]);
+    await click(primary()[0]);
+  };
+  await click(primary()[0]);
+  expect(start()).toBe('main@1a2b3c4');
+
+  // 每次打开都重新读取。
+  vi.mocked(client.getLaunchBase).mockResolvedValue({ branch: 'main', sha: '9f8e7d6c5b4a', current_branch: 'dev', uncommitted: 3 });
+  await reopen();
+  expect(start()).toContain('main@9f8e7d6');
+  expect(start()).toContain(launch.startOtherBranch.replace('{branch}', 'dev'));
+  expect(start()).toContain(launch.startUncommitted.replace('{count}', '3'));
+
+  vi.mocked(client.getLaunchBase).mockResolvedValue({ branch: 'main', sha: null, current_branch: 'dev', uncommitted: 0 });
+  await reopen();
+  expect(start()).toBe(launch.startMissing.replace('{branch}', 'main'));
+
+  vi.mocked(client.getLaunchBase).mockRejectedValue(new Error('offline'));
+  await reopen();
+  expect(start()).toBe(launch.startFailed);
 });
 
 test('配置抽屉保留输入和检查结果，切页后不重开', async () => {

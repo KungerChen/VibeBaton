@@ -27,14 +27,14 @@
       "type": "planner_node",
       "label": "L1 Tactical Plan (Claude Fable)",
       "role": "tactical_planner",
-      "position": { "x": 340, "y": 180 },
+      "position": { "x": 400, "y": 180 },
       "config": { "provider": "claude_sub", "model": "fable@high" }
     },
     {
       "id": "router_tier",
       "type": "router_node",
       "label": "Tier Router",
-      "position": { "x": 620, "y": 180 },
+      "position": { "x": 740, "y": 180 },
       "config": { "route_by": "tier" }
     },
     {
@@ -42,7 +42,7 @@
       "type": "worker_node",
       "label": "L2 Critical Specialist (Codex Sol)",
       "role": "critical_executor",
-      "position": { "x": 920, "y": 60 },
+      "position": { "x": 1080, "y": 60 },
       "config": { "provider": "codex_sub", "model": "gpt-6.2-sol@max", "concurrency": 1 }
     },
     {
@@ -50,14 +50,14 @@
       "type": "worker_node",
       "label": "L3 Bulk Workers (OpenCode Go)",
       "role": "bulk_worker",
-      "position": { "x": 920, "y": 300 },
+      "position": { "x": 1080, "y": 300 },
       "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
     },
     {
       "id": "gate_unit",
       "type": "gate_node",
       "label": "Mechanical Gate (Lint/Test)",
-      "position": { "x": 1220, "y": 300 },
+      "position": { "x": 1420, "y": 300 },
       "config": { "max_loops": 2 }
     },
     {
@@ -65,14 +65,14 @@
       "type": "reviewer_node",
       "label": "L2 Micro Review (Codex Astra)",
       "role": "micro_orchestrator",
-      "position": { "x": 1500, "y": 300 },
+      "position": { "x": 1760, "y": 300 },
       "config": { "provider": "codex_sub", "model": "gpt-6.2-astra@xhigh", "max_rejects": 2 }
     },
     {
       "id": "git_merge",
       "type": "merge_node",
       "label": "Milestone Merge",
-      "position": { "x": 1780, "y": 180 },
+      "position": { "x": 2100, "y": 180 },
       "config": { "strategy": "squash" }
     },
     {
@@ -80,7 +80,7 @@
       "type": "reviewer_node",
       "label": "L1 Milestone Gate (Claude Opus)",
       "role": "milestone_reviewer",
-      "position": { "x": 2060, "y": 180 },
+      "position": { "x": 2440, "y": 180 },
       "config": { "provider": "claude_sub", "model": "opus@high" }
     },
     {
@@ -88,7 +88,7 @@
       "type": "human_gate_node",
       "label": "L0 Final Sign-Off (Antigravity + User)",
       "role": "brainstorm_and_final_gate",
-      "position": { "x": 2360, "y": 180 },
+      "position": { "x": 2780, "y": 180 },
       "config": { "provider": "host_native", "model": "gemini-4-neon-high" }
     }
   ],

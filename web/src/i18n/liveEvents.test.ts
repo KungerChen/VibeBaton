@@ -59,6 +59,7 @@ describe('liveEvents i18n', () => {
     ['human_decision', '已记录人工决定'],
     ['gate_receipt', '门禁回执 · 未确认'],
     ['plan_flow_selected', '已选择执行流程'],
+    ['plan_role_normalized', '计划中的未知角色已换成已配置的角色'],
     ['run_completed', '运行已完成'],
     ['run_failed', '运行失败'],
     ['role_completed', '角色完成'],

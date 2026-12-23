@@ -26,14 +26,14 @@
       "type": "worker_node",
       "label": "Code Execution (Codex Sol)",
       "role": "bulk_worker",
-      "position": { "x": 380, "y": 160 },
+      "position": { "x": 420, "y": 160 },
       "config": { "provider": "codex_sub", "model": "gpt-6.2-sol@max" }
     },
     {
       "id": "gate",
       "type": "gate_node",
       "label": "Test Gate",
-      "position": { "x": 680, "y": 160 },
+      "position": { "x": 760, "y": 160 },
       "config": { "commands": ["python -m unittest discover -s tests"] }
     },
     {
@@ -41,21 +41,21 @@
       "type": "reviewer_node",
       "label": "Code Review (Codex Astra)",
       "role": "micro_orchestrator",
-      "position": { "x": 980, "y": 160 },
+      "position": { "x": 1100, "y": 160 },
       "config": { "provider": "codex_sub", "model": "gpt-6.2-astra@xhigh" }
     },
     {
       "id": "merge",
       "type": "merge_node",
       "label": "Branch Merge",
-      "position": { "x": 1280, "y": 160 },
+      "position": { "x": 1440, "y": 160 },
       "config": { "strategy": "squash" }
     },
     {
       "id": "human_final",
       "type": "human_gate_node",
       "label": "Human Sign-Off",
-      "position": { "x": 1580, "y": 160 },
+      "position": { "x": 1780, "y": 160 },
       "config": {}
     }
   ],

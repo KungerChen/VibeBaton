@@ -1328,6 +1328,9 @@ function GuidedSetupBody({
     && isWorkspaceIdentity(workspace) && (!guidedSession?.workspace || sameWorkspace(workspace, guidedSession.workspace))
     ? { path: workspace.path, generation: workspace.generation } : null;
   const path = pathInput.trim();
+  // A typed path changes nothing until it is opened, so nothing may act on the current project meanwhile.
+  const pathPending = !providersOnly && workspace !== null && path !== workspace.path;
+  const workspaceSettled = workspaceSaved && !pathPending;
   const canCreate = createSource && path !== createSource.path && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
   const selectFolder = (action: 'workspace' | 'browse' | 'create' = 'workspace') => run(action, async () => {
     const epoch = workspaceEpoch.current;
@@ -1539,7 +1542,7 @@ function GuidedSetupBody({
   }, [api, configuredProviders, drivers, run, scanRegistry]);
 
   const handleConfirmLineup = () => {
-    if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSaved) return;
+    if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
     void run('continue', async () => {
       if (workspace?.path) await rememberWorkspace(workspace);
       // Standalone setup owns persistence. The workbench saves on acceptance or launch.
@@ -1558,7 +1561,7 @@ function GuidedSetupBody({
 
   const acceptRecommendedLineup = () => {
     const chosen = lineupWithStatus;
-    if (!chosen || !chosen.ready || !canContinue || !workspaceSaved || sessionUnavailable || isBusy) return;
+    if (!chosen || !chosen.ready || !canContinue || !workspaceSettled || sessionUnavailable || isBusy) return;
     if (acceptInFlight.current) return;
     acceptInFlight.current = true;
     setAcceptingRecommendation(true);
@@ -1591,7 +1594,7 @@ function GuidedSetupBody({
 
   const configureManually = () => {
     const chosen = lineupWithStatus;
-    if (!chosen || !chosen.ready || !canContinue || !workspaceSaved || sessionUnavailable || isBusy) return;
+    if (!chosen || !chosen.ready || !canContinue || !workspaceSettled || sessionUnavailable || isBusy) return;
     if (manualInFlight.current || acceptInFlight.current) return;
     manualInFlight.current = true;
     setRecommendationError(null);
@@ -1631,20 +1634,21 @@ function GuidedSetupBody({
       return;
     }
     if (firstUseBlocksAutoContinue) return;
-    if (autoContinued.current || readiness?.state !== 'ready' || isBusy || sessionUnavailable || !workspaceSaved) return;
+    if (autoContinued.current || readiness?.state !== 'ready' || isBusy || sessionUnavailable || !workspaceSettled) return;
     autoContinued.current = true;
     handleConfirmLineup();
-  }, [autoContinue, firstUseBlocksAutoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSaved]);
+  }, [autoContinue, firstUseBlocksAutoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSettled]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
   const showDrivers = providersOnly || readyCount === 0 || detailsOpen;
-  const lineupReady = effectiveLineup?.ready && canContinue && workspaceSaved;
+  const lineupReady = effectiveLineup?.ready && canContinue && workspaceSettled;
   const primaryDriver = showDrivers && historyState === 'ready' ? visibleDrivers.find((driver) => {
     const status = entries[driver.id]?.status;
     return status === 'missing' || status === 'installed_unauthenticated';
   }) : undefined;
   const primaryTarget = !activePrimary ? null
+    : pathPending ? 'open'
     : needsGit ? 'git'
       : lineupReady ? 'continue'
         : primaryDriver ? 'provider' : 'workspace';
@@ -1715,7 +1719,7 @@ function GuidedSetupBody({
               }
             }}
           />
-          {workspace && pathInput.trim() !== workspace.path ? (
+          {pathPending ? (
             <button
               type="button"
               className="guided-setup__button"
@@ -1731,6 +1735,7 @@ function GuidedSetupBody({
           <button
             type="button"
             className="guided-setup__button"
+            data-primary={primaryTarget === 'open' ? 'true' : undefined}
             disabled={isBusy || sessionUnavailable || pathInput.trim() === ''}
             onClick={() => void selectFolder()}
           >
@@ -1738,6 +1743,9 @@ function GuidedSetupBody({
           </button>
         </div>
         {createError && <p className="guided-setup__error" role="alert">{createError}</p>}
+        {pathPending && !workspaceBusyLabel ? (
+          <p className="guided-setup__git" data-git={false} role="status">{copy.pathPending.replace('{path}', workspace.path)}</p>
+        ) : null}
         {workspaceBusyLabel ? (
           <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
             <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
@@ -1752,7 +1760,7 @@ function GuidedSetupBody({
         ) : null}
         {needsGit ? (
           <button type="button" className="guided-setup__button guided-setup__button--primary"
-            data-primary={primaryTarget === 'git' ? 'true' : undefined} disabled={isBusy || sessionUnavailable}
+            data-primary={primaryTarget === 'git' ? 'true' : undefined} disabled={isBusy || sessionUnavailable || pathPending}
             onClick={() => void initGit()}>
             {historyState === 'no-commits'
               ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
@@ -1768,7 +1776,7 @@ function GuidedSetupBody({
                   type="button"
                   className="guided-setup__button"
                   data-guided-apply-worktree-presets="true"
-                  disabled={isBusy || sessionUnavailable}
+                  disabled={isBusy || sessionUnavailable || pathPending}
                   onClick={() => void applyRecommendedWorktreePresets()}
                 >
                   {wtCopy.applyRecommended}
@@ -1881,14 +1889,14 @@ function GuidedSetupBody({
                   <div className="guided-setup__team-actions">
                     <button type="button" className="guided-setup__button guided-setup__button--primary"
                       data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
+                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
                       onClick={acceptRecommendedLineup}>
                       {acceptingRecommendation
                         ? MESSAGES[locale].guided.m3.lineup.firstUse.saving
                         : MESSAGES[locale].guided.m3.lineup.firstUse.accept}
                     </button>
                     <button type="button" className="guided-setup__button"
-                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
+                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
                       onClick={configureManually}>
                       {MESSAGES[locale].guided.m3.lineup.firstUse.manual}
                     </button>
@@ -1902,7 +1910,7 @@ function GuidedSetupBody({
                   <div className="guided-setup__team-actions">
                     <button type="button" className="guided-setup__button guided-setup__button--primary"
                       data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-                      disabled={firstUseLoading || isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
+                      disabled={firstUseLoading || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
                       onClick={handleConfirmLineup}>
                       {continueLabel ?? copy.useLineup}
                     </button>

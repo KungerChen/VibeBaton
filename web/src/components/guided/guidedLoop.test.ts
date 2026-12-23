@@ -193,6 +193,7 @@ function fakeServer(initial: GuidedSession) {
     getWorkspaceInfo: vi.fn(async () => ({ path: '/repo', is_git_repo: true, has_commits: true })),
     getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
     getModelCatalog: vi.fn(async () => { throw new Error('use built-in catalog'); }),
+    getLaunchBase: vi.fn(async () => ({ branch: 'main', sha: '1a2b3c4d5e6f', current_branch: 'main', uncommitted: 0 })),
     getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: {
       roles: lineup.roles, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1,
     } })),
