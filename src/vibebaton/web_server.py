@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import math
@@ -27,7 +28,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
-from functools import partial
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -842,6 +843,8 @@ _STATIC_MIME_TYPES = {
     ".map": "application/json",
     ".woff2": "font/woff2",
 }
+_COMPRESSED_SUFFIXES = frozenset((".html", ".js", ".css", ".svg", ".json"))
+_COMPRESS_MIN_BYTES = 1024
 _BUILD_NOTICE = b"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -851,6 +854,19 @@ _BUILD_NOTICE = b"""<!doctype html>
 then reload this page.</p>
 </html>
 """
+
+
+@lru_cache(maxsize=128)
+def _gzip_static(body: bytes) -> bytes:
+    return gzip.compress(body, 6)
+
+
+def _accepts_gzip(header: str | None) -> bool:
+    for part in (header or "").lower().split(","):
+        name, _, weight = part.partition(";")
+        if name.strip() == "gzip":
+            return re.fullmatch(r"q=0(\.0*)?", weight.replace(" ", "")) is None
+    return False
 
 
 class _BadRequest(ValueError):
@@ -2780,6 +2796,15 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     }
 
 
+# The Studio keeps this many too (LIVE_EVENT_LIMIT in web/src/state/runStore.ts). The whole history of a long
+# run is over 1 MB, and the stream sends a snapshot on every change.
+STREAM_EVENT_LIMIT = 200
+
+
+def _recent_events(snapshot: _RunSnapshot) -> _RunSnapshot:
+    return {**snapshot, "events": snapshot["events"][-STREAM_EVENT_LIMIT:]}
+
+
 def _latest_run_snapshot(store: StateStore) -> _RunSnapshot:
     run = store.get_latest_run()
     return _run_snapshot(store, run["id"] if run is not None else None)
@@ -3794,6 +3819,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self._headers_sent = False
+        self._json_body: bytes | None = None
         super().handle_one_request()
 
     def send_response(self, code: int, message: str | None = None) -> None:
@@ -4011,12 +4037,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         finally:
             self.connection.settimeout(previous_timeout)
 
-    def _read_json_body(
-        self,
-        *,
-        optional: bool = False,
-        parse_float: Callable[[str], float | Decimal] = _parse_finite_float,
-    ) -> dict[str, Any]:
+    def _receive_json_body(self) -> bytes:
+        """Take in the declared JSON body once; empty when the request has none.
+
+        A stalled client may take _BODY_READ_TIMEOUT_SEC, so call this before a lock other requests need.
+        """
+        if self._json_body is not None:
+            return self._json_body
         # http.server does not decode chunked bodies; reading one as empty could turn a targeted revoke into
         # revoke-all, so refuse it before any handler acts on the request.
         if "Transfer-Encoding" in self.headers and "Content-Length" not in self.headers:
@@ -4030,11 +4057,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if length > _MAX_JSON_BODY_BYTES:
             raise _BodyReadError(413, f"JSON request exceeds {_MAX_JSON_BODY_BYTES} bytes")
         if length == 0:
-            if optional:
-                if self.headers.get("Content-Type") is not None and self.headers.get_content_type() != "application/json":
-                    raise _UnsupportedMediaType("Content-Type must be application/json")
-                return {}
-            raise _BadRequest("A JSON request body is required")
+            self._json_body = b""
+            return self._json_body
         # Requiring application/json forces a CORS preflight for any browser-originated request.
         if self.headers.get_content_type() != "application/json":
             raise _UnsupportedMediaType("Content-Type must be application/json")
@@ -4056,6 +4080,22 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BodyReadError(408, "Timed out reading JSON request body") from exc
         finally:
             self.connection.settimeout(previous_timeout)
+        self._json_body = bytes(body)
+        return self._json_body
+
+    def _read_json_body(
+        self,
+        *,
+        optional: bool = False,
+        parse_float: Callable[[str], float | Decimal] = _parse_finite_float,
+    ) -> dict[str, Any]:
+        body = self._receive_json_body()
+        if not body:
+            if optional:
+                if self.headers.get("Content-Type") is not None and self.headers.get_content_type() != "application/json":
+                    raise _UnsupportedMediaType("Content-Type must be application/json")
+                return {}
+            raise _BadRequest("A JSON request body is required")
         try:
             payload = _load_json(body, parse_float=parse_float)
         except InvalidOperation as exc:
@@ -4158,6 +4198,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "_post_run_archive", "_post_run_unarchive",
                     "_post_workspace_stash_restore",
                 ):
+                    if method != "GET":
+                        self._receive_json_body()
                     with self.server._launch_lock:
                         self._check_run_workspace(expected)
                         handler(*match.groups())
@@ -6496,7 +6538,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self._send_cors_headers()
             self.end_headers()
-            self._write_sse("snapshot", previous)
+            self._write_sse("snapshot", _recent_events(previous))
             if once:
                 return
 
@@ -6523,9 +6565,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 same_run = before.get("id") == after.get("id")
                 previous_count = len(previous["events"])
                 if current_sig != previous_sig:
-                    self._write_sse("snapshot", current)
+                    self._write_sse("snapshot", _recent_events(current))
                     first_new_event = previous_count if same_run else 0
-                    for event in current["events"][first_new_event:]:
+                    for event in current["events"][first_new_event:][-STREAM_EVENT_LIMIT:]:
                         self._write_sse("event", event)
                     previous = current
                     previous_sig = current_sig
@@ -7112,6 +7154,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(201, response)
 
     def _post_run_control(self, run_id: str) -> None:
+        self._receive_json_body()
         with self.server._launch_lock:
             self._check_run_workspace(getattr(self, "_run_expected", None))
             if self.server.store.get_run(run_id) is None:
@@ -7412,6 +7455,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, _node_models_body(store, run, cfg, snapshot))
 
     def _post_run_approval_policy(self, run_id: str) -> None:
+        self._receive_json_body()
         with self.server._launch_lock:
             self._check_run_workspace(getattr(self, "_run_expected", None))
             if self.server.store.get_decision_state(run_id) is None:
@@ -8227,7 +8271,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 # Vite names these by content hash, so a changed file always arrives under a new URL.
                 headers = {"Cache-Control": "public, max-age=31536000, immutable"}
             else:
-                headers = None
+                headers = {}
+            if relative.suffix.lower() in _COMPRESSED_SUFFIXES and len(body) >= _COMPRESS_MIN_BYTES:
+                headers["Vary"] = "Accept-Encoding"
+                if _accepts_gzip(self.headers.get("Accept-Encoding")):
+                    headers["Content-Encoding"] = "gzip"
+                    body = _gzip_static(body)
             self._send_bytes(200, mime or "application/octet-stream", body, extra_headers=headers)
         elif path == "/":
             self._send_bytes(200, "text/html; charset=utf-8", _BUILD_NOTICE)

@@ -355,11 +355,29 @@ describe('MobileWorkbench', () => {
     expect(verdict).toBe(false);
   });
 
+  test('live output is read on from where the last read ended, so long output keeps moving', async () => {
+    const client = localClient();
+    const call = { id: 7, artifact_key: 'k', role: 'executor', model: 'm', task_id: 'T1', milestone_id: 'M1', started_at: 1 };
+    const parts = ['first window\n', 'second window\n', 'newest line\n'];
+    const read = vi.spyOn(client, 'getRunLiveOutput').mockImplementation(async (_run, { offset }) => ({
+      call, running: true, available: true, offset: Math.min(offset + 1, 3), text: parts[offset] ?? '', eof: offset >= 2, reset: false, capped: false,
+    }));
+    const { container, render } = await renderMobile(client, { snapshot: makeSnapshot('RUNNING') });
+    await flush();
+    expect(read.mock.calls.map(([, query]) => query.offset)).toEqual([0, 1, 2]);
+    expect(container.textContent).toContain('newest line');
+    // Without anything to follow there is nothing to ask the server for.
+    read.mockClear();
+    await render({ snapshot: { ...makeSnapshot('RUNNING', 'run-empty'), tasks: [], milestones: [] } as LiveRunSnapshot });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   test('renders Status + Quotas, Decision Inbox with blocked scope, and Live Output tail in ZH and resolves decision', async () => {
     const client = new BatonApiClient();
     client.mode = 'local';
     vi.spyOn(client, 'getRunLiveOutput').mockResolvedValue({
-      call: null, running: false, available: true, offset: 0, text: 'Line 1\nApplying patch...', eof: false, reset: false, capped: false,
+      call: { id: 7, artifact_key: 'k', role: 'executor', model: 'm', task_id: 'T1', milestone_id: 'M1', started_at: 1 },
+      running: false, available: true, offset: 24, text: 'Line 1\nApplying patch...', eof: true, reset: false, capped: false,
     });
     const resolveSpy = vi.spyOn(client, 'resolveRun').mockResolvedValue({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: null });
 

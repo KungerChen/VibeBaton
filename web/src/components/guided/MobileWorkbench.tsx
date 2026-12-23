@@ -4,7 +4,7 @@ import './MobileWorkbench.css';
 import { useEffect, useRef, useState } from 'react';
 import {
   ApiError,
-  isFinalizeAccepted, type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
+  isFinalizeAccepted, type BatonApiClient, type GateReceipt, type InboxItem, type MergeTargetInfo,
   type OpenDecision, type RunApproval, type RunDecision, type RunDiffFile, type RunDiffResponse, type RunEvidenceResponse,
   type RunSnapshot,
 } from '../../api/client';
@@ -29,6 +29,7 @@ import {
 } from './GuidedDecisionModal';
 import { localizeGuidedError } from './guidedErrors';
 import { runLevelDecision, waitingDecision } from './GuidedWorkbench';
+import { createLiveOutputPoller } from './LiveCallOutput';
 import { QuotaStatusSection } from './QuotaStatus';
 import { planTitles, reasonLabel } from './SignoffDiffViewer';
 
@@ -263,7 +264,7 @@ export function MobileWorkbench({
   const [busyAction, setBusyAction] = useState(false);
 
   const [handoff, setHandoff] = useState<RunHandoffResponse | null>(null);
-  const [liveOutput, setLiveOutput] = useState<LiveOutputChunk | null>(null);
+  const [liveText, setLiveText] = useState('');
   const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
   const [approval, setApproval] = useState<RunApproval | null>(null);
   const [mergeTarget, setMergeTarget] = useState<{ runId: string; info: MergeTargetInfo | 'error' } | null>(null);
@@ -285,7 +286,7 @@ export function MobileWorkbench({
     setMergeFailure(null);
     setConfirming(null);
     setHandoff(null);
-    setLiveOutput(null);
+    setLiveText('');
     setRetryModel('');
     setRetryNote('');
     setReviseNote('');
@@ -319,20 +320,16 @@ export function MobileWorkbench({
   }, [runId, status, client, isRemoteSession]);
 
   const targetId = activeLiveTarget(snapshot);
-  const eventCount = snapshot?.events.length ?? 0;
   useEffect(() => {
-    if (!runId || typeof client.getRunLiveOutput !== 'function') return;
-    let active = true;
-    const fetchTail = () => {
-      void client.getRunLiveOutput(runId, { ...(targetId ? { target: targetId } : {}), offset: 0 })
-        .then((chunk) => { if (active) setLiveOutput(chunk); })
-        .catch(() => {});
-    };
-    fetchTail();
-    if (!isActive) return () => { active = false; };
-    const timer = setInterval(fetchTail, 3000);
-    return () => { active = false; clearInterval(timer); };
-  }, [runId, targetId, isActive, eventCount, client]);
+    if (!runId || !targetId || typeof client.getRunLiveOutput !== 'function') return;
+    const poller = createLiveOutputPoller(
+      (offset, raw) => client.getRunLiveOutput(runId, { target: targetId, offset, raw }),
+      (view) => setLiveText(view.text), 3000,
+    );
+    // A settled run has no next call to wait for, so reading ends with its last one.
+    poller.start(isActive ? 'target' : 'call', false);
+    return () => poller.stop();
+  }, [runId, targetId, isActive, client]);
 
   function reportMergeFailure(error: ApiError) {
     setMergeFailure(error);
@@ -497,8 +494,8 @@ export function MobileWorkbench({
     }
   }
 
-  const outputTailLines = liveOutput?.text
-    ? liveOutput.text.trimEnd().split(/\r?\n/).slice(-60).join('\n')
+  const outputTailLines = liveText
+    ? liveText.trimEnd().split(/\r?\n/).slice(-60).join('\n')
     : '';
   // An event without a message or a known kind only reads "Event recorded"; it tells the reader nothing.
   const emptySummary = formatLiveEventMessage('', '', locale).summary;
