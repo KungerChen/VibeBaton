@@ -3,12 +3,10 @@
   flex-direction: column;
   gap: 0.75rem;
   min-width: 0;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--card);
+  margin-top: 0.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-strong);
   color: var(--foreground);
-  box-shadow: var(--shadow-sm);
   container-type: inline-size;
   scroll-margin: 1rem;
 }
@@ -20,15 +18,15 @@
 }
 
 .guided-launch-bar__eyebrow {
-  color: var(--text-strong);
-  font-size: var(--fs-title);
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
   font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__headline {
   margin: 0;
   color: var(--text-strong);
-  font-size: var(--fs-title);
+  font-size: var(--fs-stage);
   font-weight: var(--fw-strong);
   line-height: 1.45;
 }

@@ -33,6 +33,7 @@
   overflow: auto;
   padding: 0.75rem;
   border-inline-end: 1px solid var(--border);
+  background: var(--rail);
 }
 .settings-search { position: relative; display: block; color: var(--muted-foreground); }
 .settings-search svg { position: absolute; inset-block: 0; inset-inline-start: 0.5rem; margin-block: auto; pointer-events: none; }
@@ -72,7 +73,7 @@
   background: var(--card);
 }
 .settings-centre nav button:not([class]):not([role='radio']) { border-color: transparent; background: transparent; border-radius: 0.5rem; text-align: start; }
-.settings-centre nav button:not([class]):not([role='radio']):hover { background: var(--muted); }
+.settings-centre nav button:not([class]):not([role='radio']):hover { background: var(--panel-hover); }
 .settings-centre .settings-nav-group button:not([class]):not([role='radio']) { display: flex; align-items: center; gap: 0.625rem; min-height: 2rem; }
 .settings-nav-group svg { flex: none; color: var(--muted-foreground); }
 .settings-nav-group [aria-current='page'] svg { color: inherit; }
@@ -81,7 +82,7 @@
   border-color: var(--selected-border);
   color: var(--selected-fg);
 }
-.settings-centre .settings-nav-group button[aria-current='page']:not([class]):not([role='radio']) { border-color: transparent; font-weight: var(--fw-strong); }
+.settings-centre .settings-nav-group button[aria-current='page']:not([class]):not([role='radio']) { border-color: transparent; background: var(--card); box-shadow: var(--shadow-sm); font-weight: var(--fw-strong); }
 .settings-centre button:disabled { opacity: 0.6; }
 /* A landing tints one row, or a group's heading, for a moment; no frame around the whole group. */
 .settings-centre [data-location-highlight='true'] { outline: 0; animation: none; }
@@ -109,6 +110,7 @@
   position: relative;
   min-width: 0;
   padding: 1.25rem 1.75rem 2rem;
+  background: var(--background);
 }
 .settings-section-head {
   display: grid;
@@ -127,7 +129,7 @@
 .settings-content > *, .settings-content section, .settings-pref { min-width: 0; }
 .settings-pref { border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
 /* The shared AI tools panel reads as one more settings card. */
-.settings-content .guided-setup__card { padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--muted); }
+.settings-content .guided-setup__card { padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 0.75rem; background: var(--card); }
 .settings-content .settings-hint {
   margin: 0;
   color: var(--muted-foreground);
@@ -180,9 +182,9 @@
   align-items: center;
   gap: 0.25rem;
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
 }
 .settings-group__note { margin: 0; color: var(--muted-foreground); font-size: var(--fs-meta); }
 .settings-card {
@@ -190,7 +192,8 @@
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
-  background: var(--muted);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
 }
 .settings-item {
   display: grid;
@@ -203,7 +206,7 @@
 .settings-item + .settings-item, .settings-card > * + .settings-item { border-top: 1px solid var(--border); }
 .settings-item[data-stacked] { grid-template-columns: minmax(0, 1fr); }
 .settings-item__text { display: grid; gap: 0.125rem; min-width: 0; }
-.settings-item__label { color: var(--text-strong); font-size: var(--fs-body); font-weight: var(--fw-strong); }
+.settings-item__label { color: var(--text-strong); font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .settings-item__description { margin: 0; color: var(--muted-foreground); font-size: var(--fs-meta); line-height: 1.5; }
 .settings-item__control { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
 .settings-item[data-stacked] .settings-item__control { justify-content: flex-start; }
@@ -253,7 +256,7 @@
 .settings-path { display: block; margin-top: 0.25rem; color: var(--text-strong); font-size: var(--fs-meta); }
 .settings-content :is([data-font], .settings-number) { width: 12.5rem; }
 .settings-card > .settings-item + .settings-code-sample { border-top: 0; padding-top: 0; }
-.settings-code-sample pre { background: var(--card); }
+.settings-code-sample pre { background: var(--muted); }
 .settings-time-range { display: flex; align-items: center; gap: 0.5rem; }
 .settings-centre .picker-field {
   display: inline-flex;

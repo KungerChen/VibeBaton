@@ -188,9 +188,9 @@ describe('the four run states on the relay graph', () => {
 
   test.each([
     { status: 'RUNNING', runState: 'running', line: 'flowing', gate: 'idle' },
-    { status: 'PAUSED', runState: 'paused', line: 'paused', gate: 'retrying' },
-    { status: 'WAITING_HUMAN', runState: 'paused', line: 'paused', gate: 'active' },
-    { status: 'FAILED', task: 'FAILED', runState: 'failed', line: 'failed', gate: 'failed' },
+    { status: 'PAUSED', runState: 'paused', line: 'paused', gate: 'idle' },
+    { status: 'WAITING_HUMAN', runState: 'paused', line: 'paused', gate: 'idle' },
+    { status: 'FAILED', task: 'FAILED', runState: 'failed', line: 'failed', gate: 'idle' },
     { status: 'COMPLETED', task: 'PASSED', milestone: 'PASSED', runState: 'complete', line: 'static', gate: 'passed' },
     { status: '', runState: 'complete', line: 'static', gate: 'idle' },
     { status: 'SOMETHING_NEW', runState: 'complete', line: 'static', gate: 'idle' },

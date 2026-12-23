@@ -96,7 +96,7 @@ export function LeftSidebar({
                   'min-w-0 transition-colors',
                   active
                     ? 'border-primary/50 bg-[var(--accent-soft)] ring-1 ring-primary/25'
-                    : 'bg-muted/40 hover:border-[var(--border-strong)] hover:bg-muted/80',
+                    : 'hover:border-[var(--border-strong)] hover:bg-muted',
                 )}
               >
                 <button

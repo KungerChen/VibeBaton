@@ -132,8 +132,8 @@ const MINIMAP_STATE_COLORS: Record<BatonNodeData['state'], string> = {
   active: 'var(--status-progress)',
   retrying: 'var(--status-progress)',
   escalated: 'var(--status-progress)',
-  // Done is neutral here as on the nodes themselves: green is kept for verified evidence.
-  passed: 'var(--muted-foreground)',
+  // Done is copper here as on the nodes themselves: green is kept for verified evidence.
+  passed: 'var(--decor-tier)',
   failed: 'var(--status-failed)',
 };
 
@@ -402,7 +402,7 @@ export function CanvasWorkspace({
           </Controls>
           {readOnly ? <RunMiniMap waitingNodeIds={waitingNodeIds} /> : (
             <MiniMap<BatonFlowNode>
-              nodeColor="var(--muted-foreground)"
+              nodeColor={({ data }) => data.state === 'idle' ? 'var(--muted-foreground)' : MINIMAP_STATE_COLORS[data.state]}
               nodeBorderRadius={8}
             />
           )}

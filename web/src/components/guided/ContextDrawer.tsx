@@ -6,7 +6,7 @@ import {
   type RunApprovalState, type RunSnapshot, type UpdateRunApprovalPolicyRequest, type UpdateRunApprovalPolicyResult,
 } from '../../api/client';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive, useLiveClock } from '../../engine/liveClock';
-import type { LiveRunGraphView } from '../../engine/liveRunGraph';
+import { mapRunStatusToExecutionState, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
 import { formatBlockedScope } from '../../i18n/blockedScope';
 import { translateTier } from '../../i18n/liveEvents';
@@ -485,9 +485,9 @@ function RunReportActions({ client, runId, locale, onToast, onOpenPricing }: {
   const reports = useBattleReport(client, locale, onToast);
   return (
     <>
-      <button type="button" className="context-drawer__button" aria-haspopup="dialog" disabled={reports.loading}
+      <button type="button" className="context-drawer__button context-drawer__button--quiet" aria-haspopup="dialog" disabled={reports.loading}
         onClick={() => void reports.show(runId)}>{messages.guided.signOff.battleReport}</button>
-      <button type="button" className="context-drawer__button" aria-haspopup="dialog"
+      <button type="button" className="context-drawer__button context-drawer__button--quiet" aria-haspopup="dialog"
         onClick={onOpenPricing}>{messages.pricing.openButton}</button>
       {reports.report ? (
         <BattleReportModal report={reports.report} locale={locale} onClose={reports.close} onToast={onToast} />
@@ -751,7 +751,6 @@ export function RunOverviewPanel({
   return (
     <>
       <div className="context-drawer__upper">
-        <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p className="context-drawer__status-row">
           <span className="context-drawer__badge" data-field="status-badge" data-status={status}>
             {inspector.runStatuses[status] ?? (status || copy.unknown)}
@@ -759,6 +758,12 @@ export function RunOverviewPanel({
           <span data-field="elapsed">{inspector.totalElapsed(formatDurationSec(elapsed, locale, isActive))}</span>
         </p>
         <p data-field="tasks-done">{copy.overview.tasksDone(done, snapshot.tasks.length)}</p>
+        {snapshot.tasks.length > 0 ? (
+          <div className="relay-track" aria-hidden="true">
+            {snapshot.tasks.map((task, index) => <span key={text(task.id) || index} data-state={mapRunStatusToExecutionState(task.status)} />)}
+          </div>
+        ) : null}
+        <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p data-field="cost">
           {[inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale)), coverage].filter(Boolean).join(' · ')}
         </p>
@@ -815,7 +820,7 @@ export function RunOverviewPanel({
                 onClick={onStop}>{copy.overview.stopRun}</button>
             ) : null}
             {onExportCase && runId && (
-              <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}>
+              <button type="button" className="context-drawer__button context-drawer__button--quiet" onClick={() => onExportCase(runId)}>
                 {copy.overview.exportCase}
               </button>
             )}

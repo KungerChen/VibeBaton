@@ -85,7 +85,7 @@ describe('recorded and planned-only edges', () => {
     });
     // T2 into the milestone has no entry in the list at all.
     expect(byId(shown.edges, 'live-edge-live-task-T2-to-live-ms-M1')).toMatchObject({ data: { recorded: false }, style: UNRECORDED_EDGE_STYLE });
-    expect(view.activeEdgeIds.has(t1Out)).toBe(true);
+    expect(view.traversedEdgeIds.has(t1Out)).toBe(true);
     expect(shown.traversedEdgeIds).toEqual(new Set([intoT1, intoT2]));
     expect(shown.activeEdgeIds).toEqual(new Set([intoT2]));
 

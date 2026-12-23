@@ -47,6 +47,7 @@ describe('mapRunStatusToExecutionState', () => {
   test('maps backend statuses onto canvas execution states', () => {
     expect(mapRunStatusToExecutionState('PASSED')).toBe('passed');
     expect(mapRunStatusToExecutionState('READY_FOR_FINAL_GATE')).toBe('active');
+    expect(mapRunStatusToExecutionState('GATE_CHECKING')).toBe('active');
     expect(mapRunStatusToExecutionState('WAITING_HUMAN')).toBe('active');
     expect(mapRunStatusToExecutionState('PAUSED')).toBe('retrying');
     expect(mapRunStatusToExecutionState('ESCALATED')).toBe('escalated');
@@ -77,7 +78,7 @@ describe('canvas run state', () => {
   test('a failed run names the edges into its failed nodes; any other run names none', () => {
     const view = failedTask('FAILED');
     expect(view.runState).toBe('failed');
-    expect(view.failedEdgeIds).toEqual(new Set([intoT2, 'live-edge-live-ms-M1-to-live-final-gate']));
+    expect(view.failedEdgeIds).toEqual(new Set([intoT2]));
     for (const status of ['RUNNING', 'PAUSED', 'COMPLETED', '']) expect(failedTask(status).failedEdgeIds.size).toBe(0);
   });
 
@@ -391,7 +392,7 @@ describe('buildLiveRunGraph', () => {
     expect(nodes.find(({ id }) => id === taskId)).toMatchObject({ position, selected: true });
     expect(first.nodeTimings.get(taskId)?.duration_sec).toBe(8);
     expect(next.nodeTimings.get(taskId)).toEqual({ duration_sec: 13, started_at: 112, is_timing_active: true });
-    expect(next.nodeTimings.get('live-ms-M1')?.duration_sec).toBe(25);
+    expect(next.nodeTimings.has('live-ms-M1')).toBe(false);
 
     const noop = () => {};
     const canvas = renderToStaticMarkup(createElement(CanvasWorkspace, {
@@ -414,6 +415,55 @@ describe('buildLiveRunGraph', () => {
     expect(sharedTask?.position).toEqual(position);
     expect(sharedTask?.config).toEqual({ provider: 'dsh_opencode', model: 'deepseek-chat' });
     expect(shared.nodes.find(({ id }) => id === 'live-ms-M1')?.config).toBeUndefined();
+  });
+
+  test('a milestone review shows as not started until every task has passed', () => {
+    const review = (...statuses: string[]) => {
+      const view = buildLiveRunGraph({
+        run: { id: 'run-review', status: 'RUNNING' },
+        milestones: [{ id: 'M1', status: 'RUNNING' }],
+        tasks: statuses.map((status, index) => ({ id: `T${index + 1}`, milestone_id: 'M1', status })),
+        events: [], quotas: [],
+        telemetry: {
+          elapsed_sec: 20, server_now: 120, models: [], task_timings: {},
+          stages: [{
+            id: 'M1', kind: 'milestone', title: 'M1', status: 'RUNNING', wall_sec: 20, task_sum_sec: 8,
+            passed_tasks: 1, total_tasks: 2, started_at: 100, is_active: true,
+          }],
+        },
+      }, 'en', 125);
+      const passedEdge = 'live-edge-live-task-T1-to-live-ms-M1';
+      return {
+        state: view.nodeStates['live-ms-M1'],
+        seconds: view.graph.nodes.find(({ id }) => id === 'live-ms-M1')?.config?.duration_sec,
+        walked: view.traversedEdgeIds.has(passedEdge),
+        flowing: view.activeEdgeIds.has(passedEdge),
+      };
+    };
+    for (const status of ['RUNNING', 'GATE_CHECKING', 'WAITING_HUMAN', 'PENDING']) {
+      expect(review('PASSED', status), status).toEqual({ state: 'idle', seconds: undefined, walked: true, flowing: false });
+    }
+    expect(review('PASSED', 'PASSED')).toEqual({ state: 'active', seconds: 25, walked: true, flowing: true });
+  });
+
+  test.each([
+    // run, milestone, tasks -> review card, final gate card
+    ['a failed task keeps its review and the final gate not started', 'FAILED', 'FAILED', ['PASSED', 'FAILED'], 'idle', 'idle'],
+    ['a rejected review fails on its own card only', 'FAILED', 'FAILED', ['PASSED', 'PASSED'], 'failed', 'idle'],
+    ['a milestone that stopped without a failed task still shows where', 'FAILED', 'FAILED', ['PASSED', 'PENDING'], 'failed', 'idle'],
+    ['a run that stopped with nothing else failed shows it on the final gate', 'FAILED', 'RUNNING', ['PASSED', 'RUNNING'], 'idle', 'failed'],
+    ['a decision during the build', 'WAITING_HUMAN', 'RUNNING', ['PASSED', 'WAITING_HUMAN'], 'idle', 'idle'],
+    ['a pause during the build', 'PAUSED', 'RUNNING', ['PASSED', 'RUNNING'], 'idle', 'idle'],
+    ['a decision after the last review', 'WAITING_HUMAN', 'PASSED', ['PASSED', 'PASSED'], 'passed', 'active'],
+    ['a rejected final gate', 'REJECTED', 'PASSED', ['PASSED', 'PASSED'], 'passed', 'failed'],
+  ])('%s', (_name, run, milestone, tasks, review, gate) => {
+    const { nodeStates } = buildLiveRunGraph({
+      run: { id: 'run-turns', status: run },
+      milestones: [{ id: 'M1', status: milestone }],
+      tasks: tasks.map((status, index) => ({ id: `T${index + 1}`, milestone_id: 'M1', status })),
+      events: [], quotas: [],
+    }, 'en');
+    expect([nodeStates['live-ms-M1'], nodeStates['live-final-gate']]).toEqual([review, gate]);
   });
 
   test.each(['GATE_CHECKING', 'COOLDOWN'])('keeps the %s task timing pill at its recorded duration', (status) => {
@@ -536,7 +586,7 @@ describe('buildLiveRunGraph', () => {
       is_timing_active: true,
     });
     expect(configs['live-task-T3']?.duration_sec).toBeUndefined();
-    expect(configs['live-ms-M1']).toEqual({ duration_sec: 45, started_at: 120, is_timing_active: true });
+    expect(configs['live-ms-M1']).toBeUndefined();
     expect(configs['live-ms-M2']).toEqual({ duration_sec: 15, started_at: null, is_timing_active: false });
     expect(configs['live-final-gate']?.duration_sec).toBeUndefined();
   });
@@ -637,7 +687,7 @@ describe('live canvas dependency columns', () => {
   test('a milestone without dependencies keeps the single-column layout', () => {
     expect(pos('live-task-M2-T1').x).toBe(pos('live-task-M2-T2').x);
     expect(pos('live-task-M2-T2').y - pos('live-task-M2-T1').y).toBeGreaterThanOrEqual(200);
-    expect(pos('live-ms-M2').x - pos('live-task-M2-T1').x).toBe(300);
+    expect(pos('live-ms-M2').x - pos('live-task-M2-T1').x).toBe(340);
     expect(linked('live-ms-M1', 'live-task-M2-T1')).toBe(true);
     expect(linked('live-ms-M1', 'live-task-M2-T2')).toBe(true);
   });

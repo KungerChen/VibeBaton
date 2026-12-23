@@ -1494,7 +1494,7 @@ const LEGEND_TIERS_EN: readonly { key: string; name: string; desc: string }[] = 
 ];
 
 const LEGEND_EDGES_EN: readonly { tone: 'normal' | 'retry' | 'escalate'; name: string; desc: string }[] = [
-  { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
+  { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, solid copper once traversed).' },
   { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); the Max loops set on the retry edge itself caps the rounds; if the edge has none, the setting on a node in the loop applies.' },
   { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
 ];
@@ -2072,7 +2072,7 @@ const LEGEND_TIERS_ZH: typeof LEGEND_TIERS_EN = [
 ];
 
 const LEGEND_EDGES_ZH: typeof LEGEND_EDGES_EN = [
-  { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为中性实线）。' },
+  { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为铜色实线）。' },
   { tone: 'retry', name: '本地自愈 / 退回修改', desc: '门禁失败或评审驳回时的退回路径。重试上限优先取连线的「最大循环」，未设置时取节点配置。' },
   { tone: 'escalate', name: '熔断升级专家接管', desc: '升级交接路径（标有「升级」），在低成本节点连续阻塞时自动转交专家级模型。' },
 ];
