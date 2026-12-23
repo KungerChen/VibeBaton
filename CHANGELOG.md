@@ -315,9 +315,14 @@ isolation, and turnkey Windows installation.
   filtered false-positive streaming `rate_limit_event` lines with 16 MiB UTF-8 tail buffering for
   Claude/AGY/DSH, and overlaid live Codex & `/models` catalog discovery.
 
-## [Unreleased]
+## [v1.4.0] - 2026-12-23
 
-Everything merged into `main` after `v1.3.0` (2026-12-13 to 2026-12-23).
+Unattended runs with phase limits, one recovery window for failed runs, review separation, and a
+redesigned Studio.
+
+**Upgrading from `v1.3.0`**: existing projects keep their configuration and behavior. Unattended
+mode stays off and review separation stays `relaxed` until you change them. Scripts that call
+`baton resolve` or the MCP `baton_resolve` tool must name the decision when several are open.
 
 ### Added
 
