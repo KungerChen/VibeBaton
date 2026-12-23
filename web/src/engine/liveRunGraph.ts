@@ -23,9 +23,9 @@ export const PANEL_SPECIALIST_NODE_PREFIX = 'live-panel-specialist-';
 export const PANEL_SYNTHESIZER_NODE_ID = 'live-panel-synthesizer';
 
 // Vertical distance between stacked cards; a worker card renders about 175px tall.
-const LIVE_ROW_GAP = 200;
+const LIVE_ROW_GAP = 232;
 /** Horizontal step between dependency columns inside a milestone, and from the last column to its review. */
-const LIVE_COLUMN_GAP = 300;
+const LIVE_COLUMN_GAP = 340;
 
 /** A task's in-milestone dependencies, read from `depends_on` or its plan spec (`spec_json`). */
 function taskDependencies(task: Record<string, unknown>): string[] {
@@ -143,6 +143,7 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
     || upper === 'PLANNING'
     || upper === 'IN_PROGRESS'
     || upper === 'REVIEWING'
+    || upper === 'GATE_CHECKING'
     || upper === 'READY_FOR_FINAL_GATE'
     || upper === 'WAITING_HUMAN'
   ) {
@@ -768,6 +769,8 @@ export function buildLiveRunGraph(
   const nodeStates: Record<string, ExecutionState> = {};
   // A failed task or milestone waiting for a person shows as escalated, so its own status is kept here.
   const failedStatusNodeIds = new Set<string>();
+  // Reviews still waiting for tasks: a passed task has already handed over to them.
+  const awaitingReviewerIds = new Set<string>();
 
   const plannerId = 'live-planner';
 
@@ -996,12 +999,18 @@ export function buildLiveRunGraph(
     const remediation = milestoneRemediation.get(msId);
     const baseMsState = mapRunStatusToExecutionState(ms.status);
     const isFixing = Boolean(remediation?.fixing && baseMsState === 'active');
+    // A milestone is RUNNING from its first task and FAILED with any of them, but its review only starts once every task has passed.
+    const taskStates = msTasks.map((task) => mapRunStatusToExecutionState(task.status));
+    const awaitingTasks = !isFixing && (baseMsState === 'active'
+      ? taskStates.some((state) => state !== 'passed')
+      : baseMsState === 'failed' && taskStates.includes('failed'));
+    if (awaitingTasks) awaitingReviewerIds.add(reviewerId);
     const activeMsRole = isFixing ? (remediation?.fixRole ?? 'critical_executor') : 'milestone_reviewer';
     const choice = options.manual?.[reviewerId];
     const reviewerAssign = isFixing
       ? (remediation?.fixAssign ?? choice?.fix_model ?? byRole.get(activeMsRole))
       : (remediation?.reviewerAssign ?? choice?.review_model ?? byRole.get('milestone_reviewer'));
-    const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
+    const reviewerTiming = awaitingTasks ? undefined : stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
     const centerY = msTasks.length > 0 ? ((tallest - 1) * LIVE_ROW_GAP) / 2 : 120;
     const reviewerX = baseX + (lastColumn + 1) * LIVE_COLUMN_GAP;
     milestoneX = reviewerX + LIVE_COLUMN_GAP;
@@ -1031,8 +1040,10 @@ export function buildLiveRunGraph(
           ? 'retrying'
           : msPhase === 'passed'
             ? 'passed'
-            : baseMsState;
-    if (baseMsState === 'failed') failedStatusNodeIds.add(reviewerId);
+            : awaitingTasks
+              ? 'idle'
+              : baseMsState;
+    if (baseMsState === 'failed' && !awaitingTasks) failedStatusNodeIds.add(reviewerId);
 
     prevReviewerId = reviewerId;
     prevSourceHandle = 'approve';
@@ -1048,13 +1059,16 @@ export function buildLiveRunGraph(
     position: { x: milestoneX, y: 120 },
     config: { provider: gateAssign.provider, model: gateAssign.model },
   });
+  // A run that waits, pauses or fails during the build has not reached the final gate.
+  const atFinalGate = nodeStates[prevReviewerId] === 'passed';
+  const failedEarlier = failedStatusNodeIds.size > 0 || Object.values(nodeStates).includes('failed');
   nodeStates[gateId] = runStatus === 'COMPLETED'
     ? 'passed'
-    : runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN'
+    : runStatus === 'READY_FOR_FINAL_GATE' || (runStatus === 'WAITING_HUMAN' && atFinalGate)
       ? 'active'
-      : runStatus === 'REJECTED' || runStatus === 'FAILED'
+      : runStatus === 'REJECTED' || (runStatus === 'FAILED' && !failedEarlier)
         ? 'failed'
-        : runStatus === 'PAUSED'
+        : runStatus === 'PAUSED' && atFinalGate
           ? 'retrying'
           : 'idle';
 
@@ -1073,7 +1087,7 @@ export function buildLiveRunGraph(
   for (const edge of edges) {
     const src = nodeStates[edge.source] ?? 'idle';
     const tgt = nodeStates[edge.target] ?? 'idle';
-    if (src === 'passed' && tgt !== 'idle') {
+    if (src === 'passed' && (tgt !== 'idle' || awaitingReviewerIds.has(edge.target))) {
       traversedEdgeIds.add(edge.id);
     }
     if ((src === 'active' || tgt === 'active' || tgt === 'retrying') && src !== 'idle') {

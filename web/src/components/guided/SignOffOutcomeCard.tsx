@@ -28,7 +28,8 @@ function OutcomeGroup({ label, items, empty, expanded, structure, copy, locale }
   structure: ExpressionStyle['structure']; copy: OutcomeCopy; locale: Locale;
 }) {
   const visible = expanded ? items : items.slice(0, previewSize);
-  return <section className="guided-sign-off__outcome-group" data-empty={!items.length}>
+  return <section className="guided-sign-off__outcome-group" data-empty={!items.length}
+    data-group={label === copy.incomplete ? 'incomplete' : 'completed'}>
     <h4>{label} <span className="guided-sign-off__count">{copy.itemCount(items.length)}</span></h4>
     {items.length === 0 ? <p className="guided-sign-off__outcome-empty">
       {label === copy.incomplete ? <ListChecks size={22} aria-hidden="true" /> : <ListMinus size={22} aria-hidden="true" />}

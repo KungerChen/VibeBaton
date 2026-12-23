@@ -54,6 +54,7 @@ import {
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import type { GuidedLiveCanvasProps } from './GuidedLiveCanvas';
+import { BrandMark } from '../ui/BrandMark';
 import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
 import { launchReadiness } from './launchReadiness';
@@ -2433,7 +2434,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             className={cn(
               'guided-workbench__step',
               index === railIndex && 'guided-workbench__step--current',
-              index < reachedIndex && index !== railIndex && 'guided-workbench__step--done',
+              index < reachedIndex && 'guided-workbench__step--done',
             )}
             aria-current={index === railIndex ? 'step' : undefined}
           >
@@ -2553,6 +2554,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         {shownStep === 'setup' && setupMounted && !setupShown ? (
           needsSetup ? (
             <section className="guided-workbench__start" aria-label={copy.workbench.setupNeededTitle}>
+              <BrandMark size={44} />
               <h2>{copy.workbench.setupNeededTitle}</h2>
               <ul>
                 {[...readinessReasonTexts(readiness, checkFailed, locale),

@@ -384,7 +384,9 @@ summary::before { margin-inline-end: 0.5rem; }
   min-width: 0;
   margin: 0;
   overflow: hidden;
+  color: var(--text-strong);
   font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

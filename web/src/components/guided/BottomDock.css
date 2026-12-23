@@ -6,7 +6,7 @@
   flex-direction: column;
   min-width: 0;
   border-top: 1px solid var(--border);
-  background: var(--card);
+  background: var(--rail);
   color: var(--foreground);
   font-size: var(--fs-meta);
 }

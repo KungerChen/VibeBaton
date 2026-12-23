@@ -70,13 +70,25 @@
 .context-drawer__button,
 .context-drawer__details-toggle {
   padding: 0.25rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.45rem;
-  background: var(--secondary);
-  color: inherit;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--text-strong);
   font: inherit;
   font-size: var(--fs-meta);
   cursor: pointer;
+}
+
+.context-drawer__button:not(:disabled, [data-primary='true']):hover {
+  background: var(--panel-hover);
+}
+
+/* Always at hand, never the next thing to do. */
+.context-drawer__button--quiet {
+  padding-inline: 0.5rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-foreground);
 }
 
 .context-drawer__back {
@@ -188,6 +200,45 @@
   font-variant-numeric: tabular-nums;
 }
 
+.context-drawer__status-row > [data-field='elapsed'] {
+  margin-inline-start: auto;
+}
+
+.context-drawer__status-row [data-field='elapsed'],
+.context-drawer__upper > :is([data-field='run-status'], [data-field='cost']) {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.context-drawer__upper > [data-field='tasks-done'] {
+  margin-top: 0.375rem;
+  color: var(--text-strong);
+  font-size: var(--fs-stage);
+  font-weight: var(--fw-strong);
+  line-height: 1.3;
+}
+
+/* One leg per task, in plan order; the card on the graph uses the same colours. */
+.relay-track {
+  display: flex;
+  gap: 3px;
+  margin-block: 0.25rem 0.375rem;
+}
+
+.relay-track > span {
+  flex: 1;
+  box-sizing: border-box;
+  height: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+}
+
+.relay-track > :first-child { border-start-start-radius: 999px; border-end-start-radius: 999px; }
+.relay-track > :last-child { border-start-end-radius: 999px; border-end-end-radius: 999px; }
+.relay-track > [data-state='passed'] { border-color: transparent; background: var(--decor-tier); }
+.relay-track > :is([data-state='active'], [data-state='retrying'], [data-state='escalated']) { border-color: transparent; background: var(--status-progress); }
+.relay-track > [data-state='failed'] { border-color: transparent; background: var(--status-failed); }
+
 .context-drawer__attention {
   overflow: hidden;
   color: var(--muted-foreground);
@@ -290,9 +341,9 @@
   width: 100%;
   min-width: 0;
   padding: 0.25rem 0.5rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input);
   border-radius: 0.45rem;
-  background: var(--background);
+  background: var(--card);
   color: inherit;
   font: inherit;
   font-size: var(--fs-meta);

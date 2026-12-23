@@ -15,7 +15,7 @@
 .evidence-matrix__run-level h4 {
   margin: 0;
   color: var(--text-strong);
-  font-size: var(--fs-title);
+  font-size: var(--fs-body);
   font-weight: var(--fw-strong);
 }
 

@@ -83,7 +83,7 @@ export const BatonEdge = memo(function BatonEdge({
     : visualState === 'failed' ? 'var(--status-failed)'
     : visualState === 'paused' ? 'var(--border-strong)'
     : traversed ? palette.traversed : 'var(--muted-foreground)';
-  const strokeWidth = visualState !== 'static' ? 3 : traversed ? 2 : 1.35;
+  const strokeWidth = visualState !== 'static' ? 3 : traversed ? 2.5 : 1.35;
 
   return (
     <>

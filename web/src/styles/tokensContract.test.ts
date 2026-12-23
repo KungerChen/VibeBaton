@@ -439,6 +439,7 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
 // ---------------------------------------------------------------------------
 
 const ALLOWED_CSS_FONT_SIZES = new Set([
+  'var(--fs-figure)',
   'var(--fs-stage)',
   'var(--fs-title)',
   'var(--fs-body)',
@@ -498,6 +499,8 @@ const STATUS_WAITING_ALLOWED_FILES = new Set([
   'components/guided/ContextDrawer.css',
   'components/guided/DecisionInbox.css',
   'components/guided/GuidedDecisionModal.css',
+  // Sign-Off tints the items that still wait for the person's own check.
+  'components/guided/GuidedSignOffPanel.css',
   'components/guided/GuidedSetupStep.css',
   'components/guided/GuidedWorkbench.css',
   'components/guided/LineageSummary.css',
