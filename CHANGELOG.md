@@ -320,8 +320,8 @@ isolation, and turnkey Windows installation.
 Unattended runs with phase limits, one recovery window for failed runs, review separation, and a
 redesigned Studio.
 
-**Upgrading from `v1.3.0`**: existing projects keep their configuration and behavior. Unattended
-mode stays off and review separation stays `relaxed` until you change them. Scripts that call
+**Upgrading from `v1.3.0`**: existing projects keep their configuration, and the new policies stay
+off: unattended mode is disabled and review separation is `relaxed` until you change them. Scripts that call
 `baton resolve` or the MCP `baton_resolve` tool must name the decision when several are open.
 
 ### Added
