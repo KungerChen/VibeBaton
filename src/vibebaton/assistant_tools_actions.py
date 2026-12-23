@@ -7,6 +7,7 @@ proposed change through its card's confirmation route.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from .assistant import TurnState
 
 
+_logger = logging.getLogger(__name__)
 _CARD_LIMIT = 3
 _CARD_LIMIT_REASON = "A single answer can generate at most three confirmation cards."
 _QUESTION_LIMIT_REASON = "A single answer can ask at most one question group."
@@ -343,19 +345,35 @@ def _report_boundary(context: ToolContext, arguments: Mapping[str, object]) -> T
     return ToolResult(ok=True, data=payload)
 
 
+def _accepted(name: str, result: ToolResult) -> bool:
+    """Return whether the block needs no notice, and log why a proposal was dropped."""
+    if result.ok or result.data.get("reason") in _TURN_REJECTION_REASONS:
+        return True
+    _logger.warning("Dropped assistant proposal %s: %s", name, result.data.get("reason"))
+    return False
+
+
 def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
-    """Dispatch a decoded block. Return False when the answer needs a format notice."""
+    """Dispatch a decoded block. Return False when the answer needs a format notice.
+
+    A well-formed action that Studio refuses in its current state sets ``turn.unavailable`` instead.
+    """
     if "action" in block:
         action = block["action"]
         if action not in assistant_actions.ACTIONS:
             return False
         result = call_tool(f"propose_{action}", context, block.get("params"))
-        return result.ok or result.data.get("reason") in _TURN_REJECTION_REASONS
+        if _accepted(action, result):
+            return True
+        reason = str(result.data.get("reason"))
+        if context.turn is None or reason.startswith("invalid_") or reason == "unknown_role":
+            return False
+        context.turn.unavailable = True
+        return True
     if "boundary" in block:
         return call_tool("report_boundary", context, {"code": block["boundary"]}).ok
     if "questions" in block:
-        result = call_tool("ask_user", context, {"questions": block["questions"]})
-        return result.ok or result.data.get("reason") in _TURN_REJECTION_REASONS
+        return _accepted("ask_user", call_tool("ask_user", context, {"questions": block["questions"]}))
     if "open_view" in block:
         arguments: dict[str, object] = {"route": block["open_view"]}
         if block.get("navigate_now"):
@@ -370,6 +388,19 @@ def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
     return False
 
 
+def _param_signature(name: str, schema: Mapping[str, object], required: bool) -> str:
+    """Name one parameter with the values or the JSON type it accepts; plain strings need no hint."""
+    items = schema.get("items")
+    if isinstance(items, Mapping):
+        hint = f"[{'|'.join(items.get('enum', ('string',)))}]"
+    elif values := schema.get("enum"):
+        hint = "|".join(values)
+    else:
+        types = schema.get("type")
+        hint = "|".join(types) if isinstance(types, list) else str(types)
+    return name + ("" if required else "?") + ("" if hint == "string" else f": {hint}")
+
+
 def fence_instructions() -> str:
     """Describe the fence format and list parameters from the action registry."""
     signatures: list[str] = []
@@ -377,7 +408,7 @@ def fence_instructions() -> str:
         properties = action.params_schema["properties"]
         required = action.params_schema.get("required", [])
         assert isinstance(properties, dict) and isinstance(required, list)
-        params = ", ".join(key if key in required else f"{key}?" for key in properties)
+        params = ", ".join(_param_signature(key, schema, key in required) for key, schema in properties.items())
         signatures.append(f"{name}({params})")
     codes = ", ".join(code for code in _BOUNDARY_CODES if code != BOUNDARY_RUN_IN_PROGRESS)
     return (
@@ -387,8 +418,8 @@ def fence_instructions() -> str:
         "```\n"
         '{"boundary":"BOUNDARY_CREDENTIALS"} and {"open_view":"#/blueprint"} use the same fence format.\n'
         f"Boundary codes are {codes}.\n"
-        "Use {} for empty params and choose either preset or gates for approval policies.\n"
-        "Actions and params (? marks optional fields)\n"
+        "Use {} for empty params and choose either preset or gates for approval policies; gates must include final_merge.\n"
+        "Actions and params (? marks optional fields, | separates the accepted values or types)\n"
         + "\n".join(signatures)
     )
 

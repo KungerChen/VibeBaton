@@ -636,9 +636,9 @@ class AssistantChatIntegrationTests(AssistantChatCase):
             completion("A first answer. " * 40), completion("Earlier question condensed."),
             completion("Second answer."), completion("Third answer."),
         ]))
-        # The 3,920-token threshold sits between the first request (about 3,750) and the second (about 4,080).
-        # The compacted third request (about 3,230) stays well below it, so small prompt additions do not matter.
-        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=4900, compact_ratio=0.8))
+        # The 4,784-token threshold sits between the first request (about 4,620) and the second (about 4,950).
+        # The compacted third request (about 4,100) stays well below it, so small prompt additions do not matter.
+        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=5980, compact_ratio=0.8))
         session_id = self.done(self.ask(early_text), "A first answer. " * 40)["session_id"]
         self.done(self.ask("Second question", session_id=session_id), "Second answer.")
         self.done(self.ask("Third question", session_id=session_id), "Third answer.")

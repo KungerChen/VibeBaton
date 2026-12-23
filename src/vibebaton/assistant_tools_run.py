@@ -43,6 +43,7 @@ from .assistant_tools_repo import (
     validate_relative_filter_path,
 )
 from .case_export import redact_secrets
+from .config import RoleConfig
 from .db import StateStore, run_directory
 from .evidence import OUTPUT_TAIL_CHARS, gate_receipts
 from .gate_log_io import open_gate_log
@@ -614,6 +615,7 @@ class StudioDirectory(TypedDict):
 
     locations: list[list[str]]
     active_runs: list[_DirectoryRun]
+    roles: dict[str, dict[str, str]]
     notes: list[str]
 
 
@@ -623,7 +625,9 @@ _DIRECTORY_NOTES = [
     'block, for example {"open_view":"#/settings/project?group=roles","navigate_now":true}. Dialogs only get a link.',
     "active_runs lists runs in progress only. For a finished run, point the user to the run history on the Build page.",
     "Glossary term IDs are short English slugs such as gate, final-gate or worktree.",
+    "roles lists every configured role. Use these exact names in action params.",
 ]
+_TEMPORARY_NOTE = "This is a temporary conversation. save_memory is unavailable; say so if the user asks for it."
 
 
 def _run_route(run_id: str, status: str) -> str:
@@ -635,8 +639,10 @@ def _summary_line(summary: str | None) -> str:
     return next(iter((summary or "").splitlines()), "")
 
 
-def build_studio_directory(store: StateStore) -> StudioDirectory:
-    """Read location templates and up to five active runs without executor recovery."""
+def build_studio_directory(
+    store: StateStore, roles: Mapping[str, RoleConfig], *, temporary: bool = False,
+) -> StudioDirectory:
+    """Read location templates, roles and up to five active runs without executor recovery."""
     recent = _RunEvidenceStore(store).list_runs(limit=50)
     active = (run for run in recent if run["status"] in _ACTIVE_STATUSES)
     return {
@@ -654,7 +660,8 @@ def build_studio_directory(store: StateStore) -> StudioDirectory:
             }
             for run in islice(active, 5)
         ],
-        "notes": list(_DIRECTORY_NOTES),
+        "roles": {name: {"provider": role.provider, "model": role.model} for name, role in roles.items()},
+        "notes": [*_DIRECTORY_NOTES, *([_TEMPORARY_NOTE] if temporary else [])],
     }
 
 
