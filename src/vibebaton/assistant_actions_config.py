@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping
 
 from . import assistant_config, model_catalog
-from .approval_policy import APPROVAL_PRESETS, normalize_gates, resolve_preset_name
+from .approval_policy import ALLOWED_APPROVAL_GATES, APPROVAL_PRESETS, normalize_gates, resolve_preset_name
 from .assistant_actions import ActionContext, ActionDef, ActionError, Preview, PreviewRow, register_action
 from .assistant_memory import MAX_ITEMS, InvalidMemory, MemoryStore, validate_content, validate_tags
 from .config import _parse_limits
@@ -294,7 +294,7 @@ register_action(ActionDef(
         "properties": {
             "preset": {"type": "string", "enum": list(APPROVAL_PRESETS),
                        "description": "A named preset. Give either preset or gates, not both."},
-            "gates": {"type": "array", "items": {"type": "string"},
+            "gates": {"type": "array", "items": {"type": "string", "enum": list(ALLOWED_APPROVAL_GATES)},
                       "description": "Explicit gate names. Give either preset or gates, not both."},
         },
         "additionalProperties": False,

@@ -16,7 +16,7 @@ from vibebaton.assistant_action_fence import FenceStripper, light_notice
 from vibebaton.assistant_actions import ActionContext
 from vibebaton.assistant_config import ApiConfig, AssistantConfig, ProbeResult
 from vibebaton.assistant_memory import MemoryStore
-from vibebaton.assistant_questions import InvalidQuestion, format_question_log_text, propose_question
+from vibebaton.assistant_questions import InvalidQuestion, format_question_log_text, propose_question, question_instructions
 from vibebaton.assistant_suggestions import next_suggestions
 from vibebaton.assistant_tools import ToolContext, call_tool
 from vibebaton.config import load_config
@@ -437,6 +437,14 @@ class AssistantQuestionToolTests(AssistantChatCase):
         self.assertTrue(late.ok, late.data)
         self.assertEqual([kind for kind, _ in turn.events], ["navigate", "question"])
         self.assertNotIn("navigate_now", turn.events[0][1])
+
+    def test_the_example_shown_to_fence_channels_is_a_valid_question(self) -> None:
+        [example] = [line for line in question_instructions(True).splitlines() if line.startswith("{")]
+        stripper = FenceStripper()
+        stripper.feed(action_fence(json.loads(example)))
+        [block] = stripper.blocks()
+        result = call_tool("ask_user", self.fresh_context()[1], block)
+        self.assertTrue(result.ok, result.data)
 
     def test_fence_parser_accepts_question_and_ask_user_shapes(self) -> None:
         questions = self.payload()["questions"]

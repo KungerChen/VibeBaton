@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from . import assistant_probe, assistant_questions, assistant_suggestions, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
 from . import assistant_tools_repo as _assistant_tools_repo  # Registers the repository tools.
-from .assistant_action_fence import FenceStripper, light_notice
+from .assistant_action_fence import FenceStripper, light_notice, unavailable_notice
 from .assistant_actions import ACTIONS, ActionContext, card_log_entry
 from .assistant_cli import _read_only_provider
 from .assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, _non_secret_url
@@ -61,6 +61,7 @@ class TurnState:
     action_context: ActionContext | None = None
     card_count: int = 0
     asked: bool = False
+    unavailable: bool = False
     after_repo_read: bool = False
     events: deque[TurnEvent] = field(default_factory=deque)
     emitted_events: list[TurnEvent] = field(default_factory=list)
@@ -743,9 +744,12 @@ class _ModelCalls:
             if not assistant_tools_actions.dispatch_fenced_proposal(context, block):
                 malformed += 1
         turn.emit_events(self.emit)
-        if malformed:
+        notices = [light_notice(self.locale)] if malformed else []
+        if turn.unavailable:
+            notices.append(unavailable_notice(self.locale))
+        if notices:
             separator = "\n" if self.parts and not self.parts[-1].endswith(("\n", "\r")) else ""
-            self._delta(separator + light_notice(self.locale))
+            self._delta(separator + "\n".join(notices))
 
     def _request(
         self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = (), *, show_text: bool = False,
@@ -1403,7 +1407,9 @@ def answer(
                 turn.after_repo_read = True
             if facts:
                 data["current_view_facts"] = facts
-            data["studio_directory"] = build_studio_directory(evidence)
+            data["studio_directory"] = build_studio_directory(
+                evidence, project.roles, temporary=session.mode == "temporary",
+            )
         current = replace(user, content=json.dumps(data, ensure_ascii=False)) if len(data) > 1 else user
         kernel = build_system_prompt(locale, action_fences=not tool_tier, show_thinking=config.show_thinking)
         memory_section = render_memory_section(memories, locale)

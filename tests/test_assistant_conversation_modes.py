@@ -64,20 +64,22 @@ Put each JSON proposal in its own fence. Offer at most 3 action proposals.
 ```
 {"boundary":"BOUNDARY_CREDENTIALS"} and {"open_view":"#/blueprint"} use the same fence format.
 Boundary codes are BOUNDARY_ENGINE_STATE, BOUNDARY_CREDENTIALS, BOUNDARY_OUTSIDE_WORKSPACE, BOUNDARY_FINAL_MERGE.
-Use {} for empty params and choose either preset or gates for approval policies.
-Actions and params (? marks optional fields)
+Use {} for empty params and choose either preset or gates for approval policies; gates must include final_merge.
+Actions and params (? marks optional fields, | separates the accepted values or types)
 init_git()
 pause_run(run_id)
 resume_run(run_id)
 run_role_doctor(role)
 scan_cli_registry()
-set_budget_profile(profile)
-set_project_approval_policy(preset?, gates?)
-set_project_limits(max_invocations?, max_model_minutes?, max_reported_cost_usd?)
+set_budget_profile(profile: eco|balanced|max_quality)
+set_project_approval_policy(preset?: step_by_step|smart_guard|final_gate_only, gates?: [task_scope_amendment|milestone_amendment|milestone_signoff|final_merge])
+set_project_limits(max_invocations?: integer|null, max_model_minutes?: number|null, max_reported_cost_usd?: number|null)
 set_role_model(role, model, provider?)
-set_run_approval_policy(run_id, preset?, gates?)
+set_run_approval_policy(run_id, preset?: step_by_step|smart_guard|final_gate_only, gates?: [task_scope_amendment|milestone_amendment|milestone_signoff|final_merge])
 switch_workspace(path)
-Ask once with {"questions":[...]} in a vibebaton-action fence (ask_user: 1-4 questions, 2-6 plain-text options); no cards or auto-navigation.
+Ask once with this object in a vibebaton-action fence; no cards or auto-navigation.
+{"questions":[{"id":"q_1","prompt":"...","options":[{"id":"opt_1","label":"...","description":"...","recommended":true},{"id":"opt_2","label":"..."}],"allow_custom":true}]}
+Use 1-4 questions with 2-6 options each and no other fields. Number ids in order from q_1, and from opt_1 in every question. description, recommended and allow_custom are optional; recommend at most one option per question. Write plain text without URLs: prompt up to 300 characters, label 60, description 120.
 Propose relaxing approval gates or limits only at the user's explicit request. For writes outside the action list, point to the relevant manual Studio entry.
 Cite the run ID, task ID, command and exit code when the records provide them. For repository excerpts, cite the file and line numbers when available.
 Distinguish evidence from inference with "Records show" and "Inference". If evidence is missing, say what is missing and where the user can find it.
@@ -91,20 +93,22 @@ Put each JSON proposal in its own fence. Offer at most 3 action proposals.
 ```
 {"boundary":"BOUNDARY_CREDENTIALS"} and {"open_view":"#/blueprint"} use the same fence format.
 Boundary codes are BOUNDARY_ENGINE_STATE, BOUNDARY_CREDENTIALS, BOUNDARY_OUTSIDE_WORKSPACE, BOUNDARY_FINAL_MERGE.
-Use {} for empty params and choose either preset or gates for approval policies.
-Actions and params (? marks optional fields)
+Use {} for empty params and choose either preset or gates for approval policies; gates must include final_merge.
+Actions and params (? marks optional fields, | separates the accepted values or types)
 init_git()
 pause_run(run_id)
 resume_run(run_id)
 run_role_doctor(role)
 scan_cli_registry()
-set_budget_profile(profile)
-set_project_approval_policy(preset?, gates?)
-set_project_limits(max_invocations?, max_model_minutes?, max_reported_cost_usd?)
+set_budget_profile(profile: eco|balanced|max_quality)
+set_project_approval_policy(preset?: step_by_step|smart_guard|final_gate_only, gates?: [task_scope_amendment|milestone_amendment|milestone_signoff|final_merge])
+set_project_limits(max_invocations?: integer|null, max_model_minutes?: number|null, max_reported_cost_usd?: number|null)
 set_role_model(role, model, provider?)
-set_run_approval_policy(run_id, preset?, gates?)
+set_run_approval_policy(run_id, preset?: step_by_step|smart_guard|final_gate_only, gates?: [task_scope_amendment|milestone_amendment|milestone_signoff|final_merge])
 switch_workspace(path)
-Ask once with {"questions":[...]} in a vibebaton-action fence (ask_user: 1-4 questions, 2-6 plain-text options); no cards or auto-navigation.
+Ask once with this object in a vibebaton-action fence; no cards or auto-navigation.
+{"questions":[{"id":"q_1","prompt":"...","options":[{"id":"opt_1","label":"...","description":"...","recommended":true},{"id":"opt_2","label":"..."}],"allow_custom":true}]}
+Use 1-4 questions with 2-6 options each and no other fields. Number ids in order from q_1, and from opt_1 in every question. description, recommended and allow_custom are optional; recommend at most one option per question. Write plain text without URLs: prompt up to 300 characters, label 60, description 120.
 Propose relaxing approval gates or limits only at the user's explicit request. For writes outside the action list, point to the relevant manual Studio entry.
 Cite the run ID, task ID, command and exit code when the records provide them. For repository excerpts, cite the file and line numbers when available.
 Distinguish evidence from inference with "记录显示" and "推测". If evidence is missing, say what is missing and where the user can find it.
@@ -238,7 +242,7 @@ class AssistantConversationModesTests(AssistantChatCase):
         self.assertNotIn("tools", body)
         prompt = self.system_prompt(upstream.requests[0])
         self.assertEqual(prompt.count("save_memory"), 1)
-        self.assertIn("save_memory(content, tags?)\n", prompt)
+        self.assertIn("save_memory(content, tags?: [string])\n", prompt)
         self.assertIn("Put each JSON proposal in its own fence.", prompt)
         self.assertNotIn("Project memory", prompt)
         self.assert_no_markers(json.dumps(body, ensure_ascii=False))
@@ -251,7 +255,7 @@ class AssistantConversationModesTests(AssistantChatCase):
         done = self.done(self.ask("Temporary CLI question 2d7c", mode="temporary"), "CLI answer 9f3a")
         self.assertEqual(done["tier"], "cli_page_only")
         receipt = json.loads(record.read_bytes())
-        self.assertIn("save_memory(content, tags?)\n", receipt["stdin"])
+        self.assertIn("save_memory(content, tags?: [string])\n", receipt["stdin"])
         self.assertIn("Put each JSON proposal in its own fence.", receipt["stdin"])
         self.assert_no_markers(receipt["stdin"])
         self.assert_no_markers(json.dumps(receipt["argv"], ensure_ascii=False))
@@ -348,7 +352,7 @@ class AssistantConversationModesTests(AssistantChatCase):
                 items.remove(added)
             lines[index] = f"{prefix}{', '.join(items)}."
         else:
-            heading = "Actions and params (? marks optional fields)"
+            heading = "Actions and params (? marks optional fields, | separates the accepted values or types)"
             self.assertEqual(lines.count(heading), 1)
             start = lines.index(heading) + 1
             end = start
@@ -357,8 +361,9 @@ class AssistantConversationModesTests(AssistantChatCase):
             signatures = lines[start:end]
             entries = (
                 "execute_recovery(run_id, plan_id)",
-                "resolve_decision(run_id, decision_id, decision, note?)",
-                "save_memory(content, tags?)", "suggest_signoff_annotation(run_id, path, side, start, end, text, quote)",
+                "resolve_decision(run_id, decision_id, decision: approve|reject, note?)",
+                "save_memory(content, tags?: [string])",
+                "suggest_signoff_annotation(run_id, path, side: new|old, start: integer, end: integer, text, quote)",
             )
             for entry in entries:
                 self.assertEqual(signatures.count(entry), 1)

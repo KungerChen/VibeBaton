@@ -238,9 +238,15 @@ def propose_question(raw: object, turn: TurnState) -> QuestionPayload:
 def question_instructions(action_fences: bool) -> str:
     """Return prompt guidance for AskUser questions on either channel."""
     if action_fences:
+        # These channels get no JSON schema and no second try, so the prompt has to show the exact shape.
         return (
-            'Ask once with {"questions":[...]} in a vibebaton-action fence '
-            "(ask_user: 1-4 questions, 2-6 plain-text options); no cards or auto-navigation."
+            "Ask once with this object in a vibebaton-action fence; no cards or auto-navigation.\n"
+            '{"questions":[{"id":"q_1","prompt":"...","options":[{"id":"opt_1","label":"...","description":"...",'
+            '"recommended":true},{"id":"opt_2","label":"..."}],"allow_custom":true}]}\n'
+            f"Use {MIN_QUESTIONS}-{MAX_QUESTIONS} questions with {MIN_OPTIONS}-{MAX_OPTIONS} options each and no other "
+            "fields. Number ids in order from q_1, and from opt_1 in every question. description, recommended and "
+            "allow_custom are optional; recommend at most one option per question. Write plain text without URLs: "
+            f"prompt up to {MAX_PROMPT_CHARS} characters, label {MAX_LABEL_CHARS}, description {MAX_DESCRIPTION_CHARS}."
         )
     return "Use ask_user once for 1-4 plain-text questions (2-6 options each); no cards or auto-navigation."
 

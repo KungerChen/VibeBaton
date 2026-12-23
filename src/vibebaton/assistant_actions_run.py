@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from . import signoff_diff
-from .approval_policy import APPROVAL_PRESETS, normalize_gates, resolve_preset_name
+from .approval_policy import ALLOWED_APPROVAL_GATES, APPROVAL_PRESETS, normalize_gates, resolve_preset_name
 from .assistant_actions import ActionContext, ActionDef, ActionError, Card, Preview, register_action
 from .config import approval_policy_of
 from .git_ops import GitError
@@ -218,7 +218,7 @@ register_action(ActionDef(
             "run_id": {"type": "string"},
             "preset": {"type": "string", "enum": list(APPROVAL_PRESETS),
                        "description": "A named preset. Give either preset or gates, not both."},
-            "gates": {"type": "array", "items": {"type": "string"},
+            "gates": {"type": "array", "items": {"type": "string", "enum": list(ALLOWED_APPROVAL_GATES)},
                       "description": "Explicit gate names. Give either preset or gates, not both."},
         },
         "required": ["run_id"],

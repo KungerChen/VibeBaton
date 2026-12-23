@@ -22,6 +22,10 @@ _NOTICE = {
     "zh": "有一条动作提议格式不对，已忽略",
     "en": "One action proposal was malformed and ignored",
 }
+_UNAVAILABLE_NOTICE = {
+    "zh": "有一项操作现在不能执行，没有生成确认卡",
+    "en": "One proposed action is not available now, so no confirmation card was created",
+}
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _CLOSING_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
@@ -39,6 +43,11 @@ class ActionBlock(TypedDict, total=False):
 def light_notice(language: str) -> str:
     """Return the fixed one-line notice for a dropped proposal."""
     return _NOTICE["zh" if language == "zh" else "en"]
+
+
+def unavailable_notice(language: str) -> str:
+    """Return the fixed one-line notice for a well-formed proposal that Studio refused."""
+    return _UNAVAILABLE_NOTICE["zh" if language == "zh" else "en"]
 
 
 def _proposal(payload: object) -> ActionBlock | None:

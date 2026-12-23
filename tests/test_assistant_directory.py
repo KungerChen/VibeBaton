@@ -32,8 +32,8 @@ class StudioDirectoryTests(unittest.TestCase):
         self.store.update_run_status(run_id, status, summary=summary)
 
     def test_locations_are_compact_and_use_allowed_templates(self) -> None:
-        directory = assistant_tools_run.build_studio_directory(self.store)
-        self.assertEqual(set(directory), {"locations", "active_runs", "notes"})
+        directory = assistant_tools_run.build_studio_directory(self.store, {})
+        self.assertEqual(set(directory), {"locations", "active_runs", "roles", "notes"})
         self.assertTrue(any("navigate_now" in note for note in directory["notes"]))
         self.assertEqual(directory["active_runs"], [])
         locations = directory["locations"]
@@ -59,7 +59,7 @@ class StudioDirectoryTests(unittest.TestCase):
         ):
             self.add_run(run_id, status, summary)
 
-        active_runs = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        active_runs = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual(active_runs, [
             {"run_id": newest, "status": "READY_FOR_FINAL_GATE", "summary": first_line[:80],
              "route": format_route("run.signoff", {"runId": newest})},
@@ -78,13 +78,13 @@ class StudioDirectoryTests(unittest.TestCase):
             self.add_run(f"run-completed-{i}", RunStatus.COMPLETED)
         foreign = self.repo / "foreign-workspace"
         self.store.create_run(foreign, foreign / "rfc.md", run_id="run-foreign")
-        runs = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        runs = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual([run["run_id"] for run in runs], ["run-at-scan-window-edge"])
 
     def test_active_summary_redacts_before_truncating_to_eighty_characters(self) -> None:
         prefix = "x" * 69 + " "
         self.add_run("run-with-sensitive-summary", RunStatus.PAUSED, prefix + "sk-fixture-only-token")
-        [run] = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        [run] = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual(run["summary"], prefix + "[REDACTED]")
 
     def test_run_list_tool_uses_the_canonical_route_for_each_stage(self) -> None:
