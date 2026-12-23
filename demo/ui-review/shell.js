@@ -1,14 +1,11 @@
 const $ = (id) => document.getElementById(id);
-const SAVE = 'vb-ui-distinct', ROUND = 2;
+const SAVE = 'vb-small-defects', ROUND = 1;
 const saved = JSON.parse(localStorage.getItem(SAVE) ?? '{}');
-const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'running', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
+const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'blueprint', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
 let chosen = view.theme;  // 你选的主题；个别条目会临时换成浅色
 const verdicts = saved.verdicts ?? {};
 // 按意见改过的条目重新审：上次写的意见留着对照
 if (saved.round !== ROUND) for (const { id, redo } of ITEMS) if (redo && verdicts[id]) verdicts[id] = { asked: verdicts[id].note };
-// 第 1 轮（2026-12-23）贴回来的结论
-for (const id of ['D1', 'D2', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10']) verdicts[id] = { v: 'ok', ...verdicts[id] };
-verdicts.D3 = { asked: '在跑 M2-T1 和 M2-T2，为什么 M2 里程碑的评审卡片也显示运行中？', ...verdicts.D3 };
 const SIZES = { desk: [1440, 900], tab: [900, 760], phone: [375, 812] };
 const NAMES = { new: '优化后', old: '目前项目' };
 const frames = () => MARKS[view.item] ?? [];

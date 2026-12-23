@@ -36,7 +36,7 @@ import { formatRunLimitsSummary } from '../../i18n/runLimits';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
-import type { SceneModeResponse, SceneTable } from '../../api/client';
+import type { LaunchBase, SceneModeResponse, SceneTable } from '../../api/client';
 import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
@@ -50,7 +50,7 @@ import { Modal } from '../ui/Modal';
 import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
 import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchStart, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
@@ -73,6 +73,8 @@ export interface GuidedBrainstormApi {
   startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }>;
   /** Read-only repair path for the confirmation; without it a launch keeps the conservative baseline. */
   previewRepair?: RepairPreviewFetch;
+  /** Read-only: the commit a launch would start from; without it the confirmation does not mention it. */
+  getLaunchBase?(): Promise<LaunchBase>;
 }
 
 export interface BrainstormScenario {
@@ -1203,7 +1205,17 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
     onRetry: repair.retry,
   } : null;
+  const readStart = confirming && !revisionLaunch ? api?.getLaunchBase : undefined;
+  const [launchStart, setLaunchStart] = useState<LaunchStart>('loading');
+  useEffect(() => {
+    if (!readStart) return;
+    let active = true;
+    setLaunchStart('loading');
+    readStart().then((base) => { if (active) setLaunchStart(base); }, () => { if (active) setLaunchStart('failed'); });
+    return () => { active = false; };
+  }, [readStart]);
   const confirmation = confirming ? {
+    start: revisionLaunch ? 'revision' as const : readStart ? launchStart : undefined,
     ...launchConfirmation(request, catalog, activeRecommendation, {
       locale, copy: m3, inherited: revisionLaunch,
       bindings: confirmationBindings,

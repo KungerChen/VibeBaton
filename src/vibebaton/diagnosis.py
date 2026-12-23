@@ -638,12 +638,14 @@ def pick_diagnosis_target(
     *,
     provider_ready: Callable[[str], bool] | None = None,
     credentials_path: Path | None = None,
+    run_specs: Iterable[str] = (),
 ) -> dict[str, Any] | None:
     """Choose a read-only model that differs from the failed executor.
 
     An explicit ``requested`` spec is validated like the brainstorm model picker and raises
     ``DiagnosisError``. Otherwise the Guided L0 selection comes first, then the roles in
-    brainstorm order with their fallbacks. When only the failed model is left it is used with
+    brainstorm order with their fallbacks, then ``run_specs``, the team the failed run was launched
+    with: a new project may run a team its config does not name. When only the failed model is left it is used with
     ``heterogeneous: False``; ``None`` means no read-only target is available.
     """
     models = [failed_model] if isinstance(failed_model, str) else list(failed_model or ())
@@ -698,6 +700,7 @@ def pick_diagnosis_target(
         if role is not None:
             candidates.append((role.provider, role.model))
             candidates.extend((fallback.provider, fallback.model) for fallback in role.fallback)
+    candidates.extend(tuple(spec.split(":", 1)) for spec in run_specs if ":" in spec)  # type: ignore[misc]
 
     same_model: dict[str, Any] | None = None
     for provider_name, model in dict.fromkeys(candidates):
@@ -1735,6 +1738,7 @@ def start_failure_diagnosis(
     if target is None:
         target = pick_diagnosis_target(
             cfg, repo, failed_models(facts), provider_ready=provider_ready, credentials_path=credentials_path,
+            run_specs=json.loads(run["model_overrides_json"] or "{}").values(),
         )
         if target is None:
             _log_skipped(store, run_id, "no_read_only_target", trigger, epoch)

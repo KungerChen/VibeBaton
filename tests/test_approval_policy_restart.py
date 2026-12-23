@@ -139,6 +139,10 @@ class DeskPilotRestartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         self.worker.assert_awaited_once()
         specialist.assert_awaited_once()
+        # The engine runs the gates on the result; the fix call must not spend its time on the full suite too.
+        prompt = specialist.await_args.kwargs["prompt"]
+        self.assertIn("Do not run the full suite", prompt)
+        self.assertNotIn("run the gates", prompt)
         self.assertEqual(self.events(run_id, "task_passed"), [task_passed])
         self.assertEqual(self.events(run_id, "scope_deferred"), [deferral_event])
         started, = self.events(run_id, "scope_deferred_fix_started")

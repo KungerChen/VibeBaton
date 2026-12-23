@@ -42,7 +42,7 @@
       "type": "planner_node",
       "label": "Synthesizer",
       "role": "synthesizer",
-      "position": { "x": 380, "y": 200 },
+      "position": { "x": 420, "y": 200 },
       "config": { "provider": "claude_sub", "model": "sonnet@high" }
     },
     {
@@ -50,14 +50,14 @@
       "type": "worker_node",
       "label": "Isolated Workers",
       "role": "bulk_worker",
-      "position": { "x": 680, "y": 200 },
+      "position": { "x": 760, "y": 200 },
       "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
     },
     {
       "id": "mechanical_gate",
       "type": "gate_node",
       "label": "Mechanical Gate",
-      "position": { "x": 980, "y": 200 },
+      "position": { "x": 1100, "y": 200 },
       "config": { "max_loops": 2, "commands": ["python -m unittest discover -s tests"] }
     },
     {
@@ -65,14 +65,14 @@
       "type": "reviewer_node",
       "label": "AI Reviewer",
       "role": "micro_orchestrator",
-      "position": { "x": 1280, "y": 200 },
+      "position": { "x": 1440, "y": 200 },
       "config": { "provider": "codex_sub", "model": "gpt-6.2-sol@high", "max_rejects": 2 }
     },
     {
       "id": "human_signoff",
       "type": "human_gate_node",
       "label": "Human Sign-Off",
-      "position": { "x": 1580, "y": 200 },
+      "position": { "x": 1780, "y": 200 },
       "config": {}
     }
   ],

@@ -7,7 +7,7 @@ import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import type { LaunchReadinessResult } from './launchReadiness';
 import { type ReactNode, createContext, isValidElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
-  ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
+  ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchBase, LaunchNotReadyEntry, PanelSpecialist,
   ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, UpgradeQuery, WorkflowLineup, WorkflowMode,
   BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, UpgradeScope, UpgradeSlot, UpgradeSlotStatus, WorkflowRecommendation,
 } from '../../api/client';
@@ -312,8 +312,12 @@ export function rfcTitle(markdown: string): string | null {
   return match ? match[1].trim() : null;
 }
 
+/** Where the run starts: the base commit, the previous run's result for a revision, or how reading it went. */
+export type LaunchStart = LaunchBase | 'loading' | 'failed' | 'revision';
+
 export interface LaunchConfirmation {
   title: string;
+  start?: LaunchStart;
   team: TeamRow[];
   mode: string;
   flow: FlowLine;
@@ -346,6 +350,21 @@ export const LaunchApprovalContext = createContext<{
 } | null>(null);
 
 /** What the confirmation lists, rendered from the request the launch sends (or the saved pending one). */
+function LaunchStartFact({ start, copy }: { start: LaunchStart; copy: GuidedM3Messages['launch'] }) {
+  if (start === 'loading') return copy.startLoading;
+  if (start === 'failed') return copy.startFailed;
+  if (start === 'revision') return copy.startRevision;
+  if (!start.sha) return <span role="alert">{fill(copy.startMissing, { branch: start.branch })}</span>;
+  return (
+    <>
+      <code>{start.branch}@{start.sha.slice(0, 7)}</code>
+      {start.current_branch && start.current_branch !== start.branch
+        ? <p>{fill(copy.startOtherBranch, { branch: start.current_branch })}</p> : null}
+      {start.uncommitted ? <p>{fill(copy.startUncommitted, { count: String(start.uncommitted) })}</p> : null}
+    </>
+  );
+}
+
 export function launchConfirmation(
   request: FlowRequest & { rfc_markdown: string; lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides' | 'size'> },
   catalog: Catalog,
@@ -1757,6 +1776,12 @@ export function GuidedLaunchBar({
           <dl className="guided-launch-bar__facts">
             <dt>{copy.launch.confirmDocument}</dt>
             <dd><MarkdownInline text={confirmation.title} locale={locale} /></dd>
+            {confirmation.start ? (
+              <>
+                <dt>{copy.launch.confirmStart}</dt>
+                <dd data-launch-start="true"><LaunchStartFact start={confirmation.start} copy={copy.launch} /></dd>
+              </>
+            ) : null}
             <dt>{copy.launch.confirmTeam}{thisRunOnly}</dt>
             <dd>
               <ul className="guided-launch-bar__confirm-team">

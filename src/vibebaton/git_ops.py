@@ -531,6 +531,22 @@ def resolve_launch_base_sha(repo: Path, branch: str) -> str:
     )
 
 
+def launch_base(repo: Path, branch: str) -> dict[str, Any]:
+    """Read-only: the commit a new run would start from and what the checkout holds beyond it."""
+    head = probe_git(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    commit = probe_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}^{{commit}}")
+    try:
+        uncommitted = len(uncommitted_entries(repo))
+    except GitError:
+        uncommitted = None
+    return {
+        "branch": branch,
+        "sha": commit.stdout.strip() if commit and commit.returncode == 0 else None,
+        "current_branch": head.stdout.strip() if head and head.returncode == 0 else None,
+        "uncommitted": uncommitted,
+    }
+
+
 def create_run_branch_at(repo: Path, branch: str, sha: str) -> str:
     """Create or reset a run branch at ``sha`` and return the branch name.
 

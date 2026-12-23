@@ -500,6 +500,35 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual((body2["workspace"]["path"], body2["workspace"]["generation"]), (str(target), 2))
         self.assertEqual(self._get("/api/workspace/info"), (200, body2["workspace"]))
 
+    def test_launch_base_names_the_start_commit_and_what_it_leaves_out(self) -> None:
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        (repo / "app.py").write_text("print(1)\n", encoding="utf-8")
+        (repo / ".baton").mkdir()
+        (repo / ".baton" / "00_RFC.md").write_text("# RFC\n", encoding="utf-8")
+        start = git("rev-parse", "HEAD")
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(repo)})[0], 200)
+
+        # An empty first commit: the user's own file is not part of the run, and Studio's files do not count.
+        expected = {"branch": "main", "sha": start, "current_branch": "main", "uncommitted": 1}
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=normal").splitlines(), ["?? .baton/", "?? app.py"])
+
+        git("switch", "-q", "-c", "dev")
+        git("add", "app.py")
+        git("commit", "-q", "-m", "app")
+        expected.update(current_branch="dev", uncommitted=0)
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+
+        git("branch", "-q", "-D", "main")
+        expected["sha"] = None
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+
     def test_config_is_default_matches_active_config_across_info_select_and_browse(self) -> None:
         self.assertEqual(set(web_server._workspace_info(self.repo)), WORKSPACE_FIELDS)
         self.assertEqual(

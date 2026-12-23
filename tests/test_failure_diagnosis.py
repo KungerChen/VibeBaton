@@ -116,6 +116,7 @@ class FailedRun:
         self, case: unittest.TestCase, *, config: dict[str, Any] | None = None,
         exit_codes: tuple[int, ...] = (1, 1, 1), out_of_scope: tuple[str, ...] = ("tests/test_api.py",),
         exec_error: bool = False, max_invocations: int = 0, rfc: str = "# Add the policies key\n",
+        overrides: dict[str, str] | None = None,
     ) -> None:
         self.fixture = case.enterContext(LineageFixture())
         self.fixture.add_commit(".gitignore", ".baton/\n*.log\n", "Ignore runtime files")
@@ -125,7 +126,7 @@ class FailedRun:
         rfc_path = self.fixture.root / "rfc.md"
         rfc_path.write_text(rfc, encoding="utf-8")
         # The 26e68a failure happened on a legacy run, and its history is written here directly.
-        self.run_id = fx.legacy_sample(self.store, self.store.create_run(self.repo, rfc_path))
+        self.run_id = fx.legacy_sample(self.store, self.store.create_run(self.repo, rfc_path, model_overrides=overrides))
         task = TaskSpec(
             "T1", "Add the policies key", assignee_role="critical_executor", reviewer_role=None,
             escalate_role="critical_executor", verify_cmd=VERIFY, allowed_paths=["src/api.py"],
@@ -581,6 +582,24 @@ class ReadOnlyDiagnosisTests(unittest.TestCase):
         self.assertEqual(run.payloads("failure_diagnosis_skipped"),
                          [{"reason": "no_read_only_target", "failure_epoch": 0, "trigger": "manual"}])
         self.assertNotIn("failure_diagnosis_started", run.kinds())
+
+    def test_the_team_this_run_used_is_the_last_resort(self) -> None:
+        """A newcomer runs a recommended team while the example config names providers that are not set up."""
+        provider = {"type": "http", "base_url": "https://example.invalid/v1"}
+        config = {**LINEUP, "providers": {**LINEUP["providers"], "newcomer": provider}}
+        run = FailedRun(self, config=config, overrides={
+            "critical_executor": "codex_sub:gpt-6.2-sol@max", "milestone_reviewer": "newcomer:deepseek-v4-pro@high",
+        })
+        ready = {"newcomer"}
+
+        start = diagnosis.start_failure_diagnosis(run.store, run.cfg, run.repo, run.run_id, trigger="manual", target=None,
+                                        locale="en", provider_ready=ready.__contains__)
+        self.assertEqual(start.target["spec"], "newcomer:deepseek-v4-pro@high")
+
+        # A configured role that is ready still comes first, as before.
+        target = pick_diagnosis_target(run.cfg, run.repo, "codex_sub:gpt-6.2-sol@max", provider_ready=always_ready,
+                                       run_specs=["newcomer:deepseek-v4-pro@high"])
+        self.assertEqual(target["spec"], "agy_sub:gemini-4-carbon@medium")
 
 
 class VerdictValidationTests(unittest.TestCase):

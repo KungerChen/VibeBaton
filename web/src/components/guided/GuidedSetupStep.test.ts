@@ -806,6 +806,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type Screen = Awaited<ReturnType<typeof mountSetup>>;
+const pathField = (screen: Screen) => screen.container.find('*', (node) => node.tagName === 'INPUT'
+  && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+const typePath = (screen: Screen, value: string) => act(async () => {
+  (propsOf(pathField(screen)).onChange as (event: object) => void)({ target: { value } });
+});
+
 describe('GuidedSetupStep interactions', () => {
   test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
     const api = setupApi(['missing', 'installed_unauthenticated']);
@@ -1470,9 +1477,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     api.selectWorkspace.mockReturnValueOnce(selection.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const input = screen.container.find('*', (node) => node.tagName === 'INPUT'
-      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ target: { value: '/next' } }); });
+    await typePath(screen, '/next');
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
     const oldScan = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(scanResponse(['missing', 'missing']));
@@ -1513,17 +1518,57 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
     const api = setupApi(['ready', 'missing']);
     const screen = await mountSetup(api);
-    const input = () => screen.container.find('*', (node) => node.tagName === 'INPUT'
-      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    const input = () => pathField(screen);
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
 
-    await act(async () => { (propsOf(input()).onChange as (event: object) => void)({ target: { value: '/edited/path' } }); });
+    await typePath(screen, '/edited/path');
     expect(propsOf(input()).value).toBe('/edited/path');
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.resetPath);
 
     await screen.click(screen.button(MESSAGES.en.guided.setup.resetPath));
     expect(propsOf(input()).value).toBe(repo.path);
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+  });
+
+  test('a typed path that is not open yet holds every action on the current project', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' });
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady);
+    const setup = MESSAGES.en.guided.setup;
+    await typePath(screen, '/next');
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
+    expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
+    // Said under the path field and again beside the button it holds.
+    expect(screen.container.textContent!.split(setup.pathPending.replace('{path}', repo.path))).toHaveLength(3);
+
+    await screen.click(screen.button(setup.resetPath));
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
+
+    await typePath(screen, '/next');
+    await screen.click(screen.button(setup.applyPath));
+    expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
+    await screen.click(screen.button(setup.useLineup));
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  test('typing a path while the first scan runs stops the automatic step into the current project', async () => {
+    const api = setupApi(['missing', 'ready']);
+    const scan = deferred<CliRegistryScanResponse>();
+    api.scanCliRegistry.mockReturnValueOnce(scan.promise);
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady, { autoContinue: true });
+    await typePath(screen, '/next');
+    await act(async () => { scan.resolve(scanResponse(['missing', 'ready'])); });
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  test('version history is not turned on for the current project while another path is typed', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
+    const screen = await mountSetup(api);
+    await typePath(screen, '/next');
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.initGit)).disabled).toBe(true);
   });
 });
 
@@ -1637,9 +1682,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('the button that hands the team on takes another label when the wizard is opened over a stage', async () => {
     const setupScreen = await mountSetup(setupApi(['missing', 'ready']));
     expect(setupScreen.container.textContent).toContain(MESSAGES.en.guided.setup.nextStepNote);
-    expect(propsOf(setupScreen.container.find('*', (node) => node.tagName === 'INPUT'
-      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!).placeholder)
-      .toBe(MESSAGES.en.guided.setup.pathPlaceholder);
+    expect(propsOf(pathField(setupScreen)).placeholder).toBe(MESSAGES.en.guided.setup.pathPlaceholder);
     await setupScreen.unmount();
 
     const onReady = vi.fn();

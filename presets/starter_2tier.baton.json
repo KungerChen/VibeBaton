@@ -27,14 +27,14 @@
       "type": "worker_node",
       "label": "Parallel Worker (OpenCode Go)",
       "role": "bulk_worker",
-      "position": { "x": 380, "y": 160 },
+      "position": { "x": 420, "y": 160 },
       "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 3 }
     },
     {
       "id": "gate",
       "type": "gate_node",
       "label": "Automated Test Gate",
-      "position": { "x": 680, "y": 160 },
+      "position": { "x": 760, "y": 160 },
       "config": { "max_loops": 2 }
     },
     {
@@ -42,7 +42,7 @@
       "type": "human_gate_node",
       "label": "Preview & Sign-Off",
       "role": "brainstorm_and_final_gate",
-      "position": { "x": 980, "y": 160 },
+      "position": { "x": 1100, "y": 160 },
       "config": { "provider": "host_native", "model": "any" }
     }
   ],

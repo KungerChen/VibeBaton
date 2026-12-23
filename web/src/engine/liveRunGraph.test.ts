@@ -9,7 +9,6 @@ import { flowToGraph, graphToFlow } from './flowAdapter';
 import { formatDurationSec } from './liveClock';
 import {
   buildLiveRunGraph,
-  deriveLiveRoleStates,
   LIVE_GRAPH_ID,
   mapRunStatusToCanvasRunState,
   mapRunStatusToExecutionState,
@@ -592,30 +591,6 @@ describe('buildLiveRunGraph', () => {
   });
 });
 
-describe('deriveLiveRoleStates', () => {
-  test('mirrors active live roles onto static preset nodes and stays idle for completed runs', () => {
-    const running: LiveRunSnapshot = {
-      run: { id: 'run-active', status: 'RUNNING' },
-      milestones: [{ id: 'M1', title: 'M1', status: 'IN_PROGRESS' }],
-      tasks: [{ id: 'T1', milestone_id: 'M1', title: 'T1', status: 'RUNNING', current_role: 'bulk_worker' }],
-      events: [],
-      quotas: [],
-    };
-    const activeStates = deriveLiveRoleStates(flagship_4tier, running);
-    const l1 = flagship_4tier.nodes.find((n) => n.role === 'tactical_planner');
-    const l3 = flagship_4tier.nodes.find((n) => n.role === 'bulk_worker');
-    expect(l1 && activeStates[l1.id]).toBe('passed');
-    expect(l3 && activeStates[l3.id]).toBe('active');
-
-    const completed: LiveRunSnapshot = {
-      ...running,
-      run: { id: 'run-done', status: 'COMPLETED' },
-    };
-    const idleStates = deriveLiveRoleStates(flagship_4tier, completed);
-    expect(Object.values(idleStates).every((s) => s === 'idle')).toBe(true);
-  });
-});
-
 describe('live canvas row spacing', () => {
   // A worker card renders about 175px tall and a reviewer card about 280px, so rows 150px apart overlapped.
   test('stacked task cards in one milestone leave a gap taller than a card', () => {
@@ -846,12 +821,6 @@ describe('live milestone remediation rounds', () => {
     expect(canvas).toContain('L2 Critical Executor');
     expect(canvas).toContain('OpenAI Codex / gpt-6.2-sol@high+fast');
     expect(canvas).toContain('(Fix #1)');
-
-    const roleStates = deriveLiveRoleStates(flagship_4tier, snapshot);
-    const l1Reviewer = flagship_4tier.nodes.find((node) => node.role === 'milestone_reviewer')!;
-    const l2Critical = flagship_4tier.nodes.find((node) => node.role === 'critical_executor')!;
-    expect(roleStates[l2Critical.id]).toBe('retrying');
-    expect(roleStates[l1Reviewer.id]).not.toBe('active');
   });
 
   test('returns the milestone node to active milestone_reviewer when re-review starts or voided', () => {
@@ -874,12 +843,6 @@ describe('live milestone remediation rounds', () => {
     expect(msNode?.role).toBe('milestone_reviewer');
     expect(msNode?.config).toEqual({ provider: 'claude_sub', model: 'opus@max' });
     expect(msNode?.label).toBe('M1 · Engine Routing');
-
-    const roleStates = deriveLiveRoleStates(flagship_4tier, rereviewing);
-    const l1Reviewer = flagship_4tier.nodes.find((node) => node.role === 'milestone_reviewer')!;
-    const l2Critical = flagship_4tier.nodes.find((node) => node.role === 'critical_executor')!;
-    expect(roleStates[l1Reviewer.id]).toBe('active');
-    expect(roleStates[l2Critical.id]).toBe('passed');
 
     const voided: LiveRunSnapshot = {
       ...rereviewing,

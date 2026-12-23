@@ -4,14 +4,14 @@ import starterPreset from '../../../presets/starter_2tier.baton.json';
 import { loadPreset } from './presets/loadPreset';
 
 const FROZEN_PRESET_DIGESTS: Record<string, string> = {
-  claude_only_3tier: 'da5303d2c0d86dc3',
-  codex_only_3tier: 'f8eed255d6a665f5',
-  deepseek_bulk_factory: 'cc00bb21e6f89876',
-  flagship_4tier: '6284fc14e7ff89be',
-  review_only_audit: '8f95f7a1bd181276',
-  solo_coder_3tier: '37847d430e5a3c9d',
-  specialist_panel: '68ee659b8b03cdb2',
-  starter_2tier: '8900ed63f3f8d7ec',
+  claude_only_3tier: '8d678d786a805e1c',
+  codex_only_3tier: 'ffcbb7053633eefe',
+  deepseek_bulk_factory: '8c3dd713f46a49c6',
+  flagship_4tier: 'cd70b4c49fb2822a',
+  review_only_audit: '4949d1e530b55d35',
+  solo_coder_3tier: 'f26359e11a987bd8',
+  specialist_panel: '3317ffd080aedb3d',
+  starter_2tier: '1ff945bc4c162ada',
 };
 
 function canonicalize(value: unknown): unknown {
@@ -35,6 +35,13 @@ test('注册表包含全部八个内置预设且内容摘要与冻结基线一�
     PRESET_REGISTRY.map(async graph => [graph.id, await shortSha256(JSON.stringify(canonicalize(graph)))] as const),
   );
   expect(Object.fromEntries(pairs)).toStrictEqual(FROZEN_PRESET_DIGESTS);
+});
+
+test('预设的列距放得下卡片（272px）和连线标签', () => {
+  for (const graph of PRESET_REGISTRY) {
+    const columns = [...new Set(graph.nodes.map(node => node.position!.x))].sort((a, b) => a - b);
+    columns.slice(1).forEach((x, index) => expect(x - columns[index], graph.id).toBeGreaterThanOrEqual(340));
+  }
 });
 
 test.each([

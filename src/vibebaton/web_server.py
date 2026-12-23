@@ -104,6 +104,7 @@ from .git_ops import (
     ensure_runtime_excluded,
     integrate_in_isolated_worktree,
     is_git_repository,
+    launch_base,
     squash_in_isolated_worktree,
     resolve_ref_sha,
     restore_stashed_changes,
@@ -239,6 +240,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/install"), "_post_cli_registry_install"),
     ("POST", re.compile(r"/api/cli-registry/login"), "_post_cli_registry_login"),
     ("GET", re.compile(r"/api/workspace/info"), "_get_workspace_info"),
+    ("GET", re.compile(r"/api/workspace/launch-base"), "_get_workspace_launch_base"),
     ("POST", re.compile(r"/api/workspace/select"), "_post_workspace_select"),
     ("POST", re.compile(r"/api/workspace/create"), "_post_workspace_create"),
     ("POST", re.compile(r"/api/workspace/browse"), "_post_workspace_browse"),
@@ -5528,6 +5530,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"path": str(repo), "generation": generation})
             return
         self._send_json(200, _current_workspace_info(self.server))
+
+    def _get_workspace_launch_base(self) -> None:
+        with self.server.config_lock:
+            repo, branch = self.server.repo_path, self.server.loader.current.daemon.base_branch
+        self._send_json(200, launch_base(repo, branch))
 
     def _get_guided_session(self) -> None:
         with self.server.config_lock:

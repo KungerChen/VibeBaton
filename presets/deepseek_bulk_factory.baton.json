@@ -25,21 +25,21 @@
       "type": "worker_node",
       "label": "Parallel Batch Workers (OpenCode Go)",
       "role": "bulk_worker",
-      "position": { "x": 380, "y": 160 },
+      "position": { "x": 420, "y": 160 },
       "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
     },
     {
       "id": "gate",
       "type": "gate_node",
       "label": "Test Changes from OpenCode Go",
-      "position": { "x": 680, "y": 160 },
+      "position": { "x": 760, "y": 160 },
       "config": { "commands": ["python -m unittest discover -s tests"] }
     },
     {
       "id": "human_final",
       "type": "human_gate_node",
       "label": "OpenCode Go Batch Sign-Off",
-      "position": { "x": 980, "y": 160 },
+      "position": { "x": 1100, "y": 160 },
       "config": {}
     }
   ],

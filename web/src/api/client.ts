@@ -624,6 +624,14 @@ export interface WorkspaceInfo {
   config_is_default?: boolean;
 }
 
+/** Where a new run would start. `sha` is null when the base branch does not exist, `uncommitted` when Git could not tell. */
+export interface LaunchBase {
+  branch: string;
+  sha: string | null;
+  current_branch: string | null;
+  uncommitted: number | null;
+}
+
 export interface BrowseWorkspaceResult {
   cancelled: boolean;
   path: string | null;
@@ -2928,6 +2936,10 @@ export class BatonApiClient {
 
   getWorkspaceInfo(): Promise<WorkspaceInfo> {
     return this.requestJson('/api/workspace/info');
+  }
+
+  getLaunchBase(): Promise<LaunchBase> {
+    return this.requestJson('/api/workspace/launch-base');
   }
 
   selectWorkspace(path: string): Promise<WorkspaceInfo> {
