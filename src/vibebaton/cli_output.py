@@ -198,12 +198,16 @@ def _parse_claude_output(events: list[_JSONEvent], file_text: str | None, stdout
             or (str(result.get("error")).strip() if isinstance(result.get("error"), str) else "")
             or "claude reported an error"
         )
-    # Claude's own amount also covers 1-hour cache writes and subagents. It guesses for models it does not know.
+    # Claude's own amount also covers 1-hour cache writes and subagents. It guesses for models it does not know
+    # (older versions leave out costBasis), and after a crash it writes zero whatever was spent.
+    cost = pricing._nonnegative_float(result.get("total_cost_usd"))
     models = result.get("modelUsage")
     guessed = isinstance(models, dict) and any(
-        "claude" not in name or isinstance(row, dict) and row.get("costBasis") == "unknown" for name, row in models.items()
+        (row.get("costBasis") or ("list" if "claude" in name else "unknown")) == "unknown"
+        for name, row in models.items() if isinstance(row, dict)
     )
-    cost = None if guessed else pricing._nonnegative_float(result.get("total_cost_usd"))
+    if guessed or not cost and result.get("subtype") == "error_during_execution":
+        cost = None
     return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error, cost_usd=cost)
 
 

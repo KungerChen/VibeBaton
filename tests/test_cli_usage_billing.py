@@ -437,9 +437,9 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         # A real call. All its cache writes were 1-hour writes, charged at twice the input rate.
         real = {"input_tokens": 2, "cache_read_input_tokens": 649, "cache_creation_input_tokens": 56087, "output_tokens": 5336}
 
-        async def cost(model: str, basis: str | None, amount: float | None = 0.5555538, usage=real, **custom) -> float | None:
-            stdout = json.dumps({"type": "result", "subtype": "success", "result": "Done", "usage": usage,
-                                 "total_cost_usd": amount, "modelUsage": {model: {"costBasis": basis}} if usage else {}})
+        async def cost(model: str, basis: str | None, amount: float | None = 0.5555538, usage=real, subtype="success", **custom):
+            stdout = json.dumps({"type": "result", "subtype": subtype, "result": "Done", "usage": usage,
+                                 "total_cost_usd": amount, "modelUsage": {model: {"costBasis": basis} if basis else {}} if usage else {}})
             result = await invoke_provider(
                 ProviderConfig("claude_sub", command=_python_cli(stdout, "--output-format", "json")),
                 model=f"{model}@high", effort=None, prompt="Respond", cwd=self.root,
@@ -448,15 +448,20 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
             )
             return result.cost_usd
 
-        self.assertEqual(await cost("claude-opus-5-5", "list"), 0.5555538)
-        self.assertEqual(await cost("claude-in-no-table", "list"), 0.5555538)
-        self.assertEqual(await cost("claude-opus-5-5", None, 0, {}), 0)  # Refused before using any tokens.
-        self.assertEqual(await cost("claude-opus-5-5", "list", None), 0.3312058)
-        # The CLI guesses a price for models it does not know, and older versions do not say so.
-        self.assertEqual(await cost("claude-opus-5-5", "unknown"), 0.3312058)
-        self.assertEqual(await cost("kimi-k2.6", None), 0.07473239)
         rates = {"claude-opus-5-5": {"input_per_1m": 1, "output_per_1m": 1, "cached_input_per_1m": 1}}
-        self.assertEqual(await cost("claude-opus-5-5", "list", **rates), 0.062074)
+        for label, call, expected in (
+            ("list price", cost("claude-opus-5-5", "list"), 0.5555538),
+            ("model in no table", cost("claude-in-no-table", "list"), 0.5555538),
+            ("company price table", cost("glm-5", "managed"), 0.5555538),
+            ("refused before using tokens", cost("claude-opus-5-5", None, 0, {}), 0),
+            ("zeros written after a crash", cost("claude-opus-5-5", None, 0, {}, "error_during_execution"), None),
+            ("no amount", cost("claude-opus-5-5", "list", None), 0.3312058),
+            ("price the CLI guessed", cost("claude-opus-5-5", "unknown"), 0.3312058),
+            ("guess of an older CLI, unmarked", cost("kimi-k2.6", None), 0.07473239),
+            ("custom rate", cost("claude-opus-5-5", "list", **rates), 0.062074),
+        ):
+            with self.subTest(label):
+                self.assertEqual(await call, expected)
 
     async def test_pricing_sync_start_failure_preserves_run_validation(self) -> None:
         config_path = self.root / "baton.json"
