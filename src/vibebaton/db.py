@@ -1218,6 +1218,23 @@ class StateStore:
                                                  result=evidence["result"], evidence_key=failed.failure_key))
             return True
 
+    def reopen_integrated_repair(self, state: NodeState) -> NodeState:
+        """The gates failed on a repair that a retry had kept. Its issues need another repair on top of that commit."""
+        node = state.node
+        if not state.rounds or state.current_rounds:
+            return state
+        failed = replace(state, revision=state.revision + 1,
+                         rounds=(*state.rounds[:-1], replace(state.rounds[-1], failure_key="gate_failed")))
+        if not repair_trigger(failed):
+            return state
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale repair state")
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (failed.revision, json.dumps(asdict(failed)), node.run_id, node.node_kind, node.target_id))
+        return failed
+
     def void_unstarted_task(self, state: NodeState) -> bool:
         with self._write_transaction() as conn:
             if self._repair_state(conn, state.node) != state:
@@ -4429,16 +4446,24 @@ class StateStore:
         if source == "human":
             self._allow_exhausted_providers(conn)
 
-        if (separation_action == "redo" and (task_id or milestone_id)) or (
-                waiting["decision_kind"] == "general" and read_snapshot(conn, run_id)
-                and self._opening_reason(conn, waiting) == "budget_exhausted"):
+        reason = waiting["decision_kind"] == "general" and self._opening_reason(conn, waiting)
+        if reason == "unfinished_write" and not task_id and (lost := conn.execute(
+                "SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? AND kind='milestone_fix_round' AND id > "
+                "(SELECT MAX(id) FROM events WHERE run_id=? AND kind IN ('run_created','failure_retried','milestone_fix_applied'))"
+                " ORDER BY id DESC LIMIT 1", (run_id, milestone_id, run_id)).fetchone()):
+            # The repair starts over, so the call that ran out of quota does not use up one of the two rounds.
+            self._log_event_in_conn(conn, run_id, "milestone_fix_round_voided", milestone_id=milestone_id,
+                                    payload=json.loads(lost[0]))
+        if (separation_action == "redo" and (task_id or milestone_id)) or reason == "unfinished_write" or (
+                reason == "budget_exhausted" and read_snapshot(conn, run_id)):
             if task_id:
                 conn.execute("UPDATE tasks SET self_heal_count=0, review_reject_count=0, escalated=0, "
                              "current_role=assignee_role WHERE run_id=? AND id=?", (run_id, task_id))
             redo = separation_action == "redo"
             self._log_event_in_conn(
                 conn, run_id, "failure_retried", actor="human",
-                message="职责分离无解后人工选择重做" if redo else "Retry after repair budget approval",
+                message="职责分离无解后人工选择重做" if redo else
+                f"Retry after {'quota' if reason == 'unfinished_write' else 'repair budget'} approval",
                 payload={"source": "human", "decision_id": waiting["decision_id"],
                          **({"separation_redo": True} if redo else {}),
                          "task_ids": [task_id] if task_id else [], "milestone_ids": [] if task_id else [milestone_id]},

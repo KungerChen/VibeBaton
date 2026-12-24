@@ -693,7 +693,7 @@ class RepairMixin:
                                                     preview=ready, facts=facts), integrated
 
     def _milestone_targets(
-        self, state: _engine.rr.NodeState, events: list[dict[str, Any]], *, offset: int = 0,
+        self, state: _engine.rr.NodeState, events: list[dict[str, Any]], *, offset: int = 0, everyone: bool = False,
     ) -> tuple[_engine.rr.RepairTarget, ...]:
         """Ordinary fixes and round zero use the same authority as scoped milestone writers."""
         snapshot = _engine.rr.decode_repair_snapshot(self._repair_snapshots(state.node.run_id)["milestone:"])
@@ -711,19 +711,14 @@ class RepairMixin:
             seat.target for seat in seats
             if seat.target.role == "critical_executor" and _engine._retained_repair_seat(self.cfg, seat)
         ))
-        targets = tuple(t for t in authorized if route.availability.get(t) == "ready")
+        targets = authorized if everyone else tuple(t for t in authorized if route.availability.get(t) == "ready")
         if not targets:
             maximum = self.cfg.policies.max_quota_sleep_sec
             cooling = [(self.store.get_provider_cooldown(t.provider), t) for t in authorized
                        if route.availability.get(t) == "cooldown"]
             targets = tuple(t for seconds, t in sorted(cooling, key=lambda p: p[0]) if 0 <= seconds <= maximum)
         if not targets:
-            if authorized and self.store.unattended_snapshot(state.node.run_id):
-                if cooling or any(self._provider_is_billing_exhausted(t.provider) for t in authorized):
-                    kind = "window_cooldown" if cooling else "billing_exhausted"
-                    raise _engine._ProviderQuotaExhausted(
-                        "critical_executor", _engine.CLIResult("rate_limited", 1, "", "", 0, [], quota_kind=kind))
-            raise _engine.RepairStopped("milestone_writer_unavailable")
+            raise self._quota_stop(authorized) or _engine.RepairStopped("milestone_writer_unavailable")
         return targets
 
     @staticmethod
@@ -766,7 +761,7 @@ class RepairMixin:
         grants: tuple[_engine.rr.ExactGrant, ...] = (), operations: Mapping[str, _engine.rr.RepairOperation] | None = None,
         regression: _engine.rr.RegressionProof | None = None,
         integration: tuple[str, str] | None = None,
-        _quota_resume: bool = False,
+        gate_failure: str = "", _quota_resume: bool = False,
         _resumed_heal: tuple[_engine.rr.Candidate, tuple[_engine.rr.RepairAttempt, ...], str] | None = None,
     ) -> _engine.evidence.ReviewSample | _engine.rr.ScopeRequest:
         """Execute one v1 rejection through mechanical validation. M5 owns review dispatch and merge."""
@@ -852,7 +847,7 @@ class RepairMixin:
         limit = (self._milestone_limit(self.store.get_repair_state(node)) if milestone else
                  spec.max_self_heal if spec.max_self_heal is not None
                  else self.cfg.policies.max_self_heal_attempts)
-        gate_result = json.dumps([_engine.evidence._payload(e) for e in events if e["kind"] == "gate_receipt"
+        gate_result = gate_failure or json.dumps([_engine.evidence._payload(e) for e in events if e["kind"] == "gate_receipt"
                                   and origin.gate_suite and _engine.evidence._payload(e).get("gate_suite_id")
                                   == origin.gate_suite.gate_suite_id], ensure_ascii=False)
         attempts = ()
@@ -1316,19 +1311,17 @@ class RepairMixin:
             dispatched = False
             cfg = self.cfg
             try:
+                writers = [s.target for s in _engine.rr._execution_seats(route.authorization)
+                           if target and s.target.role == target.role]
                 if not target or decision.action == "stop":
                     refund()
                     status = "stopped"
-                    if reason in ("unavailable", "cooldown_exceeded") and self.store.unattended_snapshot(rid):
-                        if last_blocker:
-                            provider_name, failure = last_blocker
-                            if failure.status == "auth_failed":
-                                self._raise_review_auth(cfg, provider_name)
-                            raise _engine._ProviderQuotaExhausted(provider_name, failure)
-                        if target and (reason == "cooldown_exceeded" or self._provider_is_billing_exhausted(target.provider)):
-                            kind = "window_cooldown" if reason == "cooldown_exceeded" else "billing_exhausted"
-                            raise _engine._ProviderQuotaExhausted(
-                                target.provider, _engine.CLIResult("rate_limited", 1, "", "", 0, [], quota_kind=kind))
+                    if reason in ("unavailable", "cooldown_exceeded"):
+                        blocked, cause = last_blocker or (target.provider, "")
+                        if cause == "auth_failed" and self.store.unattended_snapshot(rid):
+                            self._raise_review_auth(cfg, blocked)
+                        limited = cause == "rate_limited" or not cause and reason == "cooldown_exceeded"
+                        raise self._quota_stop(writers, last=blocked if limited else "") or _engine.RepairStopped(reason)
                     raise _engine.RepairStopped(reason)
                 if decision.action == "wait":
                     remaining = self.store.get_provider_cooldown(target.provider)
@@ -1427,6 +1420,10 @@ class RepairMixin:
                         reset_at=res.reset_at if res.reliable_reset else None,
                         quota_kind=res.quota_kind or "window_cooldown", rate_limit_summary=res.quota_summary,
                     )
+                    if not self._unchanged(call.unchanged) and choose(self._repair_route(
+                            call, self.store.get_events(rid, limit=-1), failed | {target})).action != "dispatch":
+                        reason = "unknown_write"
+                        raise self._quota_stop(writers, unfinished=True, last=target.provider) or _engine.RepairStopped(reason)
                 if not call.unchanged or call.unchanged() is not True:
                     if status in _engine._REPAIR_NOT_STARTED:
                         void_reason = status
@@ -1437,7 +1434,7 @@ class RepairMixin:
                 if self.store.unattended_snapshot(rid):
                     reason = "verified_unchanged"
                 if status in ("auth_failed", "rate_limited"):
-                    last_blocker = target.provider, res
+                    last_blocker = target.provider, status
                 refundable = refundable and status in (*_engine._REPAIR_NOT_STARTED, "auth_failed")
                 void_reason = status
                 if (status != "rate_limited" or res.quota_kind == "billing_exhausted"

@@ -754,7 +754,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                 await self._check_cooling_milestone(changed)
 
     async def _check_cooling_milestone(self, changed):
-        from vibebaton.engine import RepairStopped
+        from vibebaton.engine import _ProviderQuotaExhausted
 
         self.prepare("bad")
         engine, store = self.case.engine, self.store
@@ -785,10 +785,10 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(targets()[0].provider, scope.BACKUP.provider)
         update(scope.EXPERT)
         cool(90)
-        with self.assertRaises(RepairStopped):
+        with self.assertRaises(_ProviderQuotaExhausted):
             targets()
         cool(10, "billing_exhausted")
-        with self.assertRaises(RepairStopped):
+        with self.assertRaises(_ProviderQuotaExhausted):
             targets()
         cool(10)
         self.assertEqual(targets(), (scope.EXPERT,))
@@ -849,7 +849,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def _race(self, boundary, change, *, auth=False, locked=True, limited=False):
         from tests.test_engine_poll_and_cleanup import EngineHarness
-        from vibebaton.engine import RepairStopped, _ProviderAuthExpired
+        from vibebaton.engine import _ProviderAuthExpired, _ProviderQuotaExhausted
 
         case = EngineHarness()
         case.enterContext = self.enterContext
@@ -953,7 +953,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((info["provider"], info["reason"]), (backup.provider, "auth_expired"))
                 self.assertNotEqual(info.get("login_cmd"), "codex login")
             elif blocked:
-                with self.assertRaises(RepairStopped):
+                with self.assertRaises(_ProviderQuotaExhausted):
                     await launch()
             else:
                 self.assertFalse(await launch())

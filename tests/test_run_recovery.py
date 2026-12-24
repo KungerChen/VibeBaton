@@ -141,7 +141,7 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
 
     async def test_failed_repair_is_settled_and_the_retry_repairs_again(self):
-        for outcome in (CRASHED, CLIResult("stalled", -1, "", "", 0, []), EXHAUSTED):
+        for outcome in (CRASHED, CLIResult("stalled", -1, "", "", 0, [])):
             with self.subTest(status=outcome.status):
                 fx = self.task()
                 failed = await fx.enter([fx.loop.wrong, "MINOR_FIX", self.write_then(outcome)], False)
@@ -263,22 +263,36 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((before.rounds[0].failure_key, done.rounds[0].failure_key), (None, "retried"))
                 self.assertFalse(done.unresolved)
 
-    async def test_retry_and_handback_keep_a_repair_that_was_integrated_before_the_engine_died(self):
+    async def die_in_the_gate_after_a_repair(self, *writes):
         from vibebaton import engine
         suite = engine.run_gate_suite
+        loop = self.milestone()
+        loop.writes = list(writes)
+        loop.case.cli.side_effect = loop.respond
+
+        async def die(*args, **kw):
+            if loop.calls == ["review", "medium"]:
+                raise Crash()
+            return await suite(*args, **kw)
+        with patch("vibebaton.engine.run_gate_suite", side_effect=die):
+            with self.assertRaises(Crash):
+                await loop.execute()
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        return loop
+
+    async def test_retry_repairs_a_kept_commit_again_when_its_gates_fail(self):
+        loop = await self.die_in_the_gate_after_a_repair("bad preset", "fixed preset")
+        fail_and_retry(self.store)
+        loop.case.cli.side_effect = loop.pass_remaining
+        done = await self.finish()
+        self.assertEqual([r.failure_key for r in done.rounds], ["gate_failed", None])
+        self.assertIn("mechanical gate FAILED", loop.case.cli.call_args_list[-2].kwargs["prompt"])
+        self.assertFalse(done.unresolved)
+
+    async def test_retry_and_handback_keep_a_repair_that_was_integrated_before_the_engine_died(self):
         for manual in (False, True):
             with self.subTest(manual=manual):
-                loop = self.milestone()
-                loop.case.cli.side_effect = loop.respond
-
-                async def die(*args, **kw):
-                    if loop.calls == ["review", "medium"]:
-                        raise Crash()
-                    return await suite(*args, **kw)
-                with patch("vibebaton.engine.run_gate_suite", side_effect=die):
-                    with self.assertRaises(Crash):
-                        await loop.execute()
-                self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                loop = await self.die_in_the_gate_after_a_repair("fixed preset")
                 self.go_on(manual)
                 head = loop.git("rev-parse", "ms")
                 loop.case.cli.side_effect = loop.pass_remaining
