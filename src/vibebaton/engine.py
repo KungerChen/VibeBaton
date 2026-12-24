@@ -3071,6 +3071,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if current and current["status"] == RunStatus.PAUSED and self.store.is_stop_requested(run_id):
                 return RunStatus.PAUSED
             self.store.log_event(run_id, "run_exception", message=str(exc))
+            if self.store.list_open_decisions(run_id):
+                return RunStatus(current["status"])  # a failed run takes no answer, and an open question no retry
             summary = f"Unhandled error: {exc}"
             self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
             current = self.store.get_run(run_id)
