@@ -876,8 +876,12 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self.send_json(f"/api/config/roles/{role}", {"provider": default.provider, "model": default.model}, method="PUT")
 
     def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
-        self.send_json("/api/config/roles/brainstorm_and_final_gate", {"provider": "claude_sub", "model": "claude-opus-5-5@high"}, method="PUT")
-        self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], "claude_sub:claude-opus-5-5@high")
+        role, spec = "brainstorm_and_final_gate", "claude_sub:claude-opus-5-5@high"
+        self.put_session({"brainstorm": {"selected_l0_model": self._get("/api/guided/l0-models")[1]["auto_selected"]}})
+        self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@high"}, method="PUT")
+        self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], spec)
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertEqual(body["recommendation"]["lineup"]["model_overrides"][role], spec)
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({

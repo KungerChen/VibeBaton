@@ -170,7 +170,10 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
                     parent = run_id
                     if text is None:
                         Path(self.store.get_run(run_id)["rfc_snapshot_path"]).unlink()
-                self.assertEqual((await self.plan(run_id, texts[-1])).milestones[0].gate_commands, expected)
+                milestone = (await self.plan(run_id, texts[-1])).milestones[0]
+                self.assertEqual(milestone.gate_commands, expected)
+                if expected != planned:
+                    self.assertIn(texts[-1], milestone.tasks[0].description)  # whoever builds still reads the note
 
     async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
         target = FULL_COMMAND + " test_gates"

@@ -728,7 +728,7 @@ function recommendationMessages(locale: Locale) {
         '已保存阵容中的部分思考强度不受当前工具支持，已自动调整为兼容档位。',
       ),
       custom_lineup_kept: text('You changed the team yourself, so it is kept as it is.', '已保留手动调整的阵容配置。'),
-      project_roles_kept: text('Roles you changed in Settings keep those models.', '已沿用设置中改过的角色模型。'),
+      project_roles_kept: text('Roles you changed in Settings still use those models.', '设置中改过的角色仍用设置里的模型。'),
       eco_model_unavailable: text('No lighter model is ready, so the regular team is used.', '无就绪的轻量模型，已切换为常规阵容。'),
       provider_substituted: text('A tool that is not ready was replaced with a ready one.', '部分工具未就绪，已自动替换为可用工具。'),
       no_ready_provider: text(

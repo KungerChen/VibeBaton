@@ -394,7 +394,7 @@ def _with_l0_choice(recommendation: dict[str, Any], selected: object, readiness:
     l0 = "brainstorm_and_final_gate"
     if recommendation.get("reason_code") != "small_eco" or not isinstance(selected, str) or not isinstance(lineup, dict):
         return recommendation
-    if l0 not in lineup.get("roles", {}):
+    if l0 not in lineup.get("roles", {}) or l0 in readiness.chosen_roles:
         return recommendation
     ready = {p.provider_id for p in readiness.providers if p.provider_ready and p.credential_ready}
     normalized = model_catalog.normalize_spec_string(selected, readiness.catalog or ())
@@ -6654,7 +6654,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 for item in (role, *role.fallback):
                     key = rs.identity_key(item.provider, item.model, models=models)
                     spec = f"{item.provider}:{item.model}"
-                    if key not in snapshot.review_models or spec in snapshot.excluded:
+                    if spec in snapshot.excluded:
                         continue
                     if key != own and (policy == "default" or key not in snapshot.exec_models):
                         covered.add(name)  # This backup reviews whenever the first model wrote last.
@@ -7596,6 +7596,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
                          approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
+        note = note.replace("\r\n", "\n").replace("\r", "\n")
         if REVISED_BLUEPRINT in note and self._refuse_remote_launch():
             return
         store, repo = self.server.store, self.server.repo_path

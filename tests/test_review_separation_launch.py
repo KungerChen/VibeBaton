@@ -155,12 +155,15 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
         alone = "\n".join(line for line in CONFIG.splitlines() if not line.startswith("fallback"))
         both = CONFIG.replace("[roles.milestone_reviewer]", f'fallback = [{{ provider = "codex_sub", model = "{ASTRA}@medium" }}]\n'
                                                             "[roles.milestone_reviewer]")
-        for name, policy, config, conflicts in (("backup", "default", CONFIG, []), ("writers", "default", both, []),
-                                                ("alone", "default", alone + f"""
+        second = f'''
 [roles.micro_orchestrator]
 provider = "codex_sub"
 model = "{ASTRA}@high"
-""", ["milestone_reviewer"]), ("strict", "strict", CONFIG, []), ("strict writers", "strict", both, ["milestone_reviewer"])):
+'''
+        for name, policy, config, conflicts in (("backup", "default", CONFIG, []), ("writers", "default", both, []),
+                                                ("alone", "default", alone + second, ["milestone_reviewer"]),
+                                                ("unknown backup", "default", CONFIG.replace(f"{ASTRA}@high", "no-such-model") + second,
+                                                 ["milestone_reviewer"]), ("strict", "strict", CONFIG, []), ("strict writers", "strict", both, ["milestone_reviewer"])):
             with self.subTest(name):
                 roles = self.make_repo(name, config) and tomllib.loads(config)["roles"]
                 reply = self.ask_studio("/api/runs/review-preview", {"review_separation": policy, "expected_workspace": None, "lineup": {
@@ -168,6 +171,7 @@ model = "{ASTRA}@high"
                     "model_overrides": {role: f"{entry['provider']}:{entry['model']}" for role, entry in roles.items()}}})
                 self.assertTrue(reply["active"], reply)
                 self.assertEqual([conflict["node_id"] for conflict in reply["conflicts"]], conflicts)
+                self.assertFalse([conflict for conflict in reply["conflicts"] if conflict["suggestions"]])  # no writer is offered
 
     def test_unreadable_rule_state_stops_the_launch(self) -> None:
         for entry in ("cli", "mcp"):

@@ -11,6 +11,7 @@ from pathlib import Path
 from vibebaton import RESOURCE_ROOT, model_catalog
 from vibebaton.config import load_config
 from vibebaton.workflow_recommend import (
+    SHIPPED_ROLE_SPECS,
     _tiered_lineup,
     build_readiness_snapshot,
     chosen_role_specs,
@@ -130,8 +131,11 @@ class ProjectRoleTests(unittest.TestCase):
         return build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(ready, http_key=True, keys=("OPENCODE_API_KEY",)))
 
     def test_a_new_project_has_chosen_no_role(self) -> None:
+        """出厂值换过几轮，旧项目里还留着的也不算用户改过。清单只增不减。"""
         cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
         self.assertEqual(chosen_role_specs(cfg, [*cfg.providers, "host_native"], ()), {})
+        shipped = {name: spec for name, specs in SHIPPED_ROLE_SPECS.items() for spec in specs}
+        self.assertEqual((set(shipped), sum(map(len, SHIPPED_ROLE_SPECS.values()))), (set(cfg.roles), 16))
 
     def test_changed_roles_win_over_every_team_not_edited_for_this_run(self) -> None:
         plain, chosen = self.snapshot(), self.snapshot(self.CHOSEN)
@@ -148,6 +152,12 @@ class ProjectRoleTests(unittest.TestCase):
                     self.assertIn("project_roles_kept", after.explanation_codes)
                     self.assertNotIn("project_roles_kept", before.explanation_codes)
                     validate_launch_selection(after.mode, chosen, lineup=after.lineup)
+
+    def test_the_recommended_reviewer_gives_way_to_a_writer_chosen_in_settings(self) -> None:
+        writer = {"critical_executor": self.CHOSEN["critical_executor"]}
+        overrides = recommend_workflow("medium", self.snapshot(writer)).lineup["model_overrides"]
+        self.assertEqual(overrides["critical_executor"], writer["critical_executor"])
+        self.assertNotIn("claude-opus-5-5", overrides["milestone_reviewer"])
 
     def test_a_team_edited_for_this_run_and_a_tool_that_is_not_ready_come_first(self) -> None:
         custom = {**deepcopy(self.snapshot().default_lineup), "customized": True}
