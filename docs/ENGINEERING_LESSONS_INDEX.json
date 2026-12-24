@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sha256": "3159b4dea259661dcf3ef16bbb039408d1ba5d1fe63a8f89606bd4eeda56ab63",
+  "sha256": "913a6e5f7f636faa4917090bd2ebce219f3cfb31dd251553860569735bbbf75d",
   "entries": [
     {
       "id": "HTTP-001",
@@ -1623,6 +1623,33 @@
       "related": [],
       "start": 392,
       "end": 392
+    },
+    {
+      "id": "ENGINE-002",
+      "title": "规则开关要逐个入口核对是否真的生效",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "开关",
+        "生效",
+        "静默",
+        "停用",
+        "入口",
+        "命令行",
+        "MCP",
+        "Studio",
+        "返修",
+        "型号目录",
+        "限流"
+      ],
+      "files": [
+        "src/vibebaton/engine.py",
+        "src/vibebaton/review_separation.py",
+        "src/vibebaton/cli.py",
+        "src/vibebaton/mcp_server.py"
+      ],
+      "related": [],
+      "start": 395,
+      "end": 398
     }
   ]
 }
