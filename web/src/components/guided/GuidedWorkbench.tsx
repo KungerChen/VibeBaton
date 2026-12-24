@@ -2502,7 +2502,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => {
-              if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
+              if (setupReport) void setupReport.recheck().then((fresh) => {
+                setRecheckFailed(fresh === null);
+                if (fresh) setToolChecks((count) => count + 1);
+              });
               if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
                 void client.refreshQuotas().then(setHealthQuotas);
               }
