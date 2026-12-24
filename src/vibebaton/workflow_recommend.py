@@ -1000,6 +1000,18 @@ SHIPPED_ROLE_SPECS = {
 }
 
 
+def role_defaults(cfg: BatonConfig) -> dict[str, str]:
+    """What putting a role back writes: the shipped setting it still has, or the newest one whose provider this project has."""
+    defaults = {}
+    for name, role in cfg.roles.items():
+        own = f"{role.provider}:{role.model}"
+        usable = [spec for spec in SHIPPED_ROLE_SPECS.get(name, ())
+                  if spec.partition(":")[0] in (*cfg.providers, "host_native")]
+        if usable:
+            defaults[name] = own if own in usable else usable[0]
+    return defaults
+
+
 def can_do_role(cfg: BatonConfig, role: str, spec: str) -> bool:
     """Whether the engine gives the role's work to this model, or to any model of a provider named alone."""
     name, _, model = spec.partition(":")

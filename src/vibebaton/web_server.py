@@ -132,7 +132,8 @@ from . import review_separation as rs
 from .workflow_recommend import (
     SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, can_do_role, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
-    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
+    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, role_defaults,
+    validate_launch_selection,
 )
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
@@ -3058,7 +3059,7 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
     effective_provider = updates.get("provider", config.roles[role].provider)
     updates["model"] = model.strip()
     # A role put back to its default keeps the shipped text: that is how it follows the recommendation again.
-    if f"{effective_provider}:{model.strip()}" != SHIPPED_ROLE_SPECS.get(role, ("",))[0]:
+    if f"{effective_provider}:{model.strip()}" not in SHIPPED_ROLE_SPECS.get(role, ()):
         catalog = _catalog_models(server) or model_catalog.BUNDLED_MODELS
         updates["model"] = model_catalog.normalize_spec_string(
             model.strip(), catalog, default_provider=effective_provider,
@@ -4613,7 +4614,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 legacy = False  # Hot reload may still be serving the previous valid config.
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
-                       role_defaults={name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
+                       role_defaults=role_defaults(config),
                        role_providers={role: [name for name in config.providers if can_do_role(config, role, name)]
                                        for role in config.roles},
                        policies=dict(approval_policy=approval_policy_of(config.policies)))

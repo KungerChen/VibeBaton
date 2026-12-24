@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -888,15 +889,26 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                          plain["model_overrides"] | {"bulk_worker": "codex_sub:gpt-6.2-sol@low"})
 
     def test_a_role_goes_back_to_its_default_as_it_was_shipped(self) -> None:
-        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。"""
-        defaults = self._get("/api/config/roles")[1]["role_defaults"]
-        self.assertEqual(defaults, {role: specs[0] for role, specs in SHIPPED_ROLE_SPECS.items()})
-        for role, spec in defaults.items():
-            with self.subTest(role):
-                provider, _, model = spec.partition(":")
-                for chosen in ({"provider": "claude_sub", "model": "claude-opus-5-5@low"}, {"provider": provider, "model": model}):
-                    _, _, body = self.send_json(f"/api/config/roles/{role}", chosen, method="PUT")
-                    self.assertEqual({key: body["role"][key] for key in chosen}, chosen)
+        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。旧项目没有新渠道，就用旧模板的原文。"""
+        text = self.config_path.read_text(encoding="utf-8")
+        older = re.sub(r"(?ms)^\[providers\.(opencode_cli|agy_sub|gemini_sub)\]$.*?(?=^\[)", "", text)  # as v1.2.0 had it
+        for new, old in (('"opencode_cli"', '"dsh_opencode"'), ('"agy_sub"', '"host_native"'),
+                         ('"gemini-4-carbon@medium"', '"gemini-4-neon-high"'), ('"gpt-6.2-sol@high"', '"gpt-6.2-astra@xhigh"')):
+            older = older.replace(f"= {new}", f"= {old}")
+        for config, kept in ((text, ()), (older, ("brainstorm_and_final_gate", "bulk_worker"))):
+            self.config_path.write_text(config, encoding="utf-8")
+            self.server.loader.reload(force=True)
+            body = self._get("/api/config/roles")[1]
+            self.assertEqual(body["role_defaults"], {  # nothing was changed yet, so there is nothing to put back
+                name: f"{role['provider']}:{role['model']}" for name, role in body["roles"].items()})
+            for role, specs in SHIPPED_ROLE_SPECS.items():
+                with self.subTest(role, older=bool(kept)):
+                    self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@low"}, method="PUT")
+                    default = self._get("/api/config/roles")[1]["role_defaults"][role]
+                    self.assertEqual(default, specs[role in kept])
+                    provider, _, model = default.partition(":")
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": model}, method="PUT")
+                    self.assertEqual((status, body["role"]["provider"], body["role"]["model"]), (200, provider, model))
 
     def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
         role, spec = "brainstorm_and_final_gate", "claude_sub:claude-opus-5-5@high"
