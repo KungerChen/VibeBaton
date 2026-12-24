@@ -983,9 +983,18 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         session = _load_guided_session(repo)
         if session["active_run_id"] != run_id:
             return
+        draft = session["brainstorm"]
+        held = draft["latest_rfc_draft"].strip()
+        # A repeated call must not undo what was written at the blueprint stage since.
+        if stage == "blueprint" and recovered_rfc and recovered_rfc.strip() != held and (
+                session["active_stage"] != stage or not held):
+            draft["latest_rfc_draft"] = recovered_rfc
+            if draft.get("guided_pasted_rfc"):
+                draft["guided_pasted_rfc"] = recovered_rfc
+            revision = _json_object(draft.get("guided_revision"))
+            if revision.get("run_id") == run_id:  # the page saved the older draft with the request
+                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": recovered_rfc}, ensure_ascii=False)
         session["active_stage"] = stage
-        if stage == "blueprint" and recovered_rfc and not str(session["brainstorm"].get("latest_rfc_draft") or "").strip():
-            session["brainstorm"]["latest_rfc_draft"] = recovered_rfc
         session["open_human_gate"] = None
         session["open_drawer"] = None
         _save_guided_session(repo, session)
@@ -6859,8 +6868,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             session["open_drawer"] = None
             _save_guided_session(repo, session)
 
-    def _recover_run_rfc_text(self, run_id: str) -> str:
-        run = self.server.store.get_run(run_id)
+    def _run_rfc_text(self, run_id: str | None) -> str:
+        run = self.server.store.get_run(run_id) if run_id else None
         if not run:
             return ""
         repo_root = self.server.repo_path.resolve()
@@ -6883,20 +6892,35 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                 text = data.decode("utf-8")
                 except (OSError, RuntimeError, UnicodeError, ValueError):
                     text = None
-        if not text or not text.strip():
-            return ""
+        return (text or "").replace("\r\n", "\n")
+
+    def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
+        """All a run was held to, as the draft of its next blueprint.
+
+        Changes asked for in words stay below the spec, as text: no heading, list or command in them is the spec's own.
+        The parent's RFC tells them apart, because a note can imitate a marker. A revised blueprint replaced everything
+        before it, and the model wrote the note sent along into it. Nobody did for a ``pasted`` one, so that note stays.
+        """
         marker = "\n\n## Requested changes\n\n"
-        if marker in text:
-            tail = text.rsplit(marker, 1)[-1]
-            if _REVISED_BLUEPRINT in tail:
-                extracted = tail.split(_REVISED_BLUEPRINT, 1)[1].strip()
-                if extracted:
-                    return extracted + "\n"
-        return text
+        text = self._run_rfc_text(run_id)
+        parent = (self.server.store.get_run(run_id) or {}).get("parent_run_id")
+        before = self._run_rfc_text(parent).rstrip()
+        own = text[len(before):] if before and text.startswith(before + marker) else text
+        note, revised, spec = own.rpartition(_REVISED_BLUEPRINT)
+        if own != text and not revised:
+            note, spec = own, self._recover_run_rfc_text(parent, pasted)
+        elif marker not in note or not spec.strip():
+            return text if text.strip() else ""
+        elif not pasted:
+            note = ""
+        note = note.partition(marker)[2].strip()
+        fence = "`" * max([3, *(len(ticks) + 1 for ticks in re.findall("`+", note))])
+        return spec.strip() + (f"{marker}{fence}text\n{note}\n{fence}" if note else "") + "\n"
 
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
-        recovered_rfc = self._recover_run_rfc_text(run_id) if stage == "blueprint" else ""
+        recovered_rfc = self._recover_run_rfc_text(
+            run_id, _load_guided_session(repo)["brainstorm"].get("guided_entry") == "paste") if stage == "blueprint" else ""
         _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc)
 
     def _existing_launch(self, request_id: str, deterministic_id: str) -> dict[str, Any] | None:
