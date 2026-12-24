@@ -986,15 +986,15 @@ def _tiered_lineup(
     return lineup
 
 
-# Role settings baton.example.toml ships or once shipped. A role that still has one was not chosen by the user.
+# Role settings baton.example.toml ships (first) or once shipped. A role that still has one was not chosen by the user.
 SHIPPED_ROLE_SPECS = {
-    "brainstorm_and_final_gate": ("host_native:gemini-4-neon-high", "gemini_sub:gemini-2.5-pro",
-                                  "agy_sub:gemini-4-carbon@medium"),
-    "tactical_planner": ("claude_sub:fable@high", "claude_sub:opus@high", "claude_sub:fable-5.2-high"),
+    "brainstorm_and_final_gate": ("agy_sub:gemini-4-carbon@medium", "host_native:gemini-4-neon-high",
+                                  "gemini_sub:gemini-2.5-pro"),
+    "tactical_planner": ("claude_sub:opus@high", "claude_sub:fable@high", "claude_sub:fable-5.2-high"),
     "milestone_reviewer": ("claude_sub:opus@high", "claude_sub:opus-5.5-high"),
-    "micro_orchestrator": ("codex_sub:gpt-6.2-astra@xhigh", "codex_sub:gpt-6.2-sol@high", "codex_sub:6.2-astra-xhigh"),
+    "micro_orchestrator": ("codex_sub:gpt-6.2-sol@high", "codex_sub:gpt-6.2-astra@xhigh", "codex_sub:6.2-astra-xhigh"),
     "critical_executor": ("codex_sub:gpt-6.2-sol@max", "codex_sub:6.2-sol-max"),
-    "bulk_worker": ("dsh_opencode:deepseek-v4.1-flash@max", "opencode_cli:deepseek-v4.1-flash@max",
+    "bulk_worker": ("opencode_cli:deepseek-v4.1-flash@max", "dsh_opencode:deepseek-v4.1-flash@max",
                     "dsh_opencode:deepseek-flash-v4.1-max"),
 }
 

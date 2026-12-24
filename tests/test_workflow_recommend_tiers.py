@@ -136,6 +136,8 @@ class ProjectRoleTests(unittest.TestCase):
         self.assertEqual(chosen_role_specs(cfg, [*cfg.providers, "host_native"], ()), {})
         shipped = {name: spec for name, specs in SHIPPED_ROLE_SPECS.items() for spec in specs}
         self.assertEqual((set(shipped), sum(map(len, SHIPPED_ROLE_SPECS.values()))), (set(cfg.roles), 16))
+        self.assertEqual({name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
+                         {name: f"{role.provider}:{role.model}" for name, role in cfg.roles.items()})
 
     def test_changed_roles_win_over_every_team_not_edited_for_this_run(self) -> None:
         plain, chosen = self.snapshot(), self.snapshot(self.CHOSEN)

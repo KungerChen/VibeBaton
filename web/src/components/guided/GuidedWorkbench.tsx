@@ -572,12 +572,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   const pendingKey = (session: GuidedSession) => asRecord(session.workflow.guided_pending_launch)?.launch_request_id;
   const revisionNote = (session: GuidedSession) => {
     const revision = asRecord(session.brainstorm.guided_revision);
-    const requested = revision?.run_id === parentId && typeof revision.requested_changes === 'string'
-      ? revision.requested_changes.trim() : '';
-    // The sign-off page's line notes go last and as compiled, so no rewrite of the blueprint changes them.
-    const annotations = revision?.run_id === parentId && typeof revision.line_annotations === 'string'
-      ? revision.line_annotations : '';
-    return [requested, `Revised blueprint:\n\n${payload.rfc_markdown}`, annotations].filter(Boolean).join('\n\n');
+    // The server takes what follows the first marker as the blueprint, and any device can save these words.
+    const words = revision?.run_id === parentId ? [revision.requested_changes, revision.line_annotations] : [];
+    return [...words.map((text) => typeof text === 'string' ? text.trim().replace(/Revised blueprint:/g, '$& ') : ''),
+      `Revised blueprint:\n\n${payload.rfc_markdown}`].filter(Boolean).join('\n\n');
   };
   const latest = await client.getGuidedSession();
   const workspace = latest.workspace;
@@ -1038,6 +1036,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [childBusy, flushSession, hasSession]);
   const [setupReport, setSetupReport] = useState<SetupReadinessReport | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
   const entryChecked = useRef(false);
   // Older hosts may still return a workspace without a generation.
@@ -2609,6 +2608,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onReady={(ready) => {
                   if (switchingWorkspace.current) return;
                   setSetupOpen(false);
+                  setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
                   // During a run the wizard only fixes the folder and tools; the stage stays with the run.
                   if (runId || resetBusy || resetInFlight.current) return;
                   if (blueprintCustomized) return;
@@ -2666,7 +2666,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   allowReplanLaunch
                   labLineup={adjustment ?? labLineup}
                   onLabLineupApplied={lineupApplied}
-                  defaultsVersion={defaultsVersion}
+                  defaultsVersion={defaultsVersion === undefined ? undefined : defaultsVersion + toolChecks}
                   providersVersion={providersVersion}
                   configIsDefault={workspaceInfo?.config_is_default === true}
                   onOpenBudget={onOpenBudget}

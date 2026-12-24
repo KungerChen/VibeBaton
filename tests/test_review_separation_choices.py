@@ -11,13 +11,24 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from tests import test_lineage_e2e as lineage
-from vibebaton import cli
+from vibebaton import RESOURCE_ROOT, cli, cli_runner, review_separation
+from vibebaton.config import load_config
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.mcp_server import VibeBatonMCPServer
 from vibebaton.schemas import RunStatus
 
 # One model writes the code and holds the only milestone review seat. The task reviewer keeps the rule active.
 WRITER, OTHER = "claude_sub:claude-opus-5-5@high", "codex_sub:gpt-6.2-sol@high"
+
+
+class ReviewOptionTests(unittest.TestCase):
+    def test_a_tool_is_known_by_the_name_in_the_configuration(self) -> None:
+        """Homebrew and npm make links, so the file found for "claude" can have any name."""
+        option = {"provider": "claude_sub", "model": "claude-opus-5-5", "efforts": ["high"], "default_effort": "high"}
+        with patch.object(cli_runner, "resolve_cli_binary", return_value="/opt/versions/2.0.14"):
+            offered = review_separation.review_options(
+                Mock(**{"get_events.return_value": []}), "run", load_config(RESOURCE_ROOT / "baton.example.toml"), [option])
+        self.assertEqual(offered, [option])
 
 
 class WaitingNoticeTests(unittest.TestCase):

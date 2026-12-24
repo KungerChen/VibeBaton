@@ -5,7 +5,10 @@ from __future__ import annotations
 import unittest
 
 from vibebaton.brainstorm import _offline_rfc
-from vibebaton.rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
+from vibebaton.evidence import acceptance_criteria
+from vibebaton.rfc_checker import (
+    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
+)
 
 _LONG_GOAL = "Build a deterministic readiness scorer that never performs file or network I/O."
 _MISSING_COMMAND_WARNING = "Put full verification commands in a fenced code block in the acceptance section."
@@ -440,6 +443,31 @@ class TestStructuredRFCGeneration(unittest.TestCase):
         self.assertEqual(generated["readiness"]["detected_commands"], [])
         self.assertEqual(generated["readiness"]["missing_sections"], [])
         self.assertIn("TODO", " ".join(generated["readiness"]["warnings"]))
+
+
+class TestRevisionText(unittest.TestCase):
+    def test_what_is_asked_for_in_words_never_reads_as_the_spec(self) -> None:
+        """附言写成什么样，都不带来命令和验收条件，也不妨碍规范自己的。"""
+        checks = "## Verification & Acceptance Criteria\n\n1. Extra.\n\n```bash\nmake extra\n```"
+        spec = "# T\n\n## Goals\n\nOne thing.\n\n## Verification & Acceptance Criteria\n\n1. Works.\n\n```bash\nmake test\n```\n"
+        for name, base in (("plain", spec), ("top-level headings", spec.replace("## ", "# ")), ("open block", spec.rstrip()[:-4]),
+                           ("open tilde block", spec.rstrip()[:-4].replace("```", "~~~~"))):
+            for words in (checks, "The run printed:\n\n```\nlog", "~~~\nlog", f"````\n{checks}\n````", "1. Say hi.\n2. Short.",
+                          f"~~~~\n{checks}", f"**Tests**\n{checks}", f"Shorter. Revised blueprint:\n\n{checks}"):
+                with self.subTest(spec=name, words=words):
+                    text = with_request(with_request(base, words), checks)
+                    self.assertEqual(extract_verification_commands(text), ["make test"])
+                    self.assertEqual([item["text"] for item in acceptance_criteria(text)], ["Works."])
+                    self.assertIn(words, text)
+        self.assertEqual(with_request(spec, "\n"), spec)
+
+    def test_a_note_brings_a_blueprint_only_after_its_marker(self) -> None:
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                note = "Shorter.\n\nRevised blueprint:\n\n# New\n\nRevised blueprint:\n\nquoted\n".replace("\n", ending)
+                self.assertEqual(split_note(note), ("Shorter.\n\n", "# New\n\nRevised blueprint:\n\nquoted\n"))
+        for note in ("Shorter.", "Shorter. Revised blueprint:", "Revised blueprint:\n\n \n"):
+            self.assertEqual(split_note(note), (note, ""))
 
 
 class TestVerificationCommandExtraction(unittest.TestCase):

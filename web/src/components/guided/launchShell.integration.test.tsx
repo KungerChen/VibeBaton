@@ -218,6 +218,18 @@ test('配置抽屉保留输入和检查结果，切页后不重开', async () =>
   expect(primary()).toHaveLength(1);
 });
 
+test('tools checked from the launch page bring the team there up to date', async () => {
+  const { find, click, show, client, doc } = await mountShell();
+  await show({ defaultsVersion: 1 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  const asked = vi.mocked(client.recommendBlueprint).mock.calls.length;
+  await click(find('readiness-capsule__pill'));
+  const [done] = collectElements(doc.body, el => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.m3.readiness.done);
+  await click(done);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(client.recommendBlueprint).toHaveBeenCalledTimes(asked + 1);
+});
+
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
   const { find, show, click, client } = await mountShell(repo, [{
     provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
@@ -386,14 +398,22 @@ test('locked metered lineup blocks confirmation before dispatch', async () => {
   expect(start).not.toHaveBeenCalled();
 });
 
-test('a device that may not start runs is told where to allow it, with nothing left to retry', async () => {
-  const { click, primary, start, find, doc } = await confirmWithPolicy();
-  start.mockRejectedValueOnce(new ApiError(403, 'Starting runs from a paired device is disabled in Desktop Settings.',
-    { code: 'REMOTE_LAUNCH_DISABLED' }));
+test.each(['prepare the launch', 'start it'])('a device that may not %s is told where to allow it, with nothing left to retry', async (step) => {
+  const { click, primary, start, find, doc, client } = await confirmWithPolicy();
+  const refusal = new ApiError(403, 'Starting runs from a paired device is disabled in Desktop Settings.', { code: 'REMOTE_LAUNCH_DISABLED' });
+  start.mockRejectedValueOnce(refusal);
+  const save = vi.mocked(client.saveGuidedSession), saved = save.getMockImplementation()!;
+  if (step !== 'start it') save.mockImplementation(async (patch, ...rest) => {
+    if (patch.workflow?.guided_pending_launch) throw refusal;
+    return saved(patch, ...rest);
+  });
   await click(primary()[0]);
   // The page's own error banner is out of sight behind the dialog.
   expect(find('guided-launch-bar__confirm')?.textContent).toContain(MESSAGES.en.guided.errors.remoteLaunchOff);
   expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.uncertain);
+  expect(start).toHaveBeenCalledTimes(step === 'start it' ? 1 : 0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(save.mock.lastCall![0].workflow).toMatchObject({ guided_pending_launch: null });  // and that one is accepted
 });
 
 test('server policy refusal shows the blocked channels and releases the pending request', async () => {

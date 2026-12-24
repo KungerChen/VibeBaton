@@ -122,7 +122,7 @@ from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import (
-    REQUESTED_CHANGES, REVISED_BLUEPRINT, check_rfc_readiness, extract_verification_commands, generate_structured_rfc,
+    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
 )
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -130,8 +130,8 @@ from .schemas import (
 from . import review_repair as rr
 from . import review_separation as rs
 from .workflow_recommend import (
-    LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
-    build_readiness_snapshot, chosen_role_specs, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
+    SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
+    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
     normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
 
@@ -990,14 +990,14 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         draft = session["brainstorm"]
         held = draft["latest_rfc_draft"].strip()
         # A repeated call must not undo what was written at the blueprint stage since.
-        if stage == "blueprint" and recovered_rfc and recovered_rfc.strip() != held and (
-                session["active_stage"] != stage or not held):
+        returning = stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held)
+        if returning and recovered_rfc.strip() != held:
             draft["latest_rfc_draft"] = recovered_rfc
-            if draft.get("guided_pasted_rfc"):
-                draft["guided_pasted_rfc"] = recovered_rfc
             revision = _json_object(draft.get("guided_revision"))
             if revision.get("run_id") == run_id:  # the page saved the older draft with the request
                 draft["guided_revision"] = json.dumps({**revision, "prior_rfc": recovered_rfc}, ensure_ascii=False)
+        if returning and draft.get("guided_pasted_rfc"):  # can be older than a blueprint written in the chat
+            draft["guided_pasted_rfc"] = draft["latest_rfc_draft"]
         session["active_stage"] = stage
         session["open_human_gate"] = None
         session["open_drawer"] = None
@@ -2176,6 +2176,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
             for name, provider in config.providers.items()
         },
         "roles": {name: _role_payload(role) for name, role in config.roles.items()},
+        "role_defaults": {name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
     }
 
 
@@ -3056,10 +3057,13 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
     if loader.path.suffix.lower() != ".toml":
         raise _BadRequest("Role editing requires a TOML configuration")
     effective_provider = updates.get("provider", config.roles[role].provider)
-    catalog = _catalog_models(server) or model_catalog.BUNDLED_MODELS
-    updates["model"] = model_catalog.normalize_spec_string(
-        model.strip(), catalog, default_provider=effective_provider,
-    )["spec"]
+    updates["model"] = model.strip()
+    # A role put back to its default keeps the shipped text: that is how it follows the recommendation again.
+    if f"{effective_provider}:{model.strip()}" != SHIPPED_ROLE_SPECS.get(role, ("",))[0]:
+        catalog = _catalog_models(server) or model_catalog.BUNDLED_MODELS
+        updates["model"] = model_catalog.normalize_spec_string(
+            model.strip(), catalog, default_provider=effective_provider,
+        )["spec"]
     return _save_defaults(server, "roles", updates, role=role)
 
 
@@ -5396,13 +5400,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 {"roles": roles, "model_overrides": model_overrides}, catalog)[0]["model_overrides"]
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
-            with self.server.config_lock:
-                repo, config = self.server.repo_path, self.server.loader.current
             # What this project's settings chose stays here: the remembered team serves every project.
-            setup = None if profile_id else _setup_lineup(_load_guided_session(repo))
-            for role, spec in chosen_role_specs(config, config.providers, catalog).items() if setup else ():
-                if model_overrides.get(role) == spec and role in setup["model_overrides"]:
-                    roles[role], model_overrides[role] = setup["roles"][role], setup["model_overrides"][role]
+            laid = {} if profile_id else _load_guided_session(self.server.repo_path)["workflow"].get("guided_settings_roles")
+            for role, specs in _json_object(laid).items():
+                if own := _json_object(specs).get(model_overrides.get(role)):
+                    roles[role], model_overrides[role] = own.partition(":")[0], own
             result = _save_last_used_lineup(
                 path, roles, model_overrides, profile_id, profile_name,
                 panelists=panelists, panel_auto_team=panel_auto_team,
@@ -5585,6 +5587,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         update = payload.get("session")
         if not isinstance(update, dict):
             raise _BadRequest("session must be an object")
+        # The desktop page would send a prepared launch as it was saved, without showing its text.
+        if _json_object(update.get("workflow")).get("guided_pending_launch") and self._refuse_remote_launch():
+            return
         with self._guided_session_write(payload, operation="saved") as repo:
             previous = _load_guided_session(repo)
             session = _merge_session_update(previous, update)
@@ -5874,6 +5879,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         recommendation = _with_l0_choice(asdict(recommend_workflow(
             size, readiness, previous_lineup=previous, size_basis=basis,
         )), selected_l0, readiness)
+        if readiness.chosen_roles and (lineup := recommendation["lineup"]):
+            # Keep what the settings replaced. The page may launch this team after they have changed again.
+            own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
+            laid = {role: {spec: own[role]} for role, spec in lineup["model_overrides"].items()
+                    if role in (*readiness.chosen_roles, "milestone_reviewer") and spec != own.get(role, spec)}
+            with _session_lock(repo):
+                _save_guided_session(repo, _merge_session_update(
+                    _load_guided_session(repo), {"workflow": {"guided_settings_roles": laid}}))
         # The flow the engine picks for this RFC when launched as recommended with the lean switch on.
         recommendation["flow"], recommendation["flow_reason"] = plan_flow(
             recommendation["size"], recommendation["mode"], rfc_markdown,
@@ -6665,7 +6678,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 for item in (role, *role.fallback):
                     key = rs.identity_key(item.provider, item.model, models=models)
                     spec = f"{item.provider}:{item.model}"
-                    if spec in snapshot.excluded:
+                    if spec in snapshot.excluded or rs._review_refusal(spec, cfg.providers[item.provider], False):
                         continue
                     if key != own and (policy == "default" or key not in snapshot.exec_models):
                         covered.add(name)  # This backup reviews whenever the first model wrote last.
@@ -6927,24 +6940,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
         """All a run was held to, as the draft of its next blueprint.
 
-        Changes asked for in words stay below the spec, as text: no heading, list or command in them is the spec's own.
-        The parent's RFC tells them apart, because a note can imitate a marker. A revised blueprint replaced everything
-        before it, and the model wrote the note sent along into it. Nobody did for a ``pasted`` one, so that note stays.
+        What was asked for in words stays below the spec. A revised blueprint replaced everything before it, and its
+        model wrote the request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
         """
-        text = self._run_rfc_text(run_id)
-        parent = (self.server.store.get_run(run_id) or {}).get("parent_run_id")
-        before = self._run_rfc_text(parent).rstrip()
-        own = text[len(before):] if before and text.startswith(before + REQUESTED_CHANGES) else text
-        note, revised, spec = own.rpartition(REVISED_BLUEPRINT)
-        if own != text and not revised:
-            note, spec = own, self._recover_run_rfc_text(parent, pasted)
-        elif REQUESTED_CHANGES not in note or not spec.strip():
-            return text if text.strip() else ""
-        elif not pasted:
-            note = ""
-        note = note.partition(REQUESTED_CHANGES)[2].strip()
-        fence = "`" * max([3, *(len(ticks) + 1 for ticks in re.findall("`+", note))])
-        return spec.strip() + (f"{REQUESTED_CHANGES}{fence}text\n{note}\n{fence}" if note else "") + "\n"
+        store = self.server.store
+        parent = (store.get_run(run_id) or {}).get("parent_run_id")
+        note = next((event["message"] for event in (store.get_events(parent, limit=-1) if parent else ())
+                     if event["kind"] == "revision_requested"
+                     and _json_object(event["payload_json"]).get("revision_run_id") == run_id), None)
+        if note is None:
+            return self._run_rfc_text(run_id)
+        words, blueprint = split_note(note)
+        if blueprint and not pasted:
+            words = "".join(words.partition("## Line annotations")[1:])
+        spec = blueprint or self._recover_run_rfc_text(parent, pasted)
+        return with_request(spec, words) if spec.strip() else self._run_rfc_text(run_id)
 
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
@@ -7621,8 +7631,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
                          approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
-        note = note.replace("\r\n", "\n").replace("\r", "\n")
-        if REVISED_BLUEPRINT in note and self._refuse_remote_launch():
+        words, blueprint = split_note(note)
+        if blueprint and self._refuse_remote_launch():
             return
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
@@ -7662,8 +7672,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
         # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
-        base = "" if REVISED_BLUEPRINT in note else original.rstrip()
-        combined_rfc = base + REQUESTED_CHANGES + note.strip() + "\n"
+        combined_rfc = with_request(blueprint or original, words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)

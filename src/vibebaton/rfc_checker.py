@@ -431,6 +431,27 @@ def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[s
     return list(dict.fromkeys(commands))
 
 
+def split_note(note: str) -> tuple[str, str]:
+    """What a revision asks for in words, and the revised blueprint it brings, if any."""
+    note = note.replace("\r\n", "\n").replace("\r", "\n")
+    words, _, blueprint = note.partition(REVISED_BLUEPRINT)
+    return (words, blueprint) if blueprint.strip() else (note, "")
+
+
+def with_request(spec: str, words: str) -> str:
+    """The spec, and below it what was asked for in words: quoted, so that nothing in it reads as the spec's own."""
+    spec, words = spec.rstrip(), words.strip()
+    if not words:
+        return spec + "\n"
+    fence = None
+    for line in spec.splitlines():
+        fence = _opening_fence(line) if fence is None else None if _closes_fence(line, fence) else fence
+    if fence is not None:  # the quote must not land inside a block the spec leaves open
+        spec += "\n" + fence[0] * fence[1]
+    ticks = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", words))])
+    return f"{spec}{REQUESTED_CHANGES}{ticks}text\n{words}\n{ticks}\n"
+
+
 def extract_verification_commands(rfc_text: str) -> list[str]:
     """Return full command lines from closed acceptance fences in order, with duplicates removed.
 

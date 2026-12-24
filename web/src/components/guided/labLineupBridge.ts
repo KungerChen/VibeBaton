@@ -42,5 +42,5 @@ export function applyLabLineup(
       );
     model_overrides[role] = formatRoleSpec(provider, model, recommended ? requested : normalized);
   }
-  return { lineup: { ...base, model_overrides, ready: baseline.ready }, kept };
+  return { lineup: { ...base, model_overrides, ready: baseline.ready, remembered: false }, kept };
 }

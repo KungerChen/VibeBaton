@@ -677,8 +677,9 @@ function withWorkflowLineup(base: RecommendedLineup, selection: WorkflowLineup, 
     customized: selection.customized, remembered: selection.remembered, budget: selection.budget };
 }
 
-/** Changed by hand for this run. Any other team is worked out again when Settings change. */
-const editedHere = (team: Pick<WorkflowLineup, 'customized' | 'remembered'>) => team.customized === true && !team.remembered;
+/** Chosen by hand for this run. Any other team is worked out again when Settings change. */
+const editedHere = (team: Pick<WorkflowLineup, 'customized' | 'remembered'>) =>
+  team.remembered === false || (team.customized === true && !team.remembered);
 
 /** The recommendation has already revalidated and, where needed, repaired the previous team. */
 export function initialWorkflow(
@@ -1143,7 +1144,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   } : launchResult;
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
-  const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
+  const budgetChanged = selectedLineup.ready && !editedHere(selectedLineup) && selectedLineup.budget
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
   const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
@@ -1443,7 +1444,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ...(size ? { size } : {}),
         ...(nextLineup.customized !== undefined || current.customized === true
           ? { customized: nextLineup.customized === true } : {}),
-        ...(nextLineup.remembered || current.remembered ? { remembered: nextLineup.remembered === true } : {}),
+        ...(nextLineup.remembered !== current.remembered ? { remembered: nextLineup.remembered ?? null } : {}),
         ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
     } });
@@ -1466,6 +1467,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         roles: { ...selection.lineup.roles },
         model_overrides: { ...selection.lineup.model_overrides },
         ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
+        remembered: false,
       };
       setSelectedLineup(nextLineup);
     }
@@ -1645,10 +1647,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
         const launchedLineup = request.lineup;
-        const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
-        if (!revisionLaunch || !automatic) {
-          // Workspace reuses its confirmed team. The automatic budget pick belongs to the blueprint and run.
-          const reusable = automatic ? lineup : launchedLineup;
+        if (!revisionLaunch) {
+          // Workspace reuses its confirmed team. What the budget or Settings picked belongs to the blueprint and run.
+          const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
+          const reusable = automatic || selectedLineup.remembered ? lineup : launchedLineup;
           const modelOverrides = reusable.model_overrides ?? {};
           const profile = matchSavedProfile(profiles,
             { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides },

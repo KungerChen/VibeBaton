@@ -476,15 +476,9 @@ def review_options(
     store: "StateStore", run_id: str, cfg: "BatonConfig", offered: Sequence["SceneTargetOption"],
 ) -> list["SceneTargetOption"]:
     """The offered models that a review of this run can go to."""
-    from .cli_runner import resolve_cli_binary
-
-    locked, providers = _subscription_only(store, run_id, cfg), {}
-    for name in {option["provider"] for option in offered}:
-        provider = cfg.providers[name]
-        program, *rest = provider.command or [""]  # located once here, not again for each of its models
-        providers[name] = replace(provider, command=[resolve_cli_binary(program) or program, *rest]) if program else provider
+    locked = _subscription_only(store, run_id, cfg)
     return [option for option in offered
-            if not _review_refusal(option_spec(option), providers[option["provider"]], locked)]
+            if not _review_refusal(option_spec(option), cfg.providers[option["provider"]], locked)]
 
 
 def check_new_reviewer(

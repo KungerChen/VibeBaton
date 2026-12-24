@@ -351,6 +351,8 @@ export interface RolesConfigResponse extends BaseRolesConfigResponse {
   workspace?: WorkspaceIdentity;
   /** Server-discovered provider display names (e.g. local DSH channels). */
   provider_display_names?: Record<string, string>;
+  /** Each built-in role as it is shipped, "provider:model@effort"; absent on older servers. */
+  role_defaults?: Record<string, string>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -444,8 +446,8 @@ export interface RecommendedLineup {
   model_overrides?: Record<string, string>;
   /** True when the user changed the recommended team by hand. */
   customized?: boolean;
-  /** That was for an earlier run: later settings still count. */
-  remembered?: boolean;
+  /** That was for an earlier run: later settings still count. False marks a team chosen on this launch page. */
+  remembered?: boolean | null;
   budget?: BudgetProfile;
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
@@ -792,7 +794,7 @@ export interface WorkflowLineup {
   size?: ProjectSize;
   /** True once the user changed this team by hand; recommendations then keep it. */
   customized?: boolean;
-  remembered?: boolean;
+  remembered?: boolean | null;
   budget?: BudgetProfile;
 }
 

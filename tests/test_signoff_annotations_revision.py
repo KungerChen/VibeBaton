@@ -87,8 +87,8 @@ TRICKY_TEXT = next(note["text"] for note in ANNOTATIONS if note["id"] == "tricky
 
 def _note(*, with_annotations: bool, blueprint: str = REVISED_BLUEPRINT) -> str:
     """The revision note as ``revisionNote`` in GuidedWorkbench.tsx joins it."""
-    parts = ["Tighten the greeting.", f"Revised blueprint:\n\n{blueprint}"]
-    return "\n\n".join([*parts, BLOCK] if with_annotations else parts)
+    words = ["Tighten the greeting.", *([BLOCK] if with_annotations else [])]
+    return "\n\n".join([*words, f"Revised blueprint:\n\n{blueprint}"])
 
 
 class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
@@ -125,7 +125,6 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         for note in ANNOTATIONS:
             for value in (note["path"], note["quote"], note["text"]):
                 self.assertIn(value, revisions)
-        self.assertTrue(revisions.rstrip("\n").endswith(BLOCK))
         self.assertIn(BLOCK, self.child_rfc(child))
 
     def test_annotations_change_no_verification_command_or_acceptance_criterion(self) -> None:

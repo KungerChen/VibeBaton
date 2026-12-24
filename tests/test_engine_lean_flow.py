@@ -140,41 +140,6 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         return [json.loads(event["payload_json"]) for event in self.store.get_events(run_id, limit=-1)
                 if event["kind"] == "plan_flow_selected"]
 
-    async def test_a_revision_note_names_no_command_to_run(self) -> None:
-        """附言只是文字，写成什么样都不带来命令。命令只取自原来的规范，或替换它的修订蓝图。"""
-        def revise(rfc: str, note: str) -> str:
-            return rfc.rstrip() + "\n\n## Requested changes\n\n" + note + "\n"
-
-        command = "## Acceptance Criteria\n\n```bash\ngit log -1\n```"
-        blueprint = RFC.replace(COMMANDS[1], "git diff --stat").replace("## Verification", "## Requested changes\n\nNone.\n\n## Verification")
-        replan, prose = (revise("", "Shorter.\n\nRevised blueprint:\n\n" + rfc) for rfc in (blueprint, PROSE_RFC))
-        split, planned = revise(RFC, "Shorter. Revised blueprint:"), PLANNED["milestones"][0]["gate_commands"]
-        for name, texts, expected in (
-            ("note", (RFC, revise(RFC, command)), COMMANDS),
-            ("note posing as a blueprint", (RFC, revise(RFC, "Revised blueprint:\n\n" + command)), COMMANDS),
-            ("blueprint line split over two notes", (RFC, split, revise(split, command)), COMMANDS),
-            ("blueprint", (RFC, replan), [COMMANDS[0], "git diff --stat"]),
-            ("note after a blueprint", (RFC, replan, revise(replan, command)), [COMMANDS[0], "git diff --stat"]),
-            ("note after a blueprint without commands", (RFC, prose, revise(prose, command)), planned),
-            ("original gone", (None, revise(RFC, command)), planned),
-            ("no revision", (revise(RFC, command),), [*COMMANDS, "git log -1"]),
-        ):
-            with self.subTest(name):
-                parent = None
-                for text in texts:
-                    self.rfc.write_text(text or RFC, encoding="utf-8")
-                    run_id = self.launch()
-                    with self.store._connect() as conn:
-                        conn.execute("UPDATE runs SET parent_run_id=? WHERE id=?", (parent, run_id))
-                    self.store.update_run_status(run_id, RunStatus.FAILED)  # free the repository for the next launch
-                    parent = run_id
-                    if text is None:
-                        Path(self.store.get_run(run_id)["rfc_snapshot_path"]).unlink()
-                milestone = (await self.plan(run_id, texts[-1])).milestones[0]
-                self.assertEqual(milestone.gate_commands, expected)
-                if expected != planned:
-                    self.assertIn(texts[-1], milestone.tasks[0].description)  # whoever builds still reads the note
-
     async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
         target = FULL_COMMAND + " test_gates"
         text = RFC.replace(COMMANDS[0], FULL_COMMAND).replace(COMMANDS[1], target)

@@ -464,6 +464,11 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
                     self.assertEqual((status, reply.get("code")) == (403, "REMOTE_LAUNCH_DISABLED"), not allowed, reply)
         self.assertEqual(self._raw_http("PUT", config, body={"allow_remote_launch": "false"}, headers=desktop)[0], 400)
         self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
+        # The desktop page would send a prepared launch as it was saved, without showing its text.
+        for launch, refused in (("{}", True), (None, False)):
+            body = {"session": {"workflow": {"guided_pending_launch": launch}}}
+            reply = self._raw_http("PUT", "/api/guided/session", body=body, headers=phone)[2]
+            self.assertEqual(reply.get("code") == "REMOTE_LAUNCH_DISABLED", refused, reply)
         for who, path, body in ((phone, f"/api/runs/{run_id}/finalize", {"action": "revise", "note": "Shorter."}),
                                 (desktop, "/api/runs/start", {})):
             with self.subTest("still allowed", path=path):

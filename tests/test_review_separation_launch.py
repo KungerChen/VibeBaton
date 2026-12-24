@@ -32,9 +32,9 @@ auto_sync = false
 [policies]
 review_separation = "default"
 [providers.claude_sub]
-command = ["claude"]
+command = ["claude", "--model", "{{model}}"]
 [providers.codex_sub]
-command = ["codex"]
+command = ["codex", "--model", "{{model}}"]
 [roles.tactical_planner]
 provider = "claude_sub"
 model = "{OPUS}@high"
@@ -160,7 +160,10 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
 provider = "codex_sub"
 model = "{ASTRA}@high"
 '''
+        # The engine sends no review to such a command, which is how OpenCode is set up.
+        refused = CONFIG.replace('["codex"', '["codex", "{opencode_model}"')
         for name, policy, config, conflicts in (("backup", "default", CONFIG, []), ("writers", "default", both, []),
+                                                ("refused backup", "default", refused + second, ["milestone_reviewer"]),
                                                 ("alone", "default", alone + second, ["milestone_reviewer"]),
                                                 ("unknown backup", "default", CONFIG.replace(f"{ASTRA}@high", "no-such-model") + second,
                                                  ["milestone_reviewer"]), ("strict", "strict", CONFIG, []), ("strict writers", "strict", both, ["milestone_reviewer"])):
@@ -211,7 +214,7 @@ model = "{ASTRA}@high"
             self.assertEqual((parent.active, parent.review_models), (False, {ASTRA}))
             self.assertEqual(self.revise_in_studio(), ("default", parent))
         with self.subTest("lock lifted in the settings since"):
-            metered = CONFIG.replace('command = ["codex"]', 'command = ["codex"]\nbilling_kind = "metered"')
+            metered = CONFIG.replace("[providers.codex_sub]", '[providers.codex_sub]\nbilling_kind = "metered"')
             _, parent, _ = self.launch(
                 "mcp", config=metered.replace("[policies]", "[policies]\nsubscription_only = true"))
             self.assertEqual(parent.excluded, {f"codex_sub:{ASTRA}@high": "blocked_by_subscription_lock"})
