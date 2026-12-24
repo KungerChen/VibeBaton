@@ -18,6 +18,7 @@ from .db import DECISION_DETAIL_KEYS, RunDecision, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
 from .review_repair import Contract, NodeKey, NodeState
+from .review_separation import excluded_specs
 from .unattended import SNAPSHOT_EVENT
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -1953,6 +1954,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     summary_index = len(lines) - 1 if run.get("summary") else None
     lines.extend(_repair_section(store, run, events, tasks, locale))
     lines.extend(_human_interventions_section(events, lang=locale))
+    lines.extend(_review_separation_inactive_section(store, run_id, lang=locale))
     lines.extend(_review_separation_waiver_section(events, lang=locale))
     lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
@@ -2241,6 +2243,22 @@ def _waiver_display_value(value: str, *, lang: str) -> str:
     if lang == "en":
         text = text.encode("ascii", errors="backslashreplace").decode("ascii")
     return text or ("n/a" if lang == "en" else "—")
+
+
+def _review_separation_inactive_section(store: StateStore, run_id: str, *, lang: str) -> list[str]:
+    """Say when the chosen separation policy had no effect on this run, and which models did not count."""
+    policy, snapshot = store.load_review_separation_snapshot(run_id)
+    if policy == "relaxed" or snapshot.active:
+        return []
+    zh = lang == "zh"
+    lines = ["", "## 评审职责分离未执行" if zh else "## Review Separation Not Enforced", "",
+             f"- 已选策略 `{policy}`，但就绪且能核实型号的模型不足：需要两个不同的评审模型和一个执行模型。" if zh else
+             f"- Policy `{policy}` was chosen, but too few models were ready and identified: "
+             "it needs two different reviewers and one executor."]
+    for reason, specs in excluded_specs(snapshot, int(zh)):
+        names = ("、" if zh else ", ").join(f"`{_waiver_display_value(spec, lang=lang)}`" for spec in specs)
+        lines.append(f"- 未计入（{reason}）：{names}" if zh else f"- Not counted, {reason}: {names}")
+    return lines
 
 
 def _review_separation_waiver_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:

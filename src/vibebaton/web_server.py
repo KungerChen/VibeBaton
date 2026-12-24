@@ -7628,9 +7628,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
-        parent_sep = store.load_review_separation_snapshot(run_id)
-        if parent_sep[0] != "relaxed" or parent_sep[1].active:
-            selection["_review_separation_snapshot"] = parent_sep
         if "review_separation" in choices:
             selection["review_separation"] = choices["review_separation"]
         if store.unattended_snapshot(run_id):
@@ -7670,7 +7667,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                              credentials_path=self.server.credentials_path)
                 child = engine.create_run(temporary, parent_run_id=run_id, mode=run["mode"],
                                           model_overrides=overrides, run_id=child, approval_policy=approval_policy,
-                                          guided_launch_selection=selection)
+                                          guided_launch_selection=selection,
+                                          ready_providers=_ready_providers(self._launch_readiness))
             except BaseException:
                 if made_directory:
                     revisions.unlink(missing_ok=True)

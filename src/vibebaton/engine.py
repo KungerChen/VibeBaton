@@ -508,6 +508,15 @@ def windows_wake_lock(enabled: bool) -> Iterator[None]:
             pass
 
 
+def _local_catalog(credentials_path: Path | None) -> list[model_catalog.ModelCatalogEntry]:
+    """The catalog synced on this computer, which Studio also checks launches against."""
+    path = credentials.default_credentials_path(credentials_path)
+    cache = model_catalog.resolve_catalog_cache_path(
+        path.with_name("model_catalog_cache.json") if credentials_path else None,
+    )
+    return model_catalog.get_model_catalog(cache_path=cache)["models"]
+
+
 def record_model_upgrades(
     store: StateStore, run_id: str, config: BatonConfig, mode: str, overrides: dict[str, str],
     *, credentials_path: Path | None = None, panel_plan: dict[str, Any] | None = None,
@@ -515,12 +524,9 @@ def record_model_upgrades(
 ) -> None:
     """Read local snapshots after admission. Diagnostics must never fail a committed launch."""
     with suppress(Exception):
-        path = credentials.default_credentials_path(credentials_path)
-        cache = model_catalog.resolve_catalog_cache_path(
-            path.with_name("model_catalog_cache.json") if credentials_path else None,
-        )
-        models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-        dismissed = set(studio_settings.load_dismissed_model_upgrades(path))
+        models = _local_catalog(credentials_path)
+        dismissed = set(studio_settings.load_dismissed_model_upgrades(
+            credentials.default_credentials_path(credentials_path)))
         uses: list[model_catalog.UpgradeUse] = []
         # The runtime parser retains only table entries. Preserve string specs and
         # their original TOML indexes for the same slots as the upgrade editor.
@@ -753,11 +759,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         approval_policy: ApprovalPolicy | None = None,
         guided_launch_selection: dict[str, Any] | None = None,
         cli_panel_plan: dict[str, Any] | None = None,
+        ready_providers: Sequence[str] | None = None,
     ) -> str:
         """Create a lineage run with an immutable RFC and an exact starting ref.
 
         The DB reservation serializes launches across processes. A revision
         requires its parent to be settled and have a recorded result commit.
+        ``ready_providers`` are those the caller's launch check found usable; None counts all of them.
         """
         rid = run_id or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", rid):
@@ -795,18 +803,19 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if config.policies.subscription_only:
             selection.setdefault("subscription_only", True)
         if "_review_separation_snapshot" not in selection:
-            if parent_run_id:
-                parent_sep = self.store.load_review_separation_snapshot(parent_run_id)
-                if parent_sep[0] != "relaxed" or parent_sep[1].active:
-                    selection["_review_separation_snapshot"] = parent_sep
-            elif config.policies.review_separation != "relaxed":
+            policy, snap = (self.store.load_review_separation_snapshot(parent_run_id) if parent_run_id
+                            else (config.policies.review_separation, None))
+            # A revision keeps a rule in force as frozen, and checks again one its parent could not enforce.
+            if policy != "relaxed" and not (snap and snap.active):
                 specs = {r: (model_overrides or {}).get(r) or f"{rc.provider}:{rc.model}"
                          for r, rc in config.roles.items()}
                 snap = rs.launch_activation(
-                    config, specs, list(config.providers), model_catalog.BUNDLED_MODELS,
+                    config, specs, list(config.providers) if ready_providers is None else ready_providers,
+                    _local_catalog(self.credentials_path),
                     bool(selection.get("subscription_only", config.policies.subscription_only)),
                 )
-                selection["_review_separation_snapshot"] = (config.policies.review_separation, snap)
+            if snap and (policy != "relaxed" or snap.active):
+                selection["_review_separation_snapshot"] = (policy, snap)
         try:
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
