@@ -390,3 +390,9 @@
 
 <!-- lesson: UI-016 | 类型检查不能证明文案无人使用 | 无用文案 删除 messages 动态下标 Record 首屏体积 | web/src/i18n/messages.ts -->
 - **类型检查通过不等于文案没人用**：删键后 `tsc` 不报错，只说明没有静态引用。状态、错误码、原因码按 `copy.errors[code]` 之类的动态下标取用，且常带 `Record<string, string>` 断言，删掉后界面会缺字。删除前还要确认键名在前端和 Python 源码里都没有以任何形式出现，并排除动态取用的分组。
+
+<!-- lesson: ENGINE-002 | 规则开关要逐个入口核对是否真的生效 | 开关 生效 静默 停用 入口 命令行 MCP Studio 返修 型号目录 限流 | src/vibebaton/engine.py, src/vibebaton/review_separation.py, src/vibebaton/cli.py, src/vibebaton/mcp_server.py -->
+- **开关打开不等于规则生效（`20261223-200415-review-separation-launch`）**：`review_separation` 上线后，Studio 用已同步的型号目录判断能否启用，命令行和 MCP 却用内置型号表。新型号不在表里，规则就自动停用，也没有提示。6 次自举通过的 9 个里程碑里，8 个由最后写代码的模型自己评审。做这类规则时：
+  - 从 Studio、命令行、MCP、返修各发车一次，直接读数据库里冻结的状态。测试用的型号要比内置表新。
+  - 条件不足而停用时，告诉用户没有生效、缺什么。上线后抽查真实运行记录，确认规则触发过。
+  - 让规则生效和修改规则本身分开做。那次修复顺手改了「评审限流时谁来接手」，改了三版，每轮复查都找出新漏洞，最重的一种会让运行失败且重试无效，最后全部撤回。
