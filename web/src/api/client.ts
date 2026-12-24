@@ -353,6 +353,8 @@ export interface RolesConfigResponse extends BaseRolesConfigResponse {
   provider_display_names?: Record<string, string>;
   /** Each built-in role as it is shipped, "provider:model@effort"; absent on older servers. */
   role_defaults?: Record<string, string>;
+  /** The providers that can do each role's work; absent on older servers. */
+  role_providers?: Record<string, string[]>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in

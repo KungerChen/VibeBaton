@@ -131,7 +131,7 @@ from . import review_repair as rr
 from . import review_separation as rs
 from .workflow_recommend import (
     SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
-    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
+    build_readiness_snapshot, can_do_role, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
     normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
 
@@ -4614,6 +4614,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
                        role_defaults={name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
+                       role_providers={role: [name for name in config.providers if can_do_role(config, role, name)]
+                                       for role in config.roles},
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
         if hasattr(config.policies, "review_separation"):
             payload["policies"].update(review_separation=config.policies.review_separation,
