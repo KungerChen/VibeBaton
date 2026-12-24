@@ -32,6 +32,19 @@ class WaitingNoticeTests(unittest.TestCase):
             out.flush()
         self.assertIn(b"? done", out.buffer.getvalue())
 
+    def test_a_plan_check_stopped_by_an_older_version_says_to_redo_first(self) -> None:
+        """v1.4.0 named no node, so a new reviewer can only be chosen once the check has run again."""
+        store = Mock(**{
+            "waiting_decision_payloads.return_value": {"D1": {
+                "reason": "review_separation_unsatisfiable", "options": ["reassign_reviewer", "redo", "abort"]}},
+            "list_open_decisions.return_value": [
+                {"decision_id": "D1", "task_id": None, "milestone_id": None, "decision_kind": "general"}],
+        })
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli._print_open_decisions(store, "run")
+        self.assertIn("Choose redo first", out.getvalue())
+        self.assertNotIn("already reviewed", out.getvalue())
+
 
 class BlockedReviewTests(lineage.LineageEngineCase):
     def setUp(self) -> None:
@@ -42,7 +55,8 @@ class BlockedReviewTests(lineage.LineageEngineCase):
         self.config_path.write_text(
             '[daemon]\nbase_branch = "main"\ndev_branch = "dev"\nprevent_sleep_windows = false\n'
             '[notifications]\nenabled = false\n[pricing]\nauto_sync = false\n'
-            '[policies]\nreview_separation = "default"\n'
+            '[policies]\nreview_separation = "default"\nsubscription_only = true\n'
+            '[providers.opencode_cli]\ncommand = ["opencode", "run", "--model", "{opencode_model}"]\n'
             + "".join(f'[providers.{name}]\ncommand = {command}\nprompt_via = "stdin"\n'
                       for name in ("claude_sub", "codex_sub"))
             + "".join("[roles.{}]\nprovider = \"{}\"\nmodel = \"{}\"\n".format(role, *spec.split(":"))
@@ -75,9 +89,14 @@ class BlockedReviewTests(lineage.LineageEngineCase):
                 self.assertEqual((card["milestone_id"], card["options"], card["blocked_reviewers"]),
                                  ("M1", options, ["claude-opus-5-5"]))
                 body = dict(decision="reassign_reviewer", decision_id=card["decision_id"])
-                for chosen in ({}, {"review_model": WRITER}, {"review_model": "claude_sub:no-such-model@high"}):
+                # The engine never starts a review with OpenCode's command, and the run has no pay-as-you-go budget.
+                for chosen in ({}, *({"review_model": model} for model in (
+                        WRITER, "claude_sub:no-such-model@high", "opencode_cli:deepseek-v4.1-flash@max",
+                        "opencode_http:deepseek-v4.1-flash@max"))):
                     status, reply = self._post(f"/api/runs/{rid}/resolve", {**body, **chosen})
                     self.assertEqual(status, 400, reply)
+                offered = self._get(f"/api/runs/{rid}/node-models")[1]["options"]["review"]
+                self.assertEqual({option["provider"] for option in offered}, {"claude_sub", "codex_sub"})
                 self.assertEqual(self.card(rid), card)
                 status, reply = self._post(f"/api/runs/{rid}/resolve", {**body, "review_model": OTHER})
                 self.assertEqual(status, 200, reply)
@@ -109,6 +128,7 @@ class BlockedReviewTests(lineage.LineageEngineCase):
             self.assertEqual(code, 1)
             self.assertIn("codex_sub:gpt-6.2-sol", shown)
             self.assertNotIn("claude_sub:claude-opus-5-5,", shown)
+            self.assertNotIn("opencode", shown)
         self.assertEqual(self.card(rid), card)
         code, shown = self.run_cli(*answer, "reassign_reviewer", "--review-model", OTHER, "--resume")
         self.assertEqual(code, 0, shown)

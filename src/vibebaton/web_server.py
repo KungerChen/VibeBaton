@@ -3450,11 +3450,13 @@ def _run_not_found(run_id: str) -> _JsonResponse:
     return 404, {"error": f"Unknown run {run_id!r}"}
 
 
-def _node_model_options(cfg: BatonConfig, snapshot: ReadinessSnapshot) -> dict[str, list[Any]]:
+def _node_model_options(
+    store: StateStore, run_id: str, cfg: BatonConfig, snapshot: ReadinessSnapshot,
+) -> dict[str, list[Any]]:
     """Executing and fixing need a worktree, so HTTP providers are offered for reviews only."""
-    review = scene_mode.target_options(snapshot)
-    return {"execute": [option for option in review if cfg.providers[option["provider"]].type != "http"],
-            "review": review}
+    offered = scene_mode.target_options(snapshot)
+    return {"execute": [option for option in offered if cfg.providers[option["provider"]].type != "http"],
+            "review": rs.review_options(store, run_id, cfg, offered)}
 
 
 def _node_models_body(
@@ -3483,7 +3485,7 @@ def _node_models_body(
              "editable": editable and milestone["status"] not in settled, **chosen("milestone", milestone["id"])}
             for milestone in store.get_milestones(run_id)
         ],
-        "options": _node_model_options(cfg, snapshot),
+        "options": _node_model_options(store, run_id, cfg, snapshot),
     }
 
 
@@ -7455,7 +7457,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # An unchanged choice is kept as it is, so one that went stale cannot block the other key.
         changed = [key for key in fields if models[key] is not None and models[key] != getattr(current, key)]
         snapshot = self._readiness(self.server.repo_path, cfg)
-        options = _node_model_options(cfg, snapshot)
+        options = _node_model_options(store, run_id, cfg, snapshot)
         try:
             for key in changed:
                 models[key] = diagnosis.validate_node_model(models[key], cfg, needs_worktree_edits=key != "review_model")

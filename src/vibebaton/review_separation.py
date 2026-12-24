@@ -2,16 +2,17 @@
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from . import model_catalog
 from .graph_schema import WorkflowGraph
 
 if TYPE_CHECKING:
-    from .config import BatonConfig
+    from .config import BatonConfig, ProviderConfig
     from .db import StateStore
     from .schemas import PlanDAG
-    from .scene_mode import SceneTable
+    from .scene_mode import SceneTable, SceneTargetOption
     from .workflow_recommend import ReadinessSnapshot
 
 POLICY_VALUES = ("relaxed", "default", "strict")
@@ -444,21 +445,59 @@ def decision_choices(
     return options, sorted(blocked.union(foreseen.split(", ") if foreseen else ()))
 
 
+def _subscription_only(store: "StateStore", run_id: str, cfg: "BatonConfig") -> bool:
+    from .run_queries import event_payload
+
+    launch = next((event_payload(event) for event in reversed(store.get_events(run_id, limit=-1))
+                   if event["kind"] == "guided_launch_selection"), {})
+    return bool(launch.get("subscription_only", cfg.policies.subscription_only))
+
+
+def _review_refusal(spec: str, provider: "ProviderConfig", subscription_only: bool) -> str | None:
+    """Why the engine would never send a review to this model, by the checks it makes before each call."""
+    from .cli_runner import review_template_error
+    from .dispatch_policy import is_confirmed_subscription_provider
+    from .panel_isolation import panel_read_only_provider, read_only_cli_flags
+
+    if subscription_only and not is_confirmed_subscription_provider(provider.name, vars(provider)):
+        return f"{spec} is billed by use, and this run only uses confirmed subscriptions."
+    if provider.type != "http" and provider.command:
+        provider = panel_read_only_provider(provider, read_only_cli_flags(provider.command[0]))
+    error = review_template_error(provider, spec.partition(":")[2], workdir=Path(), prompt="",
+                                  prompt_file=Path(), output_file=Path())
+    return f"{spec} cannot review: {error}." if error else None
+
+
+def option_spec(option: "SceneTargetOption") -> str:
+    return f"{option['provider']}:{option['model']}" + (f"@{option['default_effort']}" if option["efforts"] else "")
+
+
+def review_options(
+    store: "StateStore", run_id: str, cfg: "BatonConfig", offered: Sequence["SceneTargetOption"],
+) -> list["SceneTargetOption"]:
+    """The offered models that a review of this run can go to."""
+    from .cli_runner import resolve_cli_binary
+
+    locked, providers = _subscription_only(store, run_id, cfg), {}
+    for name in {option["provider"] for option in offered}:
+        provider = cfg.providers[name]
+        program, *rest = provider.command or [""]  # located once here, not again for each of its models
+        providers[name] = replace(provider, command=[resolve_cli_binary(program) or program, *rest]) if program else provider
+    return [option for option in offered
+            if not _review_refusal(option_spec(option), providers[option["provider"]], locked)]
+
+
 def check_new_reviewer(
     store: "StateStore", run_id: str, spec: object, cfg: "BatonConfig", readiness: "ReadinessSnapshot",
 ) -> str:
-    """Accept a reviewer this computer offers now and the run's billing lock allows; raise ValueError otherwise."""
-    from . import diagnosis, dispatch_policy, scene_mode
-    from .run_queries import event_payload
+    """Accept a reviewer this computer offers now and the engine would really call; raise ValueError otherwise."""
+    from . import diagnosis, scene_mode
 
     spec = diagnosis.validate_node_model(spec, cfg, needs_worktree_edits=False)
     provider = cfg.providers[spec.partition(":")[0]]
     diagnosis.validate_offered_model(spec, scene_mode.target_options(readiness), provider)
-    launch = next((event_payload(event) for event in reversed(store.get_events(run_id, limit=-1))
-                   if event["kind"] == "guided_launch_selection"), {})
-    if (launch.get("subscription_only", cfg.policies.subscription_only)
-            and not dispatch_policy.is_confirmed_subscription_provider(provider.name, vars(provider))):
-        raise ValueError(f"{spec} is billed by use, and this run only uses confirmed subscriptions.")
+    if refusal := _review_refusal(spec, provider, _subscription_only(store, run_id, cfg)):
+        raise ValueError(refusal)
     return spec
 
 
