@@ -1,0 +1,348 @@
+"""One mishap must not strand a run: the cut-short call is settled and the user can go on.
+
+Real Git, SQLite and gates with a scripted transport, on the Phase 32 task and milestone fixtures.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests import test_repair_milestones as milestones, test_repair_restart as restarts
+from tests.test_repair_scope import FILE
+from vibebaton.cli_runner import CLIResult
+from vibebaton.quota_parser import parse_quota_signal
+from vibebaton.review_repair import registered_dispatch
+from vibebaton.schemas import RunLimitPause, RunStatus, TaskStatus
+
+Crash = restarts.Crash
+CRASHED = CLIResult("error", 1, "", "model process crashed", 0, [])
+EXHAUSTED = CLIResult("rate_limited", 1, "", "Insufficient Balance", 0, [], quota_kind="billing_exhausted")
+
+
+def pause_and_resume(store):
+    store.pause_run("run")
+    store.resume_run("run")
+
+
+def engine_exits(store):
+    """The next reader finds the run locked by a process that is gone, then the user resumes."""
+    store.update_run_status("run", RunStatus.RUNNING)
+    with store._connect() as conn:
+        conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES ('run', 'pid:999999:1:gone')")
+    assert store.get_run("run")["status"] == RunStatus.PAUSED
+    store.resume_run("run")
+
+
+def fail_and_retry(store):
+    store.update_run_status("run", RunStatus.FAILED)
+    store.retry_failed_run("run", resume_message="go")
+
+
+def hand_back(case, git, path, text):
+    """Repair the milestone branch by hand, as in the takeover checkout, and return it."""
+    case.store.update_milestone("run", "M1", TaskStatus.FAILED)
+    case.store.update_run_status("run", RunStatus.FAILED)
+    base = git("rev-parse", "ms")
+    git("switch", "-q", "ms")
+    (case.repo / path).parent.mkdir(exist_ok=True)
+    (case.repo / path).write_text(text)
+    git("add", path)
+    git("commit", "-qm", "manual")
+    head = git("rev-parse", "HEAD")
+    git("switch", "-q", "-")
+    case.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=base, handoff_sha=head,
+                                  changed_files=[path], resume_message="go")
+    return head
+
+
+class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def task(self, **options):
+        return restarts.SchedulerRecoveryTests.task(self, **options)
+
+    @staticmethod
+    def write_then(outcome):
+        def worker(file, state):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("half written", encoding="utf8")
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return worker
+
+    async def stop_in(self, fx, *replies):
+        with self.assertRaises((asyncio.CancelledError, Crash)):
+            await fx.enter(replies, False)
+
+    @staticmethod
+    def go_on(fx, manual):
+        if not manual:
+            return fail_and_retry(fx.store)
+        fx.case.start = hand_back(fx.case, fx.loop.git, fx.loop.path, fx.loop.right)
+
+    async def test_first_write_cut_short_starts_over_beside_its_draft(self):
+        for stop, go_on in ((asyncio.CancelledError(), pause_and_resume), (Crash(), engine_exits)):
+            with self.subTest(go_on=go_on.__name__):
+                fx = self.task()
+                await self.stop_in(fx, self.write_then(stop))
+                draft = Path(fx.store.get_task("run", "T1")["worktree_path"]) / fx.loop.path
+                go_on(fx.store)
+                await fx.scheduled([fx.loop.right, "PASS"])
+                self.assertEqual(draft.read_text(), "half written")
+                self.assertEqual(fx.purposes(), ["task_execute", "task_execute", "task_review"])
+                fx.assert_merged_once()
+
+    async def test_retry_moves_past_a_first_write_without_a_result(self):
+        fx = self.task()
+        await self.stop_in(fx, self.write_then(Crash()))
+        await fx.scheduled([], False)  # without proof that the engine is gone nothing is repeated
+        self.assertEqual(fx.store.get_task("run", "T1")["last_error"], "unregistered_task_checkout")
+        fail_and_retry(fx.store)
+        await fx.scheduled([fx.loop.right, "PASS"])
+        fx.assert_merged_once()
+
+    async def test_review_cut_short_returns_to_the_same_reviewer(self):
+        for stop, go_on in ((asyncio.CancelledError(), pause_and_resume), (Crash(), engine_exits)):
+            with self.subTest(go_on=go_on.__name__):
+                fx = self.task()
+                await self.stop_in(fx, fx.loop.right, self.write_nothing(stop))
+                pending = fx.store.get_repair_state(fx.node).pending
+                go_on(fx.store)
+                done = await fx.scheduled(["PASS"])
+                self.assertEqual(done.reviews[-1].review.request, pending.request)
+                first, second = [(e["provider"], e["model"]) for e in fx.case.events("role_invoked")
+                                 if e["purpose"] == "task_review"]
+                self.assertEqual(first, second)
+                fx.assert_merged_once()
+
+    @staticmethod
+    def write_nothing(stop):
+        def reviewer(file, state):
+            raise stop
+        return reviewer
+
+    async def test_retry_and_handback_replace_an_unfinished_review(self):
+        for repaired, manual in ((False, False), (True, False), (False, True)):
+            with self.subTest(repaired=repaired, manual=manual):
+                fx = self.task()
+                before = [fx.loop.wrong, "MINOR_FIX"] if repaired else []
+                await self.stop_in(fx, *before, fx.loop.right, self.write_nothing(Crash()))
+                await fx.scheduled([], False)
+                old = fx.store.get_repair_state(fx.node)
+                self.go_on(fx, manual)
+                done = await fx.scheduled(["PASS"])
+                self.assertFalse(done.unresolved)
+                self.assertNotEqual(done.reviews[-1].review.request.review_id, old.pending.request.review_id)
+                self.assertEqual(fx.purposes().count("task_execute"), 1)
+                # The repeated review still sees what the repair changed.
+                self.assertEqual("H2" in {r.id for r in done.reviews[-1].review.request.evidence}, repaired)
+                self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+
+    async def test_failed_repair_is_settled_and_the_retry_repairs_again(self):
+        for outcome in (CRASHED, CLIResult("stalled", -1, "", "", 0, []), EXHAUSTED):
+            with self.subTest(status=outcome.status):
+                fx = self.task()
+                failed = await fx.enter([fx.loop.wrong, "MINOR_FIX", self.write_then(outcome)], False)
+                self.assertIsNone(registered_dispatch(failed))
+                self.assertTrue(failed.rounds[-1].failure_key)
+                self.assertEqual(failed.repairs_used, 1)  # charged, never refunded
+                fail_and_retry(fx.store)
+                fx.store.release_run_execution("run", fx.store.claim_run_execution("run"))
+                done = await fx.scheduled([fx.loop.right, "PASS"])
+                self.assertEqual(done.rounds[0], failed.rounds[0])
+                self.assertFalse(done.unresolved)
+                fx.assert_merged_once()
+
+    async def test_retry_and_handback_give_up_on_a_repair_without_a_result(self):
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                fx = self.task()
+                await self.stop_in(fx, fx.loop.wrong, "MINOR_FIX", self.write_then(Crash()))
+                state = await fx.scheduled([], False)
+                self.assertTrue(registered_dispatch(state))  # a restart alone still settles nothing
+                self.go_on(fx, manual)
+                done = await fx.scheduled(["PASS"] if manual else [fx.loop.right, "PASS"])
+                self.assertEqual(done.rounds[0].failure_key, "retried")
+                self.assertFalse(done.unresolved)
+                self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+
+    async def test_paused_repair_continues_the_same_round(self):
+        fx = self.task()
+        await self.stop_in(fx, fx.loop.wrong, "MINOR_FIX", self.write_then(asyncio.CancelledError()))
+        draft = Path(fx.store.get_task("run", "T1")["worktree_path"]) / fx.loop.path
+        pause_and_resume(fx.store)
+        done = await fx.scheduled([fx.loop.right, "PASS"])
+        self.assertEqual(draft.read_text(), "half written")
+        self.assertEqual((done.repairs_used, [a.attempt for a in done.rounds[0].attempts]), (1, [1, 2]))
+        fx.assert_merged_once()
+
+    async def test_restored_balance_is_tried_once_after_an_approval(self):
+        fx = self.task()
+        await fx.scheduled([lambda *_: EXHAUSTED], False)
+        call = fx.case.events("role_invoked")[-1]
+        decision, = fx.store.list_open_decisions("run")
+        self.assertTrue(fx.case.engine._provider_is_billing_exhausted(call["provider"]))
+        fx.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        self.assertFalse(fx.case.engine._provider_is_billing_exhausted(call["provider"]))
+        await fx.scheduled([fx.loop.right, "PASS"])
+        fx.assert_merged_once()
+        # A later run in this project starts with a new executor, which also lifts the mark.
+        fx.store.trigger_provider_cooldown(call["provider"], [60], "empty", quota_kind="billing_exhausted")
+        fx.store.release_run_execution("run", fx.store.claim_run_execution("run"))
+        self.assertFalse(fx.case.engine._provider_is_billing_exhausted(call["provider"]))
+
+
+class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def milestone(self, initial="broken"):
+        loop = milestones.MilestoneLoopTests()
+        loop.enterContext = self.enterContext
+        loop.prepare(initial)
+        self.loop, self.store = loop, loop.store
+        loop.case.cli.side_effect = loop.pass_remaining
+        loop.writes = ["fixed preset"]
+        return loop
+
+    async def finish(self, success=True):
+        result = await self.loop.execute()
+        self.assertEqual(result, success, [e["message"] for e in self.store.get_events("run", limit=-1)
+                                           if e["kind"] == "milestone_blocked"])
+        return self.store.get_repair_state(self.loop.node)
+
+    def writer(self, act):
+        """Let ``act`` answer the next writer. Every other call keeps its scripted reply."""
+        reply = self.loop.case.cli.side_effect
+
+        def respond(*args, **kw):
+            if self.loop.case.events("role_invoked")[-1]["role"] != "critical_executor":
+                return reply(*args, **kw)
+            self.loop.case.cli.side_effect = reply
+            return act(reply, *args, **kw)
+        self.loop.case.cli.side_effect = respond
+
+    def go_on(self, manual):
+        if not manual:
+            return fail_and_retry(self.store)
+        hand_back(self.loop.case, self.loop.git, FILE, "fixed by owner\n")
+
+    async def test_failed_gate_repair_can_be_retried(self):
+        self.milestone("bad")
+        self.writer(lambda reply, *a, **kw: CRASHED)
+        self.assertTrue(registered_dispatch(await self.finish(False)))
+        fail_and_retry(self.store)
+        done = await self.finish()
+        self.assertEqual([bool(r.failure_key) for r in done.rounds], [True, False])
+        self.assertEqual(self.loop.git("show", "dev:" + FILE).strip(), "fixed preset")
+
+    async def test_gate_repair_goes_on_in_its_round_after_an_approved_quota_stop(self):
+        self.milestone("bad")
+        self.writer(lambda reply, *a, **kw: EXHAUSTED)
+        await self.finish(False)
+        decision, = self.store.list_open_decisions("run")
+        self.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        done = await self.finish()
+        self.assertEqual((len(done.rounds), done.repairs_used), (1, 1))
+
+    async def test_retry_and_handback_give_up_on_a_milestone_repair_without_a_result(self):
+        for initial, manual in (("bad", False), ("broken", False), ("broken", True)):
+            with self.subTest(initial=initial, manual=manual):
+                loop = self.milestone(initial)
+                if initial == "broken":
+                    loop.case.cli.side_effect = lambda *a, **kw: (
+                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+
+                def die(reply, *args, **kw):
+                    raise Crash()
+                self.writer(die)
+                with self.assertRaises(Crash):
+                    await loop.execute()
+                before = await self.finish(False)
+                self.go_on(manual)
+                done = await self.finish()
+                self.assertEqual((before.rounds[0].failure_key, done.rounds[0].failure_key), (None, "retried"))
+                self.assertFalse(done.unresolved)
+
+    async def test_retry_and_handback_keep_a_repair_that_was_integrated_before_the_engine_died(self):
+        from vibebaton import engine
+        suite = engine.run_gate_suite
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                loop = self.milestone()
+                loop.case.cli.side_effect = loop.respond
+
+                async def die(*args, **kw):
+                    if loop.calls == ["review", "medium"]:
+                        raise Crash()
+                    return await suite(*args, **kw)
+                with patch("vibebaton.engine.run_gate_suite", side_effect=die):
+                    with self.assertRaises(Crash):
+                        await loop.execute()
+                self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                self.go_on(manual)
+                head = loop.git("rev-parse", "ms")
+                loop.case.cli.side_effect = loop.pass_remaining
+                done = await self.finish()  # its gates and its review are due, not another repair
+                self.assertEqual([e["purpose"] for e in loop.case.events("role_invoked")],
+                                 ["milestone_review", "milestone_repair", "milestone_review"])
+                self.assertEqual((len(done.rounds), done.candidate.candidate_sha), (1, head))
+                self.assertIn("H2", {r.id for r in done.reviews[-1].review.request.evidence})
+                self.assertFalse(done.unresolved)
+
+    async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
+        for initial in ("broken", "bad"):
+            with self.subTest(initial=initial):
+                loop = self.milestone(initial)
+                if initial == "broken":
+                    loop.case.cli.side_effect = lambda *a, **kw: (
+                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+
+                def pause(reply, *args, **kw):
+                    self.store.pause_run("run")
+                    return reply(*args, **kw)
+                self.writer(pause)
+                token = self.store.claim_run_execution("run")
+                with self.assertRaises(RunLimitPause):
+                    await loop.execute()
+                self.store.release_run_execution("run", token)
+                self.assertEqual(loop.git("show", "ms:" + FILE).strip(), "fixed preset")
+                self.assertEqual(len(loop.case.events("gate_receipt")), 2 if initial == "broken" else 1)
+                self.store.resume_run("run")
+                done = await self.finish()
+                self.assertEqual(loop.calls.count("medium"), 1)  # the paid write is not repeated
+                self.assertEqual((len(done.rounds), done.repairs_used), (1, 1))
+
+    async def test_paused_heal_goes_on_after_its_gate_failed(self):
+        loop = self.milestone()
+        loop.case.cli.side_effect = lambda *a, **kw: (
+            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+        loop.writes = ["bad preset", "fixed preset"]
+        log = self.store.log_event
+
+        def pause_after_failure(run, kind, *args, **kw):
+            log(run, kind, *args, **kw)
+            if kind == "repair_scope_checked" and kw["payload"]["result"] == "gate_failed":
+                self.store.pause_run("run")
+        with patch.object(self.store, "log_event", side_effect=pause_after_failure):
+            with self.assertRaises(RunLimitPause):
+                await loop.execute()
+        self.store.resume_run("run")
+        done = await self.finish()
+        self.assertEqual((len(done.rounds), done.repairs_used, loop.writes), (1, 2, []))
+
+
+class QuotaSignalTests(unittest.TestCase):
+    def test_a_per_minute_quota_with_a_retry_delay_is_a_cooldown(self):
+        text = "You exceeded your current quota, please check your plan and billing details. Please retry in 36.5s."
+        structured = json.dumps({"error": {"code": 429, "message": text, "status": "RESOURCE_EXHAUSTED"}})
+        for signal in (text, structured):
+            info = parse_quota_signal("gemini_http", provider_type="http", stderr=signal, http_status=429)
+            self.assertEqual((info.quota_kind, info.retry_after_sec), ("window_cooldown", 36.5))
+        for signal, status in ((text.partition(" Please retry")[0], 429), ("Insufficient Balance, retry in 5s", None),
+                               (text, 402)):
+            info = parse_quota_signal("gemini_http", provider_type="http", stderr=signal, http_status=status)
+            self.assertEqual(info.quota_kind, "billing_exhausted")
+
+
+if __name__ == "__main__":
+    unittest.main()

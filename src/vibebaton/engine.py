@@ -1657,9 +1657,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if task_id and milestone_id:
                     self._record_candidate_writer(run_id, "milestone", milestone_id, key, source, False,
                                                   candidate_sha=sha)
+            started = time.monotonic()
             if marked:
                 self._phase_calls[released] = run_id
-                started = time.monotonic()
             split_parts = review_call.parts if review_call else None
             try:
                 res = await invoke_with_receipt(
@@ -1686,7 +1686,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     **({} if active_provider.type == "http" or split_parts else {"live_file": live_file}),
                 )
             except (Exception, asyncio.CancelledError) as exc:
-                if marked:
+                if marked or metadata:
                     # A lost response does not prove the provider never started. Close its reservation.
                     self.store.log_event(
                         run_id, "role_completed", actor=f"{role_name}:{active_model}",
@@ -1939,7 +1939,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         seats.remove(spec)
                         seats.insert(0, spec)
                     continue
-                if done.get("login_approved"):
+                if done.get("login_approved") or done.get("failure_kind") in rr.CUT_SHORT:
                     continue
                 if done["status"] == "auth_failed":
                     last_auth = seat[0]
@@ -3711,16 +3711,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         obligation = handoff_task(events, spec.id) if repair_v1 else None
         incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
         cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
+        fresh = rr.latest_restart(events, task_key, cycle) if repair_v1 else 0
         if stored and cycle > stored.cycle and not obligation:
             retry = next(event for event in events if event["id"] == cycle)
             incoming = evidence._payload(retry).get("separation_redo") is True
-        if obligation:
+        if obligation and fresh == cycle:
             branch_name += "-handoff-" + str(obligation["retry_event_id"])
             worktree_dir = worktree_dir.with_name(f"handoff-{spec.id.lower()}-{obligation['retry_event_id']}")
-        elif cycle:
-            # Retain the previous checkout, including any rejected worker's unsealed draft.
-            branch_name += "-retry-" + str(cycle)
-            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(cycle))
+        elif fresh:
+            # Retain the previous checkout, including any rejected or interrupted worker's unsealed draft.
+            branch_name += "-retry-" + str(fresh)
+            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(fresh))
         restart = bool(prepared or stored and not incoming)
         if repair_v1 and not restart:
             original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
@@ -3808,7 +3809,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     actor=current_role, allowed_paths=allowed_paths)
             phase = repair_v1 and self.store.unattended_snapshot(run_id) is not None
             parked = next((e for e in reversed(events) if e["kind"] in ("phase_task_sealed", "phase_task_heal")
-                           and e["task_id"] == spec.id and e["id"] > cycle), None) if repair_v1 else None
+                           and e["task_id"] == spec.id and e["id"] > fresh), None) if repair_v1 else None
             writer_returned = resume_writer = False
             if parked and parked["kind"] == "phase_task_sealed":
                 state = rr.decode_state(parked["payload_json"])
@@ -3847,7 +3848,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 elif obligation:
                     if stored:
                         git_ops.check_candidate_ref(self.repo_path, stored.candidate)
-                        if stored.merge_intent or rr.registered_dispatch(stored):
+                        if stored.merge_intent:
                             raise RepairStopped("unsettled_handoff_input")
                     if obligation["group"] == rr.HandoffGroup.VERIFY:
                         key = hashlib.sha256(f"{run_id}/{spec.id}/{obligation['retry_event_id']}/{sha}".encode()).hexdigest()
@@ -3871,7 +3872,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     calls = set()
                     completed_input = False
                     for event in events:
-                        if event["task_id"] != spec.id or event["kind"] not in ("role_invoked", "role_completed"):
+                        # Earlier calls belong to a checkout this one never touches.
+                        if (event["task_id"] != spec.id or event["id"] <= fresh
+                                or event["kind"] not in ("role_invoked", "role_completed")):
                             continue
                         payload = evidence._payload(event)
                         if payload.get("purpose") != "task_execute":
@@ -3880,7 +3883,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                             calls.add(payload.get("call_id"))
                         else:
                             calls.discard(payload.get("call_id"))
-                            if event["id"] > cycle and payload.get("status") == "ok":
+                            if payload.get("status") == "ok":
                                 completed_input = True
                     if calls or completed_input:
                         raise RepairStopped("unconfirmed_task_dispatch")
@@ -4759,6 +4762,20 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     run_id, "worktree_cleanup_warning", task_id=spec.id,
                     message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
                 )
+
+    def _settle_retried_repair(self, state: rr.NodeState) -> rr.NodeState:
+        """Close a repair without a usable result once its node is explicitly retried or handed back."""
+        node = state.node
+        mid = (node.target_id if node.node_kind == "milestone"
+               else self.store.get_task(node.run_id, node.target_id)["milestone_id"])
+        return self.store.get_repair_state(node) if self.store.finish_failed_repair(state, mid) else state
+
+    async def _review_retried_task(self, state: rr.NodeState, finish: dict[str, Any]) -> bool:
+        """A retry of a task whose review never finished keeps its commit and renews the gates and the review."""
+        spec, workdir = finish["spec"], finish["workdir"]
+        gates = await self.validate_candidate(state.candidate, workdir)
+        state, sample = self._queue_returned_review(state, state.candidate, spec, workdir, gates)
+        return await self._finish_v1_task(state, gates, **finish, resume=sample)
 
     def _save_task_commit_patch(
         self,

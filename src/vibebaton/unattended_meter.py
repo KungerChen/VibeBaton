@@ -83,7 +83,7 @@ def unchanged_attempts(events, history, state, item, not_started) -> list[dict[s
             continue
         data = json.loads(event["payload_json"])
         if kind == "repair_routing":
-            if data.get("phase") != "result" or data.get("reason") != "verified_unchanged":
+            if data.get("phase") != "result" or not data.get("unchanged") and data.get("reason") != "verified_unchanged":
                 continue
         if key := data.get("call_id"):
             index = completed if kind == "role_completed" else receipts
@@ -100,7 +100,16 @@ def unchanged_attempts(events, history, state, item, not_started) -> list[dict[s
                 or call.get("round") != item.round or call.get("review_id") != item.trigger_review_id):
             break
         proof, result = receipts.get(call["call_id"]), completed.get(call["call_id"])
-        if not proof or not result or not call.items() <= result.items():
+        if not result or not call.items() <= result.items():
+            return []
+        if state.node.node_kind == "task" and result.get("failure_kind") == "interrupted":
+            # Cancelled by a pause. The next attempt gets the sealed input in a checkout of its own.
+            executed = True
+            calls.append(call)
+            continue
+        if not proof and not item.issue_ids:
+            proof = result  # restoring the checkout proves that an ordinary fix left nothing behind
+        if not proof:
             return []
         status = proof["status"]
         failure = result.get("failure_kind")

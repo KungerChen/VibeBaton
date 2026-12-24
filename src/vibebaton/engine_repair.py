@@ -405,9 +405,9 @@ class RepairMixin:
                  and confirmed.get("allow_repair_effort_step_up") is True)
         return allow, shown
 
-    def _check_repair_control(self, run_id: str, *, settling: bool = False) -> None:
+    def _check_repair_control(self, run_id: str, *, settling: bool | str = False) -> None:
         if (settling and self.store.get_run(run_id)["status"] == _engine.RunStatus.PAUSED
-                and not self.store.is_stop_requested(run_id) and self._phase_stopped(run_id)):
+                and not self.store.is_stop_requested(run_id) and (settling == "merge" or self._phase_stopped(run_id))):
             return
         self._check_dispatch_pause(run_id)
         if self.store.get_run(run_id)["status"] not in (_engine.RunStatus.PENDING, _engine.RunStatus.PLANNING, _engine.RunStatus.RUNNING):
@@ -655,7 +655,7 @@ class RepairMixin:
 
     def _paused_repair_calls(self, state, item, events, history) -> list:
         """Take only the settled, proven unchanged suffix of a registered repair."""
-        if not item or not self.store.unattended_snapshot(state.node.run_id):
+        if not item:
             return []
         calls = unchanged_attempts(events, history, state, item, _engine._REPAIR_NOT_STARTED)
         return [_engine.rr.RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
@@ -668,7 +668,7 @@ class RepairMixin:
         """Preview just the current increment. Preserve the delivery base for full re-review."""
         node = active.node
         async with self._merge_lock:
-            self._check_repair_control(node.run_id, settling=True)
+            self._check_repair_control(node.run_id, settling="merge")  # a finished write outlives any pause
             local = (output if output.base_sha == before else
                      replace(output, candidate_id=uuid.uuid4().hex, base_sha=before))
             if active.current_rounds:
@@ -914,6 +914,7 @@ class RepairMixin:
                     delta = replace(delta, candidate=integrated)
                     if _engine.git_ops.collect_repair_delta(workdir, scope.baseline, integrated) != delta:
                         raise _engine.RepairStopped("changed_integration")
+                    self._check_repair_control(rid, settling=True)
                 current = delta.candidate
                 try:
                     gates = await self.validate_candidate(current, workdir, require_receipts=bool(
@@ -924,8 +925,7 @@ class RepairMixin:
                     used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
                     parked = {}
                     # Another call may settle the last slot during any wait before the next dispatch.
-                    if (task_id and not exc.suite.environment_error and used < limit
-                            and (self.store.unattended_snapshot(rid) or self._waiting_sibling(rid, task_id))):
+                    if task_id and not exc.suite.environment_error and used < limit:
                         _engine.git_ops.seal_candidate_ref(self.repo_path, current)
                         parked = dict(heal_revision=state.revision, attempts=[asdict(a) for a in attempts],
                                       reason=str(exc))
@@ -1131,7 +1131,7 @@ class RepairMixin:
                   and data.get("attempt", 0) <= call.offset):
                 if data.get("call_id") in voided:
                     continue
-                if call.quota_resume and data["status"] == "rate_limited":
+                if call.quota_resume and (data["status"] == "rate_limited" or data.get("failure_kind") == "interrupted"):
                     continue
                 if data["status"] != "ok":
                     failed.add(_engine.rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"]))
@@ -1433,6 +1433,7 @@ class RepairMixin:
                         refund()
                     reason = status if status in _engine._REPAIR_NOT_STARTED and not call.unchanged else "unknown_write"
                     raise _engine.RepairStopped(reason)
+                details["unchanged"] = True
                 if self.store.unattended_snapshot(rid):
                     reason = "verified_unchanged"
                 if status in ("auth_failed", "rate_limited"):

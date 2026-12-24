@@ -49,7 +49,6 @@ _GO_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|s|m|h)")
 _GOOGLE_RETRY_DELAY_RE = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', re.IGNORECASE)
 _BILLING_EXHAUSTION_RE = re.compile(
     r"(?:\binsufficient_quota\b"
-    r"|exceeded your current quota"
     r"|\binsufficient[ _]+balance\b"
     r"|credit balance is too low"
     r"|\bspend_control_reached\b"
@@ -354,7 +353,11 @@ def has_billing_exhaustion_signal(text: str, http_status: int | None = None) -> 
     if _BILLING_EXHAUSTION_RE.search(text):
         return True
     events = list(_iter_json_objects(text))
-    return _billing_reason_from_events(events) is not None
+    if _billing_reason_from_events(events) is not None:
+        return True
+    # Google 对按分钟的限额也用这句话。给了重试秒数的是冷却，不是欠费。
+    return "exceeded your current quota" in text.lower() and not (
+        parse_google_retry_delay_seconds(text) or parse_relative_duration_seconds(text))
 
 
 def _is_reliable_provider(
