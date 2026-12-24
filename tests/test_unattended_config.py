@@ -99,7 +99,7 @@ class UnattendedConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(snapshot, approval_policy=replace(snapshot.approval_policy, gates=()))
         for patch in (
-            {"metering_version": True}, {"metering_version": 2}, {"auto_apply": False},
+            {"metering_version": True}, {"metering_version": 3}, {"auto_apply": False},
             {"pause_after_plan": 1}, {"approval_policy": {**payload["approval_policy"], "gates": []}},
             {"limits": {}}, {"limits": {**payload["limits"], "max_reworks": -1}},
             {"warning": {**payload["warning"], "max_reported_cost_usd": float("nan")}},

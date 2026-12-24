@@ -697,8 +697,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.events(rid, "milestone_fix_round")), 2 if gate else 1)
         self.assertEqual(len(self.events(rid, "milestone_fix_applied")), 2 if gate else 1)
         usage = self.state(rid)["usage"]
-        # The first logical write of this milestone is free, including its cooldown retry.
-        self.assertEqual((usage["invocations"], usage["reworks"]), (7 if auth_failed else 6, 1 if gate else 0))
+        # Each logical write counts once. Its cooldown retry does not add another.
+        self.assertEqual((usage["invocations"], usage["reworks"]), (7 if auth_failed else 6, 2 if gate else 1))
 
     async def test_mechanical_fix_resumes_cooling_writer(self):
         await self._cooling_mechanical_fix()
@@ -766,7 +766,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                          [False, True])
         self.assertEqual(self.events(rid, "role_completed")[-1]["purpose"], "milestone_review")
         usage = self.state(rid)["usage"]
-        self.assertEqual((usage["invocations"], usage["reworks"]), (5, 0))
+        self.assertEqual((usage["invocations"], usage["reworks"]), (5, 1))
 
     async def test_human_amendment_resumes_cooling_writer(self):
         await self._cooling_amendment(human=True)
@@ -900,7 +900,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_repair_state(NodeKey(rid, "milestone", "M1")).repairs_used, 1 + prior_gate)
         self.assertEqual(self.events(rid, "role_completed")[-1]["purpose"], "milestone_review")
         usage = self.state(rid)["usage"]
-        self.assertEqual((usage["invocations"], usage["reworks"]), (limit + 2, int(prior_gate)))
+        self.assertEqual((usage["invocations"], usage["reworks"]), (limit + 2, 1 + int(prior_gate)))
 
     async def test_milestone_fix_and_review_settle_once_across_stops(self):
         self.plan["milestones"][0]["tasks"][0]["reviewer_role"] = None

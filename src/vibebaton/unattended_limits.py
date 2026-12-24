@@ -57,7 +57,7 @@ def is_first_run(runs: Mapping[str, Run], parent_run_id: str | None = None) -> b
     return parent_run_id is None and not any(r.parent_run_id is None for r in runs.values())
 
 
-def _reworks(events: list[Event], calls: list[Event]) -> int | None:
+def _reworks(events: list[Event], calls: list[Event], version: int = 2) -> int | None:
     """按退回后的逻辑写入轮次计数，独立于 v1 的节点修复额度。"""
     from .report import _parse_json_payload, _REPAIR_PURPOSES
 
@@ -103,7 +103,8 @@ def _reworks(events: list[Event], calls: list[Event]) -> int | None:
         return None
     rounds = {(key, heal) for cid, (key, heal) in writes.items()
               if cid not in void_calls and key not in void_rounds}
-    free = {key[:3] for key, _ in rounds} - manual
+    # 里程碑没有首次执行，除了第 0 轮挂账，第一次写入就是返修。计量版本 1 的运行照旧不计这一次。
+    free = {key[:3] for key, _ in rounds if version == 1 or key[0] == "task" or key[3] == 0} - manual
     return len(rounds) - len(free)
 
 
@@ -123,7 +124,7 @@ def _chain(runs: Mapping[str, Run], run_id: str) -> list[Run]:
         run_id = run.parent_run_id
 
 
-def lineage_usage(chain: Sequence[Run], *, settled: list[Event] | None = None) -> Usage:
+def lineage_usage(chain: Sequence[Run], *, settled: list[Event] | None = None, version: int = 2) -> Usage:
     """已由 get_run_lineage_chain 取齐祖先时，直接累计各运行的事件。"""
     # report 依赖 db，事务内计量时延迟导入以避免循环依赖。
     from .report import _meter_usage
@@ -142,7 +143,7 @@ def lineage_usage(chain: Sequence[Run], *, settled: list[Event] | None = None) -
         receipts = meter["completed"]
         completed += receipts
         reported += receipts - meter["unreported_cost_invocations"]
-        count = _reworks(events, calls)
+        count = _reworks(events, calls, version)
         if count is not None:
             reworks.append(count)
     return Usage(invocations, seconds / 60, cost if reported else None,
