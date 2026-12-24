@@ -181,6 +181,9 @@ def execute(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, plan_i
 
 async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
     """在 _execute_run_claimed 取得运行锁后、清理接管目录前调用，异常沿用原引擎暂停和失败路径。"""
+    from .engine import _RepairersLimited
+    from .engine_repair import _ReviewWaiting
+
     store = engine.store
     events = store.get_events(run_id, limit=-1)
     event = pending_event(events)
@@ -198,7 +201,15 @@ async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
         _require(all(job.get(k) == v for k, v in current.items()), "修复授权或计划已变动，请重新核实。")
         store._log_event_in_conn(conn, run_id, STARTED, milestone_id=mid,
                                  payload=dict(plan_id=job["plan_id"]))
-    await _repair(engine, state, job, events)
+    try:
+        await _repair(engine, state, job, events)
+    except _RepairersLimited as exc:
+        # 目录由本次受理建立，里面只多了模型没写完的内容。批准后按普通重试重新返修这个里程碑。
+        handoff.cleanup_takeover_worktrees(store, engine.repo_path, engine.cfg, run_id, refuse_dirty=False)
+        await engine._request_human_decision(
+            run_id, mid, str(exc).removesuffix("未写完的修改留在原目录。"),
+            candidate_sha=state.candidate.candidate_sha, reason="unfinished_write")
+        raise _ReviewWaiting from exc
 
 
 async def _check(engine, state, job, root, candidate, *, reproduce=False):

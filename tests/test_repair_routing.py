@@ -11,7 +11,7 @@ from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton import review_repair as rr
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
-from vibebaton.engine import RepairStopped, _NodeModelReassigned
+from vibebaton.engine import RepairStopped, _NodeModelReassigned, _ProviderQuotaExhausted
 from vibebaton.model_catalog import ModelCatalogEntry
 from vibebaton.panel_ranking import normalize_model_name
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, RunStatus, TaskSpec, VerdictKind
@@ -1022,13 +1022,32 @@ class RepairDispatchTests(EngineHarness):
                     self.assertLessEqual(len(waits), 4)
                     self.store.reset_provider_backoff(name)
 
-                with patch.object(self.engine, "_wait_provider_cooldown", expire), self.assertRaises(RepairStopped):
+                with patch.object(self.engine, "_wait_provider_cooldown", expire), self.assertRaises(
+                        _ProviderQuotaExhausted):
                     await self.invoke(unchanged=lambda: True)
                 self.assertEqual(len(waits), 4 if kind == "window_cooldown" else 0)
                 self.assertEqual(len(self.events("role_invoked")), len(waits) + 1)
                 self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 1)
                 self.assertFalse(self.events("task_step_up"))
                 self.store.reset_provider_backoff(WORKER.provider)
+
+    async def test_quota_question_names_only_limited_models(self):
+        self.start()
+        self.cli.return_value = CLIResult("rate_limited", 1, "", "", 1, [], retry_after_sec=1)
+
+        def limit_is_over():
+            self.store.reset_provider_backoff(WORKER.provider)
+            return True
+        with self.assertRaisesRegex(_ProviderQuotaExhausted, f"{WORKER.model} 限流，已到恢复时间"):
+            await self.invoke(unchanged=limit_is_over)
+
+        self.cfg.roles[WORKER.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+        self.start()
+        self.cli.return_value = CLIResult("auth_failed", 1, "", "", 1, [])
+        self.store.trigger_provider_cooldown(BACKUP.provider, [90_000], "limit", explicit_wait_sec=90_000)
+        with self.assertRaisesRegex(_ProviderQuotaExhausted, f"{BACKUP.model} 限流，预计") as stopped:
+            await self.invoke(unchanged=lambda: True)
+        self.assertNotIn(WORKER.model + " ", str(stopped.exception))
 
     async def test_waiting_approval_preempts_route(self):
         self.start()

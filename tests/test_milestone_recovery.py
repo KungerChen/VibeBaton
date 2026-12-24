@@ -229,6 +229,37 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         self.assertEqual(len(self.case.events("gate_started")), 1)
         self.assertEqual(len(self.case.events("milestone_passed")), 1)
 
+    async def test_quota_runs_out(self):
+        """额度在隔离修复中途用完：停在里程碑上等人，批准后回到普通返修，不留下没写完的目录。"""
+        for name in self.case.git:
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.enterContext(patch.object(self.engine.config_loader, "reload", return_value=self.cfg))
+        self.approve()
+        self.fail_milestone(self.store)
+        recovery.execute(*self.args, recovery.preview(*self.args)["plan_id"])
+        roots = []
+
+        def limited(*args, **kwargs):
+            roots.append(Path(kwargs["workdir"]))
+            (roots[0] / TEST).write_text("half written")
+            return CLIResult("rate_limited", 1, "", "usage limit reached", 0, [], retry_after_sec=90_000)
+
+        self.case.cli.side_effect = limited
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        decision, = self.store.list_open_decisions("run")
+        self.assertEqual((decision["decision_kind"], decision["milestone_id"]), ("general", "M1"))
+        self.assertIn("限流", self.store.get_run("run")["human_prompt"])
+        self.assertFalse(roots[0].exists())
+
+        self.store.reset_provider_backoff(self.cfg.roles["critical_executor"].provider)
+        self.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        decision, = self.store.list_open_decisions("run")  # a new round confirms its paths again
+        self.assertEqual((decision["decision_kind"], decision["milestone_id"]), ("milestone_amendment", "M1"))
+        self.assertEqual(len(roots), 1)
+        self.assertFalse(self.case.events("run_exception"))
+
     def test_refusals(self):
         for operation in (None, "create"):
             if operation:

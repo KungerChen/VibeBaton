@@ -1112,12 +1112,17 @@ class StateStore:
             return None
         return VoidCredential(node, state.cycle, item.round, first, done[next(reversed(calls))])
 
-    def finish_failed_repair(self, expected: NodeState, mid: str, evidence: dict[str, Any]) -> bool:
-        """Close a rejected, completed output without refunding it or accepting its files."""
+    def finish_failed_repair(self, expected: NodeState, mid: str, evidence: dict[str, Any] | None = None) -> bool:
+        """Close a failed or rejected output without refunding it or accepting its files.
+
+        Without evidence it gives up on a call that left no result. Only an explicit retry of the node may do that.
+        """
         node = expected.node
         tid = node.target_id if node.node_kind == "task" else None
         item = registered_dispatch(expected)
-        if (not item or expected.merge_intent or evidence.get("result") not in ("blocked", "rejected", "gate_failed")
+        retried = evidence is None
+        if not item or expected.merge_intent or not retried and (
+                evidence.get("result") not in ("blocked", "rejected", "gate_failed")
                 or evidence.get("baseline", {}).get("candidate") != asdict(item.input_candidate)
                 or evidence.get("baseline", {}).get("round") != item.round
                 or evidence.get("node_kind") != node.node_kind or evidence.get("target_id") != node.target_id
@@ -1127,14 +1132,23 @@ class StateStore:
                 or not re.fullmatch("[0-9a-f]{64}", evidence.get("details_digest", ""))):
             return False
         with self._write_transaction() as conn:
-            if (self._repair_state(conn, node) != expected or self._cycle_superseded(conn, expected.candidate)
+            if (self._repair_state(conn, node) != expected or self._cycle_superseded(conn, expected.candidate) != retried
                     or self._repair_contract(conn, node.run_id) != Contract.V1):
                 return False
-            root = run_directory(Path(self._find_run_row(conn, node.run_id)["repo_path"]), node.run_id)
-            path = root / (evidence["evidence_key"] + ".json")
-            if (path.resolve().parent != root.resolve() / "repair" or path.is_symlink() or not path.is_file()
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != evidence["details_digest"]):
-                return False
+            # What this round has already put on the milestone branch.
+            applied = None if tid else conn.execute(
+                "SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? AND kind='milestone_fix_applied' AND id > "
+                "(SELECT MAX(id) FROM events WHERE run_id=? AND milestone_id=? AND kind='repair_round_registered') "
+                "ORDER BY id DESC LIMIT 1", (node.run_id, mid) * 2).fetchone()
+            if retried:
+                evidence = dict(result="retried", evidence_key="retried", candidate=json.loads(applied[0])[
+                    "integrated_candidate"] if applied else asdict(expected.candidate))
+            else:
+                root = run_directory(Path(self._find_run_row(conn, node.run_id)["repo_path"]), node.run_id)
+                path = root / (evidence["evidence_key"] + ".json")
+                if (path.resolve().parent != root.resolve() / "repair" or path.is_symlink() or not path.is_file()
+                        or hashlib.sha256(path.read_bytes()).hexdigest() != evidence["details_digest"]):
+                    return False
             # Unknown or only partially paired calls remain in flight. A receipt is not
             # evidence of completion unless it belongs to the actual final writer.
             calls, done = {}, {}
@@ -1157,7 +1171,7 @@ class StateStore:
                     return False
                 else:
                     done[key] = data
-            if not calls or calls.keys() != done.keys() or done[next(reversed(calls))].get("status") != "ok":
+            if not calls or calls.keys() != done.keys() and not retried:
                 return False
             attempts = tuple(RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
                              for c in calls.values())
@@ -1166,11 +1180,9 @@ class StateStore:
             if node.node_kind == "milestone" and evidence["candidate"] != asdict(expected.candidate):
                 # A scoped integration can be committed in Git before its gate fails.
                 # Rebind only to the exact squash proved by the same integration receipt.
+                # After an explicit retry that repair is complete. It only lacks its gates and its review.
                 from . import git_ops
 
-                applied = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? "
-                                       "AND kind='milestone_fix_applied' ORDER BY id DESC LIMIT 1",
-                                       (node.run_id, mid)).fetchone()
                 row = json.loads(applied[0]) if applied else {}
                 if not row.get("scoped") or row.get("integrated_candidate") != evidence["candidate"]:
                     return False
@@ -1180,28 +1192,48 @@ class StateStore:
                 candidate = Candidate(**{**evidence["candidate"], "node": node})
                 repo = Path(self._find_run_row(conn, node.run_id)["repo_path"])
                 git_ops.check_candidate_ref(repo, candidate)
-                proof = git_ops.read_merge_facts(repo, intent)
+                proof = git_ops.read_merge_facts(repo, intent, allow_descendant=retried)  # a handback adds commits
                 if (not proof or raw != asdict(intent) or candidate.cycle != expected.cycle
                         or asdict(candidate) != row["integrated_candidate"] or candidate.tree_sha != intent.expected_tree
                         or candidate.candidate_sha != proof.result_sha or candidate.base_sha != item.input_candidate.base_sha
                         or row["source_candidate"] != asdict(source) or source.cycle != expected.cycle):
                     return False
-                failed = replace(failed, output_candidate=candidate)
-                state = replace(expected, candidate=candidate, pending=None, approval=None, gate_suite=None,
-                                superseded_candidates=(*expected.superseded_candidates, expected.candidate))
+                failed = replace(failed, output_candidate=candidate, failure_key=None if retried else failed.failure_key)
+                state = apply_round(expected, failed) if retried else replace(
+                    expected, candidate=candidate, pending=None, approval=None, gate_suite=None,
+                    superseded_candidates=(*expected.superseded_candidates, expected.candidate))
             state = replace(state, rounds=(*expected.rounds[:-1], failed), revision=expected.revision + 1)
             conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
                          "WHERE run_id=? AND node_kind=? AND target_id=?",
                          (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
-            self._log_event_in_conn(conn, node.run_id, "repair_scope_checked", task_id=tid,
-                                    milestone_id=mid, payload=evidence)
-            self._log_event_in_conn(conn, node.run_id, "repair_attempt_failed", task_id=tid, milestone_id=mid,
+            if not retried:
+                self._log_event_in_conn(conn, node.run_id, "repair_scope_checked", task_id=tid,
+                                        milestone_id=mid, payload=evidence)
+            kind = "repair_attempt_failed" if failed.failure_key else "repair_round_finished"
+            self._log_event_in_conn(conn, node.run_id, kind, task_id=tid, milestone_id=mid,
                                     payload=dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
                                                  round=item.round, call_id=next(reversed(calls)), revision=state.revision,
                                                  candidate_id=state.candidate.candidate_id, repairs_used=state.repairs_used,
                                                  input_candidate_id=item.input_candidate.candidate_id,
                                                  result=evidence["result"], evidence_key=failed.failure_key))
             return True
+
+    def reopen_integrated_repair(self, state: NodeState) -> NodeState:
+        """The gates failed on a repair that a retry had kept. Its issues need another repair on top of that commit."""
+        node = state.node
+        if not state.rounds or state.current_rounds:
+            return state
+        failed = replace(state, revision=state.revision + 1,
+                         rounds=(*state.rounds[:-1], replace(state.rounds[-1], failure_key="gate_failed")))
+        if not repair_trigger(failed):
+            return state
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale repair state")
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (failed.revision, json.dumps(asdict(failed)), node.run_id, node.node_kind, node.target_id))
+        return failed
 
     def void_unstarted_task(self, state: NodeState) -> bool:
         with self._write_transaction() as conn:
@@ -1597,13 +1629,10 @@ class StateStore:
                             or node_cycle(retries, node) != change.scope.event_id):
                         raise SchemaValidationError("Retry event does not open this node's cycle")
                     state = open_cycle(current, change)
-                    # 隔离修复先封存输出再交还。同一提交换周期时，审核的差异仍须从交还前的输入计算。
-                    retry = json.loads(stored["payload_json"])
+                    # 修复已完成但还没评审。换周期后，评审的差异仍须从修复前的输入计算。
                     last = current.current_rounds[-1] if current.current_rounds else None
-                    if (node.node_kind == "milestone" and retry.get("mode") == "handoff" and last
-                            and last.output_candidate == current.candidate
-                            and retry.get("baseline_sha") == last.input_candidate.candidate_sha
-                            and retry.get("handoff_sha") == current.candidate.candidate_sha == state.candidate.candidate_sha):
+                    if (last and last.output_candidate == current.candidate and not last.failure_key
+                            and all(r.review.request.candidate != current.candidate for r in current.current_reviews)):
                         state = replace(state, superseded_candidates=(*state.superseded_candidates, last.input_candidate))
                     kind = "repair_cycle_opened"
                     event.update(previous_cycle=current.cycle, retry_event_id=change.scope.event_id)
@@ -1665,8 +1694,7 @@ class StateStore:
 
     def _settle_exited_executor(self, conn: sqlite3.Connection, run_id: str, token: str) -> None:
         """仅收尾该执行者的未结算调用。没有未启动证据，保留预占的调用和返工。"""
-        if not read_snapshot(conn, run_id):
-            return
+        marked = read_snapshot(conn, run_id)
         executor_id = hashlib.sha256(token.encode()).hexdigest()
         pending = {}
         for event in conn.execute(
@@ -1677,7 +1705,8 @@ class StateStore:
             key = payload.get("call_id")
             if event["kind"] == "role_completed":
                 pending.pop(key, None)
-            elif key and payload.get("executor_id") == executor_id:
+            elif key and (payload.get("executor_id") == executor_id if marked else
+                          payload.get("purpose") not in ("diagnosis", "diagnosis_chat")):
                 pending[key] = event, payload
         for event, payload in pending.values():
             self._log_event_in_conn(
@@ -2093,8 +2122,14 @@ class StateStore:
                 self._require_final_delivery(conn, run_id, row["result_sha"])
             if row["status"] != RunStatus.PAUSED:
                 self._check_phase_limits(conn, run_id)
+            self._allow_exhausted_providers(conn)
             conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
         return token
+
+    @staticmethod
+    def _allow_exhausted_providers(conn: sqlite3.Connection) -> None:
+        """欠费标记会拦住调用，而只有调用成功才会清掉它。人工批准或引擎启动时放行一次，仍欠费会重新记录。"""
+        conn.execute("UPDATE provider_quotas SET quota_kind='', rate_limit_summary='' WHERE quota_kind='billing_exhausted'")
 
     def release_run_execution(self, run_id: str, token: str) -> None:
         with self._write_transaction() as conn:
@@ -3504,8 +3539,7 @@ class StateStore:
         run = self._find_run_row(conn, rid)
         # Only settle an admitted milestone writer on its internal branch.
         settling = (run and path == MergePath.INTERNAL and run["status"] == RunStatus.PAUSED
-                    and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id=?", (rid,)).fetchone()
-                    and self._phase_state(conn, rid).get("limit_pause"))
+                    and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id=?", (rid,)).fetchone())
         if (not run or run["archived_at"] is not None or self._cycle_superseded(conn, state.candidate)
                 or not settling and run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
@@ -3781,11 +3815,13 @@ class StateStore:
             if event["milestone_id"] != node.target_id or event["task_id"] or event["id"] <= state.cycle:
                 continue
             data = json.loads(event["payload_json"])
+            if decision and not scope and data.get("decision_kind") == decision:  # only unattended runs name it
+                scope = data.get("decision_id")
             if event["kind"] == "role_invoked" and bound.items() <= data.items() and data.get("attempt") == 1:
                 decision = data.get("decision_kind")
                 scope = data.get("scope_decision_id")
             elif decision == "gate" and event["kind"] == "milestone_gate_failed":
-                if bound == data:
+                if not data or bound == data:  # nor do attended runs bind this event
                     return None, "Milestone mechanical gate FAILED:\n" + event["message"]
                 break
             elif decision == "milestone_amendment" and scope and data.get("decision_id") == scope:
@@ -4407,17 +4443,27 @@ class StateStore:
 
         if decision != "approve":
             return payload
+        if source == "human":
+            self._allow_exhausted_providers(conn)
 
-        if (separation_action == "redo" and (task_id or milestone_id)) or (
-                waiting["decision_kind"] == "general" and read_snapshot(conn, run_id)
-                and self._opening_reason(conn, waiting) == "budget_exhausted"):
+        reason = waiting["decision_kind"] == "general" and self._opening_reason(conn, waiting)
+        if reason == "unfinished_write" and not task_id and (lost := conn.execute(
+                "SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? AND kind='milestone_fix_round' AND id > "
+                "(SELECT MAX(id) FROM events WHERE run_id=? AND kind IN ('run_created','failure_retried','milestone_fix_applied'))"
+                " ORDER BY id DESC LIMIT 1", (run_id, milestone_id, run_id)).fetchone()):
+            # The repair starts over, so the call that ran out of quota does not use up one of the two rounds.
+            self._log_event_in_conn(conn, run_id, "milestone_fix_round_voided", milestone_id=milestone_id,
+                                    payload=json.loads(lost[0]))
+        if (separation_action == "redo" or reason == "unfinished_write") and (task_id or milestone_id) or (
+                reason == "budget_exhausted" and read_snapshot(conn, run_id)):
             if task_id:
                 conn.execute("UPDATE tasks SET self_heal_count=0, review_reject_count=0, escalated=0, "
                              "current_role=assignee_role WHERE run_id=? AND id=?", (run_id, task_id))
             redo = separation_action == "redo"
             self._log_event_in_conn(
                 conn, run_id, "failure_retried", actor="human",
-                message="职责分离无解后人工选择重做" if redo else "Retry after repair budget approval",
+                message="职责分离无解后人工选择重做" if redo else
+                f"Retry after {'quota' if reason == 'unfinished_write' else 'repair budget'} approval",
                 payload={"source": "human", "decision_id": waiting["decision_id"],
                          **({"separation_redo": True} if redo else {}),
                          "task_ids": [task_id] if task_id else [], "milestone_ids": [] if task_id else [milestone_id]},

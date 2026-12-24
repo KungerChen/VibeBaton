@@ -368,8 +368,8 @@ class ReviewCalls(EngineHarness):
     async def test_inflight_and_empty_context_cannot_dispatch(self):
         with self.assertRaisesRegex(SchemaValidationError, "context"):
             await self.call(context_hash="")
-        self.cli.side_effect = asyncio.CancelledError()
-        with self.assertRaises(asyncio.CancelledError):
+        self.cli.side_effect = SystemExit()  # the engine dies. A pause settles the call instead.
+        with self.assertRaises(SystemExit):
             await self.call()
         with self.assertRaisesRegex(SchemaValidationError, "already dispatched"):
             await self.call()

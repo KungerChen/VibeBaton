@@ -223,7 +223,7 @@ class ReviewMixin:
             intent = ready.merge_intent
             if intent.target_before != before or (active and intent.expected_tree != original.tree_sha):
                 raise _engine.RepairStopped("merge_target_moved")
-            self._check_repair_control(rid, settling=path == _engine.rr.MergePath.INTERNAL)
+            self._check_repair_control(rid, settling=path == _engine.rr.MergePath.INTERNAL and "merge")
             if path == _engine.rr.MergePath.TASK and not state.review_required:
                 _engine.git_ops.seal_candidate_ref(self.repo_path, state.candidate)
             else:
@@ -249,14 +249,14 @@ class ReviewMixin:
 
     def _open_retry_cycle(self, state: _engine.rr.NodeState, cycle: int, *,
                           handback: _engine.rr.Candidate | None = None) -> _engine.rr.NodeState:
-        """Only a stored, targeted retry may rebind an unchanged sealed candidate."""
+        """Only a stored, targeted retry may rebind an unchanged sealed candidate. It ends any unfinished call."""
         if cycle == state.cycle:
             return state
         node = state.node
         events = self.store.get_events(node.run_id, limit=-1)
-        if (_engine.rr.node_cycle(events, node) != cycle or cycle <= state.cycle or state.merge_intent
-                or _engine.rr.registered_dispatch(state) or state.pending and state.pending.kind != "repair"):
+        if _engine.rr.node_cycle(events, node) != cycle or cycle <= state.cycle or state.merge_intent:
             raise _engine.RepairStopped("unsettled_retry")
+        state = self._settle_retried_repair(state)
         _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
         scope = _engine.rr.RetryScope.from_event(next(e for e in events if e["id"] == cycle))
         current = handback or replace(state.candidate, cycle=cycle, candidate_id=uuid.uuid4().hex)
@@ -426,7 +426,7 @@ class ReviewMixin:
         owned = (candidate,) if heal else _engine.registered_candidates(state)
         if not _engine.git_ops.candidate_checkout_owned(self.repo_path, worktree_dir, branch, owned):
             return stop("unowned_checkout", candidate_ref=ref)
-        if view.point == _engine.rr.RecoveryPoint.DISPATCH_REGISTERED and not (heal or cooldown):
+        if view.point == _engine.rr.RecoveryPoint.DISPATCH_REGISTERED and not (heal or cooldown or view.cycle_pending):
             if not self.store.void_unstarted_task(state):
                 return stop("dispatch_unconfirmed", candidate_ref=ref)
             view = self.store.read_recovery(node)
@@ -438,9 +438,9 @@ class ReviewMixin:
         if (_engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha
                 or _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch):
             return stop("existing_candidate", candidate_ref=ref)
+        self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
         if view.cycle_pending:
             state = self._open_retry_cycle(state, view.cycle)
-            self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
             view = self.store.read_recovery(node)
         finish = dict(spec=spec, workdir=worktree_dir, branch=branch, milestone_id=milestone_id,
                       target=milestone_branch, overrides=overrides, actor=actor, summary="",
@@ -480,6 +480,8 @@ class ReviewMixin:
                 ):
                     return stop("stale_review_dispatch")
                 return await self._finish_v1_task(state, gates, **finish, resume=sample)
+        if state.cycle and not (state.pending or state.current_rounds or state.current_reviews):
+            return await self._review_retried_task(state, finish)
         return stop("existing_candidate", candidate_ref=ref)
 
     async def _verify_handoff_task(
@@ -815,7 +817,7 @@ class ReviewMixin:
             dispatches = [_engine.evidence._payload(e) for e in subsequent if e["kind"] == "role_invoked"]
             failure = next((_engine.evidence._payload(e) for e in reversed(subsequent) if e["kind"] == "repair_scope_checked"
                             and _engine.evidence._payload(e).get("result") == "gate_failed"), None)
-            if dispatches or (failure and self.store.unattended_snapshot(rid)):
+            if dispatches or failure:
                 charge = next((p for p in reversed(dispatches) if p.get("self_heal")), None)
                 if ((dispatches and not charge) or any(p.get("purpose") != "milestone_repair" or p.get("round") != item.round
                         or p.get("candidate_id") != item.input_candidate.candidate_id or p.get("cycle") != state.cycle
@@ -917,6 +919,7 @@ class ReviewMixin:
         handback = retry if retry_id == cycle and retry.get("mode") == "handoff" else None
         if state:
             _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
+            state = self._settle_retried_repair(state)
             if state.merge_intent or _engine.rr.registered_dispatch(state):
                 async with self._merge_lock:
                     restored = await self._recover_milestone_merge(state, spec, workdir, source, branch, dev)
@@ -1014,9 +1017,7 @@ class ReviewMixin:
                 if not recovered:
                     raise _engine.RepairStopped("milestone_review_unconfirmed")
                 sample, gates = recovered
-            elif pending or (state.unresolved and not (
-                    handback and handback["handoff_sha"] == state.candidate.candidate_sha
-                    and not state.current_reviews)):
+            elif pending or state.unresolved and (state.current_rounds or state.current_reviews or not state.cycle):
                 raise _engine.RepairStopped("pending_milestone_review")
             else:
                 try:

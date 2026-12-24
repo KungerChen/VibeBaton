@@ -133,6 +133,27 @@ def node_cycle(events: Iterable[Mapping[str, Any]], node: NodeKey) -> int:
     return cycle
 
 
+# How the engine settles a call it cut short: a pause cancels it, a dead engine leaves it behind.
+CUT_SHORT = ("interrupted", "executor_exited")
+
+
+def latest_restart(events: Iterable[Mapping[str, Any]], node: NodeKey, cycle: int) -> int:
+    """The event after which this task starts over in its own checkout: a retry, or a writer cut short since.
+
+    A process that outlived its engine may still write to the old checkout, so that one is kept as it is.
+    A repair left behind by a dead engine is not repeated here. It waits for an explicit retry.
+    """
+    start = cycle
+    for event in events:
+        if event["kind"] == "role_completed" and event["id"] > cycle and event["task_id"] == node.target_id:
+            data = _event_payload(event)
+            if data.get("cycle") == cycle and (
+                    data.get("purpose") == "task_execute" and data.get("failure_kind") in CUT_SHORT
+                    or data.get("purpose") == "task_repair" and data.get("failure_kind") == "interrupted"):
+                start = event["id"]
+    return start
+
+
 @dataclass(frozen=True)
 class CycleOpening:
     """Explicit retry of one node. Only this node's per-cycle counters restart."""

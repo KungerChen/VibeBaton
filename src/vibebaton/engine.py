@@ -401,6 +401,7 @@ class StopRunTimeoutError(TimeoutError):
 
 class _ProviderQuotaExhausted(RuntimeError):
     def __init__(self, actor: str, result: CLIResult, *, reason: str = "") -> None:
+        self.actor = actor
         self.quota_kind = result.quota_kind
         detail = reason or result.quota_summary or result.failure_excerpt(300)
         prefix = (
@@ -468,6 +469,19 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
         self.category = category
         detail = result.failure_excerpt(300)
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
+
+
+class _RepairersLimited(_ProviderQuotaExhausted):
+    """No seat that may write this repair has quota left. The run waits, and an approval goes on with the repair."""
+
+    def __init__(self, seats: Mapping[str, str], *, unfinished: bool) -> None:
+        # The engine never continues an unverified draft. This reason makes the approval start a new cycle.
+        self.category = "unfinished_write" if unfinished else None
+        listed = "".join(f"{seat} {state}。" for seat, state in seats.items())
+        RuntimeError.__init__(self, (
+            f"返修写到一半时额度用完。{listed}恢复后批准，从上一个完成的版本重新返修。未写完的修改留在原目录。"
+            if unfinished else
+            f"可返修的模型均无可用额度。{listed}恢复后批准即可继续返修，已完成的内容不变。"))
 
 
 class _MalformedReviewVerdict(ReviewVerdict):
@@ -1127,7 +1141,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 continue
             kind = event["kind"]
             if kind == "waiting_human_decision":
-                decision_id = json.loads(event["payload_json"]).get("decision_id")
+                opened = json.loads(event["payload_json"]).get("decision_id")
+                if scope and opened != scope.decision_id:
+                    continue  # a quota stop may have been answered since
+                decision_id = opened
                 blocker_idx = idx
                 prior_reason = event["message"].strip()
             elif decision_id is None and kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
@@ -1235,6 +1252,34 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
     def _provider_is_billing_exhausted(self, provider: str) -> bool:
         row = self._provider_quota_row(provider)
         return bool(row and row.get("quota_kind") == "billing_exhausted")
+
+    def _quota_stop(
+        self, targets: Iterable[rr.RepairTarget], *, last: str = "", unfinished: bool = False,
+    ) -> _RepairersLimited | None:
+        """The wait for these writers, naming each model without quota and when it is expected back.
+
+        ``last`` is the provider whose limit ended the repair, even if that limit was short and is over by now.
+        """
+        seats = {}
+        for target in targets:
+            if self._provider_is_billing_exhausted(target.provider):
+                state = "余额用完"
+            elif left := self.store.get_provider_cooldown(target.provider):
+                state = f"限流，预计 {time.strftime('%m-%d %H:%M', time.localtime(time.time() + left))} 恢复"
+            elif target.provider == last:
+                state = "限流，已到恢复时间"
+            else:
+                continue
+            seats[f"{target.provider}:{target.model}"] = state
+        return _RepairersLimited(seats, unfinished=unfinished) if seats else None
+
+    @staticmethod
+    def _unchanged(check: Callable[[], object] | None) -> bool:
+        """The failed writer left nothing behind. A check that cannot tell counts as a change."""
+        try:
+            return bool(check and check())
+        except (GitError, SchemaValidationError):
+            return False
 
     def _reassigned_ready_node_model(
         self,
@@ -1666,9 +1711,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if task_id and milestone_id:
                     self._record_candidate_writer(run_id, "milestone", milestone_id, key, source, False,
                                                   candidate_sha=sha)
+            started = time.monotonic()
             if marked:
                 self._phase_calls[released] = run_id
-                started = time.monotonic()
             split_parts = review_call.parts if review_call else None
             try:
                 res = await invoke_with_receipt(
@@ -1695,7 +1740,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     **({} if active_provider.type == "http" or split_parts else {"live_file": live_file}),
                 )
             except (Exception, asyncio.CancelledError) as exc:
-                if marked:
+                if marked or metadata:
                     # A lost response does not prove the provider never started. Close its reservation.
                     self.store.log_event(
                         run_id, "role_completed", actor=f"{role_name}:{active_model}",
@@ -1948,7 +1993,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         seats.remove(spec)
                         seats.insert(0, spec)
                     continue
-                if done.get("login_approved"):
+                if done.get("login_approved") or done.get("failure_kind") in rr.CUT_SHORT:
                     continue
                 if done["status"] == "auth_failed":
                     last_auth = seat[0]
@@ -2273,7 +2318,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     correction=review_call.request.correction, provider=active_provider.name,
                     model=active_model, call_id=res.call_id, status=res.status)))
             if milestone_targets is not None and res.call_id:
-                if res.status != "ok" and self.store.unattended_snapshot(run_id):
+                if res.status not in ("ok", "rate_limited") and self.store.unattended_snapshot(run_id):
                     self._verify_milestone_attempt(run_id, milestone_id, res, workdir)
                 attempted_writers[rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)] = res
             if res.status == "auth_failed":
@@ -2289,6 +2334,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = record_cooldown(active_provider, active_model, res)
+                if milestone_targets is not None and not _ready_fallback_available() and not self._unchanged(
+                        lambda: git_ops.check_sealed_candidate(workdir, self.store.get_repair_state(
+                            NodeKey(run_id, "milestone", milestone_id)).candidate)):
+                    raise _ProviderQuotaExhausted(actor, res)  # no wait can continue a half-written checkout
                 if wait_for_review and not is_billing:
                     if rate_limit_attempts >= max_rate_limit_waits or wait_sec > cfg.policies.max_quota_sleep_sec:
                         raise _ProviderQuotaExhausted(actor, res)
@@ -3720,16 +3769,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         obligation = handoff_task(events, spec.id) if repair_v1 else None
         incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
         cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
+        fresh = rr.latest_restart(events, task_key, cycle) if repair_v1 else 0
         if stored and cycle > stored.cycle and not obligation:
             retry = next(event for event in events if event["id"] == cycle)
             incoming = evidence._payload(retry).get("separation_redo") is True
-        if obligation:
+        if obligation and fresh == cycle:
             branch_name += "-handoff-" + str(obligation["retry_event_id"])
             worktree_dir = worktree_dir.with_name(f"handoff-{spec.id.lower()}-{obligation['retry_event_id']}")
-        elif cycle:
-            # Retain the previous checkout, including any rejected worker's unsealed draft.
-            branch_name += "-retry-" + str(cycle)
-            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(cycle))
+        elif fresh:
+            # Retain the previous checkout, including any rejected or interrupted worker's unsealed draft.
+            branch_name += "-retry-" + str(fresh)
+            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(fresh))
         restart = bool(prepared or stored and not incoming)
         if repair_v1 and not restart:
             original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
@@ -3817,7 +3867,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     actor=current_role, allowed_paths=allowed_paths)
             phase = repair_v1 and self.store.unattended_snapshot(run_id) is not None
             parked = next((e for e in reversed(events) if e["kind"] in ("phase_task_sealed", "phase_task_heal")
-                           and e["task_id"] == spec.id and e["id"] > cycle), None) if repair_v1 else None
+                           and e["task_id"] == spec.id and e["id"] > fresh), None) if repair_v1 else None
             writer_returned = resume_writer = False
             if parked and parked["kind"] == "phase_task_sealed":
                 state = rr.decode_state(parked["payload_json"])
@@ -3856,7 +3906,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 elif obligation:
                     if stored:
                         git_ops.check_candidate_ref(self.repo_path, stored.candidate)
-                        if stored.merge_intent or rr.registered_dispatch(stored):
+                        if stored.merge_intent:
                             raise RepairStopped("unsettled_handoff_input")
                     if obligation["group"] == rr.HandoffGroup.VERIFY:
                         key = hashlib.sha256(f"{run_id}/{spec.id}/{obligation['retry_event_id']}/{sha}".encode()).hexdigest()
@@ -3880,7 +3930,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     calls = set()
                     completed_input = False
                     for event in events:
-                        if event["task_id"] != spec.id or event["kind"] not in ("role_invoked", "role_completed"):
+                        # Earlier calls belong to a checkout this one never touches.
+                        if (event["task_id"] != spec.id or event["id"] <= fresh
+                                or event["kind"] not in ("role_invoked", "role_completed")):
                             continue
                         payload = evidence._payload(event)
                         if payload.get("purpose") != "task_execute":
@@ -3889,7 +3941,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                             calls.add(payload.get("call_id"))
                         else:
                             calls.discard(payload.get("call_id"))
-                            if event["id"] > cycle and payload.get("status") == "ok":
+                            if payload.get("status") == "ok":
                                 completed_input = True
                     if calls or completed_input:
                         raise RepairStopped("unconfirmed_task_dispatch")
@@ -4769,6 +4821,20 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
                 )
 
+    def _settle_retried_repair(self, state: rr.NodeState) -> rr.NodeState:
+        """Close a repair without a usable result once its node is explicitly retried or handed back."""
+        node = state.node
+        mid = (node.target_id if node.node_kind == "milestone"
+               else self.store.get_task(node.run_id, node.target_id)["milestone_id"])
+        return self.store.get_repair_state(node) if self.store.finish_failed_repair(state, mid) else state
+
+    async def _review_retried_task(self, state: rr.NodeState, finish: dict[str, Any]) -> bool:
+        """A retry of a task whose review never finished keeps its commit and renews the gates and the review."""
+        spec, workdir = finish["spec"], finish["workdir"]
+        gates = await self.validate_candidate(state.candidate, workdir)
+        state, sample = self._queue_returned_review(state, state.candidate, spec, workdir, gates)
+        return await self._finish_v1_task(state, gates, **finish, resume=sample)
+
     def _save_task_commit_patch(
         self,
         *,
@@ -4823,8 +4889,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 not active or active.node != NodeKey(run_id, "milestone", milestone.id)
                 or self.store.get_repair_state(active.node) != active or active.merge_intent):
             raise RepairStopped("stale_milestone_state")
+        if active and active.unresolved and feedback:
+            active = self.store.reopen_integrated_repair(active)
         if active and rr.repair_trigger(active):
-            return await self.run_scoped_repair(active.node, workdir, max_chars=256_000,
+            return await self.run_scoped_repair(active.node, workdir, max_chars=256_000, gate_failure=feedback,
                                                 regression=self._task_regression(active),
                                                 integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
@@ -4906,7 +4974,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if wait_deadline is None:
                     wait_deadline = now + dispatch_config.policies.max_quota_sleep_sec
                 if remaining and now + remaining > wait_deadline + 0.01:
-                    raise RepairStopped("milestone_cooldown_exceeded")
+                    raise self._quota_stop([selected]) or RepairStopped("milestone_cooldown_exceeded")
             if selected != target or (not waiting and remaining > 0):
                 raise _NodeModelReassigned(dispatch_config.providers[selected.provider], selected.spec)
             return fresh
@@ -5011,6 +5079,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         except (_ProviderAuthExpired, _GateEnvironmentError) as exc:
             outcome = "auth_expired" if isinstance(exc, _ProviderAuthExpired) else "gate_environment_error"
             raise
+        except _ProviderQuotaExhausted as exc:
+            if not active or type(exc) not in (_ProviderQuotaExhausted, _RepairersLimited):
+                raise
+            outcome = "rate_limited"
+            clean = self._unchanged(lambda: git_ops.check_sealed_candidate(workdir, active.candidate))
+            raise self._quota_stop(
+                writers(active, self.store.get_events(run_id, limit=-1), everyone=True),
+                last=getattr(exc, "actor", "").partition(":")[0], unfinished=not clean) or exc
         finally:
             if round_zero:
                 self.store.log_event(
@@ -5020,8 +5096,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
             if active and attempt and item and outcome in ("auth_expired", *_REPAIR_NOT_STARTED):
                 self.store.void_unstarted_milestone(active, outcome)
-            elif (not active or round_zero) and outcome in ("auth_expired", "gate_environment_error"):
-                reason = "authentication expired" if outcome == "auth_expired" else "a gate command could not start"
+            elif (not active or round_zero) and outcome in ("auth_expired", "gate_environment_error") or (
+                    active and round_zero and outcome == "rate_limited"):  # integrate the deferrals after the approval
+                reason = {"auth_expired": "authentication expired", "rate_limited": "the quota ran out"}.get(
+                    outcome, "a gate command could not start")
                 self.store.log_event(
                     run_id, "milestone_fix_round_voided", milestone_id=milestone.id,
                     message=f"Voided milestone fix round {fix_round} after {reason}",
