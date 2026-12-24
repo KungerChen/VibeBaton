@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import __version__, cli_registry, credentials, workflow_recommend
+from . import __version__, cli_registry, credentials, review_separation, workflow_recommend
 from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
 from .config import BatonConfig, HotReloadConfig, find_config_path
@@ -420,6 +420,7 @@ class VibeBatonMCPServer:
                     plan_path=plan,
                     model_overrides=model_overrides,
                     approval_policy=approval_policy,
+                    ready_providers=workflow_recommend._ready_providers(snapshot),
                 )
             else:
                 run_id = store.create_run(
@@ -433,6 +434,7 @@ class VibeBatonMCPServer:
                 )
                 record_model_upgrades(store, run_id, cfg, mode, model_overrides or {})
             with store.daemon_launch(run_id, RunStatus.FAILED):
+                notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
                 budget = _phase_budget(store, run_id)
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
@@ -444,8 +446,11 @@ class VibeBatonMCPServer:
             }
             if budget is not None:
                 response["phase_budget"] = budget
-            if readiness.warnings:
-                response["warnings"] = readiness.warnings
+            warnings: list[Any] = list(readiness.warnings)
+            if notice:
+                warnings.append({"code": "review_separation_inactive", "message": notice})
+            if warnings:
+                response["warnings"] = warnings
             return response
 
         store = self._open_store(repo, cfg)

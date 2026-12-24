@@ -9,6 +9,7 @@ from pathlib import Path
 
 from vibebaton.db import StateStore
 from vibebaton.report import generate_battle_report
+from vibebaton.review_separation import ActivationSnapshot
 
 _HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF]")
@@ -112,6 +113,32 @@ class TestReportReviewSeparation(unittest.TestCase):
         self.assertNotIn("## 评审职责分离豁免", zh_report)
         self.assertNotIn("单次评审分离豁免", zh_report)
         self.assertNotIn("review_separation_waived", zh_report)
+
+    def test_policy_without_effect_is_reported_with_the_models_left_out(self) -> None:
+        one = frozenset({"gemini-4-neon"})
+        excluded = {"claude_sub:claude-opus-99@high": "unverified_identity", "codex_sub:gpt-99@high": "later_reason",
+                    "claude_sub:claude-opus-99@medium": "unverified_identity"}
+        for name, policy, active, shown in (("inactive", "default", False, True), ("active", "default", True, False),
+                                            ("relaxed", "relaxed", False, False)):
+            run_id = self._create_run(f"run-{name}")
+            self.store.save_review_separation_snapshot(run_id, policy, ActivationSnapshot(active, one, one, excluded))
+            for lang, heading, unlisted, other in (
+                ("en", "## Review Separation Not Enforced", "- Not counted, not found in the model catalog at launch (open "
+                 "Studio to refresh it; some providers are never listed): `claude_sub:claude-opus-99@high`, "
+                 "`claude_sub:claude-opus-99@medium`",
+                 "- Not counted, later_reason: `codex_sub:gpt-99@high`"),
+                ("zh", "## 评审职责分离未执行", "- 未计入（发车时在型号目录里没有查到。打开 Studio 可更新目录，有些渠道不收录）："
+                 "`claude_sub:claude-opus-99@high`、`claude_sub:claude-opus-99@medium`",
+                 "- 未计入（later_reason）：`codex_sub:gpt-99@high`"),
+            ):
+                with self.subTest(run=name, lang=lang):
+                    report = generate_battle_report(self.store, run_id, lang=lang)
+                    self.assertEqual(heading in report, shown)
+                    if shown:
+                        section = self._section(report, heading)
+                        for line in ("`default`", unlisted, other):
+                            self.assertIn(line, section)
+                        self.assertEqual(section.isascii(), lang == "en")
 
 
 if __name__ == "__main__":
