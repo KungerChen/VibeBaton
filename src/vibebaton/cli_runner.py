@@ -458,16 +458,19 @@ def review_template_error(
     write_options.update({"--no-sandbox", "--auto-approve", "--auto-edit", "--allow-all-paths"})
     if any(token.partition("=")[0] in write_options for token in template):
         return "Review target enables unattended writes"
-    # Both shipped DSH patches read model and effort from VIBEBATON_MODEL.
+    # Both shipped DSH patches, and those written for local channels, read model and effort from VIBEBATON_MODEL.
+    from .dsh_profiles import is_generated_overlay
+
     dsh_env = bool(template and PureWindowsPath(template[0]).stem.lower() == "dsh" and any(
-        token == "--patch" and path.replace("\\", "/") in (
+        token == "--patch" and (is_generated_overlay(path) or path.replace("\\", "/") in (
             "{package_root}/presets/dsh-headless-opencode-go.patch.yml",
             "{package_root}/presets/dsh-headless-deepseek.patch.yml",
-        ) for token, path in zip(template, template[1:])
+        )) for token, path in zip(template, template[1:])
     ))
     if dsh_env and speed:
         return "DSH patch cannot carry speed"
-    if dsh_env and effort and any(t.endswith("dsh-headless-deepseek.patch.yml") for t in template):
+    official = ("dsh-headless-deepseek.patch.yml", "dsh_deepseek.patch.yml", "dsh_account.patch.yml")
+    if dsh_env and effort and any(t.endswith(official) for t in template):
         from .model_catalog import _DSH_DEEPSEEK_EFFORTS
 
         supported = _DSH_DEEPSEEK_EFFORTS.get(name)

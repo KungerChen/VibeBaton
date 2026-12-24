@@ -8,7 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vibebaton import cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format
+from vibebaton import allocation, cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format
+from vibebaton.panel_isolation import panel_read_only_provider, read_only_cli_flags
+from vibebaton.review_repair import RepairTarget
 
 
 _DESKTOP_PATCH = """\
@@ -275,6 +277,19 @@ class DshProfilesUnitTests(unittest.TestCase):
         err = cli_runner.dsh_effort_error(cfg.providers["dsh_qianwen"], "qwen3.8-max@ultra")
         self.assertIsNotNone(err)
         self.assertIn("qwen3.8-max", err or "")
+
+        # The engine lets every channel write and review: each patch reads the model from the environment.
+        for name, model, effort, refused in (("dsh_account", "deepseek-flash", "high", "medium"),
+                                             ("dsh_deepseek", "deepseek-v4-pro", "max", "xhigh"),
+                                             ("dsh_opencode", "deepseek-v4.1-flash", "max", "medium"),
+                                             ("dsh_qianwen", "qwen3.8-max", "medium", "max")):
+            with self.subTest(name):
+                for level, allowed in ((effort, True), (refused, False)):
+                    self.assertIs(allocation._writable_target(cfg, RepairTarget("bulk_worker", name, model, level)), allowed)
+                    reviewer = panel_read_only_provider(cfg.providers[name], read_only_cli_flags(cfg.providers[name]))
+                    error = cli_runner.review_template_error(reviewer, f"{model}@{level}", workdir=self.root, prompt="",
+                                                             prompt_file=self.root, output_file=self.root)
+                    self.assertIs(error is None, allowed, error)
 
         # Read-only launcher supports discovered DSH channels
         ro_args = rfc_format._read_only_cli_args("dsh", "dsh_qianwen")

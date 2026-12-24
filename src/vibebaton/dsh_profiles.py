@@ -580,6 +580,11 @@ def _default_overlay_dir() -> Path:
     return data_dir() / "cache" / "dsh-overlays"
 
 
+def is_generated_overlay(path: str) -> bool:
+    """Whether ``ensure_dsh_overlay_patch`` wrote ``path``. Such a patch reads VIBEBATON_MODEL, like the shipped ones."""
+    return Path(path).parent == _default_overlay_dir()
+
+
 def ensure_dsh_overlay_patch(
     provider: DshLocalProvider, cache_dir: Path | None = None,
 ) -> Path:
