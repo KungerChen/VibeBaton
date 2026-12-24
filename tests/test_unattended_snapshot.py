@@ -1,6 +1,7 @@
 """Phase 33 AC01、AC08、AC12、AC13 的创建事务和续跑边界。"""
 
 import asyncio
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -102,11 +103,18 @@ class SnapshotTests(unittest.TestCase):
                 self.assertFalse(inherited.first_run)
                 self.assertFalse(inherited.confirm_node_budget)
                 self.assertEqual(inherited.metering_version, marker.metering_version)
+                self.assertEqual(self.rework_metering(child), 2)
                 self.assertEqual(inherited.limits, marker.limits)
                 self.assertEqual(inherited.approval_policy.gates, baseline.gates)
                 self.assertEqual(inherited.approval_policy, self.store.inherited_approval_policy(parent))
                 parent = child
                 chain.append(child)
+        with self.store._connect() as conn:  # a run v1.4.0 launched keeps its count, and so do its revisions
+            conn.execute("UPDATE events SET payload_json='{\"repair_contract\": 1}' WHERE run_id=? AND kind='run_created'", (child,))
+        self.store.set_run_result_sha(child, self.store.get_run(child)["start_sha"])
+        child = engine.create_run(self.rfc, parent_run_id=child)
+        chain.append(child)
+        self.assertEqual(self.rework_metering(child), 1)
         with self.store._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = self.store.get_run_lineage_chain(child, conn=conn)
@@ -120,6 +128,10 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("limits_in_force", [e["kind"] for e in events])
         stale = {"id": 999, "kind": "limits_in_force", "payload_json": '{"max_invocations":1}'}
         self.assertFalse(compute_run_limit_state([*events, stale])["had_limits_event"])
+
+    def rework_metering(self, run_id: str) -> int:
+        created = next(e for e in self.store.get_events(run_id, limit=-1) if e["kind"] == "run_created")
+        return json.loads(created["payload_json"])["rework_metering"]
 
     def test_scripted_cli_enables_diagnosis_without_editing_config(self) -> None:
         result = record("enabled")

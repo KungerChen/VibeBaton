@@ -123,7 +123,9 @@ def phase_state(events: list[Event], snapshot: UnattendedSnapshot | None = None)
     snapshot = snapshot or UnattendedSnapshot.from_dict(json.loads(marker["payload_json"]))
     warning, limits = asdict(snapshot.warning), asdict(snapshot.limits)
     settled: list[Event] = []
-    current = lineage_usage([Run(events)], settled=settled, version=snapshot.metering_version)
+    # A run launched by v1.4.0 keeps the count its stop line was set for.
+    version = next((json.loads(e["payload_json"]).get("rework_metering", 1) for e in events if e["kind"] == "run_created"), 1)
+    current = lineage_usage([Run(events)], settled=settled, version=version)
     inherited = {}
     warned = set()
     required = set()
@@ -163,7 +165,7 @@ def phase_state(events: list[Event], snapshot: UnattendedSnapshot | None = None)
     pending = current.invocations - len(settled)
     paid = {"invocations": usage["invocations"] - pending,
             "model_minutes": seconds / 60, "reported_cost_usd": cost,
-            "reworks": (prior.get("reworks", 0) + (_reworks(events, settled, snapshot.metering_version) or 0)
+            "reworks": (prior.get("reworks", 0) + (_reworks(events, settled, version) or 0)
                         if pending else usage["reworks"])}
     hits, warnings, reached = [], {}, {}
     for metric, unit in zip(METRICS, ("invocations", "minutes", "usd", "reworks")):

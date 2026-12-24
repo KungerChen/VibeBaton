@@ -103,7 +103,7 @@ def _reworks(events: list[Event], calls: list[Event], version: int = 2) -> int |
         return None
     rounds = {(key, heal) for cid, (key, heal) in writes.items()
               if cid not in void_calls and key not in void_rounds}
-    # 里程碑没有首次执行，除了第 0 轮挂账，第一次写入就是返修。计量版本 1 的运行照旧不计这一次。
+    # 里程碑没有首次执行，除了第 0 轮挂账，第一次写入就是返修。version 1 是 v1.4.0 发车的运行，照旧不计这一次。
     free = {key[:3] for key, _ in rounds if version == 1 or key[0] == "task" or key[3] == 0} - manual
     return len(rounds) - len(free)
 

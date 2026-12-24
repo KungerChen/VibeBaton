@@ -112,11 +112,11 @@ class ReworkTests(unittest.TestCase):
         """v1.4.0 发车的运行，停车线按旧算法定，升级后不能突然超线。"""
         marker = launch_snapshot(parse_config_dict({"unattended": {"enabled": True}})).to_dict()
         repair = writer(3, "milestone_repair", node_kind="milestone", target_id="M")
-        for change, expected in (({}, 1), ({"metering_version": 1}, 0)):
-            events = [event(1, "run_created", repair_contract=1), event(2, "unattended_snapshot", **marker | change),
+        for created, expected in (({"rework_metering": 2}, 1), ({}, 0)):
+            events = [event(1, "run_created", repair_contract=1, **created), event(2, "unattended_snapshot", **marker),
                       repair, receipt(repair, status="ok")]
             for end in (3, 4):
-                with self.subTest(change=change, end=end):
+                with self.subTest(created=created, end=end):
                     self.assertEqual(phase_state(events[:end])["usage"]["reworks"], expected)
 
 

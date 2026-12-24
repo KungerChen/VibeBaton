@@ -2052,8 +2052,12 @@ class StateStore:
     ) -> None:
         # Every new run, including a lineage child, starts on the current repair contract. A child
         # carries no counts, authorization or closures from its parent (RFC section 7).
-        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode",
-                                payload={"repair_contract": REPAIR_CONTRACT})
+        created = {"repair_contract": REPAIR_CONTRACT}
+        if marker:  # kept here and not in the marker, which v1.4.0 could then not read
+            parent = conn.execute("SELECT payload_json FROM events WHERE kind='run_created' AND run_id="
+                                  "(SELECT parent_run_id FROM runs WHERE id=?)", (run_id,)).fetchone()
+            created["rework_metering"] = json.loads(parent[0]).get("rework_metering", 1) if parent else 2
+        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode", payload=created)
         if marker:
             approval_policy = marker.approval_policy
             self._log_event_in_conn(conn, run_id, SNAPSHOT_EVENT, payload=marker.to_dict())

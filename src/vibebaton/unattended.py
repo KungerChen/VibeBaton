@@ -76,7 +76,7 @@ class UnattendedSnapshot:
     history_coverage: Coverage = Coverage(0, 0)
 
     def __post_init__(self) -> None:
-        if type(self.metering_version) is not int or self.metering_version not in (1, 2):
+        if type(self.metering_version) is not int or self.metering_version != 1:
             raise ValueError("Unsupported unattended metering version.")
         if not isinstance(self.warning, PhaseLimits) or not isinstance(self.limits, PhaseLimits):
             raise ValueError("Expected immutable phase limits.")
@@ -119,7 +119,7 @@ def launch_snapshot(
     if approval_policy is None or approval_policy.source == "legacy_interactive":
         approval_policy = resolve_launch_policy("overnight", None, config.policies.require_human_approval_at)
     return UnattendedSnapshot(
-        metering_version=2, confirm_node_budget=settings.confirm_node_budget,
+        metering_version=1, confirm_node_budget=settings.confirm_node_budget,
         use_recommended_limits=settings.use_recommended_limits, pause_after_plan=pause_after_plan,
         auto_apply=True, approval_policy=approval_policy,
         warning=warning or REFERENCE.get(size, REFERENCE["medium"]), limits=limits, first_run=first_run,
