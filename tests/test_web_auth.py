@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import credentials, qr_svg, web_auth, web_server
 from vibebaton.db import run_directory
@@ -451,6 +452,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
 
     def test_a_note_is_only_words_whatever_its_line_breaks(self) -> None:
         """附言存盘时换行会变，读回来可能正好像一份修订蓝图。里面的命令不能算数。"""
+        self.enterContext(all_ready_host())
         original, run_id = "# Greeting\n\nSay hello.\n", self._seed_ready_lineage_run()
         folder = run_directory(self.repo, run_id)
         folder.mkdir(parents=True, exist_ok=True)
