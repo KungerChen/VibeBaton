@@ -66,7 +66,7 @@ def legacy_sample(store, run_id: str) -> str:
         rows = conn.execute("SELECT id, payload_json FROM events WHERE run_id=? AND kind='run_created'",
                             (run_id,)).fetchall()
         active = conn.execute("SELECT 1 FROM review_repair_state WHERE run_id=? LIMIT 1", (run_id,)).fetchone()
-        if len(rows) != 1 or active or json.loads(rows[0][1]) != {"repair_contract": 1}:
+        if len(rows) != 1 or active or json.loads(rows[0][1]).get("repair_contract") != 1:
             raise AssertionError(f"{run_id} is not a fresh version 1 fixture")
         conn.execute("UPDATE events SET payload_json='{}' WHERE id=?", (rows[0][0],))
     return run_id
