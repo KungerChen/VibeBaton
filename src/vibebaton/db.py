@@ -743,7 +743,19 @@ class StateStore:
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
 
+            self._fail_running_milestones(conn)
             self._publish_receipts(conn)
+
+    @staticmethod
+    def _fail_running_milestones(conn: sqlite3.Connection) -> None:
+        """A retry, a takeover and a repair look for the failed milestone of a failed run.
+
+        One with a recorded merge stays as it is. A plain retry settles that merge, a new cycle could not.
+        """
+        conn.execute("UPDATE milestones SET status='FAILED' WHERE status='RUNNING' "
+                     "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') "
+                     "AND (run_id, id) NOT IN (SELECT run_id, target_id FROM review_repair_state "
+                     "WHERE node_kind='milestone' AND json_extract(state_json, '$.merge_intent') IS NOT NULL)")
 
     def _publish_receipts(self, conn: sqlite3.Connection) -> None:
         """Publish each saved result, its limit decision and any diagnosis unlock atomically."""
@@ -2856,6 +2868,8 @@ class StateStore:
                     raise ActiveRunError(f"Run {run_id} still has an executor")
                 if row and status == RunStatus.SUPERSEDED:
                     raise ValueError(f"Run {run_id} cannot be superseded from {row['status']}")
+            if status == RunStatus.FAILED:
+                self._fail_running_milestones(conn)
 
     def pause_run(self, run_id: str, summary: str | None = None) -> None:
         """Pause a live run without reopening an approved, failed or superseded run."""

@@ -13,6 +13,7 @@ from tests import repair_fixtures as fx
 from tests import test_engine_poll_and_cleanup as poll
 from tests import test_repair_recovery as golden
 from vibebaton import diagnosis, web_diagnosis
+from vibebaton.db import StateStore
 from vibebaton.diagnosis import DiagnosisError
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.review_repair import CycleOpening, NodeKey, RetryScope, node_cycle
@@ -211,6 +212,27 @@ class TargetedRetryStoreTests(RetryStoreFixture):
             self.store.retry_failed_run(planner, retry_task_ids=["A"])
         self.assertEqual(raised.exception.code, "retry_task_ids_unsupported")
         self.assertEqual(list(self.store.retry_failed_run(planner)), [])
+
+    def test_a_failed_run_never_keeps_a_running_milestone(self):
+        for stored in (False, True):  # an earlier version left one behind after an unhandled error
+            with self.subTest(stored=stored):
+                run = self.create(f"left-{stored}")
+                self.store.update_milestone(run, M1, TaskStatus.RUNNING)
+                self.store.update_task(run, "A", status=TaskStatus.FAILED)
+                if stored:
+                    with self.store._connect() as conn:
+                        conn.execute("UPDATE runs SET status='FAILED' WHERE id=?", (run,))
+                    self.store = StateStore(self.store.db_path)
+                else:
+                    self.store.update_run_status(run, RunStatus.FAILED)
+                self.assertEqual({k: self.status(run)[k] for k in (M1, M2)}, {M1: "FAILED", M2: "PENDING"})
+                self.store.retry_failed_run(run, retry_task_ids=["A"])
+                fail(self.store, run, failed=(), passed="ABCD", milestones=())
+                self.store.update_milestone(run, M1, TaskStatus.RUNNING)
+                self.store.update_run_status(run, RunStatus.FAILED)
+                self.store.retry_failed_run(run, retry_model=MODEL)
+                self.assertEqual(self.payload(run)["milestone_ids"], [M1])
+                self.assertEqual(diagnosis.milestone_retry_model(self.store.get_events(run, limit=-1), M1), MODEL)
 
     def test_scheduler_admission_cannot_reopen_parked_or_passed_tasks(self):
         fail(self.store, self.run)
