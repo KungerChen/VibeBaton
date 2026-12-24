@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, web_server, workflow_recommend
@@ -263,8 +263,9 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
             ("_post_lineup_profile", "profile"), ("_post_lineup_last_used", "last_used"),
         ):
             with self.subTest(method=method):
-                handler = Mock()
+                handler = MagicMock()
                 handler.server.credentials_path = directory / "credentials.json"
+                handler.server.repo_path = directory
                 handler._catalog_models.return_value = _CATALOG_MODELS
                 handler._read_json_body.return_value = {
                     "name": "My Panel", "roles": {"planner": "claude_sub"}, "panelists": _SAVED_PANELISTS,
