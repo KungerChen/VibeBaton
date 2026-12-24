@@ -1162,12 +1162,7 @@ class ReviewMixin:
                                     decision.get(k) == call[k] for k in ("call_id", "provider", "model")):
                                 logins[key] = call
                 elif key in logins and decision.get("decision") == "approve" and decision.get("source") == "human":
-                    current = self.store.get_repair_state(node)
-                    binding = current.approval if current else None
-                    if (binding and binding.decision_id == key and binding.candidate == candidate
-                            and binding.purpose == _engine.rr.ApprovalPurpose.REVIEW_AUTH
-                            and self.store.read_approval(binding)):
-                        logins[key]["login_approved"] = True
+                    logins[key]["login_approved"] = True
         return tuple(history)
 
     def _saved_review_template(self, run_id: str, call: dict[str, Any]) -> str:

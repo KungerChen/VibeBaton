@@ -36,6 +36,11 @@ def engine_exits(store):
     store.resume_run("run")
 
 
+def approve(store):
+    item, = store.list_open_decisions("run")
+    store.resolve_decision("run", "approve", decision_id=item["decision_id"])
+
+
 def fail_and_retry(store):
     store.update_run_status("run", RunStatus.FAILED)
     store.retry_failed_run("run", resume_message="go")
@@ -122,6 +127,25 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         def reviewer(file, state):
             raise stop
         return reviewer
+
+    async def test_a_mishap_after_a_new_login_does_not_strand_the_review(self):
+        def signed_out(*_):
+            return CLIResult("auth_failed", 1, "", "login required", 0, [])
+        for mishap, go_on in (("invalid", None), (signed_out, approve), (lambda *_: CRASHED, approve),
+                              (self.write_nothing(asyncio.CancelledError()), pause_and_resume),
+                              (self.write_nothing(Crash()), engine_exits)):
+            with self.subTest(mishap=mishap):
+                fx = self.task()
+                await fx.scheduled([fx.loop.right, signed_out], False)
+                approve(fx.store)
+                if go_on is approve:
+                    await fx.scheduled([mishap], False)
+                elif go_on:
+                    await self.stop_in(fx, mishap)
+                if go_on:
+                    go_on(fx.store)
+                await fx.scheduled(["PASS"] if go_on else [mishap, "PASS"])
+                fx.assert_merged_once()
 
     async def test_retry_and_handback_replace_an_unfinished_review(self):
         for repaired, manual in ((False, False), (True, False), (False, True)):
