@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import PureWindowsPath
 from typing import cast, Literal
 
-from . import quota_parser
+from . import pricing, quota_parser
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class ParsedCLIOutput:
     cached_tokens: int = 0
     structured: bool = False
     error: str | None = None
+    cost_usd: float | None = None
 
 
 _CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy", "opencode"]
@@ -197,7 +198,13 @@ def _parse_claude_output(events: list[_JSONEvent], file_text: str | None, stdout
             or (str(result.get("error")).strip() if isinstance(result.get("error"), str) else "")
             or "claude reported an error"
         )
-    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error)
+    # Claude's own amount also covers 1-hour cache writes and subagents. It guesses for models it does not know.
+    models = result.get("modelUsage")
+    guessed = isinstance(models, dict) and any(
+        "claude" not in name or isinstance(row, dict) and row.get("costBasis") == "unknown" for name, row in models.items()
+    )
+    cost = None if guessed else pricing._nonnegative_float(result.get("total_cost_usd"))
+    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error, cost_usd=cost)
 
 
 def _parse_codex_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:

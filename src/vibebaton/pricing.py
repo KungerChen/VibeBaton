@@ -374,14 +374,20 @@ def compute_token_cost_usd(
     custom_pricing: _PricingTable | None = None,
     cache_path: _PricingPath = None,
     custom_path: _PricingPath = None,
+    reported_usd: float | None = None,
 ) -> float | None:
-    """Price one completion, with cached tokens counted within the prompt."""
+    """Price one completion, with cached tokens counted within the prompt.
+
+    An amount reported by the CLI replaces every rate except a custom one.
+    """
     if not 0 <= cached_tokens <= prompt_tokens or completion_tokens < 0:
         raise ValueError("Token counts must be non-negative and cached tokens cannot exceed prompt tokens.")
     rates = resolve_model_pricing(
         model, provider_pricing=pricing_table, custom_pricing=custom_pricing,
         cache_path=cache_path, custom_path=custom_path,
     )
+    if reported_usd is not None and (rates is None or rates.source != "custom"):
+        return reported_usd
     if rates is None:
         return None
     total = (

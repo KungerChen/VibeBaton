@@ -433,6 +433,31 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((result.prompt_tokens, result.completion_tokens, result.cached_tokens), usage)
                 self.assertEqual(result.cost_usd, cost)
 
+    async def test_claude_amount_replaces_every_rate_except_a_custom_one(self) -> None:
+        # A real call. All its cache writes were 1-hour writes, charged at twice the input rate.
+        real = {"input_tokens": 2, "cache_read_input_tokens": 649, "cache_creation_input_tokens": 56087, "output_tokens": 5336}
+
+        async def cost(model: str, basis: str | None, amount: float | None = 0.5555538, usage=real, **custom) -> float | None:
+            stdout = json.dumps({"type": "result", "subtype": "success", "result": "Done", "usage": usage,
+                                 "total_cost_usd": amount, "modelUsage": {model: {"costBasis": basis}} if usage else {}})
+            result = await invoke_provider(
+                ProviderConfig("claude_sub", command=_python_cli(stdout, "--output-format", "json")),
+                model=f"{model}@high", effort=None, prompt="Respond", cwd=self.root,
+                prompt_file=self.root / "prompt.md", output_file=self.root / "output.json",
+                pricing_settings=PricingSettings(cache_path=str(self.root / "no_cache.json"), custom=custom),
+            )
+            return result.cost_usd
+
+        self.assertEqual(await cost("claude-opus-5-5", "list"), 0.5555538)
+        self.assertEqual(await cost("claude-in-no-table", "list"), 0.5555538)
+        self.assertEqual(await cost("claude-opus-5-5", None, 0, {}), 0)  # Refused before using any tokens.
+        self.assertEqual(await cost("claude-opus-5-5", "list", None), 0.3312058)
+        # The CLI guesses a price for models it does not know, and older versions do not say so.
+        self.assertEqual(await cost("claude-opus-5-5", "unknown"), 0.3312058)
+        self.assertEqual(await cost("kimi-k2.6", None), 0.07473239)
+        rates = {"claude-opus-5-5": {"input_per_1m": 1, "output_per_1m": 1, "cached_input_per_1m": 1}}
+        self.assertEqual(await cost("claude-opus-5-5", "list", **rates), 0.062074)
+
     async def test_pricing_sync_start_failure_preserves_run_validation(self) -> None:
         config_path = self.root / "baton.json"
         config_path.write_text('{"notifications":{"enabled":false}}', encoding="utf-8")
