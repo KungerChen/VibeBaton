@@ -10,6 +10,10 @@ from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 
 PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
 
+# A revision joins the spec and the note with the first line. Studio's replan puts the whole rewritten blueprint
+# after the second one, inside the note.
+REVISED_BLUEPRINT = "Revised blueprint:\n\n"
+
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
 _SECTION_WEIGHTS = {"goal": 30, "constraints": 25, "acceptance": 25}
 _COMMAND_WEIGHT = 20
@@ -424,6 +428,20 @@ def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[s
             lines = [line for line in lines if _detect_commands(line)]
         commands.extend(line for line in lines if not _COMMENT_LINE.match(line))
     return list(dict.fromkeys(commands))
+
+
+def split_note(note: str) -> tuple[str, str]:
+    """What a revision asks for in words, and the revised blueprint it brings, if any."""
+    note = note.replace("\r\n", "\n").replace("\r", "\n")
+    words, _, blueprint = note.partition(REVISED_BLUEPRINT)
+    return (words, blueprint) if blueprint.strip() else (note, "")
+
+
+def with_request(spec: str, words: str) -> str:
+    """The spec, and below it what was asked for in words. Quoting every line keeps it from reading as the spec's own."""
+    quoted = "\n".join(f"> {line}".rstrip() for line in words.strip().splitlines())
+    # A top-level heading ends whatever section the spec closes with.
+    return spec.rstrip() + (f"\n\n# Requested changes\n\n{quoted}" if quoted else "") + "\n"
 
 
 def extract_verification_commands(rfc_text: str) -> list[str]:

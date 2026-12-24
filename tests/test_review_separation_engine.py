@@ -188,9 +188,12 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_blocked_review_retains_candidate_and_budget(self):
         fixture, store, state = await self.blocked_candidate()
-        store.log_event("run", "node_model_updated", task_id="T1", payload=dict(
-            node_kind="task", target_id="T1", review_model=BACKUP.provider + ":" + BACKUP.spec))
-        store.resolve_decision("run", "reassign_reviewer")
+        waiting = store.list_open_decisions("run")
+        for model in (None, EXPERT.provider + ":" + EXPERT.spec):  # none, and the one that wrote the task
+            with self.assertRaises(ValueError):
+                store.resolve_decision("run", "reassign_reviewer", review_model=model)
+        self.assertEqual(store.list_open_decisions("run"), waiting)
+        store.resolve_decision("run", "reassign_reviewer", review_model=BACKUP.provider + ":" + BACKUP.spec)
         resumed = store.get_repair_state(fixture.node)
         self.assertEqual(resumed.candidate, state.candidate)
         self.assertEqual(resumed.pending.kind, "review")

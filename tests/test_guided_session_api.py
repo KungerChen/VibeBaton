@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
@@ -21,8 +22,9 @@ from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
+from vibebaton.rfc_checker import extract_verification_commands
 from vibebaton.schemas import RunStatus
-from vibebaton.workflow_recommend import build_readiness_snapshot, recommend_workflow
+from vibebaton.workflow_recommend import SHIPPED_ROLE_SPECS, build_readiness_snapshot, recommend_workflow
 
 
 class TestGuidedSessionApi(GuidedApiTestCase):
@@ -825,7 +827,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             status, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC})
         self.assertEqual((status, body["code"]), (500, "READINESS_UNAVAILABLE"))
 
-    def test_budget_refresh_uses_the_saved_team_and_the_chat_size(self) -> None:
+    def test_refresh_starts_from_the_setup_team_and_uses_the_chat_size(self) -> None:
         (self.repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
         setup = self.lineup()
         setup.pop("size", None)
@@ -843,7 +845,66 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         recommendation = body["recommendation"]
         self.assertEqual((recommendation["size"], recommendation["flow"]), ("medium", "full"))
         self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
-        self.assertEqual(recommendation["lineup"], {**saved, "size": "medium"})
+        self.assertEqual(recommendation["lineup"], {**setup, "size": "medium"})
+
+    def test_a_role_chosen_in_settings_counts_here_and_until_it_is_put_back(self) -> None:
+        """设置里的选择只在推荐时盖上去：改回来就恢复，也不会跟着「上次的阵容」去别的项目。"""
+        role, model = "micro_orchestrator", "claude-opus-5-5@high"
+        setup = self.lineup()
+        default = self.server.loader.current.roles[role]
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                before = {**deepcopy(setup), "customized": remembered}
+                if remembered:
+                    before["model_overrides"]["bulk_worker"] = "claude_sub:claude-opus-5-5@low"
+                    before["roles"]["bulk_worker"] = "claude_sub"
+                self.put_session({"workflow": {"guided_selected_lineup": json.dumps(before), "lineup": {"customized": False}}})
+                shown = []
+                for provider, chosen in (("claude_sub", model), (default.provider, default.model)):
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": chosen}, method="PUT")
+                    self.assertEqual(status, 200, body)
+                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})
+                    shown.append(body["recommendation"]["lineup"])
+                    self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
+                self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
+                self.assertEqual(shown[1]["model_overrides"], before["model_overrides"])
+                launched = {key: shown[0][key] for key in ("roles", "model_overrides")}
+                status, body = self._post("/api/lineup-profiles/last-used", launched)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body["last_used"]["model_overrides"], before["model_overrides"])
+                self.assertEqual(body["last_used"]["roles"], before["roles"])
+
+    def test_a_reviewer_that_made_way_for_the_settings_is_not_remembered(self) -> None:
+        """设置里的写代码模型把推荐的评审换掉了，这个评审也只属于本项目。"""
+        plain = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})[1]["recommendation"]["lineup"]
+        provider, _, model = plain["model_overrides"]["milestone_reviewer"].partition(":")
+        self.send_json("/api/config/roles/critical_executor", {"provider": provider, "model": model}, method="PUT")
+        shown = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})[1]["recommendation"]["lineup"]
+        self.assertNotEqual(shown["model_overrides"]["milestone_reviewer"], plain["model_overrides"]["milestone_reviewer"])
+        shown["model_overrides"]["bulk_worker"] = "codex_sub:gpt-6.2-sol@low"  # changed by hand on the launch card
+        shown["roles"]["bulk_worker"] = "codex_sub"
+        _, body = self._post("/api/lineup-profiles/last-used", {key: shown[key] for key in ("roles", "model_overrides")})
+        self.assertEqual(body["last_used"]["model_overrides"],
+                         plain["model_overrides"] | {"bulk_worker": "codex_sub:gpt-6.2-sol@low"})
+
+    def test_a_role_goes_back_to_its_default_as_it_was_shipped(self) -> None:
+        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。"""
+        defaults = self._get("/api/config/roles")[1]["role_defaults"]
+        self.assertEqual(defaults, {role: specs[0] for role, specs in SHIPPED_ROLE_SPECS.items()})
+        for role, spec in defaults.items():
+            with self.subTest(role):
+                provider, _, model = spec.partition(":")
+                for chosen in ({"provider": "claude_sub", "model": "claude-opus-5-5@low"}, {"provider": provider, "model": model}):
+                    _, _, body = self.send_json(f"/api/config/roles/{role}", chosen, method="PUT")
+                    self.assertEqual({key: body["role"][key] for key in chosen}, chosen)
+
+    def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
+        role, spec = "brainstorm_and_final_gate", "claude_sub:claude-opus-5-5@high"
+        self.put_session({"brainstorm": {"selected_l0_model": self._get("/api/guided/l0-models")[1]["auto_selected"]}})
+        self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@high"}, method="PUT")
+        self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], spec)
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertEqual(body["recommendation"]["lineup"]["model_overrides"][role], spec)
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({
@@ -915,6 +976,61 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["active_stage"], "signoff")
 
+    def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
+        """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""
+        def asked(note: str) -> str:  # quoted, so that nothing in it reads as the spec's own
+            return "\n\n# Requested changes\n" + "".join("\n" + f"> {line}".rstrip() for line in note.splitlines())
+
+        blueprint = self.RFC.replace("# Health endpoint", "# Health endpoint, shorter")
+        lines = "## Line annotations\n\n### Note on app.py:3 (new)\n\n```text\nRename this.\n```"
+        checks = "**Tests**\n1. Log it.\n\n```bash\ngit log -1\n```"
+        compiled = (Path(__file__).parent / "fixtures/signoff_annotations/compiled.md").read_text(encoding="utf-8").strip()
+        rewritten = f"Shorter.\n\nRevised blueprint:\n\n{blueprint}"
+        for name, entry, notes, expected in (
+            ("asked for on the phone", "chat", ["Red."], self.RFC.rstrip() + asked("Red.") + "\n"),
+            ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks) + "\n"),
+            ("rewritten by the model", "chat", [rewritten], blueprint),
+            ("notes on lines", "chat", [f"{rewritten}\n\n{lines}"], f"{blueprint}\n\n{lines}\n"),
+            ("notes on lines, sent before the blueprint", "chat", [f"Shorter.\n\n{compiled}\n\nRevised blueprint:\n\n{blueprint}"],
+             blueprint.rstrip() + asked(compiled) + "\n"),
+            ("asked for after a rewrite", "chat", [rewritten, "Red.", "Blue."],
+             blueprint.rstrip() + asked("Red.") + asked("Blue.") + "\n"),
+            ("pasted, so no model wrote the note in", "paste", ["Red.", rewritten, "Blue."],
+             blueprint.rstrip() + asked("Shorter.") + asked("Blue.") + "\n"),
+            ("the same words twice", "paste", ["Red.", f"Red.\n\nRevised blueprint:\n\n{self.RFC.rstrip()}{asked('Red.')}\n\n{checks}"],
+             self.RFC.rstrip() + asked("Red.") + f"\n\n{checks}" + asked("Red.") + "\n"),
+            ("a note that only looks like a blueprint", "chat", ["Shorter. Revised blueprint:", "Red."],
+             self.RFC.rstrip() + asked("Shorter. Revised blueprint:") + asked("Red.") + "\n"),
+        ):
+            with self.subTest(name):
+                self._post("/api/guided/session/reset", {})
+                run_id = self.launch(name)
+                for note in notes:
+                    self.settle(run_id)
+                    status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "revise", "note": note})
+                    self.assertEqual(status, 200, body)
+                    run_id = body["revision_run_id"]
+                self.settle(run_id)
+                revision = {"run_id": run_id, "prior_rfc": self.RFC, "requested_changes": "Next."}  # saved by the page
+                self.put_session({"brainstorm": {
+                    "latest_rfc_draft": self.RFC, "guided_pasted_rfc": self.RFC, "guided_entry": entry,
+                    "guided_revision": json.dumps(revision)}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                draft = self.get_session()["brainstorm"]
+                self.assertEqual(draft["latest_rfc_draft"], expected)
+                self.assertEqual(draft["guided_pasted_rfc"], expected)
+                self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected})
+                own = ["git log -1"] if name == "the same words twice" else []  # there the blueprint itself names it
+                held = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual([extract_verification_commands(text) for text in (expected, held)], [own, own])
+                self.put_session({"brainstorm": {"latest_rfc_draft": "# Rewritten since\n"}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})  # sent again after a lost reply
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], "# Rewritten since\n")
+                same = expected + "\n"  # the page matches its saved reply to the exact text
+                self.put_session({"active_stage": "signoff", "brainstorm": {"latest_rfc_draft": same}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], same)
+
     def test_corrupt_parent_overrides_reject_revision_without_starting_child(self) -> None:
         status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC})
         self.assertEqual(status, 201, body)
@@ -940,6 +1056,28 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((status, replay["run_id"]), (200, run_id))
         self.assertEqual(self.get_session(), session)
         self.assertEqual(len(self.spawn_calls), 1)
+
+    def test_going_back_keeps_a_draft_that_ran_as_it_is(self) -> None:
+        """规范里写着和附言一样的标记，或者旧的粘贴内容还留着，退回时都以跑过的规范为准。"""
+        example = "\n## Notes\n\n```text\n\n## Requested changes\n\nwords\n\nRevised blueprint:\n\n# New\n```\n"
+        status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC + example, "lineup": self.lineup()})
+        self.assertEqual(status, 201, body)
+        self.settle(body["run_id"])
+        self.put_session({"brainstorm": {"latest_rfc_draft": self.RFC + example, "guided_pasted_rfc": "# My first notes"}})
+        self._post(f"/api/runs/{body['run_id']}/stop-and-replan", {})
+        draft = self.get_session()["brainstorm"]
+        self.assertEqual((draft["latest_rfc_draft"], draft["guided_pasted_rfc"]), (self.RFC + example,) * 2)
+
+    def test_going_back_reads_the_spec_of_the_run_when_the_one_before_it_is_gone(self) -> None:
+        first = self.launch("first")
+        self.settle(first)
+        _, body = self._post(f"/api/runs/{first}/finalize", {"action": "revise", "note": "Red."})
+        self.settle(body["revision_run_id"])
+        held = Path(self.store.get_run(body["revision_run_id"])["rfc_snapshot_path"]).read_text(encoding="utf-8")
+        for name in ("rfc_snapshot_path", "rfc_path"):
+            Path(self.store.get_run(first)[name]).unlink(missing_ok=True)
+        self._post(f"/api/runs/{body['revision_run_id']}/stop-and-replan", {})
+        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], held)
 
 
 if __name__ == "__main__":

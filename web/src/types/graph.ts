@@ -434,6 +434,7 @@ export interface RemoteAccessConfigResponse {
   enabled: boolean;
   allow_plaintext_lan: boolean;
   allow_remote_finalize: boolean;
+  allow_remote_launch: boolean;
   bound_host: string;
   port: number;
   is_loopback_bound: boolean;

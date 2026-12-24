@@ -265,7 +265,7 @@ class CriterionBindingsApiTests(GuidedApiTestCase):
         self.store.set_run_result_sha(run_id, _git(self.repo, "rev-parse", "main"))
         self.store.update_run_status(run_id, RunStatus.PAUSED)
         command = "python tools/revised_check.py"
-        note = ("Adjust the greeting.\n\n## Verification & Acceptance Criteria\n\n"
+        note = ("Adjust the greeting.\n\nRevised blueprint:\n\n## Verification & Acceptance Criteria\n\n"
                 f"1. The revised check passes.\n\n```bash\n{command}\n```")
         binding = self.binding(1, [command], source="human_edited", text="The revised check passes.")
         endpoint = f"/api/runs/{run_id}/request-changes"

@@ -145,6 +145,8 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
     })),
     getModelCatalog: vi.fn<BatonApiClient['getModelCatalog']>(async () => ({ models: [], efforts: [], tier_recommendations: {}, role_tiers: {},
       cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 } })),
+    // A reopened blueprint asks again, because Settings may have changed meanwhile.
+    recommendBlueprint: vi.fn(async () => ({ recommendation: structuredClone(turn.recommendation) }) as never),
     queryModelUpgrades: vi.fn<BatonApiClient['queryModelUpgrades']>(async () => upgrades()),
     refreshModelCatalogInBackground: vi.fn(async () => ({ ok: true as const, started: false })),
     dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),

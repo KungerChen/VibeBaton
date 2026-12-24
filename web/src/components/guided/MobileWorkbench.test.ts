@@ -167,6 +167,33 @@ describe('MobileWorkbench decisions', () => {
     expect(query('data-decision-id').map((el) => el.getAttribute('data-decision-id'))).toEqual(['dec-scope']);
   });
 
+  test('a review without an eligible model is handed over by choosing the new reviewer', async () => {
+    const client = localClient();
+    const resolve = vi.spyOn(client, 'resolveRun').mockResolvedValue({ run_id: 'run-mobile-01', decision: 'reassign_reviewer', daemon_pid: 1 });
+    vi.spyOn(client, 'getNodeModels').mockResolvedValue({ run_id: 'run-mobile-01', editable: true, tasks: [], milestones: [],
+      options: { execute: [], review: [{ provider: 'codex_sub', model: 'gpt-6.3-astra', label: 'GPT', family: '', efforts: [], default_effort: '' }] } });
+    const blocked: OpenDecision = {
+      ...TWO_DECISIONS[1], decision_kind: 'general', reason: 'review_separation_unsatisfiable',
+      options: ['reassign_reviewer', 'abort'], blocked_reviewers: ['claude-opus-5-6'],
+    };
+    const { container, query } = await renderMobile(client, { snapshot: { ...makeSnapshot(), open_decisions: [blocked] } as LiveRunSnapshot });
+    const act1 = (el: TestElement, handler: string, event: unknown = {}) => act(async () => {
+      (propsOf(el)[handler] as (e: unknown) => void)(event);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const find = (match: (el: TestElement) => boolean) => collectElements(container.ownerDocument.body, match)[0];
+    expect(query('data-mobile-decision')).toHaveLength(0);
+    await act1(find((el) => propsOf(el)?.value === 'reassign_reviewer'), 'onChange');
+    const form = () => find((el) => el.tagName === 'FORM');
+    await act1(form(), 'onSubmit', { preventDefault() {} });
+    expect(resolve).not.toHaveBeenCalled();
+    await act1(find((el) => el.getAttribute('aria-haspopup') === 'listbox'), 'onClick');
+    await act1(find((el) => el.getAttribute('data-model-picker-option') === 'codex_sub:gpt-6.3-astra'), 'onClick');
+    await act1(form(), 'onSubmit', { preventDefault() {} });
+    expect(resolve.mock.calls[0][1]).toMatchObject({ decision: 'reassign_reviewer', review_model: 'codex_sub:gpt-6.3-astra' });
+    expect(query('data-decision-id')).toHaveLength(0);
+  });
+
   test('a decision older than the recent events still shows its own question', async () => {
     const snapshot = { ...twoDecisionSnapshot(), events: [],
       open_decisions: [{ ...TWO_DECISIONS[0], prompt: 'May T2 edit fonts.py?' }, { ...TWO_DECISIONS[1], prompt: 'Is M1 ready?' }] };

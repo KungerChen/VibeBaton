@@ -728,6 +728,7 @@ function recommendationMessages(locale: Locale) {
         '已保存阵容中的部分思考强度不受当前工具支持，已自动调整为兼容档位。',
       ),
       custom_lineup_kept: text('You changed the team yourself, so it is kept as it is.', '已保留手动调整的阵容配置。'),
+      project_roles_kept: text('Roles you changed in Settings use those models if their tool is ready.', '设置中改过的角色，工具可用时用设置里的模型。'),
       eco_model_unavailable: text('No lighter model is ready, so the regular team is used.', '无就绪的轻量模型，已切换为常规阵容。'),
       provider_substituted: text('A tool that is not ready was replaced with a ready one.', '部分工具未就绪，已自动替换为可用工具。'),
       no_ready_provider: text(
@@ -1786,6 +1787,11 @@ function decisionMessages(locale: Locale) {
       relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录后点击「继续」`),
       stillNotReady: text('Still not signed in', '仍未登录'),
     },
+    separationNotice: text(
+      'No model meets the review separation rule. Writing and reviewing need different models.',
+      '没有符合评审职责分离要求的模型，写代码和评审须由不同模型完成。',
+    ),
+    newReviewer: text('New review model', '新的评审模型'),
     gateEnvironmentError: {
       notice: (command: string, reason: string) => text(
         `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
@@ -1981,8 +1987,8 @@ function projectDefaultsMessages(locale: Locale) {
     effort: text('Effort', '思考强度'),
     effortDefault: text('Model default', '模型默认'),
     rolesNote: text(
-      'Each role uses these models by default. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
-      '各角色默认按此配置运行。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
+      'Roles you change use these models at launch; the others get the team recommended for the project size and Automatic model choice. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
+      '改过的角色，启动时用这里的模型；没改过的，按项目规模和自动选模偏好推荐。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
     ),
     policyHelp: text('Which checkpoints pause a run until you approve.', '配置运行中需暂停等待人工批准的关卡。'),
     customModelTag: text('Custom', '自定义'),
@@ -3486,6 +3492,8 @@ function messages(locale: Locale) {
         rollbackMovedPastMerge: text('Your main branch already has newer commits after this merge, so automatic rollback stopped safely.', '主分支已有后续提交，无法自动回滚。'),
         emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
         requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
+        subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
+        remoteLaunchOff: text('This device cannot start runs. To allow it, turn on "Allow starting runs from mobile" in Settings on the computer.', '这台设备不能发起施工。需要的话，在电脑的设置里打开「允许手机发起施工」。'),
       },
       route: {
         unknownRun: (shortId: string) =>
@@ -3609,6 +3617,8 @@ function messages(locale: Locale) {
         plaintextLanWarning: text('Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.', '局域网明文 HTTP 存在配对码与会话泄露风险，建议优先使用 Tailscale 或 HTTPS 隧道。'),
         remoteFinalizeLabel: text('Allow approving final merge from mobile', '允许手机端批准合并'),
         remoteFinalizeWarning: text('Disabled by default so mobile only approves run decisions, retries, or revision requests. Mobile shows the target branch and candidate commit before approval; confirm again if the target changes.', '默认关闭。关闭后，手机端仅可查看进度、处理卡点、换模型重试或提修改意见，不能直接合并。手机端批准前会显示目标分支与候选提交；目标变化时需重新确认。'),
+        remoteLaunchLabel: text('Allow starting runs from mobile', '允许手机发起施工'),
+        remoteLaunchWarning: text('Off by default. The acceptance commands of a spec run on this computer, so turning this on lets paired devices run commands here.', '默认关闭。需求里的验收命令会直接在这台电脑上运行，打开后，已配对的设备就能在这里运行命令。'),
         urlLabel: text('Address encoded in QR link', '二维码访问地址'),
         urlCustom: text('Custom address', '自定义地址'),
         urlPlaceholder: text('https://studio.example.com', '示例：https://studio.example.com'),

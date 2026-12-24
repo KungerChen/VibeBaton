@@ -187,6 +187,10 @@ export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding 
   candidate_sha: string | null;
   /** Its own question, from the event that opened it; that event may no longer be in the snapshot. */
   prompt?: string;
+  /** The answers the server takes when no model is eligible; absent when it takes approve and reject. */
+  options?: RunDecision[];
+  /** Models that may not review the node this decision is about. */
+  blocked_reviewers?: string[];
 }
 
 /**
@@ -285,6 +289,8 @@ export interface ResolveRunRequest {
   source?: 'human' | 'policy_apply';
   /** The digest of the exact path request the user reviewed; required to approve a `repair_paths` decision. */
   repair_paths_digest?: string;
+  /** The model that takes over; required by `reassign_reviewer`. */
+  review_model?: string;
 }
 
 export interface ResolveRunResult {
@@ -345,6 +351,8 @@ export interface RolesConfigResponse extends BaseRolesConfigResponse {
   workspace?: WorkspaceIdentity;
   /** Server-discovered provider display names (e.g. local DSH channels). */
   provider_display_names?: Record<string, string>;
+  /** Each built-in role as it is shipped, "provider:model@effort"; absent on older servers. */
+  role_defaults?: Record<string, string>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -438,6 +446,8 @@ export interface RecommendedLineup {
   model_overrides?: Record<string, string>;
   /** True when the user changed the recommended team by hand. */
   customized?: boolean;
+  /** That was for an earlier run: later settings still count. False marks a team chosen on this launch page. */
+  remembered?: boolean | null;
   budget?: BudgetProfile;
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
@@ -784,6 +794,7 @@ export interface WorkflowLineup {
   size?: ProjectSize;
   /** True once the user changed this team by hand; recommendations then keep it. */
   customized?: boolean;
+  remembered?: boolean | null;
   budget?: BudgetProfile;
 }
 
@@ -3463,6 +3474,7 @@ export class BatonApiClient {
     enabled?: boolean;
     allow_plaintext_lan?: boolean;
     allow_remote_finalize?: boolean;
+    allow_remote_launch?: boolean;
   }): Promise<RemoteAccessConfigResponse> {
     return this.requestJson('/api/remote-auth/config', { method: 'PUT', body: patch });
   }

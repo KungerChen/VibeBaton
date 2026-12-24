@@ -48,6 +48,7 @@ function baseConfig(subscriptionOnly?: boolean): RolesConfigResponse {
       critical_executor: { provider: 'codex_sub', model: 'gpt-6.2-sol@max', fallback: [] },
       tactical_planner: { provider: 'openai_http', model: 'gpt-http@high', fallback: [] },
     },
+    role_defaults: { critical_executor: 'codex_sub:gpt-6.2-sol@max', tactical_planner: 'codex_sub:opus@max' },
     model_catalog: [],
     policies: {
       approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' },
@@ -151,6 +152,21 @@ async function mountProjectDefaults(options: MountOptions = {}) {
     container, client, cachedQuotas, getRolesConfig, updateRolesConfig, setBudgetProfile, onToast, render, unmount, openModelPicker, modelRows,
   };
 }
+
+test('a role goes back to its default as it was shipped, once saved', async () => {
+  const mounted = await mountProjectDefaults();
+  const restore = (role: string) => collectElements(mounted.container, (el) => el.getAttribute('data-role-restore') === role)[0];
+  expect(restore('critical_executor')).toBeUndefined();  // it still has the shipped setting
+  await act(async () => { (propsOf(restore('tactical_planner')).onClick as () => void)(); });
+  expect(mounted.client.updateRole).not.toHaveBeenCalled();
+  expect(restore('tactical_planner')).toBeUndefined();
+  const form = collectElements(mounted.container, (el) => el.tagName === 'FORM'
+    && collectElements(el, (child) => child.getAttribute('data-role-summary') === 'tactical_planner').length > 0)[0];
+  await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+  // The page itself has no choice that writes "opus": it would send the model it stands for today.
+  expect(mounted.client.updateRole).toHaveBeenCalledExactlyOnceWith(
+    'tactical_planner', { provider: 'codex_sub', model: 'opus@max' }, { path: '/repo', generation: 3 });
+});
 
 test('active cached channel cooldowns mark the cooled provider as cooling in the model picker', async () => {
   const nowSec = Date.now() / 1000;

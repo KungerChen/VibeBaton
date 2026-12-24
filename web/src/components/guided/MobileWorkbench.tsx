@@ -25,7 +25,7 @@ import { Modal } from '../ui/Modal';
 import { receiptHistory } from './gateReceipt';
 import {
   buildResolvePayload, cleanHumanPrompt, decisionErrorText, decisionReasonNotice, optionsFromEvent, toResolveRunRequest,
-  type GuidedDecisionOption,
+  useGuidedDecisionContent, type GuidedDecisionModalProps, type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { localizeGuidedError } from './guidedErrors';
 import { runLevelDecision, waitingDecision } from './GuidedWorkbench';
@@ -121,12 +121,19 @@ function decisionView(snapshot: LiveRunSnapshot, decision: OpenDecision): Decisi
   };
 }
 
-function DecisionCard({ snapshot, decision, locale, busy, onDecide }: {
+/** The desktop form. It also asks for the new model when the server lists its own answers. */
+function DecisionForm(props: GuidedDecisionModalProps) {
+  return useGuidedDecisionContent(props);
+}
+
+function DecisionCard({ snapshot, decision, locale, busy, client, onDecide, onAnswered }: {
   snapshot: LiveRunSnapshot;
   decision: OpenDecision;
   locale: Locale;
   busy: boolean;
+  client: BatonApiClient;
   onDecide: (choice: RunDecision, note: string) => void;
+  onAnswered: () => void;
 }) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.remoteAccess;
@@ -141,6 +148,16 @@ function DecisionCard({ snapshot, decision, locale, busy, onDecide }: {
   const scope = formatBlockedScope(readDecisionBlocking(snapshot, decision.decision_id) ?? undefined, locale);
   const paths = decision.purpose === 'repair_paths' ? decision.repair_paths?.missing ?? [] : null;
   const pathsMissing = paths !== null && (paths.length === 0 || !decision.repair_paths_digest);
+  const runId = String(snapshot.run?.id ?? '');
+  if (decision.options) return (
+    <article className="mobile-workbench__decision" data-decision-id={decision.decision_id}>
+      <h3 className="mobile-workbench__decision-title">{target}</h3>
+      <DecisionForm open runId={runId} taskId={decision.task_id ?? ''} decisionId={decision.decision_id} openDecisions={[decision]}
+        approvalPolicy={(snapshot as Partial<RunSnapshot>).approval_policy} question={question} options={options} locale={locale}
+        disabled={busy} resolver={(payload) => client.resolveRun(runId, toResolveRunRequest(payload))} onResolved={onAnswered}
+        onConflict={() => {}} loadReviewModels={() => client.getNodeModels(runId).then((models) => models.options.review)} />
+    </article>
+  );
   return (
     <article className="mobile-workbench__decision" data-decision-id={decision.decision_id}>
       <h3 className="mobile-workbench__decision-title">{kind ? `${target} · ${kind}` : target}</h3>
@@ -610,6 +627,7 @@ export function MobileWorkbench({
 
       {snapshot ? openDecisions.map((decision) => (
         <DecisionCard key={decision.decision_id} snapshot={snapshot} decision={decision} locale={locale} busy={busyAction}
+          client={client} onAnswered={() => setAnswered((ids) => [...ids, decision.decision_id])}
           onDecide={(choice, note) => void submitDecision(decision, choice, note)} />
       )) : null}
 

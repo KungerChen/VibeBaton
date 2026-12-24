@@ -326,6 +326,7 @@ class RemoteAuthManager:
         self._enabled = False
         self._allow_plaintext_lan = False
         self._allow_remote_finalize = False
+        self._allow_remote_launch = False
         self._sessions: list[dict[str, Any]] = []
         self._disk_state: tuple[int, int, int] | None = None
         self._load()
@@ -375,6 +376,7 @@ class RemoteAuthManager:
                 self._enabled = bool(raw.get("enabled", False))
                 self._allow_plaintext_lan = bool(raw.get("allow_plaintext_lan", False))
                 self._allow_remote_finalize = bool(raw.get("allow_remote_finalize", False))
+                self._allow_remote_launch = bool(raw.get("allow_remote_launch", False))
             raw_sessions = raw.get("sessions", [])
             sessions: list[dict[str, Any]] = []
             if isinstance(raw_sessions, list):
@@ -423,6 +425,7 @@ class RemoteAuthManager:
             "enabled": self._enabled,
             "allow_plaintext_lan": self._allow_plaintext_lan,
             "allow_remote_finalize": self._allow_remote_finalize,
+            "allow_remote_launch": self._allow_remote_launch,
             "sessions": sessions,
         }
         _write_private_json(self.path, payload)
@@ -446,6 +449,11 @@ class RemoteAuthManager:
         with self._lock:
             return self._allow_remote_finalize
 
+    @property
+    def allow_remote_launch(self) -> bool:
+        with self._lock:
+            return self._allow_remote_launch
+
     def get_config_snapshot(self, *, port: int = 7860, bound_host: str = "127.0.0.1") -> dict[str, Any]:
         with self._lock:
             now = self._clock()
@@ -465,6 +473,7 @@ class RemoteAuthManager:
                 "enabled": self._enabled,
                 "allow_plaintext_lan": self._allow_plaintext_lan,
                 "allow_remote_finalize": self._allow_remote_finalize,
+                "allow_remote_launch": self._allow_remote_launch,
                 "bound_host": bound_host,
                 "port": port,
                 "is_loopback_bound": is_loopback_ip(bound_host) or bound_host.lower() in ("localhost", ""),
@@ -482,6 +491,7 @@ class RemoteAuthManager:
         enabled: bool | None = None,
         allow_plaintext_lan: bool | None = None,
         allow_remote_finalize: bool | None = None,
+        allow_remote_launch: bool | None = None,
         port: int = 7860,
         bound_host: str = "127.0.0.1",
         issue_desktop_on_enable: bool = False,
@@ -496,6 +506,7 @@ class RemoteAuthManager:
                 self._enabled,
                 self._allow_plaintext_lan,
                 self._allow_remote_finalize,
+                self._allow_remote_launch,
                 self._pending_pairing,
             )
             turned_on = enabled is True and not self._enabled
@@ -507,6 +518,8 @@ class RemoteAuthManager:
                 self._allow_plaintext_lan = bool(allow_plaintext_lan)
             if allow_remote_finalize is not None:
                 self._allow_remote_finalize = bool(allow_remote_finalize)
+            if allow_remote_launch is not None:
+                self._allow_remote_launch = bool(allow_remote_launch)
             issued = None
             try:
                 # One write commits the flags together with the new desktop session.
@@ -520,6 +533,7 @@ class RemoteAuthManager:
                     self._enabled,
                     self._allow_plaintext_lan,
                     self._allow_remote_finalize,
+                    self._allow_remote_launch,
                     self._pending_pairing,
                 ) = previous
                 raise

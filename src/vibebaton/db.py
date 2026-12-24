@@ -4158,19 +4158,22 @@ class StateStore:
     def resolve_decision(
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
-        auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
-        require_idle_executor: bool = False, repair_paths_digest: str | None = None,
+        auto_approve_same_kind: bool = False, source: DecisionSource | None = None, task_id: str | None = None,
+        require_idle_executor: bool = False, repair_paths_digest: str | None = None, review_model: str | None = None,
     ) -> ResolveDecisionResult:
         """Settle a decision against the current policy and cache the transaction's response.
 
         An exact path request is approved only by a human who names the decision, the policy
-        version, an idempotency key and the digest of the stored request.
+        version, an idempotency key and the digest of the stored request. ``reassign_reviewer``
+        needs the ``review_model`` that takes over; it is put on the node with the same commit.
+        ``source`` says who answers. Left out, as MCP does, it counts as a person except for the one-time waiver.
         """
         if decision == "waive_once" and (source != "human" or auto_approve_same_kind or decision_id is None):
             self.log_event(run_id, "review_separation_waive_rejected", actor="engine",
                            payload=dict(decision_id=decision_id, source=source,
                                         auto_approve_same_kind=auto_approve_same_kind))
             raise ValueError("Only an explicit human decision with decision_id can waive review separation")
+        source = source or "human"
         _validate_policy_version(expected_policy_version)
         named = decision_id is not None
         if idempotency_key is not None:
@@ -4206,8 +4209,12 @@ class StateStore:
                 raise ValueError(f"Run {run_id} is {status}; use finalize instead of resolve")
             separation_action = None
             if target["decision_kind"] == "general" and self._opening_reason(conn, target) == rs.ERROR_UNSATISFIABLE:
-                if source != "human" or decision not in rs.OPTIONS:
-                    raise ValueError("Explicit human review separation decision required")
+                options, blocked = rs.decision_choices(
+                    self, target, self._waiting_payloads_in_conn(conn, run_id)[target["decision_id"]])
+                if source != "human" or decision not in options:
+                    raise ValueError(f"No model meets the review separation rule. A person has to choose: {', '.join(options)}")
+                if decision == "reassign_reviewer":
+                    self._reassign_reviewer(conn, target, review_model, blocked)
                 separation_action = decision
                 decision = "reject" if decision == "abort" else "approve"
             if decision not in ("approve", "reject", "revise"):
@@ -4291,6 +4298,25 @@ class StateStore:
             )
             self._save_idempotent_response(conn, run_id, idempotency_key, response)
             return response
+
+    def _reassign_reviewer(
+        self, conn: sqlite3.Connection, waiting: RunDecision, spec: str | None, blocked: Sequence[str],
+    ) -> None:
+        """Put the chosen reviewer on the node. Continuing without a new one would only open the decision again."""
+        from . import diagnosis, model_catalog  # diagnosis imports this module
+
+        provider, _, model = (spec or "").partition(":")
+        if not model or rs.identity_key(provider, model, models=model_catalog.BUNDLED_MODELS) in blocked:
+            raise ValueError(f"Choose another review model. These may not review it: {', '.join(blocked)}")
+        run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        kind, target = ("task", task_id) if task_id else ("milestone", milestone_id)
+        events = [dict(row) for row in conn.execute(
+            "SELECT kind, payload_json FROM events WHERE run_id = ? AND kind = 'node_model_updated' ORDER BY id", (run_id,))]
+        kept = diagnosis.node_models(events, kind, target)
+        models = {key: getattr(kept, key) for key in diagnosis.NODE_MODEL_FIELDS[kind]} | {"review_model": spec}
+        self._log_event_in_conn(conn, run_id, "node_model_updated", actor="human", task_id=task_id, milestone_id=milestone_id,
+                                message=f"{target} review model set to {spec}",
+                                payload={"node_kind": kind, "target_id": target, **models})
 
     def launch_after_resolution(
         self, run_id: str, spawn: Callable[[], int], *, idempotency_key: str | None,

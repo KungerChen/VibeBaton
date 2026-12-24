@@ -437,6 +437,54 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_sse_after, _, _ = self._raw_http("GET", "/api/runs/stream?once=1", headers=authed_tunnel)
         self.assertEqual(st_sse_after, 401)
 
+    def test_paired_device_starts_work_only_when_the_desktop_allows_it(self) -> None:
+        """需求里的检查命令会在这台电脑上运行，所以配对的设备默认不能发车，也不能换掉蓝图。"""
+        run_id = self._seed_ready_lineage_run()
+        config = "/api/remote-auth/config"
+        _, headers, shown = self._raw_http("PUT", config, body={"enabled": True})
+        self.assertIs(shown["allow_remote_launch"], False)
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+        tunnel = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https", "Host": "studio.example.com"}
+        _, _, pair = self._raw_http("POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"},
+                                    headers=desktop)
+        _, headers, _ = self._raw_http("POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel)
+        phone = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+        revised = "Shorter.\n\nRevised blueprint:\n\n# Greeting\n"
+        attempts = (("/api/runs/start", {}), ("/api/runs", {}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r\n")}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r")}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": revised}),
+                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}))
+        for allowed in (False, True):
+            _, _, shown = self._raw_http("PUT", config, body={"allow_remote_launch": allowed}, headers=desktop)
+            self.assertIs(shown["allow_remote_launch"], allowed)
+            for path, body in attempts:
+                with self.subTest(allowed=allowed, path=path):
+                    status, _, reply = self._raw_http("POST", path, body=body, headers=phone)
+                    self.assertEqual((status, reply.get("code")) == (403, "REMOTE_LAUNCH_DISABLED"), not allowed, reply)
+        self.assertEqual(self._raw_http("PUT", config, body={"allow_remote_launch": "false"}, headers=desktop)[0], 400)
+        self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
+        # The desktop page would send a prepared launch as it was saved, without showing its text.
+        for launch, refused in (("{}", True), (None, False)):
+            body = {"session": {"workflow": {"guided_pending_launch": launch}}}
+            reply = self._raw_http("PUT", "/api/guided/session", body=body, headers=phone)[2]
+            self.assertEqual(reply.get("code") == "REMOTE_LAUNCH_DISABLED", refused, reply)
+        for who, path, body in ((phone, f"/api/runs/{run_id}/finalize", {"action": "revise", "note": "Shorter."}),
+                                (desktop, "/api/runs/start", {})):
+            with self.subTest("still allowed", path=path):
+                self.assertNotEqual(self._raw_http("POST", path, body=body, headers=who)[2].get("code"), "REMOTE_LAUNCH_DISABLED")
+
+    def test_the_launch_switch_is_off_for_old_files_and_survives_a_restart(self) -> None:
+        path = self.repo / "remote_auth.json"
+        path.write_text(json.dumps({"version": 1, "enabled": True, "sessions": []}), encoding="utf-8")
+        manager = web_auth.RemoteAuthManager(path)
+        self.assertIs(manager.allow_remote_launch, False)
+        with patch.object(web_auth, "_write_private_json", side_effect=OSError), self.assertRaises(OSError):
+            manager.update_config(allow_remote_launch=True)
+        self.assertIs(manager.allow_remote_launch, False)
+        manager.update_config(allow_remote_launch=True)
+        self.assertIs(web_auth.RemoteAuthManager(path).allow_remote_launch, True)
+
     def test_non_loopback_peer_cannot_spoof_https_header(self) -> None:
         # Simulate direct non-loopback peer sending forged X-Forwarded-Proto: https without proxy trust.
         handler_cls = web_server._CanvasRequestHandler

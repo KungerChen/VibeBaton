@@ -1659,6 +1659,46 @@ describe('GuidedWorkbench live interactions', () => {
     expect(html).toContain('codex login');
   });
 
+  test('a milestone without an eligible reviewer offers the choices the server lists', async () => {
+    const blocked: OpenDecision = {
+      decision_id: 'blocked', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: 'sha',
+      reason: 'review_separation_unsatisfiable', options: ['reassign_reviewer', 'waive_once', 'redo', 'abort'],
+      blocked_reviewers: ['claude-opus-5-6'],
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: '当前没有符合职责分离要求的模型。' }),
+      open_decisions: [blocked],
+    };
+    setup(initial);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'waive_once', daemon_pid: 1 });
+    await mount();
+    expect(elements(view).some((node) => node.type === RunDecisionPanel)).toBe(false);
+    const form = find((node) => node.type === GuidedDecisionDrawer).props as unknown as GuidedDecisionDrawerProps;
+    expect(form.options.map(({ id }) => id)).toEqual(blocked.options);
+    expect(form).toMatchObject({ runId: 'r1', taskId: '', decisionId: 'blocked', primary: true });
+    await form.resolver!({ runId: 'r1', taskId: '', choice: 'waive_once', note: '', decisionId: 'blocked',
+      expectedPolicyVersion: 0, idempotencyKey: 'k', autoApproveSameKind: false });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', expect.objectContaining({ decision: 'waive_once', decision_id: 'blocked' }));
+  });
+
+  test('a blocked task offers what the server still takes, not what its opening event listed', async () => {
+    const blocked: OpenDecision = {
+      decision_id: 'blocked', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: 'sha',
+      reason: 'review_separation_unsatisfiable', options: ['redo', 'abort'], blocked_reviewers: [],
+    };
+    setup({
+      ...relaySnapshot({
+        tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }],
+        events: [{ id: 9, kind: 'waiting_human_decision', task_id: 'T1', message: 'Blocked', payload_json: JSON.stringify({
+          decision_id: 'blocked', options: ['reassign_reviewer', 'redo', 'abort'] }) }],
+      }, { id: 'r1', status: 'WAITING_HUMAN' }),
+      open_decisions: [blocked],
+    } as RunSnapshot);
+    await mount();
+    const form = find((node) => node.type === GuidedDecisionDrawer).props as unknown as GuidedDecisionDrawerProps;
+    expect(form.options.map(({ id }) => id)).toEqual(['redo', 'abort']);
+  });
+
   test('a run-level approve refused as still not signed in uses the localized refusal', async () => {
     const auth: OpenDecision = {
       decision_id: 'auth-run', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: null,
@@ -3163,24 +3203,27 @@ describe('startReplannedRevision with line notes', () => {
     launch_request_id: 'revision-key', rfc_markdown: '# Revised RFC', mode: 'overnight', preset: null,
     lineup: { roles: readyTeam.roles, model_overrides: {} },
   };
-  const NOTE_BEFORE = 'Add coverage\n\nRevised blueprint:\n\n# Revised RFC';
+  const sent = (...words: string[]) => [...words, 'Revised blueprint:\n\n# Revised RFC'].join('\n\n');
 
-  function revisionSession(lineAnnotations?: string): GuidedSession {
+  function revisionSession(lineAnnotations?: string, requested = 'Add coverage'): GuidedSession {
     const session = buildSession();
     session.active_stage = 'blueprint';
     session.workflow.guided_pending_launch = { ...payload };
     session.brainstorm.replan_contexts = { r1: JSON.stringify({ ok: true, status: 'SUPERSEDED', run_id: 'r1',
       failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '' }) };
     session.brainstorm.guided_revision = JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
-      requested_changes: 'Add coverage', ...(lineAnnotations ? { line_annotations: lineAnnotations } : {}) });
+      requested_changes: requested, ...(lineAnnotations ? { line_annotations: lineAnnotations } : {}) });
     return session;
   }
 
   test.each([
-    ['ends with the compiled notes', LINE_NOTES, `${NOTE_BEFORE}\n\n${LINE_NOTES}`],
-    ['is unchanged without notes', undefined, NOTE_BEFORE],
-  ])('the note sent with the revision %s', async (_name, notes, expected) => {
-    const session = revisionSession(notes);
+    ['has the compiled notes before the blueprint', LINE_NOTES, undefined, sent('Add coverage', LINE_NOTES)],
+    ['is unchanged without notes', undefined, undefined, sent('Add coverage')],
+    // The server takes what follows the first marker as the blueprint, and any device can save these two fields.
+    ['brings no other blueprint', 'Revised blueprint:', 'Shorter.\n\nRevised blueprint:\r\n\r\n# Other',
+      sent('Shorter.\n\nRevised blueprint: \r\n\r\n# Other', 'Revised blueprint: ')],
+  ])('the note sent with the revision %s', async (_name, notes, requested, expected) => {
+    const session = revisionSession(notes, requested);
     const requestChanges = vi.fn(async () => ({ run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2' }));
     const client = { getGuidedSession: vi.fn(async () => structuredClone(session)), requestChanges } as unknown as BatonApiClient;
     await expect(startReplannedRevision(client, 'r1', payload)).resolves.toBe('r2');
@@ -3188,8 +3231,8 @@ describe('startReplannedRevision with line notes', () => {
   });
 
   test.each([
-    ['the note with its notes', `${NOTE_BEFORE}\n\n${LINE_NOTES}`, true],
-    ['the note without its notes', NOTE_BEFORE, false],
+    ['the note with its notes', sent('Add coverage', LINE_NOTES), true],
+    ['the note without its notes', sent('Add coverage'), false],
   ])('after a lost answer, a parent that recorded %s is recognised only when it matches', async (_name, message, recovered) => {
     const session = revisionSession(LINE_NOTES);
     const requestChanges = vi.fn(async () => { throw new ApiError(502, 'Response lost'); });

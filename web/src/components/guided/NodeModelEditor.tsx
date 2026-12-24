@@ -52,15 +52,15 @@ export function nodeModelChoice(row: NodeModelsTask | NodeModelsMilestone): PutN
     : { node_kind: 'milestone', target_id: row.id, review_model: row.review_model, fix_model: row.fix_model };
 }
 
-function optionId(option: SceneTargetOption): string {
+export function optionId(option: SceneTargetOption): string {
   return `${option.provider}:${option.model}`;
 }
 
-function specFor(option: SceneTargetOption, effort: string): string {
+export function specFor(option: SceneTargetOption, effort: string): string {
   return effort ? `${optionId(option)}@${effort}` : optionId(option);
 }
 
-function pickerOption(option: SceneTargetOption): ModelPickerOption {
+export function pickerOption(option: SceneTargetOption): ModelPickerOption {
   const extra = option as SceneTargetOption & {
     context_window?: number;
     provider_context_windows?: Record<string, number>;

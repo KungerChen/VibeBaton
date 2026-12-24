@@ -34,7 +34,7 @@ const NAMES: Readonly<Record<string, (locale: Locale) => readonly string[]>> = {
   'settings.notifications.alert-events': (l) => { const n = SETTINGS_COPY[l].notify; return [n.events, n.approval, n.ready, n.failed, n.paused]; },
   'settings.notifications.permission': (l) => { const n = SETTINGS_COPY[l].notify; return [n.browser, n.background]; },
   'settings.notifications.quiet-hours': (l) => [SETTINGS_COPY[l].notify.dndSwitch],
-  'settings.remote': (l) => { const r = MESSAGES[l].guided.remoteAccess; return [r.groupTitle, r.enableLabel, r.plaintextLanLabel, r.remoteFinalizeLabel]; },
+  'settings.remote': (l) => { const r = MESSAGES[l].guided.remoteAccess; return [r.groupTitle, r.enableLabel, r.plaintextLanLabel, r.remoteFinalizeLabel, r.remoteLaunchLabel]; },
   'settings.data.desktop': (l) => { const d = MESSAGES[l].settings.desktop; return [d.showConsoleLabel, d.restartLabel]; },
   'settings.data.cases': (l) => [MESSAGES[l].settings.cases],
   'settings.preferences.advanced': (l) => { const s = MESSAGES[l].settings; return [SETTINGS_COPY[l].experiments.title, s.cliScanCache.label, s.ptyQuota.label, s.regression.label]; },

@@ -58,6 +58,7 @@ class WorkflowLineup(TypedDict):
     model_overrides: dict[str, str]
     size: NotRequired[ProjectSize]
     customized: NotRequired[bool]  # True once the user changed the team by hand
+    remembered: NotRequired[bool]  # that was for an earlier run, so later settings still count
     budget: NotRequired[BudgetProfile]
 
 
@@ -112,6 +113,8 @@ class ReadinessSnapshot:
     budget_profile: BudgetProfile = "balanced"
     # Resolved specs for implicit targets: (role, provider, "provider:model[@effort]").
     implicit_model_specs: tuple[tuple[str, str, str], ...] = ()
+    # Roles whose project setting the user changed (``chosen_role_specs``).
+    chosen_roles: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -713,6 +716,10 @@ def recommend_workflow(
         if lineup is not None:
             lineup["size"] = normalized
             lineup["budget"] = readiness.budget_profile
+    if lineup is not None and readiness.chosen_roles and (not kept or lineup.get("remembered")):
+        lineup["roles"].update({role: spec.partition(":")[0] for role, spec in readiness.chosen_roles.items()})
+        lineup["model_overrides"].update(readiness.chosen_roles)
+        notes.append("project_roles_kept")
 
     substitutions: list[ProviderSubstitution] = []
     preferred = readiness.preferred_lineup or readiness.default_lineup
@@ -725,7 +732,8 @@ def recommend_workflow(
     if substitutions:
         notes.append("provider_substituted")
     if lineup is not None:
-        lineup, separation_note = _preflight_review_separation(lineup, readiness, preserve_custom=kept)
+        lineup, separation_note = _preflight_review_separation(
+            lineup, readiness, preserve_custom=kept or "milestone_reviewer" in readiness.chosen_roles)
         if separation_note is not None:
             notes.append(separation_note)
     if lineup is None:
@@ -978,6 +986,31 @@ def _tiered_lineup(
     return lineup
 
 
+# Role settings baton.example.toml ships (first) or once shipped. A role that still has one was not chosen by the user.
+SHIPPED_ROLE_SPECS = {
+    "brainstorm_and_final_gate": ("agy_sub:gemini-4-carbon@medium", "host_native:gemini-4-neon-high",
+                                  "gemini_sub:gemini-2.5-pro"),
+    "tactical_planner": ("claude_sub:opus@high", "claude_sub:fable@high", "claude_sub:fable-5.2-high"),
+    "milestone_reviewer": ("claude_sub:opus@high", "claude_sub:opus-5.5-high"),
+    "micro_orchestrator": ("codex_sub:gpt-6.2-sol@high", "codex_sub:gpt-6.2-astra@xhigh", "codex_sub:6.2-astra-xhigh"),
+    "critical_executor": ("codex_sub:gpt-6.2-sol@max", "codex_sub:6.2-sol-max"),
+    "bulk_worker": ("opencode_cli:deepseek-v4.1-flash@max", "dsh_opencode:deepseek-v4.1-flash@max",
+                    "dsh_opencode:deepseek-flash-v4.1-max"),
+}
+
+
+def chosen_role_specs(cfg: BatonConfig, ready: Iterable[str], catalog: Sequence[model_catalog.ModelCatalogEntry]) -> dict[str, str]:
+    """The built-in roles whose project setting the user changed, as their ready tool takes them.
+
+    A recommendation lays them over its team every time and nothing else stores them: the team remembered
+    from the last run serves every project, and a role put back to its default must stop counting at once.
+    """
+    specs = {name: f"{role.provider}:{model}" for name, role in cfg.roles.items()
+             if role.provider in ready and (model := role.model.strip().rstrip("@"))}
+    return {name: model_catalog.normalize_spec_string(spec, catalog)["spec"] for name, spec in specs.items()
+            if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
+
+
 def build_readiness_snapshot(
     repo_path: Path,
     cfg: BatonConfig,
@@ -1064,4 +1097,5 @@ def build_readiness_snapshot(
         budget_profile=budget,
         implicit_model_targets=tuple((role, provider) for role, provider, _ in implicit_models),
         implicit_model_specs=implicit_models,
+        chosen_roles=chosen_role_specs(cfg, _ready_providers(ReadinessSnapshot(provider_tuple)), catalog),
     )

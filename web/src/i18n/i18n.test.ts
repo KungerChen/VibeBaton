@@ -449,7 +449,7 @@ describe('i18n guarantees', () => {
     // workflow_recommend no longer emits previous_lineup_preserved or preset_unavailable.
     const reasons = [
       'size_from_model', 'size_estimated', 'size_defaulted_to_medium',
-      'small_eco', 'medium_relay', 'large_panel', 'large_relay', 'custom_lineup_kept',
+      'small_eco', 'medium_relay', 'large_panel', 'large_relay', 'custom_lineup_kept', 'project_roles_kept',
       'eco_model_unavailable', 'provider_substituted', 'no_ready_provider', 'lineup_unavailable',
       'synthesizer_not_configured', 'synthesizer_provider_unavailable',
       'synthesizer_credentials_missing', 'panelist_unavailable', 'panel_needs_two_models', 'panelist_not_ready', 'effort_adjusted',

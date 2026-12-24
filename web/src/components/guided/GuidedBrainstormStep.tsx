@@ -674,8 +674,12 @@ export function brainstormRequestContext(
 
 function withWorkflowLineup(base: RecommendedLineup, selection: WorkflowLineup, ready: boolean): RecommendedLineup {
   return { ...base, ready, roles: { ...selection.roles }, model_overrides: { ...selection.model_overrides },
-    customized: selection.customized, budget: selection.budget };
+    customized: selection.customized, remembered: selection.remembered, budget: selection.budget };
 }
+
+/** Chosen by hand for this run. Any other team is worked out again when Settings change. */
+const editedHere = (team: Pick<WorkflowLineup, 'customized' | 'remembered'>) =>
+  team.remembered === false || (team.customized === true && !team.remembered);
 
 /** The recommendation has already revalidated and, where needed, repaired the previous team. */
 export function initialWorkflow(
@@ -968,6 +972,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
     }
+    // Settings may have changed while the page was closed.
+    if (initializedSelection.current && !editedHere(session.workflow.lineup)) setRecommendedDefaultsVersion(undefined);
   }, [session, sessionReady, sessionRestored, projectPath, lineup, m3]);
 
   useEffect(() => {
@@ -1138,7 +1144,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   } : launchResult;
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
-  const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
+  const budgetChanged = selectedLineup.ready && !editedHere(selectedLineup) && selectedLineup.budget
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
   const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
@@ -1163,7 +1169,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
-    && (!refreshFor || selectedLineup.customized === true)
+    && (!refreshFor || editedHere(selectedLineup))
     && !firstUseBlocked
     && !(request.panelists && panelistsShareOneModel(request.panelists));
   // Refresh older chat recommendations so the launch card can show the actual flow.
@@ -1333,7 +1339,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
     } else {
       const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;
-      const refreshTeam = refreshAutomatic && !selectedLineup.customized;
+      const refreshTeam = refreshAutomatic && !editedHere(selectedLineup);
       const nextLineup = refreshTeam
         ? next.lineup ? withWorkflowLineup(lineup, next.lineup, true) : { ...selectedLineup, ready: false }
         : selectedLineup;
@@ -1438,6 +1444,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ...(size ? { size } : {}),
         ...(nextLineup.customized !== undefined || current.customized === true
           ? { customized: nextLineup.customized === true } : {}),
+        ...(nextLineup.remembered !== current.remembered ? { remembered: nextLineup.remembered ?? null } : {}),
         ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
     } });
@@ -1446,7 +1453,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function changeLineup(next: RecommendedLineup) {
     // A hand-edited team is kept by every later recommendation; it is saved on launch.
-    const custom = { ...next, customized: true };
+    const custom = { ...next, customized: true, remembered: false };
     setLaunchNotReady([]);
     setSelectedLineup(custom);
   }
@@ -1460,6 +1467,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         roles: { ...selection.lineup.roles },
         model_overrides: { ...selection.lineup.model_overrides },
         ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
+        remembered: false,
       };
       setSelectedLineup(nextLineup);
     }
@@ -1639,10 +1647,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
         const launchedLineup = request.lineup;
-        const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
-        if (!revisionLaunch || !automatic) {
-          // Workspace reuses its confirmed team. The automatic budget pick belongs to the blueprint and run.
-          const reusable = automatic ? lineup : launchedLineup;
+        if (!revisionLaunch) {
+          // Workspace reuses its confirmed team. What the budget or Settings picked belongs to the blueprint and run.
+          const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
+          const reusable = automatic || selectedLineup.remembered ? lineup : launchedLineup;
           const modelOverrides = reusable.model_overrides ?? {};
           const profile = matchSavedProfile(profiles,
             { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides },
@@ -1697,6 +1705,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           guidedSession.save({ workflow: { guided_pending_launch: null } });
           void guidedSession.flush().catch(() => {});
           if (!notReady.length) setError(m3.launch.preflightFailed);
+        } else if (failure instanceof ApiError && failure.status === 403) {
+          // Refused before a run was created, so there is no request to retry.
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null } });
+          void guidedSession.flush().catch(() => {});
+          setError(localizeGuidedError(failure, locale));
         } else {
           setError(`${localizeGuidedError(failure, locale)} ${m3.launch.uncertain}`);
         }

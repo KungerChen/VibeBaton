@@ -11,6 +11,7 @@ import {
   type ResolveRunRequest,
   type RunApprovalState,
   type RunDecision,
+  type SceneTargetOption,
 } from '../../api/client';
 import { formatBlockedScope } from '../../i18n/blockedScope';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -20,7 +21,9 @@ import { Button } from '../ui/button';
 import { Label, Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
+import { ModelPicker } from '../ui/ModelPicker';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
+import { optionId, pickerOption, specFor } from './NodeModelEditor';
 
 export interface GuidedDecisionOption {
   /** Only choices the backend /resolve endpoint accepts. */
@@ -39,6 +42,8 @@ export interface GuidedResolveMetadata {
   source?: ResolveRunRequest['source'];
   /** The digest of the exact path request shown; sent only when approving a `repair_paths` decision. */
   repairPathsDigest?: string;
+  /** The model that takes over the review; sent only with `reassign_reviewer`. */
+  reviewModel?: string;
 }
 
 interface GuidedResolveTarget {
@@ -103,6 +108,8 @@ export interface GuidedDecisionModalProps {
   newlyExemptDecisionIds?: readonly string[];
   /** Re-read the run after a 409 conflict so the form can show the latest decision state. */
   onConflict?(): void | Promise<void>;
+  /** Reads the models that can review now, once a new reviewer has to be chosen. */
+  loadReviewModels?(): Promise<readonly SceneTargetOption[]>;
 }
 
 interface DecisionConflict {
@@ -174,14 +181,14 @@ const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo'
   redo: {
     label_en: 'Redo this node',
     label_zh: '重做当前节点',
-    hint_en: 'Re-run only this node to produce a fresh candidate without affecting other nodes.',
-    hint_zh: '仅重做当前节点生成新候选，不影响其他任务。',
+    hint_en: 'Run only this node again. With the same review models it usually stops here again.',
+    hint_zh: '仅重新执行当前节点，不影响其他任务。评审模型没有变化时，通常会再次停在这里。',
   },
   abort: {
     label_en: 'Abort run',
     label_zh: '中止运行',
-    hint_en: 'Stop the run here without waiving review separation.',
-    hint_zh: '在此中止运行，不放行同模评审。',
+    hint_en: 'End this run. It cannot be continued.',
+    hint_zh: '结束本次运行，之后不能再继续。',
   },
 };
 
@@ -264,9 +271,9 @@ function planSignoffOptions(): GuidedDecisionOption[] {
   ];
 }
 
-/** The open decision a form answers: the latest one of its task, or the one it is pinned to. */
+/** The open decision a form answers: the latest one of its task (none for a whole run), or the one it is pinned to. */
 function openDecisionFor(openDecisions: readonly OpenDecision[] | undefined, taskId: string, decisionId?: string) {
-  return openDecisions?.filter((decision) => decision.task_id === taskId
+  return openDecisions?.filter((decision) => (decision.task_id ?? '') === taskId
     && (decisionId === undefined || decision.decision_id === decisionId)).at(-1);
 }
 
@@ -288,7 +295,7 @@ export function decisionErrorText(failure: unknown, locale: Locale): string | nu
 
 /** A decision whose reason changes what the person must do before continuing. */
 export interface DecisionReasonNotice {
-  reason: 'auth_expired' | 'gate_environment_error';
+  reason: 'auth_expired' | 'gate_environment_error' | 'review_separation_unsatisfiable';
   text: string;
 }
 
@@ -298,6 +305,9 @@ export interface DecisionReasonNotice {
  */
 export function decisionReasonNotice(detail: OpenDecisionDetail | undefined, locale: Locale): DecisionReasonNotice | null {
   if (!detail) return null;
+  if (detail.reason === 'review_separation_unsatisfiable') {
+    return { reason: detail.reason, text: MESSAGES[locale].guided.decision.separationNotice };
+  }
   if (detail.reason === 'auth_expired') {
     const text = authExpiredNotice(detail, locale);
     return text ? { reason: 'auth_expired', text } : null;
@@ -380,6 +390,7 @@ export function toResolveRunRequest(payload: GuidedResolvePayload): ResolveRunRe
     auto_approve_same_kind: payload.autoApproveSameKind,
     ...(payload.source ? { source: payload.source } : {}),
     ...(payload.repairPathsDigest ? { repair_paths_digest: payload.repairPathsDigest } : {}),
+    ...(payload.reviewModel ? { review_model: payload.reviewModel } : {}),
   };
 }
 
@@ -474,6 +485,7 @@ export function useGuidedDecisionContent({
   approvalPolicy,
   newlyExemptDecisionIds,
   onConflict,
+  loadReviewModels,
 }: GuidedDecisionModalProps) {
   const copy = MESSAGES[locale].guided.decision;
   const policyCopy = MESSAGES[locale].approvalPolicy;
@@ -486,6 +498,10 @@ export function useGuidedDecisionContent({
   const [submitting, setSubmitting] = useState(false);
   const [autoApproveVersion, setAutoApproveVersion] = useState<number>();
   const [conflict, setConflict] = useState<DecisionConflict>();
+  const [reviewers, setReviewers] = useState<readonly SceneTargetOption[]>([]);
+  const [reviewerId, setReviewerId] = useState('');
+  const choosesReviewer = choice === 'reassign_reviewer';
+  const reviewer = choosesReviewer ? reviewers.find((option) => optionId(option) === reviewerId) : undefined;
   const submittingRef = useRef<symbol | null>(null);
   const idempotencyKeys = useRef(new Map<string, string>());
   const openDecision = openDecisionFor(openDecisions, taskId, selectedDecisionId);
@@ -523,8 +539,10 @@ export function useGuidedDecisionContent({
     : defaultOptions();
   const visibleOptions = planSignoff ? planSignoffOptions() : options.length > 0 ? options : fallbackOptions;
   const canSubmit = !disabled && !decisionUnavailable && (exempt || visibleOptions.some((option) => option.id === choice))
-    && (choice !== 'approve' || pathsReady);
-  const cleanedQuestion = cleanHumanPrompt(question, taskId);
+    && (choice !== 'approve' || pathsReady) && (!choosesReviewer || Boolean(reviewer));
+  const reasonNotice = decisionReasonNotice(openDecision, locale);
+  const separation = reasonNotice?.reason === 'review_separation_unsatisfiable';
+  const cleanedQuestion = separation ? reasonNotice.text : cleanHumanPrompt(question, taskId);
   const kindLabel = openDecision ? openDecision.decision_kind === 'plan_signoff'
     ? copy.planSignoff.title : policyCopy.kindLabels[openDecision.decision_kind] : context
     ? context.kind === 'plan_amendment'
@@ -541,11 +559,11 @@ export function useGuidedDecisionContent({
   const distinctSummary = context?.summary && context.summary.trim() !== cleanedQuestion
     ? context.summary.trim()
     : null;
-  const reasonNotice = decisionReasonNotice(openDecision, locale);
 
   useEffect(() => {
     if (!open) return;
     setChoice(null);
+    setReviewerId('');
     setNote('');
     setError(undefined);
     setSubmitting(false);
@@ -557,6 +575,14 @@ export function useGuidedDecisionContent({
   useEffect(() => {
     setConflict(undefined);
   }, [open, runId, taskId]);
+
+  useEffect(() => {
+    if (!choosesReviewer || !loadReviewModels) return;
+    let active = true;
+    loadReviewModels().then((options) => { if (active) setReviewers(options); },
+      (cause) => { if (active) setError(localizeGuidedError(cause, locale)); });
+    return () => { active = false; };
+  }, [choosesReviewer]);
 
   if (!open) return null;
 
@@ -580,7 +606,8 @@ export function useGuidedDecisionContent({
         if (target) {
           // Echo the digest of the request the person saw; it binds the approval to that exact file list.
           const digest = submittedChoice === 'approve' && target.purpose === 'repair_paths' ? target.repair_paths_digest : undefined;
-          const request = JSON.stringify([target.decision_id, policyVersion, submittedChoice, targetNote, applySameKind, source, digest]);
+          const reviewModel = reviewer && specFor(reviewer, reviewer.efforts.length ? reviewer.default_effort : '');
+          const request = JSON.stringify([target.decision_id, policyVersion, submittedChoice, targetNote, applySameKind, source, digest, reviewModel]);
           const key = keys.get(request) ?? generateIdempotencyKey();
           keys.set(request, key);
           metadata = {
@@ -590,6 +617,7 @@ export function useGuidedDecisionContent({
             autoApproveSameKind: applySameKind,
             source,
             ...(digest ? { repairPathsDigest: digest } : {}),
+            ...(reviewModel ? { reviewModel } : {}),
           };
         }
         await resolver(buildResolvePayload(runId, target ? target.task_id ?? '' : taskId, submittedChoice, targetNote, metadata));
@@ -728,7 +756,7 @@ export function useGuidedDecisionContent({
           </>
         )}
 
-        {reasonNotice ? (
+        {reasonNotice && !separation ? (
           <p className="guided-decision__auth"
             data-auth-expired={reasonNotice.reason === 'auth_expired' ? 'true' : undefined}
             data-gate-environment-error={reasonNotice.reason === 'gate_environment_error' ? 'true' : undefined}
@@ -739,7 +767,7 @@ export function useGuidedDecisionContent({
 
         {holdsUp ? <p className="guided-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
 
-        {openDecision?.purpose && Object.hasOwn(purposeCopy.purposes, openDecision.purpose) ? (
+        {!separation && openDecision?.purpose && Object.hasOwn(purposeCopy.purposes, openDecision.purpose) ? (
           <div className="guided-decision__block" data-field="purpose" data-purpose={openDecision.purpose}>
             <span className="guided-decision__block-label">{purposeCopy.label}</span>
             <p className="guided-decision__effect">{purposeCopy.purposes[openDecision.purpose]}</p>
@@ -816,6 +844,16 @@ export function useGuidedDecisionContent({
         )}
 
         <form className="guided-decision__form" aria-busy={submitting} onSubmit={(event) => void submit(event)}>
+          {choosesReviewer ? (
+            <div className="guided-decision__field">
+              <Label>{copy.newReviewer}</Label>
+              <ModelPicker options={reviewers.map(pickerOption)} value={reviewerId} ariaLabel={copy.newReviewer} locale={locale}
+                disabled={disabled || submitting || decisionUnavailable}
+                getOptionDisabledReason={(option) => openDecision?.blocked_reviewers?.includes(option.model.toLowerCase())
+                  ? MESSAGES[locale].nodeModel.reviewSeparation.self_review : null}
+                onChange={(id) => { setReviewerId(id); setError(undefined); }} />
+            </div>
+          ) : null}
           {policyGate && !exempt ? (
             <label className="guided-decision__auto-approve">
               <input

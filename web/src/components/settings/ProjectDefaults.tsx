@@ -325,7 +325,9 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     const parsed = parseRoleSpec(draft.model, draft.provider);
     if (!parsed.model.trim()) return false;
     const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
-    const model = modelWithEffort(parsed.model, effort, parsed.speed);
+    // A default goes back as it was shipped: only then does the role follow the recommendation again.
+    const model = `${draft.provider}:${draft.model}` === config?.role_defaults?.[role]
+      ? draft.model : modelWithEffort(parsed.model, effort, parsed.speed);
     return save(role, async () => {
       const result = await client.updateRole(
         role, { ...(edits.provider && { provider: edits.provider }), model }, workspace,
@@ -452,6 +454,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
               const summary = [formatProviderDisplay(draft.provider), selectedModel?.label ?? parsed.model, effortName,
                 fastShown ? messages.guided.setup.speedFast : ''].filter(Boolean).join(' · ');
               const fieldsId = `${budgetGroupId}-${role}-fields`;
+              const [shippedProvider, shippedModel] = config.role_defaults?.[role]?.split(':') ?? [];
               return (
                 <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
@@ -501,6 +504,12 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                     );
                   })()}
                   <div id={fieldsId} className="grid min-w-0 gap-2" hidden={!expanded}>
+                  {shippedModel && (draft.provider !== shippedProvider || draft.model !== shippedModel) && (
+                    <Button type="button" variant="ghost" size="xs" className="justify-self-start" data-role-restore={role}
+                      onClick={() => editRole(role, { provider: shippedProvider, model: shippedModel })}>
+                      {SETTINGS_COPY[locale].storage.restore}
+                    </Button>
+                  )}
                   {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
                   <div className={`grid min-w-0 items-end gap-3 ${
                     showDshChannel
