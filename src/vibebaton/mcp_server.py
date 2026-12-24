@@ -710,6 +710,11 @@ class VibeBatonMCPServer:
 
     def serve_stdio(self) -> None:
         """Serve newline-delimited JSON-RPC 2.0 MCP messages on stdin/stdout."""
+        # MCP is UTF-8, while Windows pipes default to the system code page. With backslashreplace an
+        # invalid byte is a parse error and a lone surrogate a valid JSON escape. Neither ends the server.
+        for stream in (sys.stdin, sys.stdout):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
         for raw_line in sys.stdin:
             line = raw_line.strip()
             if not line:

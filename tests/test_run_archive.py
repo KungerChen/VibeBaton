@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -248,6 +250,25 @@ class RunArchiveTests(GuidedApiTestCase):
         payload2 = json.loads(result2["content"][0]["text"])
         self.assertIsNone(payload2["archived_at"])
         self.assertEqual([item["run_id"] for item in derive_inbox(self.store)["items"]], [rid])
+
+    def test_mcp_process_speaks_utf8_on_a_chinese_windows_pipe(self) -> None:
+        rid = self._make_run("run-mcp-utf8", RunStatus.FAILED)
+        reason = "已由人工合并——测试通过 ✓ ✅"
+        requests = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "baton_control", "arguments": {"run_id": rid, "action": "archive", "reason": reason},
+        }}, ensure_ascii=False).encode("utf-8"), b'{"id": 2, "method": "\xd6\xd0"}',
+            b'{"id": 3, "method": "\\ud83d"}', '{"id": 4, "method": "✅"}'.encode("utf-8")]
+        done = subprocess.run(
+            [sys.executable, "-m", "vibebaton", "mcp", "--repo", str(self.repo)], input=b"\n".join(requests),
+            capture_output=True, timeout=60, env={**os.environ, "PYTHONIOENCODING": "gbk:strict"},
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        archived, invalid, surrogate, last = map(json.loads, done.stdout.decode("utf-8").splitlines())
+        self.assertEqual(json.loads(archived["result"]["content"][0]["text"])["archive_reason"], reason)
+        self.assertEqual(self.store.get_run(rid)["archive_reason"], reason)
+        self.assertEqual(invalid["error"]["code"], -32700)
+        self.assertEqual(surrogate["error"]["message"], "Method not found: \ud83d")
+        self.assertEqual(last["error"]["message"], "Method not found: ✅")
 
 
 if __name__ == "__main__":
