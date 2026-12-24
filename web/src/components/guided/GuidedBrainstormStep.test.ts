@@ -839,6 +839,7 @@ describe('paste RFC fast lane', () => {
       if (kind === 'Lab lineup') await lane.remount();
       await lane.settle(2);
       expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Haiku 5.5');
+      expect(lane.byClass('guided-launch-bar__lineup-budget').textContent).toBe(MESSAGES.en.guided.m3.launch.lineupCustomBudget);
     }
     await lane.launch();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expect.objectContaining(chosen) }));
