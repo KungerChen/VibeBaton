@@ -8,7 +8,7 @@ from typing import Any, Literal, Mapping
 
 from .allocation import _BUDGET_PREFERENCES, _EFFORT_ORDER
 from .config import _LEGACY_CLAUDE_MODEL_IDS
-from .model_catalog import CLAUDE_MODEL_ALIASES, find_catalog_model, is_auto_adoptable, ModelCatalogEntry
+from .model_catalog import CLAUDE_MODEL_ALIASES, find_catalog_model, ModelCatalogEntry
 from .model_speed import split_speed, with_speed
 from .panel_ranking import model_rank
 from .schemas import SchemaValidationError, TaskTier
@@ -91,12 +91,12 @@ class RepairCapability:
     """Provider-specific facts from one Studio directory and one resolved board."""
     tier: str = ""
     rank: int | None = None
-    adoptable: bool = False
+    known: bool = False
     efforts: tuple[str, ...] = ()
     speeds: tuple[str, ...] = ()
 
     def supports(self, target: RepairTarget) -> bool:
-        return (self.adoptable and (not target.effort or target.effort in self.efforts)
+        return (self.known and (not target.effort or target.effort in self.efforts)
                 and (not target.speed or target.speed in self.speeds))
 
 
@@ -299,7 +299,8 @@ def repair_capability(target: RepairTarget, routing: RepairRouting) -> RepairCap
     rank = model_rank(routing.ranking, board, entry) if board else None
     source = entry.get("effort_sources", {}).get(provider)
     efforts = entry.get("provider_efforts", {}).get(provider, []) if source in ("cli_models", "cli_declared") else []
-    return RepairCapability(entry["cost_tier"], rank, is_auto_adoptable(provider, entry),
+    # Seats hold only models that were configured or confirmed at launch, so the provider need not list them itself.
+    return RepairCapability(entry["cost_tier"], rank, True,
                             tuple(efforts), tuple(entry.get("provider_speeds", {}).get(provider, [])))
 
 
