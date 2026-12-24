@@ -93,7 +93,7 @@ from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings,
 from .report import compute_run_limit_state
 from .unattended import unattended_message
 from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection, phase_state, wait_for_settlement
-from .rfc_checker import extract_boundary_sections, extract_verification_commands, spec_without_notes
+from .rfc_checker import REQUESTED_CHANGES, REVISED_BLUEPRINT, extract_boundary_sections, extract_verification_commands
 from .schemas import (
     BlockingIssue,
     CriterionBinding,
@@ -3206,6 +3206,23 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 message=f"{owner} {name}: unknown role '{old}' replaced with {new or 'null'}",
             )
 
+    def _spec_of(self, run: dict[str, Any], rfc_text: str) -> str:
+        """The RFC a run is held to. A revision's notes ask for changes in words and never name a command to run.
+
+        Notes are told apart by the parent's own text, because a note can imitate any marker.
+        """
+        while run["parent_run_id"]:
+            run = self.store.get_run(run["parent_run_id"])
+            source = run_snapshot_path(run_directory(self.repo_path, run["id"]), run["rfc_snapshot_path"])
+            if source is None or not source.is_file():
+                return ""
+            original = source.read_text(encoding="utf-8")
+            if not rfc_text.startswith(original.rstrip() + REQUESTED_CHANGES):
+                # A revised blueprint took the parent's place.
+                return rfc_text.partition(REVISED_BLUEPRINT)[2] if rfc_text.startswith(REQUESTED_CHANGES) else ""
+            rfc_text = original
+        return rfc_text
+
     def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
         """Record advisory diagnostics when the registered plan hash changes."""
         try:
@@ -3315,7 +3332,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if size == "small":
             # The per-run switch is on unless the launch turned it off.
             lean_flow = self._guided_launch_selection(run_id).get("lean_flow") is not False
-            spec = spec_without_notes(rfc_text) if run["parent_run_id"] else rfc_text
+            spec = self._spec_of(run, rfc_text)
             flow, reason = plan_flow(size, run["mode"], spec, lean_flow=lean_flow)
             self.store.log_event(run_id, "plan_flow_selected", message=_PLAN_FLOW_MESSAGES[reason],
                                  payload={"flow": flow, "reason": reason})

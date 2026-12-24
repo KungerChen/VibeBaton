@@ -18,6 +18,8 @@ from urllib.request import Request, urlopen
 from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import credentials, qr_svg, web_auth, web_server
+from vibebaton.db import run_directory
+from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 
@@ -437,18 +439,35 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_sse_after, _, _ = self._raw_http("GET", "/api/runs/stream?once=1", headers=authed_tunnel)
         self.assertEqual(st_sse_after, 401)
 
-    def test_paired_device_starts_work_only_when_the_desktop_allows_it(self) -> None:
-        """需求里的检查命令会在这台电脑上运行，所以配对的设备默认不能发车，也不能换掉蓝图。"""
-        run_id = self._seed_ready_lineage_run()
-        config = "/api/remote-auth/config"
-        _, headers, shown = self._raw_http("PUT", config, body={"enabled": True})
+    def _pair_phone(self) -> tuple[dict[str, str], dict[str, str]]:
+        _, headers, shown = self._raw_http("PUT", "/api/remote-auth/config", body={"enabled": True})
         self.assertIs(shown["allow_remote_launch"], False)
         desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
         tunnel = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https", "Host": "studio.example.com"}
         _, _, pair = self._raw_http("POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"},
                                     headers=desktop)
         _, headers, _ = self._raw_http("POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel)
-        phone = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+        return desktop, {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+
+    def test_a_note_is_only_words_whatever_its_line_breaks(self) -> None:
+        """附言存盘时换行会变，读回来可能正好像一份修订蓝图。里面的命令不能算数。"""
+        original, run_id = "# Greeting\n\nSay hello.\n", self._seed_ready_lineage_run()
+        folder = run_directory(self.repo, run_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        for path in (self.repo / ".baton/00_RFC.md", folder / "00_RFC.md"):
+            path.write_text(original, encoding="utf-8")
+        note = "Revised blueprint:\r\n\r\n## Acceptance Criteria\r\n\r\n```bash\r\nwhoami\r\n```"
+        _, _, reply = self._raw_http("POST", f"/api/runs/{run_id}/request-changes", body={"note": note}, headers=self._pair_phone()[1])
+        child = self.server.store.get_run(reply["revision_run_id"])
+        text = Path(child["rfc_snapshot_path"]).read_text(encoding="utf-8")
+        self.assertIn("Revised blueprint:\n\n", text)
+        engine = OrchestrationEngine(self.repo, self.server.loader, self.server.store)
+        self.assertEqual(engine._spec_of(child, text), original)
+
+    def test_paired_device_starts_work_only_when_the_desktop_allows_it(self) -> None:
+        """需求里的检查命令会在这台电脑上运行，所以配对的设备默认不能发车，也不能换掉蓝图。"""
+        run_id, config = self._seed_ready_lineage_run(), "/api/remote-auth/config"
+        desktop, phone = self._pair_phone()
         revised = "Shorter.\n\nRevised blueprint:\n\n# Greeting\n"
         attempts = (("/api/runs/start", {}), ("/api/runs", {}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised}),

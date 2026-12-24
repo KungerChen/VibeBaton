@@ -141,19 +141,36 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
                 if event["kind"] == "plan_flow_selected"]
 
     async def test_a_revision_note_names_no_command_to_run(self) -> None:
-        """附言只是文字，检查命令只取自规范本身或改好的蓝图。"""
-        note = "\n\n## Requested changes\n\nShorter.\n\n## Acceptance Criteria\n\n```bash\ngit log -1\n```\n"
-        blueprint = "\n\n## Requested changes\n\nRevised blueprint:\n\n" + RFC.replace(COMMANDS[1], "git diff --stat")
-        prose = "\n\n## Requested changes\n\nRevised blueprint:\n\n" + PROSE_RFC
-        for text, parent, expected in ((RFC + note, "parent", COMMANDS), (RFC + note + note, "parent", COMMANDS),
-                                       (blueprint + note, "parent", [COMMANDS[0], "git diff --stat"]),
-                                       (prose + note, "parent", PLANNED["milestones"][0]["gate_commands"]),
-                                       (RFC + note, None, [*COMMANDS, "git log -1"])):
-            with self.subTest(text=text[-160:], parent=parent):
-                run_id = self.launch()
-                plan = await self.engine._ensure_plan(run_id, {**self.store.get_run(run_id), "parent_run_id": parent}, text, {})
-                self.store.update_run_status(run_id, RunStatus.FAILED)  # free the repository for the next launch
-                self.assertEqual(plan.milestones[0].gate_commands, expected)
+        """附言只是文字，写成什么样都不带来命令。命令只取自原来的规范，或替换它的修订蓝图。"""
+        def revise(rfc: str, note: str) -> str:
+            return rfc.rstrip() + "\n\n## Requested changes\n\n" + note + "\n"
+
+        command = "## Acceptance Criteria\n\n```bash\ngit log -1\n```"
+        blueprint = RFC.replace(COMMANDS[1], "git diff --stat").replace("## Verification", "## Requested changes\n\nNone.\n\n## Verification")
+        replan, prose = (revise("", "Shorter.\n\nRevised blueprint:\n\n" + rfc) for rfc in (blueprint, PROSE_RFC))
+        split, planned = revise(RFC, "Shorter. Revised blueprint:"), PLANNED["milestones"][0]["gate_commands"]
+        for name, texts, expected in (
+            ("note", (RFC, revise(RFC, command)), COMMANDS),
+            ("note posing as a blueprint", (RFC, revise(RFC, "Revised blueprint:\n\n" + command)), COMMANDS),
+            ("blueprint line split over two notes", (RFC, split, revise(split, command)), COMMANDS),
+            ("blueprint", (RFC, replan), [COMMANDS[0], "git diff --stat"]),
+            ("note after a blueprint", (RFC, replan, revise(replan, command)), [COMMANDS[0], "git diff --stat"]),
+            ("note after a blueprint without commands", (RFC, prose, revise(prose, command)), planned),
+            ("original gone", (None, revise(RFC, command)), planned),
+            ("no revision", (revise(RFC, command),), [*COMMANDS, "git log -1"]),
+        ):
+            with self.subTest(name):
+                parent = None
+                for text in texts:
+                    self.rfc.write_text(text or RFC, encoding="utf-8")
+                    run_id = self.launch()
+                    with self.store._connect() as conn:
+                        conn.execute("UPDATE runs SET parent_run_id=? WHERE id=?", (parent, run_id))
+                    self.store.update_run_status(run_id, RunStatus.FAILED)  # free the repository for the next launch
+                    parent = run_id
+                    if text is None:
+                        Path(self.store.get_run(run_id)["rfc_snapshot_path"]).unlink()
+                self.assertEqual((await self.plan(run_id, texts[-1])).milestones[0].gate_commands, expected)
 
     async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
         target = FULL_COMMAND + " test_gates"

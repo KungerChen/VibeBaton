@@ -431,11 +431,6 @@ def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[s
     return list(dict.fromkeys(commands))
 
 
-def spec_without_notes(rfc_text: str) -> str:
-    """The spec a revision is held to. Its notes ask for changes in words and never name a command to run."""
-    return rfc_text.rpartition(REVISED_BLUEPRINT)[2].partition(REQUESTED_CHANGES)[0]
-
-
 def extract_verification_commands(rfc_text: str) -> list[str]:
     """Return full command lines from closed acceptance fences in order, with duplicates removed.
 
