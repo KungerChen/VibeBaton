@@ -3492,6 +3492,7 @@ function messages(locale: Locale) {
         emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
         requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
         subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
+        remoteLaunchOff: text('This device cannot start runs. To allow it, turn on "Allow starting runs from mobile" in Settings on the computer.', '这台设备不能发起施工。需要的话，在电脑的设置里打开「允许手机发起施工」。'),
       },
       route: {
         unknownRun: (shortId: string) =>
@@ -3615,6 +3616,8 @@ function messages(locale: Locale) {
         plaintextLanWarning: text('Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.', '局域网明文 HTTP 存在配对码与会话泄露风险，建议优先使用 Tailscale 或 HTTPS 隧道。'),
         remoteFinalizeLabel: text('Allow approving final merge from mobile', '允许手机端批准合并'),
         remoteFinalizeWarning: text('Disabled by default so mobile only approves run decisions, retries, or revision requests. Mobile shows the target branch and candidate commit before approval; confirm again if the target changes.', '默认关闭。关闭后，手机端仅可查看进度、处理卡点、换模型重试或提修改意见，不能直接合并。手机端批准前会显示目标分支与候选提交；目标变化时需重新确认。'),
+        remoteLaunchLabel: text('Allow starting runs from mobile', '允许手机发起施工'),
+        remoteLaunchWarning: text('Off by default. The acceptance commands of a spec run on this computer, so turning this on lets paired devices run commands here.', '默认关闭。需求里的验收命令会直接在这台电脑上运行，打开后，已配对的设备就能在这里运行命令。'),
         urlLabel: text('Address encoded in QR link', '二维码访问地址'),
         urlCustom: text('Custom address', '自定义地址'),
         urlPlaceholder: text('https://studio.example.com', '示例：https://studio.example.com'),

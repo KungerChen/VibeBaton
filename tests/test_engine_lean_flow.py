@@ -140,6 +140,21 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         return [json.loads(event["payload_json"]) for event in self.store.get_events(run_id, limit=-1)
                 if event["kind"] == "plan_flow_selected"]
 
+    async def test_a_revision_note_names_no_command_to_run(self) -> None:
+        """附言只是文字，检查命令只取自规范本身或改好的蓝图。"""
+        note = "\n\n## Requested changes\n\nShorter.\n\n## Acceptance Criteria\n\n```bash\ngit log -1\n```\n"
+        blueprint = "\n\n## Requested changes\n\nRevised blueprint:\n\n" + RFC.replace(COMMANDS[1], "git diff --stat")
+        prose = "\n\n## Requested changes\n\nRevised blueprint:\n\n" + PROSE_RFC
+        for text, parent, expected in ((RFC + note, "parent", COMMANDS), (RFC + note + note, "parent", COMMANDS),
+                                       (blueprint + note, "parent", [COMMANDS[0], "git diff --stat"]),
+                                       (prose + note, "parent", PLANNED["milestones"][0]["gate_commands"]),
+                                       (RFC + note, None, [*COMMANDS, "git log -1"])):
+            with self.subTest(text=text[-160:], parent=parent):
+                run_id = self.launch()
+                plan = await self.engine._ensure_plan(run_id, {**self.store.get_run(run_id), "parent_run_id": parent}, text, {})
+                self.store.update_run_status(run_id, RunStatus.FAILED)  # free the repository for the next launch
+                self.assertEqual(plan.milestones[0].gate_commands, expected)
+
     async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
         target = FULL_COMMAND + " test_gates"
         text = RFC.replace(COMMANDS[0], FULL_COMMAND).replace(COMMANDS[1], target)

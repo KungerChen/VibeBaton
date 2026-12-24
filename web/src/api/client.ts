@@ -3469,6 +3469,7 @@ export class BatonApiClient {
     enabled?: boolean;
     allow_plaintext_lan?: boolean;
     allow_remote_finalize?: boolean;
+    allow_remote_launch?: boolean;
   }): Promise<RemoteAccessConfigResponse> {
     return this.requestJson('/api/remote-auth/config', { method: 'PUT', body: patch });
   }

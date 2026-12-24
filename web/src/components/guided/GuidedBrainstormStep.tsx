@@ -1697,6 +1697,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           guidedSession.save({ workflow: { guided_pending_launch: null } });
           void guidedSession.flush().catch(() => {});
           if (!notReady.length) setError(m3.launch.preflightFailed);
+        } else if (failure instanceof ApiError && failure.status === 403) {
+          // Refused before a run was created, so there is no request to retry.
+          setPendingLaunch(null);
+          closeConfirmation();
+          guidedSession.save({ workflow: { guided_pending_launch: null } });
+          void guidedSession.flush().catch(() => {});
+          setError(localizeGuidedError(failure, locale));
         } else {
           setError(`${localizeGuidedError(failure, locale)} ${m3.launch.uncertain}`);
         }

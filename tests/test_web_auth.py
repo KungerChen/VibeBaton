@@ -437,6 +437,35 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_sse_after, _, _ = self._raw_http("GET", "/api/runs/stream?once=1", headers=authed_tunnel)
         self.assertEqual(st_sse_after, 401)
 
+    def test_paired_device_starts_work_only_when_the_desktop_allows_it(self) -> None:
+        """需求里的检查命令会在这台电脑上运行，所以配对的设备默认不能发车，也不能换掉蓝图。"""
+        run_id = self._seed_ready_lineage_run()
+        config = "/api/remote-auth/config"
+        _, headers, shown = self._raw_http("PUT", config, body={"enabled": True})
+        self.assertIs(shown["allow_remote_launch"], False)
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+        tunnel = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https", "Host": "studio.example.com"}
+        _, _, pair = self._raw_http("POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"},
+                                    headers=desktop)
+        _, headers, _ = self._raw_http("POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel)
+        phone = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+        revised = "Shorter.\n\nRevised blueprint:\n\n# Greeting\n"
+        attempts = (("/api/runs/start", {}), ("/api/runs", {}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": revised}),
+                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}))
+        for allowed in (False, True):
+            _, _, shown = self._raw_http("PUT", config, body={"allow_remote_launch": allowed}, headers=desktop)
+            self.assertIs(shown["allow_remote_launch"], allowed)
+            for path, body in attempts:
+                with self.subTest(allowed=allowed, path=path):
+                    status, _, reply = self._raw_http("POST", path, body=body, headers=phone)
+                    self.assertEqual((status, reply.get("code")) == (403, "REMOTE_LAUNCH_DISABLED"), not allowed, reply)
+        self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
+        for who, path, body in ((phone, f"/api/runs/{run_id}/finalize", {"action": "revise", "note": "Shorter."}),
+                                (desktop, "/api/runs/start", {})):
+            with self.subTest("still allowed", path=path):
+                self.assertNotEqual(self._raw_http("POST", path, body=body, headers=who)[2].get("code"), "REMOTE_LAUNCH_DISABLED")
+
     def test_non_loopback_peer_cannot_spoof_https_header(self) -> None:
         # Simulate direct non-loopback peer sending forged X-Forwarded-Proto: https without proxy trust.
         handler_cls = web_server._CanvasRequestHandler

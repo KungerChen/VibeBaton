@@ -10,6 +10,11 @@ from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 
 PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
 
+# A revision joins the spec and the note with the first line. Studio's replan puts the whole rewritten blueprint
+# after the second one, inside the note.
+REQUESTED_CHANGES = "\n\n## Requested changes\n\n"
+REVISED_BLUEPRINT = "Revised blueprint:\n\n"
+
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
 _SECTION_WEIGHTS = {"goal": 30, "constraints": 25, "acceptance": 25}
 _COMMAND_WEIGHT = 20
@@ -424,6 +429,11 @@ def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[s
             lines = [line for line in lines if _detect_commands(line)]
         commands.extend(line for line in lines if not _COMMENT_LINE.match(line))
     return list(dict.fromkeys(commands))
+
+
+def spec_without_notes(rfc_text: str) -> str:
+    """The spec a revision is held to. Its notes ask for changes in words and never name a command to run."""
+    return rfc_text.rpartition(REVISED_BLUEPRINT)[2].partition(REQUESTED_CHANGES)[0]
 
 
 def extract_verification_commands(rfc_text: str) -> list[str]:

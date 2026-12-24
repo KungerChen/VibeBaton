@@ -386,6 +386,16 @@ test('locked metered lineup blocks confirmation before dispatch', async () => {
   expect(start).not.toHaveBeenCalled();
 });
 
+test('a device that may not start runs is told where to allow it, with nothing left to retry', async () => {
+  const { click, primary, start, find, doc } = await confirmWithPolicy();
+  start.mockRejectedValueOnce(new ApiError(403, 'Starting runs from a paired device is disabled in Desktop Settings.',
+    { code: 'REMOTE_LAUNCH_DISABLED' }));
+  await click(primary()[0]);
+  expect(find('guided-launch-bar__confirm')).toBeUndefined();
+  expect(doc.body.textContent).toContain(MESSAGES.en.guided.errors.remoteLaunchOff);
+  expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.uncertain);
+});
+
 test('server policy refusal shows the blocked channels and releases the pending request', async () => {
   const { click, primary, start, find, control } = await confirmWithPolicy();
   start.mockRejectedValueOnce(new ApiError(400, 'blocked', { blocked_providers: ['openai_http'] }));

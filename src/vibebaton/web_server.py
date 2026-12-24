@@ -121,7 +121,9 @@ from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
-from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
+from .rfc_checker import (
+    REQUESTED_CHANGES, REVISED_BLUEPRINT, check_rfc_readiness, extract_verification_commands, generate_structured_rfc,
+)
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
 )
@@ -2854,10 +2856,6 @@ def _resolve_rfc_path(repo: Path, supplied_path: str) -> Path:
     raise _BadRequest("rfc_path must point to an existing file inside the repository")
 
 
-# Studio's replan puts the whole rewritten blueprint after this line of the revision note.
-_REVISED_BLUEPRINT = "Revised blueprint:\n\n"
-
-
 def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
     return run_queries.read_rfc_snapshot(run, run_dir)
 
@@ -4413,10 +4411,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         enabled = payload.get("enabled")
         allow_plaintext_lan = payload.get("allow_plaintext_lan")
         allow_remote_finalize = payload.get("allow_remote_finalize")
+        allow_remote_launch = payload.get("allow_remote_launch")
         for name, val in (
             ("enabled", enabled),
             ("allow_plaintext_lan", allow_plaintext_lan),
             ("allow_remote_finalize", allow_remote_finalize),
+            ("allow_remote_launch", allow_remote_launch),
         ):
             if val is not None and not isinstance(val, bool):
                 raise _BadRequest(f"{name} must be a boolean")
@@ -4427,6 +4427,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             enabled=enabled,
             allow_plaintext_lan=allow_plaintext_lan,
             allow_remote_finalize=allow_remote_finalize,
+            allow_remote_launch=allow_remote_launch,
             port=port,
             bound_host=bound_host,
             issue_desktop_on_enable=was_desktop,
@@ -6597,8 +6598,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return None
         return body["daemon_pid"]
 
+    def _refuse_remote_launch(self) -> bool:
+        """The checks a spec names run on this computer, so a device that may send one can run commands here."""
+        if not self._remote_auth_required() or self.server.remote_auth.allow_remote_launch:
+            return False
+        self._send_json(403, {
+            "error": "Starting runs from a paired device is disabled in Desktop Settings.",
+            "code": "REMOTE_LAUNCH_DISABLED",
+        })
+        return True
+
     def _post_run_start(self) -> None:
         payload = self._read_json_body()
+        if self._refuse_remote_launch():
+            return
         with self.server._launch_lock:
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
@@ -6885,11 +6898,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     text = None
         if not text or not text.strip():
             return ""
-        marker = "\n\n## Requested changes\n\n"
-        if marker in text:
-            tail = text.rsplit(marker, 1)[-1]
-            if _REVISED_BLUEPRINT in tail:
-                extracted = tail.split(_REVISED_BLUEPRINT, 1)[1].strip()
+        if REQUESTED_CHANGES in text:
+            tail = text.rsplit(REQUESTED_CHANGES, 1)[-1]
+            if REVISED_BLUEPRINT in tail:
+                extracted = tail.split(REVISED_BLUEPRINT, 1)[1].strip()
                 if extracted:
                     return extracted + "\n"
         return text
@@ -7568,6 +7580,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
                          approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
+        if REVISED_BLUEPRINT in note and self._refuse_remote_launch():
+            return
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
         self.server._ensure_no_local_background_approval(run_id)
@@ -7606,8 +7620,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
         # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
-        base = "" if _REVISED_BLUEPRINT in note else original.rstrip()
-        combined_rfc = base + "\n\n## Requested changes\n\n" + note.strip() + "\n"
+        base = "" if REVISED_BLUEPRINT in note else original.rstrip()
+        combined_rfc = base + REQUESTED_CHANGES + note.strip() + "\n"
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)

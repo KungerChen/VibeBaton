@@ -33,6 +33,7 @@ function baseConfig(overrides: Partial<RemoteAccessConfigResponse> = {}): Remote
     enabled: false,
     allow_plaintext_lan: false,
     allow_remote_finalize: false,
+    allow_remote_launch: false,
     bound_host: '127.0.0.1',
     port: 7860,
     is_loopback_bound: true,
@@ -81,6 +82,12 @@ describe('RemoteAccessSettings', () => {
     const finalizeSwitch = collectElements(container, (el) => el.hasAttribute('data-remote-finalize'))[0];
     await act(async () => { await (propsOf(finalizeSwitch).onClick as () => void)(); });
     expect(updateSpy).toHaveBeenCalledWith({ allow_remote_finalize: true });
+
+    const launchSwitch = collectElements(container, (el) =>
+      el.getAttribute('aria-label') === MESSAGES.en.guided.remoteAccess.remoteLaunchLabel)[0];
+    expect(propsOf(launchSwitch)['aria-checked']).toBe(false);
+    await act(async () => { await (propsOf(launchSwitch).onClick as () => void)(); });
+    expect(updateSpy).toHaveBeenLastCalledWith({ allow_remote_launch: true });
 
     const qrBtn = collectElements(container, (el) => el.hasAttribute('data-remote-generate-qr'))[0];
     await act(async () => { await (propsOf(qrBtn).onClick as () => void)(); });

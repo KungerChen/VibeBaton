@@ -36,6 +36,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const enableId = useId();
   const lanId = useId();
   const finalizeId = useId();
+  const launchId = useId();
   const urlId = useId();
 
   const hasLivePairing = Boolean(pairing);
@@ -63,6 +64,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
     enabled?: boolean;
     allow_plaintext_lan?: boolean;
     allow_remote_finalize?: boolean;
+    allow_remote_launch?: boolean;
   }) {
     if (typeof client.updateRemoteAccessConfig !== 'function') return;
     setBusy(true);
@@ -180,6 +182,16 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                 disabled={busy}
                 data-remote-finalize={config.allow_remote_finalize ? 'true' : 'false'}
                 onCheckedChange={(checked) => void patchConfig({ allow_remote_finalize: checked })}
+              />
+            </SettingsRow>
+
+            <SettingsRow label={copy.remoteLaunchLabel} description={copy.remoteLaunchWarning} htmlFor={launchId}>
+              <Switch
+                id={launchId}
+                aria-label={copy.remoteLaunchLabel}
+                checked={config.allow_remote_launch}
+                disabled={busy}
+                onCheckedChange={(checked) => void patchConfig({ allow_remote_launch: checked })}
               />
             </SettingsRow>
 
