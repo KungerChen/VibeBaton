@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
@@ -825,7 +826,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             status, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC})
         self.assertEqual((status, body["code"]), (500, "READINESS_UNAVAILABLE"))
 
-    def test_budget_refresh_uses_the_saved_team_and_the_chat_size(self) -> None:
+    def test_refresh_starts_from_the_setup_team_and_uses_the_chat_size(self) -> None:
         (self.repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
         setup = self.lineup()
         setup.pop("size", None)
@@ -843,7 +844,40 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         recommendation = body["recommendation"]
         self.assertEqual((recommendation["size"], recommendation["flow"]), ("medium", "full"))
         self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
-        self.assertEqual(recommendation["lineup"], {**saved, "size": "medium"})
+        self.assertEqual(recommendation["lineup"], {**setup, "size": "medium"})
+
+    def test_a_role_chosen_in_settings_counts_here_and_until_it_is_put_back(self) -> None:
+        """设置里的选择只在推荐时盖上去：改回来就恢复，也不会跟着「上次的阵容」去别的项目。"""
+        role, model = "micro_orchestrator", "claude-opus-5-5@high"
+        setup = self.lineup()
+        default = self.server.loader.current.roles[role]
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                before = {**deepcopy(setup), "customized": remembered}
+                if remembered:
+                    before["model_overrides"]["bulk_worker"] = "claude_sub:claude-opus-5-5@low"
+                    before["roles"]["bulk_worker"] = "claude_sub"
+                self.put_session({"workflow": {"guided_selected_lineup": json.dumps(before), "lineup": {"customized": False}}})
+                shown = []
+                for provider, chosen in (("claude_sub", model), (default.provider, default.model)):
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": chosen}, method="PUT")
+                    self.assertEqual(status, 200, body)
+                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})
+                    shown.append(body["recommendation"]["lineup"])
+                    self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
+                self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
+                self.assertEqual(shown[1]["model_overrides"], before["model_overrides"])
+                self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": model}, method="PUT")
+                launched = {key: shown[0][key] for key in ("roles", "model_overrides")}
+                status, body = self._post("/api/lineup-profiles/last-used", launched)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body["last_used"]["model_overrides"], before["model_overrides"])
+                self.assertEqual(body["last_used"]["roles"], before["roles"])
+                self.send_json(f"/api/config/roles/{role}", {"provider": default.provider, "model": default.model}, method="PUT")
+
+    def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
+        self.send_json("/api/config/roles/brainstorm_and_final_gate", {"provider": "claude_sub", "model": "claude-opus-5-5@high"}, method="PUT")
+        self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], "claude_sub:claude-opus-5-5@high")
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({
@@ -940,6 +974,14 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((status, replay["run_id"]), (200, run_id))
         self.assertEqual(self.get_session(), session)
         self.assertEqual(len(self.spawn_calls), 1)
+
+    def test_a_second_replan_gets_back_the_blueprint_alone(self) -> None:
+        run_id = self.launch()
+        self.settle(run_id)
+        text = "\n\n## Requested changes\n\nShorter.\n\nRevised blueprint:\n\n" + self.RFC
+        Path(self.store.get_run(run_id)["rfc_snapshot_path"]).write_bytes(text.replace("\n", "\r\n").encode())  # as Windows saves it
+        self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.RFC)
 
 
 if __name__ == "__main__":

@@ -135,7 +135,6 @@ class RecommendedLineup(TypedDict):
     source: LineupSource
     notes_en: str
     notes_zh: str
-    model_overrides: NotRequired[dict[str, str]]  # roles the user changed in the project
 
 
 class CliInstallResult(TypedDict):
@@ -761,25 +760,6 @@ def driver_keys_needed(
     return needed
 
 
-# Role settings baton.example.toml ships or once shipped. A role that still has one was not chosen by the user.
-SHIPPED_ROLE_SPECS = {
-    "brainstorm_and_final_gate": ("host_native:gemini-4-neon-high", "gemini_sub:gemini-2.5-pro",
-                                  "agy_sub:gemini-4-carbon@medium"),
-    "tactical_planner": ("claude_sub:fable@high", "claude_sub:opus@high", "claude_sub:fable-5.2-high"),
-    "milestone_reviewer": ("claude_sub:opus@high", "claude_sub:opus-5.5-high"),
-    "micro_orchestrator": ("codex_sub:gpt-6.2-astra@xhigh", "codex_sub:gpt-6.2-sol@high", "codex_sub:6.2-astra-xhigh"),
-    "critical_executor": ("codex_sub:gpt-6.2-sol@max", "codex_sub:6.2-sol-max"),
-    "bulk_worker": ("dsh_opencode:deepseek-v4.1-flash@max", "opencode_cli:deepseek-v4.1-flash@max",
-                    "dsh_opencode:deepseek-flash-v4.1-max"),
-}
-
-
-def chosen_role_specs(cfg: BatonConfig, ready: Iterable[str]) -> dict[str, str]:
-    """The built-in roles whose project setting the user changed, while their tool is ready. A launch uses them as set."""
-    specs = {name: f"{role.provider}:{role.model}" for name, role in cfg.roles.items() if role.provider in ready}
-    return {name: spec for name, spec in specs.items() if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
-
-
 def build_recommended_lineup(
     scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
 ) -> RecommendedLineup:
@@ -821,14 +801,12 @@ def build_recommended_lineup(
     kinds = {"http" if cfg.providers[pid].type == "http" else "cli" for pid in roles.values()}
     source: LineupSource = kinds.pop() if len(kinds) == 1 else "mixed"  # type: ignore[assignment]
     chosen = ", ".join(sorted(set(roles.values())))
-    changed = chosen_role_specs(cfg, ready)
     return {
         "ready": True,
         "roles": roles,
         "source": source,
         "notes_en": f"Every role is covered by ready providers: {chosen}.",
         "notes_zh": f"所有角色均已分配到可用的服务商：{chosen}。",
-        **({"model_overrides": changed} if changed else {}),
     }
 
 

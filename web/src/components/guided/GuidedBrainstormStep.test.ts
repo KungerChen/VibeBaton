@@ -790,6 +790,34 @@ describe('paste RFC fast lane', () => {
     }));
   });
 
+  test('a team remembered from the last run follows Settings until it is edited here', async () => {
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const flags = { customized: true, remembered: true };
+    const team = (model: string) => ({ roles: LINEUP.roles, model_overrides: { planner: model }, ...flags });
+    const recommend = (model: string) => ({ ...budgetRecommendation('balanced', model), lineup: team(model) });
+    const saved = pasteSession();
+    saved.workflow.lineup = team('claude_sub:claude-opus-5-5@high');
+    const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
+    // The setting changed while the page was closed, then again while it was open.
+    for (const [version, model, label] of [[1, 'claude_sub:claude-sonnet-5-5@medium', 'Claude Sonnet 5.5'],
+      [2, 'claude_sub:claude-fable-5-2@high', 'Claude Fable 5.2']] as const) {
+      lane.services.recommendBlueprint.mockResolvedValue({ recommendation: recommend(model), readiness });
+      await lane.rerender({ defaultsVersion: version });
+      await lane.settle();
+      expect(lane.byClass('guided-launch-bar__team').textContent).toContain(label);
+      expect(lane.state.session.workflow.lineup).toMatchObject(team(model));
+    }
+    await act(async () => renderBar.mock.lastCall![0].onLineupChange({
+      ...LINEUP, ...team('claude_sub:claude-haiku-5-5'), roles: { ...LINEUP.roles },
+    }));
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: recommend('claude_sub:claude-opus-5-5@high'), readiness });
+    await lane.rerender({ defaultsVersion: 3 });
+    await lane.settle();
+    expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Haiku 5.5');
+    await lane.launch();
+    expect(lane.state.session.workflow.lineup).toMatchObject({ customized: true, remembered: false });
+  });
+
   test('refreshes the chat blueprint with its model-assessed size and persists the new automatic team', async () => {
     const before = budgetRecommendation('balanced', 'claude_sub:claude-opus-5-5@high');
     const after = budgetRecommendation('eco', 'claude_sub:claude-sonnet-5-5@medium');
@@ -801,7 +829,11 @@ describe('paste RFC fast lane', () => {
     }));
     saved.workflow.lineup = before.lineup;
     const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
-    expect(lane.services.recommendBlueprint).not.toHaveBeenCalled();
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: before, readiness });
+    await lane.settle();
+    // Settings may have changed while the page was closed.
+    expect(lane.services.recommendBlueprint.mock.calls[0]).toEqual([RFC, 'medium']);
+    lane.services.recommendBlueprint.mockClear();
     lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });

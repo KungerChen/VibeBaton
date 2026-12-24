@@ -444,6 +444,8 @@ export interface RecommendedLineup {
   model_overrides?: Record<string, string>;
   /** True when the user changed the recommended team by hand. */
   customized?: boolean;
+  /** That was for an earlier run: later settings still count. */
+  remembered?: boolean;
   budget?: BudgetProfile;
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
@@ -790,6 +792,7 @@ export interface WorkflowLineup {
   size?: ProjectSize;
   /** True once the user changed this team by hand; recommendations then keep it. */
   customized?: boolean;
+  remembered?: boolean;
   budget?: BudgetProfile;
 }
 

@@ -674,8 +674,11 @@ export function brainstormRequestContext(
 
 function withWorkflowLineup(base: RecommendedLineup, selection: WorkflowLineup, ready: boolean): RecommendedLineup {
   return { ...base, ready, roles: { ...selection.roles }, model_overrides: { ...selection.model_overrides },
-    customized: selection.customized, budget: selection.budget };
+    customized: selection.customized, remembered: selection.remembered, budget: selection.budget };
 }
+
+/** Changed by hand for this run. Any other team is worked out again when Settings change. */
+const editedHere = (team: Pick<WorkflowLineup, 'customized' | 'remembered'>) => team.customized === true && !team.remembered;
 
 /** The recommendation has already revalidated and, where needed, repaired the previous team. */
 export function initialWorkflow(
@@ -968,6 +971,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
     }
+    // Settings may have changed while the page was closed.
+    if (initializedSelection.current && !editedHere(session.workflow.lineup)) setRecommendedDefaultsVersion(undefined);
   }, [session, sessionReady, sessionRestored, projectPath, lineup, m3]);
 
   useEffect(() => {
@@ -1163,7 +1168,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
-    && (!refreshFor || selectedLineup.customized === true)
+    && (!refreshFor || editedHere(selectedLineup))
     && !firstUseBlocked
     && !(request.panelists && panelistsShareOneModel(request.panelists));
   // Refresh older chat recommendations so the launch card can show the actual flow.
@@ -1333,7 +1338,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
     } else {
       const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;
-      const refreshTeam = refreshAutomatic && !selectedLineup.customized;
+      const refreshTeam = refreshAutomatic && !editedHere(selectedLineup);
       const nextLineup = refreshTeam
         ? next.lineup ? withWorkflowLineup(lineup, next.lineup, true) : { ...selectedLineup, ready: false }
         : selectedLineup;
@@ -1438,6 +1443,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ...(size ? { size } : {}),
         ...(nextLineup.customized !== undefined || current.customized === true
           ? { customized: nextLineup.customized === true } : {}),
+        ...(nextLineup.remembered || current.remembered ? { remembered: nextLineup.remembered === true } : {}),
         ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
     } });
@@ -1446,7 +1452,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function changeLineup(next: RecommendedLineup) {
     // A hand-edited team is kept by every later recommendation; it is saved on launch.
-    const custom = { ...next, customized: true };
+    const custom = { ...next, customized: true, remembered: false };
     setLaunchNotReady([]);
     setSelectedLineup(custom);
   }

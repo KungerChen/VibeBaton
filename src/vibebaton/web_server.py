@@ -131,7 +131,7 @@ from . import review_repair as rr
 from . import review_separation as rs
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
-    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
+    build_readiness_snapshot, chosen_role_specs, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
     normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
 
@@ -405,23 +405,25 @@ def _with_l0_choice(recommendation: dict[str, Any], selected: object, readiness:
     return {**recommendation, "lineup": lineup}
 
 
-def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
-    """Prefer hand-edited teams, then the last budget recommendation, then setup."""
-    saved = session["workflow"]["lineup"]
-    if saved.get("customized") is True and saved["roles"]:
-        return saved
+def _setup_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
+    """The team setup handed over: today's recommendation, or the one remembered from the last run."""
     setup = session["workflow"].get("guided_selected_lineup")
     try:
         setup = json.loads(setup) if isinstance(setup, str) else setup
     except ValueError:
         setup = None
-    if isinstance(setup, dict) and isinstance(setup.get("roles"), dict) and setup["roles"]:
-        if setup.get("customized") is not True and saved["roles"] and saved.get("budget") in ALLOWED_BUDGET_PROFILES:
-            return saved
-        overrides = setup.get("model_overrides")
-        return {"roles": setup["roles"], "model_overrides": overrides if isinstance(overrides, dict) else {},
-                **({"customized": True} if setup.get("customized") is True else {})}
-    return saved if saved["roles"] else None
+    if not isinstance(setup, dict) or not isinstance(setup.get("roles"), dict) or not setup["roles"]:
+        return None
+    overrides = setup.get("model_overrides")
+    return {"roles": setup["roles"], "model_overrides": overrides if isinstance(overrides, dict) else {},
+            **({"customized": True, "remembered": True} if setup.get("customized") is True else {})}
+
+
+def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
+    """Prefer a team edited for this run. Any other starts again from setup, without the settings laid over it."""
+    saved = session["workflow"]["lineup"]
+    edited = saved.get("customized") is True and not saved.get("remembered")
+    return (None if edited else _setup_lineup(session)) or (saved if saved["roles"] else None)
 
 
 _LINEUP_PROFILES_LOCK = threading.Lock()
@@ -5383,6 +5385,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 {"roles": roles, "model_overrides": model_overrides}, catalog)[0]["model_overrides"]
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
+            with self.server.config_lock:
+                repo, config = self.server.repo_path, self.server.loader.current
+            # What this project's settings chose stays here: the remembered team serves every project.
+            setup = None if profile_id else _setup_lineup(_load_guided_session(repo))
+            for role, spec in chosen_role_specs(config, config.providers, catalog).items() if setup else ():
+                if model_overrides.get(role) == spec and role in setup["model_overrides"]:
+                    roles[role], model_overrides[role] = setup["roles"][role], setup["model_overrides"][role]
             result = _save_last_used_lineup(
                 path, roles, model_overrides, profile_id, profile_name,
                 panelists=panelists, panel_auto_team=panel_auto_team,
@@ -5616,7 +5625,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         snapshot = self._readiness(repo, config)
         cache = _model_catalog_cache_path(self.server.credentials_path)
         catalog = model_catalog.get_model_catalog(cache_path=cache)["models"]
-        selected = auto_select_l0_model(snapshot, models=catalog)
+        selected = snapshot.chosen_roles.get("brainstorm_and_final_gate") or auto_select_l0_model(snapshot, models=catalog)
         ready = {p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready}
         models = []
         for model in catalog:
@@ -6904,6 +6913,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     text = None
         if not text or not text.strip():
             return ""
+        text = text.replace("\r\n", "\n")
         if REQUESTED_CHANGES in text:
             tail = text.rsplit(REQUESTED_CHANGES, 1)[-1]
             if REVISED_BLUEPRINT in tail:

@@ -318,25 +318,6 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     },
   );
 
-  test.each<{ name: string; last: Record<string, string>; customized: boolean }>([
-    { name: 'alone', last: {}, customized: false },
-    { name: 'next to a role Settings left alone', last: { bulk_worker: 'claude_sub:claude-opus-5-5@low' }, customized: true },
-  ])('a role changed in Settings comes before the team used last time ($name)', async ({ last, customized }) => {
-    const api = setupApi();
-    const scan = scanResponse();
-    scan.lineup.model_overrides = { critical_executor: 'claude_sub:claude-opus-5-5@xhigh' };
-    api.scanCliRegistry.mockResolvedValue(scan);
-    const onReady = vi.fn();
-    await mountSetup(api, { props: {
-      firstUse: 'configured', autoContinue: true, onReady,
-      initialModelOverrides: { critical_executor: 'claude_sub:claude-haiku-5-5', ...last },
-    } });
-    expect(onReady).toHaveBeenCalledOnce();
-    expect(onReady.mock.calls[0][0]).toMatchObject({
-      customized, model_overrides: { critical_executor: 'claude_sub:claude-opus-5-5@xhigh', ...last },
-    });
-  });
-
   test('keeps the existing flow when the lineup is already customized', async () => {
     const api = setupApi();
     const onReady = vi.fn();

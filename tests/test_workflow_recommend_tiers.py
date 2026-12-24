@@ -8,11 +8,12 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-from vibebaton import RESOURCE_ROOT, cli_registry, model_catalog
+from vibebaton import RESOURCE_ROOT, model_catalog
 from vibebaton.config import load_config
 from vibebaton.workflow_recommend import (
     _tiered_lineup,
     build_readiness_snapshot,
+    chosen_role_specs,
     estimate_project_size,
     recommend_workflow,
     validate_launch_selection,
@@ -121,22 +122,25 @@ class ProjectRoleTests(unittest.TestCase):
     """设置里改过的角色用项目的模型，没改过的照旧推荐。"""
     CHOSEN = {"critical_executor": "claude_sub:claude-opus-5-5@medium", "milestone_reviewer": "claude_sub:claude-opus-5-5@high"}
 
-    def snapshot(self, chosen=(), ready=ALL_READY, **scan):
+    def snapshot(self, chosen={}, ready=ALL_READY):
         cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
-        for name in chosen:
-            provider, _, model = self.CHOSEN[name].partition(":")
+        for name, spec in chosen.items():
+            provider, _, model = spec.partition(":")
             cfg.roles[name] = replace(cfg.roles[name], provider=provider, model=model)
         return build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(ready, http_key=True, keys=("OPENCODE_API_KEY",)))
 
     def test_a_new_project_has_chosen_no_role(self) -> None:
         cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
-        self.assertEqual(cli_registry.chosen_role_specs(cfg, [*cfg.providers, "host_native"]), {})
+        self.assertEqual(chosen_role_specs(cfg, [*cfg.providers, "host_native"], ()), {})
 
-    def test_changed_roles_win_over_every_automatic_team(self) -> None:
+    def test_changed_roles_win_over_every_team_not_edited_for_this_run(self) -> None:
         plain, chosen = self.snapshot(), self.snapshot(self.CHOSEN)
+        remembered = {**deepcopy(plain.default_lineup), "customized": True, "remembered": True}  # edited for an earlier run
+        remembered["roles"]["micro_orchestrator"] = "claude_sub"
+        remembered["model_overrides"]["micro_orchestrator"] = "claude_sub:claude-fable-5-2@high"
         for size in ("small", "medium", "large"):
-            for previous in (None, plain.default_lineup):  # an automatic team saved before the setting changed
-                with self.subTest(size=size, saved=previous is not None):
+            for name, previous in (("none", None), ("automatic", plain.default_lineup), ("remembered", remembered)):
+                with self.subTest(size=size, previous=name):
                     before = recommend_workflow(size, plain, previous_lineup=deepcopy(previous))
                     after = recommend_workflow(size, chosen, previous_lineup=deepcopy(previous))
                     self.assertEqual(after.lineup["model_overrides"], before.lineup["model_overrides"] | self.CHOSEN)
@@ -150,14 +154,17 @@ class ProjectRoleTests(unittest.TestCase):
         self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN), previous_lineup=custom).lineup, custom)
         without = ("codex",)
         self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN, without)).lineup,
-                         recommend_workflow("medium", self.snapshot((), without)).lineup)
+                         recommend_workflow("medium", self.snapshot({}, without)).lineup)
 
-    def test_setup_scan_names_the_changed_roles(self) -> None:
-        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
-        provider, _, model = self.CHOSEN["critical_executor"].partition(":")
-        cfg.roles["critical_executor"] = replace(cfg.roles["critical_executor"], provider=provider, model=model)
-        lineup = cli_registry.build_recommended_lineup(example_scan(ALL_READY, http_key=True), cfg)
-        self.assertEqual(lineup["model_overrides"], {"critical_executor": self.CHOSEN["critical_executor"]})
+    def test_a_changed_role_is_offered_as_its_tool_takes_it(self) -> None:
+        """设置里可以不写思考强度，推荐的阵容仍要过得了发车检查。"""
+        for spec, expected in (("opus", "claude_sub:opus@medium"), ("opus@", "claude_sub:opus@medium"),
+                               ("claude-opus-5-5@ultra", "claude_sub:claude-opus-5-5@high"), ("", None)):
+            with self.subTest(spec):
+                snapshot = self.snapshot({"critical_executor": f"claude_sub:{spec}"})
+                result = recommend_workflow("medium", snapshot)
+                self.assertEqual(snapshot.chosen_roles.get("critical_executor"), expected)
+                validate_launch_selection(result.mode, snapshot, lineup=result.lineup)
 
 
 class BudgetTierTests(unittest.TestCase):
