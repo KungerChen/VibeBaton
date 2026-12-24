@@ -2176,7 +2176,6 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
             for name, provider in config.providers.items()
         },
         "roles": {name: _role_payload(role) for name, role in config.roles.items()},
-        "role_defaults": {name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
     }
 
 
@@ -4614,6 +4613,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 legacy = False  # Hot reload may still be serving the previous valid config.
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
+                       role_defaults={name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
         if hasattr(config.policies, "review_separation"):
             payload["policies"].update(review_separation=config.policies.review_separation,
