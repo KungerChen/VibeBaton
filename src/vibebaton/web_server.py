@@ -4295,6 +4295,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "enabled": self.server.remote_auth.is_enabled(),
                 "is_remote": True,
                 "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize,
+                "allow_remote_launch": self.server.remote_auth.allow_remote_launch,
             }
         self._send_json(200, payload, extra_headers=headers)
 
@@ -5963,6 +5964,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_brainstorm_confirm(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        if self._refuse_remote_launch():
+            return
         try:
             result = confirm_blueprint(self.server.repo_path, markdown)
         except ValueError as exc:
@@ -8274,6 +8277,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
+        if self._refuse_remote_launch():  # it would give the run up and could not start the next one
+            return
         self.server._ensure_no_local_background_approval(run_id)
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)
