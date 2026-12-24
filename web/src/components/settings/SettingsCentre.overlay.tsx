@@ -33,7 +33,11 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
   const [query, setQuery] = useState('');
   // The index carries the text of every page, so it loads with them instead of with the first screen.
   const [search, setSearch] = useState<((query: string) => SettingsEntry[]) | null>(null);
-  useEffect(() => { void import('./searchIndex').then(({ searchSettings }) => setSearch(() => searchSettings), () => {}); }, []);
+  useEffect(() => {
+    let active = true;
+    void import('./searchIndex').then(({ searchSettings }) => { if (active) setSearch(() => searchSettings); }, () => {});
+    return () => { active = false; };
+  }, []);
   const found = search?.(query) ?? [];
   function openResult(entry: SettingsEntry) {
     pickSetting(entry);

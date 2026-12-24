@@ -729,6 +729,7 @@ def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             call["completed_at"] = _float(event.get("created_at"))
             call["status"] = payload.get("status") if isinstance(payload.get("status"), str) else None
             call["duration_sec"] = _float(payload.get("duration_sec"))
+            call["executor_exited"] = payload.get("failure_kind") == "executor_exited"
     return calls
 
 
@@ -757,7 +758,8 @@ def derive_relay_timeline(events: list[dict[str, Any]], *, run_id: str | None = 
     by_model: dict[str, list[dict[str, Any]]] = {}
     for call in calls:
         start = float(call["created_at"])
-        end = call["completed_at"]
+        # After an executor exit the call is only closed when the run is next opened. Its own end is unknown.
+        end = None if call.get("executor_exited") else call["completed_at"]
         bar = {
             key: call[key]
             for key in ("event_id", "artifact_key", "role", "model", "task_id", "milestone_id", "duration_sec", "status")

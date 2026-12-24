@@ -977,8 +977,9 @@ def compute_run_telemetry(
             else:
                 payload = _parse_json_payload(matched.get("payload_json"))
                 duration = payload.get("duration_sec")
-                if duration is None:
-                    # Legacy receipts may only have wall-clock timestamps.
+                if duration is None and payload.get("failure_kind") != "executor_exited":
+                    # Legacy receipts may only have wall-clock timestamps. After an executor exit the receipt
+                    # is only written when the run is next opened, so the time in between is not model time.
                     duration = float(matched["created_at"]) - float(event["created_at"])
         elif idx in unpaired_completed:
             role, provider, model = _parse_role_event_meta(event)
