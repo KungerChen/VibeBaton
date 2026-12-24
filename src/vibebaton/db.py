@@ -4454,7 +4454,7 @@ class StateStore:
             # The repair starts over, so the call that ran out of quota does not use up one of the two rounds.
             self._log_event_in_conn(conn, run_id, "milestone_fix_round_voided", milestone_id=milestone_id,
                                     payload=json.loads(lost[0]))
-        if (separation_action == "redo" and (task_id or milestone_id)) or reason == "unfinished_write" or (
+        if (separation_action == "redo" or reason == "unfinished_write") and (task_id or milestone_id) or (
                 reason == "budget_exhausted" and read_snapshot(conn, run_id)):
             if task_id:
                 conn.execute("UPDATE tasks SET self_heal_count=0, review_reject_count=0, escalated=0, "
