@@ -479,6 +479,13 @@ export function buildTieredLineup(
   const roles: Record<string, string> = {};
   const model_overrides: Record<string, string> = {};
   for (const role of Object.keys(base.roles)) {
+    // A scan only names models for the roles changed in Settings.
+    const kept = base.model_overrides?.[role];
+    if (kept) {
+      roles[role] = base.roles[role];
+      model_overrides[role] = kept;
+      continue;
+    }
     const rec = recommendRoleSpec(role, effectiveProviders, catalog);
     const chosenProvider = rec.provider || base.roles[role];
     roles[role] = chosenProvider;
@@ -1487,10 +1494,12 @@ function GuidedSetupBody({
     const nextRoles: Record<string, string> = {};
     const nextOverrides: Record<string, string> = {};
     for (const [role, defaultProvider] of Object.entries(baselineLineup.roles)) {
-      const overrideProvider = customRoles?.[role];
+      // The team used last time gives way to roles changed in Settings.
+      const kept = lineup?.model_overrides?.[role];
+      const overrideProvider = kept ? undefined : customRoles?.[role];
       const chosenProvider = overrideProvider && allowed.has(overrideProvider) ? overrideProvider : defaultProvider;
       nextRoles[role] = chosenProvider;
-      const spec = customModelOverrides?.[role];
+      const spec = kept ? undefined : customModelOverrides?.[role];
       const baseSpec = baselineLineup.model_overrides?.[role];
       if (spec) {
         const parsed = parseRoleSpec(spec, chosenProvider);
@@ -1509,7 +1518,7 @@ function GuidedSetupBody({
       }
     }
     return { ...baselineLineup, roles: nextRoles, model_overrides: nextOverrides };
-  }, [baselineLineup, customModelOverrides, customRoles, modelCatalog, selectableProviders]);
+  }, [baselineLineup, customModelOverrides, customRoles, lineup, modelCatalog, selectableProviders]);
 
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;

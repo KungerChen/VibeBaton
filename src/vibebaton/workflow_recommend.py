@@ -112,6 +112,8 @@ class ReadinessSnapshot:
     budget_profile: BudgetProfile = "balanced"
     # Resolved specs for implicit targets: (role, provider, "provider:model[@effort]").
     implicit_model_specs: tuple[tuple[str, str, str], ...] = ()
+    # Roles whose project setting the user changed (``cli_registry.chosen_role_specs``). They win over every pick.
+    chosen_roles: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -713,6 +715,10 @@ def recommend_workflow(
         if lineup is not None:
             lineup["size"] = normalized
             lineup["budget"] = readiness.budget_profile
+            if readiness.chosen_roles:
+                lineup["roles"].update({role: spec.partition(":")[0] for role, spec in readiness.chosen_roles.items()})
+                lineup["model_overrides"].update(readiness.chosen_roles)
+                notes.append("project_roles_kept")
 
     substitutions: list[ProviderSubstitution] = []
     preferred = readiness.preferred_lineup or readiness.default_lineup
@@ -725,7 +731,8 @@ def recommend_workflow(
     if substitutions:
         notes.append("provider_substituted")
     if lineup is not None:
-        lineup, separation_note = _preflight_review_separation(lineup, readiness, preserve_custom=kept)
+        lineup, separation_note = _preflight_review_separation(
+            lineup, readiness, preserve_custom=kept or "milestone_reviewer" in readiness.chosen_roles)
         if separation_note is not None:
             notes.append(separation_note)
     if lineup is None:
@@ -1064,4 +1071,5 @@ def build_readiness_snapshot(
         budget_profile=budget,
         implicit_model_targets=tuple((role, provider) for role, provider, _ in implicit_models),
         implicit_model_specs=implicit_models,
+        chosen_roles=cli_registry.chosen_role_specs(cfg, _ready_providers(ReadinessSnapshot(provider_tuple))),
     )

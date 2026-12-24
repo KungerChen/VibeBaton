@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import tomllib
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -104,16 +105,20 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
         store.set_run_result_sha(parent["id"], parent["start_sha"])
         legacy_sample(store, parent["id"])
         store.update_run_status(parent["id"], RunStatus.READY_FOR_FINAL_GATE)
+        reply = self.ask_studio(f"/api/runs/{parent['id']}/request-changes", {"note": "Shorter."})
+        return store.load_review_separation_snapshot(reply["revision_run_id"])
+
+    def ask_studio(self, path: str, body: dict) -> dict:
         server = web_server.create_server(
             self.repo, port=0, daemon_spawner=lambda *args: 43, credentials_path=self.catalog.with_name("credentials.json"),
             assistant_config_path=self.tmp / "assistant.json")
         self.addCleanup(server.server_close)
         threading.Thread(target=server.handle_request, daemon=True).start()
+        if "expected_workspace" in body:
+            body = {**body, "expected_workspace": {"path": str(self.repo), "generation": server.workspace_generation}}
         with closing(HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)) as conn:
-            conn.request("POST", f"/api/runs/{parent['id']}/request-changes", json.dumps({"note": "Shorter."}),
-                         {"Content-Type": "application/json"})
-            reply = json.loads(conn.getresponse().read())
-        return store.load_review_separation_snapshot(reply["revision_run_id"])
+            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+            return json.loads(conn.getresponse().read())
 
     def test_models_newer_than_the_bundled_table_count(self) -> None:
         self.assertFalse({OPUS, ASTRA} & {entry["id"] for entry in model_catalog.BUNDLED_MODELS})
@@ -144,6 +149,25 @@ class ReviewSeparationLaunchTests(unittest.TestCase):
                 self.assertFalse(snapshot.active)
                 self.assertIn("review_separation_inactive", notice)
                 self.assertIn(f"claude_sub:{OPUS}@high", notice)
+
+    def test_preview_flags_a_reviewer_only_when_no_other_may_stand_in(self) -> None:
+        """逐个假设最后写代码的模型。备用评审接得上的，发车页不算冲突。"""
+        alone = "\n".join(line for line in CONFIG.splitlines() if not line.startswith("fallback"))
+        both = CONFIG.replace("[roles.milestone_reviewer]", f'fallback = [{{ provider = "codex_sub", model = "{ASTRA}@medium" }}]\n'
+                                                            "[roles.milestone_reviewer]")
+        for name, policy, config, conflicts in (("backup", "default", CONFIG, []), ("writers", "default", both, []),
+                                                ("alone", "default", alone + f"""
+[roles.micro_orchestrator]
+provider = "codex_sub"
+model = "{ASTRA}@high"
+""", ["milestone_reviewer"]), ("strict", "strict", CONFIG, []), ("strict writers", "strict", both, ["milestone_reviewer"])):
+            with self.subTest(name):
+                roles = self.make_repo(name, config) and tomllib.loads(config)["roles"]
+                reply = self.ask_studio("/api/runs/review-preview", {"review_separation": policy, "expected_workspace": None, "lineup": {
+                    "roles": {role: entry["provider"] for role, entry in roles.items()},
+                    "model_overrides": {role: f"{entry['provider']}:{entry['model']}" for role, entry in roles.items()}}})
+                self.assertTrue(reply["active"], reply)
+                self.assertEqual([conflict["node_id"] for conflict in reply["conflicts"]], conflicts)
 
     def test_unreadable_rule_state_stops_the_launch(self) -> None:
         for entry in ("cli", "mcp"):

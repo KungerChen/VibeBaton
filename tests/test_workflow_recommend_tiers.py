@@ -8,7 +8,8 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-from vibebaton import model_catalog
+from vibebaton import RESOURCE_ROOT, cli_registry, model_catalog
+from vibebaton.config import load_config
 from vibebaton.workflow_recommend import (
     _tiered_lineup,
     build_readiness_snapshot,
@@ -114,6 +115,49 @@ class SizeTierTests(unittest.TestCase):
         self.assertNotIn("size_defaulted_to_medium", result.explanation_codes)
         model = recommend_workflow("medium", self.snapshot, size_basis="model")
         self.assertEqual(model.explanation_codes, ("size_from_model", "medium_relay"))
+
+
+class ProjectRoleTests(unittest.TestCase):
+    """设置里改过的角色用项目的模型，没改过的照旧推荐。"""
+    CHOSEN = {"critical_executor": "claude_sub:claude-opus-5-5@medium", "milestone_reviewer": "claude_sub:claude-opus-5-5@high"}
+
+    def snapshot(self, chosen=(), ready=ALL_READY, **scan):
+        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
+        for name in chosen:
+            provider, _, model = self.CHOSEN[name].partition(":")
+            cfg.roles[name] = replace(cfg.roles[name], provider=provider, model=model)
+        return build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(ready, http_key=True, keys=("OPENCODE_API_KEY",)))
+
+    def test_a_new_project_has_chosen_no_role(self) -> None:
+        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
+        self.assertEqual(cli_registry.chosen_role_specs(cfg, [*cfg.providers, "host_native"]), {})
+
+    def test_changed_roles_win_over_every_automatic_team(self) -> None:
+        plain, chosen = self.snapshot(), self.snapshot(self.CHOSEN)
+        for size in ("small", "medium", "large"):
+            for previous in (None, plain.default_lineup):  # an automatic team saved before the setting changed
+                with self.subTest(size=size, saved=previous is not None):
+                    before = recommend_workflow(size, plain, previous_lineup=deepcopy(previous))
+                    after = recommend_workflow(size, chosen, previous_lineup=deepcopy(previous))
+                    self.assertEqual(after.lineup["model_overrides"], before.lineup["model_overrides"] | self.CHOSEN)
+                    self.assertEqual(after.lineup["roles"], before.lineup["roles"] | dict.fromkeys(self.CHOSEN, "claude_sub"))
+                    self.assertIn("project_roles_kept", after.explanation_codes)
+                    self.assertNotIn("project_roles_kept", before.explanation_codes)
+                    validate_launch_selection(after.mode, chosen, lineup=after.lineup)
+
+    def test_a_team_edited_for_this_run_and_a_tool_that_is_not_ready_come_first(self) -> None:
+        custom = {**deepcopy(self.snapshot().default_lineup), "customized": True}
+        self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN), previous_lineup=custom).lineup, custom)
+        without = ("codex",)
+        self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN, without)).lineup,
+                         recommend_workflow("medium", self.snapshot((), without)).lineup)
+
+    def test_setup_scan_names_the_changed_roles(self) -> None:
+        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
+        provider, _, model = self.CHOSEN["critical_executor"].partition(":")
+        cfg.roles["critical_executor"] = replace(cfg.roles["critical_executor"], provider=provider, model=model)
+        lineup = cli_registry.build_recommended_lineup(example_scan(ALL_READY, http_key=True), cfg)
+        self.assertEqual(lineup["model_overrides"], {"critical_executor": self.CHOSEN["critical_executor"]})
 
 
 class BudgetTierTests(unittest.TestCase):

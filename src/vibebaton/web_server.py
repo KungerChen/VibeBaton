@@ -6638,17 +6638,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if policy == "strict":
             reviewers.update(("micro_orchestrator", "review", "reviewer"))
         if snapshot.active and policy != "relaxed":
-            candidates = {}
+            candidates, covered = {}, set()
             for name in sorted(specs.keys() & reviewers):
                 role, _ = cfg.resolve_role(name, specs)
+                own = rs.identity_key(role.provider, role.model, models=models)
                 for item in (role, *role.fallback):
                     key = rs.identity_key(item.provider, item.model, models=models)
                     spec = f"{item.provider}:{item.model}"
-                    if key in snapshot.review_models - snapshot.exec_models and spec not in snapshot.excluded:
+                    if key not in snapshot.review_models or spec in snapshot.excluded:
+                        continue
+                    if key != own and (policy == "default" or key not in snapshot.exec_models):
+                        covered.add(name)  # This backup reviews whenever the first model wrote last.
+                    if key not in snapshot.exec_models:
                         _, _, effort = model_catalog.split_spec(item.model, item.provider)
                         candidates.setdefault(key, f"{item.provider}:{key}" + (f"@{effort}" if effort else ""))
             for name, spec in specs.items():
-                if name not in reviewers or rs.identity_key(*spec.split(":", 1), models=models) not in snapshot.exec_models:
+                if (name not in reviewers or name in covered
+                        or rs.identity_key(*spec.split(":", 1), models=models) not in snapshot.exec_models):
                     continue
                 choices = sorted(candidates.values())
                 alternatives[name] = choices

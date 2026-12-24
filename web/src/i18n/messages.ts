@@ -728,6 +728,7 @@ function recommendationMessages(locale: Locale) {
         '已保存阵容中的部分思考强度不受当前工具支持，已自动调整为兼容档位。',
       ),
       custom_lineup_kept: text('You changed the team yourself, so it is kept as it is.', '已保留手动调整的阵容配置。'),
+      project_roles_kept: text('Roles you changed in Settings keep those models.', '已沿用设置中改过的角色模型。'),
       eco_model_unavailable: text('No lighter model is ready, so the regular team is used.', '无就绪的轻量模型，已切换为常规阵容。'),
       provider_substituted: text('A tool that is not ready was replaced with a ready one.', '部分工具未就绪，已自动替换为可用工具。'),
       no_ready_provider: text(
@@ -1986,8 +1987,8 @@ function projectDefaultsMessages(locale: Locale) {
     effort: text('Effort', '思考强度'),
     effortDefault: text('Model default', '模型默认'),
     rolesNote: text(
-      'Each role uses these models by default. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
-      '各角色默认按此配置运行。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
+      'Roles you change use these models at launch; the others get the team recommended for the project size and budget profile. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
+      '改过的角色，启动时用这里的模型；没改过的，按项目规模和预算档位推荐。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
     ),
     policyHelp: text('Which checkpoints pause a run until you approve.', '配置运行中需暂停等待人工批准的关卡。'),
     customModelTag: text('Custom', '自定义'),

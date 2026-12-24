@@ -56,7 +56,7 @@ def example_config():
                 "provider": "claude_sub", "model": "opus@high",
                 "fallback": [{"provider": "codex_sub", "model": "gpt-6.2-sol@max"}],
             },
-            "micro_orchestrator": {"provider": "codex_sub", "model": "gpt-6.2-sol@max"},
+            "micro_orchestrator": {"provider": "codex_sub", "model": "gpt-6.2-sol@high"},
             "bulk_worker": {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash@max"},
             "visual": {"provider": "gemini_http", "model": "gemini-4-neon-high"},
             "research": {"provider": "gemini_sub", "model": "gemini-2.5-pro"},
