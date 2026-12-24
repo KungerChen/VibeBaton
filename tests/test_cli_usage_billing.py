@@ -209,7 +209,7 @@ class TestParseCLIOutput(unittest.TestCase):
                 command=["agy", "-p", "--model", "gemini-4-carbon", "--effort", "medium", "--output-format", "json"],
                 provider_name="agy_sub",
             ),
-            ParsedCLIOutput("Antigravity task complete", 10415, 657, 8113, structured=True),
+            ParsedCLIOutput("Antigravity task complete", 18528, 657, 8113, structured=True),
         )
         cmd = cli_runner.format_command_template(
             ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json", "-p", "{prompt}"],
@@ -256,7 +256,7 @@ class TestParseCLIOutput(unittest.TestCase):
                 command=["agy", "--mode", "plan", "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json"],
                 provider_name="agy_sub",
             ),
-            ParsedCLIOutput("Streamed agy answer", 2000, 150, 500, structured=True, error=None),
+            ParsedCLIOutput("Streamed agy answer", 2500, 150, 500, structured=True, error=None),
         )
 
         denied_stdout = json.dumps({
@@ -408,6 +408,60 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "ok", result.stderr)
         self.assertEqual(result.text, "Done")
         self.assertIsNone(result.cost_usd)
+
+    async def test_cache_reads_reported_outside_the_input_are_counted_and_priced(self) -> None:
+        # Token counts of two real calls, and the public feed's name for the Gemini model.
+        cache_path = self.root / "pricing_cache.json"
+        cache_path.write_text(json.dumps({"models": {
+            "gemini/gemini-4-neon": {"input_per_1m": 3, "output_per_1m": 15, "cached_input_per_1m": 0.15},
+            "deepseek-v4.1-flash": {"input_per_1m": 0.3, "output_per_1m": 1.2, "cached_input_per_1m": 0.006},
+        }}), encoding="utf-8")
+        for name, model, event, usage, cost in (
+            ("agy_sub", "gemini-4-neon@high", {"event": "result", "result": {"status": "SUCCESS", "response": "Done", "usage": {
+                "input_tokens": 473756, "output_tokens": 66629, "cache_read_tokens": 7384043,
+            }}}, (7857799, 66629, 7384043), 3.52830945),
+            ("opencode_cli", "deepseek-v4.1-flash@max", {"type": "step_finish", "part": {"tokens": {
+                "input": 143639, "output": 14900, "reasoning": 23011, "cache": {"read": 3105792, "write": 0},
+            }}}, (3249431, 37911, 3105792), 0.107219652),
+        ):
+            with self.subTest(provider=name):
+                result = await invoke_provider(
+                    ProviderConfig(name, command=_python_cli(_jsonl(event))),
+                    model=model, effort=None, prompt="Respond", cwd=self.root, prompt_file=self.root / "prompt.md",
+                    output_file=self.root / "output.json", pricing_settings=PricingSettings(cache_path=str(cache_path)),
+                )
+                self.assertEqual((result.prompt_tokens, result.completion_tokens, result.cached_tokens), usage)
+                self.assertEqual(result.cost_usd, cost)
+
+    async def test_claude_amount_replaces_every_rate_except_a_custom_one(self) -> None:
+        # A real call. All its cache writes were 1-hour writes, charged at twice the input rate.
+        real = {"input_tokens": 2, "cache_read_input_tokens": 649, "cache_creation_input_tokens": 56087, "output_tokens": 5336}
+
+        async def cost(model: str, basis: str | None, amount: float | None = 0.5555538, usage=real, subtype="success", **custom):
+            stdout = json.dumps({"type": "result", "subtype": subtype, "result": "Done", "usage": usage,
+                                 "total_cost_usd": amount, "modelUsage": {model: {"costBasis": basis} if basis else {}} if usage else {}})
+            result = await invoke_provider(
+                ProviderConfig("claude_sub", command=_python_cli(stdout, "--output-format", "json")),
+                model=f"{model}@high", effort=None, prompt="Respond", cwd=self.root,
+                prompt_file=self.root / "prompt.md", output_file=self.root / "output.json",
+                pricing_settings=PricingSettings(cache_path=str(self.root / "no_cache.json"), custom=custom),
+            )
+            return result.cost_usd
+
+        rates = {"claude-opus-5-5": {"input_per_1m": 1, "output_per_1m": 1, "cached_input_per_1m": 1}}
+        for label, call, expected in (
+            ("list price", cost("claude-opus-5-5", "list"), 0.5555538),
+            ("model in no table", cost("claude-in-no-table", "list"), 0.5555538),
+            ("company price table", cost("glm-5", "managed"), 0.5555538),
+            ("refused before using tokens", cost("claude-opus-5-5", None, 0, {}), 0),
+            ("zeros written after a crash", cost("claude-opus-5-5", None, 0, {}, "error_during_execution"), None),
+            ("no amount", cost("claude-opus-5-5", "list", None), 0.3312058),
+            ("price the CLI guessed", cost("claude-opus-5-5", "unknown"), 0.3312058),
+            ("guess of an older CLI, unmarked", cost("kimi-k2.6", None), 0.07473239),
+            ("custom rate", cost("claude-opus-5-5", "list", **rates), 0.062074),
+        ):
+            with self.subTest(label):
+                self.assertEqual(await call, expected)
 
     async def test_pricing_sync_start_failure_preserves_run_validation(self) -> None:
         config_path = self.root / "baton.json"

@@ -27,7 +27,7 @@ _RATE_KEYS = ("input_per_1m", "output_per_1m", "cached_input_per_1m")
 _LITELLM_KEYS = ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost")
 _TOKENS_PER_MILLION = 1_000_000
 _EFFORTS = {"low", "medium", "high", "max", "xhigh", "ultra"}
-_PROVIDER_PREFIXES = {"anthropic", "openai", "deepseek", "opencode", "opencode-go", "moonshot", "moonshotai"}
+_PROVIDER_PREFIXES = {"anthropic", "openai", "gemini", "deepseek", "opencode", "opencode-go", "moonshot", "moonshotai"}
 _DEFAULT_CACHE_PATH = "~/.vibebaton/pricing_cache.json"
 _DEFAULT_CUSTOM_PATH = "~/.vibebaton/custom_pricing.json"
 _CUSTOM_WRITE_LOCK = threading.Lock()
@@ -374,14 +374,20 @@ def compute_token_cost_usd(
     custom_pricing: _PricingTable | None = None,
     cache_path: _PricingPath = None,
     custom_path: _PricingPath = None,
+    reported_usd: float | None = None,
 ) -> float | None:
-    """Price one completion, with cached tokens counted within the prompt."""
+    """Price one completion, with cached tokens counted within the prompt.
+
+    An amount reported by the CLI replaces every rate except a custom one.
+    """
     if not 0 <= cached_tokens <= prompt_tokens or completion_tokens < 0:
         raise ValueError("Token counts must be non-negative and cached tokens cannot exceed prompt tokens.")
     rates = resolve_model_pricing(
         model, provider_pricing=pricing_table, custom_pricing=custom_pricing,
         cache_path=cache_path, custom_path=custom_path,
     )
+    if reported_usd is not None and (rates is None or rates.source != "custom"):
+        return reported_usd
     if rates is None:
         return None
     total = (

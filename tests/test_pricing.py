@@ -180,6 +180,7 @@ class TestPricing(unittest.TestCase):
             ("opencode-go/deepseek-v4-pro@max", "deepseek-v4-pro"),
             ("openai/gpt-6.2-astra@xhigh", "gpt-6.2-astra"),
             ("deepseek/deepseek-chat@low", "deepseek-chat"),
+            ("gemini/gemini-4-neon@high", "gemini-4-neon"),
             ("gateway/model@version", "gateway/model@version"),
         ):
             with self.subTest(model=raw):

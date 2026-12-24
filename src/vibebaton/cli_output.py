@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import PureWindowsPath
 from typing import cast, Literal
 
-from . import quota_parser
+from . import pricing, quota_parser
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class ParsedCLIOutput:
     cached_tokens: int = 0
     structured: bool = False
     error: str | None = None
+    cost_usd: float | None = None
 
 
 _CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy", "opencode"]
@@ -197,7 +198,17 @@ def _parse_claude_output(events: list[_JSONEvent], file_text: str | None, stdout
             or (str(result.get("error")).strip() if isinstance(result.get("error"), str) else "")
             or "claude reported an error"
         )
-    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error)
+    # Claude's own amount also covers 1-hour cache writes and subagents. It guesses for models it does not know
+    # (older versions leave out costBasis), and after a crash it writes zero whatever was spent.
+    cost = pricing._nonnegative_float(result.get("total_cost_usd"))
+    models = result.get("modelUsage")
+    guessed = isinstance(models, dict) and any(
+        (row.get("costBasis") or ("list" if "claude" in name else "unknown")) == "unknown"
+        for name, row in models.items() if isinstance(row, dict)
+    )
+    if guessed or not cost and result.get("subtype") == "error_during_execution":
+        cost = None
+    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error, cost_usd=cost)
 
 
 def _parse_codex_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
@@ -407,7 +418,8 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
                 error = f"agy denied actions: {', '.join(names)}"
 
     out_text = (text or file_text or "") if has_envelope else (text or file_text or stdout)
-    return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
+    # agy leaves cache reads out of input_tokens.
+    return ParsedCLIOutput(out_text, prompt + cached, completion, cached, structured=True, error=error)
 
 
 def _parse_opencode_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
@@ -430,7 +442,9 @@ def _parse_opencode_output(events: list[_JSONEvent], file_text: str | None, stdo
                 completion += _token_count(tokens, "reasoning", "reasoning_tokens")
                 cache = tokens.get("cache")
                 if isinstance(cache, dict):
-                    cached += _token_count(cache, "read", "cache_read", "cached_tokens")
+                    read = _token_count(cache, "read", "cache_read", "cached_tokens")
+                    cached += read
+                    prompt += read + _token_count(cache, "write")  # "input" is only the uncached part.
         elif etype == "error":
             errors.extend(_extract_error_strings(event.get("error") or part_dict.get("error") or event))
 

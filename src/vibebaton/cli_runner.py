@@ -1001,7 +1001,7 @@ async def run_provider_cli(
         auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:] if review_startup else "")))
         if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
             status = "auth_failed"
-    cost_usd = None
+    cost_usd = parsed.cost_usd
     if parsed.prompt_tokens + parsed.completion_tokens > 0:
         try:
             cost_usd = pricing.compute_token_cost_usd(
@@ -1010,6 +1010,7 @@ async def run_provider_cli(
                 custom_pricing=pricing_settings.custom if pricing_settings else None,
                 cache_path=pricing_settings.cache_path if pricing_settings else None,
                 custom_path=pricing_settings.custom_path if pricing_settings else None,
+                reported_usd=parsed.cost_usd,
             )
         except ValueError:
             # Malformed usage may report more cached tokens than prompt tokens.
