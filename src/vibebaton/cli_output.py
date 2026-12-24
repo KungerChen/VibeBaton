@@ -407,7 +407,8 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
                 error = f"agy denied actions: {', '.join(names)}"
 
     out_text = (text or file_text or "") if has_envelope else (text or file_text or stdout)
-    return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
+    # agy leaves cache reads out of input_tokens.
+    return ParsedCLIOutput(out_text, prompt + cached, completion, cached, structured=True, error=error)
 
 
 def _parse_opencode_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
@@ -430,7 +431,9 @@ def _parse_opencode_output(events: list[_JSONEvent], file_text: str | None, stdo
                 completion += _token_count(tokens, "reasoning", "reasoning_tokens")
                 cache = tokens.get("cache")
                 if isinstance(cache, dict):
-                    cached += _token_count(cache, "read", "cache_read", "cached_tokens")
+                    read = _token_count(cache, "read", "cache_read", "cached_tokens")
+                    cached += read
+                    prompt += read + _token_count(cache, "write")  # "input" is only the uncached part.
         elif etype == "error":
             errors.extend(_extract_error_strings(event.get("error") or part_dict.get("error") or event))
 

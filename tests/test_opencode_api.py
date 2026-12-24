@@ -578,7 +578,7 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
                 "type": "step_finish",
                 "part": {
                     "type": "step-finish",
-                    "tokens": {"input": 7500, "output": 20, "reasoning": 80, "cache": {"read": 2400, "write": 0}},
+                    "tokens": {"input": 7500, "output": 20, "reasoning": 80, "cache": {"read": 2400, "write": 100}},
                 },
             }),
         ])
@@ -587,7 +587,7 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
         )
         self.assertTrue(parsed.structured)
         self.assertEqual(parsed.text, "Hello world")
-        self.assertEqual(parsed.prompt_tokens, 7500)
+        self.assertEqual(parsed.prompt_tokens, 10000)
         self.assertEqual(parsed.completion_tokens, 100)
         self.assertEqual(parsed.cached_tokens, 2400)
         self.assertIsNone(parsed.error)

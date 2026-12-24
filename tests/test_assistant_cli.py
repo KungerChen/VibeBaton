@@ -480,7 +480,7 @@ class TestAssistantCli(unittest.TestCase):
         self.assertEqual(result.text, "Hello OpenCode")
         self.assertIsNotNone(result.usage)
         assert result.usage is not None
-        self.assertEqual(result.usage["prompt_tokens"], 1000)
+        self.assertEqual(result.usage["prompt_tokens"], 1250)
         self.assertEqual(result.usage["completion_tokens"], 100)
         self.assertEqual(result.usage["cached_tokens"], 250)
         recorded = json.loads(self.record.read_text(encoding="utf-8"))
