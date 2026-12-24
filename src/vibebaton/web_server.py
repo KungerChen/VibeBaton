@@ -2704,7 +2704,7 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
             **{key: event[key] for key in ("reason", "prompt", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
         if event.get("reason") == "review_separation_unsatisfiable":
-            payload["options"] = event.get("options", [])
+            payload["options"], payload["blocked_reviewers"] = rs.decision_choices(store, row, event)
             if "waive_once" in payload["options"]:
                 payload["option_labels"] = {"waive_once": {
                     "zh": "仅本次允许同模型独立评审", "en": "Allow a separate review by the same model once",
@@ -7289,6 +7289,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         paths_digest = payload.get("repair_paths_digest")
         if paths_digest is not None and (not isinstance(paths_digest, str) or not paths_digest):
             raise _BadRequest("repair_paths_digest must be a non-empty string")
+        review_model = payload.get("review_model") if decision == "reassign_reviewer" else None
+        if review_model is not None:
+            repo, cfg = self.server.repo_path, self.server.loader.current
+            try:
+                review_model = rs.check_new_reviewer(store, run_id, review_model, cfg, self._readiness(repo, cfg))
+            except ValueError as exc:
+                raise _BadRequest(str(exc)) from exc
 
         separation_action = decision in rs.OPTIONS
         if separation_action and source == "human" and not auto_approve and run["status"] == RunStatus.WAITING_HUMAN.value:
@@ -7341,6 +7348,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
                     require_idle_executor=separation_action or auth_target is not None, repair_paths_digest=paths_digest,
+                    review_model=review_model,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise

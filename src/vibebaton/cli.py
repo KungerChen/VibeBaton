@@ -20,7 +20,9 @@ from typing import Any, Callable
 from urllib.parse import SplitResult, urlsplit
 
 from vibebaton import RESOURCE_ROOT
-from . import __version__, case_export, cli_registry, model_catalog, pricing, web_auth, workflow_recommend
+from . import (
+    __version__, case_export, cli_registry, model_catalog, pricing, review_separation, web_auth, workflow_recommend,
+)
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
@@ -31,6 +33,7 @@ from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
+from .scene_mode import target_options
 from .schemas import RunStatus, is_worktree_id
 
 
@@ -335,6 +338,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
     status = asyncio.run(engine.execute_run(run_id))
     print(f"[done] run_id={run_id} final_status={status.value}")
+    _print_open_decisions(store, run_id)
     return 0 if status.value in ("READY_FOR_FINAL_GATE", "COMPLETED") else 1
 
 
@@ -377,6 +381,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Run: {rid}  status={run['status']}  mode={run['mode']}")
     if run.get("summary"):
         print(f"Summary: {run['summary']}")
+    _print_open_decisions(store, rid)
     for m in store.get_milestones(rid):
         print(f"\n  Milestone {m['id']} [{m['status']}] — {m['title']} ({m['branch_name']})")
         for t in store.get_tasks(rid, milestone_id=m["id"]):
@@ -387,30 +392,93 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+_SEPARATION_CHOICES = {
+    "reassign_reviewer": "review with another model, named by --review-model provider:model[@effort]",
+    "waive_once": "let the same model review this once; asks you to confirm in the terminal",
+    "redo": "run this step again; with the same review models it usually stops here again",
+    "abort": "stop the run here",
+}
+
+
+def _open_decisions(store: StateStore, run_id: str):
+    """Each open decision and its opening event; one without an eligible model adds the choices and the blocked models."""
+    openings = store.waiting_decision_payloads(run_id)
+    for row in store.list_open_decisions(run_id):
+        opening = openings.get(row["decision_id"], {})
+        stuck = opening.get("reason") == review_separation.ERROR_UNSATISFIABLE
+        yield row, opening, *(review_separation.decision_choices(store, row, opening) if stuck else ([], []))
+
+
+def _print_open_decisions(store: StateStore, run_id: str) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    for row, opening, choices, blocked in _open_decisions(store, run_id):
+        print(f"\n  Waiting for your decision on {row['task_id'] or row['milestone_id'] or 'the run'} "
+              f"(decision {row['decision_id']})")
+        if not choices:
+            print(f"    {opening.get('prompt') or row['decision_kind']}")
+            continue
+        print(f"    No review model is available. These write the code and may not review it: {', '.join(blocked)}"
+              if blocked else "    No model is available to change it: each has already reviewed the code.")
+        print(f"    baton resolve --run-id {run_id} --decision-id {row['decision_id']} --resume --decision CHOICE")
+        for choice in choices:
+            print(f"      {choice:<18} {_SEPARATION_CHOICES[choice]}")
+
+
+def _typed_yes(prompt: str) -> bool:
+    """Whether a person at a terminal typed yes. On Windows a redirected NUL counts as a terminal but is empty."""
+    try:
+        return sys.stdin.isatty() and input(prompt).strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
 def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     loader, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id)
+    separation = args.decision in review_separation.OPTIONS
+    waiting = list(_open_decisions(store, args.run_id))
+    # Approving a run without an eligible model would only bring the same decision back.
+    stuck = args.decision == "approve" and len(waiting) == 1 and waiting[0][2]
+    if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
+        _await_executor_exit(store, args.run_id)
     if args.decision == "approve" and run:
-        if run["status"] == RunStatus.WAITING_HUMAN.value:
-            _await_executor_exit(store, args.run_id)
         issue = workflow_recommend.rescan_open_auth_decision(store, args.run_id, repo, loader.current, args.decision_id)
         if issue is not None:
             print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
             return 1
-    if args.decision_id is not None:
+    if args.decision == "waive_once" and not _typed_yes(
+            "The model that wrote this code will also review it, this once. Type yes to allow: "):
+        print("[error] Only a person at a terminal can allow a one-time waiver. Nothing was recorded.", file=sys.stderr)
+        return 1
+    if args.decision_id is not None or separation or stuck:
         # Purpose-bound decisions, including exact path requests, are settled by ID only.
+        readiness = None
         try:
+            if args.decision == "reassign_reviewer":
+                credentials_path = default_credentials_path()
+                readiness = workflow_recommend.build_readiness_snapshot(
+                    repo, loader.current, credentials_path, models=model_catalog.get_model_catalog()["models"],
+                    scan_result=cli_registry.scan_host_clis(repo, loader.current, credentials_path, max_age_sec=0))
+                if args.review_model:
+                    review_separation.check_new_reviewer(store, args.run_id, args.review_model, loader.current, readiness)
             result = store.resolve_decision(
                 args.run_id, args.decision, args.note, decision_id=args.decision_id,
                 expected_policy_version=args.expected_policy_version, idempotency_key=args.idempotency_key,
-                repair_paths_digest=args.repair_paths_digest,
+                repair_paths_digest=args.repair_paths_digest, review_model=args.review_model, source="human",
             )
         except ValueError as exc:
             print(f"[error] {exc}", file=sys.stderr)
+            if readiness is not None:
+                blocked = {model for *_, models in waiting for model in models}
+                print("Available for --review-model: " + (", ".join(
+                    f"{o['provider']}:{o['model']}" + (f"@{o['default_effort']}" if o["efforts"] else "")
+                    for o in target_options(readiness) if o["model"].lower() not in blocked) or "none"), file=sys.stderr)
             return 1
-        print(f"[ok] Recorded '{args.decision}' for decision {args.decision_id} of run {args.run_id}")
+        settled = args.decision_id or waiting[0][0]["decision_id"]
+        print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
         if result["should_start_daemon"] and args.resume:
             pid, _, error = store.launch_after_resolution(
                 args.run_id, lambda: _spawn_detached_daemon(repo, cfg_path, args.run_id),
@@ -1028,11 +1096,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
 
-    p_res = sub.add_parser("resolve", help="Approve or reject a WAITING_HUMAN run")
+    p_res = sub.add_parser("resolve", help="Answer a WAITING_HUMAN run")
     p_res.add_argument("--repo", default=".")
     p_res.add_argument("--config", default=None)
     p_res.add_argument("--run-id", required=True)
-    p_res.add_argument("--decision", choices=["approve", "reject"], required=True)
+    p_res.add_argument("--decision", choices=["approve", "reject", *review_separation.OPTIONS], required=True,
+                       help="approve or reject. The others answer a run that has no eligible model (see baton status)")
+    p_res.add_argument("--review-model", default=None, help="New reviewer for reassign_reviewer: provider:model[@effort]")
     p_res.add_argument("--note", default="")
     p_res.add_argument("--resume", action="store_true", help="Automatically spawn daemon on approve")
     p_res.add_argument("--decision-id", default=None, help="Resolve exactly this open decision. Required when several are open")

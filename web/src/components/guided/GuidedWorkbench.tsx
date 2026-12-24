@@ -389,7 +389,7 @@ export function waitingDecision(snapshot: RunSnapshot | null, selected?: OpenDec
   const rawQuestion = record ? message || taskError || prompt : taskError || prompt || message;
   const context = buildTaskDecisionContext(snapshot, taskId);
   const planAmendment = record ? record.decision_kind === 'task_scope_amendment' : context?.kind === 'plan_amendment';
-  const options = !hasExplicitOptions(event) && planAmendment
+  const options = record?.options ? optionsFromEvent(record) : !hasExplicitOptions(event) && planAmendment
     ? PLAN_AMENDMENT_OPTIONS.map((opt) => ({ ...opt }))
     : optionsFromEvent(event);
   return {
@@ -1306,6 +1306,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const runDecision = target?.status === 'stale' ? null : runLevelDecision(policySnapshot, selectedDecision);
   const runDecisionOpen = Boolean(shownRunId && runDecision && (runDecision.record || onChangeRun) && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
+  // The server lists its own answers when no model is eligible; the form offers them for a whole run as for a task.
+  const decisionForm = decisionOpen ? decision : runDecisionOpen && runDecision?.record?.options
+    ? { ...runDecision, taskId: '', options: optionsFromEvent(runDecision.record), context: undefined } : null;
   const reasonNotice = decisionOpen || runDecisionOpen ? decisionReasonNotice(selectedDecision, locale) : null;
   // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
   // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
@@ -2333,9 +2336,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const humanDecision = snapshot && shownRunId && (decisionOpen || runDecisionOpen) ? (
     <>
       {/* Every decision goes to the shown run, the same ID its heading names. */}
-      {decision && decisionOpen && (
+      {decisionForm && (
         <>
-          <TaskDecisionPolicyEditor
+          {decisionForm.taskId && <TaskDecisionPolicyEditor
             runId={shownRunId}
             locale={locale}
             policy={policy}
@@ -2344,40 +2347,42 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             client={decisionClient}
             onPolicyUpdated={onPolicyUpdated}
             onApprovalRefresh={refreshShownRun}
-          />
+          />}
           <GuidedDecisionDrawer
-            key={decision.key}
+            key={decisionForm.key}
             open
-            primary={primaryTarget === 'task_decision'}
+            primary={primaryTarget === 'task_decision' || primaryTarget === 'run_decision'}
             runId={shownRunId}
-            taskId={decision.taskId}
-            decisionId={decision.record?.decision_id}
+            taskId={decisionForm.taskId}
+            decisionId={decisionForm.record?.decision_id}
             openDecisions={openDecisions}
             decisionBlocking={snapshot.decision_blocking}
             approvalPolicy={policy}
             newlyExemptDecisionIds={newlyExemptDecisionIds}
             disabled={!runSynced || Boolean(controlsBusy) || isArchived}
-            question={decision.question}
-            options={decision.options}
-            context={decision.context}
+            question={decisionForm.question}
+            options={decisionForm.options}
+            context={decisionForm.context}
             locale={locale}
-            title={copy.relay.decisionTitle(decision.taskId)}
-            subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
-            submitLabel={copy.relay.replyToTask(decision.taskId)}
+            title={decisionForm.taskId ? copy.relay.decisionTitle(decisionForm.taskId) : copy.relay.runDecisionTitle(shortRunId(shownRunId))}
+            subtitle={!decisionForm.taskId && runDecision?.milestoneId ? copy.relay.runDecisionMilestone(runDecision.milestoneId)
+              : <>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
+            submitLabel={decisionForm.taskId ? copy.relay.replyToTask(decisionForm.taskId) : undefined}
+            loadReviewModels={() => decisionClient.getNodeModels(shownRunId).then(({ options }) => options.review)}
             resolver={(payload) => payload.decisionId !== undefined
               ? decisionClient.resolveRun(payload.runId, toResolveRunRequest(payload))
               : decisionClient.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
             onConflict={() => refreshShownRun(shownRunId)}
             onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
             onResolved={() => {
-              setResolvedDecisionKey(decision.key);
+              setResolvedDecisionKey(decisionForm.key);
               if (!viewingOther && session?.active_run_id === shownRunId) saveSession({ open_human_gate: null });
               refreshShownRun(shownRunId);
             }}
           />
         </>
       )}
-      {runDecision && runDecisionOpen ? (
+      {runDecision && runDecisionOpen && !decisionForm ? (
         <RunDecisionPanel
           key={runDecision.key}
           primary={primaryTarget === 'run_decision'}
@@ -2731,7 +2736,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 </button>
               </div>
             ) : null}
-            {reasonNotice ? (
+            {reasonNotice && !decisionForm?.record?.options ? (
               <div className="guided-workbench__notice" role="status"
                 data-auth-expired={reasonNotice.reason === 'auth_expired' ? 'true' : undefined}
                 data-gate-environment-error={reasonNotice.reason === 'gate_environment_error' ? 'true' : undefined}>

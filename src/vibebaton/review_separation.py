@@ -9,8 +9,10 @@ from .graph_schema import WorkflowGraph
 
 if TYPE_CHECKING:
     from .config import BatonConfig
+    from .db import StateStore
     from .schemas import PlanDAG
     from .scene_mode import SceneTable
+    from .workflow_recommend import ReadinessSnapshot
 
 POLICY_VALUES = ("relaxed", "default", "strict")
 EVENT_PREFIX = "review_separation_"
@@ -151,19 +153,25 @@ class Verdict:
     preferred: list[str] = field(default_factory=list)
 
 
+def blocked_reviewers(
+    policy: str, snapshot: ActivationSnapshot, ledger: WriterLedger, *, scope: Scope, target_id: str,
+) -> set[str]:
+    """Models that may not review this task or milestone, whatever seat they hold."""
+    if not snapshot.active or policy == "relaxed":
+        return set()
+    if policy == "strict":
+        return ledger.writers(scope, target_id)
+    last = ledger.last_integrated_writer(target_id) if scope == "milestone" else None
+    return {last} if last else set()
+
+
 def evaluate_reviewer(
     policy: str, snapshot: ActivationSnapshot, ledger: WriterLedger, *,
     scope: Scope, target_id: str, candidate_key: str, purpose: ReviewPurpose,
 ) -> Verdict:
-    if not snapshot.active or policy == "relaxed" or is_human_gate_role(purpose):
+    if is_human_gate_role(purpose) or (policy == "default" and purpose != "milestone_reviewer"):
         return Verdict(True)
-    if policy == "default":
-        if scope != "milestone" or purpose != "milestone_reviewer":
-            return Verdict(True)
-        last = ledger.last_integrated_writer(target_id)
-        blocked = {last} if last else set()
-    else:
-        blocked = ledger.writers(scope, target_id)
+    blocked = blocked_reviewers(policy, snapshot, ledger, scope=scope, target_id=target_id)
     if candidate_key not in blocked:
         return Verdict(True)
     return Verdict(False, EVENT_PREFIX + "self_review", "请改由其他模型评审该写入。",
@@ -391,6 +399,42 @@ REVIEWER_EVENT = "candidate_reviewer_recorded"
 OPTIONS = ["reassign_reviewer", "waive_once", "redo", "abort"]
 
 
+def decision_choices(
+    store: "StateStore", decision: Mapping[str, Any], opening: Mapping[str, Any],
+) -> tuple[list[str], list[str]]:
+    """What a person can answer to a decision without an eligible model, and the models that may not review its node.
+
+    A new reviewer helps when a review is blocked: a pending one, or one the plan check foresaw and named the
+    model for. It does not help when every model that could write has already reviewed the code.
+    """
+    options, foreseen = list(opening.get("options", OPTIONS)), opening.get("model")
+    if not foreseen and opening.get("purpose") != "review_retry":
+        return [option for option in options if option != "reassign_reviewer"], []
+    task_id = decision["task_id"]
+    policy, snapshot = store.load_review_separation_snapshot(decision["run_id"])
+    blocked = blocked_reviewers(policy, snapshot, store.writer_ledger(decision["run_id"]),
+                                scope="task" if task_id else "milestone", target_id=task_id or decision["milestone_id"])
+    return options, sorted(blocked.union(foreseen.split(", ") if foreseen else ()))
+
+
+def check_new_reviewer(
+    store: "StateStore", run_id: str, spec: object, cfg: "BatonConfig", readiness: "ReadinessSnapshot",
+) -> str:
+    """Accept a reviewer this computer offers now and the run's billing lock allows; raise ValueError otherwise."""
+    from . import diagnosis, dispatch_policy, scene_mode
+    from .run_queries import event_payload
+
+    spec = diagnosis.validate_node_model(spec, cfg, needs_worktree_edits=False)
+    provider = cfg.providers[spec.partition(":")[0]]
+    diagnosis.validate_offered_model(spec, scene_mode.target_options(readiness), provider)
+    launch = next((event_payload(event) for event in reversed(store.get_events(run_id, limit=-1))
+                   if event["kind"] == "guided_launch_selection"), {})
+    if (launch.get("subscription_only", cfg.policies.subscription_only)
+            and not dispatch_policy.is_confirmed_subscription_provider(provider.name, vars(provider))):
+        raise ValueError(f"{spec} is billed by use, and this run only uses confirmed subscriptions.")
+    return spec
+
+
 def replay(events: Iterable[tuple[str, dict[str, Any]]]) -> WriterLedger:
     ledger = WriterLedger()
     reviewed_sha: dict[str, str] = {}
@@ -416,6 +460,7 @@ class DispatchGuard:
     enforced: bool = False
     blocked: bool = False
     allow_same_model_once: bool = False
+    blocked_models: set[str] = field(default_factory=set)
 
     def __call__(self, provider: str, model: str) -> bool:
         allowed = (self.allow_same_model_once and self.source is None) or self.predicate(provider, model)
@@ -437,7 +482,8 @@ def dispatch_guard(policy: str, snapshot: ActivationSnapshot, ledger: WriterLedg
     else:
         purpose = ("repair" if source == "repair" else "takeover") if task_id else "repair_seat"
     return DispatchGuard(scope, target, purpose, make_candidate_predicate(
-        policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source, snapshot.active and policy != "relaxed")
+        policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source, snapshot.active and policy != "relaxed",
+        blocked_models=blocked_reviewers(policy, snapshot, ledger, scope=scope, target_id=target) if source is None else set())
 
 
 def projected_reviews(plan: "PlanDAG", cfg: "BatonConfig", overrides: dict[str, str], events: list[dict],

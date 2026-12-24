@@ -1786,6 +1786,11 @@ function decisionMessages(locale: Locale) {
       relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录后点击「继续」`),
       stillNotReady: text('Still not signed in', '仍未登录'),
     },
+    separationNotice: text(
+      'No model meets the review separation rule. Writing and reviewing need different models.',
+      '没有符合评审职责分离要求的模型，写代码和评审须由不同模型完成。',
+    ),
+    newReviewer: text('New review model', '新的评审模型'),
     gateEnvironmentError: {
       notice: (command: string, reason: string) => text(
         `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
@@ -3486,6 +3491,7 @@ function messages(locale: Locale) {
         rollbackMovedPastMerge: text('Your main branch already has newer commits after this merge, so automatic rollback stopped safely.', '主分支已有后续提交，无法自动回滚。'),
         emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
         requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
+        subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
       },
       route: {
         unknownRun: (shortId: string) =>

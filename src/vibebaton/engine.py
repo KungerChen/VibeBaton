@@ -1902,7 +1902,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         select = self._candidate_filter(run_id, cfg, role_name, task_id, milestone_id, candidate_predicate)
         if preflight is not None:
             if not select(preflight) and guard and guard.blocked:
-                raise self._no_candidate(guard.target_id)
+                unavailable = self._no_candidate(guard.target_id)
+                unavailable.guard = guard
+                raise unavailable
             return None
         wait_for_review = bool(guard and not guard.source and guard.enforced)
         if repair_call:
@@ -2990,8 +2992,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ProviderQuotaExhausted as exc:
             prompt = exc.parking_reason("执行") if marker and type(exc) is _ProviderQuotaExhausted else str(exc)
-            await self._request_human_decision(run_id, None, prompt, candidate_sha=run["start_sha"],
-                                               reason=getattr(exc, "category", None))
+            milestone_id = task_id = details = None
+            if guard := getattr(exc, "guard", None):
+                # The plan check stopped before any work: name the node that needs another reviewer, and who cannot be it.
+                details = {"model": ", ".join(sorted(guard.blocked_models))}
+                milestone_id = guard.target_id
+                if guard.scope == "task":
+                    task_id, milestone_id = milestone_id, self.store.get_task(run_id, milestone_id)["milestone_id"]
+            await self._request_human_decision(run_id, milestone_id, prompt, candidate_sha=run["start_sha"], task_id=task_id,
+                                               reason=getattr(exc, "category", None), details=details)
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ReviewWaiting:
             return RunStatus(self.store.get_run(run_id)["status"])

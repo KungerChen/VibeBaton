@@ -8,6 +8,7 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
+import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import {
   buildResolvePayload,
   cleanHumanPrompt,
@@ -286,6 +287,35 @@ describe('optionsFromEvent', () => {
 });
 
 describe('GuidedDecisionModal', () => {
+  test('a blocked milestone review goes only to a chosen model that did not write the code', async () => {
+    const decision: OpenDecision = {
+      ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable', purpose: 'review_retry',
+      options: ['reassign_reviewer', 'waive_once', 'redo', 'abort'], blocked_reviewers: ['claude-opus-5-6'],
+    };
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => undefined);
+    const offer = (provider: string, model: string) => (
+      { provider, model, label: model, family: '', efforts: ['medium', 'high'], default_effort: 'high' });
+    await mount(decisionProps({
+      taskId: '', question: '当前没有符合职责分离要求的模型。', options: optionsFromEvent(decision), openDecisions: [decision],
+      resolver, loadReviewModels: async () => [offer('claude_sub', 'claude-opus-5-6'), offer('codex_sub', 'gpt-6.3-astra')],
+    }));
+    expect(markup()).toContain(MESSAGES.en.guided.decision.separationNotice);
+    expect(markup()).not.toMatch(/当前没有|What this approval allows/);
+    const submit = () => findNode((node) => node.type === Button && node.props.type === 'submit');
+    await chooseOption('redo');
+    expect(submit().props.disabled).toBe(false);
+    await chooseOption('reassign_reviewer');
+    expect(submit().props.disabled).toBe(true);
+    const picker = findNode((node) => node.type === ModelPicker).props as unknown as ModelPickerProps;
+    expect(picker.options.map((option) => [option.id, Boolean(picker.getOptionDisabledReason?.(option))]))
+      .toEqual([['claude_sub:claude-opus-5-6', true], ['codex_sub:gpt-6.3-astra', false]]);
+    await act(async () => { picker.onChange('codex_sub:gpt-6.3-astra'); });
+    await submitDecision();
+    expect(toResolveRunRequest(resolver.mock.calls[0][0])).toMatchObject({
+      decision: 'reassign_reviewer', decision_id: 'decision-1', review_model: 'codex_sub:gpt-6.3-astra@high',
+    });
+  });
+
   test('renders highlighted question text and radio choice cards', async () => {
     await mount({
       open: true,

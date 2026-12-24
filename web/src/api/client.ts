@@ -187,6 +187,10 @@ export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding 
   candidate_sha: string | null;
   /** Its own question, from the event that opened it; that event may no longer be in the snapshot. */
   prompt?: string;
+  /** The answers the server takes when no model is eligible; absent when it takes approve and reject. */
+  options?: RunDecision[];
+  /** Models that may not review the node this decision is about. */
+  blocked_reviewers?: string[];
 }
 
 /**
@@ -285,6 +289,8 @@ export interface ResolveRunRequest {
   source?: 'human' | 'policy_apply';
   /** The digest of the exact path request the user reviewed; required to approve a `repair_paths` decision. */
   repair_paths_digest?: string;
+  /** The model that takes over; required by `reassign_reviewer`. */
+  review_model?: string;
 }
 
 export interface ResolveRunResult {

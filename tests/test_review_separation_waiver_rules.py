@@ -28,7 +28,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(_BadRequest):
                     _CanvasRequestHandler._post_run_resolve(handler, "run")
         self.assertEqual(len(fixture.case.events("review_separation_waive_rejected")), 2)
-        for flags in (dict(source="policy_apply"), dict(auto_approve_same_kind=True)):
+        for flags in (dict(source="policy_apply"), dict(auto_approve_same_kind=True, source="human"), {}):
             with self.subTest(store_flags=flags):
                 with self.assertRaises(ValueError):
                     store.resolve_decision("run", "waive_once", decision_id=card["decision_id"], **flags)
@@ -43,7 +43,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law2_waiver_binding_rejects_each_single_field_change(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"], source="human")
         state = store.get_repair_state(fixture.node)
         request = state.pending.request
         binding = store._waiver_binding(state, "task_review")
@@ -93,7 +93,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
                   if e["kind"] == "role_invoked"
                   and json.loads(e["payload_json"]).get("purpose") == "task_review"]
         self.assertEqual(before, [])
-        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"], source="human")
         resumed = store.get_repair_state(fixture.node)
         request = resumed.pending.request
         self.assertNotEqual(request.review_id, previous_review_id)
@@ -122,7 +122,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law3_waiver_verdict_comes_from_fresh_review(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"], source="human")
         request = store.get_repair_state(fixture.node).pending.request
 
         def reply(_file, state):
@@ -169,7 +169,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law4_subscription_lock_and_unauthorized_providers_block_waiver(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"], source="human")
         engine = fixture.case.engine
         guard = engine._separation_guard("run", "T1", "M1")
         guard.allow_same_model_once = True
@@ -217,7 +217,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law5_waiver_audit_requires_single_matching_event(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"], source="human")
         request = store.get_repair_state(fixture.node).pending.request
         await fixture.execute(["PASS"], True)
         events = store.get_events("run", limit=-1)

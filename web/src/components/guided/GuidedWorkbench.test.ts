@@ -1659,6 +1659,46 @@ describe('GuidedWorkbench live interactions', () => {
     expect(html).toContain('codex login');
   });
 
+  test('a milestone without an eligible reviewer offers the choices the server lists', async () => {
+    const blocked: OpenDecision = {
+      decision_id: 'blocked', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: 'sha',
+      reason: 'review_separation_unsatisfiable', options: ['reassign_reviewer', 'waive_once', 'redo', 'abort'],
+      blocked_reviewers: ['claude-opus-5-6'],
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: '当前没有符合职责分离要求的模型。' }),
+      open_decisions: [blocked],
+    };
+    setup(initial);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'waive_once', daemon_pid: 1 });
+    await mount();
+    expect(elements(view).some((node) => node.type === RunDecisionPanel)).toBe(false);
+    const form = find((node) => node.type === GuidedDecisionDrawer).props as unknown as GuidedDecisionDrawerProps;
+    expect(form.options.map(({ id }) => id)).toEqual(blocked.options);
+    expect(form).toMatchObject({ runId: 'r1', taskId: '', decisionId: 'blocked', primary: true });
+    await form.resolver!({ runId: 'r1', taskId: '', choice: 'waive_once', note: '', decisionId: 'blocked',
+      expectedPolicyVersion: 0, idempotencyKey: 'k', autoApproveSameKind: false });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', expect.objectContaining({ decision: 'waive_once', decision_id: 'blocked' }));
+  });
+
+  test('a blocked task offers what the server still takes, not what its opening event listed', async () => {
+    const blocked: OpenDecision = {
+      decision_id: 'blocked', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: 'sha',
+      reason: 'review_separation_unsatisfiable', options: ['redo', 'abort'], blocked_reviewers: [],
+    };
+    setup({
+      ...relaySnapshot({
+        tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }],
+        events: [{ id: 9, kind: 'waiting_human_decision', task_id: 'T1', message: 'Blocked', payload_json: JSON.stringify({
+          decision_id: 'blocked', options: ['reassign_reviewer', 'redo', 'abort'] }) }],
+      }, { id: 'r1', status: 'WAITING_HUMAN' }),
+      open_decisions: [blocked],
+    } as RunSnapshot);
+    await mount();
+    const form = find((node) => node.type === GuidedDecisionDrawer).props as unknown as GuidedDecisionDrawerProps;
+    expect(form.options.map(({ id }) => id)).toEqual(['redo', 'abort']);
+  });
+
   test('a run-level approve refused as still not signed in uses the localized refusal', async () => {
     const auth: OpenDecision = {
       decision_id: 'auth-run', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: null,
