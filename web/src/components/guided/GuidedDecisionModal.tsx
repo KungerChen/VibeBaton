@@ -187,8 +187,8 @@ const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo'
   abort: {
     label_en: 'Abort run',
     label_zh: '中止运行',
-    hint_en: 'Stop the run here without waiving review separation.',
-    hint_zh: '在此中止运行，不放行同模评审。',
+    hint_en: 'End this run. It cannot be continued.',
+    hint_zh: '结束本次运行，之后不能再继续。',
   },
 };
 

@@ -417,13 +417,13 @@ command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format
 
         status, body = self.request("GET", self.path)
         self.assertEqual(status, 200, body)
-        for slot in ("execute", "review"):
-            oc_ids = [opt["model"] for opt in body["options"][slot] if opt["provider"] == "opencode_cli"]
-            self.assertEqual(oc_ids, [
+        for slot, expected in (("execute", [
                 "opencode-go/deepseek-v4.1-flash",
                 "opencode/gpt-6.1-sol",
                 "opencode/big-pickle",
-            ])
+        ]), ("review", [])):  # the engine never starts a review with this command
+            oc_ids = [opt["model"] for opt in body["options"][slot] if opt["provider"] == "opencode_cli"]
+            self.assertEqual(oc_ids, expected)
 
         for spec, expected_cli_model in (
             ("opencode_cli:opencode-go/deepseek-v4.1-flash@high", "opencode-go/deepseek-v4.1-flash#high"),

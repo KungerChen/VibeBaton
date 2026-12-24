@@ -400,7 +400,7 @@ _SEPARATION_CHOICES = {
     "reassign_reviewer": "review with another model, named by --review-model provider:model[@effort]",
     "waive_once": "let the same model review this once; asks you to confirm in the terminal",
     "redo": "run this step again; with the same review models it usually stops here again",
-    "abort": "stop the run here",
+    "abort": "end the run; it cannot be continued",
 }
 
 
@@ -422,8 +422,13 @@ def _print_open_decisions(store: StateStore, run_id: str) -> None:
         if not choices:
             print(f"    {opening.get('prompt') or row['decision_kind']}")
             continue
-        print(f"    No review model is available. These write the code and may not review it: {', '.join(blocked)}"
-              if blocked else "    No model is available to change it: each has already reviewed the code.")
+        if blocked:
+            why = f"No review model is available. These write the code and may not review it: {', '.join(blocked)}"
+        elif row["task_id"] or row["milestone_id"]:
+            why = "No model is available to change it: each has already reviewed the code."
+        else:  # v1.4.0 named no node when the plan check stopped a run
+            why = "No model may do one of the planned reviews. Choose redo first; then you can choose another model."
+        print(f"    {why}")
         print(f"    baton resolve --run-id {run_id} --decision-id {row['decision_id']} --resume --decision CHOICE")
         for choice in choices:
             print(f"      {choice:<18} {_SEPARATION_CHOICES[choice]}")
@@ -478,8 +483,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             if readiness is not None:
                 blocked = {model for *_, models in waiting for model in models}
                 print("Available for --review-model: " + (", ".join(
-                    f"{o['provider']}:{o['model']}" + (f"@{o['default_effort']}" if o["efforts"] else "")
-                    for o in target_options(readiness) if o["model"].lower() not in blocked) or "none"), file=sys.stderr)
+                    review_separation.option_spec(option) for option in review_separation.review_options(
+                        store, args.run_id, loader.current, target_options(readiness))
+                    if option["model"].lower() not in blocked) or "none"), file=sys.stderr)
             return 1
         settled = args.decision_id or waiting[0][0]["decision_id"]
         print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")

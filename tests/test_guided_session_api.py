@@ -22,6 +22,7 @@ from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
+from vibebaton.rfc_checker import extract_verification_commands
 from vibebaton.schemas import RunStatus
 from vibebaton.workflow_recommend import build_readiness_snapshot, recommend_workflow
 
@@ -952,6 +953,54 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         status, body = self._post(f"/api/runs/{child}/rollback", {"mode": "revert_revision"})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["active_stage"], "signoff")
+
+    def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
+        """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""
+        def asked(note: str, fence: str = "```") -> str:  # as text, so that nothing in it reads as the spec's own
+            return f"\n\n## Requested changes\n\n{fence}text\n{note}\n{fence}"
+
+        blueprint = self.RFC.replace("# Health endpoint", "# Health endpoint, shorter")
+        lines = "## Line annotations\n\n### Note on app.py:3 (new)\n\n```text\nRename this.\n```"
+        checks = "**Tests**\n1. Log it.\n\n```bash\ngit log -1\n```"
+        rewritten = f"Shorter.\n\nRevised blueprint:\n\n{blueprint}"
+        for name, entry, notes, expected in (
+            ("asked for on the phone", "chat", ["Red."], self.RFC.rstrip() + asked("Red.") + "\n"),
+            ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks, "````") + "\n"),
+            ("rewritten by the model", "chat", [rewritten], blueprint),
+            ("notes on lines", "chat", [f"{rewritten}\n\n{lines}"], f"{blueprint}\n\n{lines}\n"),
+            ("asked for after a rewrite", "chat", [rewritten, "Red.", "Blue."],
+             blueprint.rstrip() + asked("Red.") + asked("Blue.") + "\n"),
+            ("pasted, so no model wrote the note in", "paste", ["Red.", rewritten, "Blue."],
+             blueprint.rstrip() + asked("Shorter.") + asked("Blue.") + "\n"),
+            ("a note that only looks like a blueprint", "chat", ["Shorter. Revised blueprint:", "Red."],
+             self.RFC.rstrip() + asked("Shorter. Revised blueprint:") + asked("Red.") + "\n"),
+        ):
+            with self.subTest(name):
+                self._post("/api/guided/session/reset", {})
+                run_id = self.launch(name)
+                for note in notes:
+                    self.settle(run_id)
+                    status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "revise", "note": note})
+                    self.assertEqual(status, 200, body)
+                    run_id = body["revision_run_id"]
+                self.settle(run_id)
+                revision = {"run_id": run_id, "prior_rfc": self.RFC, "requested_changes": "Next."}  # saved by the page
+                self.put_session({"brainstorm": {
+                    "latest_rfc_draft": self.RFC, "guided_pasted_rfc": self.RFC, "guided_entry": entry,
+                    "guided_revision": json.dumps(revision)}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                draft = self.get_session()["brainstorm"]
+                self.assertEqual(draft["latest_rfc_draft"], expected)
+                self.assertEqual(draft["guided_pasted_rfc"], expected)
+                self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected})
+                self.assertNotIn("git log -1", extract_verification_commands(expected))
+                self.put_session({"brainstorm": {"latest_rfc_draft": "# Rewritten since\n"}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})  # sent again after a lost reply
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], "# Rewritten since\n")
+                same = expected + "\n"  # the page matches its saved reply to the exact text
+                self.put_session({"active_stage": "signoff", "brainstorm": {"latest_rfc_draft": same}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], same)
 
     def test_corrupt_parent_overrides_reject_revision_without_starting_child(self) -> None:
         status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC})
