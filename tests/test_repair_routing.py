@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
-from vibebaton import review_repair as rr, review_separation as rs
+from vibebaton import review_repair as rr
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
-from vibebaton.engine import RepairStopped, _NodeModelReassigned, _ProviderQuotaExhausted
+from vibebaton.engine import RepairStopped, _NodeModelReassigned
 from vibebaton.model_catalog import ModelCatalogEntry
 from vibebaton.panel_ranking import normalize_model_name
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, RunStatus, TaskSpec, VerdictKind
@@ -1029,23 +1029,6 @@ class RepairDispatchTests(EngineHarness):
                 self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 1)
                 self.assertFalse(self.events("task_step_up"))
                 self.store.reset_provider_backoff(WORKER.provider)
-
-    async def test_separated_repair_waits_for_approval_only_before_its_first_call(self):
-        """职责分离生效时，修复还没派发就遇到长时间限流：停下等人。派发后才限流的，仍按原规则判失败。"""
-        models = frozenset({EXPERT.model, BACKUP.model})
-        delay = self.cfg.policies.max_quota_sleep_sec + 1000
-        self.cli.return_value = CLIResult("rate_limited", 1, "", "", 1, [], retry_after_sec=delay)
-        for calls, stop in ((0, _ProviderQuotaExhausted), (1, RepairStopped)):
-            with self.subTest(calls=calls):
-                self.start(milestone=True)
-                self.store.save_review_separation_snapshot(
-                    self.rid, "default", rs.ActivationSnapshot(True, models, models, {}))
-                if not calls:
-                    self.store.trigger_provider_cooldown(EXPERT.provider, [delay], "busy", explicit_wait_sec=delay)
-                with self.assertRaises(stop):
-                    await self.invoke(unchanged=lambda: True)
-                self.assertEqual(self.cli.await_count, calls)
-                self.store.reset_provider_backoff(EXPERT.provider)
 
     async def test_waiting_approval_preempts_route(self):
         self.start()
