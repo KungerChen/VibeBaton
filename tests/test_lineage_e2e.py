@@ -29,6 +29,7 @@ from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
+from vibebaton.evidence import acceptance_criteria
 from vibebaton.schemas import RunStatus
 
 
@@ -83,8 +84,8 @@ _ACCEPTANCE = "\n## Verification & Acceptance Criteria\n1. work.txt records the 
 _ACTIVE = ("PENDING", "PLANNING", "RUNNING", "PAUSED", "WAITING_HUMAN", "READY_FOR_FINAL_GATE")
 
 
-class TestLineageEndToEnd(GuidedApiTestCase):
-    """Exercise one repository with a database-enforced single active run."""
+class LineageEngineCase(GuidedApiTestCase):
+    """One repository with a real engine behind the server and a database-enforced single active run."""
 
     def setUp(self) -> None:
         # Keep Git and the subprocess models independent of host Git config.
@@ -213,6 +214,8 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         _git(self.repo, "commit", "-q", "-m", f"External {content.strip()}")
         return _git(self.repo, "rev-parse", "main")
 
+
+class TestLineageEndToEnd(LineageEngineCase):
     def test_rfc_acceptance_1_exact_revision_rollback_and_abandon(self) -> None:
         a = _git(self.repo, "rev-parse", "main")
         first = self.launch()
@@ -242,6 +245,18 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         self.assertEqual(self.store.get_run(second)["result_sha"], a)
         self.assertEqual(_git(self.repo, "rev-parse", "main"), a)
         self.assert_single_active()
+
+    def test_a_revised_blueprint_replaces_the_parent_rfc(self) -> None:
+        first = self.launch()
+        self.wait_for_run(first)
+        revised = "# RFC, revised\n\nWrite both steps.\n" + _ACCEPTANCE.replace("the work", "both steps")
+        child = self.revise(first, "1. Write it twice.\n\nRevised blueprint:\n\n" + revised)
+        # The parent numbers its criteria from 1 as well: both RFCs in one input fail every review of the child.
+        row = self.wait_for_run(child)
+        rfc = Path(row["rfc_snapshot_path"]).read_text(encoding="utf-8")
+        self.assertEqual([item["text"] for item in acceptance_criteria(rfc)], ["work.txt records both steps."])
+        self.assertIn("Write it twice.", rfc)
+        self.assertNotIn("Implement work.", rfc)
 
     def test_rfc_acceptance_2_external_main_is_reintegrated_and_gated(self) -> None:
         first = self.launch()

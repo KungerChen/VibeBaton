@@ -138,11 +138,11 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         self.assertNotIn(BLOCK, plain)
 
         commands = extract_verification_commands(plain)
-        self.assertEqual(commands, ["python -m unittest discover -s tests", "python -m unittest tests.test_hello"])
+        self.assertEqual(commands, ["python -m unittest tests.test_hello"])
         self.assertEqual(extract_verification_commands(noted), commands)
         criteria = acceptance_criteria(plain)
         self.assertEqual([item["text"] for item in criteria], [
-            "The tool prints hello.", "The tests pass.", "The tool prints hello twice.", "The log names the run.",
+            "The tool prints hello twice.", "The log names the run.",
         ])
         self.assertEqual(acceptance_criteria(noted), criteria)
 
@@ -164,9 +164,9 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
 
         criteria = acceptance_criteria(plain)
         self.assertEqual([item["text"] for item in criteria], [
-            "The tool prints hello.", "The tests pass.", "The tool prints hello twice.", "The log names the run.",
+            "The tool prints hello twice.", "The log names the run.",
         ])
         self.assertEqual(acceptance_criteria(noted), criteria)
         commands = extract_verification_commands(plain)
-        self.assertEqual(commands, ["python -m unittest discover -s tests", "python -m unittest tests.test_hello"])
+        self.assertEqual(commands, ["python -m unittest tests.test_hello"])
         self.assertEqual(extract_verification_commands(noted), commands)

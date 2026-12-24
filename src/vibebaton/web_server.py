@@ -2854,6 +2854,10 @@ def _resolve_rfc_path(repo: Path, supplied_path: str) -> Path:
     raise _BadRequest("rfc_path must point to an existing file inside the repository")
 
 
+# Studio's replan puts the whole rewritten blueprint after this line of the revision note.
+_REVISED_BLUEPRINT = "Revised blueprint:\n\n"
+
+
 def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
     return run_queries.read_rfc_snapshot(run, run_dir)
 
@@ -6882,11 +6886,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not text or not text.strip():
             return ""
         marker = "\n\n## Requested changes\n\n"
-        revised_marker = "Revised blueprint:\n\n"
         if marker in text:
             tail = text.rsplit(marker, 1)[-1]
-            if revised_marker in tail:
-                extracted = tail.split(revised_marker, 1)[1].strip()
+            if _REVISED_BLUEPRINT in tail:
+                extracted = tail.split(_REVISED_BLUEPRINT, 1)[1].strip()
                 if extracted:
                     return extracted + "\n"
         return text
@@ -7594,7 +7597,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             original = source.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
-        combined_rfc = original.rstrip() + "\n\n## Requested changes\n\n" + note.strip() + "\n"
+        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
+        base = "" if _REVISED_BLUEPRINT in note else original.rstrip()
+        combined_rfc = base + "\n\n## Requested changes\n\n" + note.strip() + "\n"
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
