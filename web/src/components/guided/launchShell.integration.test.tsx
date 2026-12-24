@@ -230,6 +230,14 @@ test('tools checked from the launch page bring the team there up to date', async
   expect(client.recommendBlueprint).toHaveBeenCalledTimes(asked + 1);
 });
 
+test('the note about a missing project config goes once Settings wrote one', async () => {
+  const { show, client, doc } = await mountShell({ ...repo, config_is_default: true });
+  expect(doc.body.textContent).toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
+  vi.mocked(client.getWorkspaceInfo).mockResolvedValue(repo);
+  await show({ defaultsVersion: 1 });
+  expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
+});
+
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
   const { find, show, click, client } = await mountShell(repo, [{
     provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,

@@ -1255,7 +1255,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [client, loadedWorkspace, shownStep]);
+  }, [client, loadedWorkspace, shownStep, defaultsVersion]);
 
   // A scan or folder read that came back clears an earlier failed check.
   useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
