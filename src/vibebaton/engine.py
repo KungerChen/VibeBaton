@@ -1899,6 +1899,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         A preflight only checks the seats and never reserves a provider call.
+        Strict review separation waits on a rate-limited reviewer within the configured budget.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
         cfg = self.cfg if cfg is None else cfg
@@ -1912,6 +1913,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if not select(preflight) and guard and guard.blocked:
                 raise self._no_candidate(guard.target_id)
             return None
+        # A strict reviewer may not repair, so passing its review on could use up the only model that can.
+        wait_for_review = bool(guard and not guard.source and guard.enforced and guard.strict)
         if repair_call:
             # Consume preferred, primary and fallback seats exclusively through the frozen plan.
             return await self._invoke_repair_targets(
@@ -1956,6 +1959,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     retries[seat] = retries.get(seat, 0) + 1
                     if retries[seat] <= max_rate_limit_waits:
                         continue
+                else:
+                    retries.pop(seat, None)
                 if spec in seats:
                     seats.remove(spec)
             targets = []
@@ -2124,14 +2129,21 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
-        def _keep_writer_out() -> None:
-            """A rate limit waits rather than hand the review to the model that wrote the change."""
-            if guard:
-                remaining_fallbacks[:] = [fb for fb in remaining_fallbacks if guard.relieves(fb.provider, fb.model)]
+        def _passed_over(fb: FallbackTarget) -> bool:
+            """Default separation lets a model review its own task, but never because the reviewer is rate limited."""
+            if (not guard or not review_call or guard.relieves(fb.provider, fb.model)
+                    or f"{fb.provider}:{fb.model}" == review_call.lineup[0]):
+                return False
+            return any(
+                guard.relieves(*seat) and not self._provider_is_billing_exhausted(seat[0]) and (
+                    limits > max_rate_limit_waits or self.store.get_provider_cooldown(seat[0]) > 0
+                    or FallbackTarget(*seat) in remaining_fallbacks)
+                for seat, limits in retries.items()
+            )
 
         def _ready_fallback_available() -> bool:
             for fb in remaining_fallbacks:
-                if fb.provider not in cfg.providers:
+                if fb.provider not in cfg.providers or _passed_over(fb):
                     continue
                 if self.store.get_provider_cooldown(fb.provider) <= 0 and not self._provider_is_billing_exhausted(fb.provider):
                     return True
@@ -2144,6 +2156,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     (self.store.get_provider_cooldown(fb.provider), index)
                     for index, fb in enumerate(remaining_fallbacks)
                     if fb.provider in cfg.providers and not self._provider_is_billing_exhausted(fb.provider)
+                    and not _passed_over(fb)
                 )
                 best = min(eligible, default=None)
                 if best is None or best[0] > cfg.policies.max_quota_sleep_sec:
@@ -2161,7 +2174,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 return fb
             return None
 
-        if not primary_allowed:
+        if not primary_allowed or _passed_over(FallbackTarget(provider.name, role.model)):
             substitute = _pop_next_fallback()
             if substitute is None:
                 if guard and guard.blocked:
@@ -2178,11 +2191,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if remaining_fallbacks:
                 cooldown = self.store.get_provider_cooldown(active_provider.name)
                 exhausted = self._provider_is_billing_exhausted(active_provider.name)
-                if cooldown > 0 and not exhausted:
-                    _keep_writer_out()
+                if cooldown > 0:
+                    retries.setdefault((active_provider.name, active_model), 0)
                 recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
+                if wait_for_review and not exhausted:
+                    switch = False
             if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
@@ -2226,7 +2241,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 active_model = alternative.model
                 continue
             except _ProviderQuotaExhausted:
-                if not review_call and not self.store.unattended_snapshot(run_id):
+                if wait_for_review or (not review_call and not self.store.unattended_snapshot(run_id)):
                     raise
                 alternative = _pop_next_fallback()
                 if alternative is None:
@@ -2289,11 +2304,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
                 return res, actor
 
+            retries.pop((active_provider.name, active_model), None)  # Kept only for seats whose last failure is a limit.
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = record_cooldown(active_provider, active_model, res)
+                if wait_for_review and not is_billing:
+                    if rate_limit_attempts >= max_rate_limit_waits or wait_sec > cfg.policies.max_quota_sleep_sec:
+                        raise _ProviderQuotaExhausted(actor, res)
+                    rate_limit_attempts += 1
+                    retries[active_provider.name, active_model] = rate_limit_attempts
+                    continue
                 if not is_billing:
-                    _keep_writer_out()
+                    retries[active_provider.name, active_model] = rate_limit_attempts + 1
                 if following_auth_failure and not review_call and not self.store.unattended_snapshot(run_id):
                     return res, actor
                 if is_billing or (wait_sec > cfg.policies.max_quota_sleep_sec and self.store.unattended_snapshot(run_id)):
@@ -2301,7 +2323,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     pass
                 elif review_call:
                     if rate_limit_attempts < max_rate_limit_waits and wait_sec <= cfg.policies.max_quota_sleep_sec:
-                        retries[active_provider.name, active_model] = rate_limit_attempts + 1
                         remaining_fallbacks.append(FallbackTarget(active_provider.name, active_model))
                 elif res.reliable_reset and res.reset_at is not None:
                     if _ready_fallback_available():

@@ -161,40 +161,108 @@ class ReviewCalls(EngineHarness):
         await self.call()
         self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
 
-    async def test_limited_reviewer_yields_only_to_a_compliant_one(self):
-        """限流时只换到没写这段代码的评审模型。default 平时不限制任务评审，这时也一样。"""
+    async def separated(self, policy, lineup, replies, wait):
+        """main 和 ready 是独立评审，backup 写了这段代码。返回实际调用的席位，停下时末尾为 None。"""
         pool = frozenset({"model", "second", "third"})
-        self.engine._record_candidate_writer("v1", "task", TASK.target_id, "second", "execute", False)
+        models = dict(main="model", backup="second", ready="third")
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
-        writer, spare = self.role.fallback[-1], FallbackTarget("ready", "third")
+        self.role.provider, self.role.model = lineup[0], models[lineup[0]]
+        self.role.fallback = [FallbackTarget(name, models[name]) for name in lineup[1:]]
+        before = len(self.events())
+
+        async def reply(*args, **kwargs):
+            answer = replies.pop(0)
+            return answer() if callable(answer) else answer
+
+        self.cli.side_effect = reply
+        ledger = rs.WriterLedger([rs.WriterRecord("task", TASK.target_id, "second", "execute", False)])
+        with (patch.object(self.store, "load_review_separation_snapshot",
+                           return_value=(policy, rs.ActivationSnapshot(True, pool, pool, {}))),
+              patch.object(self.store, "writer_ledger", return_value=ledger),
+              patch.object(self.engine, "_wait_provider_cooldown", side_effect=wait)):
+            try:
+                await self.call()
+                stopped = []
+            except _ProviderQuotaExhausted:
+                stopped = [None]
+        return [e["provider"] for e in self.events()][before:] + stopped
+
+    async def test_rate_limit_passes_a_review_only_to_an_independent_model(self):
+        """default 限流时换给没写这段代码的评审，作者最后才轮到。strict 照旧等原评审，因为审过就不能修。"""
         limited, broken, done = result("rate_limited"), result("error"), result()
         too_long = result("rate_limited", retry_after_sec=self.cfg.policies.max_quota_sleep_sec + 1000)
-        for policy in ("default", "strict"):
-            for case, fallback, cooling, replies, seats, waits in (
-                ("short", [writer, spare], 0, [limited, done], ["main", "ready"], 0),
-                ("past the wait budget", [writer, spare], 0, [too_long, done], ["main", "ready"], 0),
-                ("cooling before the call", [writer, spare], 300, [done], ["ready"], 0),
-                ("replacement fails", [writer, spare], 0, [limited, broken, done], ["main", "ready", "main"], 1),
-                ("only the writer left", [writer], 0, [limited, done], ["main", "main"], 1),
-                ("only the writer left, too long", [writer], 0, [too_long], ["main"], 0),
-            ):
-                self.role.fallback, self.cli.side_effect, before = list(fallback), replies, len(self.events())
-                if cooling:
-                    self.store.trigger_provider_cooldown("main", [cooling], "busy", explicit_wait_sec=cooling)
-                with (self.subTest(policy=policy, case=case),
-                      patch.object(self.store, "load_review_separation_snapshot",
-                                   return_value=(policy, rs.ActivationSnapshot(True, pool, pool, {}))),
-                      patch.object(self.engine, "_wait_provider_cooldown",
-                                   side_effect=lambda *a, **kw: self.store.reset_provider_backoff("main")) as wait):
-                    if replies[-1] is done:
-                        await self.call()
-                    else:
-                        with self.assertRaises(_ProviderQuotaExhausted):
-                            await self.call()
-                    self.assertEqual([e["provider"] for e in self.events()][before:], seats)
-                    self.assertEqual(wait.await_count, waits)
-                self.store.reset_provider_backoff("main")
+
+        def outlasts():
+            self.store.reset_provider_backoff("main")
+            return broken
+
+        def relapses():
+            self.store.trigger_provider_cooldown("main", [300], "another task", explicit_wait_sec=300)
+            return broken
+
+        every = ["main", "backup", "ready"]
+        for case, lineup, cooling, replies, default, strict in (
+            ("short", every, {}, [limited, done], ["main", "ready"], ["main", "wait", "main"]),
+            ("too long to wait", every, {}, [too_long, done], ["main", "ready"], ["main", None]),
+            ("already cooling", every, {"main": 300}, [done], ["ready"], ["wait", "main"]),
+            ("both cooling", every, {"main": 300, "ready": 600}, [done], ["wait", "main"], ["wait", "main"]),
+            ("replacement fails", every, {}, [limited, broken, done],
+             ["main", "ready", "wait", "main"], ["main", "wait", "main", "ready"]),
+            ("replacement fails after the limit is over", every, {}, [limited, outlasts, done],
+             ["main", "ready", "main"], ["main", "wait", "main", "ready"]),
+            ("only the writer left", every[:2], {}, [limited, done], ["main", "wait", "main"], ["main", "wait", "main"]),
+            ("only the writer left, too long", every[:2], {}, [too_long], ["main", None], ["main", None]),
+            ("limited, then fails", every[:2], {}, [limited, broken, done],
+             ["main", "wait", "main", "backup"], ["main", "wait", "main", None]),
+            ("limited, then fails while its provider is limited again", every[:2], {}, [limited, relapses, limited, done],
+             ["main", "wait", "main", "backup", "wait", "backup"], ["main", "wait", "main", None]),
+            ("the writer is the first choice", ["backup", "ready"], {}, [limited, too_long, done],
+             ["backup", "ready", "wait", "backup"], ["ready", "wait", "ready", None]),
+        ):
+            for policy, expected in (("default", default), ("strict", strict)):
+                with self.subTest(case=case, policy=policy):
+                    waited = []
+
+                    async def wait(run_id, name, *args, **kwargs):
+                        waited.append(len(self.events()) - before)
+                        self.store.reset_provider_backoff(name)
+
+                    for name, delay in cooling.items():
+                        self.store.trigger_provider_cooldown(name, [delay], "busy", explicit_wait_sec=delay)
+                    before = len(self.events())
+                    seats = await self.separated(policy, lineup, list(replies), wait)
+                    for index in reversed(waited):
+                        seats.insert(index, "wait")
+                    self.assertEqual(seats, expected)
+                for name in every:
+                    self.store.reset_provider_backoff(name)
                 self.next_request()
+
+    async def test_restart_does_not_pass_a_limited_review_to_the_writer(self):
+        """等待途中被杀掉再恢复：限流的评审仍排在作者前面，已因别的原因失败的不再等。"""
+        limited = result("rate_limited")
+
+        def relapses():
+            self.store.trigger_provider_cooldown("main", [300], "another task", explicit_wait_sec=300)
+            return result("error")
+
+        for lineup, replies, last, recovered in (
+            (["main", "backup", "ready"], [limited] * 5, "ready", ["main", "ready"]),
+            (["main", "backup"], [limited, relapses], "backup", ["backup"]),
+        ):
+            async def killed(run_id, name, *args, **kwargs):
+                if name == last:
+                    raise asyncio.CancelledError
+                self.store.reset_provider_backoff(name)
+
+            with self.subTest(last=last):
+                self.store.trigger_provider_cooldown(last, [9000], "busy", explicit_wait_sec=9000)
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.separated("default", lineup, list(replies), killed)
+                for name in recovered:
+                    self.store.reset_provider_backoff(name)
+                self.assertEqual(await self.separated("default", lineup, [result()], killed), [last])
+            self.next_request()
 
     async def test_ready_fallback_failure_preserves_short_wait_target(self):
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")

@@ -1319,8 +1319,8 @@ class RepairMixin:
                 if not target or decision.action == "stop":
                     refund()
                     status = "stopped"
-                    held = reason == "cooldown_exceeded" and call.guard and call.guard.blocked  # Wait, as reviews do.
-                    if held or (reason in ("unavailable", "cooldown_exceeded") and self.store.unattended_snapshot(rid)):
+                    resumable = reason == "cooldown_exceeded" and not item and call.guard and call.guard.enforced
+                    if resumable or (reason in ("unavailable", "cooldown_exceeded") and self.store.unattended_snapshot(rid)):
                         if last_blocker:
                             provider_name, failure = last_blocker
                             if failure.status == "auth_failed":

@@ -443,6 +443,7 @@ class DispatchGuard:
     enforced: bool = False
     blocked: bool = False
     allow_same_model_once: bool = False
+    strict: bool = False
     writers: set[str] = field(default_factory=set)
 
     def __call__(self, provider: str, model: str) -> bool:
@@ -469,8 +470,9 @@ def dispatch_guard(policy: str, snapshot: ActivationSnapshot, ledger: WriterLedg
     else:
         purpose = ("repair" if source == "repair" else "takeover") if task_id else "repair_seat"
     guard = DispatchGuard(scope, target, purpose, make_candidate_predicate(
-        policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source, snapshot.active and policy != "relaxed")
-    if guard.enforced and policy == "default" and purpose == "review":
+        policy, snapshot, ledger, scope=scope, target_id=target, purpose=purpose), source,
+        snapshot.active and policy != "relaxed", strict=policy == "strict")
+    if guard.enforced and not guard.strict and purpose == "review":
         guard.writers = ledger.writers(scope, target)  # default 平时不限制任务评审，限流换人时才用到。
     return guard
 
