@@ -391,8 +391,8 @@ test('a device that may not start runs is told where to allow it, with nothing l
   start.mockRejectedValueOnce(new ApiError(403, 'Starting runs from a paired device is disabled in Desktop Settings.',
     { code: 'REMOTE_LAUNCH_DISABLED' }));
   await click(primary()[0]);
-  expect(find('guided-launch-bar__confirm')).toBeUndefined();
-  expect(doc.body.textContent).toContain(MESSAGES.en.guided.errors.remoteLaunchOff);
+  // The page's own error banner is out of sight behind the dialog.
+  expect(find('guided-launch-bar__confirm')?.textContent).toContain(MESSAGES.en.guided.errors.remoteLaunchOff);
   expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.uncertain);
 });
 
