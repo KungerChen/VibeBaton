@@ -110,8 +110,8 @@ class RepairCapabilitiesTests(unittest.TestCase):
             ("effort_sources", {"codex_sub": "cli_declared"}, True),
             ("effort_sources", {"codex_sub": "default"}, False),
             ("effort_sources", {"codex_sub": "feed"}, False),
-            ("effort_sources", None, False), ("provider_listed", None, False),
-            ("provider_listed", ["other"], False), ("provider_efforts", {}, False),
+            ("effort_sources", None, False), ("provider_listed", None, True),
+            ("provider_listed", ["other"], True), ("provider_efforts", {}, False),
             ("provider_efforts", {"codex_sub": []}, False), ("provider_speeds", {}, False),
             ("id", "different", False),
         ):
@@ -138,6 +138,22 @@ class RepairCapabilitiesTests(unittest.TestCase):
                 self.assertEqual(decision.action, "dispatch" if valid else "stop")
                 if valid:
                     self.assertEqual(decision.option.target, HIGH)
+
+    def test_configured_claude_model_newer_than_the_table_can_step_up_and_stand_in(self):
+        """Claude Code 没有可读的型号清单。写进配置的新型号照样能提高强度，也能当返修备用。"""
+        claude = rr.RepairTarget(EXPERT.role, "claude_sub", "claude-opus-99", "medium")
+        self.cache.write_text(json.dumps({
+            "models": [{"id": claude.model, "family": "claude", "providers": [claude.provider]}],
+            "cli_declared": {claude.provider: ["medium", "high", "max"]},
+        }))
+        self.cfg.providers[claude.provider] = ProviderConfig(claude.provider, command=["worker", "{model_name}", "{effort}"])
+        self.status[claude.provider] = "ready"
+        self.auth = replace(self.auth, seats=(rr.RepairSeat(claude, "default", "expert"),))
+        slot = rr.preview_repair(self.route(), milestone=True).slots[0]
+        self.assertEqual((slot.restriction, [o.target.effort for o in slot.upgrades]), ("", ["high", "max"]))
+        backup = replace(claude, role=WORKER.role)
+        self.auth = replace(self.auth, seats=(rr.RepairSeat(WORKER, "default"), rr.RepairSeat(backup, "default", fallback=True)))
+        self.assertEqual(rr.preview_repair(self.route()).slots[0].fallbacks, (backup,))
 
     def test_catalog_declares_no_effort_for_gemini_cli(self):
         target = replace(CORE, role=WORKER.role, provider="gemini_sub")

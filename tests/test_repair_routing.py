@@ -210,7 +210,7 @@ class RepairRoutingTests(unittest.TestCase):
                     model.pop("effort_sources")
                 live = replace(route, catalog=(model,))
                 slot = rr.preview_repair(live).slots[0]
-                valid = listed and source in ("cli_models", "cli_declared")
+                valid = source in ("cli_models", "cli_declared")
                 self.assertEqual([o.target for o in slot.upgrades], [HIGH, MAX] if valid else [])
                 self.assertEqual(rr.choose_repair(reviewed(initial()), live).option.target, WORKER)
         for change in ({"provider_efforts": {}}, {"provider_speeds": {}}, {"provider_efforts": {"codex_sub": []}}):

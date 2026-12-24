@@ -17,9 +17,11 @@ from vibebaton.config import ProviderConfig, parse_config_dict
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_limit_state
 from vibebaton.schemas import RunStatus
+from vibebaton.unattended import launch_snapshot
 from vibebaton.unattended_limits import (
     Coverage, Limit, Run, Sample, Usage, chain_usage, is_first_run, lineage_usage, recommend, recommend_limit,
 )
+from vibebaton.unattended_meter import phase_state
 
 
 def event(i, kind, **payload):
@@ -102,8 +104,20 @@ class ReworkTests(unittest.TestCase):
         first = writer(1, "milestone_repair", round=0, decision_kind="deferral", **node)
         repair = writer(2, "milestone_repair", **node)
         self.assertEqual(usage([first, repair]).reworks, 1)
-        self.assertEqual(usage([writer(1, "milestone_repair", round=0, **node), repair]).reworks, 0)
+        self.assertEqual(usage([writer(1, "milestone_repair", round=0, **node), repair]).reworks, 1)
+        self.assertEqual(usage([repair, writer(3, "milestone_repair", round=2, **node)]).reworks, 2)
         self.assertEqual(usage([writer(1), writer(2, "task_repair", round=0)]).reworks, 0)
+
+    def test_runs_launched_before_keep_the_count_behind_their_stop_line(self):
+        """v1.4.0 发车的运行，停车线按旧算法定，升级后不能突然超线。"""
+        marker = launch_snapshot(parse_config_dict({"unattended": {"enabled": True}})).to_dict()
+        repair = writer(3, "milestone_repair", node_kind="milestone", target_id="M")
+        for created, expected in (({"rework_metering": 2}, 1), ({}, 0)):
+            events = [event(1, "run_created", repair_contract=1, **created), event(2, "unattended_snapshot", **marker),
+                      repair, receipt(repair, status="ok")]
+            for end in (3, 4):
+                with self.subTest(created=created, end=end):
+                    self.assertEqual(phase_state(events[:end])["usage"]["reworks"], expected)
 
 
 class ProjectTests(unittest.TestCase):
