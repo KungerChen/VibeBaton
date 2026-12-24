@@ -241,8 +241,8 @@ RepairAvailability = Literal["ready", "busy", "cooldown", "unavailable"]
 
 
 def _dsh_model_env(command: list[str], target: rr.RepairTarget) -> bool:
-    """Only the shipped DSH overlays consume VIBEBATON_MODEL in place of argv."""
-    from . import model_catalog
+    """Only the shipped DSH overlays and those written for local channels consume VIBEBATON_MODEL in place of argv."""
+    from . import dsh_profiles, model_catalog
 
     if not command or PureWindowsPath(command[0]).stem.lower() != "dsh" or target.speed:
         return False
@@ -254,6 +254,9 @@ def _dsh_model_env(command: list[str], target: rr.RepairTarget) -> bool:
             efforts = model_catalog._DSH_DEEPSEEK_EFFORTS.get(target.model)
         elif path == "{package_root}/presets/" + model_catalog.DSH_PATCH_FILE:
             efforts = model_catalog._dsh_patch_efforts().get(target.model)
+        elif dsh_profiles.is_generated_overlay(path):  # DeepSeek's own channels list no models in theirs
+            efforts = (model_catalog.dsh_patch_efforts_for_command(command)
+                       or model_catalog._DSH_DEEPSEEK_EFFORTS).get(target.model)
         else:
             continue
         return efforts is not None and (not target.effort or target.effort in efforts)
