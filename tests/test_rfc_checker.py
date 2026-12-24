@@ -7,8 +7,10 @@ import unittest
 from vibebaton.brainstorm import _offline_rfc
 from vibebaton.evidence import acceptance_criteria
 from vibebaton.rfc_checker import (
-    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
+    check_rfc_readiness, extract_boundary_sections, extract_verification_commands, generate_structured_rfc, split_note,
+    with_request,
 )
+from vibebaton.repair_material import _repair_sections
 
 _LONG_GOAL = "Build a deterministic readiness scorer that never performs file or network I/O."
 _MISSING_COMMAND_WARNING = "Put full verification commands in a fenced code block in the acceptance section."
@@ -451,14 +453,18 @@ class TestRevisionText(unittest.TestCase):
         checks = "## Verification & Acceptance Criteria\n\n1. Extra.\n\n```bash\nmake extra\n```"
         spec = "# T\n\n## Goals\n\nOne thing.\n\n## Verification & Acceptance Criteria\n\n1. Works.\n\n```bash\nmake test\n```\n"
         for name, base in (("plain", spec), ("top-level headings", spec.replace("## ", "# ")), ("open block", spec.rstrip()[:-4]),
-                           ("open tilde block", spec.rstrip()[:-4].replace("```", "~~~~"))):
+                           ("open block with text after it", spec.rstrip()[:-4] + "\n\n## Notes\n\nKeep it friendly.\n"),
+                           ("boundary in the title", spec.replace("# T", "# Fix the concurrency bug"))):
             for words in (checks, "The run printed:\n\n```\nlog", "~~~\nlog", f"````\n{checks}\n````", "1. Say hi.\n2. Short.",
                           f"~~~~\n{checks}", f"**Tests**\n{checks}", f"Shorter. Revised blueprint:\n\n{checks}"):
                 with self.subTest(spec=name, words=words):
                     text = with_request(with_request(base, words), checks)
-                    self.assertEqual(extract_verification_commands(text), ["make test"])
-                    self.assertEqual([item["text"] for item in acceptance_criteria(text)], ["Works."])
-                    self.assertIn(words, text)
+                    for read in (extract_verification_commands, acceptance_criteria, extract_boundary_sections):
+                        self.assertEqual(read(text), read(base))
+                    if not name.startswith("open"):
+                        self.assertEqual(_repair_sections(text)[1], _repair_sections(base)[1])
+                        self.assertNotIn("Extra", str(_repair_sections(text)))
+                    self.assertIn("".join(f"> {line}".rstrip() + "\n" for line in words.splitlines()), text)
         self.assertEqual(with_request(spec, "\n"), spec)
 
     def test_a_note_brings_a_blueprint_only_after_its_marker(self) -> None:

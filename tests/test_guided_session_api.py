@@ -978,8 +978,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
 
     def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
         """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""
-        def asked(note: str, fence: str = "```") -> str:  # as text, so that nothing in it reads as the spec's own
-            return f"\n\n## Requested changes\n\n{fence}text\n{note}\n{fence}"
+        def asked(note: str) -> str:  # quoted, so that nothing in it reads as the spec's own
+            return "\n\n# Requested changes\n" + "".join("\n" + f"> {line}".rstrip() for line in note.splitlines())
 
         blueprint = self.RFC.replace("# Health endpoint", "# Health endpoint, shorter")
         lines = "## Line annotations\n\n### Note on app.py:3 (new)\n\n```text\nRename this.\n```"
@@ -988,11 +988,11 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         rewritten = f"Shorter.\n\nRevised blueprint:\n\n{blueprint}"
         for name, entry, notes, expected in (
             ("asked for on the phone", "chat", ["Red."], self.RFC.rstrip() + asked("Red.") + "\n"),
-            ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks, "````") + "\n"),
+            ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks) + "\n"),
             ("rewritten by the model", "chat", [rewritten], blueprint),
             ("notes on lines", "chat", [f"{rewritten}\n\n{lines}"], f"{blueprint}\n\n{lines}\n"),
             ("notes on lines, sent before the blueprint", "chat", [f"Shorter.\n\n{compiled}\n\nRevised blueprint:\n\n{blueprint}"],
-             blueprint.rstrip() + asked(compiled, "`````") + "\n"),
+             blueprint.rstrip() + asked(compiled) + "\n"),
             ("asked for after a rewrite", "chat", [rewritten, "Red.", "Blue."],
              blueprint.rstrip() + asked("Red.") + asked("Blue.") + "\n"),
             ("pasted, so no model wrote the note in", "paste", ["Red.", rewritten, "Blue."],

@@ -83,6 +83,7 @@ BLOCK = (FIXTURES / "compiled.md").read_text(encoding="utf-8")
 # a note holding a heading the RFC reader knows, bullets, a shell fence and a numbered list.
 ANNOTATIONS: list[dict[str, Any]] = json.loads((FIXTURES / "annotations.json").read_text(encoding="utf-8"))["annotations"]
 TRICKY_TEXT = next(note["text"] for note in ANNOTATIONS if note["id"] == "tricky")
+QUOTED = "".join(f"> {line}".rstrip() + "\n" for line in BLOCK.splitlines())  # as the child's RFC holds it
 
 
 def _note(*, with_annotations: bool, blueprint: str = REVISED_BLUEPRINT) -> str:
@@ -125,7 +126,7 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         for note in ANNOTATIONS:
             for value in (note["path"], note["quote"], note["text"]):
                 self.assertIn(value, revisions)
-        self.assertIn(BLOCK, self.child_rfc(child))
+        self.assertIn(QUOTED, self.child_rfc(child))
 
     def test_annotations_change_no_verification_command_or_acceptance_criterion(self) -> None:
         # A parent takes one revision only, so each note goes to its own parent launched from the same RFC.
@@ -133,8 +134,8 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         plain = self.child_rfc(plain_child)
         self.store.update_run_status(plain_child["id"], RunStatus.FAILED)  # frees the repository for the next launch
         noted = self.child_rfc(self.revise("noted", _note(with_annotations=True)))
-        self.assertIn(TRICKY_TEXT, noted)
-        self.assertNotIn(BLOCK, plain)
+        self.assertIn(QUOTED, noted)
+        self.assertNotIn("Line annotations", plain)
 
         commands = extract_verification_commands(plain)
         self.assertEqual(commands, ["python -m unittest tests.test_hello"])
@@ -145,7 +146,7 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         ])
         self.assertEqual(acceptance_criteria(noted), criteria)
 
-        # The same note outside a fence would have added both a command and criteria: the input is a real test.
+        # The same note without the quote would have added both a command and criteria: the input is a real test.
         unfenced = f"{noted.rstrip()}\n\n{TRICKY_TEXT}\n"
         self.assertIn("python -m unittest tests.test_extra", extract_verification_commands(unfenced))
         self.assertIn("Run the new check.", [item["text"] for item in acceptance_criteria(unfenced)])
@@ -157,7 +158,7 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         plain = self.child_rfc(plain_child)
         self.store.update_run_status(plain_child["id"], RunStatus.FAILED)  # frees the repository for the next launch
         noted = self.child_rfc(self.revise("tight-noted", _note(with_annotations=True, blueprint=TIGHT_BLUEPRINT)))
-        self.assertIn(BLOCK, noted)
+        self.assertIn(QUOTED, noted)
         self.assertIn("test-utils/a.py", noted)
         self.assertIn("验收-报告.md", noted)
 

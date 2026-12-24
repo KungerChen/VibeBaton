@@ -12,7 +12,6 @@ PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
 
 # A revision joins the spec and the note with the first line. Studio's replan puts the whole rewritten blueprint
 # after the second one, inside the note.
-REQUESTED_CHANGES = "\n\n## Requested changes\n\n"
 REVISED_BLUEPRINT = "Revised blueprint:\n\n"
 
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
@@ -439,17 +438,10 @@ def split_note(note: str) -> tuple[str, str]:
 
 
 def with_request(spec: str, words: str) -> str:
-    """The spec, and below it what was asked for in words: quoted, so that nothing in it reads as the spec's own."""
-    spec, words = spec.rstrip(), words.strip()
-    if not words:
-        return spec + "\n"
-    fence = None
-    for line in spec.splitlines():
-        fence = _opening_fence(line) if fence is None else None if _closes_fence(line, fence) else fence
-    if fence is not None:  # the quote must not land inside a block the spec leaves open
-        spec += "\n" + fence[0] * fence[1]
-    ticks = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", words))])
-    return f"{spec}{REQUESTED_CHANGES}{ticks}text\n{words}\n{ticks}\n"
+    """The spec, and below it what was asked for in words. Quoting every line keeps it from reading as the spec's own."""
+    quoted = "\n".join(f"> {line}".rstrip() for line in words.strip().splitlines())
+    # A top-level heading ends whatever section the spec closes with.
+    return spec.rstrip() + (f"\n\n# Requested changes\n\n{quoted}" if quoted else "") + "\n"
 
 
 def extract_verification_commands(rfc_text: str) -> list[str]:
