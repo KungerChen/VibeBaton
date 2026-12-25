@@ -24,7 +24,7 @@ import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
-  TaskDecisionPolicyEditor,
+  TaskDecisionPolicyEditor, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
@@ -219,9 +219,9 @@ describe('waitingDecision', () => {
     payload_json: JSON.stringify({ category: 'waiting_human' }),
   };
 
-  test('is null unless the run is WAITING_HUMAN', () => {
+  test.each(['RUNNING', 'PAUSED'])('is null for a %s run without an open decision', (status) => {
     expect(waitingDecision(null)).toBeNull();
-    expect(waitingDecision(snapshot({ id: 'r1', status: 'RUNNING' }, { events: [attention] }))).toBeNull();
+    expect(waitingDecision(snapshot({ id: 'r1', status }, { events: [attention] }))).toBeNull();
   });
 
   test('reads the task and question from the latest waiting_human event', () => {
@@ -239,11 +239,11 @@ describe('waitingDecision', () => {
     expect(waitingDecision(snapshot(run))).toBeNull();
   });
 
-  test('uses the exact typed blocker when an earlier amendment belongs to the same task', () => {
+  test.each(['WAITING_HUMAN', 'PAUSED'])('uses the exact typed blocker of a %s run when an earlier amendment belongs to the same task', (status) => {
     const record: OpenDecision = { decision_id: 'conflict', decision_kind: 'merge_conflict',
       task_id: 'M1-T1', milestone_id: 'M1', candidate_sha: 'candidate' };
     const decision = waitingDecision({
-      ...snapshot({ id: 'r1', status: 'WAITING_HUMAN' }, { events: [
+      ...snapshot({ id: 'r1', status }, { events: [
         { id: 5, kind: 'plan_amendment_requested', task_id: 'M1-T1' },
         { id: 6, kind: 'waiting_human_decision', task_id: 'M1-T1', message: 'Resolve the merge conflict', payload: record },
       ] }), open_decisions: [record],
@@ -1679,6 +1679,25 @@ describe('GuidedWorkbench live interactions', () => {
     await form.resolver!({ runId: 'r1', taskId: '', choice: 'waive_once', note: '', decisionId: 'blocked',
       expectedPolicyVersion: 0, idempotencyKey: 'k', autoApproveSameKind: false });
     expect(api.resolveRun).toHaveBeenCalledWith('r1', expect.objectContaining({ decision: 'waive_once', decision_id: 'blocked' }));
+  });
+
+  test('a paused run shows the question that keeps it from resuming, and answers it', async () => {
+    const again: OpenDecision = { decision_id: 'again', decision_kind: 'general', milestone_id: 'M1', task_id: null,
+      candidate_sha: 'sha', prompt: 'Review the same candidate again?' };
+    setup({ ...relaySnapshot({}, { id: 'r1', status: 'PAUSED' }), open_decisions: [again] } as RunSnapshot);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'approve', daemon_pid: null });
+    api.controlRun = vi.fn().mockRejectedValue(new ApiError(409, 'Run r1 has open human decisions', { code: 'RUN_BUSY' }));
+    await mount();
+    const resume = () => find((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    await act(async () => { (resume().props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert').props.children).toBe('Run r1 has open human decisions');
+    const panel = find((node) => node.type === RunDecisionPanel);
+    expect(panel.props).toMatchObject({ question: again.prompt, milestoneId: 'M1', decisionId: 'again', primary: true });
+    const options = { decision_id: 'again', expected_policy_version: 0, idempotency_key: 'k' };
+    await act(async () => { await (panel.props.onDecide as RunDecisionPanelProps['onDecide'])('r1', 'approve', '', options); });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', { decision: 'approve', note: '', ...options });
+    expect(elements(view).some((node) => node.type === RunDecisionPanel || node.props.role === 'alert')).toBe(false);
+    expect(resume().props.disabled).toBe(false);
   });
 
   test('a blocked task offers what the server still takes, not what its opening event listed', async () => {

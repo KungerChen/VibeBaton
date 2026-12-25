@@ -370,12 +370,13 @@ function typedWaitingEvent(snapshot: RunSnapshot, decision: OpenDecision): Recor
 /**
  * The open human decision of a WAITING_HUMAN run: the latest `waiting_human` attention event,
  * falling back to any task the backend marked WAITING_HUMAN. The resolve endpoint needs a task id,
- * so a decision without one returns null.
+ * so a decision without one returns null. A paused run can hold an open one too, and cannot resume before it is answered.
  */
 export function waitingDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): WaitingDecision | null {
   const run = snapshot?.run;
-  if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
+  if (!snapshot || !run) return null;
   const record = selected ?? preferredDecision(snapshot);
+  if (run.status !== 'WAITING_HUMAN' && !(record && run.status === 'PAUSED')) return null;
   if (record?.task_id === null) return null;
   const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
   const waitingTask = snapshot.tasks.find((task) => record ? task.id === record.task_id : task.status === 'WAITING_HUMAN');
@@ -416,8 +417,9 @@ export interface RunLevelDecision {
  */
 export function runLevelDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): RunLevelDecision | null {
   const run = snapshot?.run;
-  if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
+  if (!snapshot || !run) return null;
   const record = selected ?? preferredDecision(snapshot);
+  if (run.status !== 'WAITING_HUMAN' && !(record && run.status === 'PAUSED')) return null;
   if (record ? record.task_id !== null : waitingDecision(snapshot)) return null;
   const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
   const prompt = typeof run.human_prompt === 'string' ? run.human_prompt.trim() : '';
@@ -1592,6 +1594,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   function refreshShownRun(id: string) {
     const current = shownRun.current;
     if (id !== current.id) return;
+    setResumeError(null); // it can name a question that was just answered
     if (current.viewingOther) current.onSelectRun?.(id);
     else current.onFollowRun(id);
   }
