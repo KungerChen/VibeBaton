@@ -6669,10 +6669,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return None
         return body["daemon_pid"]
 
-    def _refuse_remote_launch(self) -> bool:
+    def _refuse_remote_launch(self, replanned: str = "") -> bool:
         """The checks a spec names run on this computer, so a device that may send one can run commands here."""
         if not self._remote_auth_required() or self.server.remote_auth.allow_remote_launch:
             return False
+        if replanned:  # a page of v1.4.0 noted this in the session first, and every page would go on waiting for it
+            with _session_lock(repo := self.server.repo_path):
+                session = _load_guided_session(repo)
+                if isinstance(notes := session.get("replan_pending"), dict) and notes.pop(replanned, None):
+                    _save_guided_session(repo, session)
         self._send_json(403, {
             "error": "Starting runs from a paired device is disabled in Desktop Settings.",
             "code": "REMOTE_LAUNCH_DISABLED",
@@ -8337,7 +8342,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
-        if self._refuse_remote_launch():  # it would give the run up and could not start the next one
+        if self._refuse_remote_launch(run_id):  # it would give the run up and could not start the next one
             return
         self.server._ensure_no_local_background_approval(run_id)
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,

@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
-from vibebaton import credentials, qr_svg, web_auth, web_server
+from vibebaton import credentials, guided_session, qr_svg, web_auth, web_server
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 
@@ -459,6 +459,8 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
                     (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}),
                     ("/api/brainstorm/confirm", {"rfc_markdown": revised}),
                     (f"/api/runs/{run_id}/stop-and-replan", {}))
+        self.assertEqual(self._raw_http("PUT", "/api/guided/session", headers=phone, body={
+            "session": {"replan_pending": {run_id: "{}", "other": "{}"}}})[0], 200)
         for allowed in (False, True):
             _, _, shown = self._raw_http("PUT", config, body={"allow_remote_launch": allowed}, headers=desktop)
             self.assertIs(shown["allow_remote_launch"], allowed)
@@ -471,6 +473,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
             if not allowed:  # refused before anything changed
                 self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
                 self.assertFalse((self.repo / ".baton" / "00_RFC.md").exists())
+                self.assertEqual(guided_session.load_session(self.repo)["replan_pending"], {"other": "{}"})
         self.assertEqual(self._raw_http("PUT", config, body={"allow_remote_launch": "false"}, headers=desktop)[0], 400)
         self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
         # The desktop page would send a prepared launch as it was saved, without showing its text.
