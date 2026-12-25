@@ -281,6 +281,7 @@ def prepare_takeover_worktree(
                         "HANDOFF_UNAVAILABLE", f"Takeover path '{wt_path}' already exists and is not empty.",
                     )
             try:
+                git_ops.release_milestone_branch(repo, branch_name)
                 git_ops.create_takeover_worktree(repo, wt_path, branch_name, **preset_kwargs)
             except git_ops.GitError:
                 wt_path, fields, _ = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))

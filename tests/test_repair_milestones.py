@@ -102,7 +102,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             request = state.pending.request
             n = len(state.issues)
             raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id)
-            if not n and state.rounds:
+            if not n and any(r.id == "H2" for r in request.evidence):
                 raw.update(delta_result="related")
             if n:
                 raw.update(delta_result="related", issue_checks=[
