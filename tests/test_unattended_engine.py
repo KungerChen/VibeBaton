@@ -198,6 +198,9 @@ class EngineTests(_MandatoryStops, _EngineCase):
         self.assertEqual(changed["newly_exempt_decision_ids"], [])
         with self.assertRaises(ValueError):
             self.store.resolve_decision(self.rid, "approve", source="policy_apply")
+        self.store.resolve_decision(self.rid, "reject")
+        self.waiting(asyncio.run(self.engine().resume_run(self.rid)), "milestone_amendment", "Clarify goal")
+        self.assertEqual([p["reason"] for p in self.payloads(self.rid, "waiting_human_decision")], ["rfc_change"] * 2)
 
     def test_ordinary_amendment_uses_current_policy(self):
         self.waiting(self.amendment(None, changes_rfc=False), "milestone_amendment", "Clarify goal")

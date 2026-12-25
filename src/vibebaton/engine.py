@@ -3071,6 +3071,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if current and current["status"] == RunStatus.PAUSED and self.store.is_stop_requested(run_id):
                 return RunStatus.PAUSED
             self.store.log_event(run_id, "run_exception", message=str(exc))
+            if self.store.list_open_decisions(run_id):
+                return RunStatus(current["status"])  # a failed run takes no answer, and an open question no retry
             summary = f"Unhandled error: {exc}"
             self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
             current = self.store.get_run(run_id)
@@ -3461,6 +3463,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         cancel_on_unwind = False
         # A targeted retry persists its selection. Pause, restart and approvals read the same set.
         selected = diagnosis.targeted_retry(self.store.get_events(run_id, limit=-1), milestone.id)
+        for row in self.store.get_tasks(run_id, milestone_id=milestone.id):
+            # An approval that was not bound to the request in the ledger left the task here without an answer.
+            if row["status"] == TaskStatus.PENDING and self.store.unanswered_request(NodeKey(run_id, "task", row["id"])):
+                self.store.update_task(run_id, row["id"], status=TaskStatus.WAITING_HUMAN)
 
         try:
             while True:
@@ -3521,7 +3527,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         task = self.store.get_task(run_id, tid)
                         if task and task["status"] == TaskStatus.WAITING_HUMAN:
                             self.effective_approval_policy(run_id)
-                            self.store.open_decision(run_id, "general", milestone.id, tid, None, prompt=task["last_error"])
+                            # Ask for the same request again. The approval of a plain question does not settle it.
+                            request = self.store.unanswered_request(NodeKey(run_id, "task", tid))
+                            asked = self.store.waiting_decision_payloads(run_id).get(request.decision_id, {}) if request else {}
+                            self.store.open_decision(
+                                run_id, "task_scope_amendment" if request and request.kind == "amendment" else "general",
+                                milestone.id, tid, request.request.candidate.candidate_sha if request else None,
+                                prompt=task["last_error"], reason=asked.get("reason"))
                     self.store.set_waiting_human_prompt(run_id, human_prompt)
                     for tid in task_ids:
                         await self._emit_attention(
@@ -4905,7 +4917,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                                 regression=self._task_regression(active),
                                                 integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
-        if active and (active.unresolved or (active.pending and active.pending.kind != "amendment")
+        if active and ((active.pending and active.pending.kind != "amendment")
                        or (not resume_attempts and amendment_remediation != bool(active.pending))
                        or round_zero and (active.pending or active.reviews or active.rounds or not deferrals)):
             raise RepairStopped("invalid_milestone_fix")
@@ -5125,6 +5137,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 f"## Master RFC\n{rfc_text}\n\n{feedback}"
             )
         return feedback
+
+    async def _ask_amendment(self, state: rr.NodeState, changes_rfc: bool | None = None) -> bool:
+        """Put the plan change of the last review to the person, again after a refusal. True if the policy allows it."""
+        run_id, review = state.node.run_id, state.reviews[-1].review
+        prompt = review.escalate_reason or review.summary
+        self.effective_approval_policy(run_id)
+        if self.store.milestone_amendment(state, prompt, changes_rfc=changes_rfc):
+            return True
+        if self.store.unattended_snapshot(run_id):
+            await self._emit_attention(run_id, "waiting_human", "warning", "里程碑修订待确认", prompt,
+                                       "请在 Studio 核对修订内容并决定是否批准。", milestone_id=state.node.target_id)
+        return False
 
     async def _wait_for_milestone_amendment(
         self, run_id: str, milestone_id: str, branch: str, prompt: str, *, verdict: ReviewVerdict | None = None,
