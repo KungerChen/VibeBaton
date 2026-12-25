@@ -429,17 +429,16 @@ def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _standing_lineup(session: dict[str, Any], readiness: ReadinessSnapshot) -> dict[str, Any] | None:
-    """The team this blueprint has already: the user's own, or one that would be recommended again for the size it was made for."""
+    """The recommended team this blueprint has already, unless role settings, the budget or its own tools ask for another."""
     saved = session["workflow"]["lineup"]
+    laid = _json_object(session["workflow"].get("guided_settings_roles"))
+    chosen, specs = readiness.chosen_roles, saved["model_overrides"]
     if (session["active_stage"] in ("build", "signoff")  # that team belongs to a run
-            or saved.get("remembered") or not _lineup_valid(saved, readiness)):
+            or any(specs.get(role) != spec for role, spec in chosen.items())
+            or any(specs.get(role) in _json_object(own) for role, own in laid.items() if role not in chosen)
+            or saved.get("remembered") or saved.get("budget") != readiness.budget_profile or not _lineup_valid(saved, readiness)):
         return None
-    if saved.get("customized") or saved.get("remembered") is False:
-        return saved
-    now = _with_l0_choice(asdict(recommend_workflow(
-        saved.get("size"), readiness, previous_lineup=_recommendation_base_lineup(session),
-    )), session["brainstorm"].get("selected_l0_model"), readiness)["lineup"]
-    return saved if now and all(now.get(key) == saved.get(key) for key in ("roles", "model_overrides", "budget")) else None
+    return saved
 
 
 _LINEUP_PROFILES_LOCK = threading.Lock()
@@ -5631,6 +5630,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 or not session["brainstorm"]["latest_rfc_draft"].strip()
             ):
                 raise _BadRequest("Reset the session to discard a protected online draft")
+            team = session["workflow"]["lineup"]
+            if ("lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
+                    and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
+                team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
             _save_guided_session(repo, session)
             session = _load_guided_session(repo)
         self._send_json(200, {"session": session})
@@ -5947,6 +5950,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
         if standing:  # A new size alone does not change it.
             recommendation["lineup"] = {**standing, "size": recommendation["size"]}
+        elif keep and recommendation["lineup"] and not _lineup_valid(base, readiness):
+            recommendation["lineup"]["remembered"] = True  # It stands in while a tool is out; the next check starts over.
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
     def _post_guided_propose_bindings(self) -> None:
@@ -7742,7 +7747,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             metered = _blocked_subscription_providers(team, self.server.loader.current)
             if metered and choices.get("subscription_only"):
                 raise _LineageError("LAUNCH_PREFLIGHT", f"This run uses confirmed subscriptions only, not {', '.join(metered)}")
-            choices = {**choices, "lineup": team}
+            # The team only: the size decides about planning, and that stays the parent's.
+            choices = {**choices, "lineup": {**team, "size": _json_object(choices.get("lineup")).get("size")}}
         lineup, managed, preset, lean_flow = self._run_selection(run, choices)
         unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
         panel = choices.get("panel")
