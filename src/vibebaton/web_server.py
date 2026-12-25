@@ -7736,9 +7736,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
         # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice. It also
         # replaces the words it was written from, which it may have moved on from. Only v1.4.0 left them out of the editor.
-        waiting = _json_object(_load_guided_session(repo)["brainstorm"].get("guided_revision"))
-        unwritten = blueprint.strip() == original.strip() and not waiting.get("in_editor")
-        combined_rfc = with_request(blueprint or original, line_notes(words) if blueprint and not unwritten else words)
+        draft = _load_guided_session(repo)["brainstorm"]
+        waiting = _json_object(draft.get("guided_revision"))
+        if blueprint and not (blueprint.strip() == original.strip() and not waiting.get("in_editor")):
+            words = line_notes(words).strip()
+            if (words and waiting.get("run_id") == run_id and draft.get("guided_entry") != "paste" and draft["messages"]
+                    and not any(words in turn["content"] for turn in draft["messages"])):
+                words = ""  # changed or removed in the chat box, so the blueprint has the last word here too
+        combined_rfc = with_request(blueprint or original, words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)

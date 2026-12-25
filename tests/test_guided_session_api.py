@@ -1020,6 +1020,32 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
                 self.assertEqual(f"> {words}" in text, not in_editor)
 
+    def test_line_notes_changed_in_the_chat_box_do_not_override_the_revised_blueprint(self) -> None:
+        """退回蓝图后用户在对话框里把行批注改掉了，启动时不能再把旧批注拼回子运行规范末尾。"""
+        compiled = (Path(__file__).parent / "fixtures/signoff_annotations/compiled.md").read_text(encoding="utf-8").strip()
+        rewritten = self.RFC.replace("# Health endpoint", "# Health endpoint, quiet")
+        run_id = self.launch()
+        for label, entry, content, kept in (
+            ("changed in chat", "chat", "Do not greet anybody by name.", False),
+            ("kept in chat", "chat", f"Fix.\n\n{compiled}", True),
+            ("rfc editor", "paste", "Earlier turn.", True),
+        ):
+            with self.subTest(label=label):
+                self.settle(run_id)
+                self.put_session({"brainstorm": {
+                    "guided_entry": entry,
+                    "messages": [{"role": "user", "content": content}, {"role": "assistant", "content": "Updated."}],
+                    "guided_revision": json.dumps({
+                        "run_id": run_id, "requested_changes": "Fix.", "line_annotations": compiled, "in_editor": True,
+                    }),
+                }})
+                status, body = self._post(f"/api/runs/{run_id}/request-changes", {
+                    "note": f"Fix.\n\n{compiled}\n\nRevised blueprint:\n\n{rewritten}"})
+                self.assertEqual(status, 200, body)
+                run_id = body["revision_run_id"]
+                text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual("## Line annotations" in text, kept)
+
     def test_revision_revalidates_parent_lineup_and_rollback_updates_stage(self) -> None:
         first = self.launch()
         selected = self.get_session()["workflow"]["lineup"]
