@@ -429,13 +429,17 @@ def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _standing_lineup(session: dict[str, Any], readiness: ReadinessSnapshot) -> dict[str, Any] | None:
-    """The recommended team this blueprint has already, unless role settings, the budget or its own tools ask for another."""
+    """The team this blueprint has already: the user's own, or one that would be recommended again for the size it was made for."""
     saved = session["workflow"]["lineup"]
-    laid = _json_object(session["workflow"].get("guided_settings_roles"))
-    if (readiness.chosen_roles or any(spec in _json_object(laid.get(role)) for role, spec in saved["model_overrides"].items())
-            or saved.get("remembered") or saved.get("budget") != readiness.budget_profile or not _lineup_valid(saved, readiness)):
+    if (session["active_stage"] in ("build", "signoff")  # that team belongs to a run
+            or saved.get("remembered") or not _lineup_valid(saved, readiness)):
         return None
-    return saved
+    if saved.get("customized") or saved.get("remembered") is False:
+        return saved
+    now = _with_l0_choice(asdict(recommend_workflow(
+        saved.get("size"), readiness, previous_lineup=_recommendation_base_lineup(session),
+    )), session["brainstorm"].get("selected_l0_model"), readiness)["lineup"]
+    return saved if now and all(now.get(key) == saved.get(key) for key in ("roles", "model_overrides", "budget")) else None
 
 
 _LINEUP_PROFILES_LOCK = threading.Lock()
@@ -5942,8 +5946,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
         if standing:  # A new size alone does not change it.
             recommendation["lineup"] = {**standing, "size": recommendation["size"]}
-        elif keep and recommendation["lineup"] and not _lineup_valid(base, readiness):
-            recommendation["lineup"]["remembered"] = True  # It stands in while a tool is out; the next check starts over.
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
     def _post_guided_propose_bindings(self) -> None:

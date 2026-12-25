@@ -853,10 +853,15 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 "rfc_markdown": self.LEAN_RFC, "size": size, "keep_team": True})[1]["recommendation"]["lineup"]
 
         # A page that shows the team already keeps it, whatever the size is by now and whatever other tools do.
+        saved = recommendation["lineup"]
+        self.put_session({"workflow": {"lineup": saved}})
         for tools in (("agy", "claude", "codex", "dsh"), ("agy", "claude", "codex", "dsh", "opencode")):
             self.scan = example_scan(tools)
             for size in ("small", "medium", "large"):
                 self.assertEqual(refreshed(size), {**saved, "size": size})
+        self.put_session({"active_stage": "build"})  # a phone revised an older run, and this is its team now
+        self.assertEqual(refreshed("medium")["model_overrides"], setup["model_overrides"])
+        self.put_session({"active_stage": "blueprint"})
         self.scan = example_scan(("agy", "claude", "dsh"))
         for size in ("medium", "small"):
             stand_in = refreshed(size)
@@ -887,6 +892,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                     _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium", "keep_team": True})
                     shown.append(body["recommendation"]["lineup"])
                     self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
+                    again = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small", "keep_team": True})[1]
+                    self.assertEqual(again["recommendation"]["lineup"]["model_overrides"], shown[-1]["model_overrides"])
                 self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
                 self.assertEqual(shown[1]["model_overrides"], before["model_overrides"])
                 launched = {key: shown[0][key] for key in ("roles", "model_overrides")}
