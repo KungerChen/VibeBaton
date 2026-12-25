@@ -919,8 +919,6 @@ class ReviewMixin:
         events = self.store.get_events(run_id, limit=-1)
         cycle = _engine.rr.node_cycle(events, node)
         resume_attempts = 0
-        retry_id, retry = _engine.diagnosis.node_retry(events, "milestone", spec.id)
-        handback = retry if retry_id == cycle and retry.get("mode") == "handoff" else None
         if state:
             _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
             state = self._settle_retried_repair(self._drop_lost_merge(state, cycle))
@@ -955,12 +953,10 @@ class ReviewMixin:
             raise _engine.RepairStopped("stale_milestone_base")
         if cycle != state.cycle:
             replacement = None
-            if handback:
-                sha = handback["handoff_sha"]
-                if (handback["baseline_sha"] != state.candidate.candidate_sha
-                        or _engine.resolve_ref_sha(self.repo_path, "refs/heads/" + branch) != sha
-                        or not any(e["kind"] == "manual_handoff_returned" and e["milestone_id"] == spec.id
-                                   and _engine.evidence._payload(e).get("handoff_sha") == sha for e in events)):
+            sha = _engine.resolve_ref_sha(self.repo_path, "refs/heads/" + branch)
+            if sha != state.candidate.candidate_sha:  # handed back now, or before an earlier retry that failed first
+                if not any(e["kind"] == "manual_handoff_returned" and e["milestone_id"] == spec.id
+                           and _engine.evidence._payload(e).get("handoff_sha") == sha for e in events):
                     raise _engine.RepairStopped("stale_milestone_handoff")
                 replacement = _engine.rr.Candidate(node, cycle, uuid.uuid4().hex, base, sha,
                                            _engine._run_git(self.repo_path, ["rev-parse", sha + "^{tree}"]).stdout.strip())

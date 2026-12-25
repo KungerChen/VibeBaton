@@ -438,8 +438,9 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await self.assert_amended(repaired)
 
     async def test_retry_and_handback_give_up_on_a_milestone_repair_without_a_result(self):
-        for initial, manual in (("bad", False), ("broken", False), ("broken", True)):
-            with self.subTest(initial=initial, manual=manual):
+        for initial, manual, failed_on in (("bad", False, False), ("broken", False, False),
+                                           ("broken", True, False), ("broken", True, True)):
+            with self.subTest(initial=initial, manual=manual, failed_on=failed_on):
                 loop = self.milestone(initial)
                 if initial == "broken":
                     loop.case.cli.side_effect = lambda *a, **kw: (
@@ -452,7 +453,12 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await loop.execute()
                 before = await self.finish(False)
                 self.go_on(manual)
+                if failed_on:  # v1.4.0 failed on every hand-back here, and the user retries after the upgrade
+                    self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                    fail_and_retry(self.store)
                 done = await self.finish()
+                if manual:
+                    self.assertEqual(loop.git("show", "ms:" + FILE), "fixed by owner")
                 self.assertEqual((before.rounds[0].failure_key, done.rounds[0].failure_key), (None, "retried"))
                 self.assertFalse(done.unresolved)
 
