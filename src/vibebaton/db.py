@@ -3677,9 +3677,13 @@ class StateStore:
             updated = prepare_merge(state, facts, intent)
             if lean:
                 # No repair ledger for ordinary unreviewed work. Keep its intent in the event log.
-                if conn.execute("SELECT 1 FROM events WHERE run_id=? AND task_id=? AND kind='task_merge_prepared'",
-                                (node.run_id, node.target_id)).fetchone():
-                    raise SchemaValidationError("Outstanding task merge intent")
+                from . import git_ops
+
+                repo = Path(self._find_run_row(conn, node.run_id)["repo_path"])
+                for row in conn.execute("SELECT payload_json FROM events WHERE run_id=? AND task_id=? "
+                                        "AND kind='task_merge_prepared'", (node.run_id, node.target_id)):
+                    if not git_ops.merge_pending(repo, decode_state(row[0]).merge_intent):
+                        raise SchemaValidationError("Outstanding task merge intent")
                 self._log_event_in_conn(conn, node.run_id, "task_merge_prepared", task_id=node.target_id,
                                         milestone_id=milestone_id, payload=asdict(updated))
                 return updated
@@ -3691,6 +3695,18 @@ class StateStore:
             self._log_event_in_conn(conn, node.run_id, "merge_intent", payload=asdict(intent),
                                     task_id=node.target_id if task else None, milestone_id=milestone_id)
             return updated
+
+    def drop_merge_intent(self, state: NodeState) -> NodeState:
+        """Forget a merge that never happened. An unreviewed task has no ledger: its next record replaces this one."""
+        node = state.node
+        dropped = replace(state, merge_intent=None, revision=state.revision + 1)
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) not in (None, state):
+                raise SchemaValidationError("Stale merge state")
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (dropped.revision, json.dumps(asdict(dropped)), node.run_id, node.node_kind, node.target_id))
+        return dropped
 
     def read_approval(self, binding: ApprovalBinding) -> ApprovalBinding | None:
         """Return only the current, purpose-bound authority. Retry is spent by the resume transaction."""
@@ -5310,7 +5326,10 @@ class StateStore:
         payload: dict[str, Any] | None = None,
     ) -> int:
         if kind in ("task_passed", "milestone_fix_applied") and milestone_id:
-            StateStore._integrate_writer(conn, run_id, task_id, milestone_id, (payload or {}).get("commit_sha"))
+            data = payload or {}
+            sha, base = data.get("commit_sha"), data.get("merge_base_sha") or data.get("intent", {}).get("target_before")
+            if not base or sha != base:  # an empty merge brings in no writer
+                StateStore._integrate_writer(conn, run_id, task_id, milestone_id, sha)
         if kind == "role_invoked" and payload and payload.get("call_id") and read_snapshot(conn, run_id):
             # 同一进程释放运行锁后，诊断和追问仍可继续。每笔诊断独立持锁至结算。
             # 调度方用同一份调用身份写入完成回执，审核会逐项核对启动时的字段。

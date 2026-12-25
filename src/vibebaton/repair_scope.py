@@ -567,7 +567,8 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
     if last:
         if last.output_candidate is None:
             raise SchemaValidationError("Repair still in progress")
-        if last.issue_ids and (not last.receipt_key or facts.verified_repair != last.output_candidate):
+        merged = last.output_candidate != state.candidate and passed_repair(state, last.output_candidate)
+        if last.issue_ids and (not last.receipt_key or facts.verified_repair != last.output_candidate and not merged):
             raise SchemaValidationError("Unverified repair output")
     if path == MergePath.INTERNAL:
         if last and last.output_candidate != state.candidate:
@@ -618,5 +619,6 @@ def require_completion(state: NodeState, facts: ProgressFacts, *, intent: MergeI
 from .review_repair import (  # noqa: E402
     _array, _issue_index, _objects, _path, _review_object, _text, Candidate, CandidateEvidence,
     CriterionRef, EvidenceRef, Finding, GateSuite, Issue, IssueStatus, MergeIntent, MergePath, NodeKey, NodeState,
+    passed_repair,
 )
 from .repair_recovery import registered_dispatch  # noqa: E402

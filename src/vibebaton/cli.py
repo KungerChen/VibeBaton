@@ -399,7 +399,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 _SEPARATION_CHOICES = {
     "reassign_reviewer": "review with another model, named by --review-model provider:model[@effort]",
     "waive_once": "let the same model review this once; asks you to confirm in the terminal",
-    "redo": "run this step again; with the same review models it usually stops here again",
+    "redo": "run this step again; with the same models it usually stops here again",
     "abort": "end the run; it cannot be continued",
 }
 
@@ -426,6 +426,8 @@ def _print_open_decisions(store: StateStore, run_id: str) -> None:
             why = f"No review model is available. These write the code and may not review it: {', '.join(blocked)}"
         elif row["task_id"] or row["milestone_id"]:
             why = "No model is available to change it: each has already reviewed the code."
+            if not row["task_id"]:
+                why += " Choose another fix model for this milestone in Studio first, then redo."
         else:  # v1.4.0 named no node when the plan check stopped a run
             why = "No model may do one of the planned reviews. Choose redo first; then you can choose another model."
         print(f"    {why}")

@@ -53,8 +53,8 @@ class ReviewMixin:
         before = None
         if state.rounds and state.rounds[-1].output_candidate == candidate:
             before = state.rounds[-1].input_candidate
-        elif state.cycle and state.superseded_candidates:
-            before = state.superseded_candidates[-1]
+        elif state.cycle:  # within a cycle, only a merge with parallel work supersedes a candidate
+            before = next((c for c in reversed(state.superseded_candidates) if c.cycle < state.cycle), None)
         if before and before.tree_sha != candidate.tree_sha:
             artifacts["H2"] = _engine._run_git(workdir, ["diff", "--no-ext-diff", "--no-textconv", "--binary",
                                                  before.candidate_sha, candidate.candidate_sha, "--"]).stdout
@@ -100,20 +100,18 @@ class ReviewMixin:
         return _engine.evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, workdir=workdir)
 
     async def _recheck_merge(
-        self, state: _engine.rr.NodeState, workdir: Path, candidate: _engine.rr.Candidate, mid: str,
-        overrides: dict[str, str],
+        self, state: _engine.rr.NodeState, facts: _engine.rr.ProgressFacts, workdir: Path,
+        candidate: _engine.rr.Candidate, mid: str, overrides: dict[str, str],
     ) -> tuple[_engine.rr.NodeState, _engine.rr.ProgressFacts, _engine.ReviewVerdict | None]:
         node = state.node
         rid = node.run_id
         spec = self._repair_plan(node)
         task = isinstance(spec, _engine.TaskSpec)
-        commands = ((spec.verify_cmd,) if spec.verify_cmd else ()) if task else tuple(spec.gate_commands)
         self._check_repair_control(rid)
         gates = await self.validate_candidate(candidate, workdir)
         proposed = replace(state, candidate=candidate, gate_suite=gates.suite)
         deferrals = [] if task else self.store.open_scope_deferrals(rid, mid)
-        ids = tuple(d["deferral_id"] for d in deferrals)
-        facts = _engine.rr.ProgressFacts(candidate, commands, gates.suite, (), ids)
+        facts = replace(facts, candidate=candidate, gates=gates.suite)
         if not state.review_required:
             return proposed, facts, None
         sample = self._initial_candidate_review(proposed, spec, gates, workdir, 256_000, initial=False)
@@ -185,9 +183,9 @@ class ReviewMixin:
         original_source = None
         try:
             if rewrite:
-                # A scoped worker receipt is tied to its exact output. Never rebind it to resolver edits.
-                if (active or any(r.billing_status == "charged" for r in state.current_rounds)
-                        or state.current_reviews and state.current_reviews[-1].review.deferred_items):
+                # A scope deferral was accepted for this exact candidate. An approval lets the merged one be reviewed.
+                if active or (state.current_reviews and state.current_reviews[-1].review.deferred_items
+                              and not (state.approval and self.store.read_approval(state.approval))):
                     raise _engine.MergeConflictError(source, target, [], reason=str(rewrite))
                 sha = rewrite.candidate_sha
                 if sha == before:
@@ -206,7 +204,7 @@ class ReviewMixin:
                 _engine._run_git(checkout, ["switch", "--no-guess", source])
                 _engine.git_ops.seal_candidate_ref(self.repo_path, candidate)
                 try:
-                    state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
+                    state, facts, verdict = await self._recheck_merge(state, facts, checkout, candidate, mid, overrides)
                 except _engine.RepairGateFailed as exc:
                     if not resolutions or exc.suite.environment_error:
                         raise
@@ -261,6 +259,8 @@ class ReviewMixin:
         scope = _engine.rr.RetryScope.from_event(next(e for e in events if e["id"] == cycle))
         current = handback or replace(state.candidate, cycle=cycle, candidate_id=uuid.uuid4().hex)
         _engine.git_ops.seal_candidate_ref(self.repo_path, current)
+        if not state.review_required:  # such a task has no ledger
+            return replace(state, cycle=cycle, candidate=current, gate_suite=None)
         opened = self.store.commit_repair(
             node, _engine.rr.CycleOpening(scope, current), operation_id="open-cycle/" + str(cycle),
             expected_revision=state.revision, request_id=state.pending.request.review_id if state.pending else None)
@@ -355,6 +355,7 @@ class ReviewMixin:
         state = view.state or self.store.pending_task_merge(node)
         if not state:
             raise _engine.RepairStopped("missing_task_recovery")
+        state = self._drop_lost_merge(state, view.cycle)
         point = _engine.rr.recovery_point(state)
         facts = dict(recovery_point=point.value, cycle=state.cycle, candidate_id=state.candidate.candidate_id)
 
@@ -372,8 +373,7 @@ class ReviewMixin:
             ref = _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
         except _engine.git_ops.CandidateRefError as exc:
             return stop("candidate_ref_" + exc.reason, candidate_ref=exc.ref)
-        if point == _engine.rr.RecoveryPoint.MERGE_RECORDED:
-            intent = state.merge_intent
+        if intent := state.merge_intent:
             if worktree_dir.exists() and not _engine.git_ops.candidate_checkout_owned(
                     self.repo_path, worktree_dir, branch, _engine.registered_candidates(state)):
                 return stop("unowned_checkout", candidate_ref=ref)
@@ -382,8 +382,6 @@ class ReviewMixin:
                     proof = _engine.git_ops.read_merge_facts(self.repo_path, intent)
                 except _engine.GitError as exc:
                     return stop("merge_unknown", error=str(exc)[:300])
-                if proof is None:
-                    return stop("merge_not_applied")
                 # The same observations record_merge_intent accepted for this unchanged ledger.
                 last = next((r for r in reversed(state.current_rounds) if r.billing_status == "charged"), None)
                 progress = _engine.rr.ProgressFacts(state.candidate, (spec.verify_cmd,) if spec.verify_cmd else (),
@@ -433,13 +431,15 @@ class ReviewMixin:
             state = view.state
         if any(d["task_id"] == spec.id for d in self.store.list_open_decisions(node.run_id)):
             return stop("pending_task_decision", candidate_ref=ref)
+        if worktree_dir.exists() and _engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha:
+            branch = "baton/recheck/" + candidate.candidate_sha  # parallel work was merged in; its receipts name this checkout
+            worktree_dir = self._worktree_root() / ("recheck-" + candidate.candidate_id)
         if not worktree_dir.exists():
             _engine.git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch, candidate, self.cfg.worktree)
-        if (_engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha
-                or _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch):
+        if _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch:
             return stop("existing_candidate", candidate_ref=ref)
         self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
-        if view.cycle_pending:
+        if view.cycle != state.cycle:
             state = self._open_retry_cycle(state, view.cycle)
             view = self.store.read_recovery(node)
         finish = dict(spec=spec, workdir=worktree_dir, branch=branch, milestone_id=milestone_id,
@@ -480,7 +480,7 @@ class ReviewMixin:
                 ):
                     return stop("stale_review_dispatch")
                 return await self._finish_v1_task(state, gates, **finish, resume=sample)
-        if state.cycle and not (state.pending or state.current_rounds or state.current_reviews):
+        if (state.cycle or not state.review_required) and not (state.pending or state.current_rounds or state.current_reviews):
             return await self._review_retried_task(state, finish)
         return stop("existing_candidate", candidate_ref=ref)
 
@@ -755,9 +755,9 @@ class ReviewMixin:
                 raise _engine.RepairStopped("changed_internal_receipt")
         self._check_repair_control(rid)
         _engine.git_ops.check_candidate_ref(self.repo_path, intent.candidate)
-        proof = _engine.git_ops.read_merge_facts(self.repo_path, intent)
-        if not proof:
-            raise _engine.RepairStopped("unconfirmed_milestone_merge")
+        proof = _engine.git_ops.read_merge_facts(self.repo_path, intent) or _engine.git_ops.merge_branch_into(
+            workdir, source, branch, f"fix({spec.id}): integrate repair", self._worktree_root(),
+            source_sha=intent.source_sha, intent=intent)  # the engine stopped before it could carry this out
         if intent.path == _engine.rr.MergePath.DELIVERY:
             if (intent.target_ref != "refs/heads/" + dev or not self._accepted_pass(state)
                     or intent.candidate != state.candidate):
@@ -919,7 +919,7 @@ class ReviewMixin:
         handback = retry if retry_id == cycle and retry.get("mode") == "handoff" else None
         if state:
             _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
-            state = self._settle_retried_repair(state)
+            state = self._settle_retried_repair(self._drop_lost_merge(state, cycle))
             if state.merge_intent or _engine.rr.registered_dispatch(state):
                 async with self._merge_lock:
                     restored = await self._recover_milestone_merge(state, spec, workdir, source, branch, dev)

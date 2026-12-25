@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tests import test_repair_milestones as milestones, test_repair_restart as restarts
 from tests.test_repair_scope import FILE
+from vibebaton import handoff
 from vibebaton.cli_runner import CLIResult
 from vibebaton.quota_parser import parse_quota_signal
 from vibebaton.review_repair import registered_dispatch
@@ -48,18 +49,22 @@ def fail_and_retry(store):
     store.retry_failed_run("run", resume_message="go")
 
 
-def hand_back(case, git, path, text):
-    """Repair the milestone branch by hand, as in the takeover checkout, and return it."""
-    case.store.update_milestone("run", "M1", TaskStatus.FAILED)
-    case.store.update_run_status("run", RunStatus.FAILED)
-    base = git("rev-parse", "ms")
+def commit_on_milestone(case, git, path, text):
     git("switch", "-q", "ms")
     (case.repo / path).parent.mkdir(exist_ok=True)
     (case.repo / path).write_text(text)
     git("add", path)
     git("commit", "-qm", "manual")
-    head = git("rev-parse", "HEAD")
     git("switch", "-q", "-")
+    return git("rev-parse", "ms")
+
+
+def hand_back(case, git, path, text):
+    """Repair the milestone branch by hand, as in the takeover checkout, and return it."""
+    case.store.update_milestone("run", "M1", TaskStatus.FAILED)
+    case.store.update_run_status("run", RunStatus.FAILED)
+    base = git("rev-parse", "ms")
+    head = commit_on_milestone(case, git, path, text)
     case.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=base, handoff_sha=head,
                                   changed_files=[path], resume_message="go")
     return head
@@ -215,6 +220,26 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(done.rounds[0].failure_key, "retried")
                 self.assertFalse(done.unresolved)
                 self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+
+    async def test_a_recorded_merge_that_never_happened_is_made_up_for(self):
+        for reviewed, go_on, moved in ((True, "continue", True), (True, "retry", False), (True, "hand back", False),
+                                       (False, "continue", False), (False, "retry", True), (False, "hand back", False)):
+            with self.subTest(reviewed=reviewed, go_on=go_on, moved=moved):
+                fx = self.task(reviewer="milestone_reviewer" if reviewed else None)
+                with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()):
+                    await self.stop_in(fx, fx.loop.right, *["PASS"] * reviewed)
+                if moved:  # another task was merged first
+                    fx.case.start = commit_on_milestone(fx.case, fx.loop.git, "other.txt", "parallel")
+                if go_on == "continue":
+                    engine_exits(fx.store)
+                else:
+                    fx.store.update_task("run", "T1", status=TaskStatus.FAILED)
+                    self.go_on(fx, go_on == "hand back")
+                await fx.scheduled(["PASS"] if reviewed and go_on != "continue" else [])
+                self.assertEqual(fx.purposes().count("task_execute"), 1)
+                self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+                if go_on != "hand back":
+                    fx.assert_merged_once()
 
     async def test_paused_repair_continues_the_same_round(self):
         fx = self.task()
@@ -421,6 +446,37 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((len(done.rounds), done.candidate.candidate_sha), (1, head))
                 self.assertIn("H2", {r.id for r in done.reviews[-1].review.request.evidence})
                 self.assertFalse(done.unresolved)
+
+    async def test_a_recorded_merge_that_never_happened_is_made_up_for(self):
+        for repair in (False, True):
+            for go_on in ("continue", "retry", "hand back"):
+                with self.subTest(repair=repair, go_on=go_on):
+                    loop = self.milestone()
+                    if repair:
+                        loop.writes *= 2  # a retry repairs again
+                        loop.case.cli.side_effect = lambda *a, **kw: (
+                            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                    with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
+                        await loop.execute()
+                    if not repair:  # a killed engine leaves its checkout on the milestone branch
+                        checkout, = loop.case.engine._worktree_root().glob("*/_ms_m1")
+                        loop.git("-C", str(checkout), "switch", "-q", "ms")
+                    calls = len(loop.calls)
+                    if go_on == "continue":
+                        engine_exits(self.store)
+                    else:
+                        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                        self.store.update_run_status("run", RunStatus.FAILED)
+                        if go_on == "hand back":
+                            taken = handoff.prepare_takeover_worktree(
+                                self.store, loop.case.repo, loop.case.engine.cfg, "run")
+                            loop.git("worktree", "remove", "--force", taken["worktree_path"])
+                        self.go_on(go_on == "hand back")
+                    done = await self.finish()
+                    self.assertFalse(done.unresolved)
+                    if go_on == "continue":  # only the review of a repair is still due
+                        self.assertEqual(loop.calls[calls:], ["review"] * repair)
+                        self.assertEqual(len(done.rounds), int(repair))
 
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):

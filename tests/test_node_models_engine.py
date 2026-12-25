@@ -78,6 +78,7 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
     """The Phase 23 run fixture with a reviewer role, scripted replies and a per-call hook."""
 
     model_overrides = {"critical_executor": "local:critical-lineup", "tactical_planner": "local:planner-lineup"}
+    idle: tuple[str, ...] = ()  # nodes whose writers change nothing
 
     def setUp(self) -> None:
         super().setUp()
@@ -110,11 +111,15 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
         }), encoding="utf-8")
 
     async def call_provider(
-        self, provider: ProviderConfig, *, model: str, prompt: str, extra_env: dict[str, str], **kwargs: Any,
+        self, provider: ProviderConfig, *, model: str, prompt: str, extra_env: dict[str, str],
+        workdir: Path, prompt_file: Path, **kwargs: Any,
     ) -> CLIResult:
         role, task_id, milestone_id = (
             extra_env["VIBEBATON_ROLE"], extra_env["VIBEBATON_TASK_ID"], extra_env["VIBEBATON_MILESTONE_ID"],
         )
+        node = task_id or milestone_id
+        if node not in self.idle and ("_exec_" in prompt_file.name or "_fix_" in prompt_file.name):
+            (workdir / f"{node}.txt").write_text(f"call {len(self.calls)}", encoding="utf-8")
         call = handoff_tests.ProviderCall(role, f"{provider.name}:{model}", task_id, milestone_id, prompt)
         self.calls.append(call)
         if self.max_calls is not None and len(self.calls) > self.max_calls:

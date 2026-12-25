@@ -43,18 +43,21 @@ class WaitingNoticeTests(unittest.TestCase):
             out.flush()
         self.assertIn(b"? done", out.buffer.getvalue())
 
-    def test_a_plan_check_stopped_by_an_older_version_says_to_redo_first(self) -> None:
+    def test_a_stop_without_another_reviewer_names_the_way_out(self) -> None:
         """v1.4.0 named no node, so a new reviewer can only be chosen once the check has run again."""
-        store = Mock(**{
-            "waiting_decision_payloads.return_value": {"D1": {
-                "reason": "review_separation_unsatisfiable", "options": ["reassign_reviewer", "redo", "abort"]}},
-            "list_open_decisions.return_value": [
-                {"decision_id": "D1", "task_id": None, "milestone_id": None, "decision_kind": "general"}],
-        })
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            cli._print_open_decisions(store, "run")
-        self.assertIn("Choose redo first", out.getvalue())
-        self.assertNotIn("already reviewed", out.getvalue())
+        for milestone, task, said, unsaid in ((None, None, "Choose redo first", "already reviewed"),
+                                              ("M1", None, "Choose another fix model", "redo first"),
+                                              ("M1", "T1", "already reviewed", "fix model")):
+            store = Mock(**{
+                "waiting_decision_payloads.return_value": {"D1": {
+                    "reason": "review_separation_unsatisfiable", "options": ["reassign_reviewer", "redo", "abort"]}},
+                "list_open_decisions.return_value": [
+                    {"decision_id": "D1", "task_id": task, "milestone_id": milestone, "decision_kind": "general"}],
+            })
+            with self.subTest(milestone=milestone, task=task), contextlib.redirect_stdout(io.StringIO()) as out:
+                cli._print_open_decisions(store, "run")
+                self.assertIn(said, out.getvalue())
+                self.assertNotIn(unsaid, out.getvalue())
 
 
 class BlockedReviewTests(lineage.LineageEngineCase):

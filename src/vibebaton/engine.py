@@ -1644,6 +1644,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             except OSError:
                 pass
             writer_base = None
+            writes = guard and guard.enforced and guard.source and guard.source != "conflict_resolver"
+
+            def checkout() -> object:
+                try:
+                    return git_ops.writer_snapshot(workdir)
+                except (OSError, GitError):
+                    return object()  # differs from everything: what cannot be read counts as changed
+            before = checkout() if writes else None
             if reserve_repair:
                 # Validate the *actual* prompt, paths and resolved Windows shim
                 # before reserving a billable call or claiming a repair round.
@@ -1699,7 +1707,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
             def _record_writer() -> None:
-                if not (guard and guard.enforced and guard.source and guard.source != "conflict_resolver"):
+                if not writes or checkout() == before:
                     return
                 key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                 source = "fallback" if fallback_writer else guard.source
@@ -3788,7 +3796,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             e["kind"] == "task_merge_prepared" and e["task_id"] == spec.id for e in events) else None
         stored = self.store.get_repair_state(task_key) if repair_v1 else None
         obligation = handoff_task(events, spec.id) if repair_v1 else None
-        incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
+        known = stored or prepared
+        incoming = bool(obligation and (not known or known.cycle != obligation["retry_event_id"]))
         cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
         fresh = rr.latest_restart(events, task_key, cycle) if repair_v1 else 0
         if stored and cycle > stored.cycle and not obligation:
@@ -3801,7 +3810,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             # Retain the previous checkout, including any rejected or interrupted worker's unsealed draft.
             branch_name += "-retry-" + str(fresh)
             worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(fresh))
-        restart = bool(prepared or stored and not incoming)
+        restart = bool(known and not incoming)
         if repair_v1 and not restart:
             original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
             slot = (table[original_scene]["review"] if original_scene and (
@@ -3927,6 +3936,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 elif obligation:
                     if stored:
                         git_ops.check_candidate_ref(self.repo_path, stored.candidate)
+                        stored = self._drop_lost_merge(stored, cycle)
                         if stored.merge_intent:
                             raise RepairStopped("unsettled_handoff_input")
                     if obligation["group"] == rr.HandoffGroup.VERIFY:
@@ -4815,7 +4825,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             return False
         finally:
             try:
-                passed = repair_v1 and self.store.get_task(run_id, spec.id)["status"] == TaskStatus.PASSED
+                row = self.store.get_task(run_id, spec.id)
+                passed = repair_v1 and row["status"] == TaskStatus.PASSED
                 clear = not repair_v1 or passed or (
                     created_checkout and not retain_failed_writer and not self.store.get_repair_state(task_key)
                     and not self.store.pending_task_merge(task_key))
@@ -4835,12 +4846,26 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         self.repo_path, worktree_dir, branch_name=branch_name,
                         worktree_settings=self.cfg.worktree,
                     )
+                if passed and row["branch_name"].startswith("baton/recheck/"):  # resumed after merging parallel work
+                    remove_worktree(self.repo_path, Path(row["worktree_path"]), branch_name=row["branch_name"],
+                                    worktree_settings=self.cfg.worktree)
             except (GitError, OSError) as exc:
                 # A leftover process can hold the directory on Windows; the task outcome stands.
                 self.store.log_event(
                     run_id, "worktree_cleanup_warning", task_id=spec.id,
                     message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
                 )
+
+    def _drop_lost_merge(self, state: rr.NodeState, cycle: int) -> rr.NodeState:
+        """The engine stopped between recording a merge and carrying it out. Its candidate is merged anew.
+
+        The merge of a milestone repair is kept and carried out as recorded, unless a retry gave up that repair.
+        """
+        intent = state.merge_intent
+        if (not intent or intent.path == rr.MergePath.INTERNAL and state.cycle == cycle
+                or not git_ops.merge_pending(self.repo_path, intent)):
+            return state
+        return self.store.drop_merge_intent(state)
 
     def _settle_retried_repair(self, state: rr.NodeState) -> rr.NodeState:
         """Close a repair without a usable result once its node is explicitly retried or handed back."""
@@ -4850,9 +4875,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         return self.store.get_repair_state(node) if self.store.finish_failed_repair(state, mid) else state
 
     async def _review_retried_task(self, state: rr.NodeState, finish: dict[str, Any]) -> bool:
-        """A retry of a task whose review never finished keeps its commit and renews the gates and the review."""
+        """A retry of a task whose review never finished keeps its commit and renews the gates and the review, if any."""
         spec, workdir = finish["spec"], finish["workdir"]
         gates = await self.validate_candidate(state.candidate, workdir)
+        if not state.review_required:
+            return await self._finish_v1_task(replace(state, gate_suite=gates.suite), gates, **finish)
         state, sample = self._queue_returned_review(state, state.candidate, spec, workdir, gates)
         return await self._finish_v1_task(state, gates, **finish, resume=sample)
 
@@ -5287,6 +5314,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             try:
                 if repair_v1:
                     try:
+                        git_ops.release_milestone_branch(self.repo_path, milestone_branch)
                         return await self._review_milestone_candidate(
                             run_id, milestone, milestone_branch, dev_branch, overrides, review_wt, fix_branch, round_zero)
                     except (RepairStopped, SchemaValidationError, GitError) as exc:

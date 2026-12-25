@@ -10,6 +10,7 @@ from tests.test_failure_diagnosis_web import _ServerCase
 from vibebaton import diagnosis, git_ops, handoff, milestone_recovery as recovery, review_repair as rr
 from vibebaton.cli_runner import CLIResult
 from vibebaton.db import StateStore, handoff_reviews
+from vibebaton.review_separation import ActivationSnapshot
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, VerdictKind
 
 
@@ -121,6 +122,13 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
 
     async def test_replay(self):
         before = self.store.get_tasks("run")
+        # The model that writes the fix is the first choice for the review as well.
+        expert, backup = fixtures.EXPERT, fixtures.BACKUP
+        self.cfg.roles["milestone_reviewer"] = fixtures.RoleConfig(
+            "milestone_reviewer", expert.provider, expert.spec,
+            fallback=[fixtures.FallbackTarget(backup.provider, backup.spec)])
+        self.store.save_review_separation_snapshot(
+            "run", "default", ActivationSnapshot(True, frozenset(), frozenset(), {}))
         self.start_server(self.repo)
         self.server.store = self.store
         self.server.loader = self.engine.config_loader
@@ -203,6 +211,7 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         self.assertEqual(submit(plan)[0], 409)
         await recovery.run_pending(self.engine, "run")
         self.assertEqual(self.case.cli.call_count, 2)
+        self.assertEqual([c["model"] for c in self.case.events("role_invoked")], [expert.spec, backup.spec])
         self.assertEqual(self.store.get_tasks("run"), before)
         self.assertEqual(self.runtime.read_bytes(), b"unrelated runtime")
         self.assertEqual((self.repo / TEST).read_text(), OLD)

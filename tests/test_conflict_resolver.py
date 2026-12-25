@@ -152,6 +152,26 @@ class TestMergeWithResolver(_GitRepoTestCase):
         self.assertEqual(self.git("diff", "--name-only", f"{self.target}^", self.target), f"{self.file}\n")
         self.assert_merge_cleanup()
 
+    def test_a_leftover_merge_folder_never_blocks_a_merge(self) -> None:
+        for state in ("in-use", "unregistered", "deleted"):
+            with self.subTest(state=state):
+                root = self.temp_dir / state
+                leftover = root / "_merge_baton_integration"
+                self.git("worktree", "add", "--detach", "--", str(leftover), self.target)
+                if state == "in-use":
+                    self.git("worktree", "lock", "--", str(leftover))
+                elif state == "unregistered":  # Windows kept the folder, but Git had dropped it
+                    self.git("worktree", "remove", "--", str(leftover))
+                    leftover.mkdir()
+                else:
+                    leftover.rename(root / "elsewhere")
+                self.git("switch", "-c", state, self.target)
+                self.commit_file(state, "content\n", "next task")
+                self.git("switch", "main")
+                merge_branch_into(self.repo, state, self.target, self.message, root)
+                self.assertEqual(self.git("show", f"{self.target}:{state}"), "content\n")
+                self.assertEqual(list(root.glob("_merge_*")), [leftover] * (state != "deleted"))
+
     def test_gate_cannot_pass_on_an_untracked_resolver_helper(self) -> None:
         def resolver(worktree, files, context):
             (worktree / self.file).write_text(self.both, encoding="utf-8")

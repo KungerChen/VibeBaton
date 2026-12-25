@@ -153,6 +153,18 @@ class DispatchTests(nodes.NodeModelEngineCase):
         self.assertIn(rs.WriterRecord("milestone", "M1", "fixer", "round0_repair", True),
                       self.store.writer_ledger(self.run_id).records)
 
+    async def test_an_empty_merge_brings_in_no_writer(self):
+        freeze(self.store, self.run_id)
+        for kind, scope, node, key, base in (
+                ("task_passed", "task", "M1-T1", "author", dict(merge_base_sha="before")),
+                ("milestone_fix_applied", "milestone", "M1", "second", dict(intent=dict(target_before="before")))):
+            last = self.store.writer_ledger(self.run_id).last_integrated_writer("M1")
+            self.engine._record_candidate_writer(self.run_id, scope, node, key, "execute", False)
+            for sha, writer in (("before", last), ("after", key)):
+                self.store.log_event(self.run_id, kind, task_id=node if scope == "task" else None, milestone_id="M1",
+                                     payload=dict(base, commit_sha=sha))
+                self.assertEqual(self.store.writer_ledger(self.run_id).last_integrated_writer("M1"), writer)
+
     async def test_execution_and_repair_are_integrated(self):
         freeze(self.store, self.run_id)
         self.configure_engine(max_review_rejects=1)
