@@ -988,6 +988,23 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["active_stage"], "signoff")
 
+    def test_a_revision_runs_the_team_taken_for_it(self) -> None:
+        """修订时从工作流实验室换了阵容，就按卡片上的跑：套餐锁照样管着，评审规则按新阵容重新核对。"""
+        plain = self.lineup()
+        parent = self._post("/api/runs/start", {"rfc_markdown": self.RFC, "lineup": plain, "subscription_only": True})[1]["run_id"]
+        self.settle(parent)
+        for role, spec, expected in (("milestone_reviewer", "gemini_http:gemini-4-neon@high", (409, "LAUNCH_PREFLIGHT", 1)),  # metered
+                                     ("bulk_worker", "opencode_cli:deepseek-v4.1-flash@max", (409, "LAUNCH_PREFLIGHT", 1)),  # signed out
+                                     ("critical_executor", "claude_sub:claude-opus-5-5@high", (200, None, 2))):
+            team = {"roles": plain["roles"] | {role: spec.partition(":")[0]}, "model_overrides": plain["model_overrides"] | {role: spec}}
+            status, body = self._post(f"/api/runs/{parent}/request-changes", {"note": "Fix it", "lineup": team})
+            self.assertEqual((status, body.get("code"), len(self.store.list_runs())), expected, body)
+        child = body["revision_run_id"]
+        for models in (json.loads(self.store.get_run(child)["model_overrides_json"]), self.get_session()["workflow"]["lineup"]["model_overrides"]):
+            self.assertEqual(models, team["model_overrides"])
+        before, after = (self.store.load_review_separation_snapshot(run_id) for run_id in (parent, child))
+        self.assertEqual((after[0], after[1].exec_models - before[1].exec_models), (before[0], {"claude-opus-5-5"}))
+
     def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
         """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""
         def asked(note: str) -> str:  # quoted, so that nothing in it reads as the spec's own

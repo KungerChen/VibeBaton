@@ -614,14 +614,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await (payload.unattended
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
-        { confirmation: payload.unattended.confirmation })
-      : payload.approval_policy !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
-      : payload.criterion_bindings !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings)
-      : revisionClient.requestChanges(parentId, note));
+    // The parent's team stays, unless one from the Lab was taken for this revision.
+    const result = await revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
+      payload.unattended && { confirmation: payload.unattended.confirmation },
+      latest.workflow.lineup.remembered === false ? payload.lineup : undefined);
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }

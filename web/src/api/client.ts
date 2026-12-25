@@ -3330,13 +3330,14 @@ export class BatonApiClient {
 
   requestChanges(
     runId: string, note: string, criterionBindings?: CriterionBindingInput[], approvalPolicy?: ApprovalPolicyInput,
-    unattended?: UnattendedConfirmation,
+    unattended?: UnattendedConfirmation, lineup?: WorkflowLineup,
   ): Promise<RevisionResult> {
     return this.writeRun(runId, 'POST', 'request-changes', {
       note,
       ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
       approval_policy: approvalPolicy,
       unattended,
+      lineup,
     });
   }
 

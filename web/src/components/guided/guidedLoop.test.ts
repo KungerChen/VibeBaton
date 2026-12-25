@@ -792,7 +792,7 @@ describe('mounted four-stage loop', () => {
     }));
     const launch = byClass('action-dock__primary'); expect(propsOf(launch).disabled).toBe(false);
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('# Revised blueprint'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('# Revised blueprint')]);
     expect(server.calls.startRun).not.toHaveBeenCalled();
     expect(server.saved().active_run_id).toBe('run-2');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
@@ -814,7 +814,7 @@ describe('mounted four-stage loop', () => {
     await submitBlueprintMessage('Add coverage');
     expect(server.calls.brainstormChat.mock.calls.at(-1)?.[0]).not.toHaveProperty('failure_context');
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('Add coverage'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('Add coverage')]);
     const child = server.runs.get('run-2')!;
     expect(child.run).toMatchObject({ parent_run_id: 'run-1', start_sha: shaB, result_sha: shaC });
     child.run!.status = 'READY_FOR_FINAL_GATE';

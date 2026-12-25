@@ -845,6 +845,20 @@ describe('paste RFC fast lane', () => {
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expect.objectContaining(chosen) }));
   });
 
+  test('a Lab lineup taken while revising replaces the team and nothing else', async () => {
+    const chosen = { roles: LINEUP.roles, model_overrides: { planner: 'claude_sub:claude-haiku-5-5@high' } };
+    const saved = stoppedSession(RFC, { run_id: 'run-1', run_summary: 'Build failed' });
+    Object.assign(saved.brainstorm, { guided_entry: 'paste', guided_pasted_rfc: RFC });
+    saved.workflow.mode = 'panel';
+    const lane = await mount(saved, { allowReplanLaunch: true, labLineup: { token: 1, mode: 'overnight', ...chosen } });
+    await lane.settle(2);
+    expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.revision.inheritedWorkflow);
+    await lane.launch();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ mode: 'panel', lineup: expect.objectContaining(chosen) }));
+    // The request for the revision knows by this that the team is not the parent's.
+    expect(lane.state.session.workflow).toMatchObject({ mode: 'panel', lineup: { ...chosen, remembered: false } });
+  });
+
   test.each([false, true])('models that Settings laid over a team are not remembered (revision=%s)', async (revision) => {
     const lineup = { roles: LINEUP.roles, model_overrides: { planner: 'claude_sub:claude-haiku-5-5' }, customized: true, remembered: true };
     const recommendation = { ...budgetRecommendation('balanced', ''), lineup };

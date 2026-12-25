@@ -1110,7 +1110,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     initializedSelection.current = true;
     const providers = readyProviders.length > 0 ? readyProviders : Object.values(lineup.roles);
     const { lineup: nextLineup, kept } = applyLabLineup(selectedLineup, labLineup, providers, catalog);
-    const nextMode = labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
+    const nextMode = revisionLaunch ? session!.workflow.mode ?? mode
+      : labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
     setSelectedLineup(nextLineup);
     setMode(nextMode);
     saveWorkflow(nextLineup, nextMode, preset);
@@ -1933,7 +1934,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           </div>
         ) : null}
         {/* Launch: the recommendation card spans the chat column; the sidebar keeps the blueprint itself. */}
-        {hasReplanParent(session) && allowReplanLaunch ? (
+        {revisionLaunch && selectedLineup.remembered !== false ? (
           <p className="guided-brainstorm__hint" role="note">{m3.revision.inheritedWorkflow}</p>
         ) : null}
         {(pasting ? !!rfc.markdown.trim() && !!pasted : canLaunch(card) && !!recommendation && !revisionPending) && replanLaunchBlocked ? (

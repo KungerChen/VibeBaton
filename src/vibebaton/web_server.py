@@ -7633,9 +7633,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
-                         approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
+                         approval_policy: ApprovalPolicy | None = None, unattended: object = None,
+                         team: dict[str, Any] | None = None) -> None:
         words, blueprint = split_note(note)
-        if blueprint and self._refuse_remote_launch():
+        if (blueprint or team) and self._refuse_remote_launch():
             return
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
@@ -7680,6 +7681,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
         choices = self._launch_choices(run)
+        if team:
+            metered = _blocked_subscription_providers(team, self.server.loader.current)
+            if metered and choices.get("subscription_only"):
+                raise _LineageError("LAUNCH_PREFLIGHT", f"This run uses confirmed subscriptions only, not {', '.join(metered)}")
+            choices = {**choices, "lineup": team}
         lineup, managed, preset, lean_flow = self._run_selection(run, choices)
         unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
         panel = choices.get("panel")
@@ -7696,6 +7702,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        if team:  # the parent's rule was checked against the parent's team
+            readiness = self._launch_readiness
+            selection["_review_separation_snapshot"] = (
+                store.load_review_separation_snapshot(run_id)[0],
+                rs.launch_activation(self.server.loader.current, team["model_overrides"], _ready_providers(readiness),
+                                     readiness.catalog or (), bool(choices.get("subscription_only"))))
         if "review_separation" in choices:
             selection["review_separation"] = choices["review_separation"]
         if store.unattended_snapshot(run_id):
@@ -7794,7 +7806,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         approval_policy = self._launch_approval_policy(run["mode"], payload) if "approval_policy" in payload else None
         self._request_changes(run, note, allow_stopped=True, unattended=payload.get("unattended"),
                               raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS),
-                              approval_policy=approval_policy)
+                              approval_policy=approval_policy,
+                              team=self._structured_lineup(payload["lineup"]) if "lineup" in payload else None)
 
     def _post_workspace_stash_restore(self) -> None:
         payload = self._read_json_body()
