@@ -1838,15 +1838,19 @@ def merge_branch_into(
     if current_sym.returncode == 0 and current_sym.stdout.strip() == f"refs/heads/{target_branch}":
         raise GitError(f"Target branch '{target_branch}' is currently checked out in '{repo}'")
     worktree_root.mkdir(parents=True, exist_ok=True)
-    if merge_wt.exists():
-        remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+    while merge_wt.exists():
+        try:
+            remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+        except (GitError, OSError):  # something still holds this leftover folder, so this merge takes another one
+            merge_wt = merge_wt.with_name(merge_wt.name + "_")
 
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
     if isolate_at is not None and (not source_sha or base_head != isolate_at):
         raise GitError("Conflict target changed before isolation")
     if intent is not None and base_head != intent.target_before:
         raise GitError("Target changed after preview")
-    _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
+    # -ff: Git may still list a leftover folder that is gone.
+    _run_git(repo, ["worktree", "add", "-ff", "--detach", "--", str(merge_wt), base_head])
     try:
         merge_args = ["merge", "--squash"]
         if on_merge_failure is None or source_sha is not None:
