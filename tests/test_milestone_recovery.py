@@ -278,6 +278,12 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         root = await self.quota_runs_out("notes.md")
         handoff.cleanup_takeover_worktrees(*self.args, refuse_dirty=False)
         self.assertEqual((root / "notes.md").read_text(), "half written")
+        # When the milestone fails again, taking it over by hand leads back to this folder.
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        info = handoff.prepare_takeover_worktree(*self.args)
+        self.assertEqual((Path(info["worktree_path"]), info["dirty"]), (root, True))
+        self.assertEqual((root / "notes.md").read_text(), "half written")
 
     async def test_quota_runs_out_in_a_folder_in_use(self):
         remove = git_ops.remove_worktree
