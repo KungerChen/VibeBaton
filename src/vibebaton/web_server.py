@@ -118,6 +118,7 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
+from .model_speed import split_speed
 from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
@@ -5406,7 +5407,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             # What this project's settings chose stays here: the remembered team serves every project.
             laid = {} if profile_id else _load_guided_session(self.server.repo_path)["workflow"].get("guided_settings_roles")
             for role, specs in _json_object(laid).items():
-                if own := _json_object(specs).get(model_overrides.get(role)):
+                plain = {split_speed(spec)[0]: own for spec, own in _json_object(specs).items()}
+                if own := plain.get(split_speed(model_overrides.get(role, ""))[0]):  # with or without Fast
                     roles[role], model_overrides[role] = own.partition(":")[0], own
             result = _save_last_used_lineup(
                 path, roles, model_overrides, profile_id, profile_name,

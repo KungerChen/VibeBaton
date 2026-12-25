@@ -884,9 +884,15 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertNotEqual(shown["model_overrides"]["milestone_reviewer"], plain["model_overrides"]["milestone_reviewer"])
         shown["model_overrides"]["bulk_worker"] = "codex_sub:gpt-6.2-sol@low"  # changed by hand on the launch card
         shown["roles"]["bulk_worker"] = "codex_sub"
-        _, body = self._post("/api/lineup-profiles/last-used", {key: shown[key] for key in ("roles", "model_overrides")})
+        launched = {key: shown[key] for key in ("roles", "model_overrides")}
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
         self.assertEqual(body["last_used"]["model_overrides"],
                          plain["model_overrides"] | {"bulk_worker": "codex_sub:gpt-6.2-sol@low"})
+        # The same model with Fast in the settings: launched without it, it is still theirs.
+        self.put_session({"workflow": {"guided_settings_roles": {
+            "bulk_worker": {"codex_sub:gpt-6.2-sol@low+fast": plain["model_overrides"]["bulk_worker"]}}}})
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
+        self.assertEqual(body["last_used"]["model_overrides"], plain["model_overrides"])
 
     def test_a_role_goes_back_to_its_default_as_it_was_shipped(self) -> None:
         """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。旧项目没有新渠道，就用旧模板的原文。"""
