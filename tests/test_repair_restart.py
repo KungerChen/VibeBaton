@@ -450,29 +450,38 @@ class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return reply(dict(candidate_id=state.candidate.candidate_id, repairs=[
                 dict(id="B001", action="blocked", files=[], reason="Blocked", verification="Inspect heading")]))
 
-        def accept(file, state):
+        def accept(file, state, verdict="PASS", result="resolved"):
             if "other" not in file.read_text():
                 other_task("<main>" + rest + " other")
-            return reply(dict(engine_tests.reviews.initial_pass(), target_id="T1", delta_result="related",
+            return reply(dict(engine_tests.reviews.initial_pass(), target_id="T1", delta_result="related", verdict=verdict,
                               candidate_id=state.candidate.candidate_id, issue_checks=[
-                                  dict(id="B001", result="resolved", refs=["F1"], evidence="Correct h1")]))
+                                  dict(id="B001", result=result, refs=["F1"], evidence="Inspected h1")]))
+
+        def reject(file, state):
+            return accept(file, state, "MINOR_FIX", "reopened")
 
         other_task("<main>" + rest)
         await fx.enter([loop.wrong + rest, "MINOR_FIX", blocked], False)
         store.update_milestone("run", "M1", TaskStatus.FAILED)
         store.update_run_status("run", RunStatus.FAILED)
         store.retry_failed_run("run", retry_task_ids=["T1"], resume_message="go")
-        waiting = await fx.scheduled([loop.right + rest, accept, lambda *_: CLIResult(
-            "auth_failed", 1, "", "login required", 0, [])], False)
-        decision, = store.list_open_decisions("run")
-        self.assertEqual(decision["decision_kind"], "general")
-        store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
-        if store.get_run("run")["status"] != RunStatus.RUNNING:
-            store.resume_run("run")
+
+        def signed_out(file, state):
+            return CLIResult("auth_failed", 1, "", "login required", 0, [])
+
+        # The merged code is repaired as well, in the checkout its gates run in.
+        repaired = loop.right.replace("Right", "Repaired") + rest + " other"
+        for replies in ([loop.right + rest, accept, signed_out], [reject, repaired, signed_out]):
+            waiting = await fx.scheduled(replies, False)
+            decision, = store.list_open_decisions("run")
+            self.assertEqual(decision["decision_kind"], "general")
+            store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+            if store.get_run("run")["status"] != RunStatus.RUNNING:
+                store.resume_run("run")
         final = await fx.scheduled([accept])
         self.assertEqual(final.reviews[-1].review.request, waiting.pending.request)
-        self.assertEqual((final.cycle, final.repairs_used), (waiting.cycle, 1))
-        loop.right += rest + " other"
+        self.assertEqual((final.cycle, final.repairs_used), (waiting.cycle, 2))
+        loop.right = repaired
         fx.assert_merged_once()
         self.assertNotIn("recheck-", loop.git("worktree", "list"))
         with store._connect() as conn:  # the milestone accepts the delivery
