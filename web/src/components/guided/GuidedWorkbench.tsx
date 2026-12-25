@@ -2179,13 +2179,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       onFollowRun(runId);
       return result;
     } catch (failure) {
-      if (isStaleRunError(failure)) {
-        setStaleRunId(runId);
-        setStopPending(false);
+      const replaced = isStaleRunError(failure);
+      if (replaced) setStaleRunId(runId);
+      else setStopError(localizeGuidedError(failure, locale));
+      if (replaced || (failure instanceof ApiError && failure.status === 403)) {
+        requested = false; // nothing was stopped
         saveSession({ replan_pending: { [runId]: null } });
         void flushSession().catch(() => {});
       }
-      else setStopError(localizeGuidedError(failure, locale));
       if (!requested) setStopPending(false);
       stopInFlight.current = false;
       setStopBusy(false);
@@ -2322,6 +2323,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       ) : null}
     </div>
   ) : null;
+
+  // On both pages: a send-back that failed or was refused brings Sign-Off back.
+  const stopFailure = !viewingOther && stopError ? <div className="guided-workbench__notice">
+    <span className="guided-workbench__error" role="alert">{stopError}</span>
+  </div> : null;
 
   const nodeHandoffs = (nodeId: string) => (
     <NodeHandoffs nodeId={nodeId} edges={relayView?.graph.edges ?? []} labelOf={nodeLabel} locale={locale}
@@ -2776,7 +2782,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               </div>
             ) : null}
             {stopConfirmation}
-            {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
+            {stopFailure}
             {target?.status === 'stale' && !viewingOther && (
               <div className="guided-workbench__notice" role="status" data-decision-stale={target.reason}>
                 <span>
@@ -2921,6 +2927,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <div className="guided-workbench__stage" hidden={lookBackStep !== null}>
             {launchNotice}
             {archivedBanner}
+            {stopFailure}
             <div className="guided-workbench__panel">
               <Suspense fallback={<p role="status">{copy.relay.loadingRun(shortRunId(shownRunId))}</p>}>
                 <GuidedSignOffPanel
@@ -2972,7 +2979,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   gateLogLoader={loadGateLog}
                   onFinalized={(result) => {
                     setLastSignOff({ runId: shownRunId, action: result.action });
-                    refreshShownRun(shownRunId);
+                    if (result.revision_run_id) void followCurrentRun();
+                    else refreshShownRun(shownRunId);
                   }}
                 />
                 <LandingReady />

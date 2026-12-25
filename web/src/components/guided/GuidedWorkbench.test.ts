@@ -2898,6 +2898,32 @@ describe('GuidedWorkbench live interactions', () => {
     expect(kept()).toBe(true);
   });
 
+  test('the page goes on with the run that a request in words has started', async () => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    api.getRun = vi.fn(async (id: string) => snapshot({ id, status: 'RUNNING' })) as never;
+    await mount();
+    stored.active_run_id = 'r2';
+    await act(async () => {
+      (find(isSignOffPanel).props.onFinalized as GuidedSignOffPanelProps['onFinalized'])({ ok: true, run_id: 'r1', action: 'revise',
+        status: 'SUPERSEDED', backup_tag: null, base_branch: 'main', base_head: null, revision_run_id: 'r2' });
+    });
+    expect(follow).toHaveBeenLastCalledWith('r2');
+  });
+
+  test('a stop the server refuses for this device leaves the run as it was', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    api.stopAndReplan = vi.fn().mockRejectedValue(new ApiError(403,
+      'Starting runs from a paired device is disabled in Desktop Settings.', { code: 'REMOTE_LAUNCH_DISABLED' }));
+    await mount();
+    await act(async () => { (find((node) => node.type === GuidedFailedBanner).props.onStopAndReplan as () => void)(); });
+    const confirm = find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary');
+    await act(async () => { (confirm.props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert' && node.props.children === MESSAGES.en.guided.errors.remoteLaunchOff)).toBeTruthy();
+    expect(elements(view).some((node) => node.props.children === 'Retry stop')).toBe(false);
+    expect(stored.replan_pending).toEqual({ r1: null });
+  });
+
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
   test('a revision that fails before the stop is sent brings Sign-Off back with its line notes', async () => {
     setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
@@ -2966,6 +2992,7 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { read.reject(new Error('session read failed')); });
     await act(async () => {});
     expect(api.stopAndReplan).not.toHaveBeenCalled();
+    expect(find((node) => node.props.role === 'alert').props.children).toBe('session read failed');
     expect(signOffMounts).toBe(2);
     expect(viewer()?.props.canAnnotate).toBe(true);
     expect(viewer()?.props.annotations.annotations).toEqual(notes);
