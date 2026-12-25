@@ -2196,6 +2196,17 @@ class StateStore:
         with self._connect() as conn:
             return self._task_waiting(conn, run_id, task_id)
 
+    def _unanswered(self, conn: sqlite3.Connection, state: NodeState | None) -> Pending | None:
+        """The request a person has to answer before the node goes on. A retry or a handback of the node withdraws it."""
+        if (state and state.pending and state.pending.kind in ("amendment", "review_wait")
+                and not self._cycle_superseded(conn, state.candidate)):
+            return state.pending
+        return None
+
+    def unanswered_request(self, node: NodeKey) -> Pending | None:
+        with self._connect() as conn:
+            return self._unanswered(conn, self._repair_state(conn, node))
+
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._write_transaction() as conn:
@@ -2215,7 +2226,7 @@ class StateStore:
                 repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
                 if not resume_existing and (task["status"] != TaskStatus.PENDING or repair):
                     return False
-                if repair and repair.pending and repair.pending.kind not in ("repair", "review"):
+                if self._unanswered(conn, repair):
                     return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
@@ -3990,7 +4001,8 @@ class StateStore:
                     "merge_conflict": ApprovalPurpose.CONFLICT, "milestone_signoff": ApprovalPurpose.MILESTONE,
                 }.get(kind)
                 if kind == "general" and (reason == "review_only" or (
-                        reason == rs.ERROR_UNSATISFIABLE and current.pending and current.pending.kind == "review")):
+                        reason == rs.ERROR_UNSATISFIABLE and current.pending
+                        and current.pending.kind in ("review", "review_wait"))):
                     purpose = ApprovalPurpose.REVIEW_RETRY
                 if (kind == "general" and reason == "auth_expired" and details and current.pending
                         and details.get("review_id") == current.pending.request.review_id):

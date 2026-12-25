@@ -3463,6 +3463,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         cancel_on_unwind = False
         # A targeted retry persists its selection. Pause, restart and approvals read the same set.
         selected = diagnosis.targeted_retry(self.store.get_events(run_id, limit=-1), milestone.id)
+        for row in self.store.get_tasks(run_id, milestone_id=milestone.id):
+            # An approval that was not bound to the request in the ledger left the task here without an answer.
+            if row["status"] == TaskStatus.PENDING and self.store.unanswered_request(NodeKey(run_id, "task", row["id"])):
+                self.store.update_task(run_id, row["id"], status=TaskStatus.WAITING_HUMAN)
 
         try:
             while True:
@@ -3523,7 +3527,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         task = self.store.get_task(run_id, tid)
                         if task and task["status"] == TaskStatus.WAITING_HUMAN:
                             self.effective_approval_policy(run_id)
-                            self.store.open_decision(run_id, "general", milestone.id, tid, None, prompt=task["last_error"])
+                            # Ask for the same request again. The approval of a plain question does not settle it.
+                            request = self.store.unanswered_request(NodeKey(run_id, "task", tid))
+                            asked = self.store.waiting_decision_payloads(run_id).get(request.decision_id, {}) if request else {}
+                            self.store.open_decision(
+                                run_id, "task_scope_amendment" if request and request.kind == "amendment" else "general",
+                                milestone.id, tid, request.request.candidate.candidate_sha if request else None,
+                                prompt=task["last_error"], reason=asked.get("reason"))
                     self.store.set_waiting_human_prompt(run_id, human_prompt)
                     for tid in task_ids:
                         await self._emit_attention(

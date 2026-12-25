@@ -149,6 +149,28 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await fx.scheduled(["PASS"] if go_on else [mishap, "PASS"])
                 fx.assert_merged_once()
 
+    async def test_a_scope_question_comes_back_until_it_is_answered(self):
+        def amend(file, state):
+            return CLIResult("ok", 0, json.dumps(dict(target_id="T1", candidate_id=state.candidate.candidate_id,
+                                                      verdict="PLAN_AMENDMENT", summary="Amend")), "", 0, [])
+
+        for left in (None, TaskStatus.PENDING, TaskStatus.FAILED):
+            with self.subTest(left=left):
+                fx = self.task()
+                await fx.scheduled([fx.loop.right, amend], False)
+                answer(fx.store, "reject")
+                if left:  # the approval of a plain question left PENDING, an error before the question FAILED
+                    fx.store.update_task("run", "T1", status=left)
+                    fail_and_retry(fx.store)
+                else:
+                    fx.store.resume_run("run")
+                if left != TaskStatus.FAILED:
+                    await fx.scheduled([], False)
+                    self.assertEqual(answer(fx.store), "Amend")
+                await fx.scheduled(["PASS"])
+                self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+                fx.assert_merged_once()
+
     async def test_retry_and_handback_replace_an_unfinished_review(self):
         for repaired, manual in ((False, False), (True, False), (False, True)):
             with self.subTest(repaired=repaired, manual=manual):
