@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from tests import test_repair_milestones as milestones, test_repair_restart as restarts
 from tests.test_repair_scope import FILE
-from vibebaton import handoff
+from vibebaton import git_ops, handoff
 from vibebaton.cli_runner import CLIResult
 from vibebaton.quota_parser import parse_quota_signal
 from vibebaton.review_repair import registered_dispatch
@@ -239,6 +239,29 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fx.purposes().count("task_execute"), 1)
                 self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
                 if go_on != "hand back":
+                    fx.assert_merged_once()
+
+    async def test_a_merge_git_carried_out_is_recorded_after_all(self):
+        """The user pauses, or an error hits, in the seconds between the merge and its record."""
+        for reviewed in (True, False):
+            for mishap in ("pause", "error"):
+                with self.subTest(reviewed=reviewed, mishap=mishap):
+                    fx = self.task(reviewer="milestone_reviewer" if reviewed else None)
+
+                    def merge(*args, _real=git_ops.merge_branch_into, **kwargs):
+                        facts = _real(*args, **kwargs)
+                        if mishap == "error":
+                            raise git_ops.GitError("disk full")
+                        fx.store.pause_run("run")
+                        return facts
+                    token = fx.store.claim_run_execution("run")
+                    with patch("vibebaton.git_ops.merge_branch_into", merge):
+                        await fx.enter([fx.loop.right, *["PASS"] * reviewed], mishap == "pause")
+                    fx.store.release_run_execution("run", token)
+                    if mishap == "error":
+                        fail_and_retry(fx.store)
+                        await fx.scheduled([])
+                    self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
                     fx.assert_merged_once()
 
     async def test_paused_repair_continues_the_same_round(self):

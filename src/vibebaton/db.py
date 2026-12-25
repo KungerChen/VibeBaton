@@ -3559,16 +3559,19 @@ class StateStore:
             raise SchemaValidationError("Wrong merge target for this node")
 
     def _merge_inputs(self, conn: sqlite3.Connection, state: NodeState, path: MergePath,
-                      facts: ProgressFacts) -> str:
-        """Read the plan, obligations and outstanding work inside the write transaction."""
+                      facts: ProgressFacts, *, merged: bool = False) -> str:
+        """Read the plan, obligations and outstanding work inside the write transaction.
+
+        What Git has ``merged`` still has to be recorded when someone paused the run or retried the node meanwhile.
+        """
         node = state.node
         rid = node.run_id
         task = path == MergePath.TASK
         run = self._find_run_row(conn, rid)
-        # Only settle an admitted milestone writer on its internal branch.
-        settling = (run and path == MergePath.INTERNAL and run["status"] == RunStatus.PAUSED
+        # Otherwise only settle an admitted milestone writer on its internal branch.
+        settling = (run and (merged or path == MergePath.INTERNAL) and run["status"] == RunStatus.PAUSED
                     and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id=?", (rid,)).fetchone())
-        if (not run or run["archived_at"] is not None or self._cycle_superseded(conn, state.candidate)
+        if (not run or run["archived_at"] is not None or not merged and self._cycle_superseded(conn, state.candidate)
                 or not settling and run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
             raise SchemaValidationError("Run cannot advance")
@@ -3608,7 +3611,7 @@ class StateStore:
         from . import git_ops
 
         intent = state.merge_intent
-        if not intent or self._merge_inputs(conn, state, intent.path, facts) != mid:
+        if not intent or self._merge_inputs(conn, state, intent.path, facts, merged=True) != mid:
             raise SchemaValidationError("Invalid merge destination")
         rid = state.node.run_id
         self._require_merge_destination(conn, rid, mid, intent)
