@@ -1034,8 +1034,7 @@ class StateStore:
                 if node.node_kind == "milestone" and amendment != (payload.get("decision_kind") == "milestone_amendment"):
                     raise SchemaValidationError("Wrong milestone repair purpose")
                 if node.node_kind == "milestone" and amendment:
-                    if (state.unresolved
-                            or not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
+                    if (not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
                             or not self.read_approval(state.approval)):
                         raise SchemaValidationError("Missing milestone amendment approval")
                     if read_snapshot(conn, rid):
@@ -3830,7 +3829,7 @@ class StateStore:
         bound = dict(cycle=state.cycle, candidate_id=candidate.candidate_id, round=item.round)
         decision = scope = approval = None
         for event in reversed(events):
-            if event["milestone_id"] != node.target_id or event["task_id"] or event["id"] <= state.cycle:
+            if event["milestone_id"] != node.target_id or event["task_id"]:
                 continue
             data = json.loads(event["payload_json"])
             if decision and not scope and data.get("decision_kind") == decision:  # only unattended runs name it
@@ -3845,14 +3844,33 @@ class StateStore:
             elif decision == "milestone_amendment" and scope and data.get("decision_id") == scope:
                 if event["kind"] in ("human_decision", "auto_approved"):
                     expected = dict(decision="approve", purpose=ApprovalPurpose.SCOPE, decision_kind=decision,
-                                    candidate_sha=candidate.candidate_sha, candidate_id=candidate.candidate_id,
-                                    cycle=state.cycle, policy_version=self.get_decision_state(node.run_id)["policy_version"])
+                                    candidate_sha=candidate.candidate_sha)
                     if not expected.items() <= data.items():
                         break
                     approval = dict(decision="approve", note=data["note"].strip(), source=data["source"])
                 elif approval and event["kind"] == "waiting_human_decision":
                     return dict(approval, prior_reason=event["message"].strip()), ""
         raise SchemaValidationError("Missing registered milestone repair feedback")
+
+    def reopen_amendment(self, state: NodeState) -> NodeState:
+        """The plan change of the last review was never written. It is due again, and so is the last answer about it."""
+        node, revision = state.node, state.revision + 1
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale milestone amendment")
+            row = conn.execute(
+                "SELECT decision_id, policy_version FROM run_decisions WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+                "AND decision_kind='milestone_amendment' AND candidate_sha=? ORDER BY rowid DESC LIMIT 1",
+                (node.run_id, node.target_id, state.candidate.candidate_sha)).fetchone()
+            due = replace(
+                state, revision=revision,
+                pending=Pending("amendment", replace(state.reviews[-1].review.request, candidate=state.candidate)),
+                approval=row and ApprovalBinding(row["decision_id"], state.candidate, "milestone_amendment",
+                                                 ApprovalPurpose.SCOPE, row["policy_version"], revision))
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (revision, json.dumps(asdict(due)), node.run_id, node.node_kind, node.target_id))
+        return due
 
     def milestone_amendment(self, state: NodeState, prompt: str, *, changes_rfc: bool | None = None) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""
@@ -3868,6 +3886,8 @@ class StateStore:
             reason = None
             if read_snapshot(conn, rid):
                 reason = "plan_only" if changes_rfc is False else "rfc_change" if changes_rfc is True else "rfc_unknown"
+                if state.approval and state.approval.purpose == ApprovalPurpose.SCOPE:  # the same question again
+                    reason = self._opening_reason(conn, dict(run_id=rid, decision_id=state.approval.decision_id)) or reason
             key = self._open_decision_in_conn(conn, rid, "milestone_amendment", mid, None,
                                              state.candidate.candidate_sha, prompt=prompt, reason=reason)
             if (reason in ("rfc_change", "rfc_unknown") or not policy

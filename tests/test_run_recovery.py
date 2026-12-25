@@ -36,9 +36,11 @@ def engine_exits(store):
     store.resume_run("run")
 
 
-def approve(store):
+def answer(store, decision="approve"):
+    """Settle the only open question and return its text."""
     item, = store.list_open_decisions("run")
-    store.resolve_decision("run", "approve", decision_id=item["decision_id"])
+    store.resolve_decision("run", decision, decision_id=item["decision_id"])
+    return store.waiting_decision_payloads("run")[item["decision_id"]]["prompt"]
 
 
 def fail_and_retry(store):
@@ -131,14 +133,14 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_mishap_after_a_new_login_does_not_strand_the_review(self):
         def signed_out(*_):
             return CLIResult("auth_failed", 1, "", "login required", 0, [])
-        for mishap, go_on in (("invalid", None), (signed_out, approve), (lambda *_: CRASHED, approve),
+        for mishap, go_on in (("invalid", None), (signed_out, answer), (lambda *_: CRASHED, answer),
                               (self.write_nothing(asyncio.CancelledError()), pause_and_resume),
                               (self.write_nothing(Crash()), engine_exits)):
             with self.subTest(mishap=mishap):
                 fx = self.task()
                 await fx.scheduled([fx.loop.right, signed_out], False)
-                approve(fx.store)
-                if go_on is approve:
+                answer(fx.store)
+                if go_on is answer:
                     await fx.scheduled([mishap], False)
                 elif go_on:
                     await self.stop_in(fx, mishap)
@@ -267,6 +269,77 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
         done = await self.finish()
         self.assertEqual((len(done.rounds), done.repairs_used), (1, 1))
+
+    async def ask_amendment(self, repaired):
+        """The review asks for a change of the plan, if ``repaired`` with B001 still open after its repair."""
+        loop = self.milestone()
+        loop.writes = ["fixed preset"] * repaired + ["amended preset"]
+        left = ["minor"] * repaired + ["amend", "pass"]
+
+        def respond(*args, **kw):
+            verdict = "write" if loop.case.events("role_invoked")[-1]["role"] == "critical_executor" else left.pop(0)
+            if verdict != "amend":
+                return (loop.pass_remaining if verdict == "pass" else loop.respond)(*args, **kw)
+            raw = dict(target_id="M1", candidate_id=self.store.get_repair_state(loop.node).candidate.candidate_id,
+                       verdict="PLAN_AMENDMENT", summary="Amend")
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+        loop.case.cli.side_effect = respond
+        await self.finish(False)
+
+    async def assert_amended(self, repaired):
+        done = await self.finish()
+        self.assertEqual(self.loop.git("show", "dev:" + FILE).strip(), "amended preset")
+        self.assertFalse(done.unresolved)
+        if repaired:  # the amendment closed nothing: its writer and the next review get the open issue too
+            prompt = self.loop.case.cli.call_args_list[-2].kwargs["prompt"]
+            self.assertTrue("Amend" in prompt and "Missing cross review" in prompt)
+            self.assertEqual(done.reviews[-1].review.request.required_issue_ids, ("milestone/M1/B001",))
+
+    def change_policy(self):
+        self.store.append_policy_baseline("run", ["milestone_amendment", "final_merge"], None, None)
+
+    async def test_an_amendment_without_a_valid_answer_is_asked_again(self):
+        def refused():
+            answer(self.store, "reject")
+            self.store.resume_run("run")
+
+        def refused_and_failed():  # where earlier versions ended after the resume
+            answer(self.store, "reject")
+            self.store.update_milestone("run", "M1", TaskStatus.RUNNING)
+            fail_and_retry(self.store)
+
+        def approved_under_an_older_policy():
+            answer(self.store)
+            self.change_policy()
+        for repaired, before in ((True, refused), (False, refused_and_failed), (False, approved_under_an_older_policy)):
+            with self.subTest(before=before.__name__):
+                await self.ask_amendment(repaired)
+                before()
+                await self.finish(False)
+                self.assertEqual(answer(self.store), "Amend")
+                await self.assert_amended(repaired)
+
+    async def test_an_approved_amendment_outlives_a_writer_cut_short(self):
+        signed_out = CLIResult("auth_failed", 1, "", "login required", 0, [])
+        for repaired, stop, go_on in ((True, EXHAUSTED, answer), (False, signed_out, answer),
+                                      (False, CRASHED, fail_and_retry), (False, Crash(), fail_and_retry)):
+            with self.subTest(stop=stop):
+                await self.ask_amendment(repaired)
+                answer(self.store)
+
+                def cut_short(reply, *args, **kw):
+                    if isinstance(stop, Crash):
+                        raise stop
+                    return stop
+                self.writer(cut_short)
+                if isinstance(stop, Crash):
+                    with self.assertRaises(Crash):
+                        await self.loop.execute()
+                await self.finish(False)
+                if stop is EXHAUSTED:
+                    self.change_policy()
+                go_on(self.store)
+                await self.assert_amended(repaired)
 
     async def test_retry_and_handback_give_up_on_a_milestone_repair_without_a_result(self):
         for initial, manual in (("bad", False), ("broken", False), ("broken", True)):

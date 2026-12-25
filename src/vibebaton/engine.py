@@ -4907,7 +4907,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                                 regression=self._task_regression(active),
                                                 integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
-        if active and (active.unresolved or (active.pending and active.pending.kind != "amendment")
+        if active and ((active.pending and active.pending.kind != "amendment")
                        or (not resume_attempts and amendment_remediation != bool(active.pending))
                        or round_zero and (active.pending or active.reviews or active.rounds or not deferrals)):
             raise RepairStopped("invalid_milestone_fix")
@@ -5127,6 +5127,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 f"## Master RFC\n{rfc_text}\n\n{feedback}"
             )
         return feedback
+
+    async def _ask_amendment(self, state: rr.NodeState, changes_rfc: bool | None = None) -> bool:
+        """Put the plan change of the last review to the person, again after a refusal. True if the policy allows it."""
+        run_id, review = state.node.run_id, state.reviews[-1].review
+        prompt = review.escalate_reason or review.summary
+        self.effective_approval_policy(run_id)
+        if self.store.milestone_amendment(state, prompt, changes_rfc=changes_rfc):
+            return True
+        if self.store.unattended_snapshot(run_id):
+            await self._emit_attention(run_id, "waiting_human", "warning", "里程碑修订待确认", prompt,
+                                       "请在 Studio 核对修订内容并决定是否批准。", milestone_id=state.node.target_id)
+        return False
 
     async def _wait_for_milestone_amendment(
         self, run_id: str, milestone_id: str, branch: str, prompt: str, *, verdict: ReviewVerdict | None = None,

@@ -733,7 +733,7 @@ class ReviewMixin:
             if cooldown and cooldown[0].attempt == 1:
                 candidate = item.input_candidate
                 if (state.candidate != candidate or state.cycle != _engine.rr.node_cycle(events, node)
-                        or tuple(i.id for i in state.unresolved) != item.issue_ids
+                        or item.issue_ids and tuple(i.id for i in state.unresolved) != item.issue_ids
                         or _engine.resolve_ref_sha(self.repo_path, "refs/heads/" + branch) != candidate.candidate_sha
                         or _engine.resolve_ref_sha(self.repo_path, "refs/heads/" + dev) != candidate.base_sha
                         or [a.attempt for a in cooldown] != list(range(1, len(cooldown) + 1))):
@@ -968,6 +968,8 @@ class ReviewMixin:
         while True:
             self._check_repair_control(run_id)
             state = self.store.get_repair_state(node)
+            if _engine.rr.unwritten_amendment(state):
+                state = self.store.reopen_amendment(state)
             _engine.git_ops.check_sealed_candidate(workdir, state.candidate)
             if _engine.resolve_ref_sha(workdir, "refs/heads/" + branch) != state.candidate.candidate_sha:
                 raise _engine.RepairStopped("milestone_moved")
@@ -990,14 +992,17 @@ class ReviewMixin:
             if zero:
                 feedback = "Integrate only the listed scope deferrals."
             elif amendment:
-                if not approval or state.unresolved:
+                if not approval:
+                    if await self._ask_amendment(state):
+                        continue
                     return False
                 digest = next(_engine.evidence._payload(e)["rfc_sha256"] for e in self.store.get_events(run_id, limit=-1)
                               if e["kind"] == "repair_started" and e["milestone_id"] == spec.id and not e["task_id"])
                 text = _engine.evidence.read_repair_rfc(self._runtime_dir(run_id), digest,
                                                 self.store.get_run(run_id).get("rfc_snapshot_path"))
                 feedback = self._milestone_review_feedback(dict(
-                    verdict=_engine.VerdictKind.PLAN_AMENDMENT, summary=state.reviews[-1].review.summary, approval=approval), text)
+                    verdict=_engine.VerdictKind.PLAN_AMENDMENT, summary=state.reviews[-1].review.summary, approval=approval,
+                    blocking_issues=_engine.compatibility_projection(state)["blocking_issues"]), text)
             elif resume_attempts:
                 feedback = gate_feedback
             elif _engine.rr.repair_trigger(state):
@@ -1017,7 +1022,8 @@ class ReviewMixin:
                 if not recovered:
                     raise _engine.RepairStopped("milestone_review_unconfirmed")
                 sample, gates = recovered
-            elif pending or state.unresolved and (state.current_rounds or state.current_reviews or not state.cycle):
+            elif pending or (state.unresolved and (state.current_rounds or state.current_reviews or not state.cycle)
+                             and _engine.rr.recovery_point(state) != _engine.rr.RecoveryPoint.CANDIDATE_SEALED):
                 raise _engine.RepairStopped("pending_milestone_review")
             else:
                 try:
@@ -1071,13 +1077,8 @@ class ReviewMixin:
             if not state.reviews or state.reviews[-1].review.request.review_id != sample.request.review_id:
                 raise _engine.RepairStopped("missing_review_result")
             if verdict.verdict == _engine.VerdictKind.PLAN_AMENDMENT:
-                self.effective_approval_policy(run_id)
-                prompt = verdict.escalate_reason or verdict.summary
-                if self.store.milestone_amendment(state, prompt, changes_rfc=getattr(verdict, "changes_rfc", None)):
+                if await self._ask_amendment(state, getattr(verdict, "changes_rfc", None)):
                     continue
-                if self.store.unattended_snapshot(run_id):
-                    await self._emit_attention(run_id, "waiting_human", "warning", "里程碑修订待确认",
-                                               prompt, "请在 Studio 核对修订内容并决定是否批准。", milestone_id=spec.id)
                 return False
             if verdict.verdict == _engine.VerdictKind.PASS:
                 break
