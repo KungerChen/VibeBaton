@@ -133,6 +133,16 @@ class PolicyMatrixTests(unittest.TestCase):
                 self.assertFalse(predicate(provider, model))
         self.assertTrue(predicate("agy_sub", B))
 
+    def test_a_claude_short_name_reviews_nothing_of_its_line(self):
+        for writer, model, allowed in (("claude-opus-5-6", "opus@high", False), ("claude-opus-5-6", "Opus", False),
+                                       ("claude-opus-5-6", FIRST[0] + ":" + A, True), ("claude-sonnet-5-6", "opus", True)):
+            with self.subTest(writer=writer, model=model):
+                ledger = rs.WriterLedger([rs.WriterRecord("milestone", "M", writer, "execute", True)])
+                for purpose, expected in (("milestone_reviewer", allowed), ("repair_seat", True)):
+                    predicate = rs.make_candidate_predicate(
+                        "default", launch(), ledger, scope="milestone", target_id="M", purpose=purpose)
+                    self.assertEqual(predicate("claude_sub", model), expected)
+
     def test_human_gate_roles_excluded_from_review_and_exec(self):
         for role in ("brainstorm_and_final_gate", "human_gate_node"):
             with self.subTest(role=role):
