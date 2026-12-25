@@ -1148,7 +1148,11 @@ export function useGuidedSignOffView({
       annotations.clear();
       setReviseOpen(false);
       if (wordsOnly) onFinalized(result as FinalizeResult);
-    });
+    }, (failure) => showFailure(
+      wordsOnly && failure instanceof ApiError && failure.unattendedChange === 'UNATTENDED_PREVIEW_CHANGED'
+        ? new Error(locale === 'zh' ? '无人值守的运行要先确认上限，请在电脑上提修改意见。'
+          : 'The limits of an unattended run have to be confirmed first. Request changes on the computer.')
+        : failure));
   }
 
   async function rollback() {

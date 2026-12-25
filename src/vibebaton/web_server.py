@@ -1019,7 +1019,8 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
             words = ""
             if revision.get("run_id") == run_id:  # the page saved the older draft with the request
                 words = str(revision.get("requested_changes") or "")
-                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": draft["latest_rfc_draft"]}, ensure_ascii=False)
+                draft["guided_revision"] = json.dumps(
+                    {**revision, "prior_rfc": draft["latest_rfc_draft"], "in_editor": True}, ensure_ascii=False)
                 draft["guided_input"] = f"{words}\n\n{revision.get('line_annotations') or ''}".strip()
             if words or draft.get("guided_pasted_rfc"):
                 # The editor may hold an older text than the chat, and no model writes the request into it.
@@ -7729,8 +7730,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
         # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice. It also
-        # replaces the words it was written from, which it may have moved on from.
-        combined_rfc = with_request(blueprint or original, line_notes(words) if blueprint else words)
+        # replaces the words it was written from, which it may have moved on from. Only v1.4.0 left them out of the editor.
+        waiting = _json_object(_load_guided_session(repo)["brainstorm"].get("guided_revision"))
+        unwritten = blueprint.strip() == original.strip() and not waiting.get("in_editor")
+        combined_rfc = with_request(blueprint or original, line_notes(words) if blueprint and not unwritten else words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)

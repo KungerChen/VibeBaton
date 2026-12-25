@@ -1004,6 +1004,22 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self.get_session()["active_run_id"], failed["run_id"])
         self.assertEqual(len(self.spawn_calls), 1)
 
+    def test_words_that_an_older_version_left_out_of_the_editor_still_count(self) -> None:
+        """v1.4.0 退回时没把意见写进编辑器。升级后直接启动，原样的规范要带上这句意见。"""
+        run_id = self.launch()
+        for words, in_editor in (("Red.", False), ("Blue.", True)):
+            with self.subTest(in_editor=in_editor):
+                self.settle(run_id)
+                spec = Path(self.store.get_run(run_id)["rfc_snapshot_path"])
+                self.put_session({"brainstorm": {"guided_revision": json.dumps(
+                    {"run_id": run_id, "requested_changes": words, **({"in_editor": True} if in_editor else {})})}})
+                status, body = self._post(f"/api/runs/{run_id}/request-changes", {
+                    "note": f"{words}\n\nRevised blueprint:\n\n{spec.read_text(encoding='utf-8')}"})
+                self.assertEqual(status, 200, body)
+                run_id = body["revision_run_id"]
+                text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual(f"> {words}" in text, not in_editor)
+
     def test_revision_revalidates_parent_lineup_and_rollback_updates_stage(self) -> None:
         first = self.launch()
         selected = self.get_session()["workflow"]["lineup"]
@@ -1094,7 +1110,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 # The model of the chat gets the words from the box, and an editor has to show them.
                 self.assertEqual(draft["guided_input"], "Next.")
                 self.assertEqual(draft["guided_pasted_rfc"], expected.rstrip() + asked("Next.") + "\n")
-                self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected})
+                self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected, "in_editor": True})
                 own = ["git log -1"] if name == "the same words twice" else []  # there the blueprint itself names it
                 held = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
                 self.assertEqual([extract_verification_commands(text) for text in (expected, held)], [own, own])

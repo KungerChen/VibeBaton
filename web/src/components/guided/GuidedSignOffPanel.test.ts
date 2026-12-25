@@ -2127,7 +2127,8 @@ describe('code changes and line notes', () => {
     const diff = runDiff();
     const transition = vi.fn();
     const result = { ok: true, run_id: 'run-42', action: 'revise', status: 'SUPERSEDED', revision_run_id: 'run-43' };
-    const finalizer = vi.fn(async () => result);
+    const finalizer = vi.fn(async () => result)
+      .mockRejectedValueOnce(new ApiError(409, 'Confirm the current phase limits', { code: 'UNATTENDED_PREVIEW_CHANGED' }));
     const onFinalized = vi.fn();
     const client = { remoteAuthInfo: { enabled: true, is_remote: true, allow_remote_finalize: false, allow_remote_launch: false } };
     await mountWith({ client, diffLoader: vi.fn(async () => diff), onRequestRevision: transition, finalizer, onFinalized,
@@ -2136,7 +2137,10 @@ describe('code changes and line notes', () => {
     expect(html()).not.toContain(en.signOff.reviseHint);
     await typeNote('Add coverage');
     await click(en.signOff.revise);
-    expect(finalizer).toHaveBeenCalledExactlyOnceWith('run-42', { action: 'revise',
+    expect(html()).toContain('Request changes on the computer.');
+    await click(en.signOff.revise);
+    expect(finalizer).toHaveBeenCalledTimes(2);
+    expect(finalizer).toHaveBeenLastCalledWith('run-42', { action: 'revise',
       note: `Add coverage\n\n${compileLineAnnotations(TWO_NOTES, diff.files.map((file) => file.path))}`.trim() });
     expect(transition).not.toHaveBeenCalled();
     expect(onFinalized).toHaveBeenCalledExactlyOnceWith(result);
