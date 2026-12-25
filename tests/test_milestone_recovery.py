@@ -281,7 +281,9 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         # When the milestone fails again, taking it over by hand leads back to this folder.
         self.store.update_milestone("run", "M1", TaskStatus.FAILED)
         self.store.update_run_status("run", RunStatus.FAILED)
-        info = handoff.prepare_takeover_worktree(*self.args)
+        with self.assertRaises(handoff.HandoffConflictError):  # the engine's own preparation leaves it alone
+            handoff.prepare_takeover_worktree(*self.args)
+        info = handoff.prepare_takeover_worktree(*self.args, actor="human")
         self.assertEqual((Path(info["worktree_path"]), info["dirty"]), (root, True))
         self.assertEqual((root / "notes.md").read_text(), "half written")
 

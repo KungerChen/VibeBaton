@@ -262,7 +262,8 @@ def prepare_takeover_worktree(
         events = store.get_events(run_id, limit=-1)
         prepared = _first_prepared(events, milestone_id)
         wt_path, fields, git_dir = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
-        if git_dir and (git_dir / _RELEASED_MARKER).exists() and "detached" in fields:  # see release_takeover
+        # See release_takeover. The engine prepares a takeover after every failure, and must leave the next retry its branch.
+        if actor != "engine" and git_dir and (git_dir / _RELEASED_MARKER).exists() and "detached" in fields:
             git_ops._run_git(wt_path, ["switch", "--no-guess", branch_name])
             fields = _linked_worktrees(repo).get(wt_path)
         if fields is not None and f"branch {branch_ref}" not in fields:
