@@ -74,6 +74,7 @@ def _linked_worktrees(repo: Path) -> dict[Path, list[str]]:
 
 
 _OWNER_MARKER = "vibebaton_owner"
+_RELEASED_MARKER = "vibebaton_released"
 
 
 def _worktree_git_dir(wt_path: Path) -> Path | None:
@@ -335,6 +336,8 @@ def _registered_takeovers(
         owner = _read_worktree_owner(path, git_dir)
         if owner is not None and owner != run["id"]:
             continue
+        if owner is None and git_dir and "detached" in fields and (git_dir / _RELEASED_MARKER).exists():
+            continue  # its files belong to a person, see release_takeover
         if owner is None and not has_own_prepare:
             with store._connect() as conn:
                 other_prepared = conn.execute(
@@ -396,6 +399,14 @@ def changed_files_between(repo: Path, baseline_sha: str, head_sha: str) -> tuple
         for part in proc.stdout.split("\0")
         if part
     )
+
+
+def release_takeover(repo: Path, wt_path: Path) -> None:
+    """Free the milestone branch and keep the folder. The run ignores it until someone switches it back to the branch."""
+    git_ops.require_repair_worktree(repo, wt_path)
+    git_ops._run_git(wt_path, ["update-ref", "--no-deref", "HEAD", "HEAD"])  # detach without a checkout
+    git_dir = _worktree_git_dir(wt_path)
+    (git_dir / _OWNER_MARKER).replace(git_dir / _RELEASED_MARKER)
 
 
 def _removable_takeovers(

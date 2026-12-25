@@ -229,8 +229,8 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         self.assertEqual(len(self.case.events("gate_started")), 1)
         self.assertEqual(len(self.case.events("milestone_passed")), 1)
 
-    async def test_quota_runs_out(self):
-        """额度在隔离修复中途用完：停在里程碑上等人，批准后回到普通返修，不留下没写完的目录。"""
+    async def quota_runs_out(self, *others):
+        """额度在隔离修复中途用完：停在里程碑上等人，批准后回到普通返修。others 是同时存进目录的其他文件，返回该目录。"""
         for name in self.case.git:
             if hasattr(git_ops, name):
                 self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
@@ -242,7 +242,8 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
 
         def limited(*args, **kwargs):
             roots.append(Path(kwargs["workdir"]))
-            (roots[0] / TEST).write_text("half written")
+            for name in (TEST, *others):
+                (roots[0] / name).write_text("half written")
             return CLIResult("rate_limited", 1, "", "usage limit reached", 0, [], retry_after_sec=90_000)
 
         self.case.cli.side_effect = limited
@@ -250,7 +251,6 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         decision, = self.store.list_open_decisions("run")
         self.assertEqual((decision["decision_kind"], decision["milestone_id"]), ("general", "M1"))
         self.assertIn("限流", self.store.get_run("run")["human_prompt"])
-        self.assertFalse(roots[0].exists())
 
         self.store.reset_provider_backoff(self.cfg.roles["critical_executor"].provider)
         self.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
@@ -259,6 +259,27 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         self.assertEqual((decision["decision_kind"], decision["milestone_id"]), ("milestone_amendment", "M1"))
         self.assertEqual(len(roots), 1)
         self.assertFalse(self.case.events("run_exception"))
+        return roots[0]
+
+    async def test_quota_runs_out(self):
+        self.assertFalse((await self.quota_runs_out()).exists())
+        self.assertFalse(self.case.events("worktree_cleanup_warning"))
+
+    async def test_quota_runs_out_beside_a_file_the_model_may_not_write(self):
+        root = await self.quota_runs_out("notes.md")
+        handoff.cleanup_takeover_worktrees(*self.args, refuse_dirty=False)
+        self.assertEqual((root / "notes.md").read_text(), "half written")
+
+    async def test_quota_runs_out_in_a_folder_in_use(self):
+        remove = git_ops.remove_worktree
+
+        def in_use(repo, root, *args, **kwargs):
+            if root.name.startswith("takeover-"):
+                raise git_ops.GitError("Permission denied")
+            return remove(repo, root, *args, **kwargs)
+        with patch.object(git_ops, "remove_worktree", in_use):
+            self.assertTrue((await self.quota_runs_out()).exists())
+        self.assertEqual(len(self.case.events("worktree_cleanup_warning")), 1)
 
     def test_refusals(self):
         for operation in (None, "create"):
