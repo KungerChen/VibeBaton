@@ -1751,7 +1751,10 @@ def release_milestone_branch(repo: Path, branch: str) -> None:
         root, *fields = record.split("\0")
         checkout = Path(root.removeprefix("worktree "))
         if f"branch refs/heads/{branch}" in fields and checkout.name.startswith("_ms_"):
-            _run_git(checkout, ["switch", "--no-guess", f"baton/{checkout.parent.name}/ms-{checkout.name[4:]}"])
+            if checkout.is_dir():
+                _run_git(checkout, ["switch", "--no-guess", f"baton/{checkout.parent.name}/ms-{checkout.name[4:]}"])
+            else:  # deleted by hand, but still listed
+                _run_git(repo, ["worktree", "prune"])
 
 
 def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool = False) -> MergeFacts | None:

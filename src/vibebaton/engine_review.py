@@ -431,9 +431,13 @@ class ReviewMixin:
             state = view.state
         if any(d["task_id"] == spec.id for d in self.store.list_open_decisions(node.run_id)):
             return stop("pending_task_decision", candidate_ref=ref)
-        if worktree_dir.exists() and _engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha:
-            branch = "baton/recheck/" + candidate.candidate_sha  # parallel work was merged in; its receipts name this checkout
-            worktree_dir = self._worktree_root() / ("recheck-" + candidate.candidate_id)
+        holds = lambda folder: folder.exists() and _engine.resolve_ref_sha(folder, "HEAD") == candidate.candidate_sha
+        if worktree_dir.exists() and not holds(worktree_dir):  # parallel work was merged in; its receipts name that checkout
+            row = self.store.get_task(node.run_id, spec.id)  # the merged code may have been repaired since
+            branch, worktree_dir = row["branch_name"], Path(row["worktree_path"])
+            if not holds(worktree_dir):
+                branch = "baton/recheck/" + candidate.candidate_sha
+                worktree_dir = self._worktree_root() / ("recheck-" + candidate.candidate_id)
         if not worktree_dir.exists():
             _engine.git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch, candidate, self.cfg.worktree)
         if _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch:

@@ -3884,17 +3884,19 @@ class StateStore:
 
     def reopen_amendment(self, state: NodeState) -> NodeState:
         """The plan change of the last review was never written. It is due again, and so is the last answer about it."""
-        node, revision = state.node, state.revision + 1
+        node, revision, review = state.node, state.revision + 1, state.reviews[-1].review
         with self._write_transaction() as conn:
             if self._repair_state(conn, node) != state:
                 raise SchemaValidationError("Stale milestone amendment")
-            row = conn.execute(
-                "SELECT decision_id, policy_version FROM run_decisions WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
-                "AND decision_kind='milestone_amendment' AND candidate_sha=? ORDER BY rowid DESC LIMIT 1",
-                (node.run_id, node.target_id, state.candidate.candidate_sha)).fetchone()
+            row = conn.execute(  # the same words: an earlier review of this commit may have asked for something else
+                "SELECT decision_id, policy_version FROM run_decisions AS d WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+                "AND decision_kind='milestone_amendment' AND candidate_sha=? AND EXISTS (SELECT 1 FROM events WHERE run_id=d.run_id "
+                "AND kind='waiting_human_decision' AND message=? AND json_extract(payload_json,'$.decision_id')=d.decision_id) "
+                "ORDER BY d.rowid DESC LIMIT 1",
+                (node.run_id, node.target_id, state.candidate.candidate_sha, review.escalate_reason or review.summary)).fetchone()
             due = replace(
                 state, revision=revision,
-                pending=Pending("amendment", replace(state.reviews[-1].review.request, candidate=state.candidate)),
+                pending=Pending("amendment", replace(review.request, candidate=state.candidate)),
                 approval=row and ApprovalBinding(row["decision_id"], state.candidate, "milestone_amendment",
                                                  ApprovalPurpose.SCOPE, row["policy_version"], revision))
             conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
@@ -3913,14 +3915,20 @@ class StateStore:
                 raise SchemaValidationError("Stale milestone amendment")
             policy = self._latest_approval_policy_in_conn(conn, rid)
             previous = conn.execute("SELECT status FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
-            reason = None
+            reason = refused = None
+            asked = state.approval and state.approval.purpose == ApprovalPurpose.SCOPE and dict(  # the same question again
+                run_id=rid, decision_id=state.approval.decision_id)
+            if asked:  # the policy does not overrule a person
+                refused = conn.execute(
+                    "SELECT 1 FROM events WHERE run_id=:run_id AND kind='human_decision' AND "
+                    "json_extract(payload_json,'$.decision_id')=:decision_id AND "
+                    "json_extract(payload_json,'$.decision')='reject'", asked).fetchone()
             if read_snapshot(conn, rid):
                 reason = "plan_only" if changes_rfc is False else "rfc_change" if changes_rfc is True else "rfc_unknown"
-                if state.approval and state.approval.purpose == ApprovalPurpose.SCOPE:  # the same question again
-                    reason = self._opening_reason(conn, dict(run_id=rid, decision_id=state.approval.decision_id)) or reason
+                reason = asked and self._opening_reason(conn, asked) or reason
             key = self._open_decision_in_conn(conn, rid, "milestone_amendment", mid, None,
                                              state.candidate.candidate_sha, prompt=prompt, reason=reason)
-            if (reason in ("rfc_change", "rfc_unknown") or not policy
+            if (refused or reason in ("rfc_change", "rfc_unknown") or not policy
                     or "milestone_amendment" in policy.policy.gates or state.unresolved
                     or state.repairs_used >= state.repair_limit or run["status"] == RunStatus.PAUSED):
                 return False

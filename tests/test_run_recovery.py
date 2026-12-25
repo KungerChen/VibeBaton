@@ -373,15 +373,30 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
             answer(self.store, "reject")
             self.store.resume_run("run")
 
-        def refused_and_failed():  # where earlier versions ended after the resume
-            answer(self.store, "reject")
+        def refused_before_the_policy_was_relaxed():
+            refused()
+            self.store.append_policy_baseline("run", ["final_merge"], None, None)
+
+        def failed():  # where earlier versions ended after the resume
             self.store.update_milestone("run", "M1", TaskStatus.RUNNING)
             fail_and_retry(self.store)
+
+        def refused_and_failed():
+            answer(self.store, "reject")
+            failed()
 
         def approved_under_an_older_policy():
             answer(self.store)
             self.change_policy()
-        for repaired, before in ((True, refused), (False, refused_and_failed), (False, approved_under_an_older_policy)):
+
+        def approved_another_request():
+            answer(self.store)
+            with self.store._connect() as conn:
+                conn.execute("UPDATE events SET message='Other change' WHERE kind='waiting_human_decision'")
+            failed()
+        for repaired, before in ((True, refused), (False, refused_before_the_policy_was_relaxed),
+                                 (False, refused_and_failed), (False, approved_under_an_older_policy),
+                                 (False, approved_another_request)):
             with self.subTest(before=before.__name__):
                 await self.ask_amendment(repaired)
                 before()
