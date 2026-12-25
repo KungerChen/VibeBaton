@@ -1777,11 +1777,11 @@ function decisionMessages(locale: Locale) {
       unknownTool: text('The provider', '该服务商'),
       login: (tool: string, command: string) => text(
         `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
-        `${tool} 登录已失效：请在终端运行 \`${command}\` 后点击「继续」`,
+        `${tool} 登录已失效：请在终端运行 \`${command}\`，再选「批准」`,
       ),
       apiKey: (tool: string, key: string) =>
-        text(`${tool} login has expired: check ${key}, then continue`, `${tool} 登录已失效：请检查 ${key} 后点击「继续」`),
-      relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录后点击「继续」`),
+        text(`${tool} login has expired: check ${key}, then continue`, `${tool} 登录已失效：请检查 ${key}，再选「批准」`),
+      relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录，再选「批准」`),
       stillNotReady: text('Still not signed in', '仍未登录'),
     },
     separationNotice: text(
@@ -1796,7 +1796,7 @@ function decisionMessages(locale: Locale) {
     gateEnvironmentError: {
       notice: (command: string, reason: string) => text(
         `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
-        `门禁命令 ${command} 启动失败（${reason}），请排除故障后点击「继续」。`,
+        `门禁命令 ${command} 启动失败（${reason}），请排除故障，再选「批准」。`,
       ),
     },
     /** The stop after planning that the launch option asks for; not an approval gate. */
@@ -3490,6 +3490,7 @@ function messages(locale: Locale) {
         emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
         requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
         subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
+        openDecision: text('Answer the open question first.', '还有待办没有答复，请先处理。'),
         remoteLaunchOff: text('This device cannot start runs. To allow it, turn on "Allow starting runs from mobile" in Settings on the computer.', '这台设备不能发起施工。需要的话，在电脑的设置里打开「允许手机发起施工」。'),
       },
       route: {

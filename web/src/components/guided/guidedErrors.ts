@@ -23,5 +23,6 @@ export function localizeGuidedError(failure: unknown, locale: Locale): string {
   if (/^Request timed out$/i.test(raw)) return copy.requestTimedOut;
   if (/only uses confirmed subscriptions/i.test(raw)) return copy.subscriptionOnly;
   if (/from a paired device is disabled/i.test(raw)) return copy.remoteLaunchOff;
+  if (/has open human decisions/i.test(raw)) return copy.openDecision;
   return raw;
 }

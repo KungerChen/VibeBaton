@@ -1618,7 +1618,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each([
     ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障后点击「继续」。'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障，再选「批准」。'],
   ] as const)('a gate environment error decision names its command and reason in the banner (%s)', async (locale, notice) => {
     const environment: OpenDecision = {
       decision_id: 'env-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
@@ -1656,7 +1656,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
 
     const panel = find((node) => node.type === RunDecisionPanel);
-    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：请在终端运行 `codex login` 后点击「继续」');
+    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：请在终端运行 `codex login`，再选「批准」');
     const html = renderToStaticMarkup(createElement(RunDecisionPanel, panel.props as unknown as Parameters<typeof RunDecisionPanel>[0]));
     expect(html).toContain('登录已失效');
     expect(html).toContain('codex login');
@@ -1693,7 +1693,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     const resume = () => find((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun);
     await act(async () => { (resume().props.onClick as () => void)(); });
-    expect(find((node) => node.props.role === 'alert').props.children).toBe('Run r1 has open human decisions');
+    expect(find((node) => node.props.role === 'alert').props.children).toBe(MESSAGES.en.guided.errors.openDecision);
     const panel = find((node) => node.type === RunDecisionPanel);
     expect(panel.props).toMatchObject({ question: again.prompt, milestoneId: 'M1', decisionId: 'again', primary: true });
     const options = { decision_id: 'again', expected_policy_version: 0, idempotency_key: 'k' };
