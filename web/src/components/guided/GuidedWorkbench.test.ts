@@ -2880,15 +2880,22 @@ describe('GuidedWorkbench live interactions', () => {
     });
     expect(api.stopAndReplan).toHaveBeenCalledExactlyOnceWith('r1');
     const saved = stored.brainstorm as Record<string, unknown>;
-    if (notes) {
-      expect(JSON.parse(saved.guided_revision as string)).toEqual({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage', line_annotations: notes });
-      expect(saved.guided_input).toBe(`Add coverage\n\n${notes}`);
-    } else {
-      expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage' }));
-      expect(saved.guided_input).toBe('Add coverage');
-    }
+    expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
+      requested_changes: 'Add coverage', ...(notes ? { line_annotations: notes } : {}) }));
+    // The box can still hold a message for another plan. The server puts the request there once that plan is safe.
+    expect(saved).not.toHaveProperty('guided_input');
+  });
+
+  test('says that a plan the server set aside is kept', async () => {
+    setup(snapshot({ id: 'r1', status: 'RUNNING' }));
+    await mount();
+    const kept = () => Children.toArray(find((node) => String(node.props.className).includes('session-bar')).props.children as ReactNode)
+      .includes(MESSAGES.en.guided.m3.session.keptDraft);
+    expect(kept()).toBe(false);
+    unmountAll();
+    stored.kept_draft = stored.brainstorm;
+    await mount();
+    expect(kept()).toBe(true);
   });
 
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.

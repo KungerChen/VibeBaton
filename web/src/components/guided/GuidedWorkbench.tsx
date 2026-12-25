@@ -2159,10 +2159,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       }
       saveSession({ replan_pending: { [runId]: JSON.stringify({ run_id: runId, result: null }) },
         workflow: { guided_pending_launch: null, launch_request_id: null, guided_launch_parent: null },
-        // Blueprint shows the line notes under the overall note; the revision keeps them apart for its note.
+        // The server puts the request into the chat box when the run goes back.
         ...(revision ? { brainstorm: { guided_revision: JSON.stringify({ run_id: runId, ...revision }),
-          guided_input: revision.line_annotations
-            ? `${revision.requested_changes}\n\n${revision.line_annotations}` : revision.requested_changes,
           guided_draft_parent_run_id: null } } : {}) });
       const saved = await flushSession();
       if (saved.active_run_id !== runId) {
@@ -2510,6 +2508,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 void client.refreshQuotas().then(setHealthQuotas);
               }
             }} />
+          {session?.kept_draft ? copy.m3.session.keptDraft : null}
           {session ? (confirmReset ? <div role="group" data-confirm-open="true" aria-label={copy.m3.session.reset}>
             <span>{copy.m3.session.resetConfirm}</span>{' '}
             <button type="button" className="guided-workbench__button" disabled={resetBusy || childBusy || stopBusy || stopPending}

@@ -1463,7 +1463,10 @@ export function useGuidedSignOffView({
                 ) : currentOutcome.kind === 'dirty_worktree' ? (
                   <>
                     <strong>{m3.signOff.dirtyWorktree.title}</strong>
-                    <p>{m3.signOff.dirtyWorktree.explain}</p>
+                    <p>
+                      {locale === 'zh' ? '工作区有未提交改动，为避免覆盖已中止合并。可先暂存并合并（事后可一键恢复），或手动处理后重试。'
+                        : 'Merging updates files in the project folder and could overwrite these changes, so nothing was touched. Stash them and merge (restore with one click afterwards), or commit or stash them yourself and click Approve & merge again.'}
+                    </p>
                     {dirtyEntries.length > 0 ? (
                       <ul className="guided-sign-off__dirty-list">
                         {shownDirtyEntries.map(({ path, status }) => (

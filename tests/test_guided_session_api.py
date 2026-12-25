@@ -1067,6 +1067,38 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self.get_session(), session)
         self.assertEqual(len(self.spawn_calls), 1)
 
+    def test_a_plan_that_was_never_started_survives_the_revision_of_another_run(self) -> None:
+        """手机让旧运行返修时，电脑上还没发车的下一份计划要留着，开始新会话就能接着写。"""
+        plan = self.RFC.replace("Health endpoint", "Payment page")
+        for name, written, sent_back in (
+            ("chat", {"latest_rfc_draft": plan, "has_online_draft": True, "messages": self.MESSAGE}, True),
+            ("editor", {"guided_entry": "paste", "guided_pasted_rfc": plan}, False),
+            ("not sent yet", {"guided_input": "Next, a payment page."}, True),
+        ):
+            with self.subTest(name):
+                first = self.launch(name)
+                self.settle(first)
+                self.put_session({"brainstorm": {"latest_rfc_draft": self.RFC}})  # as the page starts it
+                self._post("/api/guided/session/reset", {})
+                self.assertEqual(self.get_session(), guided_session.default_session())
+                self.put_session({"active_stage": "blueprint", "brainstorm": written})
+                _, body = self._post(f"/api/runs/{first}/finalize", {"action": "revise", "note": "Red."})
+                child = body["revision_run_id"]
+                self.settle(child)
+                if sent_back:
+                    written["guided_revision"] = json.dumps({"run_id": child, "prior_rfc": plan, "requested_changes": "Blue."})
+                    self.put_session({"brainstorm": written})
+                    self._post(f"/api/runs/{child}/stop-and-replan", {})
+                    draft = self.get_session()["brainstorm"]
+                    held = Path(self.store.get_run(child)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                    self.assertEqual((draft["latest_rfc_draft"], draft["guided_input"], draft["messages"]), (held, "Blue.", []))
+                else:
+                    self.store.update_run_status(child, RunStatus.COMPLETED)
+                self._post("/api/guided/session/reset", {})
+                self.assertEqual(self.get_session()["brainstorm"], {**guided_session.default_session()["brainstorm"], **written})
+                self._post("/api/guided/session/reset", {})
+                self.assertEqual(self.get_session(), guided_session.default_session())
+
     def test_going_back_keeps_a_draft_that_ran_as_it_is(self) -> None:
         """规范里写着和附言一样的标记，或者旧的粘贴内容还留着，退回时都以跑过的规范为准。"""
         example = "\n## Notes\n\n```text\n\n## Requested changes\n\nwords\n\nRevised blueprint:\n\n# New\n```\n"

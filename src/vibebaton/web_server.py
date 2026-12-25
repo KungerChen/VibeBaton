@@ -982,7 +982,8 @@ def _save_guided_session(repo: Path, session: dict[str, Any]) -> None:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
 
 
-def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "") -> None:
+def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "",
+                          never_started: Callable[[dict[str, Any]], bool] = lambda draft: False) -> None:
     with _session_lock(repo):
         session = _load_guided_session(repo)
         if session["active_run_id"] != run_id:
@@ -992,6 +993,11 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         # A repeated call must not undo what was written at the blueprint stage since.
         if stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held):
             revision = _json_object(draft.get("guided_revision"))
+            if never_started(draft):  # a plan for something else; the next new session goes on with it
+                session["kept_draft"] = draft
+                draft = session["brainstorm"] = {**guided_session.default_session()["brainstorm"],
+                                                 "selected_l0_model": draft["selected_l0_model"]}
+                held = ""
             if recovered_rfc.strip() != held:
                 draft["latest_rfc_draft"] = recovered_rfc
             words = ""
@@ -5612,7 +5618,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_guided_session_reset(self) -> None:
         payload = self._read_json_body(optional=True)
         with self._guided_session_write(payload, operation="reset") as repo:
-            session = guided_session.default_session()
+            old, session = guided_session.load_session(repo), guided_session.default_session()
+            # A plan the page could not show while a run revised from the phone took its place.
+            hidden = old["active_stage"] in ("build", "signoff") and self._never_started(old["brainstorm"])
+            session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
             _save_guided_session(repo, session)
             key = repo.resolve()
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
@@ -6944,6 +6953,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     text = None
         return (text or "").replace("\r\n", "\n")
 
+    def _never_started(self, draft: Mapping[str, Any]) -> bool:
+        """No run was started with what the user wrote here, so it is kept nowhere else."""
+        lane = ["guided_pasted_rfc"] if draft.get("guided_entry") == "paste" else []
+        texts = (str(draft.get(key) or "") for key in (*lane, "latest_rfc_draft", "guided_pasted_rfc", "guided_input"))
+        text = next((text.strip() for text in texts if text.strip()), "").replace("\r\n", "\n")
+        return bool(text) and not any(text in self._run_rfc_text(run["id"]) for run in self.server.store.list_runs(-1))
+
     def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
         """All a run was held to, as the draft of its next blueprint: the text it ran with.
 
@@ -6971,7 +6987,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo = self.server.repo_path
         recovered_rfc = self._recover_run_rfc_text(
             run_id, _load_guided_session(repo)["brainstorm"].get("guided_entry") == "paste") if stage == "blueprint" else ""
-        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc)
+        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc, never_started=self._never_started)
 
     def _existing_launch(self, request_id: str, deterministic_id: str) -> dict[str, Any] | None:
         store = self.server.store
