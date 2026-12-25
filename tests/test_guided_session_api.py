@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -847,6 +848,26 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
         self.assertEqual(recommendation["lineup"], {**setup, "size": "medium"})
 
+        def refreshed(size: str) -> dict:
+            return self._post("/api/guided/recommend", {
+                "rfc_markdown": self.LEAN_RFC, "size": size, "keep_team": True})[1]["recommendation"]["lineup"]
+
+        # A page that shows the team already keeps it, whatever the size is by now and whatever other tools do.
+        for tools in (("agy", "claude", "codex", "dsh"), ("agy", "claude", "codex", "dsh", "opencode")):
+            self.scan = example_scan(tools)
+            for size in ("small", "medium", "large"):
+                self.assertEqual(refreshed(size), {**saved, "size": size})
+        self.scan = example_scan(("agy", "claude", "dsh"))
+        for size in ("medium", "small"):
+            stand_in = refreshed(size)
+            self.assertNotIn("codex_sub", stand_in["roles"].values())
+            self.put_session({"workflow": {"lineup": stand_in}})  # the page saves the team it shows
+        self.scan = example_scan(tools)
+        self.assertEqual(refreshed("medium")["model_overrides"], setup["model_overrides"])  # its tool is back
+        self.put_session({"workflow": {"lineup": {**saved, "remembered": None}}})
+        self.send_json("/api/config/budget", {"budget_profile": "eco"}, method="PUT")
+        self.assertEqual(refreshed("medium")["budget"], "eco")
+
     def test_a_role_chosen_in_settings_counts_here_and_until_it_is_put_back(self) -> None:
         """设置里的选择只在推荐时盖上去：改回来就恢复，也不会跟着「上次的阵容」去别的项目。"""
         role, model = "micro_orchestrator", "claude-opus-5-5@high"
@@ -863,7 +884,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 for provider, chosen in (("claude_sub", model), (default.provider, default.model)):
                     status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": chosen}, method="PUT")
                     self.assertEqual(status, 200, body)
-                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})
+                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium", "keep_team": True})
                     shown.append(body["recommendation"]["lineup"])
                     self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
                 self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
@@ -883,20 +904,37 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertNotEqual(shown["model_overrides"]["milestone_reviewer"], plain["model_overrides"]["milestone_reviewer"])
         shown["model_overrides"]["bulk_worker"] = "codex_sub:gpt-6.2-sol@low"  # changed by hand on the launch card
         shown["roles"]["bulk_worker"] = "codex_sub"
-        _, body = self._post("/api/lineup-profiles/last-used", {key: shown[key] for key in ("roles", "model_overrides")})
+        launched = {key: shown[key] for key in ("roles", "model_overrides")}
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
         self.assertEqual(body["last_used"]["model_overrides"],
                          plain["model_overrides"] | {"bulk_worker": "codex_sub:gpt-6.2-sol@low"})
+        # The same model with Fast in the settings: launched without it, it is still theirs.
+        self.put_session({"workflow": {"guided_settings_roles": {
+            "bulk_worker": {"codex_sub:gpt-6.2-sol@low+fast": plain["model_overrides"]["bulk_worker"]}}}})
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
+        self.assertEqual(body["last_used"]["model_overrides"], plain["model_overrides"])
 
     def test_a_role_goes_back_to_its_default_as_it_was_shipped(self) -> None:
-        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。"""
-        defaults = self._get("/api/config/roles")[1]["role_defaults"]
-        self.assertEqual(defaults, {role: specs[0] for role, specs in SHIPPED_ROLE_SPECS.items()})
-        for role, spec in defaults.items():
-            with self.subTest(role):
-                provider, _, model = spec.partition(":")
-                for chosen in ({"provider": "claude_sub", "model": "claude-opus-5-5@low"}, {"provider": provider, "model": model}):
-                    _, _, body = self.send_json(f"/api/config/roles/{role}", chosen, method="PUT")
-                    self.assertEqual({key: body["role"][key] for key in chosen}, chosen)
+        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。旧项目没有新渠道，就用旧模板的原文。"""
+        text = self.config_path.read_text(encoding="utf-8")
+        older = re.sub(r"(?ms)^\[providers\.(opencode_cli|agy_sub|gemini_sub)\]$.*?(?=^\[)", "", text)  # as v1.2.0 had it
+        for new, old in (('"opencode_cli"', '"dsh_opencode"'), ('"agy_sub"', '"host_native"'),
+                         ('"gemini-4-carbon@medium"', '"gemini-4-neon-high"'), ('"gpt-6.2-sol@high"', '"gpt-6.2-astra@xhigh"')):
+            older = older.replace(f"= {new}", f"= {old}")
+        for config, kept in ((text, ()), (older, ("brainstorm_and_final_gate", "bulk_worker"))):
+            self.config_path.write_text(config, encoding="utf-8")
+            self.server.loader.reload(force=True)
+            body = self._get("/api/config/roles")[1]
+            self.assertEqual(body["role_defaults"], {  # nothing was changed yet, so there is nothing to put back
+                name: f"{role['provider']}:{role['model']}" for name, role in body["roles"].items()})
+            for role, specs in SHIPPED_ROLE_SPECS.items():
+                with self.subTest(role, older=bool(kept)):
+                    self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@low"}, method="PUT")
+                    default = self._get("/api/config/roles")[1]["role_defaults"][role]
+                    self.assertEqual(default, specs[role in kept])
+                    provider, _, model = default.partition(":")
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": model}, method="PUT")
+                    self.assertEqual((status, body["role"]["provider"], body["role"]["model"]), (200, provider, model))
 
     def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
         role, spec = "brainstorm_and_final_gate", "claude_sub:claude-opus-5-5@high"
@@ -905,6 +943,11 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], spec)
         _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
         self.assertEqual(body["recommendation"]["lineup"]["model_overrides"][role], spec)
+        self.assertIn("project_roles_kept", body["recommendation"]["explanation_codes"])
+        # A revision runs its parent's team, so nothing there may say that the settings count.
+        self.put_session({"active_run_id": "run-1", "brainstorm": {"replan_contexts": {"run-1": "{}"}}})
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertNotIn("project_roles_kept", body["recommendation"]["explanation_codes"])
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({
@@ -975,6 +1018,23 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         status, body = self._post(f"/api/runs/{child}/rollback", {"mode": "revert_revision"})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["active_stage"], "signoff")
+
+    def test_a_revision_runs_the_team_taken_for_it(self) -> None:
+        """修订时从工作流实验室换了阵容，就按卡片上的跑：套餐锁照样管着，评审规则按新阵容重新核对。"""
+        plain = self.lineup()
+        parent = self._post("/api/runs/start", {"rfc_markdown": self.RFC, "lineup": plain, "subscription_only": True})[1]["run_id"]
+        self.settle(parent)
+        for role, spec, expected in (("milestone_reviewer", "gemini_http:gemini-4-neon@high", (409, "LAUNCH_PREFLIGHT", 1)),  # metered
+                                     ("bulk_worker", "opencode_cli:deepseek-v4.1-flash@max", (409, "LAUNCH_PREFLIGHT", 1)),  # signed out
+                                     ("critical_executor", "claude_sub:claude-opus-5-5@high", (200, None, 2))):
+            team = {"roles": plain["roles"] | {role: spec.partition(":")[0]}, "model_overrides": plain["model_overrides"] | {role: spec}}
+            status, body = self._post(f"/api/runs/{parent}/request-changes", {"note": "Fix it", "lineup": team})
+            self.assertEqual((status, body.get("code"), len(self.store.list_runs())), expected, body)
+        child = body["revision_run_id"]
+        for models in (json.loads(self.store.get_run(child)["model_overrides_json"]), self.get_session()["workflow"]["lineup"]["model_overrides"]):
+            self.assertEqual(models, team["model_overrides"])
+        before, after = (self.store.load_review_separation_snapshot(run_id) for run_id in (parent, child))
+        self.assertEqual((after[0], after[1].exec_models - before[1].exec_models), (before[0], {"claude-opus-5-5"}))
 
     def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
         """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""

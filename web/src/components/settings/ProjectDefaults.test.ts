@@ -49,6 +49,7 @@ function baseConfig(subscriptionOnly?: boolean): RolesConfigResponse {
       tactical_planner: { provider: 'openai_http', model: 'gpt-http@high', fallback: [] },
     },
     role_defaults: { critical_executor: 'codex_sub:gpt-6.2-sol@max', tactical_planner: 'codex_sub:opus@max' },
+    role_providers: { critical_executor: ['codex_sub'], tactical_planner: ['codex_sub'] },
     model_catalog: [],
     policies: {
       approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' },
@@ -149,9 +150,19 @@ async function mountProjectDefaults(options: MountOptions = {}) {
   const modelRows = (): TestElement[] => collectElements(container.ownerDocument.body, (el) =>
     el.hasAttribute('data-model-picker-option'));
   return {
-    container, client, cachedQuotas, getRolesConfig, updateRolesConfig, setBudgetProfile, onToast, render, unmount, openModelPicker, modelRows,
+    container, client, cachedQuotas, getRolesConfig, updateRolesConfig, setBudgetProfile, onToast, render, unmount, row, openModelPicker, modelRows,
   };
 }
+
+test('a role is offered the tools that can do its work, and keeps the one it was saved with', async () => {
+  const { row } = await mountProjectDefaults();
+  const offered = (role: string) => {
+    const [tools] = collectElements(row(role), (el) => el.getAttribute('name') === 'provider');
+    return collectElements(tools, (el) => el.tagName === 'OPTION').map((el) => el.getAttribute('value'));
+  };
+  expect(offered('critical_executor')).toEqual(['codex_sub']);
+  expect(offered('tactical_planner')).toEqual(['codex_sub', 'openai_http']);
+});
 
 test('a role goes back to its default as it was shipped, once saved', async () => {
   const mounted = await mountProjectDefaults();

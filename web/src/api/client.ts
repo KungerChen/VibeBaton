@@ -353,6 +353,8 @@ export interface RolesConfigResponse extends BaseRolesConfigResponse {
   provider_display_names?: Record<string, string>;
   /** Each built-in role as it is shipped, "provider:model@effort"; absent on older servers. */
   role_defaults?: Record<string, string>;
+  /** The providers that can do each role's work; absent on older servers. */
+  role_providers?: Record<string, string[]>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -3114,8 +3116,11 @@ export class BatonApiClient {
     return this.requestJson('/api/guided/l0-models');
   }
 
-  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize): Promise<GuidedRecommendResult> {
-    return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown, size } });
+  /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
+  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize | null, keepTeam?: boolean): Promise<GuidedRecommendResult> {
+    return this.requestJson('/api/guided/recommend', {
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, size, keep_team: keepTeam },
+    });
   }
 
   async proposeBindings(rfcMarkdown: string, signal?: AbortSignal): Promise<ProposeBindingsResponse> {
@@ -3329,13 +3334,14 @@ export class BatonApiClient {
 
   requestChanges(
     runId: string, note: string, criterionBindings?: CriterionBindingInput[], approvalPolicy?: ApprovalPolicyInput,
-    unattended?: UnattendedConfirmation,
+    unattended?: UnattendedConfirmation, lineup?: WorkflowLineup,
   ): Promise<RevisionResult> {
     return this.writeRun(runId, 'POST', 'request-changes', {
       note,
       ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
       approval_policy: approvalPolicy,
       unattended,
+      lineup,
     });
   }
 

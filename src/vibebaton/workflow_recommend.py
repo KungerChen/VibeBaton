@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from . import cli_registry, credentials, model_catalog, review_separation
 from .config import BatonConfig, ProviderConfig
 from .panel import resolve_panel
+from .panel_isolation import read_only_cli_flags
 from .rfc_checker import extract_verification_commands
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ class WorkflowLineup(TypedDict):
     model_overrides: dict[str, str]
     size: NotRequired[ProjectSize]
     customized: NotRequired[bool]  # True once the user changed the team by hand
-    remembered: NotRequired[bool]  # that was for an earlier run, so later settings still count
+    remembered: NotRequired[bool]  # made for an earlier run or while a tool was out, so later changes still count
     budget: NotRequired[BudgetProfile]
 
 
@@ -999,16 +1000,41 @@ SHIPPED_ROLE_SPECS = {
 }
 
 
+def role_defaults(cfg: BatonConfig) -> dict[str, str]:
+    """What putting a role back writes: the shipped setting it still has, or the newest one whose provider this project has."""
+    defaults = {}
+    for name, role in cfg.roles.items():
+        own = f"{role.provider}:{role.model}"
+        usable = [spec for spec in SHIPPED_ROLE_SPECS.get(name, ())
+                  if spec.partition(":")[0] in (*cfg.providers, "host_native")]
+        if usable:
+            defaults[name] = own if own in usable else usable[0]
+    return defaults
+
+
+def can_do_role(cfg: BatonConfig, role: str, spec: str) -> bool:
+    """Whether the engine gives the role's work to this model, or to any model of a provider named alone."""
+    name, _, model = spec.partition(":")
+    provider = cfg.providers[name]
+    if role in ("critical_executor", "bulk_worker"):
+        return provider.type != "http"  # it cannot edit files
+    # A tool with a read-only mode can review. That spares looking for each one on this computer.
+    if role not in ("milestone_reviewer", "micro_orchestrator") or not model and read_only_cli_flags(provider):
+        return True
+    return not review_separation._review_refusal(f"{name}:{model or 'any'}", provider, False)
+
+
 def chosen_role_specs(cfg: BatonConfig, ready: Iterable[str], catalog: Sequence[model_catalog.ModelCatalogEntry]) -> dict[str, str]:
-    """The built-in roles whose project setting the user changed, as their ready tool takes them.
+    """The built-in roles whose project setting the user changed, as their ready tool takes them, if it can do the work.
 
     A recommendation lays them over its team every time and nothing else stores them: the team remembered
     from the last run serves every project, and a role put back to its default must stop counting at once.
     """
     specs = {name: f"{role.provider}:{model}" for name, role in cfg.roles.items()
              if role.provider in ready and (model := role.model.strip().rstrip("@"))}
-    return {name: model_catalog.normalize_spec_string(spec, catalog)["spec"] for name, spec in specs.items()
-            if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
+    changed = {name: model_catalog.normalize_spec_string(spec, catalog)["spec"] for name, spec in specs.items()
+               if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
+    return {name: spec for name, spec in changed.items() if can_do_role(cfg, name, spec)}
 
 
 def build_readiness_snapshot(

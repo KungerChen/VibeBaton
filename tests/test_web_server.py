@@ -814,9 +814,13 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
-            set(body), {"config_path", "providers", "roles", "role_defaults", "budget_profile", "model_catalog", "limits",
-                        "policies", "workspace"},
+            set(body), {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile",
+                        "model_catalog", "limits", "policies", "workspace"},
         )
+        # HTTP cannot edit files, and the engine sends no reviews to OpenCode.
+        unfit = {role: [*(body["providers"].keys() - names)] for role, names in body["role_providers"].items()}
+        self.assertEqual(unfit, dict.fromkeys(body["roles"], []) | dict.fromkeys(("critical_executor", "bulk_worker"), ["gemini_http"])
+                         | dict.fromkeys(("milestone_reviewer", "micro_orchestrator"), ["opencode_cli"]))
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})

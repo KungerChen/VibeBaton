@@ -1110,7 +1110,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     initializedSelection.current = true;
     const providers = readyProviders.length > 0 ? readyProviders : Object.values(lineup.roles);
     const { lineup: nextLineup, kept } = applyLabLineup(selectedLineup, labLineup, providers, catalog);
-    const nextMode = labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
+    const nextMode = revisionLaunch ? session!.workflow.mode ?? mode
+      : labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
     setSelectedLineup(nextLineup);
     setMode(nextMode);
     saveWorkflow(nextLineup, nextMode, preset);
@@ -1148,9 +1149,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
   const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
-  const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
+  const chatRfc = !pasting && !revisionPending && recommendation && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
-  const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
+  const refreshSize = refreshFor && !pasting ? turn?.guide?.size : null;
   // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
   const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
   const effectiveProvidersKey = Object.values(selectedLineup.roles).join('\0');
@@ -1254,8 +1255,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
     let active = true;
     setRecommendError(null);
-    const pending = refreshSize ? services.recommendBlueprint(recommendFor, refreshSize) : services.recommendBlueprint(recommendFor);
-    void pending.then(({ recommendation: next }) => {
+    void services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current).then(({ recommendation: next }) => {
       if (!active) return;
       receiveRecommendation(recommendFor, next, refreshFor !== null);
       if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
@@ -1336,6 +1336,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setPreviousSize(initial.previousSize);
       setShowSwitch(!inherited && initial.showSwitch);
       initializedSelection.current = true;
+      setRecommendedDefaultsVersion(defaultsVersion);
       if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
     } else {
       const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;
@@ -1933,7 +1934,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           </div>
         ) : null}
         {/* Launch: the recommendation card spans the chat column; the sidebar keeps the blueprint itself. */}
-        {hasReplanParent(session) && allowReplanLaunch ? (
+        {revisionLaunch && selectedLineup.remembered !== false ? (
           <p className="guided-brainstorm__hint" role="note">{m3.revision.inheritedWorkflow}</p>
         ) : null}
         {(pasting ? !!rfc.markdown.trim() && !!pasted : canLaunch(card) && !!recommendation && !revisionPending) && replanLaunchBlocked ? (

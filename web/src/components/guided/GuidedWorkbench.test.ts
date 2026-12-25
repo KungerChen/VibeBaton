@@ -812,7 +812,8 @@ describe('GuidedWorkbench live interactions', () => {
     { gates: undefined, hasWarnings: false },
     { gates: ['final_merge'] as const, hasWarnings: true },
     { gates: ['final_merge'] as const, hasWarnings: false, unattended: { confirmation: 'inherited' } },
-  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings, unattended }) => {
+    { gates: undefined, hasWarnings: false, fromLab: true },
+  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings, unattended, fromLab }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
     const toast = vi.fn();
     extra.onToast = toast;
@@ -827,6 +828,9 @@ describe('GuidedWorkbench live interactions', () => {
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
     stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}), unattended };
+    // The parent's team is the server's to keep. One taken for this revision has to be sent.
+    if (fromLab) stored.workflow.lineup.remembered = false;
+    const lineup = fromLab ? payload.lineup : undefined;
     const warning: RoleFallbackWarning = {
       code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
       reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
@@ -845,11 +849,10 @@ describe('GuidedWorkbench live interactions', () => {
     const result = await (launchProps.api as GuidedBrainstormApi).startRun(payload);
     expect(result).toEqual({ run_id: 'r2', ...warnings });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
-    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings,
-      ...(gates ? [gates] : []), ...(unattended ? [unattended] : []));
+    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, gates, unattended, lineup);
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates, unattended }),
+      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates, unattended, lineup }),
     });
     await act(async () => {
       (launchProps.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)(result.run_id, result.warnings);
@@ -3280,7 +3283,7 @@ describe('startReplannedRevision with line notes', () => {
     const requestChanges = vi.fn(async () => ({ run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2' }));
     const client = { getGuidedSession: vi.fn(async () => structuredClone(session)), requestChanges } as unknown as BatonApiClient;
     await expect(startReplannedRevision(client, 'r1', payload)).resolves.toBe('r2');
-    expect(requestChanges).toHaveBeenCalledExactlyOnceWith('r1', expected);
+    expect(requestChanges.mock.calls.map((call: unknown[]) => call.slice(0, 2))).toEqual([['r1', expected]]);
   });
 
   test.each([

@@ -70,8 +70,8 @@ model = "gemini-4-carbon@medium"
 provider = "codex_sub"
 model = "gpt-6.2-sol@max"
 """
-ROLES_KEYS = {"config_path", "providers", "roles", "role_defaults", "budget_profile", "model_catalog", "limits", "policies",
-              "workspace"}
+ROLES_KEYS = {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile", "model_catalog",
+              "limits", "policies", "workspace"}
 
 
 def agy_reply(text: str) -> str:

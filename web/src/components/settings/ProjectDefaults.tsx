@@ -415,7 +415,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
               const parsed = parseRoleSpec(draft.model, draft.provider);
-              const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
+              const providers = [...new Set([...config.role_providers?.[role] ?? Object.keys(config.providers), draft.provider].filter(Boolean))];
               const groupedProviders = groupProvidersForSelect(providers);
               const showDshChannel = isDshProvider(draft.provider) && groupedProviders.dshChannels.length > 0;
               const providerModels = modelsForProvider(catalog.models, draft.provider);

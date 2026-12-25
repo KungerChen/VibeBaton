@@ -450,7 +450,9 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         _, headers, _ = self._raw_http("POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel)
         phone = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
         revised = "Shorter.\n\nRevised blueprint:\n\n# Greeting\n"
+        team = {"roles": {name: role.provider for name, role in self.server.loader.current.roles.items()}, "model_overrides": {}}
         attempts = (("/api/runs/start", {}), ("/api/runs", {}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": "Shorter.", "lineup": team}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r\n")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised}),

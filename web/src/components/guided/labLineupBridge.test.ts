@@ -47,7 +47,9 @@ describe('applyLabLineup bridge', () => {
   });
 
   test('falls back to baseline and reports kept roles when a handoff provider is unavailable', () => {
-    const baselineNotReady: RecommendedLineup = { ...BASELINE, ready: false };
+    // What the handoff does not replace keeps its text, also where an effort is missing or not offered.
+    const own = { tactical_planner: 'claude_sub:claude-opus-5-5', bulk_worker: 'dsh_opencode:deepseek-v4.1-flash@medium+fast' };
+    const baselineNotReady: RecommendedLineup = { ...BASELINE, model_overrides: { ...BASELINE.model_overrides, ...own }, ready: false };
     const applied = applyLabLineup(
       baselineNotReady,
       {
@@ -60,7 +62,7 @@ describe('applyLabLineup bridge', () => {
         model_overrides: {
           brainstorm_and_final_gate: 'host_native:gemini-4-neon-high',
           tactical_planner: 'missing_cli:some-model@high',
-          critical_executor: 'codex_sub:gpt-6.2-sol@max',
+          critical_executor: 'codex_sub:gpt-6.2-sol@max+fast',
         },
       },
       ['agy_sub', 'claude_sub', 'codex_sub', 'dsh_opencode'],
@@ -70,9 +72,9 @@ describe('applyLabLineup bridge', () => {
     expect(applied.lineup.roles.brainstorm_and_final_gate).toBe('agy_sub');
     expect(applied.lineup.model_overrides?.brainstorm_and_final_gate).toBe('agy_sub:gemini-4-carbon@medium');
     expect(applied.lineup.roles.tactical_planner).toBe('claude_sub');
-    expect(applied.lineup.model_overrides?.tactical_planner).toBe('claude_sub:claude-opus-5-5@medium');
+    expect(applied.lineup.model_overrides).toMatchObject(own);
     expect(applied.lineup.roles.critical_executor).toBe('codex_sub');
-    expect(applied.lineup.model_overrides?.critical_executor).toBe('codex_sub:gpt-6.2-sol@max');
+    expect(applied.lineup.model_overrides?.critical_executor).toBe('codex_sub:gpt-6.2-sol@max+fast');
     expect(applied.kept).toEqual(['brainstorm_and_final_gate', 'tactical_planner']);
     expect(applied.lineup.ready).toBe(false);
   });

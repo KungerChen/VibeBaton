@@ -616,14 +616,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await (payload.unattended
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
-        { confirmation: payload.unattended.confirmation })
-      : payload.approval_policy !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
-      : payload.criterion_bindings !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings)
-      : revisionClient.requestChanges(parentId, note));
+    // The parent's team stays, unless one from the Lab was taken for this revision.
+    const result = await revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
+      payload.unattended && { confirmation: payload.unattended.confirmation },
+      latest.workflow.lineup.remembered === false ? payload.lineup : undefined);
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }
@@ -1257,7 +1253,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [client, loadedWorkspace, shownStep]);
+  }, [client, loadedWorkspace, shownStep, defaultsVersion]);
 
   // A scan or folder read that came back clears an earlier failed check.
   useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
@@ -2509,7 +2505,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => {
-              if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
+              if (setupReport) void setupReport.recheck().then((fresh) => {
+                setRecheckFailed(fresh === null);
+                if (fresh) setToolChecks((count) => count + 1);
+              });
               if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
                 void client.refreshQuotas().then(setHealthQuotas);
               }
