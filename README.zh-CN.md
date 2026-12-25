@@ -12,7 +12,7 @@
 你写需求契约（RFC），VibeBaton 把它编译为依赖图（`PlanDAG`），让每个任务在各自的 Git 工作树里执行，先过路径白名单和确定性测试门禁，再送 AI 评审，最后由你确认才合入 `main`。
 
 [![版本](https://img.shields.io/github/v/tag/KungerChen/VibeBaton?sort=semver&label=version&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/tags)
-[![测试：8,776 项（3,954 UI + 4,822 Py）](https://img.shields.io/badge/tests-8%2C776%20%283%2C954%20UI%20%2B%204%2C822%20Py%29-0e7490?style=flat-square)](#版本演进与开发验证)
+[![测试：8,891 项（3,985 UI + 4,906 Py）](https://img.shields.io/badge/tests-8%2C891%20%283%2C985%20UI%20%2B%204%2C906%20Py%29-0e7490?style=flat-square)](#版本演进与开发验证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · macOS · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -114,7 +114,7 @@ flowchart TB
 - 通过对话起草需求，或直接粘贴已有的 RFC。
 - 选择已有项目，或用**新建项目**创建一个带 Git 和默认配置的空项目。
 - 通过**通用 CLI 注册表**检查仓库与凭据是否就绪（覆盖 **9 种 CLI 驱动**：`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`、`agy`）。
-- 第一次使用时先确认推荐阵容。推荐随模型目录更新；同一产品线出了新型号，发车时会提醒，不会自动更换已保存的配置。
+- 第一次使用时先确认推荐阵容。推荐随模型目录更新；同一产品线出了新型号，发车时会提醒，不会自动更换已保存的配置。在**设置 → 工作流**里改过的角色，发车时用你选的模型；点「恢复默认」就重新跟着推荐走。
 - 可先做一次只读的三视角 `00_PANEL` 专家会诊（`baton run --mode panel`，产出 `master_spec.md` 与 `trace.json`）。
 - 在 6 格「领域 × 级别」的**任务分工**表里指定模型，并把 RFC 验收条件绑定到验证命令。
 - 可在规划完成后暂停（`pause_after_plan`），查看或改派各节点的模型后再开跑。
@@ -150,7 +150,7 @@ flowchart TB
 
 ### 评审职责分离与费用锁
 
-- **评审职责分离**（`[policies] review_separation`）：`default` 要求里程碑评审模型与最后写入并合并代码的模型不同；`strict` 排除范围内写过代码的全部模型；`relaxed` 不限制。发车和改派模型时先检查，引擎执行时再过滤。确实没有可用模型时可以单次豁免，战报会标注。
+- **评审职责分离**（`[policies] review_separation`）：`default` 要求里程碑评审模型与最后写入并合并代码的模型不同；`strict` 排除范围内写过代码的全部模型；`relaxed` 不限制。发车和改派模型时先检查，引擎执行时再过滤。规则需要两个不同的评审模型和一个执行模型都已就绪，不够时不生效，从命令行或 MCP 发车会说明原因。确实没有可用模型时，运行停下等你：换一个评审模型、单次豁免、重做或中止，在 Studio、手机上或用 `baton resolve`（`--decision reassign_reviewer --review-model provider:model`）都能答复。单次豁免会记进战报。
 - **仅用已确认套餐**（`[policies] subscription_only`）：本次运行只用已确认有套餐的服务商，额度用尽或限流时也不会切换到按量计费的 API。
 
 ### 故障恢复与配额调度
@@ -162,7 +162,7 @@ flowchart TB
 - **人工接手工作树（`takeover-<里程碑>`）**：运行在规划之后失败时，VibeBaton 检出失败里程碑的分支，你在本地修改并 `git commit`，再点击**交还并继续**。有未提交的改动时以 `409 WORKTREE_DIRTY` 拦住，避免丢失。
 - **配额与环境问题处理**：
   - 发车前与运行中的登录态检查会在已配置的提供方之间回落；都不可用时停在 `WAITING_HUMAN`，不消耗任务重试次数。
-  - 遇到窗口限流（`window_cooldown`）且没有可用备用时，休眠到 `reset_at` 自动续跑（上限为 `policies.max_quota_sleep_sec`）；你给该节点改派模型会立即唤醒。
+  - 遇到窗口限流（`window_cooldown`）且没有可用备用时，休眠到 `reset_at` 自动续跑（上限为 `policies.max_quota_sleep_sec`）；你给该节点改派模型会立即唤醒。限流时间更长的，运行停下等你，并写明是哪些模型；限流过后批准，就接着往下做。
   - 额度耗尽（`billing_exhausted`）直接转人工处理。
   - 门禁命令启动不了时，在证据矩阵里单独记为 `environment_error`，不算测试失败。
 
@@ -178,7 +178,7 @@ flowchart TB
 
 - **认证**：远程访问关闭时，本机免登录，其他设备一律拒绝。开启后，本机也凭桌面会话访问：打开开关的浏览器直接获得，其他窗口用 `baton open` 打开。远程客户端用一次性配对码换取 `HttpOnly; SameSite=Strict` 会话 Cookie；服务端只保存它的 SHA-256 摘要，并按 IP 限流防爆破。
 - **传输**：默认放行 HTTPS 隧道与 Tailscale（`100.64.0.0/10`、`.ts.net`）。局域网明文 HTTP 须在桌面端显式勾选风险后才可用。
-- **权限**：凭据、CLI 安装与登录、工作区切换只能在本机桌面操作（`LOCAL_DESKTOP_ONLY`）。远程批准合入与回退默认关闭（`REMOTE_FINALIZE_DISABLED`），须在桌面端开启。
+- **权限**：凭据、CLI 安装与登录、工作区切换只能在本机桌面操作（`LOCAL_DESKTOP_ONLY`）。远程批准合入与回退（`REMOTE_FINALIZE_DISABLED`）、远程发起施工（`REMOTE_LAUNCH_DISABLED`）默认关闭，须在桌面端开启。规范里的验收命令会在这台电脑上运行，所以发起施工另设开关；修改要求里的文字不会当成命令执行。
 - **布局**：视口窄于 `640px` 时切换为单列四卡片的手机端视图。
 
 ### Studio 助手、双语术语表与实验室
@@ -268,16 +268,16 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ## 版本演进与开发验证
 
-**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。**`v1.4.0`** 的内容多数又由自举运行完成，明细见[更新日志](CHANGELOG.md)。
+**`v0.2.0` 至 `v1.2.0`** 以及 Studio Workbench 第 1–23 期，都是 VibeBaton 在自身仓库上自举完成的。第 24–29 期改由宿主架构师统筹施工；**`v1.3.0`** 一并发布第 1–29 期的成果。自举仍作为产品功能保留（`baton promote-seed --dest <dir>`）。**`v1.4.0`** 的内容多数又由自举运行完成；**`v1.4.1`** 修的是发布后全项目自查发现的问题。明细见[更新日志](CHANGELOG.md)。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/timeline-light.svg" />
-  <img src="./docs/assets/timeline-light.svg" alt="2026 年 11 月 21 日至 12 月 23 日 13 个版本标签演进时间线，从 v0.1-seed 标准库核心至 v1.4.0 无人值守与统一恢复。" width="1280" />
+  <img src="./docs/assets/timeline-light.svg" alt="2026 年 11 月 21 日至 12 月 25 日 14 个版本标签演进时间线，从 v0.1-seed 标准库核心至 v1.4.1 无人值守与统一恢复。" width="1280" />
 </picture>
 
 <details>
-<summary>全部 13 个版本标签（<code>v0.1-seed</code> → <code>v1.4.0</code>）</summary>
+<summary>全部 14 个版本标签（<code>v0.1-seed</code> → <code>v1.4.1</code>）</summary>
 
 | 版本标签 | 日期 | 核心交付 |
 | :--- | :--- | :--- |
@@ -294,6 +294,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 | [`v1.2.0`](https://github.com/KungerChen/VibeBaton/tree/v1.2.0) | 2026-11-24 | 引导模式工作台、通用 CLI 注册表与 220+ 条双语技术术语表。 |
 | [`v1.3.0`](https://github.com/KungerChen/VibeBaton/tree/v1.3.0) | 2026-12-12 | Studio Workbench 第 1–29 期：助手、风险排序 Diff 与批注、节点改派模型、实时输出与阻塞计数、`[worktree]` 预置、配额休眠到重置时刻、外网扫码与手机端签收。 |
 | [`v1.4.0`](https://github.com/KungerChen/VibeBaton/tree/v1.4.0) | 2026-12-23 | 无人值守与整期上限、「修复并继续」统一恢复、评审职责分离与套餐锁、随目录更新的推荐阵容、九页设置与三段式验收页。 |
+| [`v1.4.1`](https://github.com/KungerChen/VibeBaton/tree/v1.4.1) | 2026-12-25 | 修好构建忽略产物报错与运行卡住的几种情形，评审职责分离在各个发车入口都生效，设置里的模型真正用于发车，费用记全，手机发起施工另设开关。 |
 
 </details>
 

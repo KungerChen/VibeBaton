@@ -407,3 +407,121 @@ off: unattended mode is disabled and review separation is `relaxed` until you ch
   disabled together with the switch while the port stayed open on the local network until restart.
 - Assistant configuration, connection tests and cards that switch workspaces or initialize Git are
   limited to the desktop, as are recovery actions.
+
+## [v1.4.1] - 2026-12-25
+
+Fixes from a review of the whole project right after `v1.4.0`: ignored build outputs that failed
+tasks, runs that got stuck after an interruption, review separation on every way to launch, models
+chosen in Settings, complete call costs, and a separate switch for starting runs from a phone.
+
+> **Important if you use `v1.4.0` on projects with a build or test step:** `v1.4.0` failed any task
+> or milestone whose model or check command left files ignored by `.gitignore` (`dist/`,
+> `coverage/`) or runtime caches (`__pycache__`), stopping with `Candidate changed in HEAD, index
+> or worktree` on every retry (`v1.3.0` did not have this bug). `v1.4.1` fixes this. Check commands
+> that modify tracked files (such as lockfiles) or create unignored files still fail as required by
+> the verification contract, and the error now names the files and suggests adding generated
+> outputs to `.gitignore`.
+
+**Upgrading from `v1.4.0`**
+
+- Restart Studio and every tool that has the MCP server open; running processes keep the old code.
+  If you set an MCP client to a Windows code page as a workaround, switch it back to UTF-8.
+- Paired phones and tablets can no longer start runs by default. If you need it, turn on **Allow
+  starting runs from mobile** under **Settings → Remote control**. Paired devices without that
+  permission can still ask for changes in words (starting a revision) without replacing the
+  blueprint.
+- Roles you changed in **Settings → Workflow** are now used directly when Studio starts a run, so
+  the first team may differ from the one you launched last. A choice whose provider cannot do that
+  role's work (such as an API-key-only provider on a code-writing role) falls back to the
+  recommendation.
+- Costs are recorded more completely: reported amounts and OpenCode/Antigravity input tokens are
+  higher (the Assistant panel now shows their costs too), so cost limits and unattended cost lines
+  are reached sooner. Cost lines that unattended mode recommends from older runs are too low at
+  first; raise them at launch.
+- Review separation now applies to command-line and MCP launches too (`default` in the example
+  configuration). Only ready providers count; when there are not enough, launch explains why and
+  turns the rule off.
+- In new unattended runs, a milestone's first repair counts as rework, so rework lines are reached
+  sooner.
+- Do not take a run executed by `v1.4.1` back to `v1.4.0`: runs stopped mid-write for quota, or
+  with a repaired task merged with parallel work, cannot be continued by `v1.4.0`.
+
+### Added
+
+- **Allow starting runs from mobile** (**Settings → Remote control**), off by default.
+- When no model is allowed to do a review, you can settle it in Studio, on the phone, and on the
+  command line: give it to another model, allow it once, redo the step, or stop (`baton resolve
+  --decision reassign_reviewer --review-model provider:model[@effort]`; `POST /api/runs/<id>/resolve`
+  requires `review_model` when reassigning, and `baton resolve --decision approve` exits with code
+  `1` on a review-separation stop). One-time waivers (`waive_once`) require terminal confirmation
+  from a person and are rejected over MCP. `baton status` and foreground `baton run` print open
+  human questions (`--json` output is unchanged).
+- **Restore default** for each role in **Settings → Workflow**, including projects created from
+  older configuration templates.
+- `POST /api/runs/<id>/request-changes` accepts an optional `lineup` so a revision can run a team
+  chosen in the Workflow Lab while keeping the parent run's size and flow.
+
+### Changed
+
+- Studio launches use the models chosen for a role in Settings; changing that role on the launch
+  card applies to that launch only. Blueprint chat uses the model set for **Brainstorm & Sign-Off**,
+  accepting a newer model on a project role counts as your own choice, and Lab teams, suggested
+  reviewers, and accepted upgrades survive budget changes.
+- Revisions started from the blueprint execute only the revised blueprint instead of appending the
+  earlier request text; line annotations on code lines still travel with it unless changed or
+  removed in the chat box. Sending a run back rebuilds the draft from the spec the run actually
+  used, and revisions no longer overwrite the last-used team.
+- Sending an older run back while you are drafting the next plan sets the new plan aside with a
+  notice on the page and restores it when you start a new session.
+- When every model that may repair is rate limited or out of balance for longer than
+  `max_quota_sleep_sec`, an attended run waits for you and names the models instead of failing
+  (note: this prompt text is currently in Chinese, and scripts polling for `FAILED` will see
+  `WAITING_HUMAN`). Approve once the limit is over and the repair goes on. Billing-exhausted
+  providers are tried once again at launch or after each approval, and Google `exceeded your
+  current quota` errors with a retry delay are treated as window cooldowns.
+- A model in your configuration that is newer than the built-in table may use more reasoning effort
+  on rework, take over a repair, and act as a backup. Repairs that end in a model error count
+  toward the two automatic repair attempts.
+- Only models that actually modified files count as writers; the model behind **Repair and
+  continue** no longer reviews its own milestone; Claude short names (such as `opus`) cannot review
+  code written by any model in that family; node reviewer lists no longer offer OpenCode.
+- Older battle reports note when review separation was inactive and include Gemini call costs;
+  interrupted calls show that no end time was recorded.
+
+### Fixed
+
+- Ignored build and test outputs (`.gitignore` entries such as `dist/`, `coverage/`) and runtime
+  caches (`__pycache__`) left behind by a model or check command no longer fail tasks or milestones
+  with `Candidate changed in HEAD, index or worktree`.
+- Review separation was silently off for runs launched from the command line or the MCP server when
+  the team used models newer than the built-in table.
+- Runs no longer get stuck after a provider once ran out of balance, an interrupted first write
+  (which now restarts in a `-retry-N` worktree while keeping the earlier folder), a repair that
+  ended without a result (including repairs that failed in `v1.4.0` from a crash or rate limit), a
+  pause during a repair, review, or merge, an answer arriving as the engine is exiting, or an
+  engine crash during a review or milestone merge (even when leftover worktree folders were deleted
+  by hand).
+- Repaired tasks that share files with parallel tasks merge and re-review cleanly; files a person
+  saved in a takeover folder are preserved, and a manual commit in a takeover folder remains
+  returnable after an accidental click on **Retry**.
+- Sending a run back to the blueprint started a child run that failed at once with `Ambiguous RFC
+  criterion` when acceptance criteria were numbered; revisions waiting in the RFC editor across an
+  upgrade from `v1.4.0` keep their requested changes at launch, and a refused send-back from an
+  older tablet page no longer locks the run.
+- On a paused run with an open question, the desktop page shows the question and options and the
+  banner says to answer it first.
+- `baton mcp` garbled Chinese text or exited on Windows with a Chinese code page.
+- Many calls had no recorded cost: the amount Claude reports was ignored, cached tokens of OpenCode
+  and Antigravity were counted wrongly, and Gemini models had no price.
+- DeepSeek Harness could neither write nor review once signed in with a DeepSeek account or when
+  local channel profiles existed on the computer.
+- After a crash, the time until the run was opened again no longer counts as model time in the
+  battle report and the relay timeline.
+
+### Security
+
+- Commands and acceptance items written in a change request are never executed. In `v1.4.0`,
+  commands in a request sent from a paired phone ran on the computer as acceptance commands of the
+  next run; edit the spec itself to add checks.
+- Starting a run lets a device run commands on this computer through the acceptance commands of the
+  spec, so paired devices need a separate permission (**Allow starting runs from mobile**) for it.
