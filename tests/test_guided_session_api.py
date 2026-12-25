@@ -943,6 +943,11 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], spec)
         _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
         self.assertEqual(body["recommendation"]["lineup"]["model_overrides"][role], spec)
+        self.assertIn("project_roles_kept", body["recommendation"]["explanation_codes"])
+        # A revision runs its parent's team, so nothing there may say that the settings count.
+        self.put_session({"active_run_id": "run-1", "brainstorm": {"replan_contexts": {"run-1": "{}"}}})
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertNotIn("project_roles_kept", body["recommendation"]["explanation_codes"])
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({

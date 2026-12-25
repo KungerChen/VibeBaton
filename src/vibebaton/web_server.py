@@ -5880,20 +5880,22 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     previous = _recommendation_base_lineup(session)
             result["recommendation"] = self._blueprint_recommendation(
                 repo, readiness, result.get("rfc_markdown", ""), result.get("guide", {}).get("size"),
-                previous, session["brainstorm"].get("selected_l0_model"),
+                previous, session,
             )
         self._send_json(200, result)
 
     def _blueprint_recommendation(self, repo: Path, readiness: ReadinessSnapshot, rfc_markdown: str, size: object,
-                                  previous: dict[str, Any] | None, selected_l0: object) -> dict[str, Any]:
+                                  previous: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
         """The recommendation for a ready blueprint; the chat and the pasted-RFC lane share it."""
+        if session["active_run_id"] in _json_object(session["brainstorm"].get("replan_contexts")):
+            readiness = replace(readiness, chosen_roles={})  # A revision keeps its parent's team.
         basis = "model"
         if size not in ("small", "medium", "large"):
             size = estimate_project_size(rfc_markdown, repo_is_empty=_repo_is_empty(repo))
             basis = "estimated"
         recommendation = _with_l0_choice(asdict(recommend_workflow(
             size, readiness, previous_lineup=previous, size_basis=basis,
-        )), selected_l0, readiness)
+        )), session["brainstorm"].get("selected_l0_model"), readiness)
         if readiness.chosen_roles and (lineup := recommendation["lineup"]):
             # Keep what the settings replaced. The page may launch this team after they have changed again.
             own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
@@ -5922,7 +5924,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         base, keep = _recommendation_base_lineup(session), payload.get("keep_team") is True
         standing = _standing_lineup(session, readiness) if keep else None
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, size, standing or base, session["brainstorm"].get("selected_l0_model"),
+            repo, readiness, markdown, size, standing or base, session,
         )
         if standing:  # A new size alone does not change it.
             recommendation["lineup"] = {**standing, "size": recommendation["size"]}
