@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -532,6 +533,44 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if go_on == "continue":  # only the review of a repair is still due
                         self.assertEqual(loop.calls[calls:], ["review"] * repair)
                         self.assertEqual(len(done.rounds), int(repair))
+
+    async def test_a_commit_in_the_takeover_folder_can_still_be_handed_back_after_a_retry(self):
+        loop = self.milestone("bad")
+        self.writer(lambda reply, *a, **kw: CRASHED)
+        await self.finish(False)
+        args = (self.store, loop.case.repo, loop.case.engine.cfg, "run")
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        first = handoff.prepare_takeover_worktree(*args, actor="human")
+        tree = Path(first["worktree_path"])
+        (tree / FILE).write_text("fixed by owner\n")
+        loop.git("-C", str(tree), "add", FILE)
+        loop.git("-C", str(tree), "commit", "-qm", "manual")
+        self.store.retry_failed_run("run", cfg=loop.case.engine.cfg, resume_message="go")
+        await self.finish(False)
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        handoff.prepare_takeover_worktree(*args)
+        again = handoff.prepare_takeover_worktree(*args, actor="human")
+        self.assertEqual((again["baseline_sha"], again["can_return"]), (first["baseline_sha"], True))
+        handoff.cleanup_takeover_worktrees(*args)
+        self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=again["baseline_sha"],
+                                      handoff_sha=again["head_sha"], changed_files=[FILE], resume_message="go")
+        done = await self.finish()
+        self.assertFalse(done.unresolved)
+        self.assertEqual(loop.git("show", "dev:" + FILE).strip(), "fixed by owner")
+
+    async def test_a_recorded_repair_merge_restores_a_deleted_checkout(self):
+        loop = self.milestone()
+        loop.case.cli.side_effect = lambda *a, **kw: (
+            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+        with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
+            await loop.execute()
+        checkout, = loop.case.engine._worktree_root().glob("*/_ms_m1")
+        shutil.rmtree(checkout)
+        engine_exits(self.store)
+        done = await self.finish()
+        self.assertFalse(done.unresolved)
 
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):

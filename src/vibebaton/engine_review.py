@@ -759,9 +759,11 @@ class ReviewMixin:
                 raise _engine.RepairStopped("changed_internal_receipt")
         self._check_repair_control(rid)
         _engine.git_ops.check_candidate_ref(self.repo_path, intent.candidate)
-        proof = _engine.git_ops.read_merge_facts(self.repo_path, intent) or _engine.git_ops.merge_branch_into(
-            workdir, source, branch, f"fix({spec.id}): integrate repair", self._worktree_root(),
-            source_sha=intent.source_sha, intent=intent)  # the engine stopped before it could carry this out
+        if not (proof := _engine.git_ops.read_merge_facts(self.repo_path, intent)):
+            if not workdir.exists():
+                _engine.git_ops.restore_candidate_checkout(self.repo_path, workdir, source, intent.candidate, self.cfg.worktree)
+            proof = _engine.git_ops.merge_branch_into(workdir, source, branch, f"fix({spec.id}): integrate repair",
+                                                      self._worktree_root(), source_sha=intent.source_sha, intent=intent)
         if intent.path == _engine.rr.MergePath.DELIVERY:
             if (intent.target_ref != "refs/heads/" + dev or not self._accepted_pass(state)
                     or intent.candidate != state.candidate):

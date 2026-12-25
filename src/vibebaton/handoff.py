@@ -13,6 +13,7 @@ from . import diagnosis, git_ops
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
+from .review_repair import NodeKey
 from .schemas import RunStatus, TaskStatus
 
 
@@ -294,6 +295,10 @@ def prepare_takeover_worktree(
                     raise
         _write_worktree_owner(wt_path, run_id)
         if needs_checkout or prepared is None:
+            # A commit made here that a retry could not take in still belongs to this hand-back.
+            state = store._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
+            if state and _is_ancestor(repo, state.candidate.candidate_sha, head_sha):
+                head_sha = state.candidate.candidate_sha
             store._log_event_in_conn(
                 conn, run_id, "handoff_worktree_prepared", actor=actor, milestone_id=milestone_id,
                 message=f"Prepared takeover worktree for {milestone_id} at {wt_path}",
