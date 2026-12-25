@@ -53,8 +53,8 @@ class ReviewMixin:
         before = None
         if state.rounds and state.rounds[-1].output_candidate == candidate:
             before = state.rounds[-1].input_candidate
-        elif state.cycle and state.superseded_candidates:
-            before = state.superseded_candidates[-1]
+        elif state.cycle:  # within a cycle, only a merge with parallel work supersedes a candidate
+            before = next((c for c in reversed(state.superseded_candidates) if c.cycle < state.cycle), None)
         if before and before.tree_sha != candidate.tree_sha:
             artifacts["H2"] = _engine._run_git(workdir, ["diff", "--no-ext-diff", "--no-textconv", "--binary",
                                                  before.candidate_sha, candidate.candidate_sha, "--"]).stdout
@@ -183,8 +183,9 @@ class ReviewMixin:
         original_source = None
         try:
             if rewrite:
-                # A scope deferral was accepted for this exact candidate.
-                if active or state.current_reviews and state.current_reviews[-1].review.deferred_items:
+                # A scope deferral was accepted for this exact candidate. An approval lets the merged one be reviewed.
+                if active or (state.current_reviews and state.current_reviews[-1].review.deferred_items
+                              and not (state.approval and self.store.read_approval(state.approval))):
                     raise _engine.MergeConflictError(source, target, [], reason=str(rewrite))
                 sha = rewrite.candidate_sha
                 if sha == before:
@@ -430,10 +431,12 @@ class ReviewMixin:
             state = view.state
         if any(d["task_id"] == spec.id for d in self.store.list_open_decisions(node.run_id)):
             return stop("pending_task_decision", candidate_ref=ref)
+        if worktree_dir.exists() and _engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha:
+            branch = "baton/recheck/" + candidate.candidate_sha  # parallel work was merged in; its receipts name this checkout
+            worktree_dir = self._worktree_root() / ("recheck-" + candidate.candidate_id)
         if not worktree_dir.exists():
             _engine.git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch, candidate, self.cfg.worktree)
-        if (_engine.resolve_ref_sha(worktree_dir, "HEAD") != candidate.candidate_sha
-                or _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch):
+        if _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch:
             return stop("existing_candidate", candidate_ref=ref)
         self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
         if view.cycle_pending:

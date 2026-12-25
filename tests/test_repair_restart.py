@@ -426,6 +426,59 @@ class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
         fx.assert_merged_once()
 
+    async def test_login_approval_continues_with_merged_parallel_work(self):
+        """A retried and repaired task shares a file with another task. Git merges both without a conflict."""
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.schemas import TaskStatus
+
+        fx = self.task()
+        loop, store, rest = fx.loop, fx.store, "\nline" * 9
+
+        def reply(raw):
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        def other_task(text):
+            file = fx.case.repo / loop.path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(text)
+            loop.git("add", loop.path)
+            loop.git("commit", "-qm", "other task")
+            fx.case.start = loop.git("rev-parse", "HEAD")
+            loop.git("update-ref", "refs/heads/ms", fx.case.start)
+
+        def blocked(file, state):
+            return reply(dict(candidate_id=state.candidate.candidate_id, repairs=[
+                dict(id="B001", action="blocked", files=[], reason="Blocked", verification="Inspect heading")]))
+
+        def accept(file, state):
+            if "other" not in file.read_text():
+                other_task("<main>" + rest + " other")
+            return reply(dict(engine_tests.reviews.initial_pass(), target_id="T1", delta_result="related",
+                              candidate_id=state.candidate.candidate_id, issue_checks=[
+                                  dict(id="B001", result="resolved", refs=["F1"], evidence="Correct h1")]))
+
+        other_task("<main>" + rest)
+        await fx.enter([loop.wrong + rest, "MINOR_FIX", blocked], False)
+        store.update_milestone("run", "M1", TaskStatus.FAILED)
+        store.update_run_status("run", RunStatus.FAILED)
+        store.retry_failed_run("run", retry_task_ids=["T1"], resume_message="go")
+        waiting = await fx.scheduled([loop.right + rest, accept, lambda *_: CLIResult(
+            "auth_failed", 1, "", "login required", 0, [])], False)
+        decision, = store.list_open_decisions("run")
+        self.assertEqual(decision["decision_kind"], "general")
+        store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        if store.get_run("run")["status"] != RunStatus.RUNNING:
+            store.resume_run("run")
+        final = await fx.scheduled([accept])
+        self.assertEqual(final.reviews[-1].review.request, waiting.pending.request)
+        self.assertEqual((final.cycle, final.repairs_used), (waiting.cycle, 1))
+        loop.right += rest + " other"
+        fx.assert_merged_once()
+        self.assertNotIn("recheck-", loop.git("worktree", "list"))
+        with store._connect() as conn:  # the milestone accepts the delivery
+            conn.execute("DELETE FROM tasks WHERE id='child'")
+            store._require_completed_tasks(conn, "run", "M1")
+
     async def test_scope_approval_rechecks_the_candidate_without_granting_worker_access(self):
         from vibebaton.cli_runner import CLIResult
 

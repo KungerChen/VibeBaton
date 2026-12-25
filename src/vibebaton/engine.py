@@ -4803,7 +4803,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             return False
         finally:
             try:
-                passed = repair_v1 and self.store.get_task(run_id, spec.id)["status"] == TaskStatus.PASSED
+                row = self.store.get_task(run_id, spec.id)
+                passed = repair_v1 and row["status"] == TaskStatus.PASSED
                 clear = not repair_v1 or passed or (
                     created_checkout and not retain_failed_writer and not self.store.get_repair_state(task_key)
                     and not self.store.pending_task_merge(task_key))
@@ -4823,6 +4824,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         self.repo_path, worktree_dir, branch_name=branch_name,
                         worktree_settings=self.cfg.worktree,
                     )
+                if passed and row["branch_name"].startswith("baton/recheck/"):  # resumed after merging parallel work
+                    remove_worktree(self.repo_path, Path(row["worktree_path"]), branch_name=row["branch_name"],
+                                    worktree_settings=self.cfg.worktree)
             except (GitError, OSError) as exc:
                 # A leftover process can hold the directory on Windows; the task outcome stands.
                 self.store.log_event(

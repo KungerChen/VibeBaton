@@ -594,10 +594,9 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
         store.initialize_approval_policy("run", resolve_launch_policy("overnight", "final_gate_only", []))
 
         def reply(file, state):
-            second = bool(state.reviews)
             raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id,
-                       verdict="PASS" if second else "PLAN_AMENDMENT", summary="Also need stylesheet")
-            if second:
+                       verdict="PASS" if state.reviews else "PLAN_AMENDMENT", summary="Also need stylesheet")
+            if len(state.reviews) == 1:
                 raw["deferred_items"] = [dict(criterion_ref="AC-1", missing_behavior="Style", suggested_paths=[
                     "styles.css"], verification_hint="Check the stylesheet")]
             return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
@@ -612,6 +611,33 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deferred["commit_sha"], self.git("rev-parse", "ms"))
         self.assertEqual(deferred["items"][0]["suggested_paths"], ["styles.css"])
         self.assertFalse(store.list_open_decisions("run"))
+
+        # Merged with parallel work, it is another candidate. One approval lets that one be reviewed from the start.
+        self.prepare(leaf=True)
+        self.case.engine.cfg.policies.auto_resolve_merge_conflicts = True
+        store = self.case.store
+        store.initialize_approval_policy("run", resolve_launch_policy("overnight", "final_gate_only", []))
+
+        def parallel(file, state):
+            other = self.case.repo / self.path
+            other.parent.mkdir(exist_ok=True)
+            other.write_text("parallel")
+            self.git("add", self.path)
+            self.git("commit", "-qm", "parallel")
+            self.case.start = self.git("rev-parse", "HEAD")
+            self.git("update-ref", "refs/heads/ms", self.case.start)
+            return reply(file, state)
+
+        def resolve(file, state):
+            file.write_text(self.right)
+            return CLIResult("ok", 0, "resolved", "", 0, [])
+
+        self.replies = [self.right, reply, parallel, resolve]
+        self.assertFalse(await self.case.engine._execute_task(**self.args))
+        decision, = store.list_open_decisions("run")
+        self.assertEqual(decision["decision_kind"], "merge_conflict")
+        store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        await self.execute([resolve, reply], True)
 
     async def test_conflict_is_reviewed_before_publication(self):
         from vibebaton.cli_runner import CLIResult
