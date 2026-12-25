@@ -1998,7 +1998,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         ? copy.m3.rollback.paused
         : lastSignOff?.runId === runId && lastSignOff.action === 'revise'
           ? copy.signOff.revisedDone
-          : copy.workbench.pausedBanner))
+          : decisionOpen || runDecisionOpen ? copy.errors.openDecision : copy.workbench.pausedBanner))
     : null;
 
   const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);

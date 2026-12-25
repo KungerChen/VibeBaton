@@ -1692,6 +1692,8 @@ describe('GuidedWorkbench live interactions', () => {
     api.controlRun = vi.fn().mockRejectedValue(new ApiError(409, 'Run r1 has open human decisions', { code: 'RUN_BUSY' }));
     await mount();
     const resume = () => find((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    const banner = (text: string) => elements(view).some((node) => node.type === 'span' && node.props.children === text);
+    expect(banner(MESSAGES.en.guided.errors.openDecision)).toBe(true);
     await act(async () => { (resume().props.onClick as () => void)(); });
     expect(find((node) => node.props.role === 'alert').props.children).toBe(MESSAGES.en.guided.errors.openDecision);
     const panel = find((node) => node.type === RunDecisionPanel);
@@ -1700,6 +1702,7 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { await (panel.props.onDecide as RunDecisionPanelProps['onDecide'])('r1', 'approve', '', options); });
     expect(api.resolveRun).toHaveBeenCalledWith('r1', { decision: 'approve', note: '', ...options });
     expect(elements(view).some((node) => node.type === RunDecisionPanel || node.props.role === 'alert')).toBe(false);
+    expect(banner(MESSAGES.en.guided.workbench.pausedBanner)).toBe(true);
     expect(resume().props.disabled).toBe(false);
   });
 
