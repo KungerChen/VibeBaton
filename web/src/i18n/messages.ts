@@ -317,10 +317,6 @@ function signOffDetailMessages(locale: Locale) {
     },
     dirtyWorktree: {
       title: text('Uncommitted changes in the project, nothing was merged', '工作区存在未提交改动，已中止合并'),
-      explain: text(
-        'Merging updates files in the project folder and could overwrite these changes, so nothing was touched. Stash them and merge (restore with one click afterwards), or commit or stash them yourself and click Approve & merge again.',
-        '工作区有未提交改动，为避免覆盖已中止合并。可先暂存并合并（事后可一键恢复），或手动处理后重试。',
-      ),
       modifiedTag: text('Modified', '已修改'),
       untrackedTag: text('New file', '新文件'),
       batonConfigTag: text('VibeBaton config', 'VibeBaton 配置'),
@@ -728,7 +724,7 @@ function recommendationMessages(locale: Locale) {
         '已保存阵容中的部分思考强度不受当前工具支持，已自动调整为兼容档位。',
       ),
       custom_lineup_kept: text('You changed the team yourself, so it is kept as it is.', '已保留手动调整的阵容配置。'),
-      project_roles_kept: text('Roles you changed in Settings use those models if their tool is ready.', '设置中改过的角色，工具可用时用设置里的模型。'),
+      project_roles_kept: text('Roles you changed in Settings use those models if the tool is ready and can do the work.', '设置中改过的角色，工具可用且能胜任时，用设置里的模型。'),
       eco_model_unavailable: text('No lighter model is ready, so the regular team is used.', '无就绪的轻量模型，已切换为常规阵容。'),
       provider_substituted: text('A tool that is not ready was replaced with a ready one.', '部分工具未就绪，已自动替换为可用工具。'),
       no_ready_provider: text(
@@ -942,6 +938,7 @@ function guidedM3Messages(locale: Locale) {
       retrySave: text('Retry saving', '重试保存'),
       unsavedDraft: text('This tab has unsaved blueprint edits for this project.', '此标签页保留了该项目尚未保存的蓝图编辑。'),
       restoreDraft: text('Restore blueprint draft', '恢复蓝图草稿'),
+      keptDraft: text('Your other plan is kept. Start a new session to go on with it.', '另一份计划已保留，开始新会话即可继续。'),
       reset: text('Start a new session', '开始新会话'),
       resetConfirm: text(
         'Discard the saved draft and start a new session? This does not stop an existing run.',
@@ -1780,22 +1777,26 @@ function decisionMessages(locale: Locale) {
       unknownTool: text('The provider', '该服务商'),
       login: (tool: string, command: string) => text(
         `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
-        `${tool} 登录已失效：请在终端运行 \`${command}\` 后点击「继续」`,
+        `${tool} 登录已失效：请在终端运行 \`${command}\`，再选「批准」`,
       ),
       apiKey: (tool: string, key: string) =>
-        text(`${tool} login has expired: check ${key}, then continue`, `${tool} 登录已失效：请检查 ${key} 后点击「继续」`),
-      relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录后点击「继续」`),
+        text(`${tool} login has expired: check ${key}, then continue`, `${tool} 登录已失效：请检查 ${key}，再选「批准」`),
+      relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录，再选「批准」`),
       stillNotReady: text('Still not signed in', '仍未登录'),
     },
     separationNotice: text(
       'No model meets the review separation rule. Writing and reviewing need different models.',
       '没有符合评审职责分离要求的模型，写代码和评审须由不同模型完成。',
     ),
+    fixBlockedNotice: text(
+      'Every model that may fix this milestone has already reviewed it. On the computer, choose another fix model for this milestone, then redo it.',
+      '能修复该里程碑的模型都已参与评审。请先在电脑上为该里程碑更换修复模型，再选「重做当前节点」。',
+    ),
     newReviewer: text('New review model', '新的评审模型'),
     gateEnvironmentError: {
       notice: (command: string, reason: string) => text(
         `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
-        `门禁命令 ${command} 启动失败（${reason}），请排除故障后点击「继续」。`,
+        `门禁命令 ${command} 启动失败（${reason}），请排除故障，再选「批准」。`,
       ),
     },
     /** The stop after planning that the launch option asks for; not an approval gate. */
@@ -1986,10 +1987,6 @@ function projectDefaultsMessages(locale: Locale) {
     model: text('Model', '模型'),
     effort: text('Effort', '思考强度'),
     effortDefault: text('Model default', '模型默认'),
-    rolesNote: text(
-      'Roles you change use these models at launch; the others get the team recommended for the project size and Automatic model choice. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
-      '改过的角色，启动时用这里的模型；没改过的，按项目规模和自动选模偏好推荐。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
-    ),
     policyHelp: text('Which checkpoints pause a run until you approve.', '配置运行中需暂停等待人工批准的关卡。'),
     customModelTag: text('Custom', '自定义'),
     save: text('Save role', '保存角色配置'),
@@ -3493,6 +3490,7 @@ function messages(locale: Locale) {
         emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
         requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
         subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
+        openDecision: text('Answer the open question first.', '还有待办没有答复，请先处理。'),
         remoteLaunchOff: text('This device cannot start runs. To allow it, turn on "Allow starting runs from mobile" in Settings on the computer.', '这台设备不能发起施工。需要的话，在电脑的设置里打开「允许手机发起施工」。'),
       },
       route: {

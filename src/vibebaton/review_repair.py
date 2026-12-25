@@ -539,6 +539,12 @@ class ReviewDispatch:
     gate_suite: GateSuite | None
 
 
+def passed_repair(state: NodeState, output: Candidate | None) -> bool:
+    """A repair that passed its own review may be merged with parallel work, which is then reviewed again."""
+    return any(a.effective_verdict == VerdictKind.PASS and a.review.request.candidate == output
+               for a in state.current_reviews)
+
+
 def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
     request = dispatch.request
     if any(a.review.request.review_id == request.review_id for a in state.reviews):
@@ -552,7 +558,8 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
             raise SchemaValidationError("Correction must preserve the original request and gate suite")
     if state.current_rounds:
         last = state.current_rounds[-1]
-        if last.billing_status == "charged" and last.output_candidate != request.candidate:
+        if (last.billing_status == "charged" and last.output_candidate != request.candidate
+                and not passed_repair(state, last.output_candidate)):
             raise SchemaValidationError("Review does not match repair output")
     history = state.superseded_candidates
     if request.candidate != state.candidate and state.candidate not in history:
@@ -589,6 +596,17 @@ def repair_trigger(state: NodeState) -> ReviewRequest | None:
     return None
 
 
+def unwritten_amendment(state: NodeState) -> bool:
+    """The last review asked to change the plan of this very commit, and no writer has come back from that since."""
+    if not state.reviews or state.pending or registered_dispatch(state):
+        return False
+    last = state.reviews[-1]
+    asked = last.review.request.candidate
+    return (last.effective_verdict == VerdictKind.PLAN_AMENDMENT and asked.candidate_sha == state.candidate.candidate_sha
+            and not any(r.output_candidate and (r.input_candidate == asked or r.input_candidate.cycle > asked.cycle)
+                        for r in state.rounds))
+
+
 def apply_round(state: NodeState, item: RepairRound) -> NodeState:
     """Register before dispatch, then seal or void the same round once."""
     charge = int(state.node.node_kind == "milestone" or item.trigger_review_id is not None)
@@ -604,7 +622,8 @@ def apply_round(state: NodeState, item: RepairRound) -> NodeState:
                 or (state.node.node_kind == "task" and request is None and
                     (state.unresolved or state.current_reviews or any(r.billing_status == "charged" for r in state.current_rounds)))
                 or item.trigger_review_id != trigger or (state.pending and state.pending.kind != "repair")
-                or item.issue_ids != tuple(i.id for i in state.unresolved)
+                # An ordinary milestone fix closes no issue. The next review decides on those still open.
+                or item.issue_ids != (tuple(i.id for i in state.unresolved) if request else ())
                 or item.billing_status != "charged" or item.output_candidate or item.void_reason
                 or item.attempts or item.receipt_key or item.changed_paths
                 or (charge and state.repairs_used >= state.repair_limit)):

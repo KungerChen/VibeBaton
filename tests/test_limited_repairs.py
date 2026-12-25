@@ -9,6 +9,7 @@ import unittest
 
 from tests import test_repair_review as reviews, test_run_recovery as recovery
 from tests.test_repair_scope import FILE
+from tests.test_run_recovery import answer
 from vibebaton.cli_runner import CLIResult
 from vibebaton.schemas import RunStatus
 
@@ -21,13 +22,6 @@ def limit_all(case, seconds=90_000):
         case.store.reset_provider_backoff(name)
         if seconds:
             case.store.trigger_provider_cooldown(name, [seconds], "limit", explicit_wait_sec=seconds)
-
-
-def answer(store, decision="approve"):
-    """Settle the only open question and return its text."""
-    item, = store.list_open_decisions("run")
-    store.resolve_decision("run", decision, decision_id=item["decision_id"])
-    return store.waiting_decision_payloads("run")[item["decision_id"]]["prompt"]
 
 
 class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
@@ -91,7 +85,7 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
     async def test_milestone_repair(self):
         for start, how in (("broken", "limited"), ("broken", "unfinished"), ("broken", "heal"), ("bad", "cooling"),
                            ("bad", "unfinished"), ("bad", "retried"), ("amend", "cooling"), ("amend", "limited"),
-                           ("deferred", "limited")):
+                           ("amend", "unfinished"), ("deferred", "limited")):
             with self.subTest(start=start, how=how):
                 loop = self.milestone("bad" if start == "bad" else "broken")
                 case, passed = loop.case, loop.pass_remaining

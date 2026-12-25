@@ -743,7 +743,19 @@ class StateStore:
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
 
+            self._fail_running_milestones(conn)
             self._publish_receipts(conn)
+
+    @staticmethod
+    def _fail_running_milestones(conn: sqlite3.Connection) -> None:
+        """A retry, a takeover and a repair look for the failed milestone of a failed run.
+
+        One with a recorded merge stays as it is. A plain retry settles that merge, a new cycle could not.
+        """
+        conn.execute("UPDATE milestones SET status='FAILED' WHERE status='RUNNING' "
+                     "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') "
+                     "AND (run_id, id) NOT IN (SELECT run_id, target_id FROM review_repair_state "
+                     "WHERE node_kind='milestone' AND json_extract(state_json, '$.merge_intent') IS NOT NULL)")
 
     def _publish_receipts(self, conn: sqlite3.Connection) -> None:
         """Publish each saved result, its limit decision and any diagnosis unlock atomically."""
@@ -1022,8 +1034,7 @@ class StateStore:
                 if node.node_kind == "milestone" and amendment != (payload.get("decision_kind") == "milestone_amendment"):
                     raise SchemaValidationError("Wrong milestone repair purpose")
                 if node.node_kind == "milestone" and amendment:
-                    if (state.unresolved
-                            or not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
+                    if (not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
                             or not self.read_approval(state.approval)):
                         raise SchemaValidationError("Missing milestone amendment approval")
                     if read_snapshot(conn, rid):
@@ -2147,6 +2158,11 @@ class StateStore:
                     run["status"] == RunStatus.PAUSED and not conn.execute(
                         "SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone())):
                 self._release_busy_tasks(conn, run_id, run, time.time())
+            if run and run["status"] == RunStatus.WAITING_HUMAN and conn.execute(
+                    "SELECT MIN(status != 'open') FROM run_decisions WHERE run_id = ?", (run_id,)).fetchone()[0]:
+                # All answered while this executor was leaving: it no longer goes on, and the answer started nobody else.
+                conn.execute("UPDATE runs SET status = ?, summary = ? WHERE id = ?",
+                             (RunStatus.PAUSED, "Answered while the engine was stopping", run_id))
             conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (run_id, token))
 
     def has_run_executor(self, run_id: str) -> bool:
@@ -2185,6 +2201,17 @@ class StateStore:
         with self._connect() as conn:
             return self._task_waiting(conn, run_id, task_id)
 
+    def _unanswered(self, conn: sqlite3.Connection, state: NodeState | None) -> Pending | None:
+        """The request a person has to answer before the node goes on. A retry or a handback of the node withdraws it."""
+        if (state and state.pending and state.pending.kind in ("amendment", "review_wait")
+                and not self._cycle_superseded(conn, state.candidate)):
+            return state.pending
+        return None
+
+    def unanswered_request(self, node: NodeKey) -> Pending | None:
+        with self._connect() as conn:
+            return self._unanswered(conn, self._repair_state(conn, node))
+
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._write_transaction() as conn:
@@ -2204,7 +2231,7 @@ class StateStore:
                 repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
                 if not resume_existing and (task["status"] != TaskStatus.PENDING or repair):
                     return False
-                if repair and repair.pending and repair.pending.kind not in ("repair", "review"):
+                if self._unanswered(conn, repair):
                     return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
@@ -2856,6 +2883,8 @@ class StateStore:
                     raise ActiveRunError(f"Run {run_id} still has an executor")
                 if row and status == RunStatus.SUPERSEDED:
                     raise ValueError(f"Run {run_id} cannot be superseded from {row['status']}")
+            if status == RunStatus.FAILED:
+                self._fail_running_milestones(conn)
 
     def pause_run(self, run_id: str, summary: str | None = None) -> None:
         """Pause a live run without reopening an approved, failed or superseded run."""
@@ -3535,16 +3564,19 @@ class StateStore:
             raise SchemaValidationError("Wrong merge target for this node")
 
     def _merge_inputs(self, conn: sqlite3.Connection, state: NodeState, path: MergePath,
-                      facts: ProgressFacts) -> str:
-        """Read the plan, obligations and outstanding work inside the write transaction."""
+                      facts: ProgressFacts, *, merged: bool = False) -> str:
+        """Read the plan, obligations and outstanding work inside the write transaction.
+
+        What Git has ``merged`` still has to be recorded when someone paused the run or retried the node meanwhile.
+        """
         node = state.node
         rid = node.run_id
         task = path == MergePath.TASK
         run = self._find_run_row(conn, rid)
-        # Only settle an admitted milestone writer on its internal branch.
-        settling = (run and path == MergePath.INTERNAL and run["status"] == RunStatus.PAUSED
+        # Otherwise only settle an admitted milestone writer on its internal branch.
+        settling = (run and (merged or path == MergePath.INTERNAL) and run["status"] == RunStatus.PAUSED
                     and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id=?", (rid,)).fetchone())
-        if (not run or run["archived_at"] is not None or self._cycle_superseded(conn, state.candidate)
+        if (not run or run["archived_at"] is not None or not merged and self._cycle_superseded(conn, state.candidate)
                 or not settling and run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
             raise SchemaValidationError("Run cannot advance")
@@ -3584,7 +3616,7 @@ class StateStore:
         from . import git_ops
 
         intent = state.merge_intent
-        if not intent or self._merge_inputs(conn, state, intent.path, facts) != mid:
+        if not intent or self._merge_inputs(conn, state, intent.path, facts, merged=True) != mid:
             raise SchemaValidationError("Invalid merge destination")
         rid = state.node.run_id
         self._require_merge_destination(conn, rid, mid, intent)
@@ -3653,9 +3685,13 @@ class StateStore:
             updated = prepare_merge(state, facts, intent)
             if lean:
                 # No repair ledger for ordinary unreviewed work. Keep its intent in the event log.
-                if conn.execute("SELECT 1 FROM events WHERE run_id=? AND task_id=? AND kind='task_merge_prepared'",
-                                (node.run_id, node.target_id)).fetchone():
-                    raise SchemaValidationError("Outstanding task merge intent")
+                from . import git_ops
+
+                repo = Path(self._find_run_row(conn, node.run_id)["repo_path"])
+                for row in conn.execute("SELECT payload_json FROM events WHERE run_id=? AND task_id=? "
+                                        "AND kind='task_merge_prepared'", (node.run_id, node.target_id)):
+                    if not git_ops.merge_pending(repo, decode_state(row[0]).merge_intent):
+                        raise SchemaValidationError("Outstanding task merge intent")
                 self._log_event_in_conn(conn, node.run_id, "task_merge_prepared", task_id=node.target_id,
                                         milestone_id=milestone_id, payload=asdict(updated))
                 return updated
@@ -3667,6 +3703,18 @@ class StateStore:
             self._log_event_in_conn(conn, node.run_id, "merge_intent", payload=asdict(intent),
                                     task_id=node.target_id if task else None, milestone_id=milestone_id)
             return updated
+
+    def drop_merge_intent(self, state: NodeState) -> NodeState:
+        """Forget a merge that never happened. An unreviewed task has no ledger: its next record replaces this one."""
+        node = state.node
+        dropped = replace(state, merge_intent=None, revision=state.revision + 1)
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) not in (None, state):
+                raise SchemaValidationError("Stale merge state")
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (dropped.revision, json.dumps(asdict(dropped)), node.run_id, node.node_kind, node.target_id))
+        return dropped
 
     def read_approval(self, binding: ApprovalBinding) -> ApprovalBinding | None:
         """Return only the current, purpose-bound authority. Retry is spent by the resume transaction."""
@@ -3816,7 +3864,7 @@ class StateStore:
         bound = dict(cycle=state.cycle, candidate_id=candidate.candidate_id, round=item.round)
         decision = scope = approval = None
         for event in reversed(events):
-            if event["milestone_id"] != node.target_id or event["task_id"] or event["id"] <= state.cycle:
+            if event["milestone_id"] != node.target_id or event["task_id"]:
                 continue
             data = json.loads(event["payload_json"])
             if decision and not scope and data.get("decision_kind") == decision:  # only unattended runs name it
@@ -3831,14 +3879,35 @@ class StateStore:
             elif decision == "milestone_amendment" and scope and data.get("decision_id") == scope:
                 if event["kind"] in ("human_decision", "auto_approved"):
                     expected = dict(decision="approve", purpose=ApprovalPurpose.SCOPE, decision_kind=decision,
-                                    candidate_sha=candidate.candidate_sha, candidate_id=candidate.candidate_id,
-                                    cycle=state.cycle, policy_version=self.get_decision_state(node.run_id)["policy_version"])
+                                    candidate_sha=candidate.candidate_sha)
                     if not expected.items() <= data.items():
                         break
                     approval = dict(decision="approve", note=data["note"].strip(), source=data["source"])
                 elif approval and event["kind"] == "waiting_human_decision":
                     return dict(approval, prior_reason=event["message"].strip()), ""
         raise SchemaValidationError("Missing registered milestone repair feedback")
+
+    def reopen_amendment(self, state: NodeState) -> NodeState:
+        """The plan change of the last review was never written. It is due again, and so is the last answer about it."""
+        node, revision, review = state.node, state.revision + 1, state.reviews[-1].review
+        with self._write_transaction() as conn:
+            if self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale milestone amendment")
+            row = conn.execute(  # the same words: an earlier review of this commit may have asked for something else
+                "SELECT decision_id, policy_version FROM run_decisions AS d WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+                "AND decision_kind='milestone_amendment' AND candidate_sha=? AND EXISTS (SELECT 1 FROM events WHERE run_id=d.run_id "
+                "AND kind='waiting_human_decision' AND message=? AND json_extract(payload_json,'$.decision_id')=d.decision_id) "
+                "ORDER BY d.rowid DESC LIMIT 1",
+                (node.run_id, node.target_id, state.candidate.candidate_sha, review.escalate_reason or review.summary)).fetchone()
+            due = replace(
+                state, revision=revision,
+                pending=Pending("amendment", replace(review.request, candidate=state.candidate)),
+                approval=row and ApprovalBinding(row["decision_id"], state.candidate, "milestone_amendment",
+                                                 ApprovalPurpose.SCOPE, row["policy_version"], revision))
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (revision, json.dumps(asdict(due)), node.run_id, node.node_kind, node.target_id))
+        return due
 
     def milestone_amendment(self, state: NodeState, prompt: str, *, changes_rfc: bool | None = None) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""
@@ -3851,12 +3920,20 @@ class StateStore:
                 raise SchemaValidationError("Stale milestone amendment")
             policy = self._latest_approval_policy_in_conn(conn, rid)
             previous = conn.execute("SELECT status FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
-            reason = None
+            reason = refused = None
+            asked = state.approval and state.approval.purpose == ApprovalPurpose.SCOPE and dict(  # the same question again
+                run_id=rid, decision_id=state.approval.decision_id)
+            if asked:  # the policy does not overrule a person
+                refused = conn.execute(
+                    "SELECT 1 FROM events WHERE run_id=:run_id AND kind='human_decision' AND "
+                    "json_extract(payload_json,'$.decision_id')=:decision_id AND "
+                    "json_extract(payload_json,'$.decision')='reject'", asked).fetchone()
             if read_snapshot(conn, rid):
                 reason = "plan_only" if changes_rfc is False else "rfc_change" if changes_rfc is True else "rfc_unknown"
+                reason = asked and self._opening_reason(conn, asked) or reason
             key = self._open_decision_in_conn(conn, rid, "milestone_amendment", mid, None,
                                              state.candidate.candidate_sha, prompt=prompt, reason=reason)
-            if (reason in ("rfc_change", "rfc_unknown") or not policy
+            if (refused or reason in ("rfc_change", "rfc_unknown") or not policy
                     or "milestone_amendment" in policy.policy.gates or state.unresolved
                     or state.repairs_used >= state.repair_limit or run["status"] == RunStatus.PAUSED):
                 return False
@@ -3956,7 +4033,8 @@ class StateStore:
                     "merge_conflict": ApprovalPurpose.CONFLICT, "milestone_signoff": ApprovalPurpose.MILESTONE,
                 }.get(kind)
                 if kind == "general" and (reason == "review_only" or (
-                        reason == rs.ERROR_UNSATISFIABLE and current.pending and current.pending.kind == "review")):
+                        reason == rs.ERROR_UNSATISFIABLE and current.pending
+                        and current.pending.kind in ("review", "review_wait"))):
                     purpose = ApprovalPurpose.REVIEW_RETRY
                 if (kind == "general" and reason == "auth_expired" and details and current.pending
                         and details.get("review_id") == current.pending.request.review_id):
@@ -5264,7 +5342,10 @@ class StateStore:
         payload: dict[str, Any] | None = None,
     ) -> int:
         if kind in ("task_passed", "milestone_fix_applied") and milestone_id:
-            StateStore._integrate_writer(conn, run_id, task_id, milestone_id, (payload or {}).get("commit_sha"))
+            data = payload or {}
+            sha, base = data.get("commit_sha"), data.get("merge_base_sha") or data.get("intent", {}).get("target_before")
+            if not base or sha != base:  # an empty merge brings in no writer
+                StateStore._integrate_writer(conn, run_id, task_id, milestone_id, sha)
         if kind == "role_invoked" and payload and payload.get("call_id") and read_snapshot(conn, run_id):
             # 同一进程释放运行锁后，诊断和追问仍可继续。每笔诊断独立持锁至结算。
             # 调度方用同一份调用身份写入完成回执，审核会逐项核对启动时的字段。

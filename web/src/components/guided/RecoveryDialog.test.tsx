@@ -24,7 +24,7 @@ async function mountDialog(remote = false, response = Response.json(plan), local
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
   const client = new BatonApiClient('', send, workspace);
   client.mode = 'local';
-  if (remote) client.remoteAuthInfo = { enabled: true, is_remote: true, allow_remote_finalize: false };
+  if (remote) client.remoteAuthInfo = { enabled: true, is_remote: true, allow_remote_finalize: false, allow_remote_launch: false };
   const close = () => root.render(null);
   const element = () => (
     <RecoveryDialog runId={plan.run_id} locale={locale} busy={false} client={client}

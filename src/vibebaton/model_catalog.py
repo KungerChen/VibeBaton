@@ -1945,7 +1945,7 @@ def parse_dsh_patch_efforts(text: str) -> dict[str, list[str]]:
         if line == "models:":
             models_indent, current = indent, None
             continue
-        match = re.match(r"^-\s+id:\s*['\"]?([\w.\-]+)['\"]?\s*$", line)
+        match = re.match(r"^-\s+id:\s*['\"]?([^\s'\"#]+)['\"]?\s*(?:#.*)?$", line)
         if match and models_indent is not None and indent >= models_indent:
             current, item_indent = match.group(1), indent
             found.setdefault(current, [])

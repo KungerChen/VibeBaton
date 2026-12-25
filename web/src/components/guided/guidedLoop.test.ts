@@ -227,6 +227,8 @@ function fakeServer(initial: GuidedSession) {
       const current = runs.get(id)!;
       current.run!.status = 'SUPERSEDED';
       saved = { ...saved, active_stage: 'blueprint', active_run_id: id };
+      const request = saved.brainstorm.guided_revision as string | undefined;
+      if (request) saved.brainstorm.guided_input = JSON.parse(request).requested_changes;
       return { ok: true as const, status: 'SUPERSEDED' as const, run_id: id, failed_tasks: [],
         last_errors: { T1: 'failed check' }, current_sha: String(current.run!.result_sha), run_summary: 'Failed' };
     }),
@@ -751,7 +753,7 @@ describe('mounted four-stage loop', () => {
       (propsOf(byClass('rfc-step__markdown')).onChange as (event: unknown) => void)({ currentTarget: { value: pasted } });
     });
     await wait();
-    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted);
+    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted, null, false);
     await launchAndConfirm();
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
     expect(server.saved().active_run_id).toBeNull();
@@ -792,7 +794,7 @@ describe('mounted four-stage loop', () => {
     }));
     const launch = byClass('action-dock__primary'); expect(propsOf(launch).disabled).toBe(false);
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('# Revised blueprint'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('# Revised blueprint')]);
     expect(server.calls.startRun).not.toHaveBeenCalled();
     expect(server.saved().active_run_id).toBe('run-2');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
@@ -814,7 +816,7 @@ describe('mounted four-stage loop', () => {
     await submitBlueprintMessage('Add coverage');
     expect(server.calls.brainstormChat.mock.calls.at(-1)?.[0]).not.toHaveProperty('failure_context');
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('Add coverage'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('Add coverage')]);
     const child = server.runs.get('run-2')!;
     expect(child.run).toMatchObject({ parent_run_id: 'run-1', start_sha: shaB, result_sha: shaC });
     child.run!.status = 'READY_FOR_FINAL_GATE';

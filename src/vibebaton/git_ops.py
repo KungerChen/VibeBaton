@@ -1740,15 +1740,30 @@ def _merge_receipt(intent: MergeIntent) -> str:
     return "refs/vibebaton/merges/" + hashlib.sha256(encoded).hexdigest()
 
 
+def merge_pending(repo: Path, intent: MergeIntent) -> bool:
+    """Git writes the receipt and the target together. Without a receipt the recorded merge has not happened."""
+    return _run_git(repo, ["show-ref", "--verify", "--quiet", _merge_receipt(intent)], check=False).returncode == 1
+
+
+def release_milestone_branch(repo: Path, branch: str) -> None:
+    """An engine that died during the final merge left its checkout on the milestone branch. Give it its own back."""
+    for record in _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0"):
+        root, *fields = record.split("\0")
+        checkout = Path(root.removeprefix("worktree "))
+        if f"branch refs/heads/{branch}" in fields and checkout.name.startswith("_ms_"):
+            if checkout.is_dir():
+                _run_git(checkout, ["switch", "--no-guess", f"baton/{checkout.parent.name}/ms-{checkout.name[4:]}"])
+            else:  # deleted by hand, but still listed
+                _run_git(repo, ["worktree", "prune"])
+
+
 def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool = False) -> MergeFacts | None:
     """None means still at the original target without a receipt. Ambiguity stops recovery."""
     _check_merge_refs(repo, intent.source_ref, intent.target_ref)
-    receipt = _merge_receipt(intent)
     target = resolve_ref_sha(repo, intent.target_ref)
-    recorded = _run_git(repo, ["show-ref", "--verify", "--quiet", receipt], check=False)
-    if recorded.returncode == 1 and target == intent.target_before:
+    if merge_pending(repo, intent) and target == intent.target_before:
         return None
-    result = resolve_ref_sha(repo, receipt)
+    result = resolve_ref_sha(repo, _merge_receipt(intent))
     tree = _run_git(repo, ["rev-parse", result + "^{tree}"]).stdout.strip()
     if allow_descendant and result != target:
         # Subsequent children and milestone repairs may advance this same target.
@@ -1826,15 +1841,19 @@ def merge_branch_into(
     if current_sym.returncode == 0 and current_sym.stdout.strip() == f"refs/heads/{target_branch}":
         raise GitError(f"Target branch '{target_branch}' is currently checked out in '{repo}'")
     worktree_root.mkdir(parents=True, exist_ok=True)
-    if merge_wt.exists():
-        remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+    while merge_wt.exists():
+        try:
+            remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+        except (GitError, OSError):  # something still holds this leftover folder, so this merge takes another one
+            merge_wt = merge_wt.with_name(merge_wt.name + "_")
 
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
     if isolate_at is not None and (not source_sha or base_head != isolate_at):
         raise GitError("Conflict target changed before isolation")
     if intent is not None and base_head != intent.target_before:
         raise GitError("Target changed after preview")
-    _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
+    # -ff: Git may still list a leftover folder that is gone.
+    _run_git(repo, ["worktree", "add", "-ff", "--detach", "--", str(merge_wt), base_head])
     try:
         merge_args = ["merge", "--squash"]
         if on_merge_failure is None or source_sha is not None:
@@ -2195,9 +2214,10 @@ def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
     """Return HEAD attachment so callers can catch branch switches at equal SHAs."""
     repair_checkout(repo)
     tree = _repair_tree(repo, candidate)
-    if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != tree
-            or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
-        raise GitError("Candidate changed in HEAD, index or worktree")
+    dirty = _repair_dirty(repo)
+    if dirty or _run_git(repo, ["write-tree"]).stdout.strip() != tree or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha:
+        raise GitError("Candidate changed in HEAD, index or worktree" + (
+            f": {', '.join(dirty[:5])}. Files that a build or a check writes belong in .gitignore." if dirty else ""))
     return _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
 
 
@@ -2409,9 +2429,9 @@ def _repair_dirty(repo: Path) -> list[str]:
     if modified:
         raise GitError(f"Modified repair presets: {sorted(modified)}")
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
-    dirty.update(p for p in _git_paths(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
-                 if p not in copies and not _is_preset_shared_path(p.rstrip("/"), mounted))
-    for path in _git_paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]):
+    # Builds and tests leave caches and ignored files behind. They are no part of a commit, unlike VibeBaton's own data.
+    untracked = ["ls-files", "--others", "--exclude-standard", "-z"]
+    for path in _git_paths(repo, untracked) + _git_paths(repo, [*untracked, "--ignored", "--", ":(icase).baton"]):
         if path in copies or _is_preset_shared_path(path.rstrip("/"), mounted):
             continue
         if path.casefold().split("/")[0] == ".baton" or not _is_ephemeral_artifact(path):

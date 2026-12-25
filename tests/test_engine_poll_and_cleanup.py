@@ -53,9 +53,9 @@ class EngineHarness(unittest.IsolatedAsyncioTestCase):
             "roles": {"bulk_worker": {"provider": "worker", "model": "flash@low"}},
         }), encoding="utf-8")
 
-    async def run_plan(self, task: TaskSpec) -> tuple[str, RunStatus]:
+    async def run_plan(self, *tasks: TaskSpec) -> tuple[str, RunStatus]:
         plan_path = self.repo / "plan.json"
-        plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Harness", tasks=[task])])
+        plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Harness", tasks=list(tasks))])
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
         # Both Git and delivery are mocked. Exercise the intended harness path without a real repository.
@@ -217,6 +217,22 @@ class TaskBranchSwitchTests(EngineHarness):
         self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.FAILED.value)
         self.cli.assert_awaited()
         self.git["merge_branch_into"].assert_not_called()
+
+
+class OpenQuestionTests(EngineHarness):
+    async def test_an_error_in_another_task_leaves_the_question_open(self) -> None:
+        async def execute(*, run_id: str, spec: TaskSpec, **_: object) -> bool:
+            if spec.id == "B":
+                raise OSError("disk full")
+            self.store.open_decision(run_id, "general", "M1", "A", None, prompt="Sign in")
+            return False
+
+        with patch.object(self.engine, "_execute_task", side_effect=execute):
+            run_id, status = await self.run_plan(TaskSpec("A", "Waits"), TaskSpec("B", "Fails"))
+        self.assertEqual(status, RunStatus.WAITING_HUMAN)
+        item, = self.store.list_open_decisions(run_id)
+        answered = self.store.resolve_decision(run_id, "approve", decision_id=item["decision_id"])
+        self.assertTrue(answered["should_start_daemon"])
 
 
 if __name__ == "__main__":

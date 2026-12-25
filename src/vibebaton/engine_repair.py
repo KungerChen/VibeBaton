@@ -218,9 +218,9 @@ class RepairMixin:
     ) -> dict[str, _engine.allocation.RepairAvailability]:
         statuses: dict[str, _engine.allocation.RepairAvailability] = {}
         for provider in {s.target.provider for s in seats if s.target.provider in cfg.providers}:
-            required = _engine.credentials.PROVIDER_KEY_MAP.get(provider, ())
+            required = _engine.credentials.provider_required_keys(provider) or ()
             keys = _engine.credentials.list_present_provider_keys(required, self.credentials_path) if required else ()
-            refs = _engine.credentials.read_dsh_credential_refs() if provider in _engine.credentials.DSH_CREDENTIAL_PROVIDERS else ()
+            refs = _engine.credentials.read_dsh_credential_refs() if _engine.credentials.is_dsh_credential_provider(provider) else ()
             ready = _engine.credentials.provider_keys_ready(provider, keys, refs, cfg.providers[provider].env)
             statuses[provider] = ("unavailable" if not ready or self._provider_is_billing_exhausted(provider) else
                                   "cooldown" if self.store.get_provider_cooldown(provider) > 0 else "ready")

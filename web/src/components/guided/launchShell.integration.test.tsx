@@ -218,16 +218,29 @@ test('配置抽屉保留输入和检查结果，切页后不重开', async () =>
   expect(primary()).toHaveLength(1);
 });
 
-test('tools checked from the launch page bring the team there up to date', async () => {
+test.each(['panel', 'refresh button'])('tools checked from the launch page (%s) bring the team there up to date', async (way) => {
   const { find, click, show, client, doc } = await mountShell();
   await show({ defaultsVersion: 1 });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   const asked = vi.mocked(client.recommendBlueprint).mock.calls.length;
-  await click(find('readiness-capsule__pill'));
-  const [done] = collectElements(doc.body, el => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.m3.readiness.done);
-  await click(done);
+  if (way === 'panel') {
+    await click(find('readiness-capsule__pill'));
+    const [done] = collectElements(doc.body, el => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.m3.readiness.done);
+    await click(done);
+  } else {
+    vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
+    await click(find('readiness-capsule__refresh'));
+  }
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(client.recommendBlueprint).toHaveBeenCalledTimes(asked + 1);
+});
+
+test('the note about a missing project config goes once Settings wrote one', async () => {
+  const { show, client, doc } = await mountShell({ ...repo, config_is_default: true });
+  expect(doc.body.textContent).toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
+  vi.mocked(client.getWorkspaceInfo).mockResolvedValue(repo);
+  await show({ defaultsVersion: 1 });
+  expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
 });
 
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {

@@ -13,6 +13,7 @@ from . import diagnosis, git_ops
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
+from .review_repair import NodeKey
 from .schemas import RunStatus, TaskStatus
 
 
@@ -74,6 +75,7 @@ def _linked_worktrees(repo: Path) -> dict[Path, list[str]]:
 
 
 _OWNER_MARKER = "vibebaton_owner"
+_RELEASED_MARKER = "vibebaton_released"
 
 
 def _worktree_git_dir(wt_path: Path) -> Path | None:
@@ -261,6 +263,10 @@ def prepare_takeover_worktree(
         events = store.get_events(run_id, limit=-1)
         prepared = _first_prepared(events, milestone_id)
         wt_path, fields, git_dir = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
+        # See release_takeover. The engine prepares a takeover after every failure, and must leave the next retry its branch.
+        if actor != "engine" and git_dir and (git_dir / _RELEASED_MARKER).exists() and "detached" in fields:
+            git_ops._run_git(wt_path, ["switch", "--no-guess", branch_name])
+            fields = _linked_worktrees(repo).get(wt_path)
         if fields is not None and f"branch {branch_ref}" not in fields:
             raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Takeover worktree is not on branch {branch_name!r}.")
         if fields is not None and wt_path.is_dir():
@@ -281,6 +287,7 @@ def prepare_takeover_worktree(
                         "HANDOFF_UNAVAILABLE", f"Takeover path '{wt_path}' already exists and is not empty.",
                     )
             try:
+                git_ops.release_milestone_branch(repo, branch_name)
                 git_ops.create_takeover_worktree(repo, wt_path, branch_name, **preset_kwargs)
             except git_ops.GitError:
                 wt_path, fields, _ = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
@@ -288,6 +295,10 @@ def prepare_takeover_worktree(
                     raise
         _write_worktree_owner(wt_path, run_id)
         if needs_checkout or prepared is None:
+            # A commit made here that a retry could not take in still belongs to this hand-back.
+            state = store._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
+            if state and _is_ancestor(repo, state.candidate.candidate_sha, head_sha):
+                head_sha = state.candidate.candidate_sha
             store._log_event_in_conn(
                 conn, run_id, "handoff_worktree_prepared", actor=actor, milestone_id=milestone_id,
                 message=f"Prepared takeover worktree for {milestone_id} at {wt_path}",
@@ -335,6 +346,8 @@ def _registered_takeovers(
         owner = _read_worktree_owner(path, git_dir)
         if owner is not None and owner != run["id"]:
             continue
+        if owner is None and git_dir and "detached" in fields and (git_dir / _RELEASED_MARKER).exists():
+            continue  # its files belong to a person, see release_takeover
         if owner is None and not has_own_prepare:
             with store._connect() as conn:
                 other_prepared = conn.execute(
@@ -396,6 +409,14 @@ def changed_files_between(repo: Path, baseline_sha: str, head_sha: str) -> tuple
         for part in proc.stdout.split("\0")
         if part
     )
+
+
+def release_takeover(repo: Path, wt_path: Path) -> None:
+    """Free the milestone branch and keep the folder. The run ignores it until someone switches it back to the branch."""
+    git_ops.require_repair_worktree(repo, wt_path)
+    git_ops._run_git(wt_path, ["update-ref", "--no-deref", "HEAD", "HEAD"])  # detach without a checkout
+    git_dir = _worktree_git_dir(wt_path)
+    (git_dir / _OWNER_MARKER).replace(git_dir / _RELEASED_MARKER)
 
 
 def _removable_takeovers(

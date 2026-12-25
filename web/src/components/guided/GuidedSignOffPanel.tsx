@@ -565,7 +565,10 @@ export function useGuidedSignOffView({
     && context?.status === 'READY_FOR_FINAL_GATE';
   const canApprove = ready && ((!checklist && !changed)
     || Boolean(candidate && /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(candidate) && (!changed || candidate !== rejected.sha)));
-  const canRevise = ready && Boolean(priorRfc?.trim() && onRequestRevision);
+  // A paired device that may not start runs has no use for the blueprint: its request goes on as it is written.
+  const wordsOnly = client?.remoteAuthInfo?.allow_remote_launch === false;
+  const revisable = Boolean((wordsOnly || priorRfc?.trim()) && onRequestRevision);
+  const canRevise = ready && revisable;
   // Reverting a revision changes the result commit without changing the run ID.
   const diffHead = context?.lineage.result_sha ?? null;
   const lineagePending = !context && lineageError !== runId;
@@ -1120,7 +1123,7 @@ export function useGuidedSignOffView({
   async function requestRevision() {
     const requested = note.trim();
     if (inFlight.current.has(runId) || !canRevise || (!requested && lineNotes.length === 0) || lineNotesTooLong
-      || !priorRfc || !onRequestRevision) return;
+      || !onRequestRevision) return;
     if (annotations.latestEdit()) {
       setUnsavedEditsBlock(true);
       return;
@@ -1129,11 +1132,12 @@ export function useGuidedSignOffView({
     // Compiled now: turning busy closes the notes until the request settles.
     const compiled = compileLineAnnotations(lineNotes, diffFileOrder);
     const revision: SignOffRevisionContext = {
-      runId, prior_rfc: priorRfc, requested_changes: requested || ONLY_LINE_ANNOTATIONS,
+      runId, prior_rfc: priorRfc ?? '', requested_changes: requested || ONLY_LINE_ANNOTATIONS,
       ...(compiled ? { line_annotations: compiled } : {}),
     };
     await operate(async () => {
-      const result = await onRequestRevision(revision);
+      const result = await (wordsOnly ? finalizer(runId, buildFinalizePayload('revise',
+        `${revision.requested_changes}\n\n${compiled}`)) : onRequestRevision(revision));
       if (currentRun.current !== runId) return;
       if (result.run_id !== runId || result.status !== 'SUPERSEDED') {
         setStaleRun({ runId, superseded: false });
@@ -1143,7 +1147,12 @@ export function useGuidedSignOffView({
       // The notes are in the session now; the draft has done its job.
       annotations.clear();
       setReviseOpen(false);
-    });
+      if (wordsOnly) onFinalized(result as FinalizeResult);
+    }, (failure) => showFailure(
+      wordsOnly && failure instanceof ApiError && failure.unattendedChange === 'UNATTENDED_PREVIEW_CHANGED'
+        ? new Error(locale === 'zh' ? '无人值守的运行要先确认上限，请在电脑上提修改意见。'
+          : 'The limits of an unattended run have to be confirmed first. Request changes on the computer.')
+        : failure));
   }
 
   async function rollback() {
@@ -1463,7 +1472,10 @@ export function useGuidedSignOffView({
                 ) : currentOutcome.kind === 'dirty_worktree' ? (
                   <>
                     <strong>{m3.signOff.dirtyWorktree.title}</strong>
-                    <p>{m3.signOff.dirtyWorktree.explain}</p>
+                    <p>
+                      {locale === 'zh' ? '工作区有未提交改动，为避免覆盖已中止合并。可先暂存并合并（事后可一键恢复），或手动处理后重试。'
+                        : 'Merging updates files in the project folder and could overwrite these changes, so nothing was touched. Stash them and merge (restore with one click afterwards), or commit or stash them yourself and click Approve & merge again.'}
+                    </p>
                     {dirtyEntries.length > 0 ? (
                       <ul className="guided-sign-off__dirty-list">
                         {shownDirtyEntries.map(({ path, status }) => (
@@ -1608,7 +1620,7 @@ export function useGuidedSignOffView({
                 autoFocus
                 onChange={(event) => setNote(event.currentTarget.value)}
               />
-              <p className="guided-sign-off__report-state">{copy.reviseHint}</p>
+              {!wordsOnly && <p className="guided-sign-off__report-state">{copy.reviseHint}</p>}
               {lineNotes.length > 0 ? (
                 <p className="guided-sign-off__report-state">{copy.diff.notesIncluded(lineNotes.length)}</p>
               ) : null}
@@ -1636,7 +1648,7 @@ export function useGuidedSignOffView({
                 disabled={!canRevise || (!note.trim() && lineNotes.length === 0) || lineNotesTooLong}
                 onClick={() => void requestRevision()}
               >
-                {copy.reviseSubmit}
+                {wordsOnly ? copy.revise : copy.reviseSubmit}
               </Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={closeRevise}>
                 {m3.rollback.cancel}
@@ -1686,7 +1698,7 @@ export function useGuidedSignOffView({
                 <span>{copy.diff.notesApproveHint}</span>
               </>
             ) : null}
-            {!isApproved && !isStale && !archived && (!onRequestRevision || !priorRfc?.trim()) ? (
+            {!isApproved && !isStale && !archived && !revisable ? (
               <span>
                 {locale === 'zh' ? '当前会话中无蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
               </span>

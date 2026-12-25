@@ -370,12 +370,13 @@ function typedWaitingEvent(snapshot: RunSnapshot, decision: OpenDecision): Recor
 /**
  * The open human decision of a WAITING_HUMAN run: the latest `waiting_human` attention event,
  * falling back to any task the backend marked WAITING_HUMAN. The resolve endpoint needs a task id,
- * so a decision without one returns null.
+ * so a decision without one returns null. A paused run can hold an open one too, and cannot resume before it is answered.
  */
 export function waitingDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): WaitingDecision | null {
   const run = snapshot?.run;
-  if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
+  if (!snapshot || !run) return null;
   const record = selected ?? preferredDecision(snapshot);
+  if (run.status !== 'WAITING_HUMAN' && !(record && run.status === 'PAUSED')) return null;
   if (record?.task_id === null) return null;
   const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
   const waitingTask = snapshot.tasks.find((task) => record ? task.id === record.task_id : task.status === 'WAITING_HUMAN');
@@ -416,8 +417,9 @@ export interface RunLevelDecision {
  */
 export function runLevelDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): RunLevelDecision | null {
   const run = snapshot?.run;
-  if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
+  if (!snapshot || !run) return null;
   const record = selected ?? preferredDecision(snapshot);
+  if (run.status !== 'WAITING_HUMAN' && !(record && run.status === 'PAUSED')) return null;
   if (record ? record.task_id !== null : waitingDecision(snapshot)) return null;
   const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
   const prompt = typeof run.human_prompt === 'string' ? run.human_prompt.trim() : '';
@@ -614,14 +616,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await (payload.unattended
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
-        { confirmation: payload.unattended.confirmation })
-      : payload.approval_policy !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
-      : payload.criterion_bindings !== undefined
-      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings)
-      : revisionClient.requestChanges(parentId, note));
+    // The parent's team stays, unless one from the Lab was taken for this revision.
+    const result = await revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
+      payload.unattended && { confirmation: payload.unattended.confirmation },
+      latest.workflow.lineup.remembered === false ? payload.lineup : undefined);
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }
@@ -1255,7 +1253,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [client, loadedWorkspace, shownStep]);
+  }, [client, loadedWorkspace, shownStep, defaultsVersion]);
 
   // A scan or folder read that came back clears an earlier failed check.
   useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
@@ -1592,6 +1590,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   function refreshShownRun(id: string) {
     const current = shownRun.current;
     if (id !== current.id) return;
+    setResumeError(null); // it can name a question that was just answered
     if (current.viewingOther) current.onSelectRun?.(id);
     else current.onFollowRun(id);
   }
@@ -1999,7 +1998,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         ? copy.m3.rollback.paused
         : lastSignOff?.runId === runId && lastSignOff.action === 'revise'
           ? copy.signOff.revisedDone
-          : copy.workbench.pausedBanner))
+          : decisionOpen || runDecisionOpen ? copy.errors.openDecision : copy.workbench.pausedBanner))
     : null;
 
   const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);
@@ -2156,10 +2155,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       }
       saveSession({ replan_pending: { [runId]: JSON.stringify({ run_id: runId, result: null }) },
         workflow: { guided_pending_launch: null, launch_request_id: null, guided_launch_parent: null },
-        // Blueprint shows the line notes under the overall note; the revision keeps them apart for its note.
+        // The server puts the request into the chat box when the run goes back.
         ...(revision ? { brainstorm: { guided_revision: JSON.stringify({ run_id: runId, ...revision }),
-          guided_input: revision.line_annotations
-            ? `${revision.requested_changes}\n\n${revision.line_annotations}` : revision.requested_changes,
           guided_draft_parent_run_id: null } } : {}) });
       const saved = await flushSession();
       if (saved.active_run_id !== runId) {
@@ -2178,13 +2175,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       onFollowRun(runId);
       return result;
     } catch (failure) {
-      if (isStaleRunError(failure)) {
-        setStaleRunId(runId);
-        setStopPending(false);
+      const replaced = isStaleRunError(failure);
+      if (replaced) setStaleRunId(runId);
+      else setStopError(localizeGuidedError(failure, locale));
+      if (replaced || (failure instanceof ApiError && failure.status === 403)) {
+        requested = false; // nothing was stopped
         saveSession({ replan_pending: { [runId]: null } });
         void flushSession().catch(() => {});
       }
-      else setStopError(localizeGuidedError(failure, locale));
       if (!requested) setStopPending(false);
       stopInFlight.current = false;
       setStopBusy(false);
@@ -2321,6 +2319,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       ) : null}
     </div>
   ) : null;
+
+  // On both pages: a send-back that failed or was refused brings Sign-Off back.
+  const stopFailure = !viewingOther && stopError ? <div className="guided-workbench__notice">
+    <span className="guided-workbench__error" role="alert">{stopError}</span>
+  </div> : null;
 
   const nodeHandoffs = (nodeId: string) => (
     <NodeHandoffs nodeId={nodeId} edges={relayView?.graph.edges ?? []} labelOf={nodeLabel} locale={locale}
@@ -2502,11 +2505,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => {
-              if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
+              if (setupReport) void setupReport.recheck().then((fresh) => {
+                setRecheckFailed(fresh === null);
+                if (fresh) setToolChecks((count) => count + 1);
+              });
               if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
                 void client.refreshQuotas().then(setHealthQuotas);
               }
             }} />
+          {session?.kept_draft ? copy.m3.session.keptDraft : null}
           {session ? (confirmReset ? <div role="group" data-confirm-open="true" aria-label={copy.m3.session.reset}>
             <span>{copy.m3.session.resetConfirm}</span>{' '}
             <button type="button" className="guided-workbench__button" disabled={resetBusy || childBusy || stopBusy || stopPending}
@@ -2774,7 +2781,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               </div>
             ) : null}
             {stopConfirmation}
-            {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
+            {stopFailure}
             {target?.status === 'stale' && !viewingOther && (
               <div className="guided-workbench__notice" role="status" data-decision-stale={target.reason}>
                 <span>
@@ -2919,6 +2926,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <div className="guided-workbench__stage" hidden={lookBackStep !== null}>
             {launchNotice}
             {archivedBanner}
+            {stopFailure}
             <div className="guided-workbench__panel">
               <Suspense fallback={<p role="status">{copy.relay.loadingRun(shortRunId(shownRunId))}</p>}>
                 <GuidedSignOffPanel
@@ -2970,7 +2978,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   gateLogLoader={loadGateLog}
                   onFinalized={(result) => {
                     setLastSignOff({ runId: shownRunId, action: result.action });
-                    refreshShownRun(shownRunId);
+                    if (result.revision_run_id) void followCurrentRun();
+                    else refreshShownRun(shownRunId);
                   }}
                 />
                 <LandingReady />

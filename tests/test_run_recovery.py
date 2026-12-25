@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_repair_milestones as milestones, test_repair_restart as restarts
 from tests.test_repair_scope import FILE
+from vibebaton import git_ops, handoff
 from vibebaton.cli_runner import CLIResult
 from vibebaton.quota_parser import parse_quota_signal
 from vibebaton.review_repair import registered_dispatch
@@ -36,9 +38,26 @@ def engine_exits(store):
     store.resume_run("run")
 
 
+def answer(store, decision="approve"):
+    """Settle the only open question and return its text."""
+    item, = store.list_open_decisions("run")
+    store.resolve_decision("run", decision, decision_id=item["decision_id"])
+    return store.waiting_decision_payloads("run")[item["decision_id"]]["prompt"]
+
+
 def fail_and_retry(store):
     store.update_run_status("run", RunStatus.FAILED)
     store.retry_failed_run("run", resume_message="go")
+
+
+def commit_on_milestone(case, git, path, text):
+    git("switch", "-q", "ms")
+    (case.repo / path).parent.mkdir(exist_ok=True)
+    (case.repo / path).write_text(text)
+    git("add", path)
+    git("commit", "-qm", "manual")
+    git("switch", "-q", "-")
+    return git("rev-parse", "ms")
 
 
 def hand_back(case, git, path, text):
@@ -46,13 +65,7 @@ def hand_back(case, git, path, text):
     case.store.update_milestone("run", "M1", TaskStatus.FAILED)
     case.store.update_run_status("run", RunStatus.FAILED)
     base = git("rev-parse", "ms")
-    git("switch", "-q", "ms")
-    (case.repo / path).parent.mkdir(exist_ok=True)
-    (case.repo / path).write_text(text)
-    git("add", path)
-    git("commit", "-qm", "manual")
-    head = git("rev-parse", "HEAD")
-    git("switch", "-q", "-")
+    head = commit_on_milestone(case, git, path, text)
     case.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=base, handoff_sha=head,
                                   changed_files=[path], resume_message="go")
     return head
@@ -123,6 +136,47 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
             raise stop
         return reviewer
 
+    async def test_a_mishap_after_a_new_login_does_not_strand_the_review(self):
+        def signed_out(*_):
+            return CLIResult("auth_failed", 1, "", "login required", 0, [])
+        for mishap, go_on in (("invalid", None), (signed_out, answer), (lambda *_: CRASHED, answer),
+                              (self.write_nothing(asyncio.CancelledError()), pause_and_resume),
+                              (self.write_nothing(Crash()), engine_exits)):
+            with self.subTest(mishap=mishap):
+                fx = self.task()
+                await fx.scheduled([fx.loop.right, signed_out], False)
+                answer(fx.store)
+                if go_on is answer:
+                    await fx.scheduled([mishap], False)
+                elif go_on:
+                    await self.stop_in(fx, mishap)
+                if go_on:
+                    go_on(fx.store)
+                await fx.scheduled(["PASS"] if go_on else [mishap, "PASS"])
+                fx.assert_merged_once()
+
+    async def test_a_scope_question_comes_back_until_it_is_answered(self):
+        def amend(file, state):
+            return CLIResult("ok", 0, json.dumps(dict(target_id="T1", candidate_id=state.candidate.candidate_id,
+                                                      verdict="PLAN_AMENDMENT", summary="Amend")), "", 0, [])
+
+        for left in (None, TaskStatus.PENDING, TaskStatus.FAILED):
+            with self.subTest(left=left):
+                fx = self.task()
+                await fx.scheduled([fx.loop.right, amend], False)
+                answer(fx.store, "reject")
+                if left:  # the approval of a plain question left PENDING, an error before the question FAILED
+                    fx.store.update_task("run", "T1", status=left)
+                    fail_and_retry(fx.store)
+                else:
+                    fx.store.resume_run("run")
+                if left != TaskStatus.FAILED:
+                    await fx.scheduled([], False)
+                    self.assertEqual(answer(fx.store), "Amend")
+                await fx.scheduled(["PASS"])
+                self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+                fx.assert_merged_once()
+
     async def test_retry_and_handback_replace_an_unfinished_review(self):
         for repaired, manual in ((False, False), (True, False), (False, True)):
             with self.subTest(repaired=repaired, manual=manual):
@@ -168,6 +222,49 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(done.unresolved)
                 self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
 
+    async def test_a_recorded_merge_that_never_happened_is_made_up_for(self):
+        for reviewed, go_on, moved in ((True, "continue", True), (True, "retry", False), (True, "hand back", False),
+                                       (False, "continue", False), (False, "retry", True), (False, "hand back", False)):
+            with self.subTest(reviewed=reviewed, go_on=go_on, moved=moved):
+                fx = self.task(reviewer="milestone_reviewer" if reviewed else None)
+                with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()):
+                    await self.stop_in(fx, fx.loop.right, *["PASS"] * reviewed)
+                if moved:  # another task was merged first
+                    fx.case.start = commit_on_milestone(fx.case, fx.loop.git, "other.txt", "parallel")
+                if go_on == "continue":
+                    engine_exits(fx.store)
+                else:
+                    fx.store.update_task("run", "T1", status=TaskStatus.FAILED)
+                    self.go_on(fx, go_on == "hand back")
+                await fx.scheduled(["PASS"] if reviewed and go_on != "continue" else [])
+                self.assertEqual(fx.purposes().count("task_execute"), 1)
+                self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+                if go_on != "hand back":
+                    fx.assert_merged_once()
+
+    async def test_a_merge_git_carried_out_is_recorded_after_all(self):
+        """The user pauses, or an error hits, in the seconds between the merge and its record."""
+        for reviewed in (True, False):
+            for mishap in ("pause", "error"):
+                with self.subTest(reviewed=reviewed, mishap=mishap):
+                    fx = self.task(reviewer="milestone_reviewer" if reviewed else None)
+
+                    def merge(*args, _real=git_ops.merge_branch_into, **kwargs):
+                        facts = _real(*args, **kwargs)
+                        if mishap == "error":
+                            raise git_ops.GitError("disk full")
+                        fx.store.pause_run("run")
+                        return facts
+                    token = fx.store.claim_run_execution("run")
+                    with patch("vibebaton.git_ops.merge_branch_into", merge):
+                        await fx.enter([fx.loop.right, *["PASS"] * reviewed], mishap == "pause")
+                    fx.store.release_run_execution("run", token)
+                    if mishap == "error":
+                        fail_and_retry(fx.store)
+                        await fx.scheduled([])
+                    self.assertEqual(fx.store.get_task("run", "T1")["status"], "PASSED")
+                    fx.assert_merged_once()
+
     async def test_paused_repair_continues_the_same_round(self):
         fx = self.task()
         await self.stop_in(fx, fx.loop.wrong, "MINOR_FIX", self.write_then(asyncio.CancelledError()))
@@ -177,6 +274,17 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(draft.read_text(), "half written")
         self.assertEqual((done.repairs_used, [a.attempt for a in done.rounds[0].attempts]), (1, [1, 2]))
         fx.assert_merged_once()
+
+    async def test_an_answer_in_the_last_moments_of_the_engine_leaves_a_run_to_resume(self):
+        fx = self.task()
+        token = fx.store.claim_run_execution("run")
+        await fx.scheduled([lambda *_: EXHAUSTED], False)
+        decision, = fx.store.list_open_decisions("run")
+        self.assertFalse(fx.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])["should_start_daemon"])
+        fx.store.release_run_execution("run", token)
+        self.assertEqual(fx.store.get_run("run")["status"], RunStatus.PAUSED)
+        fx.store.resume_run("run")
+        await fx.scheduled([fx.loop.right, "PASS"])
 
     async def test_restored_balance_is_tried_once_after_an_approval(self):
         fx = self.task()
@@ -244,9 +352,96 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         done = await self.finish()
         self.assertEqual((len(done.rounds), done.repairs_used), (1, 1))
 
+    async def ask_amendment(self, repaired):
+        """The review asks for a change of the plan, if ``repaired`` with B001 still open after its repair."""
+        loop = self.milestone()
+        loop.writes = ["fixed preset"] * repaired + ["amended preset"]
+        left = ["minor"] * repaired + ["amend", "pass"]
+
+        def respond(*args, **kw):
+            verdict = "write" if loop.case.events("role_invoked")[-1]["role"] == "critical_executor" else left.pop(0)
+            if verdict != "amend":
+                return (loop.pass_remaining if verdict == "pass" else loop.respond)(*args, **kw)
+            raw = dict(target_id="M1", candidate_id=self.store.get_repair_state(loop.node).candidate.candidate_id,
+                       verdict="PLAN_AMENDMENT", summary="Amend")
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+        loop.case.cli.side_effect = respond
+        await self.finish(False)
+
+    async def assert_amended(self, repaired):
+        done = await self.finish()
+        self.assertEqual(self.loop.git("show", "dev:" + FILE).strip(), "amended preset")
+        self.assertFalse(done.unresolved)
+        if repaired:  # the amendment closed nothing: its writer and the next review get the open issue too
+            prompt = self.loop.case.cli.call_args_list[-2].kwargs["prompt"]
+            self.assertTrue("Amend" in prompt and "Missing cross review" in prompt)
+            self.assertEqual(done.reviews[-1].review.request.required_issue_ids, ("milestone/M1/B001",))
+
+    def change_policy(self):
+        self.store.append_policy_baseline("run", ["milestone_amendment", "final_merge"], None, None)
+
+    async def test_an_amendment_without_a_valid_answer_is_asked_again(self):
+        def refused():
+            answer(self.store, "reject")
+            self.store.resume_run("run")
+
+        def refused_before_the_policy_was_relaxed():
+            refused()
+            self.store.append_policy_baseline("run", ["final_merge"], None, None)
+
+        def failed():  # where earlier versions ended after the resume
+            self.store.update_milestone("run", "M1", TaskStatus.RUNNING)
+            fail_and_retry(self.store)
+
+        def refused_and_failed():
+            answer(self.store, "reject")
+            failed()
+
+        def approved_under_an_older_policy():
+            answer(self.store)
+            self.change_policy()
+
+        def approved_another_request():
+            answer(self.store)
+            with self.store._connect() as conn:
+                conn.execute("UPDATE events SET message='Other change' WHERE kind='waiting_human_decision'")
+            failed()
+        for repaired, before in ((True, refused), (False, refused_before_the_policy_was_relaxed),
+                                 (False, refused_and_failed), (False, approved_under_an_older_policy),
+                                 (False, approved_another_request)):
+            with self.subTest(before=before.__name__):
+                await self.ask_amendment(repaired)
+                before()
+                await self.finish(False)
+                self.assertEqual(answer(self.store), "Amend")
+                await self.assert_amended(repaired)
+
+    async def test_an_approved_amendment_outlives_a_writer_cut_short(self):
+        signed_out = CLIResult("auth_failed", 1, "", "login required", 0, [])
+        for repaired, stop, go_on in ((True, EXHAUSTED, answer), (False, signed_out, answer),
+                                      (False, CRASHED, fail_and_retry), (False, Crash(), fail_and_retry)):
+            with self.subTest(stop=stop):
+                await self.ask_amendment(repaired)
+                answer(self.store)
+
+                def cut_short(reply, *args, **kw):
+                    if isinstance(stop, Crash):
+                        raise stop
+                    return stop
+                self.writer(cut_short)
+                if isinstance(stop, Crash):
+                    with self.assertRaises(Crash):
+                        await self.loop.execute()
+                await self.finish(False)
+                if stop is EXHAUSTED:
+                    self.change_policy()
+                go_on(self.store)
+                await self.assert_amended(repaired)
+
     async def test_retry_and_handback_give_up_on_a_milestone_repair_without_a_result(self):
-        for initial, manual in (("bad", False), ("broken", False), ("broken", True)):
-            with self.subTest(initial=initial, manual=manual):
+        for initial, manual, failed_on in (("bad", False, False), ("broken", False, False),
+                                           ("broken", True, False), ("broken", True, True)):
+            with self.subTest(initial=initial, manual=manual, failed_on=failed_on):
                 loop = self.milestone(initial)
                 if initial == "broken":
                     loop.case.cli.side_effect = lambda *a, **kw: (
@@ -259,7 +454,12 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await loop.execute()
                 before = await self.finish(False)
                 self.go_on(manual)
+                if failed_on:  # v1.4.0 failed on every hand-back here, and the user retries after the upgrade
+                    self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                    fail_and_retry(self.store)
                 done = await self.finish()
+                if manual:
+                    self.assertEqual(loop.git("show", "ms:" + FILE), "fixed by owner")
                 self.assertEqual((before.rounds[0].failure_key, done.rounds[0].failure_key), (None, "retried"))
                 self.assertFalse(done.unresolved)
 
@@ -302,6 +502,75 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((len(done.rounds), done.candidate.candidate_sha), (1, head))
                 self.assertIn("H2", {r.id for r in done.reviews[-1].review.request.evidence})
                 self.assertFalse(done.unresolved)
+
+    async def test_a_recorded_merge_that_never_happened_is_made_up_for(self):
+        for repair in (False, True):
+            for go_on in ("continue", "retry", "hand back"):
+                with self.subTest(repair=repair, go_on=go_on):
+                    loop = self.milestone()
+                    if repair:
+                        loop.writes *= 2  # a retry repairs again
+                        loop.case.cli.side_effect = lambda *a, **kw: (
+                            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                    with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
+                        await loop.execute()
+                    if not repair:  # a killed engine leaves its checkout on the milestone branch
+                        checkout, = loop.case.engine._worktree_root().glob("*/_ms_m1")
+                        loop.git("-C", str(checkout), "switch", "-q", "ms")
+                    calls = len(loop.calls)
+                    if go_on == "continue":
+                        engine_exits(self.store)
+                    else:
+                        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                        self.store.update_run_status("run", RunStatus.FAILED)
+                        if go_on == "hand back":
+                            taken = handoff.prepare_takeover_worktree(
+                                self.store, loop.case.repo, loop.case.engine.cfg, "run")
+                            loop.git("worktree", "remove", "--force", taken["worktree_path"])
+                        self.go_on(go_on == "hand back")
+                    done = await self.finish()
+                    self.assertFalse(done.unresolved)
+                    if go_on == "continue":  # only the review of a repair is still due
+                        self.assertEqual(loop.calls[calls:], ["review"] * repair)
+                        self.assertEqual(len(done.rounds), int(repair))
+
+    async def test_a_commit_in_the_takeover_folder_can_still_be_handed_back_after_a_retry(self):
+        loop = self.milestone("bad")
+        self.writer(lambda reply, *a, **kw: CRASHED)
+        await self.finish(False)
+        args = (self.store, loop.case.repo, loop.case.engine.cfg, "run")
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        first = handoff.prepare_takeover_worktree(*args, actor="human")
+        tree = Path(first["worktree_path"])
+        (tree / FILE).write_text("fixed by owner\n")
+        loop.git("-C", str(tree), "add", FILE)
+        loop.git("-C", str(tree), "commit", "-qm", "manual")
+        self.store.retry_failed_run("run", cfg=loop.case.engine.cfg, resume_message="go")
+        await self.finish(False)
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        handoff.prepare_takeover_worktree(*args)
+        again = handoff.prepare_takeover_worktree(*args, actor="human")
+        self.assertEqual((again["baseline_sha"], again["can_return"]), (first["baseline_sha"], True))
+        handoff.cleanup_takeover_worktrees(*args)
+        self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=again["baseline_sha"],
+                                      handoff_sha=again["head_sha"], changed_files=[FILE], resume_message="go")
+        done = await self.finish()
+        self.assertFalse(done.unresolved)
+        self.assertEqual(loop.git("show", "dev:" + FILE).strip(), "fixed by owner")
+
+    async def test_a_recorded_repair_merge_restores_a_deleted_checkout(self):
+        loop = self.milestone()
+        loop.case.cli.side_effect = lambda *a, **kw: (
+            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+        with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
+            await loop.execute()
+        checkout, = loop.case.engine._worktree_root().glob("*/_ms_m1")
+        shutil.rmtree(checkout)
+        engine_exits(self.store)
+        done = await self.finish()
+        self.assertFalse(done.unresolved)
 
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):

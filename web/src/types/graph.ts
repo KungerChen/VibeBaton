@@ -406,6 +406,7 @@ export interface RemoteAuthHealthInfo {
   enabled: boolean;
   is_remote: boolean;
   allow_remote_finalize: boolean;
+  allow_remote_launch: boolean;
 }
 
 export interface RemoteSessionEntry {

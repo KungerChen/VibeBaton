@@ -316,6 +316,15 @@ describe('GuidedDecisionModal', () => {
     });
   });
 
+  test('a milestone that no model may fix names the way out', async () => {
+    const decision: OpenDecision = {
+      ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable',
+      options: ['redo', 'abort'], blocked_reviewers: [],
+    };
+    await mount(decisionProps({ taskId: '', options: optionsFromEvent(decision), openDecisions: [decision] }));
+    expect(markup()).toContain(MESSAGES.en.guided.decision.fixBlockedNotice);
+  });
+
   test('renders highlighted question text and radio choice cards', async () => {
     await mount({
       open: true,
@@ -519,11 +528,11 @@ describe('GuidedDecisionModal', () => {
   test.each([
     ['en', AUTH_OPEN_DECISION, 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
     ['zh', { ...AUTH_OPEN_DECISION, provider: 'anthropic_http', login_cmd: null, api_key_env: 'ANTHROPIC_API_KEY' },
-      'Anthropic API 登录已失效：请检查 ANTHROPIC_API_KEY 后点击「继续」'],
+      'Anthropic API 登录已失效：请检查 ANTHROPIC_API_KEY，再选「批准」'],
     ['en', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
       'my_custom_cli login has expired: sign in again, then continue'],
     ['zh', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
-      'my_custom_cli 登录已失效：请重新登录后点击「继续」'],
+      'my_custom_cli 登录已失效：请重新登录，再选「批准」'],
   ] as const)('shows the sign-in notice of an auth-expired decision (%s)', async (locale, decision, notice) => {
     await mount(decisionProps({
       locale,
@@ -537,7 +546,7 @@ describe('GuidedDecisionModal', () => {
 
   test.each([
     ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障后点击「继续」。'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障，再选「批准」。'],
   ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
     await mount(decisionProps({
       locale,

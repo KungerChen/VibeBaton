@@ -24,7 +24,7 @@ import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
-  TaskDecisionPolicyEditor,
+  TaskDecisionPolicyEditor, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
@@ -219,9 +219,9 @@ describe('waitingDecision', () => {
     payload_json: JSON.stringify({ category: 'waiting_human' }),
   };
 
-  test('is null unless the run is WAITING_HUMAN', () => {
+  test.each(['RUNNING', 'PAUSED'])('is null for a %s run without an open decision', (status) => {
     expect(waitingDecision(null)).toBeNull();
-    expect(waitingDecision(snapshot({ id: 'r1', status: 'RUNNING' }, { events: [attention] }))).toBeNull();
+    expect(waitingDecision(snapshot({ id: 'r1', status }, { events: [attention] }))).toBeNull();
   });
 
   test('reads the task and question from the latest waiting_human event', () => {
@@ -239,11 +239,11 @@ describe('waitingDecision', () => {
     expect(waitingDecision(snapshot(run))).toBeNull();
   });
 
-  test('uses the exact typed blocker when an earlier amendment belongs to the same task', () => {
+  test.each(['WAITING_HUMAN', 'PAUSED'])('uses the exact typed blocker of a %s run when an earlier amendment belongs to the same task', (status) => {
     const record: OpenDecision = { decision_id: 'conflict', decision_kind: 'merge_conflict',
       task_id: 'M1-T1', milestone_id: 'M1', candidate_sha: 'candidate' };
     const decision = waitingDecision({
-      ...snapshot({ id: 'r1', status: 'WAITING_HUMAN' }, { events: [
+      ...snapshot({ id: 'r1', status }, { events: [
         { id: 5, kind: 'plan_amendment_requested', task_id: 'M1-T1' },
         { id: 6, kind: 'waiting_human_decision', task_id: 'M1-T1', message: 'Resolve the merge conflict', payload: record },
       ] }), open_decisions: [record],
@@ -812,7 +812,8 @@ describe('GuidedWorkbench live interactions', () => {
     { gates: undefined, hasWarnings: false },
     { gates: ['final_merge'] as const, hasWarnings: true },
     { gates: ['final_merge'] as const, hasWarnings: false, unattended: { confirmation: 'inherited' } },
-  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings, unattended }) => {
+    { gates: undefined, hasWarnings: false, fromLab: true },
+  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings, unattended, fromLab }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
     const toast = vi.fn();
     extra.onToast = toast;
@@ -827,6 +828,9 @@ describe('GuidedWorkbench live interactions', () => {
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
     stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}), unattended };
+    // The parent's team is the server's to keep. One taken for this revision has to be sent.
+    if (fromLab) stored.workflow.lineup.remembered = false;
+    const lineup = fromLab ? payload.lineup : undefined;
     const warning: RoleFallbackWarning = {
       code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
       reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
@@ -845,11 +849,10 @@ describe('GuidedWorkbench live interactions', () => {
     const result = await (launchProps.api as GuidedBrainstormApi).startRun(payload);
     expect(result).toEqual({ run_id: 'r2', ...warnings });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
-    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings,
-      ...(gates ? [gates] : []), ...(unattended ? [unattended] : []));
+    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, gates, unattended, lineup);
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates, unattended }),
+      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates, unattended, lineup }),
     });
     await act(async () => {
       (launchProps.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)(result.run_id, result.warnings);
@@ -1615,7 +1618,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each([
     ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障后点击「继续」。'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障，再选「批准」。'],
   ] as const)('a gate environment error decision names its command and reason in the banner (%s)', async (locale, notice) => {
     const environment: OpenDecision = {
       decision_id: 'env-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
@@ -1653,7 +1656,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
 
     const panel = find((node) => node.type === RunDecisionPanel);
-    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：请在终端运行 `codex login` 后点击「继续」');
+    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：请在终端运行 `codex login`，再选「批准」');
     const html = renderToStaticMarkup(createElement(RunDecisionPanel, panel.props as unknown as Parameters<typeof RunDecisionPanel>[0]));
     expect(html).toContain('登录已失效');
     expect(html).toContain('codex login');
@@ -1679,6 +1682,28 @@ describe('GuidedWorkbench live interactions', () => {
     await form.resolver!({ runId: 'r1', taskId: '', choice: 'waive_once', note: '', decisionId: 'blocked',
       expectedPolicyVersion: 0, idempotencyKey: 'k', autoApproveSameKind: false });
     expect(api.resolveRun).toHaveBeenCalledWith('r1', expect.objectContaining({ decision: 'waive_once', decision_id: 'blocked' }));
+  });
+
+  test('a paused run shows the question that keeps it from resuming, and answers it', async () => {
+    const again: OpenDecision = { decision_id: 'again', decision_kind: 'general', milestone_id: 'M1', task_id: null,
+      candidate_sha: 'sha', prompt: 'Review the same candidate again?' };
+    setup({ ...relaySnapshot({}, { id: 'r1', status: 'PAUSED' }), open_decisions: [again] } as RunSnapshot);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'approve', daemon_pid: null });
+    api.controlRun = vi.fn().mockRejectedValue(new ApiError(409, 'Run r1 has open human decisions', { code: 'RUN_BUSY' }));
+    await mount();
+    const resume = () => find((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    const banner = (text: string) => elements(view).some((node) => node.type === 'span' && node.props.children === text);
+    expect(banner(MESSAGES.en.guided.errors.openDecision)).toBe(true);
+    await act(async () => { (resume().props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert').props.children).toBe(MESSAGES.en.guided.errors.openDecision);
+    const panel = find((node) => node.type === RunDecisionPanel);
+    expect(panel.props).toMatchObject({ question: again.prompt, milestoneId: 'M1', decisionId: 'again', primary: true });
+    const options = { decision_id: 'again', expected_policy_version: 0, idempotency_key: 'k' };
+    await act(async () => { await (panel.props.onDecide as RunDecisionPanelProps['onDecide'])('r1', 'approve', '', options); });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', { decision: 'approve', note: '', ...options });
+    expect(elements(view).some((node) => node.type === RunDecisionPanel || node.props.role === 'alert')).toBe(false);
+    expect(banner(MESSAGES.en.guided.workbench.pausedBanner)).toBe(true);
+    expect(resume().props.disabled).toBe(false);
   });
 
   test('a blocked task offers what the server still takes, not what its opening event listed', async () => {
@@ -2861,15 +2886,48 @@ describe('GuidedWorkbench live interactions', () => {
     });
     expect(api.stopAndReplan).toHaveBeenCalledExactlyOnceWith('r1');
     const saved = stored.brainstorm as Record<string, unknown>;
-    if (notes) {
-      expect(JSON.parse(saved.guided_revision as string)).toEqual({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage', line_annotations: notes });
-      expect(saved.guided_input).toBe(`Add coverage\n\n${notes}`);
-    } else {
-      expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage' }));
-      expect(saved.guided_input).toBe('Add coverage');
-    }
+    expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
+      requested_changes: 'Add coverage', ...(notes ? { line_annotations: notes } : {}) }));
+    // The box can still hold a message for another plan. The server puts the request there once that plan is safe.
+    expect(saved).not.toHaveProperty('guided_input');
+  });
+
+  test('says that a plan the server set aside is kept', async () => {
+    setup(snapshot({ id: 'r1', status: 'RUNNING' }));
+    await mount();
+    const kept = () => Children.toArray(find((node) => String(node.props.className).includes('session-bar')).props.children as ReactNode)
+      .includes(MESSAGES.en.guided.m3.session.keptDraft);
+    expect(kept()).toBe(false);
+    unmountAll();
+    stored.kept_draft = stored.brainstorm;
+    await mount();
+    expect(kept()).toBe(true);
+  });
+
+  test('the page goes on with the run that a request in words has started', async () => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    api.getRun = vi.fn(async (id: string) => snapshot({ id, status: 'RUNNING' })) as never;
+    await mount();
+    stored.active_run_id = 'r2';
+    await act(async () => {
+      (find(isSignOffPanel).props.onFinalized as GuidedSignOffPanelProps['onFinalized'])({ ok: true, run_id: 'r1', action: 'revise',
+        status: 'SUPERSEDED', backup_tag: null, base_branch: 'main', base_head: null, revision_run_id: 'r2' });
+    });
+    expect(follow).toHaveBeenLastCalledWith('r2');
+  });
+
+  test('a stop the server refuses for this device leaves the run as it was', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    api.stopAndReplan = vi.fn().mockRejectedValue(new ApiError(403,
+      'Starting runs from a paired device is disabled in Desktop Settings.', { code: 'REMOTE_LAUNCH_DISABLED' }));
+    await mount();
+    await act(async () => { (find((node) => node.type === GuidedFailedBanner).props.onStopAndReplan as () => void)(); });
+    const confirm = find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary');
+    await act(async () => { (confirm.props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert' && node.props.children === MESSAGES.en.guided.errors.remoteLaunchOff)).toBeTruthy();
+    expect(elements(view).some((node) => node.props.children === 'Retry stop')).toBe(false);
+    expect(stored.replan_pending).toEqual({ r1: null });
   });
 
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
@@ -2940,6 +2998,7 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { read.reject(new Error('session read failed')); });
     await act(async () => {});
     expect(api.stopAndReplan).not.toHaveBeenCalled();
+    expect(find((node) => node.props.role === 'alert').props.children).toBe('session read failed');
     expect(signOffMounts).toBe(2);
     expect(viewer()?.props.canAnnotate).toBe(true);
     expect(viewer()?.props.annotations.annotations).toEqual(notes);
@@ -3227,7 +3286,7 @@ describe('startReplannedRevision with line notes', () => {
     const requestChanges = vi.fn(async () => ({ run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2' }));
     const client = { getGuidedSession: vi.fn(async () => structuredClone(session)), requestChanges } as unknown as BatonApiClient;
     await expect(startReplannedRevision(client, 'r1', payload)).resolves.toBe('r2');
-    expect(requestChanges).toHaveBeenCalledExactlyOnceWith('r1', expected);
+    expect(requestChanges.mock.calls.map((call: unknown[]) => call.slice(0, 2))).toEqual([['r1', expected]]);
   });
 
   test.each([

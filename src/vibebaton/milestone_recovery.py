@@ -6,6 +6,7 @@ import json
 import os
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Literal, TypedDict
@@ -204,12 +205,28 @@ async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
     try:
         await _repair(engine, state, job, events)
     except _RepairersLimited as exc:
-        # 目录由本次受理建立，里面只多了模型没写完的内容。批准后按普通重试重新返修这个里程碑。
-        handoff.cleanup_takeover_worktrees(store, engine.repo_path, engine.cfg, run_id, refuse_dirty=False)
+        # 批准后按普通重试重新返修这个里程碑，不再用接管目录。
         await engine._request_human_decision(
             run_id, mid, str(exc).removesuffix("未写完的修改留在原目录。"),
             candidate_sha=state.candidate.candidate_sha, reason="unfinished_write")
+        _leave_takeover(engine, run_id, mid, job)
         raise _ReviewWaiting from exc
+
+
+def _leave_takeover(engine: OrchestrationEngine, run_id: str, mid: str, job: dict) -> None:
+    """目录里只有模型没写完的内容就删除。有模型无权改的文件，或目录正被占用，就原样留下，只让出里程碑分支。"""
+    repo, root = engine.repo_path, Path(job["worktree"])
+    try:
+        others = set(git_ops.list_uncommitted_files(root)) - {b["path"] for b in job["bindings"]}
+        if not others:
+            return git_ops.remove_worktree(repo, root, force=True, worktree_settings=engine.cfg.worktree)
+        reason = "it also holds " + ", ".join(sorted(others))
+    except (git_ops.GitError, OSError) as exc:
+        reason = (str(exc).strip().splitlines() or [""])[0]
+    engine.store.log_event(run_id, "worktree_cleanup_warning", milestone_id=mid,
+                           message=f"Left takeover worktree {root} in place: {reason}")
+    with suppress(git_ops.GitError, OSError):
+        handoff.release_takeover(repo, root)
 
 
 async def _check(engine, state, job, root, candidate, *, reproduce=False):
@@ -317,6 +334,7 @@ def _return(engine, job, delta, receipt, actor, grants):
         sealed = store.commit_repair(node, completed, expected_revision=state.revision, operation_id=key,
                                      request_id=item.trigger_review_id, _conn=conn)
         _require(sealed and sealed.candidate == candidate, "无法封存修复提交。")
+        store._integrate_writer(conn, rid, None, mid, candidate.candidate_sha)
         store._log_event_in_conn(conn, rid, "milestone_recovery_verified", actor=actor, milestone_id=mid,
                                  payload=dict(plan_id=job["plan_id"], sha=candidate.candidate_sha,
                                               receipt=asdict(receipt), bindings=job["bindings"], evidence_key=key))

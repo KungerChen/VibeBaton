@@ -554,11 +554,16 @@ class ScopedEngineTests(EngineHarness):
 
     async def test_isolated_mutating_gate(self):
         self.start_run('python -c "open(\'unexpected\', \'w\').close()"')
-        with self.assertRaises(git_ops.GitError):
+        with self.assertRaisesRegex(git_ops.GitError, "unexpected.*gitignore"):
             await self.engine.validate_candidate(self.before, self.root)
         self.assertFalse((self.root / "unexpected").exists())
         self.assertEqual(len(self.events("gate_started")), 1)
         self.assertFalse(self.events("gate_receipt"))
+
+        (self.repo / ".git/info/exclude").write_text(".baton/\nunexpected\n")  # as a build does it
+        gates = await self.engine.validate_candidate(self.before, self.root)
+        self.assertEqual(gates.suite.receipt_ids, ("G1",))
+        self.assertFalse((self.root / "unexpected").exists())
 
     async def test_history_without_child_ledger(self):
         from vibebaton.config import build_model_catalog

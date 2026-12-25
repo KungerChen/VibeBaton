@@ -118,11 +118,12 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
+from .model_speed import split_speed
 from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import (
-    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
+    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes, split_note, with_request,
 )
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -130,9 +131,10 @@ from .schemas import (
 from . import review_repair as rr
 from . import review_separation as rs
 from .workflow_recommend import (
-    SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
-    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
-    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
+    SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _lineup_valid,
+    _ready_providers, build_readiness_snapshot, can_do_role, describe_unready_provider, estimate_project_size,
+    evaluate_role_readiness, normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision,
+    role_defaults, validate_launch_selection,
 )
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
@@ -424,6 +426,19 @@ def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | Non
     saved = session["workflow"]["lineup"]
     edited = saved.get("customized") is True and not saved.get("remembered")
     return (None if edited else _setup_lineup(session)) or (saved if saved["roles"] else None)
+
+
+def _standing_lineup(session: dict[str, Any], readiness: ReadinessSnapshot) -> dict[str, Any] | None:
+    """The recommended team this blueprint has already, unless role settings, the budget or its own tools ask for another."""
+    saved = session["workflow"]["lineup"]
+    laid = _json_object(session["workflow"].get("guided_settings_roles"))
+    chosen, specs = readiness.chosen_roles, saved["model_overrides"]
+    if (session["active_stage"] in ("build", "signoff")  # that team belongs to a run
+            or any(specs.get(role) != spec for role, spec in chosen.items())
+            or any(specs.get(role) in _json_object(own) for role, own in laid.items() if role not in chosen)
+            or saved.get("remembered") or saved.get("budget") != readiness.budget_profile or not _lineup_valid(saved, readiness)):
+        return None
+    return saved
 
 
 _LINEUP_PROFILES_LOCK = threading.Lock()
@@ -982,7 +997,8 @@ def _save_guided_session(repo: Path, session: dict[str, Any]) -> None:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
 
 
-def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "") -> None:
+def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "",
+                          never_started: Callable[[dict[str, Any]], bool] = lambda draft: False) -> None:
     with _session_lock(repo):
         session = _load_guided_session(repo)
         if session["active_run_id"] != run_id:
@@ -990,14 +1006,24 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         draft = session["brainstorm"]
         held = draft["latest_rfc_draft"].strip()
         # A repeated call must not undo what was written at the blueprint stage since.
-        returning = stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held)
-        if returning and recovered_rfc.strip() != held:
-            draft["latest_rfc_draft"] = recovered_rfc
+        if stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held):
             revision = _json_object(draft.get("guided_revision"))
+            if never_started(draft):  # a plan for something else; the next new session goes on with it
+                session["kept_draft"] = draft
+                draft = session["brainstorm"] = {**guided_session.default_session()["brainstorm"],
+                                                 "selected_l0_model": draft["selected_l0_model"]}
+                held = ""
+            if recovered_rfc.strip() != held:
+                draft["latest_rfc_draft"] = recovered_rfc
+            words = ""
             if revision.get("run_id") == run_id:  # the page saved the older draft with the request
-                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": recovered_rfc}, ensure_ascii=False)
-        if returning and draft.get("guided_pasted_rfc"):  # can be older than a blueprint written in the chat
-            draft["guided_pasted_rfc"] = draft["latest_rfc_draft"]
+                words = str(revision.get("requested_changes") or "")
+                draft["guided_revision"] = json.dumps(
+                    {**revision, "prior_rfc": draft["latest_rfc_draft"], "in_editor": True}, ensure_ascii=False)
+                draft["guided_input"] = f"{words}\n\n{revision.get('line_annotations') or ''}".strip()
+            if words or draft.get("guided_pasted_rfc"):
+                # The editor may hold an older text than the chat, and no model writes the request into it.
+                draft["guided_pasted_rfc"] = with_request(draft["latest_rfc_draft"], words)
         session["active_stage"] = stage
         session["open_human_gate"] = None
         session["open_drawer"] = None
@@ -3058,7 +3084,7 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
     effective_provider = updates.get("provider", config.roles[role].provider)
     updates["model"] = model.strip()
     # A role put back to its default keeps the shipped text: that is how it follows the recommendation again.
-    if f"{effective_provider}:{model.strip()}" != SHIPPED_ROLE_SPECS.get(role, ("",))[0]:
+    if f"{effective_provider}:{model.strip()}" not in SHIPPED_ROLE_SPECS.get(role, ()):
         catalog = _catalog_models(server) or model_catalog.BUNDLED_MODELS
         updates["model"] = model_catalog.normalize_spec_string(
             model.strip(), catalog, default_provider=effective_provider,
@@ -4295,6 +4321,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "enabled": self.server.remote_auth.is_enabled(),
                 "is_remote": True,
                 "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize,
+                "allow_remote_launch": self.server.remote_auth.allow_remote_launch,
             }
         self._send_json(200, payload, extra_headers=headers)
 
@@ -4613,7 +4640,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 legacy = False  # Hot reload may still be serving the previous valid config.
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
-                       role_defaults={name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
+                       role_defaults=role_defaults(config),
+                       role_providers={role: [name for name in config.providers if can_do_role(config, role, name)]
+                                       for role in config.roles},
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
         if hasattr(config.policies, "review_separation"):
             payload["policies"].update(review_separation=config.policies.review_separation,
@@ -5403,7 +5432,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             # What this project's settings chose stays here: the remembered team serves every project.
             laid = {} if profile_id else _load_guided_session(self.server.repo_path)["workflow"].get("guided_settings_roles")
             for role, specs in _json_object(laid).items():
-                if own := _json_object(specs).get(model_overrides.get(role)):
+                plain = {split_speed(spec)[0]: own for spec, own in _json_object(specs).items()}
+                if own := plain.get(split_speed(model_overrides.get(role, ""))[0]):  # with or without Fast
                     roles[role], model_overrides[role] = own.partition(":")[0], own
             result = _save_last_used_lineup(
                 path, roles, model_overrides, profile_id, profile_name,
@@ -5600,6 +5630,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 or not session["brainstorm"]["latest_rfc_draft"].strip()
             ):
                 raise _BadRequest("Reset the session to discard a protected online draft")
+            team = session["workflow"]["lineup"]
+            if ("lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
+                    and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
+                team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
             _save_guided_session(repo, session)
             session = _load_guided_session(repo)
         self._send_json(200, {"session": session})
@@ -5607,7 +5641,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_guided_session_reset(self) -> None:
         payload = self._read_json_body(optional=True)
         with self._guided_session_write(payload, operation="reset") as repo:
-            session = guided_session.default_session()
+            old, session = guided_session.load_session(repo), guided_session.default_session()
+            # A plan the page could not show while a run revised from the phone took its place.
+            hidden = old["active_stage"] in ("build", "signoff") and self._never_started(old["brainstorm"])
+            session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
             _save_guided_session(repo, session)
             key = repo.resolve()
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
@@ -5865,20 +5902,22 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     previous = _recommendation_base_lineup(session)
             result["recommendation"] = self._blueprint_recommendation(
                 repo, readiness, result.get("rfc_markdown", ""), result.get("guide", {}).get("size"),
-                previous, session["brainstorm"].get("selected_l0_model"),
+                previous, session,
             )
         self._send_json(200, result)
 
     def _blueprint_recommendation(self, repo: Path, readiness: ReadinessSnapshot, rfc_markdown: str, size: object,
-                                  previous: dict[str, Any] | None, selected_l0: object) -> dict[str, Any]:
+                                  previous: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
         """The recommendation for a ready blueprint; the chat and the pasted-RFC lane share it."""
+        if session["active_run_id"] in _json_object(session["brainstorm"].get("replan_contexts")):
+            readiness = replace(readiness, chosen_roles={})  # A revision keeps its parent's team.
         basis = "model"
         if size not in ("small", "medium", "large"):
             size = estimate_project_size(rfc_markdown, repo_is_empty=_repo_is_empty(repo))
             basis = "estimated"
         recommendation = _with_l0_choice(asdict(recommend_workflow(
             size, readiness, previous_lineup=previous, size_basis=basis,
-        )), selected_l0, readiness)
+        )), session["brainstorm"].get("selected_l0_model"), readiness)
         if readiness.chosen_roles and (lineup := recommendation["lineup"]):
             # Keep what the settings replaced. The page may launch this team after they have changed again.
             own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
@@ -5904,10 +5943,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
+        base, keep = _recommendation_base_lineup(session), payload.get("keep_team") is True
+        standing = _standing_lineup(session, readiness) if keep else None
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, size, _recommendation_base_lineup(session),
-            session["brainstorm"].get("selected_l0_model"),
+            repo, readiness, markdown, size, standing or base, session,
         )
+        if standing:  # A new size alone does not change it.
+            recommendation["lineup"] = {**standing, "size": recommendation["size"]}
+        elif keep and recommendation["lineup"] and not _lineup_valid(base, readiness):
+            recommendation["lineup"]["remembered"] = True  # It stands in while a tool is out; the next check starts over.
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
     def _post_guided_propose_bindings(self) -> None:
@@ -5963,6 +6007,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_brainstorm_confirm(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        if self._refuse_remote_launch():
+            return
         try:
             result = confirm_blueprint(self.server.repo_path, markdown)
         except ValueError as exc:
@@ -6631,10 +6677,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return None
         return body["daemon_pid"]
 
-    def _refuse_remote_launch(self) -> bool:
+    def _refuse_remote_launch(self, replanned: str = "") -> bool:
         """The checks a spec names run on this computer, so a device that may send one can run commands here."""
         if not self._remote_auth_required() or self.server.remote_auth.allow_remote_launch:
             return False
+        if replanned:  # a page of v1.4.0 noted this in the session first, and every page would go on waiting for it
+            with _session_lock(repo := self.server.repo_path):
+                session = _load_guided_session(repo)
+                if isinstance(notes := session.get("replan_pending"), dict) and notes.pop(replanned, None):
+                    _save_guided_session(repo, session)
         self._send_json(403, {
             "error": "Starting runs from a paired device is disabled in Desktop Settings.",
             "code": "REMOTE_LAUNCH_DISABLED",
@@ -6937,30 +6988,41 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     text = None
         return (text or "").replace("\r\n", "\n")
 
-    def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
-        """All a run was held to, as the draft of its next blueprint.
+    def _never_started(self, draft: Mapping[str, Any]) -> bool:
+        """No run was started with what the user wrote here, so it is kept nowhere else."""
+        lane = ["guided_pasted_rfc"] if draft.get("guided_entry") == "paste" else []
+        texts = (str(draft.get(key) or "") for key in (*lane, "latest_rfc_draft", "guided_pasted_rfc", "guided_input"))
+        text = next((text.strip() for text in texts if text.strip()), "").replace("\r\n", "\n")
+        return bool(text) and not any(text in self._run_rfc_text(run["id"]) for run in self.server.store.list_runs(-1))
 
-        What was asked for in words stays below the spec. A revised blueprint replaced everything before it, and its
-        model wrote the request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
+    def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
+        """All a run was held to, as the draft of its next blueprint: the text it ran with.
+
+        v1.4.0 put the spec before it, what was asked for and a revised blueprint into that text. What was asked for in
+        words then stays below the spec. A revised blueprint replaced everything before it, and its model wrote the
+        request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
         """
+        held = self._run_rfc_text(run_id)
+        if held and "\n\n## Requested changes\n\n" not in held:
+            return held
         store = self.server.store
         parent = (store.get_run(run_id) or {}).get("parent_run_id")
         note = next((event["message"] for event in (store.get_events(parent, limit=-1) if parent else ())
                      if event["kind"] == "revision_requested"
                      and _json_object(event["payload_json"]).get("revision_run_id") == run_id), None)
         if note is None:
-            return self._run_rfc_text(run_id)
+            return held
         words, blueprint = split_note(note)
         if blueprint and not pasted:
-            words = "".join(words.partition("## Line annotations")[1:])
+            words = line_notes(words)
         spec = blueprint or self._recover_run_rfc_text(parent, pasted)
-        return with_request(spec, words) if spec.strip() else self._run_rfc_text(run_id)
+        return with_request(spec, words) if spec.strip() else held
 
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
         recovered_rfc = self._recover_run_rfc_text(
             run_id, _load_guided_session(repo)["brainstorm"].get("guided_entry") == "paste") if stage == "blueprint" else ""
-        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc)
+        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc, never_started=self._never_started)
 
     def _existing_launch(self, request_id: str, deterministic_id: str) -> dict[str, Any] | None:
         store = self.server.store
@@ -7630,9 +7692,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
-                         approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
+                         approval_policy: ApprovalPolicy | None = None, unattended: object = None,
+                         team: dict[str, Any] | None = None) -> None:
         words, blueprint = split_note(note)
-        if blueprint and self._refuse_remote_launch():
+        if (blueprint or team) and self._refuse_remote_launch():
             return
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
@@ -7671,12 +7734,26 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             original = source.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
-        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
+        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice. It also
+        # replaces the words it was written from, which it may have moved on from. Only v1.4.0 left them out of the editor.
+        draft = _load_guided_session(repo)["brainstorm"]
+        waiting = _json_object(draft.get("guided_revision"))
+        if blueprint and not (blueprint.strip() == original.strip() and not waiting.get("in_editor")):
+            words = line_notes(words).strip()
+            if (words and waiting.get("run_id") == run_id and draft.get("guided_entry") != "paste" and draft["messages"]
+                    and not any(words in turn["content"] for turn in draft["messages"])):
+                words = ""  # changed or removed in the chat box, so the blueprint has the last word here too
         combined_rfc = with_request(blueprint or original, words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
         choices = self._launch_choices(run)
+        if team:
+            metered = _blocked_subscription_providers(team, self.server.loader.current)
+            if metered and choices.get("subscription_only"):
+                raise _LineageError("LAUNCH_PREFLIGHT", f"This run uses confirmed subscriptions only, not {', '.join(metered)}")
+            # The team only: the size decides about planning, and that stays the parent's.
+            choices = {**choices, "lineup": {**team, "size": _json_object(choices.get("lineup")).get("size")}}
         lineup, managed, preset, lean_flow = self._run_selection(run, choices)
         unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
         panel = choices.get("panel")
@@ -7693,6 +7770,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        if team:  # the parent's rule was checked against the parent's team
+            readiness = self._launch_readiness
+            selection["_review_separation_snapshot"] = (
+                store.load_review_separation_snapshot(run_id)[0],
+                rs.launch_activation(self.server.loader.current, team["model_overrides"], _ready_providers(readiness),
+                                     readiness.catalog or (), bool(choices.get("subscription_only"))))
         if "review_separation" in choices:
             selection["review_separation"] = choices["review_separation"]
         if store.unattended_snapshot(run_id):
@@ -7791,7 +7874,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         approval_policy = self._launch_approval_policy(run["mode"], payload) if "approval_policy" in payload else None
         self._request_changes(run, note, allow_stopped=True, unattended=payload.get("unattended"),
                               raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS),
-                              approval_policy=approval_policy)
+                              approval_policy=approval_policy,
+                              team=self._structured_lineup(payload["lineup"]) if "lineup" in payload else None)
 
     def _post_workspace_stash_restore(self) -> None:
         payload = self._read_json_body()
@@ -8274,6 +8358,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
+        if self._refuse_remote_launch(run_id):  # it would give the run up and could not start the next one
+            return
         self.server._ensure_no_local_background_approval(run_id)
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)

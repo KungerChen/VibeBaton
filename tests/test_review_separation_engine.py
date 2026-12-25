@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from tests import test_node_models_engine as nodes, test_repair_engine as repair
+from tests import test_node_models_engine as nodes, test_repair_engine as repair, test_repair_recovery as recovery
 from tests.test_repair_routing import BACKUP, EXPERT
 from vibebaton import review_separation as rs
 from vibebaton.cli_runner import CLIResult
@@ -153,6 +153,18 @@ class DispatchTests(nodes.NodeModelEngineCase):
         self.assertIn(rs.WriterRecord("milestone", "M1", "fixer", "round0_repair", True),
                       self.store.writer_ledger(self.run_id).records)
 
+    async def test_an_empty_merge_brings_in_no_writer(self):
+        freeze(self.store, self.run_id)
+        for kind, scope, node, key, base in (
+                ("task_passed", "task", "M1-T1", "author", dict(merge_base_sha="before")),
+                ("milestone_fix_applied", "milestone", "M1", "second", dict(intent=dict(target_before="before")))):
+            last = self.store.writer_ledger(self.run_id).last_integrated_writer("M1")
+            self.engine._record_candidate_writer(self.run_id, scope, node, key, "execute", False)
+            for sha, writer in (("before", last), ("after", key)):
+                self.store.log_event(self.run_id, kind, task_id=node if scope == "task" else None, milestone_id="M1",
+                                     payload=dict(base, commit_sha=sha))
+                self.assertEqual(self.store.writer_ledger(self.run_id).last_integrated_writer("M1"), writer)
+
     async def test_execution_and_repair_are_integrated(self):
         freeze(self.store, self.run_id)
         self.configure_engine(max_review_rejects=1)
@@ -213,8 +225,17 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
         await fixture.execute([fixture.right, "PASS"], True)
         self.assertEqual(fixture.calls, ["task_execute", "task_execute", "task_review"])
 
-    async def test_abort_does_not_reopen_review(self):
-        _, store, _ = await self.blocked_candidate()
+    async def test_abort_reopens_the_question_only_on_retry(self):
+        fixture, store, _ = await self.blocked_candidate()
         store.resolve_decision("run", "abort")
         self.assertEqual(store.get_run("run")["status"], RunStatus.FAILED)
         self.assertFalse(store.list_open_decisions("run"))
+        store.retry_failed_run("run", resume_message="go")
+        fx = recovery.UnifiedTaskRecoveryTests()
+        fx.loop, fx.case, fx.store, fx.node = fixture, fixture.case, store, fixture.node
+        await fx.scheduled([], False)
+        waiting, = store.list_open_decisions("run")
+        self.assertEqual(fixture.case.events(rs.ERROR_UNSATISFIABLE)[-1]["options"], rs.OPTIONS)
+        store.resolve_decision("run", "waive_once", decision_id=waiting["decision_id"], source="human")
+        await fx.scheduled(["PASS"])
+        self.assertEqual(fixture.calls, ["task_execute", "task_review"])

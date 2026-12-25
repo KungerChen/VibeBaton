@@ -255,7 +255,14 @@ def make_candidate_predicate(
     scope: Scope, target_id: str, purpose: ReviewPurpose | WriterPurpose,
     models: Models = model_catalog.BUNDLED_MODELS,
 ) -> Callable[[str, str], bool]:
+    blocked = blocked_reviewers(policy, snapshot, ledger, scope=scope, target_id=target_id)
+
     def allowed(provider: str, model: str) -> bool:
+        # What a Claude short name starts depends on the installed tool, so it may be any model of its line.
+        name = model_catalog.split_spec(model)[1].lower()
+        if (purpose in ("review", "milestone_reviewer") and name in model_catalog.CLAUDE_MODEL_ALIASES
+                and any(key.startswith(f"claude-{name}-") for key in blocked)):
+            return False
         return _evaluate(policy, snapshot, ledger, scope=scope, target_id=target_id,
                          candidate_key=identity_key(provider, model, models=models), purpose=purpose).allowed
 

@@ -168,6 +168,20 @@ class ProjectRoleTests(unittest.TestCase):
         self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN, without)).lineup,
                          recommend_workflow("medium", self.snapshot({}, without)).lineup)
 
+    def test_a_changed_role_needs_a_tool_that_can_do_its_work(self) -> None:
+        """API 渠道不能改文件，OpenCode 接不了评审：这样的设置不盖掉推荐的型号。"""
+        http, opencode = "gemini_http:gemini-4-neon@high", "opencode_cli:deepseek-v4.1-flash@high"
+        for role, spec, used in (("critical_executor", http, False), ("bulk_worker", http, False),
+                                 ("critical_executor", opencode, True), ("tactical_planner", http, True),
+                                 ("milestone_reviewer", opencode, False), ("micro_orchestrator", opencode, False),
+                                 ("milestone_reviewer", http, True), ("tactical_planner", opencode, True)):
+            with self.subTest(role=role, spec=spec):
+                plain, changed = (recommend_workflow("medium", self.snapshot(chosen, (*ALL_READY, "opencode")))
+                                  for chosen in ({}, {role: spec}))
+                self.assertEqual(changed.lineup["model_overrides"][role],
+                                 spec if used else plain.lineup["model_overrides"][role])
+                self.assertEqual("project_roles_kept" in changed.explanation_codes, used)
+
     def test_a_changed_role_is_offered_as_its_tool_takes_it(self) -> None:
         """设置里可以不写思考强度，推荐的阵容仍要过得了发车检查。"""
         for spec, expected in (("opus", "claude_sub:opus@medium"), ("opus@", "claude_sub:opus@medium"),

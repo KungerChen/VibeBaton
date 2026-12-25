@@ -181,8 +181,8 @@ const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo'
   redo: {
     label_en: 'Redo this node',
     label_zh: '重做当前节点',
-    hint_en: 'Run only this node again. With the same review models it usually stops here again.',
-    hint_zh: '仅重新执行当前节点，不影响其他任务。评审模型没有变化时，通常会再次停在这里。',
+    hint_en: 'Run only this node again. With the same models it usually stops here again.',
+    hint_zh: '仅重新执行当前节点，不影响其他任务。模型没有变化时，通常会再次停在这里。',
   },
   abort: {
     label_en: 'Abort run',
@@ -306,7 +306,11 @@ export interface DecisionReasonNotice {
 export function decisionReasonNotice(detail: OpenDecisionDetail | undefined, locale: Locale): DecisionReasonNotice | null {
   if (!detail) return null;
   if (detail.reason === 'review_separation_unsatisfiable') {
-    return { reason: detail.reason, text: MESSAGES[locale].guided.decision.separationNotice };
+    const copy = MESSAGES[locale].guided.decision;
+    // Without a reviewer to reassign, it is the fix of the milestone that no model may make.
+    const { milestone_id: milestone, task_id: task, options } = detail as Partial<OpenDecision>;
+    const fixBlocked = milestone && !task && options && !options.includes('reassign_reviewer');
+    return { reason: detail.reason, text: fixBlocked ? copy.fixBlockedNotice : copy.separationNotice };
   }
   if (detail.reason === 'auth_expired') {
     const text = authExpiredNotice(detail, locale);

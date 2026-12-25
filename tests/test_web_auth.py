@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
-from vibebaton import credentials, qr_svg, web_auth, web_server
+from vibebaton import credentials, guided_session, qr_svg, web_auth, web_server
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 
@@ -450,18 +450,30 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         _, headers, _ = self._raw_http("POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel)
         phone = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
         revised = "Shorter.\n\nRevised blueprint:\n\n# Greeting\n"
+        team = {"roles": {name: role.provider for name, role in self.server.loader.current.roles.items()}, "model_overrides": {}}
         attempts = (("/api/runs/start", {}), ("/api/runs", {}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": "Shorter.", "lineup": team}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r\n")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised}),
-                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}))
+                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}),
+                    ("/api/brainstorm/confirm", {"rfc_markdown": revised}),
+                    (f"/api/runs/{run_id}/stop-and-replan", {}))
+        self.assertEqual(self._raw_http("PUT", "/api/guided/session", headers=phone, body={
+            "session": {"replan_pending": {run_id: "{}", "other": "{}"}}})[0], 200)
         for allowed in (False, True):
             _, _, shown = self._raw_http("PUT", config, body={"allow_remote_launch": allowed}, headers=desktop)
             self.assertIs(shown["allow_remote_launch"], allowed)
+            _, _, health = self._raw_http("GET", "/api/health", headers=phone)
+            self.assertIs(health["remote_auth"]["allow_remote_launch"], allowed)
             for path, body in attempts:
                 with self.subTest(allowed=allowed, path=path):
                     status, _, reply = self._raw_http("POST", path, body=body, headers=phone)
                     self.assertEqual((status, reply.get("code")) == (403, "REMOTE_LAUNCH_DISABLED"), not allowed, reply)
+            if not allowed:  # refused before anything changed
+                self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+                self.assertFalse((self.repo / ".baton" / "00_RFC.md").exists())
+                self.assertEqual(guided_session.load_session(self.repo)["replan_pending"], {"other": "{}"})
         self.assertEqual(self._raw_http("PUT", config, body={"allow_remote_launch": "false"}, headers=desktop)[0], 400)
         self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
         # The desktop page would send a prepared launch as it was saved, without showing its text.

@@ -6,9 +6,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from vibebaton import allocation, cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format
+from vibebaton.engine_repair import RepairMixin
 from vibebaton.panel_isolation import panel_read_only_provider, read_only_cli_flags
 from vibebaton.review_repair import RepairTarget
 
@@ -290,6 +292,12 @@ class DshProfilesUnitTests(unittest.TestCase):
                     error = cli_runner.review_template_error(reviewer, f"{model}@{level}", workdir=self.root, prompt="",
                                                              prompt_file=self.root, output_file=self.root)
                     self.assertIs(error is None, allowed, error)
+
+        # A key kept only in the harness's own store is enough for the engine, as it is at launch.
+        engine = SimpleNamespace(credentials_path=self.root / "none", _provider_is_billing_exhausted=lambda name: False,
+                                 store=SimpleNamespace(get_provider_cooldown=lambda name: 0))
+        seats = [SimpleNamespace(target=SimpleNamespace(provider=name)) for name in cfg.providers if name.startswith("dsh_")]
+        self.assertEqual(set(RepairMixin._repair_provider_states(engine, cfg, seats).values()), {"ready"})
 
         # Read-only launcher supports discovered DSH channels
         ro_args = rfc_format._read_only_cli_args("dsh", "dsh_qianwen")

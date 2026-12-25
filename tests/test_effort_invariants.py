@@ -282,9 +282,10 @@ class EffortSourceTests(unittest.TestCase):
             "          - id: m1\n            reasoningEfforts:\n              off: null\n              low: low\n"
             "              turbo: turbo\n            input:\n              - text\n"
             "          - id: m2\n            name: M2\n"
+            "          - id: qwen/qwen3:free  # router\n            reasoningEfforts:\n              low: low\n"
             "- id: agent-default-model\n  config:\n    model: m1\n"
         )
-        self.assertEqual(model_catalog.parse_dsh_patch_efforts(text), {"m1": ["low"], "m2": []})
+        self.assertEqual(model_catalog.parse_dsh_patch_efforts(text), {"m1": ["low"], "m2": [], "qwen/qwen3:free": ["low"]})
 
     def test_claude_help_effort_line(self) -> None:
         help_text = ("  --effort <level>                      Effort level for the current session\n"

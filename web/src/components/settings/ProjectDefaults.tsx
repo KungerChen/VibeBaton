@@ -409,13 +409,15 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
       {config && (
         <fieldset className="settings-fieldset" disabled={locked}>
           <legend className="sr-only">{copy.title}</legend>
-          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
+          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project"
+            note={locale === 'zh' ? '改过的角色，启动时用这里的模型；没改过的，按项目规模和自动选模偏好推荐。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。'
+              : 'Roles you change use these models at launch; the others get the team recommended for the project size and Automatic model choice. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.'}>
             {!afterRoles && budgetRow}
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
               const parsed = parseRoleSpec(draft.model, draft.provider);
-              const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
+              const providers = [...new Set([...config.role_providers?.[role] ?? Object.keys(config.providers), draft.provider].filter(Boolean))];
               const groupedProviders = groupProvidersForSelect(providers);
               const showDshChannel = isDshProvider(draft.provider) && groupedProviders.dshChannels.length > 0;
               const providerModels = modelsForProvider(catalog.models, draft.provider);

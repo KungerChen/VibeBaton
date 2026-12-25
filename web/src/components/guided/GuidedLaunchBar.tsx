@@ -1226,7 +1226,8 @@ export function GuidedLaunchBar({
   const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel, unverifiedProviders),
     locale === 'zh' ? '、' : ', ');
   const loginUnverifiedBadge = <span className="guided-launch-bar__login-unverified">{setup.loginUnverified}</span>;
-  const lineupBudget = lineup.customized ? copy.launch.lineupCustomBudget : lineup.budget
+  const ownTeam = lineup.customized || lineup.remembered === false;
+  const lineupBudget = ownTeam ? copy.launch.lineupCustomBudget : lineup.budget
     ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
@@ -1409,7 +1410,7 @@ export function GuidedLaunchBar({
       ) : null}
 
       {lineupBudget && (
-        <p className="guided-launch-bar__lineup-budget" data-lineup-budget={lineup.customized ? 'custom' : lineup.budget}>
+        <p className="guided-launch-bar__lineup-budget" data-lineup-budget={ownTeam ? 'custom' : lineup.budget}>
           {lineupBudget}
         </p>
       )}
