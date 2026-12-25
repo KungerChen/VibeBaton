@@ -131,10 +131,10 @@ from .schemas import (
 from . import review_repair as rr
 from . import review_separation as rs
 from .workflow_recommend import (
-    SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
-    build_readiness_snapshot, can_do_role, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
-    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, role_defaults,
-    validate_launch_selection,
+    SHIPPED_ROLE_SPECS, LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _lineup_valid,
+    _ready_providers, build_readiness_snapshot, can_do_role, describe_unready_provider, estimate_project_size,
+    evaluate_role_readiness, normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision,
+    role_defaults, validate_launch_selection,
 )
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
@@ -426,6 +426,16 @@ def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | Non
     saved = session["workflow"]["lineup"]
     edited = saved.get("customized") is True and not saved.get("remembered")
     return (None if edited else _setup_lineup(session)) or (saved if saved["roles"] else None)
+
+
+def _standing_lineup(session: dict[str, Any], readiness: ReadinessSnapshot) -> dict[str, Any] | None:
+    """The recommended team this blueprint has already, unless role settings, the budget or its own tools ask for another."""
+    saved = session["workflow"]["lineup"]
+    laid = _json_object(session["workflow"].get("guided_settings_roles"))
+    if (readiness.chosen_roles or any(spec in _json_object(laid.get(role)) for role, spec in saved["model_overrides"].items())
+            or saved.get("remembered") or saved.get("budget") != readiness.budget_profile or not _lineup_valid(saved, readiness)):
+        return None
+    return saved
 
 
 _LINEUP_PROFILES_LOCK = threading.Lock()
@@ -5909,10 +5919,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
+        base, keep = _recommendation_base_lineup(session), payload.get("keep_team") is True
+        standing = _standing_lineup(session, readiness) if keep else None
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, size, _recommendation_base_lineup(session),
-            session["brainstorm"].get("selected_l0_model"),
+            repo, readiness, markdown, size, standing or base, session["brainstorm"].get("selected_l0_model"),
         )
+        if standing:  # A new size alone does not change it.
+            recommendation["lineup"] = {**standing, "size": recommendation["size"]}
+        elif keep and recommendation["lineup"] and not _lineup_valid(base, readiness):
+            recommendation["lineup"]["remembered"] = True  # It stands in while a tool is out; the next check starts over.
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
     def _post_guided_propose_bindings(self) -> None:

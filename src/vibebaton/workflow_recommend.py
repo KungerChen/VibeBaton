@@ -59,7 +59,7 @@ class WorkflowLineup(TypedDict):
     model_overrides: dict[str, str]
     size: NotRequired[ProjectSize]
     customized: NotRequired[bool]  # True once the user changed the team by hand
-    remembered: NotRequired[bool]  # that was for an earlier run, so later settings still count
+    remembered: NotRequired[bool]  # made for an earlier run or while a tool was out, so later changes still count
     budget: NotRequired[BudgetProfile]
 
 

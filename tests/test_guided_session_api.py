@@ -848,6 +848,26 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
         self.assertEqual(recommendation["lineup"], {**setup, "size": "medium"})
 
+        def refreshed(size: str) -> dict:
+            return self._post("/api/guided/recommend", {
+                "rfc_markdown": self.LEAN_RFC, "size": size, "keep_team": True})[1]["recommendation"]["lineup"]
+
+        # A page that shows the team already keeps it, whatever the size is by now and whatever other tools do.
+        for tools in (("agy", "claude", "codex", "dsh"), ("agy", "claude", "codex", "dsh", "opencode")):
+            self.scan = example_scan(tools)
+            for size in ("small", "medium", "large"):
+                self.assertEqual(refreshed(size), {**saved, "size": size})
+        self.scan = example_scan(("agy", "claude", "dsh"))
+        for size in ("medium", "small"):
+            stand_in = refreshed(size)
+            self.assertNotIn("codex_sub", stand_in["roles"].values())
+            self.put_session({"workflow": {"lineup": stand_in}})  # the page saves the team it shows
+        self.scan = example_scan(tools)
+        self.assertEqual(refreshed("medium")["model_overrides"], setup["model_overrides"])  # its tool is back
+        self.put_session({"workflow": {"lineup": {**saved, "remembered": None}}})
+        self.send_json("/api/config/budget", {"budget_profile": "eco"}, method="PUT")
+        self.assertEqual(refreshed("medium")["budget"], "eco")
+
     def test_a_role_chosen_in_settings_counts_here_and_until_it_is_put_back(self) -> None:
         """设置里的选择只在推荐时盖上去：改回来就恢复，也不会跟着「上次的阵容」去别的项目。"""
         role, model = "micro_orchestrator", "claude-opus-5-5@high"
@@ -864,7 +884,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 for provider, chosen in (("claude_sub", model), (default.provider, default.model)):
                     status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": chosen}, method="PUT")
                     self.assertEqual(status, 200, body)
-                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})
+                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium", "keep_team": True})
                     shown.append(body["recommendation"]["lineup"])
                     self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
                 self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})

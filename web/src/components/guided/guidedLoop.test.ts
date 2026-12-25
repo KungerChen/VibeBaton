@@ -751,7 +751,7 @@ describe('mounted four-stage loop', () => {
       (propsOf(byClass('rfc-step__markdown')).onChange as (event: unknown) => void)({ currentTarget: { value: pasted } });
     });
     await wait();
-    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted);
+    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted, null, false);
     await launchAndConfirm();
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
     expect(server.saved().active_run_id).toBeNull();

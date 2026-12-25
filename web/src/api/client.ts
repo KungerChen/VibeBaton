@@ -3115,8 +3115,11 @@ export class BatonApiClient {
     return this.requestJson('/api/guided/l0-models');
   }
 
-  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize): Promise<GuidedRecommendResult> {
-    return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown, size } });
+  /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
+  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize | null, keepTeam?: boolean): Promise<GuidedRecommendResult> {
+    return this.requestJson('/api/guided/recommend', {
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, size, keep_team: keepTeam },
+    });
   }
 
   async proposeBindings(rfcMarkdown: string, signal?: AbortSignal): Promise<ProposeBindingsResponse> {

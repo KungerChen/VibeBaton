@@ -1149,9 +1149,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
   const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
-  const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
+  const chatRfc = !pasting && !revisionPending && recommendation && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
-  const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
+  const refreshSize = refreshFor && !pasting ? turn?.guide?.size : null;
   // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
   const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
   const effectiveProvidersKey = Object.values(selectedLineup.roles).join('\0');
@@ -1255,8 +1255,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
     let active = true;
     setRecommendError(null);
-    const pending = refreshSize ? services.recommendBlueprint(recommendFor, refreshSize) : services.recommendBlueprint(recommendFor);
-    void pending.then(({ recommendation: next }) => {
+    void services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current).then(({ recommendation: next }) => {
       if (!active) return;
       receiveRecommendation(recommendFor, next, refreshFor !== null);
       if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
@@ -1337,6 +1336,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setPreviousSize(initial.previousSize);
       setShowSwitch(!inherited && initial.showSwitch);
       initializedSelection.current = true;
+      setRecommendedDefaultsVersion(defaultsVersion);
       if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
     } else {
       const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;

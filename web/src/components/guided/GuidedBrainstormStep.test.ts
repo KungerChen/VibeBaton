@@ -776,7 +776,7 @@ describe('paste RFC fast lane', () => {
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });
     expect(lane.services.recommendBlueprint).toHaveBeenCalledTimes(2);
-    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(RFC);
+    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(RFC, null, true);
     const visible = lane.byClass('guided-launch-bar__team').textContent;
     expect(visible).toContain(customized ? 'Claude Opus 5.5' : 'Claude Sonnet 5.5');
     expect(lane.container.textContent).toContain(customized ? 'Custom lineup - does not change with the budget profile'
@@ -888,14 +888,23 @@ describe('paste RFC fast lane', () => {
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: before, readiness });
     await lane.settle();
     // Settings may have changed while the page was closed.
-    expect(lane.services.recommendBlueprint.mock.calls[0]).toEqual([RFC, 'medium']);
+    expect(lane.services.recommendBlueprint.mock.calls[0]).toEqual([RFC, 'medium', true]);
     lane.services.recommendBlueprint.mockClear();
     lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });
-    expect(lane.services.recommendBlueprint.mock.calls).toEqual([[RFC, 'medium']]);
+    expect(lane.services.recommendBlueprint.mock.calls).toEqual([[RFC, 'medium', true]]);
     expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Sonnet 5.5');
     expect(lane.state.session.workflow.lineup).toEqual(after.lineup);
+
+    // An unfinished blueprint has no team to work out again, and the first one comes with the chat.
+    const replies = [turnResult('Who is it for?', false), turnResult('Ready', true, { rfc_markdown: RFC, recommendation: before })];
+    const early = await mount(blankSession(), { defaultsVersion: 1, api: fakeApi(replies) }, 'balanced');
+    await early.say('Build it');
+    await early.rerender({ defaultsVersion: 2 });
+    await early.say('For me');
+    expect(early.byClass('guided-launch-bar__team').textContent).toContain('Claude Opus 5.5');
+    expect(early.services.recommendBlueprint).not.toHaveBeenCalled();
   });
 
   test('a replan confirms its own RFC bindings and a failed proposal leaves no rows', async () => {
@@ -956,7 +965,7 @@ describe('paste RFC fast lane', () => {
     await dropped({ name: 'plan.md', type: '', size: RFC.length, text: async () => RFC });
     await lane.settle(2);
     expect(lane.services.checkRfc).toHaveBeenCalledWith(RFC);
-    expect(lane.services.recommendBlueprint).toHaveBeenCalledWith(RFC);
+    expect(lane.services.recommendBlueprint).toHaveBeenCalledWith(RFC, null, false);
     expect(lane.find('guided-brainstorm__composer')).toBeUndefined();
     expect(lane.container.textContent).toContain(launchCopy.flowLean);
     expect(lane.state.session.brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: RFC });
@@ -1126,7 +1135,7 @@ describe('paste RFC fast lane', () => {
     expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
     expect(lane.container.textContent).not.toContain(pasteCopy.recommending);
     await lane.settle();
-    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(`${RFC}\nMore detail.`);
+    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(`${RFC}\nMore detail.`, null, true);
     expect(lane.container.textContent).toContain(pasteCopy.recommending);
     expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
     await act(async () => completeRecommendation());
