@@ -5264,7 +5264,10 @@ class StateStore:
         payload: dict[str, Any] | None = None,
     ) -> int:
         if kind in ("task_passed", "milestone_fix_applied") and milestone_id:
-            StateStore._integrate_writer(conn, run_id, task_id, milestone_id, (payload or {}).get("commit_sha"))
+            data = payload or {}
+            sha, base = data.get("commit_sha"), data.get("merge_base_sha") or data.get("intent", {}).get("target_before")
+            if not base or sha != base:  # an empty merge brings in no writer
+                StateStore._integrate_writer(conn, run_id, task_id, milestone_id, sha)
         if kind == "role_invoked" and payload and payload.get("call_id") and read_snapshot(conn, run_id):
             # 同一进程释放运行锁后，诊断和追问仍可继续。每笔诊断独立持锁至结算。
             # 调度方用同一份调用身份写入完成回执，审核会逐项核对启动时的字段。

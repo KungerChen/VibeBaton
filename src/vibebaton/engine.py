@@ -1644,6 +1644,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             except OSError:
                 pass
             writer_base = None
+            writes = guard and guard.enforced and guard.source and guard.source != "conflict_resolver"
+
+            def checkout() -> object:
+                try:
+                    return git_ops.writer_snapshot(workdir)
+                except (OSError, GitError):
+                    return object()  # differs from everything: what cannot be read counts as changed
+            before = checkout() if writes else None
             if reserve_repair:
                 # Validate the *actual* prompt, paths and resolved Windows shim
                 # before reserving a billable call or claiming a repair round.
@@ -1699,7 +1707,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
             def _record_writer() -> None:
-                if not (guard and guard.enforced and guard.source and guard.source != "conflict_resolver"):
+                if not writes or checkout() == before:
                     return
                 key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                 source = "fallback" if fallback_writer else guard.source

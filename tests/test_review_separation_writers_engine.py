@@ -120,6 +120,23 @@ class WriterSourceTests(nodes.NodeModelEngineCase):
         kinds = {e["kind"] for e in self.store.get_events(self.run_id, limit=-1)}
         self.assertTrue(kinds.isdisjoint({rs.WRITER_EVENT, rs.REVIEWER_EVENT}))
 
+    async def test_calls_that_change_nothing_are_no_writers(self):
+        """The second task has nothing to do, and a gate that crashed once needs no fix."""
+        self.configure_engine(max_review_rejects=1)
+        self.set_config(lambda data: data["roles"]["milestone_reviewer"].update(
+            model="bulk_worker-default", fallback=[{"provider": "selected", "model": "independent"}]))
+        freeze(self.store, self.run_id, "default")
+        flag = (self.repo / ".baton" / "crashed").as_posix()
+        self.plan.milestones[0].gate_commands = [
+            f"python -c \"from pathlib import Path; p = Path('{flag}'); ok = p.exists(); p.touch(); assert ok\""]
+        self.use_plan()
+        self.set_models("task", "M1-T2", execute_model="manual:second")
+        self.idle = ("M1-T2", "M1")
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+        self.assertEqual([call.target for call in self.calls if call.milestone_id == "M1"], [
+            "local:bulk_worker-default", "manual:second", "local:critical-lineup", "selected:independent"])
+        self.assertEqual(self.store.writer_ledger(self.run_id).writers("milestone", "M1"), {"bulk_worker-default"})
+
     async def test_execute_source(self):
         freeze(self.store, self.run_id)
         self.use_plan()
