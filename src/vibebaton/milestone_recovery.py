@@ -317,6 +317,7 @@ def _return(engine, job, delta, receipt, actor, grants):
         sealed = store.commit_repair(node, completed, expected_revision=state.revision, operation_id=key,
                                      request_id=item.trigger_review_id, _conn=conn)
         _require(sealed and sealed.candidate == candidate, "无法封存修复提交。")
+        store._integrate_writer(conn, rid, None, mid, candidate.candidate_sha)
         store._log_event_in_conn(conn, rid, "milestone_recovery_verified", actor=actor, milestone_id=mid,
                                  payload=dict(plan_id=job["plan_id"], sha=candidate.candidate_sha,
                                               receipt=asdict(receipt), bindings=job["bindings"], evidence_key=key))
