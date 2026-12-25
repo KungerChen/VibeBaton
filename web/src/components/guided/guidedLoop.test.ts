@@ -227,6 +227,8 @@ function fakeServer(initial: GuidedSession) {
       const current = runs.get(id)!;
       current.run!.status = 'SUPERSEDED';
       saved = { ...saved, active_stage: 'blueprint', active_run_id: id };
+      const request = saved.brainstorm.guided_revision as string | undefined;
+      if (request) saved.brainstorm.guided_input = JSON.parse(request).requested_changes;
       return { ok: true as const, status: 'SUPERSEDED' as const, run_id: id, failed_tasks: [],
         last_errors: { T1: 'failed check' }, current_sha: String(current.run!.result_sha), run_summary: 'Failed' };
     }),

@@ -24,7 +24,7 @@ import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
-  TaskDecisionPolicyEditor,
+  TaskDecisionPolicyEditor, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
@@ -219,9 +219,9 @@ describe('waitingDecision', () => {
     payload_json: JSON.stringify({ category: 'waiting_human' }),
   };
 
-  test('is null unless the run is WAITING_HUMAN', () => {
+  test.each(['RUNNING', 'PAUSED'])('is null for a %s run without an open decision', (status) => {
     expect(waitingDecision(null)).toBeNull();
-    expect(waitingDecision(snapshot({ id: 'r1', status: 'RUNNING' }, { events: [attention] }))).toBeNull();
+    expect(waitingDecision(snapshot({ id: 'r1', status }, { events: [attention] }))).toBeNull();
   });
 
   test('reads the task and question from the latest waiting_human event', () => {
@@ -239,11 +239,11 @@ describe('waitingDecision', () => {
     expect(waitingDecision(snapshot(run))).toBeNull();
   });
 
-  test('uses the exact typed blocker when an earlier amendment belongs to the same task', () => {
+  test.each(['WAITING_HUMAN', 'PAUSED'])('uses the exact typed blocker of a %s run when an earlier amendment belongs to the same task', (status) => {
     const record: OpenDecision = { decision_id: 'conflict', decision_kind: 'merge_conflict',
       task_id: 'M1-T1', milestone_id: 'M1', candidate_sha: 'candidate' };
     const decision = waitingDecision({
-      ...snapshot({ id: 'r1', status: 'WAITING_HUMAN' }, { events: [
+      ...snapshot({ id: 'r1', status }, { events: [
         { id: 5, kind: 'plan_amendment_requested', task_id: 'M1-T1' },
         { id: 6, kind: 'waiting_human_decision', task_id: 'M1-T1', message: 'Resolve the merge conflict', payload: record },
       ] }), open_decisions: [record],
@@ -1681,6 +1681,25 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.resolveRun).toHaveBeenCalledWith('r1', expect.objectContaining({ decision: 'waive_once', decision_id: 'blocked' }));
   });
 
+  test('a paused run shows the question that keeps it from resuming, and answers it', async () => {
+    const again: OpenDecision = { decision_id: 'again', decision_kind: 'general', milestone_id: 'M1', task_id: null,
+      candidate_sha: 'sha', prompt: 'Review the same candidate again?' };
+    setup({ ...relaySnapshot({}, { id: 'r1', status: 'PAUSED' }), open_decisions: [again] } as RunSnapshot);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'approve', daemon_pid: null });
+    api.controlRun = vi.fn().mockRejectedValue(new ApiError(409, 'Run r1 has open human decisions', { code: 'RUN_BUSY' }));
+    await mount();
+    const resume = () => find((node) => node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    await act(async () => { (resume().props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert').props.children).toBe('Run r1 has open human decisions');
+    const panel = find((node) => node.type === RunDecisionPanel);
+    expect(panel.props).toMatchObject({ question: again.prompt, milestoneId: 'M1', decisionId: 'again', primary: true });
+    const options = { decision_id: 'again', expected_policy_version: 0, idempotency_key: 'k' };
+    await act(async () => { await (panel.props.onDecide as RunDecisionPanelProps['onDecide'])('r1', 'approve', '', options); });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', { decision: 'approve', note: '', ...options });
+    expect(elements(view).some((node) => node.type === RunDecisionPanel || node.props.role === 'alert')).toBe(false);
+    expect(resume().props.disabled).toBe(false);
+  });
+
   test('a blocked task offers what the server still takes, not what its opening event listed', async () => {
     const blocked: OpenDecision = {
       decision_id: 'blocked', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: 'sha',
@@ -2861,15 +2880,48 @@ describe('GuidedWorkbench live interactions', () => {
     });
     expect(api.stopAndReplan).toHaveBeenCalledExactlyOnceWith('r1');
     const saved = stored.brainstorm as Record<string, unknown>;
-    if (notes) {
-      expect(JSON.parse(saved.guided_revision as string)).toEqual({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage', line_annotations: notes });
-      expect(saved.guided_input).toBe(`Add coverage\n\n${notes}`);
-    } else {
-      expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
-        requested_changes: 'Add coverage' }));
-      expect(saved.guided_input).toBe('Add coverage');
-    }
+    expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
+      requested_changes: 'Add coverage', ...(notes ? { line_annotations: notes } : {}) }));
+    // The box can still hold a message for another plan. The server puts the request there once that plan is safe.
+    expect(saved).not.toHaveProperty('guided_input');
+  });
+
+  test('says that a plan the server set aside is kept', async () => {
+    setup(snapshot({ id: 'r1', status: 'RUNNING' }));
+    await mount();
+    const kept = () => Children.toArray(find((node) => String(node.props.className).includes('session-bar')).props.children as ReactNode)
+      .includes(MESSAGES.en.guided.m3.session.keptDraft);
+    expect(kept()).toBe(false);
+    unmountAll();
+    stored.kept_draft = stored.brainstorm;
+    await mount();
+    expect(kept()).toBe(true);
+  });
+
+  test('the page goes on with the run that a request in words has started', async () => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    api.getRun = vi.fn(async (id: string) => snapshot({ id, status: 'RUNNING' })) as never;
+    await mount();
+    stored.active_run_id = 'r2';
+    await act(async () => {
+      (find(isSignOffPanel).props.onFinalized as GuidedSignOffPanelProps['onFinalized'])({ ok: true, run_id: 'r1', action: 'revise',
+        status: 'SUPERSEDED', backup_tag: null, base_branch: 'main', base_head: null, revision_run_id: 'r2' });
+    });
+    expect(follow).toHaveBeenLastCalledWith('r2');
+  });
+
+  test('a stop the server refuses for this device leaves the run as it was', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    api.stopAndReplan = vi.fn().mockRejectedValue(new ApiError(403,
+      'Starting runs from a paired device is disabled in Desktop Settings.', { code: 'REMOTE_LAUNCH_DISABLED' }));
+    await mount();
+    await act(async () => { (find((node) => node.type === GuidedFailedBanner).props.onStopAndReplan as () => void)(); });
+    const confirm = find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary');
+    await act(async () => { (confirm.props.onClick as () => void)(); });
+    expect(find((node) => node.props.role === 'alert' && node.props.children === MESSAGES.en.guided.errors.remoteLaunchOff)).toBeTruthy();
+    expect(elements(view).some((node) => node.props.children === 'Retry stop')).toBe(false);
+    expect(stored.replan_pending).toEqual({ r1: null });
   });
 
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
@@ -2940,6 +2992,7 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { read.reject(new Error('session read failed')); });
     await act(async () => {});
     expect(api.stopAndReplan).not.toHaveBeenCalled();
+    expect(find((node) => node.props.role === 'alert').props.children).toBe('session read failed');
     expect(signOffMounts).toBe(2);
     expect(viewer()?.props.canAnnotate).toBe(true);
     expect(viewer()?.props.annotations.annotations).toEqual(notes);

@@ -93,7 +93,7 @@ from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings,
 from .report import compute_run_limit_state
 from .unattended import unattended_message
 from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection, phase_state, wait_for_settlement
-from .rfc_checker import extract_boundary_sections, extract_verification_commands
+from .rfc_checker import REQUESTED_CHANGES, extract_boundary_sections, extract_verification_commands
 from .schemas import (
     BlockingIssue,
     CriterionBinding,
@@ -369,8 +369,9 @@ def _lean_flow_plan(rfc_text: str) -> PlanDAG:
     alone, so the description carries the whole RFC.
     """
     commands = extract_verification_commands(rfc_text)
-    # The RFC's title line, as the Guided blueprint card reads it.
-    title = next((line[2:].strip() for line in rfc_text.splitlines() if line.startswith("# ")), "")
+    # The RFC's title line, as the Guided blueprint card reads it, not the heading over what a revision asks for.
+    spec = rfc_text.partition(REQUESTED_CHANGES)[0]
+    title = next((line[2:].strip() for line in spec.splitlines() if line.startswith("# ")), "")
     title = title or "Implement the RFC"
     return PlanDAG.from_dict({
         "complexity_tier": "S",

@@ -255,7 +255,7 @@ class TestLineageEndToEnd(LineageEngineCase):
         row = self.wait_for_run(child)
         rfc = Path(row["rfc_snapshot_path"]).read_text(encoding="utf-8")
         self.assertEqual([item["text"] for item in acceptance_criteria(rfc)], ["work.txt records both steps."])
-        self.assertIn("Write it twice.", rfc)
+        self.assertNotIn("Write it twice.", rfc)
         self.assertNotIn("Implement work.", rfc)
 
     def test_rfc_acceptance_2_external_main_is_reintegrated_and_gated(self) -> None:

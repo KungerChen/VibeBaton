@@ -317,10 +317,6 @@ function signOffDetailMessages(locale: Locale) {
     },
     dirtyWorktree: {
       title: text('Uncommitted changes in the project, nothing was merged', '工作区存在未提交改动，已中止合并'),
-      explain: text(
-        'Merging updates files in the project folder and could overwrite these changes, so nothing was touched. Stash them and merge (restore with one click afterwards), or commit or stash them yourself and click Approve & merge again.',
-        '工作区有未提交改动，为避免覆盖已中止合并。可先暂存并合并（事后可一键恢复），或手动处理后重试。',
-      ),
       modifiedTag: text('Modified', '已修改'),
       untrackedTag: text('New file', '新文件'),
       batonConfigTag: text('VibeBaton config', 'VibeBaton 配置'),
@@ -942,6 +938,7 @@ function guidedM3Messages(locale: Locale) {
       retrySave: text('Retry saving', '重试保存'),
       unsavedDraft: text('This tab has unsaved blueprint edits for this project.', '此标签页保留了该项目尚未保存的蓝图编辑。'),
       restoreDraft: text('Restore blueprint draft', '恢复蓝图草稿'),
+      keptDraft: text('Your other plan is kept. Start a new session to go on with it.', '另一份计划已保留，开始新会话即可继续。'),
       reset: text('Start a new session', '开始新会话'),
       resetConfirm: text(
         'Discard the saved draft and start a new session? This does not stop an existing run.',

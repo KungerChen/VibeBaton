@@ -23,6 +23,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import _SMALL_PROJECT_PLAN_RULES, OrchestrationEngine
 from vibebaton.regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 from vibebaton.report import compute_run_telemetry, generate_battle_report
+from vibebaton.rfc_checker import with_request
 from vibebaton.schemas import PlanDAG, RunStatus, SchemaValidationError
 
 COMMANDS = ["git ls-files --error-unmatch greeting.txt", "git status --short"]
@@ -203,6 +204,12 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## Goals\n\nAdd greeting.txt", self.prompts["T1_exec_1"])
         self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "PASSED")])
         self.assertEqual([(t["id"], t["status"]) for t in self.store.get_tasks(run_id)], [("T1", "PASSED")])
+
+    def test_a_revision_is_called_what_the_first_run_was_called(self) -> None:
+        """需求没有标题行时，不能拿产品自己加的「Requested changes」当名字。"""
+        for spec, name in ((RFC, "Add a greeting"), (RFC.partition("\n\n")[2], "Implement the RFC")):
+            plan = engine_module._lean_flow_plan(with_request(spec, "Shorter."))
+            self.assertEqual({plan.summary, plan.milestones[0].title, plan.milestones[0].tasks[0].title}, {name})
 
     async def test_lean_run_builds_once_gates_reviews_once_and_reaches_the_final_gate(self) -> None:
         run_id = self.launch()

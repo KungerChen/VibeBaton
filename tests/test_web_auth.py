@@ -454,14 +454,21 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r\n")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised.replace("\n", "\r")}),
                     (f"/api/runs/{run_id}/request-changes", {"note": revised}),
-                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}))
+                    (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": revised}),
+                    ("/api/brainstorm/confirm", {"rfc_markdown": revised}),
+                    (f"/api/runs/{run_id}/stop-and-replan", {}))
         for allowed in (False, True):
             _, _, shown = self._raw_http("PUT", config, body={"allow_remote_launch": allowed}, headers=desktop)
             self.assertIs(shown["allow_remote_launch"], allowed)
+            _, _, health = self._raw_http("GET", "/api/health", headers=phone)
+            self.assertIs(health["remote_auth"]["allow_remote_launch"], allowed)
             for path, body in attempts:
                 with self.subTest(allowed=allowed, path=path):
                     status, _, reply = self._raw_http("POST", path, body=body, headers=phone)
                     self.assertEqual((status, reply.get("code")) == (403, "REMOTE_LAUNCH_DISABLED"), not allowed, reply)
+            if not allowed:  # refused before anything changed
+                self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+                self.assertFalse((self.repo / ".baton" / "00_RFC.md").exists())
         self.assertEqual(self._raw_http("PUT", config, body={"allow_remote_launch": "false"}, headers=desktop)[0], 400)
         self._raw_http("PUT", config, body={"allow_remote_launch": False}, headers=desktop)
         # The desktop page would send a prepared launch as it was saved, without showing its text.

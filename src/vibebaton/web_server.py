@@ -122,7 +122,7 @@ from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import (
-    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
+    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes, split_note, with_request,
 )
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -982,7 +982,8 @@ def _save_guided_session(repo: Path, session: dict[str, Any]) -> None:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
 
 
-def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "") -> None:
+def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "",
+                          never_started: Callable[[dict[str, Any]], bool] = lambda draft: False) -> None:
     with _session_lock(repo):
         session = _load_guided_session(repo)
         if session["active_run_id"] != run_id:
@@ -990,14 +991,23 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         draft = session["brainstorm"]
         held = draft["latest_rfc_draft"].strip()
         # A repeated call must not undo what was written at the blueprint stage since.
-        returning = stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held)
-        if returning and recovered_rfc.strip() != held:
-            draft["latest_rfc_draft"] = recovered_rfc
+        if stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held):
             revision = _json_object(draft.get("guided_revision"))
+            if never_started(draft):  # a plan for something else; the next new session goes on with it
+                session["kept_draft"] = draft
+                draft = session["brainstorm"] = {**guided_session.default_session()["brainstorm"],
+                                                 "selected_l0_model": draft["selected_l0_model"]}
+                held = ""
+            if recovered_rfc.strip() != held:
+                draft["latest_rfc_draft"] = recovered_rfc
+            words = ""
             if revision.get("run_id") == run_id:  # the page saved the older draft with the request
-                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": recovered_rfc}, ensure_ascii=False)
-        if returning and draft.get("guided_pasted_rfc"):  # can be older than a blueprint written in the chat
-            draft["guided_pasted_rfc"] = draft["latest_rfc_draft"]
+                words = str(revision.get("requested_changes") or "")
+                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": draft["latest_rfc_draft"]}, ensure_ascii=False)
+                draft["guided_input"] = f"{words}\n\n{revision.get('line_annotations') or ''}".strip()
+            if words or draft.get("guided_pasted_rfc"):
+                # The editor may hold an older text than the chat, and no model writes the request into it.
+                draft["guided_pasted_rfc"] = with_request(draft["latest_rfc_draft"], words)
         session["active_stage"] = stage
         session["open_human_gate"] = None
         session["open_drawer"] = None
@@ -4295,6 +4305,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "enabled": self.server.remote_auth.is_enabled(),
                 "is_remote": True,
                 "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize,
+                "allow_remote_launch": self.server.remote_auth.allow_remote_launch,
             }
         self._send_json(200, payload, extra_headers=headers)
 
@@ -5607,7 +5618,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_guided_session_reset(self) -> None:
         payload = self._read_json_body(optional=True)
         with self._guided_session_write(payload, operation="reset") as repo:
-            session = guided_session.default_session()
+            old, session = guided_session.load_session(repo), guided_session.default_session()
+            # A plan the page could not show while a run revised from the phone took its place.
+            hidden = old["active_stage"] in ("build", "signoff") and self._never_started(old["brainstorm"])
+            session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
             _save_guided_session(repo, session)
             key = repo.resolve()
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
@@ -5963,6 +5977,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_brainstorm_confirm(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        if self._refuse_remote_launch():
+            return
         try:
             result = confirm_blueprint(self.server.repo_path, markdown)
         except ValueError as exc:
@@ -6937,30 +6953,41 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     text = None
         return (text or "").replace("\r\n", "\n")
 
-    def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
-        """All a run was held to, as the draft of its next blueprint.
+    def _never_started(self, draft: Mapping[str, Any]) -> bool:
+        """No run was started with what the user wrote here, so it is kept nowhere else."""
+        lane = ["guided_pasted_rfc"] if draft.get("guided_entry") == "paste" else []
+        texts = (str(draft.get(key) or "") for key in (*lane, "latest_rfc_draft", "guided_pasted_rfc", "guided_input"))
+        text = next((text.strip() for text in texts if text.strip()), "").replace("\r\n", "\n")
+        return bool(text) and not any(text in self._run_rfc_text(run["id"]) for run in self.server.store.list_runs(-1))
 
-        What was asked for in words stays below the spec. A revised blueprint replaced everything before it, and its
-        model wrote the request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
+    def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
+        """All a run was held to, as the draft of its next blueprint: the text it ran with.
+
+        v1.4.0 put the spec before it, what was asked for and a revised blueprint into that text. What was asked for in
+        words then stays below the spec. A revised blueprint replaced everything before it, and its model wrote the
+        request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
         """
+        held = self._run_rfc_text(run_id)
+        if held and "\n\n## Requested changes\n\n" not in held:
+            return held
         store = self.server.store
         parent = (store.get_run(run_id) or {}).get("parent_run_id")
         note = next((event["message"] for event in (store.get_events(parent, limit=-1) if parent else ())
                      if event["kind"] == "revision_requested"
                      and _json_object(event["payload_json"]).get("revision_run_id") == run_id), None)
         if note is None:
-            return self._run_rfc_text(run_id)
+            return held
         words, blueprint = split_note(note)
         if blueprint and not pasted:
-            words = "".join(words.partition("## Line annotations")[1:])
+            words = line_notes(words)
         spec = blueprint or self._recover_run_rfc_text(parent, pasted)
-        return with_request(spec, words) if spec.strip() else self._run_rfc_text(run_id)
+        return with_request(spec, words) if spec.strip() else held
 
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
         recovered_rfc = self._recover_run_rfc_text(
             run_id, _load_guided_session(repo)["brainstorm"].get("guided_entry") == "paste") if stage == "blueprint" else ""
-        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc)
+        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc, never_started=self._never_started)
 
     def _existing_launch(self, request_id: str, deterministic_id: str) -> dict[str, Any] | None:
         store = self.server.store
@@ -7671,8 +7698,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             original = source.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
-        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
-        combined_rfc = with_request(blueprint or original, words)
+        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice. It also
+        # replaces the words it was written from, which it may have moved on from.
+        combined_rfc = with_request(blueprint or original, line_notes(words) if blueprint else words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
@@ -8274,6 +8302,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
+        if self._refuse_remote_launch():  # it would give the run up and could not start the next one
+            return
         self.server._ensure_no_local_background_approval(run_id)
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)

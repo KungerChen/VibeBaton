@@ -2277,6 +2277,7 @@ export class BatonApiClient {
       enabled: raw.enabled,
       is_remote: raw.is_remote === true,
       allow_remote_finalize: raw.allow_remote_finalize === true,
+      allow_remote_launch: raw.allow_remote_launch === true,
     };
   }
 

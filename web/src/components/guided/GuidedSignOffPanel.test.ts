@@ -2123,6 +2123,25 @@ describe('code changes and line notes', () => {
     expect(html()).toContain(en.m3.errors.RUN_SUPERSEDED);
   });
 
+  test('a paired device that may not start runs sends the request as it is written', async () => {
+    const diff = runDiff();
+    const transition = vi.fn();
+    const result = { ok: true, run_id: 'run-42', action: 'revise', status: 'SUPERSEDED', revision_run_id: 'run-43' };
+    const finalizer = vi.fn(async () => result);
+    const onFinalized = vi.fn();
+    const client = { remoteAuthInfo: { enabled: true, is_remote: true, allow_remote_finalize: false, allow_remote_launch: false } };
+    await mountWith({ client, diffLoader: vi.fn(async () => diff), onRequestRevision: transition, finalizer, onFinalized,
+      priorRfc: null } as never, draftStorage(TWO_NOTES));
+    await click(en.signOff.revise);
+    expect(html()).not.toContain(en.signOff.reviseHint);
+    await typeNote('Add coverage');
+    await click(en.signOff.revise);
+    expect(finalizer).toHaveBeenCalledExactlyOnceWith('run-42', { action: 'revise',
+      note: `Add coverage\n\n${compileLineAnnotations(TWO_NOTES, diff.files.map((file) => file.path))}`.trim() });
+    expect(transition).not.toHaveBeenCalled();
+    expect(onFinalized).toHaveBeenCalledExactlyOnceWith(result);
+  });
+
   test('a failed request keeps the draft and the notes for another try', async () => {
     const storage = draftStorage(TWO_NOTES);
     const transition = vi.fn(async (): Promise<{ run_id: string; status: 'SUPERSEDED' }> => {
