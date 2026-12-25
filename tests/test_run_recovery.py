@@ -274,6 +274,17 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((done.repairs_used, [a.attempt for a in done.rounds[0].attempts]), (1, [1, 2]))
         fx.assert_merged_once()
 
+    async def test_an_answer_in_the_last_moments_of_the_engine_leaves_a_run_to_resume(self):
+        fx = self.task()
+        token = fx.store.claim_run_execution("run")
+        await fx.scheduled([lambda *_: EXHAUSTED], False)
+        decision, = fx.store.list_open_decisions("run")
+        self.assertFalse(fx.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])["should_start_daemon"])
+        fx.store.release_run_execution("run", token)
+        self.assertEqual(fx.store.get_run("run")["status"], RunStatus.PAUSED)
+        fx.store.resume_run("run")
+        await fx.scheduled([fx.loop.right, "PASS"])
+
     async def test_restored_balance_is_tried_once_after_an_approval(self):
         fx = self.task()
         await fx.scheduled([lambda *_: EXHAUSTED], False)

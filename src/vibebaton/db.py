@@ -2158,6 +2158,11 @@ class StateStore:
                     run["status"] == RunStatus.PAUSED and not conn.execute(
                         "SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone())):
                 self._release_busy_tasks(conn, run_id, run, time.time())
+            if (run and run["status"] == RunStatus.WAITING_HUMAN and self._repair_contract(conn, run_id) == Contract.V1
+                    and not self._list_open_decisions_in_conn(conn, run_id)):
+                # Answered while this executor was leaving: it no longer goes on, and the answer started nobody else.
+                conn.execute("UPDATE runs SET status = ?, summary = ? WHERE id = ?",
+                             (RunStatus.PAUSED, "Answered while the engine was stopping", run_id))
             conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (run_id, token))
 
     def has_run_executor(self, run_id: str) -> bool:
