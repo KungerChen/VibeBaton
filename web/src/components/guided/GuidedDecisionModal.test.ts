@@ -316,6 +316,15 @@ describe('GuidedDecisionModal', () => {
     });
   });
 
+  test('a milestone that no model may fix names the way out', async () => {
+    const decision: OpenDecision = {
+      ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable',
+      options: ['redo', 'abort'], blocked_reviewers: [],
+    };
+    await mount(decisionProps({ taskId: '', options: optionsFromEvent(decision), openDecisions: [decision] }));
+    expect(markup()).toContain(MESSAGES.en.guided.decision.fixBlockedNotice);
+  });
+
   test('renders highlighted question text and radio choice cards', async () => {
     await mount({
       open: true,

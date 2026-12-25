@@ -1791,6 +1791,10 @@ function decisionMessages(locale: Locale) {
       'No model meets the review separation rule. Writing and reviewing need different models.',
       '没有符合评审职责分离要求的模型，写代码和评审须由不同模型完成。',
     ),
+    fixBlockedNotice: text(
+      'Every model that may fix this milestone has already reviewed it. On the computer, choose another fix model for this milestone, then redo it.',
+      '能修复该里程碑的模型都已参与评审。请先在电脑上为该里程碑更换修复模型，再选「重做当前节点」。',
+    ),
     newReviewer: text('New review model', '新的评审模型'),
     gateEnvironmentError: {
       notice: (command: string, reason: string) => text(
