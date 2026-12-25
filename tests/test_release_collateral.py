@@ -28,6 +28,7 @@ VERSIONS = (
     "v1.2.0",
     "v1.3.0",
     "v1.4.0",
+    "v1.4.1",
 )
 # Stage 6 (v1.2.0) features each user-facing doc must mention; any listed alternative satisfies a topic.
 STAGE6_DOCS = (README, README_ZH, ROADMAP, TUTORIAL)

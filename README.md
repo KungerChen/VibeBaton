@@ -12,7 +12,7 @@
 You write the spec (an RFC). VibeBaton compiles it into a dependency graph (`PlanDAG`), runs each task in its own Git worktree, enforces path whitelists and deterministic test gates before any AI review, and merges into `main` only after you sign off.
 
 [![Version](https://img.shields.io/github/v/tag/KungerChen/VibeBaton?sort=semver&label=version&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/tags)
-[![Tests: 8,776 (3,954 UI + 4,822 Py)](https://img.shields.io/badge/tests-8%2C776%20%283%2C954%20UI%20%2B%204%2C822%20Py%29-0e7490?style=flat-square)](#release-history--development)
+[![Tests: 8,891 (3,985 UI + 4,906 Py)](https://img.shields.io/badge/tests-8%2C891%20%283%2C985%20UI%20%2B%204%2C906%20Py%29-0e7490?style=flat-square)](#release-history--development)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ stdlib core](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · macOS · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Docker-475569?style=flat-square)](#quickstart)
@@ -114,7 +114,7 @@ What goes wrong when several agents share one repository, and what VibeBaton doe
 - Draft requirements in a chat, or paste an existing RFC.
 - Open an existing project, or use **New project** to create an empty one with Git and a default configuration.
 - Verify repository readiness and credentials through the **Universal CLI Registry** (**9 coding-CLI drivers**: `claude`, `codex`, `dsh`, `gemini`, `opencode`, `aider`, `qwen`, `copilot`, `agy`).
-- Confirm the recommended team the first time. Recommendations follow the live model catalog; when a newer model in the same line appears, launch offers it and saved settings stay as they are.
+- Confirm the recommended team the first time. Recommendations follow the live model catalog; when a newer model in the same line appears, launch offers it and saved settings stay as they are. Roles you change in **Settings → Workflow** launch with the models you picked; **Restore default** there returns a role to the recommendation.
 - Optionally run a read-only, 3-perspective `00_PANEL` consultation first (`baton run --mode panel`, producing `master_spec.md` and `trace.json`).
 - Assign models in the 6-cell domain × tier **Task Routing** table, and bind RFC acceptance criteria to verification commands.
 - Optionally pause right after planning (`pause_after_plan`) to inspect or override per-node models before execution starts.
@@ -150,7 +150,7 @@ With **Unattended mode** on, a run normally asks twice: before launch and before
 
 ### Review Separation & Cost Lock
 
-- **Review separation** (`[policies] review_separation`): `default` requires a milestone reviewer other than the model whose code was integrated last; `strict` excludes every model that wrote code in scope; `relaxed` allows any reviewer. It is checked at launch and when you change a node's model, then enforced by the engine. When no eligible model is left you can grant a one-time waiver, which the battle report records.
+- **Review separation** (`[policies] review_separation`): `default` requires a milestone reviewer other than the model whose code was integrated last; `strict` excludes every model that wrote code in scope; `relaxed` allows any reviewer. It is checked at launch and when you change a node's model, then enforced by the engine. It needs two different review models and one executor that are ready; a launch from the command line or MCP says so when the rule cannot apply. When no eligible model is left, the run waits for you: give the review to another model, allow it once, redo the step or stop. You can answer in Studio, on the phone, or with `baton resolve` (`--decision reassign_reviewer --review-model provider:model`). The battle report records one-time waivers.
 - **Subscription-only mode** (`[policies] subscription_only`): the run uses only providers confirmed to be subscriptions, and never switches to a pay-as-you-go API when one hits its limit.
 
 ### Failure Recovery & Quota Scheduling
@@ -162,7 +162,7 @@ With **Unattended mode** on, a run normally asks twice: before launch and before
 - **Takeover worktree (`takeover-<milestone>`)**: When a run fails after planning, VibeBaton checks out the failing milestone branch so you can fix it and `git commit` locally, then click **Hand back & continue**. Uncommitted edits are protected with `409 WORKTREE_DIRTY`.
 - **Quota and environment handling**:
   - Auth checks before launch and mid-run fall back across configured providers, or park the run in `WAITING_HUMAN` without consuming task attempts.
-  - On a rate limit (`window_cooldown`) with no fallback ready, the run sleeps until `reset_at` (up to `policies.max_quota_sleep_sec`) and wakes immediately if you switch the node's model.
+  - On a rate limit (`window_cooldown`) with no fallback ready, the run sleeps until `reset_at` (up to `policies.max_quota_sleep_sec`) and wakes immediately if you switch the node's model. When the limit lasts longer, the run waits for you and names the limited models; approve once it is over and the work goes on.
   - `billing_exhausted` escalates straight to you.
   - A gate command that cannot start is recorded as `environment_error` in the Evidence Matrix, not as a test failure.
 
@@ -178,7 +178,7 @@ Choose how often a run stops to ask you: `step_by_step`, `smart_guard`, `final_g
 
 - **Authentication**: With remote access off, this computer needs no login and every other device is refused. With it on, this computer needs a desktop session too: the browser that turned it on gets one, and `baton open` opens further windows. Remote clients exchange the one-time code for an `HttpOnly; SameSite=Strict` cookie; the server stores only its SHA-256 hash and rate-limits attempts per IP.
 - **Transport**: HTTPS tunnels and Tailscale (`100.64.0.0/10`, `.ts.net`) are allowed by default. Plaintext LAN HTTP requires an explicit opt-in on the desktop.
-- **Permissions**: Credentials, CLI installation and login, and workspace switching are `LOCAL_DESKTOP_ONLY`. Remote merge approval and rollback stay off (`REMOTE_FINALIZE_DISABLED`) unless enabled on the desktop.
+- **Permissions**: Credentials, CLI installation and login, and workspace switching are `LOCAL_DESKTOP_ONLY`. Remote merge approval and rollback (`REMOTE_FINALIZE_DISABLED`) and starting runs (`REMOTE_LAUNCH_DISABLED`) stay off unless enabled on the desktop. Starting runs has its own switch because the acceptance commands of a spec run on this computer; text in a change request is never run as a command.
 - **Layout**: Viewports narrower than `640px` get a single-column, 4-card mobile view.
 
 ### Studio Assistant, Glossary & Workflow Lab
@@ -268,16 +268,16 @@ CLI tools whose command template includes `{speed}` (configured in [baton.exampl
 
 ## Release History & Development
 
-Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were built by self-hosting: VibeBaton ran on its own repository. Phases 24–29 were built with a host-architect workflow instead, and **`v1.3.0`** ships Phases 1–29 together. Self-hosting remains a product capability (`baton promote-seed --dest <dir>`). Most of **`v1.4.0`** was again built by self-hosting; see the [CHANGELOG](CHANGELOG.md) for details.
+Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were built by self-hosting: VibeBaton ran on its own repository. Phases 24–29 were built with a host-architect workflow instead, and **`v1.3.0`** ships Phases 1–29 together. Self-hosting remains a product capability (`baton promote-seed --dest <dir>`). Most of **`v1.4.0`** was again built by self-hosting. **`v1.4.1`** fixes what a review of the whole project found right after it. See the [CHANGELOG](CHANGELOG.md) for details.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/timeline-light.svg" />
-  <img src="./docs/assets/timeline-light.svg" alt="Thirteen tagged releases from v0.1-seed stdlib core on Nov 21 through v1.4.0 unattended mode and run recovery on Dec 23, 2026." width="1280" />
+  <img src="./docs/assets/timeline-light.svg" alt="Fourteen tagged releases from v0.1-seed stdlib core on Nov 21 through v1.4.1 unattended mode and run recovery on Dec 25, 2026." width="1280" />
 </picture>
 
 <details>
-<summary>All 13 Tagged Releases (<code>v0.1-seed</code> → <code>v1.4.0</code>)</summary>
+<summary>All 14 Tagged Releases (<code>v0.1-seed</code> → <code>v1.4.1</code>)</summary>
 
 | Tag | Date | Highlights |
 | :--- | :--- | :--- |
@@ -294,6 +294,7 @@ Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were b
 | [`v1.2.0`](https://github.com/KungerChen/VibeBaton/tree/v1.2.0) | 2026-11-24 | Guided Mode workbench loop, Universal CLI Registry, and 220+ term bilingual Glossary. |
 | [`v1.3.0`](https://github.com/KungerChen/VibeBaton/tree/v1.3.0) | 2026-12-12 | Studio Workbench Phases 1–29: Studio Assistant, risk-sorted Diff & annotations, node overrides, live output & blocking counts, `[worktree]` presets, quota sleep-until-reset, and QR mobile sign-off. |
 | [`v1.4.0`](https://github.com/KungerChen/VibeBaton/tree/v1.4.0) | 2026-12-23 | Unattended mode with phase limits, Repair and continue, review separation and subscription-only mode, teams that follow the model catalog, nine-page Settings, and three-part Sign-Off. |
+| [`v1.4.1`](https://github.com/KungerChen/VibeBaton/tree/v1.4.1) | 2026-12-25 | Fixes for ignored build outputs and runs that got stuck, review separation on every way to launch, models chosen in Settings, complete call costs, and a switch for starting runs from a phone. |
 
 </details>
 

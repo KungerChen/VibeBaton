@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="260" viewBox="0 0 1280 260" role="img" aria-labelledby="timeline-title timeline-description">
   <title id="timeline-title">VibeBaton release timeline</title>
-  <desc id="timeline-description">Thirteen tagged releases from Nov 21 to Dec 23, 2026, from the v0.1-seed standard-library core through v1.4.0 unattended mode and run recovery.</desc>
+  <desc id="timeline-description">Fourteen tagged releases from Nov 21 to Dec 25, 2026, from the v0.1-seed standard-library core through v1.4.1 unattended mode and run recovery.</desc>
   <defs>
     <linearGradient id="timeline-rail" gradientUnits="userSpaceOnUse" x1="102" y1="130" x2="1024" y2="130">
       <stop stop-color="#79b8ff"/>
@@ -100,13 +100,13 @@
   <circle cx="1024" cy="130" r="11" fill="#75efbb" stroke="#88ffca" stroke-width="2"/>
   <path d="m1020 130 3 3 5-6" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <text x="1052" y="64" fill="#a5f3ce" font-size="30" class="tag">v1.4.0</text>
+  <text x="1052" y="64" fill="#a5f3ce" font-size="30" class="tag">v1.4.1</text>
   <text x="1052" y="102" fill="#f0f6fc" font-size="19.5" font-weight="700">Unattended Mode</text>
   <text x="1052" y="131" fill="#f0f6fc" font-size="19.5" font-weight="700">&amp; Run Recovery</text>
   <path d="M1052 148H1230" stroke="#387c6a" stroke-opacity=".68"/>
   <g fill="#a5f3ce" font-size="16.5" font-weight="650">
-    <text x="1052" y="177">13 tagged releases</text>
-    <text x="1052" y="204">8,776 suite tests</text>
+    <text x="1052" y="177">14 tagged releases</text>
+    <text x="1052" y="204">8,891 suite tests</text>
   </g>
-  <text x="640" y="246" fill="#7d8ea3" font-size="12.5" font-weight="500" text-anchor="middle">Nov 21 – Dec 23, 2026 · v0.2.0–v1.2.0 and Phases 1–23 self-hosted · Phases 24–29 host-architect · v1.4.0 mostly self-hosted</text>
+  <text x="640" y="246" fill="#7d8ea3" font-size="12.5" font-weight="500" text-anchor="middle">Nov 21 – Dec 25, 2026 · v0.2.0–v1.2.0 and Phases 1–23 self-hosted · Phases 24–29 host-architect · v1.4.0 mostly self-hosted</text>
 </svg>
