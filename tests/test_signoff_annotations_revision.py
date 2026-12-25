@@ -127,6 +127,8 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
             for value in (note["path"], note["quote"], note["text"]):
                 self.assertIn(value, revisions)
         self.assertIn(QUOTED, self.child_rfc(child))
+        # The blueprint was written from the note and may have moved on from it.
+        self.assertNotIn("Tighten the greeting.", self.child_rfc(child))
 
     def test_annotations_change_no_verification_command_or_acceptance_criterion(self) -> None:
         # A parent takes one revision only, so each note goes to its own parent launched from the same RFC.

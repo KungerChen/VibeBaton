@@ -122,7 +122,7 @@ from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import (
-    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, split_note, with_request,
+    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes, split_note, with_request,
 )
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -990,14 +990,18 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         draft = session["brainstorm"]
         held = draft["latest_rfc_draft"].strip()
         # A repeated call must not undo what was written at the blueprint stage since.
-        returning = stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held)
-        if returning and recovered_rfc.strip() != held:
-            draft["latest_rfc_draft"] = recovered_rfc
+        if stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held):
             revision = _json_object(draft.get("guided_revision"))
+            if recovered_rfc.strip() != held:
+                draft["latest_rfc_draft"] = recovered_rfc
+            words = ""
             if revision.get("run_id") == run_id:  # the page saved the older draft with the request
-                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": recovered_rfc}, ensure_ascii=False)
-        if returning and draft.get("guided_pasted_rfc"):  # can be older than a blueprint written in the chat
-            draft["guided_pasted_rfc"] = draft["latest_rfc_draft"]
+                words = str(revision.get("requested_changes") or "")
+                draft["guided_revision"] = json.dumps({**revision, "prior_rfc": draft["latest_rfc_draft"]}, ensure_ascii=False)
+                draft["guided_input"] = f"{words}\n\n{revision.get('line_annotations') or ''}".strip()
+            if words or draft.get("guided_pasted_rfc"):
+                # The editor may hold an older text than the chat, and no model writes the request into it.
+                draft["guided_pasted_rfc"] = with_request(draft["latest_rfc_draft"], words)
         session["active_stage"] = stage
         session["open_human_gate"] = None
         session["open_drawer"] = None
@@ -6941,23 +6945,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return (text or "").replace("\r\n", "\n")
 
     def _recover_run_rfc_text(self, run_id: str, pasted: bool) -> str:
-        """All a run was held to, as the draft of its next blueprint.
+        """All a run was held to, as the draft of its next blueprint: the text it ran with.
 
-        What was asked for in words stays below the spec. A revised blueprint replaced everything before it, and its
-        model wrote the request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
+        v1.4.0 put the spec before it, what was asked for and a revised blueprint into that text. What was asked for in
+        words then stays below the spec. A revised blueprint replaced everything before it, and its model wrote the
+        request into it, but not the notes on single lines. Nobody did so for a ``pasted`` one.
         """
+        held = self._run_rfc_text(run_id)
+        if held and "\n\n## Requested changes\n\n" not in held:
+            return held
         store = self.server.store
         parent = (store.get_run(run_id) or {}).get("parent_run_id")
         note = next((event["message"] for event in (store.get_events(parent, limit=-1) if parent else ())
                      if event["kind"] == "revision_requested"
                      and _json_object(event["payload_json"]).get("revision_run_id") == run_id), None)
         if note is None:
-            return self._run_rfc_text(run_id)
+            return held
         words, blueprint = split_note(note)
         if blueprint and not pasted:
-            words = "".join(words.partition("## Line annotations")[1:])
+            words = line_notes(words)
         spec = blueprint or self._recover_run_rfc_text(parent, pasted)
-        return with_request(spec, words) if spec.strip() else self._run_rfc_text(run_id)
+        return with_request(spec, words) if spec.strip() else held
 
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
@@ -7674,8 +7682,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             original = source.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
-        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice.
-        combined_rfc = with_request(blueprint or original, words)
+        # A revised blueprint replaces the parent's RFC: with both, every acceptance number appears twice. It also
+        # replaces the words it was written from, which it may have moved on from.
+        combined_rfc = with_request(blueprint or original, line_notes(words) if blueprint else words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)

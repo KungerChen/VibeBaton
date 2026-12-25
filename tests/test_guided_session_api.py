@@ -986,6 +986,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         checks = "**Tests**\n1. Log it.\n\n```bash\ngit log -1\n```"
         compiled = (Path(__file__).parent / "fixtures/signoff_annotations/compiled.md").read_text(encoding="utf-8").strip()
         rewritten = f"Shorter.\n\nRevised blueprint:\n\n{blueprint}"
+        replaced = blueprint.rstrip() + asked("Blue.") + "\n"
         for name, entry, notes, expected in (
             ("asked for on the phone", "chat", ["Red."], self.RFC.rstrip() + asked("Red.") + "\n"),
             ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks) + "\n"),
@@ -995,10 +996,12 @@ class TestGuidedSessionApi(GuidedApiTestCase):
              blueprint.rstrip() + asked(compiled) + "\n"),
             ("asked for after a rewrite", "chat", [rewritten, "Red.", "Blue."],
              blueprint.rstrip() + asked("Red.") + asked("Blue.") + "\n"),
-            ("pasted, so no model wrote the note in", "paste", ["Red.", rewritten, "Blue."],
+            ("pasted", "paste", ["Red.", rewritten, "Blue."], replaced),
+            ("run by v1.4.0", "chat", [rewritten, "Blue."], replaced),
+            ("run by v1.4.0, pasted, so no model wrote the note in", "paste", [rewritten, "Blue."],
              blueprint.rstrip() + asked("Shorter.") + asked("Blue.") + "\n"),
             ("the same words twice", "paste", ["Red.", f"Red.\n\nRevised blueprint:\n\n{self.RFC.rstrip()}{asked('Red.')}\n\n{checks}"],
-             self.RFC.rstrip() + asked("Red.") + f"\n\n{checks}" + asked("Red.") + "\n"),
+             self.RFC.rstrip() + asked("Red.") + f"\n\n{checks}\n"),
             ("a note that only looks like a blueprint", "chat", ["Shorter. Revised blueprint:", "Red."],
              self.RFC.rstrip() + asked("Shorter. Revised blueprint:") + asked("Red.") + "\n"),
         ):
@@ -1009,7 +1012,10 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                     self.settle(run_id)
                     status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "revise", "note": note})
                     self.assertEqual(status, 200, body)
-                    run_id = body["revision_run_id"]
+                    before, run_id = run_id, body["revision_run_id"]
+                    if name.startswith("run by v1.4.0"):  # it put the spec before, the note and the blueprint into one text
+                        old, new = (Path(self.store.get_run(item)["rfc_snapshot_path"]) for item in (before, run_id))
+                        new.write_text(f"{old.read_text(encoding='utf-8').rstrip()}\n\n## Requested changes\n\n{note}\n", encoding="utf-8")
                 self.settle(run_id)
                 revision = {"run_id": run_id, "prior_rfc": self.RFC, "requested_changes": "Next."}  # saved by the page
                 self.put_session({"brainstorm": {
@@ -1018,7 +1024,9 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self._post(f"/api/runs/{run_id}/stop-and-replan", {})
                 draft = self.get_session()["brainstorm"]
                 self.assertEqual(draft["latest_rfc_draft"], expected)
-                self.assertEqual(draft["guided_pasted_rfc"], expected)
+                # The model of the chat gets the words from the box, and an editor has to show them.
+                self.assertEqual(draft["guided_input"], "Next.")
+                self.assertEqual(draft["guided_pasted_rfc"], expected.rstrip() + asked("Next.") + "\n")
                 self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected})
                 own = ["git log -1"] if name == "the same words twice" else []  # there the blueprint itself names it
                 held = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
@@ -1026,8 +1034,10 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self.put_session({"brainstorm": {"latest_rfc_draft": "# Rewritten since\n"}})
                 self._post(f"/api/runs/{run_id}/stop-and-replan", {})  # sent again after a lost reply
                 self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], "# Rewritten since\n")
+                if name.startswith("run by v1.4.0"):
+                    continue  # the text it ran with is not this one
                 same = expected + "\n"  # the page matches its saved reply to the exact text
-                self.put_session({"active_stage": "signoff", "brainstorm": {"latest_rfc_draft": same}})
+                self.put_session({"active_stage": "signoff", "brainstorm": {"latest_rfc_draft": same, "guided_pasted_rfc": same}})
                 self._post(f"/api/runs/{run_id}/stop-and-replan", {})
                 self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], same)
 

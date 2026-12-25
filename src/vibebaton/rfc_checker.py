@@ -438,6 +438,11 @@ def split_note(note: str) -> tuple[str, str]:
     return (words, blueprint) if blueprint.strip() else (note, "")
 
 
+def line_notes(words: str) -> str:
+    """The notes on single code lines. A blueprint written from the words cannot show them, so they still go with it."""
+    return "".join(words.partition("## Line annotations")[1:])
+
+
 def with_request(spec: str, words: str) -> str:
     """The spec, and below it what was asked for in words. Quoting every line keeps it from reading as the spec's own."""
     quoted = "\n".join(f"> {line}".rstrip() for line in words.strip().splitlines())
