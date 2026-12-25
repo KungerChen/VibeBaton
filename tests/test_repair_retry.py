@@ -213,6 +213,37 @@ class TargetedRetryStoreTests(RetryStoreFixture):
         self.assertEqual(raised.exception.code, "retry_task_ids_unsupported")
         self.assertEqual(list(self.store.retry_failed_run(planner)), [])
 
+    def test_an_approval_goes_on_with_what_was_chosen_for_the_retry(self):
+        def approve(task_id=None):
+            key = self.store.open_decision(self.run, "general", M1, task_id, None, reason="unfinished_write")
+            self.store.resolve_decision(self.run, "approve", decision_id=key)
+            self.assertIn("decision_id", self.payload(self.run))
+            return self.store.get_events(self.run, limit=-1)
+
+        def chosen(events):
+            tasks = [diagnosis.task_overlay(events, t, []) for t in "ABC"]
+            return [(t.retry_model, "Use pro" in t.retry_note) for t in tasks]
+        fail(self.store, self.run, failed="ABC", passed=())
+        self.store.retry_failed_run(self.run, retry_task_ids=["A", "B"], retry_model=MODEL, note="Use pro", resume_message="go")
+        events = approve("A")
+        self.assertEqual(diagnosis.targeted_retry(events, M1), ("A", "B"))
+        self.assertTrue(diagnosis.parked_failures(events, {"C"}))
+        self.assertEqual(chosen(events), [(MODEL, True), (MODEL, True), (None, False)])
+        # To redo a node drops its writer, the others keep theirs.
+        self.store.log_event(self.run, "failure_retried", payload=dict(
+            decision_id="redo", separation_redo=True, task_ids=["A"], milestone_ids=[]))
+        self.assertEqual(chosen(self.store.get_events(self.run, limit=-1)), [(None, False), (MODEL, True), (None, False)])
+
+        fail(self.store, self.run, failed=(), passed="ABC")
+        self.store.retry_failed_run(self.run, retry_model=MODEL, note="Use pro", resume_message="go")
+        self.store.update_milestone(self.run, M1, TaskStatus.RUNNING)
+        for writer in (None, "worker:flash@low"):  # one that the node was given since the retry goes first
+            self.store.log_event(self.run, "node_model_updated", payload=dict(
+                node_kind="milestone", target_id=M1, review_model="worker:flash@low", fix_model=writer))
+            events = approve()
+            self.assertEqual(diagnosis.milestone_retry_model(events, M1), None if writer else MODEL)
+            self.assertIn("Use pro", diagnosis.milestone_retry_note(events, M1))
+
     def test_a_failed_run_never_keeps_a_running_milestone(self):
         for stored in (False, True):  # an earlier version left one behind after an unhandled error
             with self.subTest(stored=stored):

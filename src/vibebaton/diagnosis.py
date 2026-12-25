@@ -218,16 +218,24 @@ def _overlay_retry(events: Iterable[dict[str, Any]], node_kind: str, target_id: 
     """The retry whose note and model still apply to this node, else {}.
 
     A later targeted retry of other tasks leaves them in place. A later whole-run (legacy form)
-    retry that does not name the node ends them, as before targeted retries existed.
+    retry that does not name the node ends them, as before targeted retries existed. An approval
+    goes on with them, but no longer with the model once the node was given another writer.
     """
-    key = "task_ids" if node_kind == "task" else "milestone_ids"
+    key, field = ("task_ids", "execute_model") if node_kind == "task" else ("milestone_ids", "fix_model")
     found: dict[str, Any] = {}
+    writer = at_retry = None
     for event in events:
-        if event.get("kind") == "failure_retried":
+        if event.get("kind") == "node_model_updated":
             payload = _payload(event)
-            if target_id in _retry_targets(payload, key):
-                found = payload
-            elif "reopened_milestone_ids" not in payload:
+            if (payload.get("node_kind"), payload.get("target_id")) == (node_kind, target_id):
+                writer = payload.get(field)
+        elif event.get("kind") == "failure_retried":
+            payload = _payload(event)
+            if "decision_id" in payload and not payload.get("separation_redo"):
+                found = found if writer == at_retry else {**found, "retry_model": None}
+            elif target_id in _retry_targets(payload, key):
+                found, at_retry = payload, writer
+            elif "reopened_milestone_ids" not in payload and "decision_id" not in payload:
                 found = {}
     return found
 
@@ -240,7 +248,7 @@ def node_events(events: list[dict[str, Any]], node_kind: str, target_id: str) ->
 
 def targeted_retry(events: list[dict[str, Any]], milestone_id: str) -> tuple[str, ...] | None:
     """The persisted task selection when the latest retry reopened this milestone for selected tasks only."""
-    retry = _latest_retry(events)
+    retry = _requested_retry(events)
     if "retry_task_ids" not in retry or milestone_id not in _retry_targets(retry, "reopened_milestone_ids"):
         return None
     return tuple(_retry_targets(retry, "task_ids"))
@@ -1099,6 +1107,12 @@ def _latest_retry(events: list[dict[str, Any]]) -> dict[str, Any]:
     return next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
 
 
+def _requested_retry(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """The latest retry someone asked for. An approval only starts a new cycle for one node within it."""
+    retries = (_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried")
+    return next((retry for retry in retries if "decision_id" not in retry), {})
+
+
 def _retry_model(retry: Mapping[str, Any]) -> str | None:
     model = retry.get("retry_model")
     return model if isinstance(model, str) and model else None
@@ -1237,7 +1251,7 @@ def node_repair_hold(state: NodeState | None, node: NodeKey, events: list[dict[s
 
 def parked_failures(events: list[dict[str, Any]], failed: set[str]) -> bool:
     """A targeted retry never delegates its unselected tasks to automatic diagnosis."""
-    retry = _latest_retry(events)
+    retry = _requested_retry(events)
     return "retry_task_ids" in retry and bool(failed - set(retry.get("task_ids") or ()))
 
 
