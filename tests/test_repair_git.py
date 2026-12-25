@@ -61,12 +61,14 @@ class RepairGitTests(unittest.TestCase):
         (self.repo / ".git/info/exclude").write_text(".baton/\nui/hidden.py\n")
         (self.repo / ".baton").mkdir()
         self.write(FILE, "valid")
-        for name in (".baton/state.sqlite", "ui/hidden.py"):
-            self.write(name, "unexpected")
-            with self.assertRaises(git.GitError):
-                self.commit((FILE, "modify"))
-            self.assertEqual(self.git("write-tree"), self.before.tree_sha)
-            (self.repo / name).unlink()
+        self.write("ui/hidden.py", "left by a build")
+        (self.repo / "ui/__pycache__").mkdir()
+        self.write("ui/__pycache__/hidden.pyc", "left by a test")
+        self.write(".baton/state.sqlite", "unexpected")
+        with self.assertRaises(git.GitError):
+            self.commit((FILE, "modify"))
+        self.assertEqual(self.git("write-tree"), self.before.tree_sha)
+        (self.repo / ".baton/state.sqlite").unlink()
         self.write(NEW, "temporary")
         self.write("ui/i.tsx", "temporary")
         entries = ((FILE, "modify"), (NEW, "create"), ("ui/i.tsx", "modify"))

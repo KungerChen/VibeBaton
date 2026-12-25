@@ -2214,9 +2214,10 @@ def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
     """Return HEAD attachment so callers can catch branch switches at equal SHAs."""
     repair_checkout(repo)
     tree = _repair_tree(repo, candidate)
-    if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != tree
-            or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
-        raise GitError("Candidate changed in HEAD, index or worktree")
+    dirty = _repair_dirty(repo)
+    if dirty or _run_git(repo, ["write-tree"]).stdout.strip() != tree or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha:
+        raise GitError("Candidate changed in HEAD, index or worktree" + (
+            f": {', '.join(dirty[:5])}. Files that a build or a check writes belong in .gitignore." if dirty else ""))
     return _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
 
 
@@ -2428,9 +2429,9 @@ def _repair_dirty(repo: Path) -> list[str]:
     if modified:
         raise GitError(f"Modified repair presets: {sorted(modified)}")
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
-    dirty.update(p for p in _git_paths(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
-                 if p not in copies and not _is_preset_shared_path(p.rstrip("/"), mounted))
-    for path in _git_paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]):
+    # Builds and tests leave caches and ignored files behind. They are no part of a commit, unlike VibeBaton's own data.
+    untracked = ["ls-files", "--others", "--exclude-standard", "-z"]
+    for path in _git_paths(repo, untracked) + _git_paths(repo, [*untracked, "--ignored", "--", ":(icase).baton"]):
         if path in copies or _is_preset_shared_path(path.rstrip("/"), mounted):
             continue
         if path.casefold().split("/")[0] == ".baton" or not _is_ephemeral_artifact(path):
