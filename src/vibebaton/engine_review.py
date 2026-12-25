@@ -100,20 +100,18 @@ class ReviewMixin:
         return _engine.evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, workdir=workdir)
 
     async def _recheck_merge(
-        self, state: _engine.rr.NodeState, workdir: Path, candidate: _engine.rr.Candidate, mid: str,
-        overrides: dict[str, str],
+        self, state: _engine.rr.NodeState, facts: _engine.rr.ProgressFacts, workdir: Path,
+        candidate: _engine.rr.Candidate, mid: str, overrides: dict[str, str],
     ) -> tuple[_engine.rr.NodeState, _engine.rr.ProgressFacts, _engine.ReviewVerdict | None]:
         node = state.node
         rid = node.run_id
         spec = self._repair_plan(node)
         task = isinstance(spec, _engine.TaskSpec)
-        commands = ((spec.verify_cmd,) if spec.verify_cmd else ()) if task else tuple(spec.gate_commands)
         self._check_repair_control(rid)
         gates = await self.validate_candidate(candidate, workdir)
         proposed = replace(state, candidate=candidate, gate_suite=gates.suite)
         deferrals = [] if task else self.store.open_scope_deferrals(rid, mid)
-        ids = tuple(d["deferral_id"] for d in deferrals)
-        facts = _engine.rr.ProgressFacts(candidate, commands, gates.suite, (), ids)
+        facts = replace(facts, candidate=candidate, gates=gates.suite)
         if not state.review_required:
             return proposed, facts, None
         sample = self._initial_candidate_review(proposed, spec, gates, workdir, 256_000, initial=False)
@@ -185,9 +183,8 @@ class ReviewMixin:
         original_source = None
         try:
             if rewrite:
-                # A scoped worker receipt is tied to its exact output. Never rebind it to resolver edits.
-                if (active or any(r.billing_status == "charged" for r in state.current_rounds)
-                        or state.current_reviews and state.current_reviews[-1].review.deferred_items):
+                # A scope deferral was accepted for this exact candidate.
+                if active or state.current_reviews and state.current_reviews[-1].review.deferred_items:
                     raise _engine.MergeConflictError(source, target, [], reason=str(rewrite))
                 sha = rewrite.candidate_sha
                 if sha == before:
@@ -206,7 +203,7 @@ class ReviewMixin:
                 _engine._run_git(checkout, ["switch", "--no-guess", source])
                 _engine.git_ops.seal_candidate_ref(self.repo_path, candidate)
                 try:
-                    state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
+                    state, facts, verdict = await self._recheck_merge(state, facts, checkout, candidate, mid, overrides)
                 except _engine.RepairGateFailed as exc:
                     if not resolutions or exc.suite.environment_error:
                         raise

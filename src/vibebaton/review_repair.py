@@ -539,6 +539,12 @@ class ReviewDispatch:
     gate_suite: GateSuite | None
 
 
+def passed_repair(state: NodeState, output: Candidate | None) -> bool:
+    """A repair that passed its own review may be merged with parallel work, which is then reviewed again."""
+    return any(a.effective_verdict == VerdictKind.PASS and a.review.request.candidate == output
+               for a in state.current_reviews)
+
+
 def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
     request = dispatch.request
     if any(a.review.request.review_id == request.review_id for a in state.reviews):
@@ -552,7 +558,8 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
             raise SchemaValidationError("Correction must preserve the original request and gate suite")
     if state.current_rounds:
         last = state.current_rounds[-1]
-        if last.billing_status == "charged" and last.output_candidate != request.candidate:
+        if (last.billing_status == "charged" and last.output_candidate != request.candidate
+                and not passed_repair(state, last.output_candidate)):
             raise SchemaValidationError("Review does not match repair output")
     history = state.superseded_candidates
     if request.candidate != state.candidate and state.candidate not in history:

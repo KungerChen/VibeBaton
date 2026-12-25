@@ -616,14 +616,15 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_conflict_is_reviewed_before_publication(self):
         from vibebaton.cli_runner import CLIResult
 
-        for outcome in ("PASS", "MINOR_FIX", "gate", "PLAN_AMENDMENT"):
+        for outcome in ("PASS", "MINOR_FIX", "gate", "PLAN_AMENDMENT", "repaired"):
             with self.subTest(outcome=outcome):
                 self.prepare()
                 self.case.engine.cfg.policies.auto_resolve_merge_conflicts = True
                 observed = []
 
                 def review(file, state):
-                    if not observed:
+                    merged = bool(observed)
+                    if not merged:
                         parallel = self.case.repo / self.path
                         parallel.parent.mkdir(exist_ok=True)
                         parallel.write_text("parallel")
@@ -635,7 +636,10 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
                     raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id,
                                summary="Inspect title")
-                    if state.reviews:
+                    if state.issues:
+                        raw.update(delta_result="not_applicable" if merged else "related", issue_checks=[
+                            dict(id="B001", result="resolved", refs=["F1"], evidence="Correct h1")])
+                    if merged:
                         self.assertIn("parallel", file.read_text())
                         if outcome == "PLAN_AMENDMENT":
                             raw.update(verdict=outcome)
@@ -649,13 +653,16 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
                     file.write_text("broken parallel" if outcome == "gate" else self.right + "parallel")
                     return CLIResult("ok", 0, "resolved", "", 0, [])
 
-                self.replies = [self.right, review, resolve] + ([] if outcome == "gate" else [review])
+                repaired = outcome == "repaired"
+                self.replies = [*([self.wrong, "MINOR_FIX"] if repaired else []), self.right, review, resolve]
+                self.replies += [] if outcome == "gate" else [review]
                 success = await self.case.engine._execute_task(**self.args)
-                self.assertEqual(success, outcome == "PASS", self.case.store.get_task("run", "T1")["last_error"])
+                self.assertEqual(success, repaired or outcome == "PASS", self.case.store.get_task("run", "T1")["last_error"])
                 self.assertFalse(self.replies)
-                expected = ["task_execute", "task_review", "merge_conflict"]
+                expected = ["task_execute", "task_review", *["task_repair", "task_review"] * repaired, "merge_conflict"]
                 self.assertEqual(self.calls, expected if outcome == "gate" else [*expected, "task_review"])
-                receipts = self.case.events("gate_receipt")
+                self.assertEqual(self.case.store.get_repair_state(self.node).repairs_used, int(repaired))
+                receipts = self.case.events("gate_receipt")[repaired:]
                 self.assertEqual([g["passed"] for g in receipts], [True, outcome != "gate"])
                 self.assertNotEqual(receipts[0]["candidate"], receipts[1]["candidate"])
                 self.assertEqual(len(self.case.events("task_passed")), int(success))
