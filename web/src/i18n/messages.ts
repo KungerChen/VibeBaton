@@ -1987,10 +1987,6 @@ function projectDefaultsMessages(locale: Locale) {
     model: text('Model', '模型'),
     effort: text('Effort', '思考强度'),
     effortDefault: text('Model default', '模型默认'),
-    rolesNote: text(
-      'Roles you change use these models at launch; the others get the team recommended for the project size and Automatic model choice. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
-      '改过的角色，启动时用这里的模型；没改过的，按项目规模和自动选模偏好推荐。若任务有单独指定或受自动选模偏好影响，会自动按需调整模型与思考强度。',
-    ),
     policyHelp: text('Which checkpoints pause a run until you approve.', '配置运行中需暂停等待人工批准的关卡。'),
     customModelTag: text('Custom', '自定义'),
     save: text('Save role', '保存角色配置'),
