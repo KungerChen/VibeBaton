@@ -806,8 +806,13 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
             spawned.append("launch")
             return 4343
 
-        launch = partial(self.store.launch_after_resolution, run, spawn, idempotency_key="scope-a")
-        launches = run_together(launch, launch)
+        # Either approval can finish last. Only the one that cleared the final wait can launch.
+        waiting, ready = sorted(outcomes, key=lambda label: outcomes[label]["should_start_daemon"])
+        launch = partial(self.store.launch_after_resolution, run, spawn)
+        self.assertIsNone(launch(idempotency_key=f"scope-{waiting}").pid)
+        self.assertFalse(spawned)
+        start = partial(launch, idempotency_key=f"scope-{ready}")
+        launches = run_together(start, start)
         self.assertEqual(launches, [(4343, RunStatus.RUNNING, None)] * 2)
         self.assertEqual(spawned, ["launch"])
 
