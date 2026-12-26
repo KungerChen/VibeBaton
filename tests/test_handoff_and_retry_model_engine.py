@@ -129,6 +129,11 @@ class HandoffRunCase(unittest.TestCase):
     def prepare(self, *, actor: str = "engine") -> dict[str, Any]:
         return handoff.prepare_takeover_worktree(self.store, self.repo, self.cfg, self.run_id, actor=actor)
 
+    def prepare_failed_takeover(self) -> Path:
+        self.fail_run()
+        self.prepare()
+        return self.takeover_path()
+
     def commit_in_takeover(self, *, amend: bool = False) -> str:
         wt = self.takeover_path()
         (wt / "recovery.txt").write_text("Manual repair\n", encoding="utf-8")
@@ -148,9 +153,7 @@ class HandoffRunCase(unittest.TestCase):
 
 class HandoffWorktreeTests(HandoffRunCase):
     def test_prepared_path_survives_a_worktree_root_change(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         head = self.commit_in_takeover()
         draft = wt / "draft.txt"
         draft.write_text("Keep my draft", encoding="utf-8")
@@ -175,9 +178,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertFalse(wt.exists())
 
     def test_inspect_leaves_index_bytes_unchanged_after_mtime_only_touch(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         tracked = wt / "RFC.md"
         index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=wt).strip())
         before = index.read_bytes()
@@ -209,9 +210,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(index.read_bytes(), before)
 
     def test_cleanup_accepts_an_unignored_cache_after_a_manual_commit(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         head = self.commit_in_takeover()
         cache = wt / "__pycache__" / "example.pyc"
         cache.parent.mkdir()
@@ -227,9 +226,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual((self.shared_node_modules / "keep.txt").read_text(encoding="utf-8"), "shared")
 
     def test_cleanup_protects_staged_files_in_artifact_paths(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         artifact = wt / "fixture.pyc"
         artifact.write_bytes(b"fixture intended for the repository")
         self.git("add", "fixture.pyc", cwd=wt)
@@ -241,9 +238,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(artifact.read_bytes(), b"fixture intended for the repository")
 
     def test_cleanup_preserves_a_draft_saved_after_the_final_dirty_check(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         draft = wt / "late-draft.txt"
         cache = wt / "__pycache__" / "late.pyc"
         cache.parent.mkdir()
@@ -301,8 +296,7 @@ class HandoffWorktreeTests(HandoffRunCase):
                 self.assertEqual(handoff.takeover_worktree_path(self.repo, root, self.run_id, "M1"), expected)
 
     def test_prepare_and_cleanup_reject_invalid_roots_before_git_changes(self) -> None:
-        self.fail_run()
-        self.prepare()
+        self.prepare_failed_takeover()
         outside = Path(self.enterContext(TemporaryDirectory(prefix="vb-handoff-outside-"))).resolve()
         link = self.repo / "redirected"
         if os.name == "nt":
@@ -379,9 +373,7 @@ class HandoffWorktreeTests(HandoffRunCase):
                 self.assertEqual(str(error.exception), error.exception.message)
 
     def test_inspect_preserves_refs_worktree_registration_and_database(self) -> None:
-        self.fail_run()
-        self.prepare()
-        shutil.rmtree(self.takeover_path())
+        shutil.rmtree(self.prepare_failed_takeover())
         token = "pid:0:stale"
         with self.store._connect() as conn:
             conn.execute("INSERT INTO run_execution_locks VALUES (?, ?)", (self.run_id, token))
@@ -433,8 +425,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertTrue(restored["can_return"])
 
     def test_prepare_records_new_epoch_for_registered_worktree(self) -> None:
-        self.fail_run()
-        self.prepare()
+        self.prepare_failed_takeover()
         head = self.commit_in_takeover()
         self.record_retry(task_ids=["M1-T1"], milestone_ids=["M1"])
 
@@ -452,8 +443,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.git("commit", "--allow-empty", "-m", "Milestone progress")
         baseline = self.git("rev-parse", "HEAD").strip()
         self.git("branch", "-f", self.branches["M1"], baseline)
-        self.fail_run()
-        self.prepare()
+        self.prepare_failed_takeover()
         amended = self.commit_in_takeover(amend=True)
         info = self.inspect()
         self.assertEqual(info["baseline_sha"], baseline)
@@ -468,9 +458,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(invalid["ahead_commits"], 0)
 
     def test_dirty_checks_ignore_artifacts_and_protect_all_milestone_directories(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         for artifact_dir in (wt / "__pycache__", wt / "node_modules"):
             artifact_dir.mkdir()
             (artifact_dir / "artifact").write_bytes(b"build artifact")
@@ -493,9 +481,7 @@ class HandoffWorktreeTests(HandoffRunCase):
             self.assertEqual(self.git("worktree", "list", "--porcelain", "-z"), worktrees)
 
     def test_cleanup_preflights_locked_and_detached_worktrees_before_removing_any(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         other_wt = self.takeover_path("M2")
         branch = self.branches["M2"]
         git_ops.create_worktree(self.repo, other_wt, branch, branch)
@@ -518,10 +504,8 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(self.git("worktree", "list", "--porcelain", "-z"), worktrees)
 
     def test_cleanup_retains_milestone_ref_and_shared_dependencies(self) -> None:
-        self.fail_run()
-        self.prepare()
+        wt = self.prepare_failed_takeover()
         head = self.commit_in_takeover()
-        wt = self.takeover_path()
         self.assertEqual((wt / "web" / "node_modules").resolve(), self.shared_node_modules)
         with patch.object(git_ops, "remove_worktree", wraps=git_ops.remove_worktree) as remove:
             handoff.cleanup_takeover_worktrees(self.store, self.repo, self.cfg, self.run_id)
@@ -534,10 +518,9 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual((self.shared_node_modules / "keep.txt").read_text(encoding="utf-8"), "shared")
 
     def test_cleanup_prunes_a_deleted_directory_and_keeps_its_branch(self) -> None:
-        self.fail_run()
-        self.prepare()
+        wt = self.prepare_failed_takeover()
         head = self.commit_in_takeover()
-        shutil.rmtree(self.takeover_path())
+        shutil.rmtree(wt)
         self.assertTrue(self.inspect()["can_return"])
         handoff.assert_takeover_worktrees_clean(self.store, self.repo, self.cfg, self.run_id)
         handoff.cleanup_takeover_worktrees(self.store, self.repo, self.cfg, self.run_id)
@@ -545,9 +528,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(self.git("rev-parse", f"refs/heads/{self.branches['M1']}").strip(), head)
 
     def test_guarded_cleanup_refuses_detached_checkout_and_force_cleanup_removes_it(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         self.git("checkout", "--detach", cwd=wt)
         info = self.inspect()
         self.assertFalse(info["valid_base"])
@@ -566,9 +547,7 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertEqual(self.git("rev-parse", f"refs/heads/{self.branches['M1']}").strip(), self.base_sha)
 
     def test_cleanup_maps_branch_mismatch_reported_by_git_remove(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         message = f"Worktree '{wt}' is not on expected branch '{self.branches['M1']}'"
         with patch.object(git_ops, "remove_worktree", side_effect=git_ops.GitError(message)):
             with self.assertRaises(handoff.HandoffConflictError) as error:
@@ -765,8 +744,7 @@ class HandoffRetryDatabaseTests(HandoffRunCase):
 
     def test_ordinary_retry_rejects_an_idempotency_key_used_for_handoff(self) -> None:
         self.init_git()
-        self.fail_run()
-        self.prepare()
+        self.prepare_failed_takeover()
         head = self.commit_in_takeover()
         self.store.return_handoff_run(
             self.run_id, milestone_id="M1", branch_name=self.branches["M1"],
@@ -1057,6 +1035,14 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertIn("review rejected", self.store.get_run(self.run_id)["summary"])
         self.assertNotIn("run_exception", [e["kind"] for e in events])
 
+    async def skipped_auto_apply(self, diagnose: Any) -> dict[str, Any]:
+        with patch.object(diagnosis, "auto_diagnose_failed_run", side_effect=diagnose):
+            await self.execute(RunStatus.FAILED)
+        events = self.events()
+        self.assertNotIn("failure_retried", [event["kind"] for event in events])
+        [skip] = [event for event in events if event["kind"] == diagnosis.AUTO_APPLY_SKIPPED]
+        return json.loads(skip["payload_json"])
+
     async def test_auto_apply_skips_retry_when_user_saves_a_draft_during_diagnosis(self) -> None:
         self.configure_engine(auto_apply=True)
         self.stage_milestone_review_failure()
@@ -1076,12 +1062,7 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
                 "recommended_action": {"kind": "retry"},
             }
 
-        with patch.object(diagnosis, "auto_diagnose_failed_run", side_effect=diagnose):
-            await self.execute(RunStatus.FAILED)
-        events = self.events()
-        self.assertNotIn("failure_retried", [event["kind"] for event in events])
-        [skip] = [event for event in events if event["kind"] == diagnosis.AUTO_APPLY_SKIPPED]
-        payload = json.loads(skip["payload_json"])
+        payload = await self.skipped_auto_apply(diagnose)
         self.assertEqual(payload["reason"], "takeover_worktree_dirty")
         self.assertEqual(payload["diagnosis_id"], "diagnosis-fixture")
         self.assertEqual(draft.read_text(encoding="utf-8"), draft_text)
@@ -1089,10 +1070,9 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
 
     async def test_engine_rechecks_takeover_when_resuming_after_retry_is_recorded(self) -> None:
         self.use_plan()
-        self.fail_run()
-        self.prepare()
+        wt = self.prepare_failed_takeover()
         self.store.retry_failed_run(self.run_id)
-        draft = self.takeover_path() / "late-draft.txt"
+        draft = wt / "late-draft.txt"
         draft.write_text("Saved after the retry transaction", encoding="utf-8")
         worktrees = self.git("worktree", "list", "--porcelain", "-z")
 
@@ -1113,22 +1093,28 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
             self.store.log_event(self.run_id, diagnosis.COMPLETED, payload=receipt)
             return {**receipt, "category": "transient", "recommended_action": {"kind": "retry"}}
 
-        with patch.object(diagnosis, "auto_diagnose_failed_run", side_effect=diagnose):
-            await self.execute(RunStatus.FAILED)
-        events = self.events()
-        self.assertNotIn("failure_retried", [event["kind"] for event in events])
-        [skip] = [event for event in events if event["kind"] == diagnosis.AUTO_APPLY_SKIPPED]
-        self.assertEqual(json.loads(skip["payload_json"])["reason"], "takeover_worktree_unavailable")
+        payload = await self.skipped_auto_apply(diagnose)
+        self.assertEqual(payload["reason"], "takeover_worktree_unavailable")
         self.assertEqual(self.store.get_milestones(self.run_id)[0]["status"], TaskStatus.FAILED.value)
         self.assertTrue(self.inspect()["worktree_exists"])
 
+    async def resume_observing_dependent(self) -> list[str]:
+        dependent_heads: list[str] = []
+
+        async def observe_dependent(provider: ProviderConfig, *, workdir: Path, **kwargs: Any) -> CLIResult:
+            if kwargs["extra_env"]["VIBEBATON_TASK_ID"] == "M1-T2":
+                dependent_heads.append(self.git("rev-parse", "HEAD", cwd=workdir).strip())
+            return await self.call_provider(provider, workdir=workdir, **kwargs)
+
+        self.cli.side_effect = observe_dependent
+        await self.resume()
+        return dependent_heads
+
     async def test_interrupted_retry_can_be_handed_back_after_the_draft_is_committed(self) -> None:
         self.use_plan()
-        self.fail_run()
-        self.prepare()
+        wt = self.prepare_failed_takeover()
         key = "interrupted-retry"
         self.store.retry_failed_run(self.run_id, idempotency_key=key)
-        wt = self.takeover_path()
         (wt / "draft.txt").write_text("Saved after retry was recorded", encoding="utf-8")
         self.assertEqual(await self.engine.resume_run(self.run_id), RunStatus.FAILED)
         info = self.inspect()
@@ -1142,15 +1128,7 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.inspect()["can_return"])
 
         head = self.return_manual_commit()
-        dependent_heads: list[str] = []
-
-        async def observe_dependent(provider: ProviderConfig, *, workdir: Path, **kwargs: Any) -> CLIResult:
-            if kwargs["extra_env"]["VIBEBATON_TASK_ID"] == "M1-T2":
-                dependent_heads.append(self.git("rev-parse", "HEAD", cwd=workdir).strip())
-            return await self.call_provider(provider, workdir=workdir, **kwargs)
-
-        self.cli.side_effect = observe_dependent
-        await self.resume()
+        dependent_heads = await self.resume_observing_dependent()
         self.assertEqual(dependent_heads, [head])
         self.assertEqual(self.store.get_task(self.run_id, "M1-T1")["status"], TaskStatus.PASSED.value)
         self.assertEqual([call.task_id for call in self.calls if call.task_id], ["M1-T2", "M2-T1"])
@@ -1183,15 +1161,7 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         note = "The manual commit implements the missing prerequisite."
         manual_head = self.return_manual_commit(note)
         self.calls.clear()
-        dependent_heads: list[str] = []
-
-        async def observe_dependent(provider: ProviderConfig, *, workdir: Path, **kwargs: Any) -> CLIResult:
-            if kwargs["extra_env"]["VIBEBATON_TASK_ID"] == "M1-T2":
-                dependent_heads.append(self.git("rev-parse", "HEAD", cwd=workdir).strip())
-            return await self.call_provider(provider, workdir=workdir, **kwargs)
-
-        self.cli.side_effect = observe_dependent
-        await self.resume()
+        dependent_heads = await self.resume_observing_dependent()
 
         self.assertEqual(dependent_heads, [manual_head])
         self.assertEqual([(call.role, call.task_id, call.milestone_id) for call in self.calls], [
@@ -1300,12 +1270,16 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
             ("", "M1", model),
         ])
 
-    async def test_retry_model_yields_to_new_task_escalation(self) -> None:
+    def retry_task_for_escalation(self) -> str:
         self.use_plan()
         self.fail_run()
         self.replies["bulk_worker", "M1-T1"] = self.provider_error()
         model = "selected:task-retry"
         self.store.retry_failed_run(self.run_id, retry_model=model, cfg=self.engine.cfg)
+        return model
+
+    async def test_retry_model_yields_to_new_task_escalation(self) -> None:
+        model = self.retry_task_for_escalation()
         await self.resume()
         self.assertEqual([(c.role, c.target) for c in self.calls if c.task_id == "M1-T1"], [
             ("bulk_worker", model), ("critical_executor", self.model_overrides["critical_executor"]),
@@ -1339,18 +1313,11 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=ordinary_checkout), head)
         self.assertEqual(draft.read_text(encoding="utf-8"), "Keep M1's draft")
 
-    async def pause_model_retry_after_gate_failure(self, *, after_role_escalation: bool) -> str:
-        spec = self.plan.milestones[0].tasks[0]
-        spec.max_self_heal = 0
-        spec.verify_cmd = "python -c \"from pathlib import Path; assert Path('verified.txt').is_file()\""
-        self.use_plan()
-        self.fail_run()
-        model = "selected:retry"
-        self.store.retry_failed_run(self.run_id, retry_model=model, cfg=self.engine.cfg)
+    async def pause_before_dispatch(self, task_id: str, model: str, *, after_role_escalation: bool) -> None:
         invoke = self.engine._invoke_role
 
-        async def pause_before_dispatch(**kwargs: Any) -> Any:
-            if kwargs.get("task_id") == spec.id:
+        async def pause_if_escalating(**kwargs: Any) -> Any:
+            if kwargs.get("task_id") == task_id:
                 role = kwargs["role_name"]
                 if after_role_escalation:
                     should_pause = role == "critical_executor"
@@ -1362,8 +1329,18 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
             return await invoke(**kwargs)
 
         self.store.resume_run(self.run_id)
-        with patch.object(self.engine, "_invoke_role", side_effect=pause_before_dispatch):
+        with patch.object(self.engine, "_invoke_role", side_effect=pause_if_escalating):
             await self.execute(RunStatus.PAUSED)
+
+    async def pause_model_retry_after_gate_failure(self, *, after_role_escalation: bool) -> str:
+        spec = self.plan.milestones[0].tasks[0]
+        spec.max_self_heal = 0
+        spec.verify_cmd = "python -c \"from pathlib import Path; assert Path('verified.txt').is_file()\""
+        self.use_plan()
+        self.fail_run()
+        model = "selected:retry"
+        self.store.retry_failed_run(self.run_id, retry_model=model, cfg=self.engine.cfg)
+        await self.pause_before_dispatch(spec.id, model, after_role_escalation=after_role_escalation)
         [step_up] = [e for e in self.events() if e["kind"] == "task_step_up" and e["task_id"] == spec.id]
         target = json.loads(step_up["payload_json"])["to"]
         self.assertEqual(target, "local:critical_executor-default")
@@ -1403,22 +1380,8 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.target for c in self.calls if c.role == "tactical_planner"], [model])
 
     async def test_retry_model_stays_off_after_escalation_and_resume(self) -> None:
-        self.use_plan()
-        self.fail_run()
-        self.replies["bulk_worker", "M1-T1"] = self.provider_error()
-        model = "selected:task-retry"
-        self.store.retry_failed_run(self.run_id, retry_model=model, cfg=self.engine.cfg)
-        invoke = self.engine._invoke_role
-
-        async def pause_before_dispatch(**kwargs: Any) -> Any:
-            if kwargs["role_name"] == "critical_executor" and kwargs.get("task_id") == "M1-T1":
-                self.store.pause_run(self.run_id)
-                raise RunLimitPause()
-            return await invoke(**kwargs)
-
-        self.store.resume_run(self.run_id)
-        with patch.object(self.engine, "_invoke_role", side_effect=pause_before_dispatch):
-            await self.execute(RunStatus.PAUSED)
+        model = self.retry_task_for_escalation()
+        await self.pause_before_dispatch("M1-T1", model, after_role_escalation=True)
         self.assertEqual(self.store.get_task(self.run_id, "M1-T1")["current_role"], "critical_executor")
         self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), self.store)
         await self.resume()
@@ -1427,10 +1390,9 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_stop_for_replan_removes_takeover_and_keeps_milestone_branch(self) -> None:
-        self.fail_run()
-        self.prepare()
+        wt = self.prepare_failed_takeover()
         head = self.commit_in_takeover()
-        draft = self.takeover_path() / "draft.txt"
+        draft = wt / "draft.txt"
         draft.write_text("discard with this run")
         await self.engine.stop_run_for_replan(self.run_id)
         self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.SUPERSEDED.value)
@@ -1447,9 +1409,7 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e["kind"] == "worktree_cleanup_warning" for e in self.events()))
 
     async def test_stop_rechecks_the_takeover_branch_before_discarding_changes(self) -> None:
-        self.fail_run()
-        self.prepare()
-        wt = self.takeover_path()
+        wt = self.prepare_failed_takeover()
         draft = wt / "draft.txt"
         draft.write_text("keep this")
         remove = git_ops.remove_worktree
@@ -1494,9 +1454,7 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.store.update_milestone(old_run, "M1", TaskStatus.FAILED)
         self.store.update_run_status(old_run, RunStatus.FAILED, summary="Old run failed.")
 
-        self.fail_run()
-        self.prepare()
-        draft = self.takeover_path() / "draft.py"
+        draft = self.prepare_failed_takeover() / "draft.py"
         draft.write_text("x = 1\n", encoding="utf-8")
 
         await self.engine.stop_run_for_replan(old_run)

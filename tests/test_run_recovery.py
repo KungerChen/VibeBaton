@@ -320,12 +320,18 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    def milestone(self, initial="broken"):
+    def milestone(self, initial="broken", *, reject_first=False):
         loop = milestones.MilestoneLoopTests()
         loop.enterContext = self.enterContext
         loop.prepare(initial)
         self.loop, self.store = loop, loop.store
-        loop.case.cli.side_effect = loop.pass_remaining
+        if reject_first:
+            def review_then_pass(*args, **kw):
+                reply = loop.respond if not loop.calls else loop.pass_remaining
+                return reply(*args, **kw)
+            loop.case.cli.side_effect = review_then_pass
+        else:
+            loop.case.cli.side_effect = loop.pass_remaining
         loop.writes = ["fixed preset"]
         return loop
 
@@ -500,10 +506,7 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         for initial, manual, failed_on in (("bad", False, False), ("broken", False, False),
                                            ("broken", True, False), ("broken", True, True)):
             with self.subTest(initial=initial, manual=manual, failed_on=failed_on):
-                loop = self.milestone(initial)
-                if initial == "broken":
-                    loop.case.cli.side_effect = lambda *a, **kw: (
-                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                loop = self.milestone(initial, reject_first=initial == "broken")
 
                 def die(reply, *args, **kw):
                     raise Crash()
@@ -565,11 +568,9 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         for repair in (False, True):
             for go_on in ("continue", "retry", "hand back"):
                 with self.subTest(repair=repair, go_on=go_on):
-                    loop = self.milestone()
+                    loop = self.milestone(reject_first=repair)
                     if repair:
                         loop.writes *= 2  # a retry repairs again
-                        loop.case.cli.side_effect = lambda *a, **kw: (
-                            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
                     with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
                         await loop.execute()
                     if not repair:  # a killed engine leaves its checkout on the milestone branch
@@ -629,9 +630,7 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loop.git("show", "dev:" + FILE).strip(), "fixed by owner")
 
     async def test_a_recorded_repair_merge_restores_a_deleted_checkout(self):
-        loop = self.milestone()
-        loop.case.cli.side_effect = lambda *a, **kw: (
-            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+        loop = self.milestone(reject_first=True)
         with patch("vibebaton.git_ops.merge_branch_into", side_effect=Crash()), self.assertRaises(Crash):
             await loop.execute()
         checkout, = loop.case.engine._worktree_root().glob("*/_ms_m1")
@@ -643,15 +642,12 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_after_git_integrated_a_repair_but_before_its_ledger_write(self):
         for prior, action in (("initial", "retry"), ("retry", "handoff"), ("handoff", "retry"), ("initial", "drift")):
             with self.subTest(prior=prior, action=action):
-                loop = self.milestone()
+                loop = self.milestone(reject_first=prior != "handoff")
                 if prior == "handoff":
                     hand_back(loop.case, loop.git, FILE, "bad owner edit\n")  # gate repair in the -h checkout
-                else:
-                    if prior == "retry":
-                        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
-                        fail_and_retry(self.store)
-                    loop.case.cli.side_effect = lambda *a, **kw: (
-                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                elif prior == "retry":
+                    self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                    fail_and_retry(self.store)
                 with patch.object(self.store, "finish_internal_merge", side_effect=Crash()), self.assertRaises(Crash):
                     await loop.execute()
                 original = loop.git("rev-parse", "ms")
@@ -701,10 +697,7 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):
             with self.subTest(initial=initial):
-                loop = self.milestone(initial)
-                if initial == "broken":
-                    loop.case.cli.side_effect = lambda *a, **kw: (
-                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                loop = self.milestone(initial, reject_first=initial == "broken")
 
                 def pause(reply, *args, **kw):
                     self.store.pause_run("run")
@@ -722,9 +715,7 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((len(done.rounds), done.repairs_used), (1, 1))
 
     async def test_paused_heal_goes_on_after_its_gate_failed(self):
-        loop = self.milestone()
-        loop.case.cli.side_effect = lambda *a, **kw: (
-            loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+        loop = self.milestone(reject_first=True)
         loop.writes = ["bad preset", "fixed preset"]
         log = self.store.log_event
 

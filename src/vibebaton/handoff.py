@@ -13,7 +13,6 @@ from . import diagnosis, git_ops, review_repair as rr
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
-from .review_repair import Contract, NodeKey
 from .schemas import RunStatus, TaskStatus
 
 
@@ -177,6 +176,10 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     ).returncode == 0
 
 
+def _commits_ahead(repo: Path, base: str, head: str) -> int:
+    return int(git_ops._run_git(repo, ["rev-list", "--count", f"{base}..{head}"]).stdout)
+
+
 def _integrated_base(repo: Path, branch: str, state: rr.NodeState, events: list[dict]) -> str:
     """Git may already hold the repair while the ledger still names its input."""
     if not state.merge_intent and not rr.registered_dispatch(state):
@@ -194,7 +197,7 @@ def _integrated_base(repo: Path, branch: str, state: rr.NodeState, events: list[
         if data.get("path") != rr.MergePath.INTERNAL or data.get("target_ref") != branch:
             continue
         raw = data["candidate"]
-        source = rr.Candidate(**{**raw, "node": NodeKey(**raw["node"])})
+        source = rr.Candidate(**{**raw, "node": rr.NodeKey(**raw["node"])})
         intent = rr.MergeIntent(**{**data, "candidate": source, "path": rr.MergePath.INTERNAL})
         if source.node != state.node or source.cycle != state.cycle or git_ops.merge_pending(repo, intent):
             continue
@@ -221,19 +224,15 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     baseline_sha = _baseline_sha(_first_prepared(events, milestone_id), head_sha)
     wt_path, fields, git_dir = _locate_takeover(repo, cfg, run["id"], milestone, events, _linked_worktrees(repo))
     worktree_exists = fields is not None and wt_path.is_dir()
-    branch_checked_out = True
+    branch_checked_out = fields is None or f"branch {branch_ref}" in fields
     dirty_files: list[str] = []
-    if fields is not None:
-        branch_checked_out = f"branch {branch_ref}" in fields
-        if worktree_exists:
-            owner = _read_worktree_owner(wt_path, git_dir)
-            branch_checked_out = (
-                branch_checked_out
-                and (owner is None or owner == run["id"])
-                and git_ops.resolve_ref_sha(wt_path, "HEAD") == head_sha
-            )
-            if owner is None or owner == run["id"]:
-                dirty_files = git_ops.list_uncommitted_files(wt_path)
+    if worktree_exists:
+        owner = _read_worktree_owner(wt_path, git_dir)
+        if owner is not None and owner != run["id"]:
+            branch_checked_out = False
+        else:
+            branch_checked_out = branch_checked_out and git_ops.resolve_ref_sha(wt_path, "HEAD") == head_sha
+            dirty_files = git_ops.list_uncommitted_files(wt_path)
 
     dev_branch = f"baton/runs/{run_id}" if run["start_sha"] else cfg.daemon.dev_branch
     dev_sha = (
@@ -243,7 +242,7 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     valid_base = is_descendant and branch_checked_out
     if valid_base and head_sha != baseline_sha:
         # Older versions recorded the repair input when integration was interrupted.
-        state = store.get_repair_state(NodeKey(run["id"], "milestone", milestone_id))
+        state = store.get_repair_state(rr.NodeKey(run["id"], "milestone", milestone_id))
         if state and baseline_sha == state.candidate.candidate_sha:
             try:
                 baseline_sha = _integrated_base(repo, branch_ref, state, events)
@@ -252,12 +251,12 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     ahead_commits = 0
     if head_sha != baseline_sha and valid_base:
         if _is_ancestor(repo, baseline_sha, head_sha):
-            ahead_commits = int(git_ops._run_git(repo, ["rev-list", "--count", f"{baseline_sha}..{head_sha}"]).stdout)
-        elif store.repair_contract(run_id) == Contract.V1:
+            ahead_commits = _commits_ahead(repo, baseline_sha, head_sha)
+        elif store.repair_contract(run_id) == rr.Contract.V1:
             valid_base = False  # handoff_operations needs an unbroken path from the registered baseline.
         elif dev_sha is not None:
             # An amend or rebase may replace the original baseline.
-            ahead_commits = max(1, int(git_ops._run_git(repo, ["rev-list", "--count", f"{dev_sha}..{head_sha}"]).stdout))
+            ahead_commits = max(1, _commits_ahead(repo, dev_sha, head_sha))
         else:
             ahead_commits = 1
 
@@ -334,7 +333,7 @@ def prepare_takeover_worktree(
         _write_worktree_owner(wt_path, run_id)
         if needs_checkout or prepared is None:
             # A commit made here that a retry could not take in still belongs to this hand-back.
-            state = store._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
+            state = store._repair_state(conn, rr.NodeKey(run_id, "milestone", milestone_id))
             if (state and state.candidate.candidate_sha != head_sha
                     and _is_ancestor(repo, state.candidate.candidate_sha, head_sha)):
                 head_sha = _integrated_base(repo, branch_ref, state, events)
@@ -419,13 +418,11 @@ def assert_takeover_worktrees_clean(store: StateStore, repo: Path, cfg: BatonCon
 
 def handoff_operations(repo: Path, branch: str, baseline: str, head: str) -> dict[str, str]:
     """Derive the exact operations from immutable commits, including both ends of a rename."""
-    from .diagnosis import DiagnosisError
-
     if (not all(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value) for value in (baseline, head))
             or baseline == head
             or git_ops.resolve_ref_sha(repo, "refs/heads/" + branch) != head
-            or git_ops._run_git(repo, ["merge-base", "--is-ancestor", baseline, head], check=False).returncode):
-        raise DiagnosisError("handoff_changed", "Handoff branch, base or candidate changed.")
+            or not _is_ancestor(repo, baseline, head)):
+        raise diagnosis.DiagnosisError("handoff_changed", "Handoff branch, base or candidate changed.")
     raw = git_ops._run_git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--find-renames=50%", "-l0",
                                   "--name-status", "-z", baseline, head, "--"]).stdout
     changed = {}
@@ -433,11 +430,11 @@ def handoff_operations(repo: Path, branch: str, baseline: str, head: str) -> dic
     for status in fields:
         operation = {"R": "rename", "A": "create", "M": "modify", "D": "delete"}.get(status[:1])
         if not operation:
-            raise DiagnosisError("handoff_changed", "Unsupported handoff change type.")
+            raise diagnosis.DiagnosisError("handoff_changed", "Unsupported handoff change type.")
         for _ in range(2 if operation == "rename" else 1):
             name = next(fields, "")
             if not name or name in changed or "\\" in name or git_ops._is_ephemeral_artifact(name):
-                raise DiagnosisError("handoff_changed", "Invalid, ambiguous or protected handoff path.")
+                raise diagnosis.DiagnosisError("handoff_changed", "Invalid, ambiguous or protected handoff path.")
             changed[name] = operation
     return changed
 
