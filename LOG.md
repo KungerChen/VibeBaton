@@ -8042,3 +8042,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 05:42 UTC，在 `codex/audit-1226` 对经验库查重后增加 GIT-005、WIN-016、DATA-005，出处和复现记录见 `20261226-053447-audit-handoff-session`。
 - `python scripts/search_lessons.py --build`、`--check` 均为 90 条，按编号读回 3 条，Git 标准输入和继承管道检索首条命中 WIN-016。经验正文与生成的索引一同维护，上一提交 `a11d5fdf` 未包含这批文档。
 - 已自测，待用户验收。阶段性体量净增 466 行，主包 gzip 510111 字节，两个预算尚未通过，单文件上限已恢复。
+
+## 20261226-055446-audit-reviews-billing
+
+- 2026-12-26 05:43–05:54 UTC，在隔离分支 codex/audit-1226 继续授权内的缺陷修复，所有证据相对 D:\Projects\VibeBaton-audit-evidence-1226。以下提交可按后进先出单独回退，未合并、发布或启动真实模型。
+- 3d51ea2d 保留 09c9a20d 对不相干待办的保护。严格审查选择终止时，核实同里程碑同任务等待状态后暂存其他审查卡的 ID，不代替用户作决定。重试时重新核对原候选提交。临时 Git 见 recovery/mixed.log、dual2.log、strictactual-final.log 的 5 种组合与 strictnegative.log 的 9 种反例。单独里程碑审查的重试另有卡住问题，后续单列修复。
+- 1d392326 面板按实际付费受限或限流原因选择候补，优先用可用模型，保留冷却时长。12 个定向用例和 scheduler/panel_combined.log 的缓存复读核对通过，4 次、91 秒、2.50 美元。0db349d6 按发送文本与重复次数匹配蓝图批注，排除代码块和行内标题，回读转义文本不改重试原文。临时 HTTP 8 轮和 384 种组合见 drafts/notes8d.py、notes_matrix.py。
+- 6319af09 按原调用 ID 排除已作废的里程碑写入。返修上限为 2 时误停，修复后 1 次返修、5 次调用、121 秒、3.10 美元，正常进入最终门禁。见 scheduler/phase_void_wrong_stop.log、phase_void_fixed.log 和 phase_void_chain.log。合并后 15 模块 342 项通过，WSL2 回执 6319af095887-5c8ccdcc730f，12-panel-reviews-6319af09.txt。
+- 2eab2eab 在停止并重写前中英文明确提醒将丢失接管目录中未提交的编辑。保留 P23 已确认放弃时清理自有目录的规则以及 069d1530 的归属保护。修前 2 个界面测试失败，浏览器见 browser/stop-red2。修后 197 项通过，Chrome 临时服务中文桌面及英文 640 像素触屏点开并取消，见 browser/stop-zh、browser/stop-en。
+- 以上已自测，待用户验收。全量检查只覆盖下条所列固定版本。
+
+## 20261226-055458-audit-first-full
+
+- 2026-12-26 05:46–05:54 UTC。核查回执与在跑进程后在干净的 2eab2eab364febb70199e7c3a16717d364725388 先用 python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --check 预检，再按同一命令去掉 --check 运行。独立验收不替代里程碑签收。
+- Python 341 模块，WSL2 337 模块、Windows 16 模块含补验，共 4925 项，4918 通过，7 跳过（真实运行导出 1 项、模型档位资料 4 项、Docker 2 项），333.577 秒。公共 Git 目录 vibebaton-regression/wsl-runs/2eab2eab364f-2ec44e09d6f1/report.json，SHA256 78dc4911c67d452a24c790613e19924ab595910b19bd0111f09ae71253b64ab8。前端 244 文件 3986 项全部通过。输出在 D:\Projects\VibeBaton-audit-evidence-1226\14-standalone-2eab2eab.txt 和 14-frontend-2eab2eab.txt。
+- 后续增量 adcbd40e 复用会话并发测试准备，补充重置期间的迟到回应，WSL2 52 项通过（77c465fd2238-144c41790b69）。8f009fd8 复用蓝图返修摘要、数据读取和动效设置，外部 drafts/guided-diff.cjs 对照 6720 种草稿、336 种工作台、100 种动效、12 种 JSON 输入。0a2de8af 复用额度判断与离线数据准备，保留 137 个测试名，WSL2 8 模块 188 项通过（0a2de8af9fa9-9fd7e5c01537）。前端 5 文件 378 项、类型检查和构建通过，见 15-guided-integrated.txt 等。
+- 已自测，待用户验收。增量未包含在上述全量。0a2de8af 的单文件上限及主包 gzip 509930 字节通过，生产 +188、测试 +332，合计 +520 超出零净增预算。继续查找改动范围内可以共享的重复实现。

@@ -604,3 +604,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-052547-audit-integration | 2026-12-26 | 合并中断恢复、冷却让锁、拒绝后重询、蓝图工作区与同名节点清单 | [LOG.md](LOG.md#20261226-052547-audit-integration) | f5fe0061，已自测，待用户验收
 20261226-053447-audit-handoff-session | 2026-12-26 | 接管误清理、审批恢复、跨页重置保护和 Windows 读取阻塞 | [LOG.md](LOG.md#20261226-053447-audit-handoff-session) | a11d5fdf，已自测，待用户验收
 20261226-054247-audit-lessons | 2026-12-26 | 补充 Git 管道、接管目录归属和跨页重置的验证经验 | [LOG.md](LOG.md#20261226-054247-audit-lessons) | 已自测，待用户验收
+20261226-055446-audit-reviews-billing | 2026-12-26 | 并行审查中止恢复、候补调度、蓝图批注、返修计数与停止提醒 | [LOG.md](LOG.md#20261226-055446-audit-reviews-billing) | 2eab2eab，已自测，待用户验收
+20261226-055458-audit-first-full | 2026-12-26 | 第一轮独立全量和后续定向验证，待解决净增行数 | [LOG.md](LOG.md#20261226-055458-audit-first-full) | 0a2de8af，已自测，待用户验收
