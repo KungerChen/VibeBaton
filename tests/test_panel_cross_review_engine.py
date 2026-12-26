@@ -348,6 +348,110 @@ class CrossReviewPhaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trace["cross_review"], {"enabled": True, "skipped_reason": "insufficient_models"})
         self.assertEqual(len(dispatch.calls), 2)
 
+    async def test_retry_after_all_specialists_failed_dispatches_fresh_instead_of_replaying_failures(self) -> None:
+        settings = replace(_settings(("A", "B")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        failing = RecordingDispatcher({f"panel_{m.id}": _result("seat failed", status="error") for m in settings.members})
+        with self.assertRaisesRegex(PanelPhaseError, "No panel specialist succeeded"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=failing, run_dir=run_dir,
+            )
+        self.assertEqual(len(failing.calls), 2)
+
+        self.store.log_event(run_id, "failure_retried", actor="human", message="Retry after outage")
+        recovered = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel-cross-review-1": '- CHALLENGE seat_2-R1: Conflicts with RFC.\n  RFC: "Keep drafts local."\n',
+            "panel-cross-review-2": "",
+            "panel_synthesizer": MASTER,
+        })
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=recovered, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 2)
+        self.assertCountEqual(
+            [c["artifact_key"] for c in recovered.calls],
+            ["panel_seat_1", "panel_seat_2", "panel-cross-review-1", "panel-cross-review-2", "panel_synthesizer"],
+        )
+        self.assertIn("Keep drafts local.", phase.master_spec_text)
+        self.assertTrue(Path(phase.master_spec_path).is_file())
+
+    async def test_retry_after_partial_member_and_cross_review_failure_recovers_cleanly(self) -> None:
+        settings = replace(_settings(("A", "B", "C")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        first = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _result("seat 3 down", status="error"),
+            "panel-cross-review-1": _result("review 1 down", status="error"),
+            "panel-cross-review-2": "",
+            "panel_synthesizer": _result("synth down", status="error"),
+        })
+        with self.assertRaisesRegex(PanelPhaseError, "Panel synthesizer"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=first, run_dir=run_dir,
+            )
+
+        self.store.log_event(run_id, "failure_retried", actor="human", message="Retry after partial failure")
+        review_reason = "Seat 3 proposal contradicts the local-only RFC clause."
+        recovered = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _report("Sync drafts to remote cloud."),
+            "panel-cross-review-1": f'- CHALLENGE seat_3-R1: {review_reason}\n  RFC: "Keep drafts local."\n',
+            "panel-cross-review-2": "",
+            "panel-cross-review-3": "",
+            "panel_synthesizer": MASTER,
+        })
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=recovered, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 3)
+        self.assertCountEqual(
+            [c["artifact_key"] for c in recovered.calls],
+            [
+                "panel_seat_1", "panel_seat_2", "panel_seat_3",
+                "panel-cross-review-1", "panel-cross-review-2", "panel-cross-review-3",
+                "panel_synthesizer",
+            ],
+        )
+        synth_call = next(c for c in recovered.calls if c["artifact_key"] == "panel_synthesizer")
+        self.assertIn(review_reason, synth_call["prompt"])
+
+    async def test_same_round_resume_without_retry_reuses_settled_members_and_reviews(self) -> None:
+        settings = replace(_settings(("A", "B", "C")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        first = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _result("seat 3 down", status="error"),
+            "panel-cross-review-1": _result("review 1 down", status="error"),
+            "panel-cross-review-2": '- CHALLENGE seat_1-R1: Needs local check.\n  RFC: "Keep drafts local."\n',
+            "panel_synthesizer": _result("synth paused", status="error"),
+        })
+        with self.assertRaisesRegex(PanelPhaseError, "Panel synthesizer"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=first, run_dir=run_dir,
+            )
+
+        resumed = RecordingDispatcher({"panel_synthesizer": MASTER})
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=resumed, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 2)
+        self.assertEqual([c["artifact_key"] for c in resumed.calls], ["panel_synthesizer"])
+        self.assertIn("Needs local check.", resumed.calls[0]["prompt"])
+
     async def test_cli_dirty_initial_and_review_outputs_are_discarded(self) -> None:
         fixture = self.enterContext(LineageFixture())
         fixture.git("config", "--local", "core.autocrlf", "false")

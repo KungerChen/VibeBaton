@@ -666,13 +666,10 @@ async def run_panel_phase(
     recorded_reviews: dict[int, dict[str, Any]] = {}
     recorded_synthesis: dict[str, Any] = {}
     events = store.get_events(run_id, limit=-1)
-    current = events
+    # Resuming a pause continues the same panel. Retrying a failed run starts fresh.
+    retry = max((i for i, event in enumerate(events) if event["kind"] == "failure_retried"), default=-1)
+    current = events[retry + 1:] if retry >= 0 else events
     tracked = metered_dispatch and not settings.cross_review and any(e["kind"] == SNAPSHOT_EVENT for e in events)
-    if tracked:
-        # Resuming a pause continues the same panel. Retrying a failed run starts fresh.
-        retry = max((i for i, event in enumerate(events) if event["kind"] == "failure_retried"), default=-1)
-        if retry >= 0:
-            current = events[retry + 1:]
     limited = any(event["kind"] == "limit_reached" for event in current)
     if settings.cross_review or limited or tracked:
         for event in current:
