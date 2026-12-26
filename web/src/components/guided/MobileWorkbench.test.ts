@@ -410,11 +410,12 @@ describe('MobileWorkbench', () => {
 
     const { container } = await mount(createElement(MobileWorkbench, mobileProps(client, {
       locale: 'zh', snapshot: makeSnapshot('WAITING_HUMAN'), allowRemoteFinalize: false,
-      recentRuns: [{ id: 'run-mobile-01', status: 'WAITING_HUMAN', created_at: 100, updated_at: 200 } as never],
+      recentRuns: [{ id: 'run-mobile-01', status: 'RUNNING', created_at: 100, updated_at: 200 } as never],
     })), { innerWidth: 390 });
     await flush();
 
     expect(container.textContent).toContain('Claude Code');
+    expect(container.textContent).toContain('run-mobile-01 (等待人工审批)');
     expect(container.textContent).toContain('阻塞本里程碑 2 个任务');
     expect(container.textContent).toContain('Applying patch...');
 

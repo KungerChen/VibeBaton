@@ -508,8 +508,9 @@ export interface RunOverviewPanelProps extends DrawerApprovalProps {
 }
 
 /** The run history: choosing a run opens it. In Build it sits in the run overview, elsewhere in the top row. */
-export function RunHistorySelect({ runs, value, locale, onSelect }: {
+export function RunHistorySelect({ runs, value, locale, onSelect, current }: {
   runs: readonly RunListItem[]; value: string; locale: Locale; onSelect(runId: string): void;
+  current?: { status: string; passed: number; total: number; elapsed?: string };
 }) {
   const inspector = MESSAGES[locale].inspector;
   return (
@@ -522,8 +523,11 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
           // The header already names the shown run, so a choice says when it started; the full ID is on hover.
           const started = item.created_at === null || item.created_at === undefined ? shortRunId(item.id)
             : new Date(item.created_at * 1000).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-          const base = inspector.runHistoryOption(started, inspector.runStatuses[item.status] ?? item.status,
-            item.passed_tasks, item.total_tasks, formatDurationSec(item.elapsed_sec, locale));
+          const shown = item.id === value ? current : undefined;
+          const status = shown?.status || item.status;
+          const base = inspector.runHistoryOption(started, inspector.runStatuses[status] ?? status,
+            shown?.passed ?? item.passed_tasks, shown?.total ?? item.total_tasks,
+            shown?.elapsed ?? formatDurationSec(item.elapsed_sec, locale));
           return (
             <option key={item.id} value={item.id} title={item.id}>
               {item.archived_at != null ? `${base} · ${MESSAGES[locale].guided.inbox.archived}` : base}
@@ -707,6 +711,7 @@ export function RunOverviewPanel({
   const fallbackNow = useLiveClock(liveNowSec === undefined && activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0, serverNow);
   const quotaNowSec = liveNowSec ?? fallbackNow;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);
+  const elapsedLabel = formatDurationSec(elapsed, locale, isActive);
   const billing = telemetry?.billing && (telemetry.billing.has_exact_billing === true || (telemetry.billing.total_calls ?? 0) > 0)
     ? telemetry.billing : null;
   const coverage = usageCoverage(billing, locale);
@@ -743,7 +748,7 @@ export function RunOverviewPanel({
           <span className="context-drawer__badge" data-field="status-badge" data-status={status}>
             {inspector.runStatuses[status] ?? (status || copy.unknown)}
           </span>
-          <span data-field="elapsed">{inspector.totalElapsed(formatDurationSec(elapsed, locale, isActive))}</span>
+          <span data-field="elapsed">{inspector.totalElapsed(elapsedLabel)}</span>
         </p>
         <p data-field="tasks-done">{copy.overview.tasksDone(done, snapshot.tasks.length)}</p>
         {snapshot.tasks.length > 0 ? (
@@ -816,7 +821,8 @@ export function RunOverviewPanel({
           </div>
         ) : null}
         {history && history.runs.length > 0 ? (
-          <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect} />
+          <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect}
+            current={{ status, passed: done, total: snapshot.tasks.length, elapsed: telemetry ? elapsedLabel : undefined }} />
         ) : null}
       </div>
       <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
@@ -859,6 +865,7 @@ export function RunOverviewPanel({
             <ul className="context-drawer__rows">
               {models.map((item, index) => {
                 const { active, durationSec } = modelTimings[index];
+                const average = active && item.calls > 0 ? durationSec / item.calls : item.avg_sec;
                 // The server's share is of the total model time; recount it once active models have moved on.
                 const rawShare = typeof item.share_pct === 'number' && Number.isFinite(item.share_pct) ? item.share_pct : 0;
                 const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : rawShare;
@@ -868,7 +875,7 @@ export function RunOverviewPanel({
                       <strong>{formatProviderModel(item.display_provider || item.provider, item.model)}</strong>
                       <span className="context-drawer__label">{translateRole(item.role, locale)}</span>
                       <span className="context-drawer__label">
-                        {`${inspector.callCount(item.calls)} · ${inspector.avgDuration(formatDurationSec(item.avg_sec, locale))} · ${share.toFixed(1)}%`}
+                        {`${inspector.callCount(item.calls)} · ${inspector.avgDuration(formatDurationSec(average, locale))} · ${share.toFixed(1)}%`}
                       </span>
                       {billing ? (
                         <span className="context-drawer__label">

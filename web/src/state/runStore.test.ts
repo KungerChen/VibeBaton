@@ -161,6 +161,20 @@ describe('runStore stream', () => {
     expect(client.listRuns).toHaveBeenCalledTimes(4);
   });
 
+  test('a late history read cannot undo a newer pause in the list', async () => {
+    const { store, source, client } = setup();
+    const slow = deferred<RunListItem[]>();
+    const paused = [{ ...runsList[0], status: 'PAUSED', elapsed_sec: 35 }];
+    client.listRuns.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(paused);
+    store.connect();
+    source().emit('snapshot', snapshot('run-1', 'PAUSED'));
+    await flush();
+    slow.resolve(runsList);
+    await flush();
+    store.disconnect();
+    expect(store.getState().recentRuns).toEqual(paused);
+  });
+
   test('sets reconnecting on an error and clears it on open or on the next message', () => {
     const { store, source } = setup();
     store.connect();

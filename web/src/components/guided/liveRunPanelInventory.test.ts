@@ -176,6 +176,8 @@ const inventory: InventoryItem[] = [
     check: () => {
       expect(places.overview).toContain(inspector.runHistoryLabel);
       expect(places.overview).toContain('<select');
+      expect(places.overview).toContain('Running (0/1 - 1m 25s)');
+      expect(places.overviewPaused).toContain('Paused (0/0 - 1m 15s)');
       expect(places.overview).toContain(inspector.runHistoryOption(
         new Date(0).toLocaleString('en', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), 'Completed', 2, 2, '30.0s'));
       expect(places.overview).toContain('title="run-older-def456"');
@@ -300,6 +302,9 @@ const inventory: InventoryItem[] = [
       expect(places.overview).toContain('L2 Critical Executor');
       expect(places.overview).toContain(inspector.callCount(3));
       expect(places.overview).toContain(inspector.avgDuration('13.3s'));
+      const live = { ...snapshot.telemetry!.models[0], active_started_at: 990 };
+      expect(overview({ ...snapshot, telemetry: { ...snapshot.telemetry!, models: [live] } }))
+        .toContain(inspector.avgDuration('16.7s'));
       expect(places.overview).toContain('100.0%');
       expect(places.overview).toContain(`(${inspector.estimatedTag})`);
     },

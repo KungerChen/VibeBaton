@@ -714,11 +714,10 @@ export function MobileWorkbench({
             onChange={(e) => onSelectRun(e.target.value)}
           >
             {runId ? null : <option value="">-</option>}
-            {recentRuns.map((item) => (
-              <option key={item.id} value={item.id}>
-                {`${item.id} (${inspector.runStatuses[item.status] ?? item.status})`}
-              </option>
-            ))}
+            {recentRuns.map((item) => {
+              const state = item.id === runId && status ? status : item.status;
+              return <option key={item.id} value={item.id}>{`${item.id} (${inspector.runStatuses[state] ?? state})`}</option>;
+            })}
           </select>
         ) : null}
       </header>

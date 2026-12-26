@@ -130,6 +130,8 @@ export function createRunStore({
   const listeners = new Set<() => void>();
   let latestStatus: string | null = null;
   let requestSeq = 0;
+  let historySent = 0;
+  let historyApplied = 0;
   let closeStream: (() => void) | null = null;
 
   function setState(patch: Partial<RunStoreState>) {
@@ -150,8 +152,11 @@ export function createRunStore({
   }
 
   function refreshRecentRuns(isCurrent: () => boolean) {
+    const request = ++historySent;
     void client.listRuns().then((runs) => {
-      if (isCurrent()) setState({ recentRuns: runs });
+      if (!isCurrent() || request <= historyApplied) return;
+      historyApplied = request;
+      setState({ recentRuns: runs });
     }, () => {
       // History refresh failures do not block live updates.
     });
