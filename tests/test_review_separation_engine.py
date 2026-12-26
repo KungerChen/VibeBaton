@@ -227,7 +227,14 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_abort_reopens_the_question_only_on_retry(self):
         fixture, store, _ = await self.blocked_candidate()
+        decision, = store.list_open_decisions("run")
+        sibling = store.open_decision("run", "general", None, None, None, reason="auth_expired")
+        with self.assertRaisesRegex(ValueError, "其他待办"):
+            store.resolve_decision("run", "abort", decision_id=decision["decision_id"])
+        self.assertEqual(len(store.list_open_decisions("run")), 2)
+        self.assertFalse(store.resolve_decision("run", "approve", decision_id=sibling)["should_start_daemon"])
         store.resolve_decision("run", "abort")
+        self.assertIsNotNone(store.get_run("run")["finished_at"])
         self.assertEqual(store.get_run("run")["status"], RunStatus.FAILED)
         self.assertFalse(store.list_open_decisions("run"))
         store.retry_failed_run("run", resume_message="go")

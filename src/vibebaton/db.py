@@ -4291,6 +4291,8 @@ class StateStore:
                     self, target, self._waiting_payloads_in_conn(conn, run_id)[target["decision_id"]])
                 if source != "human" or decision not in options:
                     raise ValueError(f"No model meets the review separation rule. A person has to choose: {', '.join(options)}")
+                if decision == "abort" and len(open_decisions) > 1:
+                    raise ValueError("请先处理其他待办，再中止运行。")
                 if decision == "reassign_reviewer":
                     self._reassign_reviewer(conn, target, review_model, blocked)
                 separation_action = decision
@@ -4367,10 +4369,13 @@ class StateStore:
                         raise ActiveRunError(f"Repository already has active run {conflict}")
                     status = RunStatus.RUNNING.value
                     should_start = True
+            finished_at = now if separation_action == "abort" else current["finished_at"]
             conn.execute(
-                "UPDATE runs SET human_decision = ?, status = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(payload, ensure_ascii=False), status, time.time(), run_id),
+                "UPDATE runs SET human_decision = ?, status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), status, now, finished_at, run_id),
             )
+            if separation_action == "abort":
+                self._fail_running_milestones(conn)
             response = ResolveDecisionResult(
                 run_status=status, remaining_open_decisions=remaining, should_start_daemon=should_start,
             )
