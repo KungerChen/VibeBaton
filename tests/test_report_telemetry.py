@@ -371,6 +371,25 @@ class TestReportTelemetry(unittest.TestCase):
             "M1-T2": {"duration_sec": 0.0, "started_at": None, "is_active": False},
         })
 
+    def test_battle_report_uses_the_same_tasks_for_summary_and_stage_progress(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.GATE_CHECKING, duration_sec=10)
+        before = self.store.get_tasks(self.run_id)
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=20)
+        # A second read during rendering would see the task pass.
+        with patch.object(self.store, "get_tasks", side_effect=[before, self.store.get_tasks(self.run_id)]) as reads:
+            report = generate_battle_report(self.store, self.run_id)
+        self.assertIn("**Tasks**: `0/2` passed", report)
+        self.assertIn("| `M1` | Core Backend | `RUNNING` | 0/2 |", report)
+        reads.assert_called_once_with(self.run_id)
+
+    def test_superseded_report_status_is_localized(self) -> None:
+        self.store.mark_run_superseded(self.run_id)
+        self.assertIn("**运行状态**：`已被接替`", generate_battle_report(self.store, self.run_id, "zh"))
+        self.assertIn("**Status**: `SUPERSEDED`", generate_battle_report(self.store, self.run_id, "en"))
+
     def _assert_no_row_queries(self, **preloaded: Any) -> dict[str, Any]:
         with (
             patch.object(self.store, "get_run") as get_run,

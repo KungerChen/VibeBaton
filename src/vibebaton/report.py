@@ -48,6 +48,7 @@ _STATUS_ZH = {
     "PASSED": "已通过",
     "COMPLETED": "已完成",
     "FAILED": "已失败",
+    "SUPERSEDED": "已被接替",
     "COOLDOWN": "配额冷却中",
     "GATE_CHECKING": "机械门禁检查中",
     "REVIEWING": "逐项评审中",
@@ -1896,7 +1897,9 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     # Keep the existing metric window while reading the full allocation history.
     recent_events = events[-2000:]
 
-    telemetry = compute_run_telemetry(store, run_id)
+    telemetry = compute_run_telemetry(
+        store, run_id, run=run, milestones=milestones, tasks=tasks, events=events,
+    )
     elapsed_sec = telemetry["elapsed_sec"]
     panel_lines = _panel_section(events, lang=locale)
     if store.repair_contract(run_id) == Contract.V1:
