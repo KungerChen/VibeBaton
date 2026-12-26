@@ -372,13 +372,17 @@ test('assistant run links follow the latest workspace check and never use the un
   const readRun = (id: string) => fetchImpl.mock.calls.map(([input]) => new URL(String(input), 'http://studio.test'))
     .filter((url) => url.pathname === `/api/runs/${id}`);
 
+  let stream: EventTarget;
+  function publish(id: string) {
+    const data = JSON.stringify({ run: { id }, tasks: [], milestones: [], events: [], quotas: [] });
+    stream.dispatchEvent(new MessageEvent('snapshot', { data }));
+  }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', fetchImpl);
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', browser);
-  vi.stubGlobal('EventSource', class {
-    addEventListener() {}
-    removeEventListener() {}
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor() { super(); stream = this; }
     close() {}
   });
 
@@ -415,6 +419,11 @@ test('assistant run links follow the latest workspace check and never use the un
     const operations = fetchImpl.mock.calls.filter(([, options]) => options?.method === 'POST')
       .map(([url]) => new URL(String(url), 'http://studio.test')).filter(url => url.pathname.startsWith('/api/runs/current/'));
     expect(operations.map(url => url.searchParams.get('expected_workspace'))).toEqual(Array(4).fill(JSON.stringify(source)));
+    await act(async () => { publish('current'); publish('next'); });
+    expect(workbench().liveSnapshot?.run?.id).toBe('next');
+    await act(async () => { publish('current'); workbench().onSelectRun!('current'); });
+    await act(async () => { publish('next'); });
+    expect(workbench().liveSnapshot?.run?.id).toBe('current');
     await clickLink('Open first');
     expect(workspaceReads).toHaveLength(1);
     const launcher = collectElements(container, (el) => el.attributes['data-assistant-launcher'] === 'true')[0];
@@ -584,8 +593,13 @@ test('the mobile page shows the run its address names, not the latest one, and t
   try {
     await act(async () => root.render(createElement(App)));
     expect(runSources).toEqual([]);
-    await act(async () => { verify(Response.json(workspace)); });
+    await act(async () => { verify(Response.json({}, { status: 503 })); });
     await act(async () => { await vi.dynamicImportSettled(); });
+    const retry = collectElements(container, el => el.hasAttribute('data-mobile-run-retry'))[0];
+    assert(retry);
+    await act(async () => { (propsOf(retry).onClick as () => void)(); });
+    expect(runSources).toEqual([]);
+    await act(async () => { verify(Response.json(workspace)); });
     await act(async () => { source!.emit('snapshot', snapshot('new')); });
     // The mobile page loads on demand.
     await vi.waitFor(async () => { await act(async () => {}); expect(shown()).toBe('old'); });

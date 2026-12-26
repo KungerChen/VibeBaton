@@ -368,7 +368,7 @@ function AppContent() {
   const runClient = useMemo(() => activeRunLink?.client ?? (runWorkspace ? client.withRunWorkspace(runWorkspace) : undefined),
     [activeRunLink, runWorkspace, client]);
   const runReady = runClient && !openingRunLink;
-  const pendingRun = useRef<string | null>(null);
+  const pendingRun = useRef<{ id: string; follow: boolean } | null>(null);
   const runStore = useMemo(() => createRunStore({
     client: runClient ?? client,
     initialSnapshot: activeRunLink?.snapshot,
@@ -388,13 +388,13 @@ function AppContent() {
       initialSnapshotHydratedRef.current = true;
     },
   }), [client, runClient, activeRunLink, push]);
-  function showRun(id: string, follow = false) {
+  const showRun = useCallback((id: string, follow = false) => {
     if (openingRunLink) return;
     // Restoring a session can select its run in the same render that reports its workspace.
-    if (!runClient) { pendingRun.current = id; return; }
+    if (!runClient) { pendingRun.current = { id, follow }; return; }
     if (follow) void runStore.followRun(id);
     else void runStore.selectRun(id, true);
-  }
+  }, [openingRunLink, runClient, runStore]);
   const {
     snapshot: liveSnapshot,
     recentRuns,
@@ -755,12 +755,13 @@ function AppContent() {
     }
     if (!hasOpenedGuided || !runReady) return;
     runStore.connect();
-    const reload = activeRunLink ? null : pendingRun.current ?? runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    const pending = pendingRun.current;
+    const reload = activeRunLink ? null : pending?.id ?? runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
     pendingRun.current = null;
     leftRunLinkRef.current = false;
-    if (reload) void runStore.selectRun(reload, true);
+    if (reload) showRun(reload, pending?.follow);
     return () => runStore.disconnect();
-  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, runReady, activeRunLink]);
+  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, runReady, activeRunLink, showRun]);
 
   // The desktop workbench loads the run its address names. The mobile page replaces it, so the same has to happen here.
   // The run stays pinned: a newer one starting elsewhere must not take the page over under the same address.
