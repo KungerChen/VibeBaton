@@ -50,6 +50,9 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   const briefingCopy = MESSAGES[locale].guided.briefing;
   const limitsCopy = MESSAGES[locale].guided.limits;
   const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const pendingSectionRef = useRef<'briefing' | null>(null);
   const [archivingRuns, setArchivingRuns] = useState<ReadonlySet<string>>(() => new Set());
   const archivingRef = useRef(new Set<string>());
   const trigger = useRef<HTMLButtonElement>(null);
@@ -60,13 +63,17 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
 
   useEffect(() => {
     const request = (section?: 'briefing') => {
-      setOpen(true);
       if (section === 'briefing') {
-        queueMicrotask(() => {
+        if (openRef.current) {
           briefingRef.current?.scrollIntoView?.({ block: 'nearest' });
           briefingRef.current?.focus?.({ preventScroll: true });
-        });
+          return;
+        }
+        pendingSectionRef.current = 'briefing';
+      } else {
+        pendingSectionRef.current = null;
       }
+      setOpen(true);
     };
     openRequests.add(request);
     notifyLandingData();
@@ -74,16 +81,26 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   }, []);
 
   useEffect(() => {
-    if (open) {
-      notifyLandingData();
-      queueMicrotask(notifyLandingData);
-      // The popover is portalled to the end of the page, so focus has to move into it. It mounts one render later.
-      queueMicrotask(() => {
-        const panel = document.getElementById?.(popoverId);
-        if (!panel || panel.contains(document.activeElement)) return;
-        (panel.querySelector<HTMLElement>('.decision-inbox__item') ?? panel).focus({ preventScroll: true });
-      });
+    if (!open) {
+      pendingSectionRef.current = null;
+      return;
     }
+    notifyLandingData();
+    queueMicrotask(notifyLandingData);
+    // The popover is portalled to the end of the page, so focus has to move into it. It mounts one render later.
+    queueMicrotask(() => {
+      if (pendingSectionRef.current === 'briefing') {
+        pendingSectionRef.current = null;
+        if (briefingRef.current) {
+          briefingRef.current.scrollIntoView?.({ block: 'nearest' });
+          briefingRef.current.focus?.({ preventScroll: true });
+          return;
+        }
+      }
+      const panel = document.getElementById?.(popoverId);
+      if (!panel || panel.contains(document.activeElement)) return;
+      (panel.querySelector<HTMLElement>('.decision-inbox__item') ?? panel).focus({ preventScroll: true });
+    });
   }, [open, popoverId]);
 
   useLayoutEffect(() => {
