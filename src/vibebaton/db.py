@@ -3110,7 +3110,7 @@ class StateStore:
                 # Reject and revise pause the run through the answer itself, without a run_paused event.
                 if observed_event_id is not None and conn.execute(
                     "SELECT 1 FROM events WHERE run_id=? AND id>? AND actor='human' AND "
-                    "(kind='run_paused' OR (kind='human_decision' AND "
+                    "(kind IN ('run_paused','run_resumed') OR (kind='human_decision' AND "
                     "json_extract(payload_json,'$.decision') IN ('reject','revise'))) LIMIT 1",
                     (run_id, observed_event_id),
                 ).fetchone():

@@ -341,6 +341,31 @@ class TestCliMcpExecutorWait(unittest.TestCase):
     def test_web_manual_resume_only_launches_its_own_request(self) -> None:
         self._check_manual_resume(self._web_resume)
 
+    def test_queued_resume_cannot_consume_a_later_interruption(self) -> None:
+        self._allow_launch()
+
+        def resume_elsewhere():
+            if failed:
+                with (patch.object(mcp_server, "_spawn_detached_daemon", side_effect=OSError("launch")),
+                      self.assertRaisesRegex(OSError, "launch")):
+                    self._mcp_resume()
+            else:
+                self.assertEqual(self._mcp_resume()["daemon_pid"], 4242)
+                token = self.store.claim_run_execution(self.run_id)
+                self.store.release_run_execution(self.run_id, token, cancelled=True)
+
+        for failed in (False, True):
+            with self.subTest(failed_to_launch=failed):
+                self.store.pause_run(self.run_id, manual_request="Pause once")
+                before = self._event_count("run_resumed")
+                launches = len(self.seen)
+                with self._during_schema_retry(resume_elsewhere), self.assertRaises(ActiveRunError):
+                    self._mcp_resume()
+                self.assertEqual(self._status(), "PAUSED")
+                self.assertEqual(self._event_count("run_resumed"), before + 1)
+                self.assertEqual(len(self.seen), launches if failed else launches + 1)
+                self.assertEqual(self._mcp_resume()["daemon_pid"], 4242)
+
     def test_resume_wait_honors_a_new_user_pause_but_not_an_exit_receipt(self) -> None:
         self._allow_launch()
 
