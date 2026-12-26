@@ -213,8 +213,8 @@ export function editPrefill(current: string, prefix: string, knownPrefixes: read
 }
 
 /** Enter sends, Shift+Enter adds a line, and nothing sends while an IME is composing. */
-export function shouldSubmitOnKey(event: { key: string; shiftKey: boolean; isComposing?: boolean }): boolean {
-  return event.key === 'Enter' && !event.shiftKey && !event.isComposing;
+export function shouldSubmitOnKey(event: { key: string; shiftKey: boolean; isComposing?: boolean; keyCode?: number }): boolean {
+  return event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
 // ---- Checklist --------------------------------------------------------------------------------
@@ -1596,7 +1596,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (shouldSubmitOnKey({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing })) {
+    if (shouldSubmitOnKey({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      isComposing: event.nativeEvent.isComposing,
+      keyCode: event.keyCode,
+    })) {
       event.preventDefault();
       void sendText(input.trim());
     }

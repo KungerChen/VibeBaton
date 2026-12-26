@@ -134,8 +134,10 @@ describe('pure helpers', () => {
 
   test('Enter sends, Shift+Enter and IME composition do not', () => {
     expect(shouldSubmitOnKey({ key: 'Enter', shiftKey: false })).toBe(true);
+    expect(shouldSubmitOnKey({ key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13 })).toBe(true);
     expect(shouldSubmitOnKey({ key: 'Enter', shiftKey: true })).toBe(false);
     expect(shouldSubmitOnKey({ key: 'Enter', shiftKey: false, isComposing: true })).toBe(false);
+    expect(shouldSubmitOnKey({ key: 'Enter', shiftKey: false, isComposing: false, keyCode: 229 })).toBe(false);
     expect(shouldSubmitOnKey({ key: 'a', shiftKey: false })).toBe(false);
   });
 
@@ -658,6 +660,35 @@ test.each(['retry', 'option'])('%s sends only its own text and keeps the latest 
   expect(input()).toBe(latest);
   await lane.remount();
   expect(input()).toBe(latest);
+});
+
+test('pressing Enter with IME keyCode 229 does not submit even when isComposing is false', async () => {
+  const api = fakeApi([turnResult('First reply', false)]);
+  const lane = await mount(blankSession(), { api });
+  await lane.call('guided-brainstorm__input', 'onChange', { target: { value: 'nihao' } });
+
+  const imePreventDefault = vi.fn();
+  await lane.call('guided-brainstorm__input', 'onKeyDown', {
+    key: 'Enter',
+    shiftKey: false,
+    keyCode: 229,
+    nativeEvent: { isComposing: false },
+    preventDefault: imePreventDefault,
+  });
+  expect(imePreventDefault).not.toHaveBeenCalled();
+  expect(api.brainstormChat).not.toHaveBeenCalled();
+
+  const submitPreventDefault = vi.fn();
+  await lane.call('guided-brainstorm__input', 'onKeyDown', {
+    key: 'Enter',
+    shiftKey: false,
+    keyCode: 13,
+    nativeEvent: { isComposing: false },
+    preventDefault: submitPreventDefault,
+  });
+  await lane.settle();
+  expect(submitPreventDefault).toHaveBeenCalledOnce();
+  expect(api.brainstormChat).toHaveBeenCalledOnce();
 });
 
 test.each(['en', 'zh'] as const)('changing a checklist item replaces the exact %s prefix after switching languages', async locale => {
