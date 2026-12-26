@@ -8118,3 +8118,21 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 0b307f3e 修正备选转入冷却时丢失已计费失败回执或误报无配置，按调用和产物关联。WSL2 724c57fa7b75-4f0f2dcf67fc 失败，835397ee36ef-1bad2e3daf9d 7 项通过。scheduler/quota_simulated_masks_before.log 及修复后矩阵覆盖 32768 组冷却交替，保住 4855 组 429 回执。零调用、未配置和真实消耗分别核对，见 quota_receipt_loss_after.log、quota_billing_receipt_final.log。
 - 干净提交 58d50c25 的独立全量 python -I -B -X utf8 scripts/run_wsl_regression.py --standalone，WSL2 337 模块、Windows 16 模块，合计 341 模块，4940 项通过、7 项因缺少真实状态库、工具数据及 Docker 条件跳过。报告 58d50c25fda5-4af11e35b3a0/report.json，SHA256 7695283d2de87f81f94d2123f8daa422579824c582f53843f0cefb6796cb435f。25-frontend-58d50c25.txt 的 244 文件 4013 项通过，保留原 SVG animateMotion 的 React 测试警告，25-ts-58d50c25.txt 与 25-build-58d50c25.txt 通过。
 - 25-size-58d50c25.txt 主包 gzip 502986 字节，生产 +286、测试 +1143，合计 +1429 超出零增长预算。回归通过不代表体量验收通过。下一轮继续查找可合并的重复准备代码，保留断言。各修复可按提交逆序回退，未合入、推送、部署或签收门禁。已自测，待用户验收。
+
+## 20261226-065525-audit-user-input
+
+- 2026-12-26 06:55 UTC。codex/audit-1226 主持持续对抗审查，证据在 D:\Projects\VibeBaton-audit-evidence-1226。浏览器均为临时 Chrome、测试工作区、模拟模型和守护进程，服务异常由测试夹具送达。
+- 0e8c06d6 将换模型和交还接手的通用错误改为先核对运行状态，保留服务端明确错误和 400 输入提示，补充工作区变化与限额说明。browser/recovery-25b 的 503 曾误报服务商不可用。26-errors-copy-red.txt 3 项失败，26-errors-green.txt 46 项通过。browser/recovery-26zh、recovery-26en 复核中英文两次 503、原备注、同一请求编号及未派发新任务。
+- 71d41c53 在首次或必要的接手状态读取失败时提供只读刷新，禁用过期提交，保留草稿。当前有效状态下的焦点检查失败仍静默。26-recovery-read-red.txt 与 browser/read-26-red 复现无提示无入口。26-recovery-read-green.txt 的 274 项、26-read-typecheck.txt 与构建通过。browser/read-26-zh、read-26-en 验证 503 后手动读取 200，提交数仍为零，再折叠和展开，重试失败后仍留稿。
+- 2467eff6 在明确选择的服务商缺失或不可用时禁止调强度隐式改用其他服务商。2d907f7d 使旧文件读取在更新输入、再拖入、工作区变化、只读、切模式、离开与启动确认时失效。drafts/missingPickerProof.config.mjs、dropLaunch.config.mjs 复现，pickerRecheck.config.mjs、dropFinal.config.mjs、rfcDropMatrix.config.mjs 复核。26-drafts-2d907f7d.txt 四文件 175 项通过。browser/drop-27a、drop-27en 用真实 Chrome 的 File 拖放事件控制读取顺序，核对手写内容、后拖的文件、焦点、切回聊天及刷新后会话；未使用系统文件管理器拖拽。
+- 8e5054eb 保存成功只清除未变化的名称和已复用名称对应的撤销项。27-lineup-save-red.txt 两项失败，27-lineup-save-green.txt 的 58 项、类型检查与构建通过。browser/slow-27-red 复现保存 Noon 后清空 Noon-Next 且无法撤销删除 Morning。slow-27-zh 桌面和 slow-27-touch 英文触屏复核保留输入，撤销后从真实测试服务读回两个名称。27-size-pre.txt 主包 gzip 503266 字节，合计净增 1707 行，未满足零增长预算。
+- 可按上述提交逆序回退。已自测，待用户验收，尚未合入、推送或部署。
+
+## 20261226-065635-audit-pause-and-progress
+
+- 2026-12-26 06:56 UTC。codex/audit-1226。证据沿用 D:\Projects\VibeBaton-audit-evidence-1226，模型与计费均由测试替身模拟。
+- e3a1cc73 与 4202f2ea 修复普通计量会审把前次失败当作本次结果，以及手动暂停时重做已完成席位。显式失败重试后重开会审，暂停恢复只复用当前尝试中成员、备选、渲染请求和报告字节相符的成功报告。旧回执保留原限额兼容逻辑。WSL2 5853a7d76a17-0c2a53a6645d、f8d3b20f8db1-e54fe74fc9b4 失败，bf59a51aa869-aa9b86741621、eef53f308aaf-3f324304e230 通过。scheduler/panel_retry_stalled_after、panel_manual_parallel_after、panel_limit_stale_after、panel_resume_compat 的脚本和日志覆盖模型及报告变化、旧回执、并行取消、脱敏导出与重启金额。
+- 9fa1ca1a、fc390899 让战报分节复用同批读取数据，补 SUPERSEDED 中文状态，旧记录仅在未写明里程碑时按任务归属。不同表之间仍可能有新提交。timeline/progress-writer.log、progress-matrix.log 复核两进程写入和 36 组快照。legacy-stages-red.log 与 green 对照，3/5 秒改为与导出一致的 9/4 秒。legacy-matrix.log 对比 288 组，导出结构与脱敏不变。26-panels-fc390899.txt 对应 WSL2 8 模块与 Windows 1 模块，208 项通过、1 项缺真实运行库跳过。
+- 89b1b86a 在同角色、供应商、模型有多路活动时添加可选 active_calls，按实际在途数递增用时。timeline/parallel-red.log、parallel-green.log 显示 25 秒改为 35 秒，均值 17.5 秒、占比 77.8%，与新快照一致。parallel-reconnect.log、parallel-archive.log 复核旧数据单路、断流、暂停、归档和脱敏导出。
+- b373908f 在失败落库的原事务内保留先提交的暂停，按最终状态通知及启动诊断。WSL2 4c21092a85d8-d45b548468a1 失败，7b16a6cfd4d2-8b5754074e76 和 7b16a6cfd4d2-e3ed841aa6e3 通过。scheduler/pause_late_write_after.log、pause_terminal_first_after.log 检查先暂停和先失败两种顺序。panel_paused_diagnosis_paid_before.log 与 after 四组检查，暂停后额外诊断归零。27-pause-b373908f.txt 记录 WSL2 六模块 298 项通过。
+- 本轮分项已自测，待用户验收，可按上述提交逆序回退。独立检查发现 main 已前进至 05f3d6cf，27-merge-tree-b373908f.txt 预演发现四个前端文件和经验索引冲突，后续单独核对兼容性。主工作区有本地配置和交接文件，未动。

@@ -613,3 +613,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-062403-audit-recovery-meter | 2026-12-26 | 修复恢复框、阵容撤销、异常计费和计时，复核工作区回归 | [LOG.md](LOG.md#20261226-062403-audit-recovery-meter) | a982034d，已自测，待用户验收
 20261226-064317-audit-shared-lineups | 2026-12-26 | 修复跨窗口及跨进程阵容覆盖，缩减首屏加载内容，校正历史状态和阶段耗时 | [LOG.md](LOG.md#20261226-064317-audit-shared-lineups) | 42309ee9，已自测，待用户验收
 20261226-064720-audit-quota-regression | 2026-12-26 | 复核评审冷却与用量回执，第三轮双平台回归 | [LOG.md](LOG.md#20261226-064720-audit-quota-regression) | 58d50c25，体量超标，继续审查
+20261226-065525-audit-user-input | 2026-12-26 | 修复恢复选项重读、文件迟到覆盖与慢保存丢稿 | [LOG.md](LOG.md#20261226-065525-audit-user-input) | 8e5054eb，已自测，待用户验收
+20261226-065635-audit-pause-and-progress | 2026-12-26 | 修复评审续跑、并发暂停、战报和并行模型计时 | [LOG.md](LOG.md#20261226-065635-audit-pause-and-progress) | b373908f，已自测，待用户验收
