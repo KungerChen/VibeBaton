@@ -10,6 +10,7 @@ import {
 import { mount as mountDom, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
+import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
@@ -29,7 +30,7 @@ import {
   type SignOffSummary,
 } from './GuidedSignOffPanel';
 import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
-import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
+import { signOffDeliverablesFromSnapshot, signOffSummaryFromSnapshot } from './GuidedWorkbench';
 import { SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { LineageTimeMachine, type LineageTimeMachineProps } from './LineageTimeMachine';
 import type { GateReceipt, RunDiffFile, RunDiffResponse } from '../../api/client';
@@ -2010,6 +2011,32 @@ describe('code changes and line notes', () => {
 
   const PLAIN_LIST = '<ul class="guided-sign-off__file-list"><li class="guided-sign-off__file"><code data-term-skip="true">'
     + 'src/example.ts</code></li></ul>';
+
+  test.each([2, LIVE_EVENT_LIMIT])('counts all task changes with %i intervening events', async gap => {
+    const changed = (...paths: string[]) => ({ kind: 'task_changes', payload: { changed_files: paths } });
+    const events = [changed('early.ts', 'both.ts'), ...Array(gap).fill({ kind: 'note' }), changed('both.ts', 'last.ts')];
+    const live = signOffSummaryFromSnapshot(lineageRun('run-42', { events: events.slice(-LIVE_EVENT_LIMIT) }));
+    await mountWith({ summary: live, evidenceLoader: vi.fn() });
+    expect(filesSection().includes('early.ts')).toBe(gap < LIVE_EVENT_LIMIT);
+    const file_tasks = { 'early.ts': ['A'], 'both.ts': ['A', 'B'], 'last.ts': ['B'] };
+    await loadEvidence([], { file_tasks });
+    expect(filesSection().match(/[^>]+\.ts(?=<\/code>)/g)).toEqual(Object.keys(file_tasks));
+    expect(html()).toContain(en.m3.signOff.outcome.fileCount(3));
+    expect(html()).toContain(`${en.signOff.kpiFiles}</span><strong class="guided-sign-off__kpi-value">3</strong>`);
+    expect(actionsHtml()).toContain(en.signOff.bar.impact(3, 'main'));
+  });
+
+  test('full paths supplement legacy events only for the current evidence source', async () => {
+    const rerender = await mountWith({ evidenceLoader: vi.fn(), diffLoader: async () => runDiff([]) });
+    await loadEvidence([], { file_tasks: { 'early.ts': ['A'] } });
+    expect(html()).toContain(en.m3.signOff.outcome.fileCount(2));
+    expect(filesSection()).toContain(`${en.signOff.changedFiles} (0)`);
+    expect(actionsHtml()).toContain(en.signOff.bar.impact(0, 'main'));
+    await rerender({ evidenceLoader: vi.fn() });
+    expect(html()).toContain(en.m3.signOff.outcome.fileCount(1));
+    await loadEvidence([], { run_id: 'other', file_tasks: { 'late.ts': ['B'] } });
+    expect(html()).toContain(en.m3.signOff.outcome.fileCount(1));
+  });
 
   test('without a diff loader the files section is the plain list and no draft is read', async () => {
     const storage = draftStorage(TWO_NOTES);

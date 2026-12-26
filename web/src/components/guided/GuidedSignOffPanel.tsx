@@ -412,7 +412,7 @@ interface TranslatedTexts {
 export function useGuidedSignOffView({
   runId,
   runStatus,
-  summary,
+  summary: liveSummary,
   onFinalized,
   locale,
   finalizer = finalizeRun,
@@ -452,7 +452,6 @@ export function useGuidedSignOffView({
     ? { node: '节点', round: '轮次', model: '模型', actor: '操作者' }
     : { node: 'Node', round: 'Round', model: 'Model', actor: 'Actor' };
   const bar = copy.bar;
-  const digest = summarizeSignOff(summary, locale);
   const expressionStyle = useExpressionStyle();
   const [note, setNote] = useState('');
   const [reviseOpen, setReviseOpen] = useState(false);
@@ -499,12 +498,21 @@ export function useGuidedSignOffView({
   const reportLoading = Boolean(reportFetcher && !currentReport);
   const reportError = currentReport?.markdown === null;
   const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
-  const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
+  const [receivedEvidence, setEvidenceState] = useState<{
+    runId: string; loader?: EvidenceLoader; value: RunEvidenceResponse | null;
+  } | null>(null);
+  const evidenceState = receivedEvidence?.loader === evidenceLoader ? receivedEvidence : null;
+  const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
+  // The snapshot only retains recent events. Full evidence lists task changes in first-seen order.
+  const summary = evidence?.file_tasks ? {
+    ...liveSummary, changedFiles: [...new Set([...Object.keys(evidence.file_tasks), ...liveSummary.changedFiles])],
+  } : liveSummary;
+  const digest = summarizeSignOff(summary, locale);
   const [receiptRevision, setReceiptRevision] = useState(0);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
-    if (value.run_id === runId) setEvidenceState({ runId, value });
-  }, [runId]);
-  const handleEvidenceError = useCallback(() => setEvidenceState({ runId, value: null }), [runId]);
+    if (value.run_id === runId) setEvidenceState({ runId, loader: evidenceLoader, value });
+  }, [runId, evidenceLoader]);
+  const handleEvidenceError = useCallback(() => setEvidenceState({ runId, loader: evidenceLoader, value: null }), [runId, evidenceLoader]);
   const inFlight = useRef(new Set<string>());
   function setRunBusy(id: string, value: boolean) {
     setBusyRuns((current) => {
@@ -650,8 +658,7 @@ export function useGuidedSignOffView({
   const interventions = context?.human_interventions;
   const waivers = context?.waivedAnnotations ?? [];
   // Clear the previous verdict before painting a new status or returning to a run.
-  useLayoutEffect(() => { setEvidenceState(null); }, [runId, receiptStatus, receiptRevision]);
-  const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
+  useLayoutEffect(() => { setEvidenceState(null); }, [runId, evidenceLoader, receiptStatus, receiptRevision]);
   landingState.current = {
     // An error from an earlier run must not count as this run's answer.
     loading: !context && lineageError !== runId,
