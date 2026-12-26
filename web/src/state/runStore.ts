@@ -78,15 +78,18 @@ function lastEventId(snapshot: LiveRunSnapshot): number | null {
   return typeof id === 'number' ? id : null;
 }
 
-/** Whether `incoming` is the run `held` shows, read before it: an earlier last event and no later run update. */
+/** Compare reads of the same run. A status change can update the run without appending an event. */
 function isOlderSnapshot(incoming: LiveRunSnapshot, held: LiveRunSnapshot | null): boolean {
   const runId = runIdOf(incoming);
   if (held === null || runId === null || runId !== runIdOf(held)) return false;
   const incomingEventId = lastEventId(incoming);
   const heldEventId = lastEventId(held);
-  if (incomingEventId === null || heldEventId === null || incomingEventId >= heldEventId) return false;
   const incomingAt = incoming.run?.updated_at;
   const heldAt = held.run?.updated_at;
+  if (incomingEventId === heldEventId) {
+    return typeof incomingAt === 'number' && typeof heldAt === 'number' && incomingAt < heldAt;
+  }
+  if (incomingEventId === null || heldEventId === null || incomingEventId > heldEventId) return false;
   return !(typeof incomingAt === 'number' && (typeof heldAt !== 'number' || incomingAt > heldAt));
 }
 

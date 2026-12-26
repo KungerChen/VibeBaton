@@ -498,6 +498,46 @@ describe('runStore requests', () => {
     expect(store.getState().snapshot?.run?.id).toBe('run-1');
   });
 
+  test.each([true, false])('an older read cannot undo a status-only update (has events: %s)', async (hasEvents) => {
+    const { store, source, client, onSnapshot } = setup();
+    const base = snapshot('run-1', 'WAITING_HUMAN', hasEvents ? [event(8)] : []);
+    const waiting = { ...base, run: { ...base.run, updated_at: 10 } };
+    const stopped = { ...base, run: { ...base.run, updated_at: 20, status: 'SUPERSEDED' } };
+    store.connect();
+    source().emit('snapshot', waiting);
+    const stale = deferred<LiveRunSnapshot>();
+    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const refreshing = store.refresh();
+    source().emit('snapshot', stopped);
+    stale.resolve(waiting);
+    await refreshing;
+    expect(store.getState().snapshot).toEqual(stopped);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    // Without an update time the ordering is unknown. Keep accepting legacy snapshots.
+    source().emit('snapshot', base);
+    expect(store.getState().snapshot).toEqual(base);
+    store.disconnect();
+  });
+
+  test('reset switches to an older same-id run in another workspace and ignores the old request', async () => {
+    const { store, source, client } = setup();
+    const run = (repo_path: string, updated_at: number) => ({
+      ...snapshot('shared', 'RUNNING', [event(1)]), run: { id: 'shared', repo_path, status: 'RUNNING', updated_at },
+    });
+    store.connect();
+    source().emit('snapshot', run('/a', 20));
+    const stale = deferred<LiveRunSnapshot>();
+    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const refreshing = store.refresh();
+    store.reset();
+    store.connect();
+    source().emit('snapshot', run('/b', 10));
+    stale.resolve(run('/a', 21));
+    await refreshing;
+    expect(store.getState().snapshot).toEqual(run('/b', 10));
+    store.disconnect();
+  });
+
   test('a full read of the same run that the server answered before the latest pushed snapshot does not replace it', async () => {
     const { store, source, client, onSnapshot } = setup();
     const at = (base: LiveRunSnapshot, updatedAt: number): LiveRunSnapshot => ({ ...base, run: { ...base.run, updated_at: updatedAt } });
