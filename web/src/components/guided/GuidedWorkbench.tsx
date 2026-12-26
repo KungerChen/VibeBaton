@@ -1312,9 +1312,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     return runWorkspace ? runClient : runClient.withRunWorkspace(recoveryWorkspace);
   }, [runClient, supportsRecovery, recoveryWorkspace, runWorkspace, loadedWorkspace]);
   const recoveryKey = JSON.stringify([shownRunId, recoveryWorkspace?.path, recoveryWorkspace?.generation]);
-  const shownArchiveKey = useRef(recoveryKey);
   useLayoutEffect(() => {
-    shownArchiveKey.current = recoveryKey;
     setArchiveBusy(archiveInFlight.current.has(recoveryKey));
   }, [recoveryKey]);
   useLayoutEffect(() => { setConfirmingStop(false); }, [recoveryKey, isArchived]);
@@ -2074,22 +2072,21 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   async function setArchived(archived: boolean) {
     const method = archived ? 'archiveRun' : 'unarchiveRun';
-    const current = () => mounted.current && shownArchiveKey.current === recoveryKey;
-    if (!shownRunId || !current() || archiveInFlight.current.has(recoveryKey) || typeof runClient[method] !== 'function') return;
+    if (!shownRunId || !isShownRun(shownRunId) || archiveInFlight.current.has(recoveryKey) || typeof runClient[method] !== 'function') return;
     archiveInFlight.current.add(recoveryKey);
     setArchiveBusy(true);
     try {
       await runClient[method](shownRunId);
       if (!mounted.current) return;
       onRunArchivedChange?.();
-      if (!current()) return;
+      if (!isShownRun(shownRunId)) return;
       refreshShownRun(shownRunId);
       onToast?.(archived ? copy.inbox.archivedToast : copy.inbox.unarchivedToast, 'ok');
     } catch (failure) {
-      if (current()) onToast?.(localizeGuidedError(failure, locale), 'err');
+      if (isShownRun(shownRunId)) onToast?.(localizeGuidedError(failure, locale), 'err');
     } finally {
       archiveInFlight.current.delete(recoveryKey);
-      if (current()) setArchiveBusy(false);
+      if (isShownRun(shownRunId)) setArchiveBusy(false);
     }
   }
 
