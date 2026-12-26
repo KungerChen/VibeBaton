@@ -205,6 +205,7 @@ class _Admission(web._HandoffReadStore):
     def __init__(self, workspace: _Workspace, plan: _Plan):
         super().__init__(workspace.store)
         self.origin, self.view = workspace, plan.view
+        self.launch_event_id: int | None = None
 
     @contextmanager
     def _write_transaction(self, *, reap=False):
@@ -216,7 +217,7 @@ class _Admission(web._HandoffReadStore):
             yield conn
             if self.view["action"] == "resume":
                 self._log_event_in_conn(conn, rid, "run_resumed", actor="human")
-            self._log_event_in_conn(conn, rid, _ACCEPTED, actor="human", payload={
+            self.launch_event_id = self._log_event_in_conn(conn, rid, _ACCEPTED, actor="human", payload={
                 "plan_id": self.view["plan_id"], "action": self.view["action"],
             })
 
@@ -245,6 +246,7 @@ def _execute_server(
         result.update(state=response["state"], next_step=response["next_step"])
         if not response["should_start_daemon"]:
             return result
+        admission.launch_event_id = response["launch_event_id"]
     elif action == "diagnose":
         credentials = server.credentials_path
 
@@ -274,12 +276,13 @@ def _execute_server(
         web._retry_failed_for_server(server, admission, web._require_run(admission, rid), plan.options, workspace=origin)
     else:
         raise web._LineageError("RECOVERY_STALE", "需要人工处理。")
-    pid, status, error = web._launch_resolved(server, rid, workspace=origin)
-    if error or status != "RUNNING":
+    if admission.launch_event_id is None:
+        raise web._LineageError("RECOVERY_STALE", "未登记恢复操作，请刷新。")
+    pid, status, error = web._launch_resolved(server, rid, workspace=origin, event_id=admission.launch_event_id)
+    if error or status != "RUNNING" or pid is None:
         return dict(result, state="blocked", next_step="启动受阻，请刷新并核对待办。")
-    if pid:
-        owner = f"pid:{pid}:{db._get_process_creation_marker(pid)}:recovery"
-        store.log_event(rid, "recovery_dispatched", payload=dict(plan_id=key, owner=owner))
+    owner = f"pid:{pid}:{db._get_process_creation_marker(pid)}:recovery"
+    store.log_event(rid, "recovery_dispatched", payload=dict(plan_id=key, owner=owner))
     return result
 
 

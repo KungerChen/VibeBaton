@@ -109,6 +109,23 @@ class RecoveryTests(_RecoveryCase):
         self.assertFalse(self.plan()["can_execute"])
         self.spawn.assert_not_called()
 
+    def test_recovery_cannot_launch_for_a_newer_resume(self):
+        self.diagnose()
+        other = StateStore(self.run.store.db_path)
+        launch = web_server._launch_resolved
+
+        def interleave(server, rid, **kwargs):
+            other.pause_run(rid, "Pause", manual_request="pause")
+            other.resume_run(rid, manual_request="continue")
+            return launch(server, rid, **kwargs)
+
+        with patch.object(web_server, "_launch_resolved", side_effect=interleave):
+            code, view = self.submit(self.plan())
+        self.assertEqual((code, view["state"]), (409, "blocked"))
+        self.assertEqual(other.get_run(self.run.run_id)["status"], RunStatus.RUNNING)
+        self.spawn.assert_not_called()
+        self.assertNotIn("recovery_dispatched", self.run.kinds())
+
     def test_failed_spawn_resumes_without_resetting_tasks_twice(self):
         self.diagnose()
         self.spawn.side_effect = [OSError("offline"), 4242]

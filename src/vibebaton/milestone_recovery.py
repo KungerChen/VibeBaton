@@ -29,6 +29,7 @@ class Admission(TypedDict):
     state: Literal["accepted", "waiting"]
     next_step: str
     should_start_daemon: bool
+    launch_event_id: int | None
 
 
 def pending_event(events: list[dict]) -> dict | None:
@@ -163,7 +164,8 @@ def execute(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, plan_i
         events = store.get_events(run_id, limit=-1)
         for e in reversed(events):
             if e["kind"] == ACCEPTED and evidence._payload(e)["plan_id"] == plan_id:
-                return dict(state="waiting", next_step="已登记，请刷新查看进度。", should_start_daemon=False)
+                return dict(state="waiting", next_step="已登记，请刷新查看进度。",
+                            should_start_daemon=False, launch_event_id=None)
         plan = preview(store, repo, cfg, run_id)
         _require(plan and plan["can_execute"] and plan_id == plan["plan_id"], "计划已变动，请刷新。")
         store._ensure_resume_admission(conn, run)
@@ -172,12 +174,13 @@ def execute(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, plan_i
         state, authority = _current(store, repo, cfg, run_id, mid)
         _require(not info["dirty"] and info["valid_base"] and
                  info["head_sha"] == info["baseline_sha"] == state.candidate.candidate_sha, "接管基准已变动。")
-        store._log_event_in_conn(conn, run_id, ACCEPTED, milestone_id=mid, actor="human",
-                                 payload=dict(plan_id=plan_id, **authority, baseline_sha=info["head_sha"],
-                                              branch=info["branch_name"], worktree=info["worktree_path"]))
+        event_id = store._log_event_in_conn(
+            conn, run_id, ACCEPTED, milestone_id=mid, actor="human",
+            payload=dict(plan_id=plan_id, **authority, baseline_sha=info["head_sha"],
+                         branch=info["branch_name"], worktree=info["worktree_path"]))
         conn.execute("UPDATE runs SET status=?,finished_at=NULL,updated_at=? WHERE id=?",
                      (RunStatus.RUNNING, time.time(), run_id))
-    return dict(state="accepted", next_step=plan["next_step"], should_start_daemon=True)
+    return dict(state="accepted", next_step=plan["next_step"], should_start_daemon=True, launch_event_id=event_id)
 
 
 async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
