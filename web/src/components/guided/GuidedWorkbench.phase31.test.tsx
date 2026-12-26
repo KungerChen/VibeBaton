@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch, type UnattendedClient,
-  type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
+  type L0ModelsResult, type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
 } from '../../api/client';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
@@ -139,7 +139,7 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
       lineup: { ...lineup, ready: true, source: 'cli', notes_en: 'Ready', notes_zh: '就绪' },
     })), getLineupProfiles: vi.fn(async () => structuredClone(profiles)),
     saveLastUsedLineup: vi.fn<BatonApiClient['saveLastUsedLineup']>(async () => structuredClone(profiles)),
-    getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
+    getL0Models: vi.fn<BatonApiClient['getL0Models']>(async () => ({ models: [], auto_selected: null })),
     getRolesConfig: vi.fn<BatonApiClient['getRolesConfig']>(async () => ({
       budget_profile: 'balanced', model_catalog: [], config_path: '/repo/baton.toml', providers: {}, roles: {},
     })),
@@ -213,8 +213,9 @@ describe('Phase 31 workbench', () => {
     expect(primary[0].textContent).toBe(label);
   }
 
-  async function mountApp() {
+  async function mountApp(models?: L0ModelsResult) {
     const { api } = server({ draft: true });
+    if (models) api.getL0Models.mockResolvedValue(models);
     const document = new TestDocument();
     const storage = { getItem: () => null, setItem() {}, removeItem() {} };
     const win = Object.assign(new TestNode(0, 'window'), {
@@ -311,6 +312,36 @@ describe('Phase 31 workbench', () => {
     expect(input().value).toBe(value);
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(value);
     expect(container.textContent).not.toContain(restore);
+  });
+
+  const firstL0 = { provider: 'codex_sub', model: 'gpt-6.2-astra', effort: 'high', spec: 'codex_sub:gpt-6.2-astra@high', label: 'Astra via Codex' };
+  const secondL0 = { ...firstL0, provider: 'openai_http', spec: 'openai_http:gpt-6.2-astra@high', label: 'Astra via API' };
+  const modelList = { models: [firstL0, secondL0], auto_selected: firstL0.spec };
+  const picker = (container: TestElement) => collectElements(container, el => el.className.includes('l0-model-switcher__select'))[0];
+  async function chooseModel(container: TestElement, spec: string | null) {
+    await act(async () => { (propsOf(picker(container)).onClick as () => void)(); });
+    const option = collectElements(container.ownerDocument.body, el => spec === null
+      ? el.getAttribute('data-model-picker-row') === 'auto' : el.getAttribute('data-model-picker-option') === spec)[0];
+    await act(async () => { (propsOf(option).onClick as () => void)(); });
+  }
+
+  test.each(['early return', 'other provider', 'automatic'])('finishes the last model choice during a resize (%s)', async mode => {
+    const { api, container, resize } = await mountApp(modelList);
+    const first = deferred<void>();
+    const save = api.saveGuidedSession.getMockImplementation()!;
+    api.saveGuidedSession.mockImplementationOnce(async patch => { await first.promise; return save(patch); });
+    await chooseModel(container, firstL0.spec);
+    const expected = mode === 'automatic' ? null : mode === 'early return' ? firstL0 : secondL0;
+    if (mode !== 'early return') await chooseModel(container, expected?.spec ?? null);
+    await resize(390);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    if (mode === 'early return') await resize(1280);
+    await act(async () => first.resolve());
+    if (mode !== 'early return') await resize(1280);
+    expect((await api.getGuidedSession()).brainstorm.selected_l0_model).toBe(expected?.spec ?? null);
+    if (expected) expect(picker(container).textContent).toContain(expected.label);
+    else expect(propsOf(picker(container))['data-empty']).toBe('true');
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.m3.session.restoreDraft);
   });
 
   test.each(['before chat', 'return first', 'reply first', 'next edit'])('keeps a pending chat across mobile layout changes (%s)', async order => {

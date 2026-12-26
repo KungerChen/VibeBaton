@@ -971,6 +971,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     const pending = asRecord(patch.workflow?.guided_pending_launch);
     if (!pending) {
       rawSaveSession(patch);
+      // A second model choice can be queued behind the first write. Null explicitly selects Automatic.
+      if (patch.brainstorm?.selected_l0_model !== undefined) onBlueprintPending?.(true);
       // A newer edit, including an explicit clear, supersedes only that part of the recovery draft.
       const kept = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
       if (kept && patch.brainstorm) {
@@ -989,7 +991,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       } : {}),
     }) } });
     launchApproval.current = undefined;
-  }, [rawSaveSession, acceptedCrossReview, locale, review, loadedWorkspace, draftRecovery]);
+  }, [rawSaveSession, acceptedCrossReview, locale, review, loadedWorkspace, draftRecovery, onBlueprintPending]);
   const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
   useEffect(() => {
     if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
@@ -1200,7 +1202,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const blueprintBusy = childBusy && blueprintPanel !== null;
   useLayoutEffect(() => {
     if (blueprintBusy || !guidedSession.saving) onBlueprintPending?.(blueprintBusy);
-  }, [blueprintBusy, guidedSession.saving, onBlueprintPending]);
+  }, [blueprintBusy, guidedSession.saving, session, onBlueprintPending]);
   useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
