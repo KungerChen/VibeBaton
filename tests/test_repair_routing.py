@@ -382,10 +382,10 @@ class RepairDispatchTests(EngineHarness):
         self.writer_repo()
         return await self.engine._execute_task(**kwargs)
 
-    def start(self, *, milestone=False, major=False, limit=2, overrides=None, mechanical=False, fresh=False):
+    def start(self, *, milestone=False, major=False, limit=2, overrides=None, mechanical=False, fresh=False, cfg=None):
         self.index += 1
         self.rid = f"v{self.index}"
-        self.store.create_run(self.repo, self.rfc_path, run_id=self.rid, model_overrides=overrides)
+        self.store.create_run(self.repo, self.rfc_path, run_id=self.rid, model_overrides=overrides, cfg=cfg)
         self.store.register_plan(self.rid, PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[self.task])]))
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
@@ -579,6 +579,25 @@ class RepairDispatchTests(EngineHarness):
                 self.cfg.providers[WORKER.provider] = provider
                 plans = self.events("repair_routing")
                 self.assertEqual([p["routing_id"] for p in plans[::2]], [p["routing_id"] for p in plans[1::2]])
+
+    async def test_billing_exhausted_while_queued_keeps_first_attempt_for_backup(self):
+        self.cfg.roles[WORKER.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+        self.start(cfg=replace(self.cfg, unattended=replace(self.cfg.unattended, enabled=True)))
+        original = self.engine._provider_slot
+
+        @asynccontextmanager
+        async def slot(active):
+            async with original(active) as released:
+                if active.name == WORKER.provider:
+                    self.store.trigger_provider_cooldown(active.name, [30], "empty", quota_kind="billing_exhausted")
+                yield released
+
+        with patch.object(self.engine, "_provider_slot", slot):
+            await self.invoke(unchanged=lambda: True)
+        call, = self.events("role_invoked")
+        self.assertEqual((call["provider"], call["attempt"]), (BACKUP.provider, 1))
+        self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 1)
+        self.assertEqual(self.store.get_provider_quota(WORKER.provider)["cooldown_hits"], 1)
 
     async def test_cooldown_wake_ignores_unverified_reassignment(self):
         self.start()

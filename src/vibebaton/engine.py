@@ -1263,6 +1263,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
     def _record_cooldown(self, run_id: str, limited: ProviderConfig, model: str, result: CLIResult,
                          task_id: str | None = None, milestone_id: str | None = None) -> float:
+        if result.failure_kind == "billing_skipped":
+            return 0.0  # Another call already recorded the exhausted balance.
         wait_sec = self.store.trigger_provider_cooldown(
             limited.name, backoff_schedule=limited.cooldown_backoff_sec, reason=result.failure_excerpt(240),
             explicit_wait_sec=result.retry_after_sec, reset_at=result.reset_at if result.reliable_reset else None,
@@ -3178,8 +3180,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if res is None:  # The primary entered cooldown before or while acquiring its provider slot.
                 continue
             if res.status == "rate_limited":
-                if res.failure_kind != "billing_skipped":
-                    self._record_cooldown(run_id, active, target_model, res)
+                self._record_cooldown(run_id, active, target_model, res)
                 continue
             if res.status == "ok":
                 self.store.reset_provider_backoff(name, only_if_expired=True)

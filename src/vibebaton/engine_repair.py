@@ -1402,7 +1402,7 @@ class RepairMixin:
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=True,
                     recover_cli_startup_errors=True, skip_on_cooldown=True, reserve_repair=reserve,
                 )
-                if res is None:
+                if res is None or (not dispatched and res.failure_kind == "billing_skipped"):
                     reason = "route_changed"
                     continue
                 status = res.failure_kind if res.failure_kind in _engine._REPAIR_NOT_STARTED else res.status
