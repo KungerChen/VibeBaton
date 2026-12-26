@@ -8,7 +8,7 @@ import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import type { PlanLintReport } from '../../engine/planLint';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
-import { elements, mount, unmountAll } from '../../testSupport/reactDom';
+import { deferred, elements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
@@ -970,5 +970,152 @@ describe('run controls and run decisions name their run', () => {
     const rule = css.match(/\.context-drawer__panel\s*\{[^}]*\}/)?.[0];
     assert(rule);
     expect(rule).toContain('grid-template-columns: minmax(0, 1fr)');
+  });
+
+  test('starting usePolicyApply on Run A and switching to Run B leaves Run B unblocked', async () => {
+    const runA = 'run-apply-A';
+    const runB = 'run-apply-B';
+    const pendingA = deferred<{ run_id: string; decision: 'approve'; daemon_pid: null }>();
+    const resolveRun = vi.fn<BatonApiClient['resolveRun']>((id) => {
+      if (id === runA) return pendingA.promise;
+      return Promise.resolve({ run_id: id, decision: 'approve' as const, daemon_pid: null });
+    });
+    const makeProps = (runId: string, decisionId: string) => {
+      const snap: RunSnapshot = {
+        ...base,
+        run: { id: runId, status: 'WAITING_HUMAN' },
+        approval_policy: NEXT_POLICY,
+        open_decisions: [open(decisionId)],
+      };
+      return {
+        snapshot: snap,
+        view: buildLiveRunGraph(snap, 'en'),
+        locale: 'en' as const,
+        newlyExemptDecisionIds: [decisionId],
+        client: { updateRunApprovalPolicy: vi.fn(), resolveRun },
+      };
+    };
+
+    const panel = await probe(RunOverviewPanel, makeProps(runA, 'dA'));
+    const applyLabel = approvalCopy.applyPolicyAndContinue(1);
+
+    // Start apply on Run A without resolving it.
+    const applyBtnA = panel.button(applyLabel);
+    assert(applyBtnA);
+    let applyPromiseA: Promise<void> | undefined;
+    await act(async () => {
+      applyPromiseA = (applyBtnA.props.onClick as () => Promise<void>)();
+      await Promise.resolve();
+    });
+    expect(panel.button(applyLabel)?.props.disabled).toBe(true);
+    expect(panel.button(approvalCopy.changeForRun)?.props.disabled).toBe(true);
+
+    // Switch to Run B while Run A is still in-flight: Run B must not be busy or blocked.
+    await panel.render(makeProps(runB, 'dB'));
+    expect(panel.button(applyLabel)?.props.disabled).toBe(false);
+    expect(panel.button(approvalCopy.changeForRun)?.props.disabled).toBe(false);
+
+    // Run B can apply immediately while Run A is still pending.
+    await panel.click(applyLabel);
+    expect(resolveRun).toHaveBeenCalledWith(runB, expect.objectContaining({ decision_id: 'dB', source: 'policy_apply' }));
+
+    // Resolve Run A cleanly.
+    await act(async () => {
+      pendingA.resolve({ run_id: runA, decision: 'approve', daemon_pid: null });
+      await applyPromiseA;
+    });
+  });
+
+  test('in-flight savePolicy on Run A resolving or rejecting after switching to Run B does not wipe Run B draft or steal focus', async () => {
+    const runA = 'run-save-A';
+    const runB = 'run-save-B';
+    const pendingSaveA = deferred<UpdateRunApprovalPolicyResult>();
+    const pendingFailA = deferred<UpdateRunApprovalPolicyResult>();
+    let callCount = 0;
+    const updateRunApprovalPolicy = vi.fn<BatonApiClient['updateRunApprovalPolicy']>((id) => {
+      if (id === runA) {
+        callCount += 1;
+        return callCount === 1 ? pendingSaveA.promise : pendingFailA.promise;
+      }
+      return Promise.resolve({ ...NEXT_POLICY, open_decisions: [], newly_exempt_decision_ids: [] });
+    });
+    const onPolicyUpdated = vi.fn();
+    const makeElement = (runId: string) => {
+      const snap: RunSnapshot = {
+        ...base,
+        run: { id: runId, status: 'RUNNING' },
+        approval_policy: POLICY,
+        open_decisions: [],
+      };
+      return createElement(RunOverviewPanel, {
+        snapshot: snap,
+        view: buildLiveRunGraph(snap, 'en'),
+        locale: 'en',
+        client: { updateRunApprovalPolicy },
+        onPolicyUpdated,
+      });
+    };
+
+    const mounted = await mount(makeElement(runA));
+    const findButton = (label: string) => mounted.container.find('button', (el) => el.textContent === label);
+
+    // Open editor and start saving on Run A.
+    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
+    let savePromiseA: Promise<void> | undefined;
+    await act(async () => {
+      savePromiseA = (propsOf(findButton(approvalCopy.save)!).onClick as () => Promise<void>)();
+      await Promise.resolve();
+    });
+    expect(propsOf(findButton(approvalCopy.changeForRun)!).disabled).toBe(true);
+
+    // Switch to Run B while Run A's save is in flight: Run B is not disabled.
+    await mounted.render(makeElement(runB));
+    const changeBtnB = findButton(approvalCopy.changeForRun);
+    assert(changeBtnB);
+    expect(propsOf(changeBtnB).disabled).toBe(false);
+
+    // Open Run B's policy editor and place focus elsewhere (not on "Change for run").
+    await act(async () => { (propsOf(changeBtnB).onClick as () => void)(); });
+    const editorB = mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'));
+    assert(editorB);
+    mounted.doc.activeElement = mounted.doc.body;
+
+    // Resolve Run A's save: Run B's editor stays open, version stays v1, focus is NOT stolen.
+    const updatedA: UpdateRunApprovalPolicyResult = { ...NEXT_POLICY, open_decisions: [], newly_exempt_decision_ids: [] };
+    await act(async () => {
+      pendingSaveA.resolve(updatedA);
+      await savePromiseA;
+    });
+    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+    expect(mounted.container.textContent).toContain(approvalCopy.version(1));
+    expect(mounted.doc.activeElement).toBe(mounted.doc.body);
+    expect(mounted.doc.activeElement).not.toBe(findButton(approvalCopy.changeForRun));
+    expect(onPolicyUpdated).toHaveBeenCalledWith(runA, updatedA);
+
+    // Now start a second save on Run A that will reject with 409 conflict after switching back to Run B.
+    await mounted.render(makeElement(runA));
+    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
+    let failPromiseA: Promise<void> | undefined;
+    await act(async () => {
+      failPromiseA = (propsOf(findButton(approvalCopy.save)!).onClick as () => Promise<void>)();
+      await Promise.resolve();
+    });
+
+    await mounted.render(makeElement(runB));
+    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
+    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+
+    const conflict = new ApiError(409, 'Approval policy version has changed', {
+      code: 'RUN_STATE_CONFLICT', policy_version: 3, approval_policy: { ...NEXT_POLICY, version: 3 }, open_decisions: [],
+    });
+    await act(async () => {
+      pendingFailA.reject(conflict);
+      await failPromiseA;
+    });
+
+    // Run B's draft is preserved with no error alert from Run A and no focus hijack.
+    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+    expect(mounted.container.find('p', (el) => el.className.includes('context-drawer__policy-error'))).toBeUndefined();
+    expect(mounted.container.textContent).toContain(approvalCopy.version(1));
   });
 });

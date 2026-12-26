@@ -390,9 +390,10 @@ function usePolicyApply(
   client: RunApprovalClient | undefined,
   onApprovalRefresh: ((runId: string) => void) | undefined,
 ) {
-  const [progress, setProgress] = useState<PolicyApplyProgress>();
-  const pending = useRef(false);
-  const current = progress?.runId === runId && progress.version === version ? progress : undefined;
+  const [progressByRun, setProgressByRun] = useState<Record<string, PolicyApplyProgress>>({});
+  const pendingRuns = useRef(new Set<string>());
+  const runProgress = progressByRun[runId];
+  const current = runProgress?.runId === runId && runProgress.version === version ? runProgress : undefined;
   const remaining = current ? ids.filter((id) => !current.settled.has(id)) : ids;
   const conflict = isConflict(current?.failure) ? current.failure : undefined;
   const conflictedVersion = conflict?.data?.policy_version;
@@ -402,12 +403,12 @@ function usePolicyApply(
     && (conflictedVersion === undefined || conflictedVersion === version));
 
   async function apply(note?: { decisionId: string; text: string }) {
-    if (pending.current || !canApply || !client?.resolveRun || version === undefined || remaining.length === 0) return;
-    pending.current = true;
+    if (pendingRuns.current.has(runId) || !canApply || !client?.resolveRun || version === undefined || remaining.length === 0) return;
+    pendingRuns.current.add(runId);
     const running: PolicyApplyProgress = {
       runId, version, busy: true, settled: current?.settled ?? new Set(), keys: current?.keys ?? new Map(),
     };
-    setProgress(running);
+    setProgressByRun((previous) => ({ ...previous, [runId]: running }));
     const settled = new Set(running.settled);
     const keys = new Map(running.keys);
     let failure: unknown;
@@ -431,13 +432,16 @@ function usePolicyApply(
         const open = new Set(latest.open_decisions.map(({ decision_id }) => decision_id));
         for (const id of remaining) if (!open.has(id)) settled.add(id);
       }
+    } finally {
+      pendingRuns.current.delete(runId);
     }
-    pending.current = false;
-    setProgress((previous) => previous === running ? { runId, version, busy: false, settled, keys, failure } : previous);
+    setProgressByRun((previous) => previous[runId] === running
+      ? { ...previous, [runId]: { runId, version, busy: false, settled, keys, failure } }
+      : previous);
     onApprovalRefresh?.(runId);
   }
 
-  return { remaining, canApply, busy: progress?.busy ?? false, settled: current?.settled, error, apply };
+  return { remaining, canApply, busy: current?.busy ?? false, settled: current?.settled, error, apply };
 }
 
 function PolicyApplyEffects({ ids, decisions, locale }: {
@@ -572,10 +576,12 @@ function useDrawerApprovalPolicy({
     exemptIds?: readonly string[];
   }>();
   const [policyDraft, setPolicyDraft] = useState<PolicyDraft>();
-  const [saving, setSaving] = useState(false);
-  const savePending = useRef(false);
+  const [savingRunId, setSavingRunId] = useState<string | null>(null);
+  const savePendingRuns = useRef(new Set<string>());
+  const latestRunIdRef = useRef(runId);
+  latestRunIdRef.current = runId;
   const changeButton = useRef<HTMLButtonElement>(null);
-  const restoreChangeFocus = useRef(false);
+  const restoreChangeFocus = useRef<string | null>(null);
 
   const snapshotVersion = snapshotPolicy?.version ?? 0;
   const localVersion = update?.policy?.version ?? 0;
@@ -589,15 +595,21 @@ function useDrawerApprovalPolicy({
   const exemptions = waiting ? reportedExemptions.filter((id) =>
     !openDecisions || openDecisions.some(({ decision_id }) => decision_id === id)) : EMPTY_DECISION_IDS;
   const application = usePolicyApply(runId, version, exemptions, locale, client, onApprovalRefresh);
+  const saving = savingRunId === runId;
   const blocked = disabled || saving || application.busy;
   const canSwitch = canEdit && version !== undefined && Boolean(client?.updateRunApprovalPolicy);
   const draft = policyDraft?.runId === runId ? policyDraft : undefined;
 
   useEffect(() => {
-    if (!restoreChangeFocus.current || draft || blocked) return;
-    restoreChangeFocus.current = false;
+    if (restoreChangeFocus.current === null) return;
+    if (restoreChangeFocus.current !== runId) {
+      restoreChangeFocus.current = null;
+      return;
+    }
+    if (draft || blocked) return;
+    restoreChangeFocus.current = null;
     changeButton.current?.focus();
-  }, [draft, blocked]);
+  }, [runId, draft, blocked]);
 
   function toggleEditor() {
     if (!canSwitch || blocked || version === undefined) return;
@@ -605,14 +617,14 @@ function useDrawerApprovalPolicy({
   }
 
   async function savePolicy() {
-    if (!client?.updateRunApprovalPolicy || !draft || !canSwitch || blocked || savePending.current) return;
+    if (!client?.updateRunApprovalPolicy || !draft || !canSwitch || blocked || savePendingRuns.current.has(runId)) return;
     const request: UpdateRunApprovalPolicyRequest = {
       gates: draft.gates,
       expected_policy_version: draft.expectedVersion,
       idempotency_key: draft.key ?? newIdempotencyKey('run-policy'),
     };
-    savePending.current = true;
-    setSaving(true);
+    savePendingRuns.current.add(runId);
+    setSavingRunId(runId);
     setPolicyDraft({ ...draft, key: request.idempotency_key, error: undefined });
     let result: UpdateRunApprovalPolicyResult;
     try {
@@ -620,27 +632,31 @@ function useDrawerApprovalPolicy({
     } catch (failure) {
       if (isConflict(failure)) {
         const latest = failure.code === 'RUN_STATE_CONFLICT' ? failure.data as RunApprovalState : undefined;
-        if (latest?.approval_policy !== undefined) {
-          setUpdate({ runId, policy: latest.approval_policy, openDecisions: latest.open_decisions });
+        if (latestRunIdRef.current === runId) {
+          if (latest?.approval_policy !== undefined) {
+            setUpdate({ runId, policy: latest.approval_policy, openDecisions: latest.open_decisions });
+          }
+          setPolicyDraft({
+            ...draft,
+            expectedVersion: Math.max(version ?? 0, failure.data?.policy_version ?? latest?.approval_policy?.version ?? 0),
+            key: undefined,
+            error: copy.decisionChanged,
+          });
         }
-        setPolicyDraft({
-          ...draft,
-          expectedVersion: Math.max(version ?? 0, failure.data?.policy_version ?? latest?.approval_policy?.version ?? 0),
-          key: undefined,
-          error: copy.decisionChanged,
-        });
         onApprovalRefresh?.(runId);
-      } else {
+      } else if (latestRunIdRef.current === runId) {
         setPolicyDraft({ ...draft, key: request.idempotency_key, error: failureText(failure, copy.saveFailed) });
       }
       return;
     } finally {
-      savePending.current = false;
-      setSaving(false);
+      savePendingRuns.current.delete(runId);
+      setSavingRunId((prev) => (prev === runId ? null : prev));
     }
-    setUpdate({ runId, policy: result, openDecisions: result.open_decisions, exemptIds: result.newly_exempt_decision_ids });
-    restoreChangeFocus.current = true;
-    setPolicyDraft(undefined);
+    if (latestRunIdRef.current === runId) {
+      setUpdate({ runId, policy: result, openDecisions: result.open_decisions, exemptIds: result.newly_exempt_decision_ids });
+      restoreChangeFocus.current = runId;
+      setPolicyDraft((prev) => (prev?.runId === runId ? undefined : prev));
+    }
     onPolicyUpdated?.(runId, result);
   }
 
