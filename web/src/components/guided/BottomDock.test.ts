@@ -1118,6 +1118,44 @@ describe('dock interactions', () => {
       unmountAll();
       expect(style['--bottom-dock-body-height']).toBeUndefined();
     });
+
+    test('skips re-formatting unchanged timeline rows on nowSec ticks and resize drags while keeping derivations intact', async () => {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' }, {
+        nowSec: 1000,
+        receipts: [receipt(10, 0), receipt(11, 1)],
+      });
+      const initialIds = collectElements(dock.container, (el) => el.className === 'bottom-dock__event')
+        .map((el) => el.getAttribute('data-event-id'));
+      expect(initialIds).toEqual(['1', '2', '3', '4']);
+
+      const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+      try {
+        // 1s clock tick with identical snapshot/receipts must not re-render memoized TimelineRow entries.
+        // Only latestItem in the bar calls clock() -> toLocaleTimeString once.
+        await dock.rerender({ nowSec: 1001 });
+        expect(timeSpy).toHaveBeenCalledTimes(1);
+
+        // Resize height change must also skip re-rendering unchanged TimelineRow entries.
+        timeSpy.mockClear();
+        const separator = dock.one((el) => el.getAttribute('role') === 'separator');
+        await act(async () => {
+          (propsOf(separator).onKeyDown as (event: object) => void)({ key: 'ArrowUp', preventDefault: vi.fn() });
+        });
+        expect(timeSpy).toHaveBeenCalledTimes(1);
+
+        // Appending 1 new event formats only the new TimelineRow plus latestItem (2 calls, not 6).
+        timeSpy.mockClear();
+        const nextEvents = [...snapshot.events, { id: 5, kind: 'task_progress', message: 'Halfway', created_at: 104 }];
+        await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, nowSec: 1002 });
+        expect(timeSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        timeSpy.mockRestore();
+      }
+
+      const updatedIds = collectElements(dock.container, (el) => el.className === 'bottom-dock__event')
+        .map((el) => el.getAttribute('data-event-id'));
+      expect(updatedIds).toEqual(['1', '2', '3', '4', '5']);
+    });
   });
 });
 

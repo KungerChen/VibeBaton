@@ -481,11 +481,11 @@ def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
         if not _drop_stash_entry(repo, full_sha):
             result["stash_kept"] = full_sha
         return result
-    conflicts = _run_git(repo, ["diff", "--name-only", "--diff-filter=U"], check=False).stdout.splitlines()
+    conflicts = _run_git(repo, ["diff", "--name-only", "--diff-filter=U", "-z"], check=False).stdout.split("\0")
     return {
         "ok": False,
         "restored": False,
-        "conflicts": [path for path in conflicts if path.strip()],
+        "conflicts": [path for path in conflicts if path],
         "error": (proc.stderr or proc.stdout).strip(),
     }
 
@@ -1201,39 +1201,104 @@ def _target_escapes_worktree(wt_resolved: Path, link_parent: Path, raw_target: s
     return bool(not res_parts or res_parts[0] in (".git", ".baton") or ".git" in res_parts)
 
 
+_GIT_SYMLINK_BATCH_MAX_PATHS = 200
+_GIT_SYMLINK_BATCH_MAX_CHARS = 16384
+
+
+def _chunk_git_paths(paths: list[str]) -> list[list[str]]:
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    current_chars = 0
+    for path in paths:
+        path_len = len(path) + 1
+        if current and (
+            len(current) >= _GIT_SYMLINK_BATCH_MAX_PATHS
+            or current_chars + path_len > _GIT_SYMLINK_BATCH_MAX_CHARS
+        ):
+            chunks.append(current)
+            current = []
+            current_chars = 0
+        current.append(path)
+        current_chars += path_len
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _record_escaped_entry(entry_path: str, path_set: set[str], escaped: set[str]) -> None:
+    if entry_path in path_set:
+        escaped.add(entry_path)
+    idx = entry_path.find("/")
+    while idx != -1:
+        prefix = entry_path[:idx]
+        if prefix in path_set:
+            escaped.add(prefix)
+        idx = entry_path.find("/", idx + 1)
+    if "." in path_set:
+        escaped.add(".")
+
+
+def _git_symlink_escapes_batch(
+    worktree_dir: Path, wt_resolved: Path, rel_paths: Iterable[str],
+) -> set[str]:
+    unique_paths = sorted(set(rel_paths))
+    if not unique_paths:
+        return set()
+    path_set = set(unique_paths)
+    escaped: set[str] = set()
+    blob_cache: dict[str, tuple[bool, str]] = {}
+
+    def _blob_escapes(blob_sha: str, entry_path: str) -> bool:
+        cached = blob_cache.get(blob_sha)
+        if cached is None:
+            blob = _run_git(worktree_dir, ["cat-file", "blob", blob_sha], check=False)
+            cached = (blob.returncode == 0, blob.stdout)
+            blob_cache[blob_sha] = cached
+        ok, target = cached
+        if not ok:
+            return True
+        parent_dir = (wt_resolved / Path(entry_path)).parent
+        return _target_escapes_worktree(wt_resolved, parent_dir, target)
+
+    head_unborn = False
+    for chunk in _chunk_git_paths(unique_paths):
+        staged = _run_git(
+            worktree_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", *chunk], check=False,
+        )
+        if staged.returncode == 0 and staged.stdout:
+            for entry in staged.stdout.split("\0"):
+                if not entry:
+                    continue
+                meta, sep, entry_path = entry.partition("\t")
+                if not sep:
+                    continue
+                parts = meta.split()
+                if len(parts) >= 2 and parts[0] == "120000" and _blob_escapes(parts[1], entry_path):
+                    _record_escaped_entry(entry_path, path_set, escaped)
+        if not head_unborn:
+            head_tree = _run_git(
+                worktree_dir, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *chunk], check=False,
+            )
+            if head_tree.returncode != 0:
+                head_unborn = True
+            elif head_tree.stdout:
+                for entry in head_tree.stdout.split("\0"):
+                    if not entry:
+                        continue
+                    meta, sep, entry_path = entry.partition("\t")
+                    if not sep:
+                        continue
+                    parts = meta.split()
+                    if len(parts) >= 3 and parts[0] == "120000" and _blob_escapes(parts[2], entry_path):
+                        _record_escaped_entry(entry_path, path_set, escaped)
+    return escaped
+
+
 def _git_symlink_entry_escapes(worktree_dir: Path, wt_resolved: Path, rel_posix: str) -> bool:
-    parent_dir = (wt_resolved / Path(rel_posix)).parent
-    staged = _run_git(worktree_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel_posix], check=False)
-    if staged.returncode == 0 and staged.stdout:
-        for entry in staged.stdout.split("\0"):
-            if not entry:
-                continue
-            meta, _, _ = entry.partition("\t")
-            parts = meta.split()
-            if len(parts) >= 2 and parts[0] == "120000":
-                blob = _run_git(worktree_dir, ["cat-file", "blob", parts[1]], check=False)
-                if blob.returncode != 0 or _target_escapes_worktree(wt_resolved, parent_dir, blob.stdout):
-                    return True
-    head_tree = _run_git(worktree_dir, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel_posix], check=False)
-    if head_tree.returncode == 0 and head_tree.stdout:
-        for entry in head_tree.stdout.split("\0"):
-            if not entry:
-                continue
-            meta, _, _ = entry.partition("\t")
-            parts = meta.split()
-            if len(parts) >= 3 and parts[0] == "120000":
-                blob = _run_git(worktree_dir, ["cat-file", "blob", parts[2]], check=False)
-                if blob.returncode != 0 or _target_escapes_worktree(wt_resolved, parent_dir, blob.stdout):
-                    return True
-    return False
+    return bool(_git_symlink_escapes_batch(worktree_dir, wt_resolved, (rel_posix,)))
 
 
-def _has_symlink_or_reparse_escape(worktree_dir: Path, rel_path: str) -> bool:
-    wt_resolved = worktree_dir.resolve()
-    clean = rel_path.replace("\\", "/").removeprefix("./").rstrip("/")
-    norm = Path(clean)
-    if not clean or norm.is_absolute() or norm.anchor or ".." in norm.parts:
-        return True
+def _fs_has_symlink_or_reparse_escape(wt_resolved: Path, norm: Path) -> bool:
     cur = wt_resolved
     for part in norm.parts:
         cur = cur / part
@@ -1263,7 +1328,34 @@ def _has_symlink_or_reparse_escape(worktree_dir: Path, rel_path: str) -> bool:
                     return True
             except OSError:
                 return True
-    return _git_symlink_entry_escapes(worktree_dir, wt_resolved, norm.as_posix())
+    return False
+
+
+def _paths_with_symlink_or_reparse_escape(worktree_dir: Path, paths: Iterable[str]) -> set[str]:
+    unique_raw = list(dict.fromkeys(paths))
+    if not unique_raw:
+        return set()
+    wt_resolved = worktree_dir.resolve()
+    escapes: set[str] = set()
+    norm_to_originals: dict[str, list[str]] = {}
+    for rel_path in unique_raw:
+        clean = rel_path.replace("\\", "/").removeprefix("./").rstrip("/")
+        norm = Path(clean)
+        if not clean or norm.is_absolute() or norm.anchor or ".." in norm.parts:
+            escapes.add(rel_path)
+            continue
+        if _fs_has_symlink_or_reparse_escape(wt_resolved, norm):
+            escapes.add(rel_path)
+            continue
+        norm_to_originals.setdefault(norm.as_posix(), []).append(rel_path)
+    if norm_to_originals:
+        for rel_posix in _git_symlink_escapes_batch(worktree_dir, wt_resolved, norm_to_originals):
+            escapes.update(norm_to_originals.get(rel_posix, ()))
+    return escapes
+
+
+def _has_symlink_or_reparse_escape(worktree_dir: Path, rel_path: str) -> bool:
+    return bool(_paths_with_symlink_or_reparse_escape(worktree_dir, (rel_path,)))
 
 
 def _safe_remove_entry(path: Path) -> None:
@@ -1417,7 +1509,7 @@ def _is_ephemeral_artifact(rel_path: str) -> bool:
 def _scan_worktree_link_escapes(worktree_dir: Path, *, mounted_dirs: set[str] | None = None) -> set[str]:
     wt_resolved = worktree_dir.resolve()
     exempt = _inspect_worktree_presets(worktree_dir)[0] if mounted_dirs is None else mounted_dirs
-    escapes: set[str] = set()
+    candidates: list[str] = []
     stack: list[tuple[Path, str]] = [(wt_resolved, "")]
     while stack:
         current_dir, prefix = stack.pop()
@@ -1435,15 +1527,14 @@ def _scan_worktree_link_escapes(worktree_dir: Path, *, mounted_dirs: set[str] | 
                 continue
             entry_path = Path(entry.path)
             if _is_link_or_reparse(entry_path):
-                if _has_symlink_or_reparse_escape(worktree_dir, rel):
-                    escapes.add(rel)
+                candidates.append(rel)
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append((entry_path, rel))
             except OSError:
                 continue
-    return escapes
+    return _paths_with_symlink_or_reparse_escape(worktree_dir, candidates)
 
 
 def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
@@ -1566,9 +1657,12 @@ def check_path_whitelist(
     mounted_dirs, _, modified_copies = presets
     modified_keys = _preset_keys(modified_copies)
     changed = _list_changed_files(worktree_dir, base_ref, presets)
+    link_escapes = _paths_with_symlink_or_reparse_escape(
+        worktree_dir, [f for f in changed if not _is_preset_shared_path(f, mounted_dirs)],
+    )
     violations = [
         f for f in changed
-        if (not _is_preset_shared_path(f, mounted_dirs) and _has_symlink_or_reparse_escape(worktree_dir, f))
+        if f in link_escapes
         or _preset_key(f) in modified_keys
         or (bool(allowed_paths) and not _matches_any_glob(f, allowed_paths))
     ]
@@ -1649,24 +1743,28 @@ def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str =
     mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
     preset_copy_keys = _preset_keys(meta["copy_files"])
 
-    def eligible(path: str) -> bool:
+    def base_eligible(path: str) -> bool:
         return (
             not _is_ephemeral_artifact(path)
             and not _is_preset_shared_path(path, mounted_dirs)
             and _preset_key(path) not in preset_copy_keys
-            and not _has_symlink_or_reparse_escape(worktree_dir, path)
             and (not allowed_paths or _matches_any_glob(path, allowed_paths))
         )
 
     diff = ["diff", "--no-renames", "--name-only", "-z"]
     dirty = _git_paths(worktree_dir, diff)
     dirty += _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"])
-    to_stage = sorted({p for p in dirty if eligible(p)})
+    dirty_candidates = sorted({p for p in dirty if base_eligible(p)})
+    dirty_escapes = _paths_with_symlink_or_reparse_escape(worktree_dir, dirty_candidates)
+    to_stage = [p for p in dirty_candidates if p not in dirty_escapes]
+    verified_clean = set(to_stage)
     if to_stage:
         _run_git(worktree_dir, ["add", "-A"], paths=to_stage)
     base = _audit_base(worktree_dir, base_ref)
     staged_all = _git_paths(worktree_dir, [*diff, "--cached", base, "--"])
-    ignored = [p for p in staged_all if not eligible(p)]
+    staged_unverified = [p for p in staged_all if base_eligible(p) and p not in verified_clean]
+    staged_escapes = _paths_with_symlink_or_reparse_escape(worktree_dir, staged_unverified)
+    ignored = [p for p in staged_all if not base_eligible(p) or p in staged_escapes]
     if ignored:
         _run_git(worktree_dir, ["reset", "-q", base], paths=ignored)
     staged = _git_paths(worktree_dir, ["diff", "--cached", "--name-only", "-z"])
@@ -1911,8 +2009,9 @@ def merge_branch_into(
         if ephemeral:
             _run_git(merge_wt, ["reset", "-q", base_head], paths=ephemeral)
         staged = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+        staged_escapes = _paths_with_symlink_or_reparse_escape(merge_wt, staged)
         for path in staged:
-            if _has_symlink_or_reparse_escape(merge_wt, path):
+            if path in staged_escapes:
                 raise GitError(f"Refusing to commit unsafe symlink or reparse path '{path}'")
         new_head = base_head
         if staged:
@@ -1972,12 +2071,14 @@ def has_conflict_markers(worktree_dir: Path, files: Iterable[str] | None = None)
         files += _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"])
 
     worktree_dir = worktree_dir.resolve()
+    candidates = [
+        name for raw_file in sorted({Path(file).as_posix() for file in files})
+        if not ((name := raw_file.removeprefix("./")) == ".baton" or name.startswith(".baton/"))
+    ]
+    escapes = _paths_with_symlink_or_reparse_escape(worktree_dir, candidates)
     flagged: list[str] = []
-    for raw_file in sorted({Path(file).as_posix() for file in files}):
-        name = raw_file.removeprefix("./")
-        if name == ".baton" or name.startswith(".baton/"):
-            continue
-        if _has_symlink_or_reparse_escape(worktree_dir, name):
+    for name in candidates:
+        if name in escapes:
             flagged.append(name)
             continue
         relative = Path(name)
@@ -2011,9 +2112,10 @@ def _conflict_excerpt(text: str) -> str:
 
 
 def _build_conflict_context(worktree_dir: Path, conflicted_files: list[str]) -> str:
+    escapes = _paths_with_symlink_or_reparse_escape(worktree_dir, conflicted_files)
     sections: list[str] = []
     for file in conflicted_files:
-        if _has_symlink_or_reparse_escape(worktree_dir, file):
+        if file in escapes:
             raise GitError(f"Unsafe symlink or reparse path in conflict '{file}'")
         sections.append(f"File: {file}")
         for stage, label in enumerate(("base", "ours", "theirs"), start=1):
@@ -2112,8 +2214,9 @@ def merge_branch_with_resolver(
                 file for file in conflicted
                 if not _is_ephemeral_artifact(file) and (file in indexed or os.path.lexists(merge_wt / file))
             ]
+            to_stage_escapes = _paths_with_symlink_or_reparse_escape(merge_wt, to_stage)
             for file in to_stage:
-                if _has_symlink_or_reparse_escape(merge_wt, file):
+                if file in to_stage_escapes:
                     raise MergeConflictError(
                         source_branch, target_branch, conflicted, reason=f"unsafe symlink or reparse path '{file}'"
                     )
@@ -2132,8 +2235,10 @@ def merge_branch_with_resolver(
                     source_branch, target_branch, conflicted,
                     reason=f"resolver staged unauthorized files: {', '.join(unauthorized)}",
                 )
-            for path in sorted(staged_after) + list(_scan_worktree_link_escapes(merge_wt)):
-                if _has_symlink_or_reparse_escape(merge_wt, path):
+            post_paths = sorted(staged_after) + list(_scan_worktree_link_escapes(merge_wt))
+            post_escapes = _paths_with_symlink_or_reparse_escape(merge_wt, post_paths)
+            for path in post_paths:
+                if path in post_escapes:
                     raise MergeConflictError(
                         source_branch, target_branch, conflicted,
                         reason=f"unsafe symlink or reparse path '{path}'",

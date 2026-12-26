@@ -66,7 +66,7 @@ import { useRepairSummary } from './FailureRecoverySection';
 import { eventPayload as asRecord, isCompletedTask, loadSignOffLineage } from './signOffLineage';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
-import { GateActivity } from './GateActivity';
+import { GateActivity, runningGates } from './GateActivity';
 import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { converge, type ReviewSettings } from './reviewSeparation';
@@ -1400,6 +1400,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
   const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
+  const hasRunningGate = liveNowSec === undefined
+    && hasDock
+    && snapshot.run?.status !== 'PAUSED'
+    && snapshot.run?.status !== 'WAITING_HUMAN'
+    && runningGates(snapshot, receipts).length > 0;
+  const dockGateNowSec = useLiveClock(hasRunningGate, snapshot?.telemetry?.server_now);
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
   const panelEventCount = snapshot?.events.reduce(
@@ -3058,7 +3064,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             loadRelayTimeline={loadRelayTimeline}
             loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
             loadGateLog={loadGateLog}
-            nowSec={liveNowSec}
+            nowSec={liveNowSec ?? (hasRunningGate ? dockGateNowSec : undefined)}
             action={dockAction}
           />
         ) : null}

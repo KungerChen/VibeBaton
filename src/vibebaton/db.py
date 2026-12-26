@@ -1016,6 +1016,23 @@ class StateStore:
             self._repair_contract(conn, node.run_id)
             return self._repair_state(conn, node)
 
+    def list_repair_states(self, run_id: str) -> dict[tuple[str, str], NodeState]:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._repair_contract(conn, run_id)
+            rows = conn.execute(
+                "SELECT node_kind,target_id,revision,state_json FROM review_repair_state WHERE run_id=?",
+                (run_id,),
+            ).fetchall()
+            states: dict[tuple[str, str], NodeState] = {}
+            for row in rows:
+                node = NodeKey(run_id, row["node_kind"], row["target_id"])
+                state = decode_state(row["state_json"])
+                if state.node != node or state.revision != row["revision"]:
+                    raise SchemaValidationError("Inconsistent repair state")
+                states[(row["node_kind"], row["target_id"])] = state
+            return states
+
     def freeze_repair_authorization(self, run_id: str, plans: dict[str, Any]) -> dict[str, Any]:
         """Concurrent first readers must all use the same server-computed authorization."""
         with self._connect() as conn:
@@ -5267,6 +5284,41 @@ class StateStore:
                 "SELECT * FROM milestones WHERE run_id = ? ORDER BY idx ASC", (run_id,)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_run_progress_counts(self, run_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        counts: dict[str, dict[str, int]] = {
+            str(rid): {
+                "milestones_total": 0,
+                "milestones_passed": 0,
+                "tasks_total": 0,
+                "tasks_passed": 0,
+            }
+            for rid in run_ids
+        }
+        if not counts:
+            return counts
+        unique_ids = tuple(counts.keys())
+        placeholders = ",".join("?" for _ in unique_ids)
+        with self._connect() as conn:
+            for row in conn.execute(
+                f"SELECT run_id, COUNT(*) AS total, "
+                f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
+                f"FROM milestones WHERE run_id IN ({placeholders}) GROUP BY run_id",
+                unique_ids,
+            ).fetchall():
+                entry = counts[str(row["run_id"])]
+                entry["milestones_total"] = int(row["total"] or 0)
+                entry["milestones_passed"] = int(row["passed"] or 0)
+            for row in conn.execute(
+                f"SELECT run_id, COUNT(*) AS total, "
+                f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
+                f"FROM tasks WHERE run_id IN ({placeholders}) GROUP BY run_id",
+                unique_ids,
+            ).fetchall():
+                entry = counts[str(row["run_id"])]
+                entry["tasks_total"] = int(row["total"] or 0)
+                entry["tasks_passed"] = int(row["passed"] or 0)
+        return counts
 
     def update_milestone(
         self,

@@ -2,7 +2,7 @@ import { eventPayload } from '../../i18n/liveEvents';
 import { receiptHistory, receiptDetail, closesGate } from './gateReceipt';
 import { useEffect, useRef, useState } from 'react';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
-import { formatDurationSec } from '../../engine/liveClock';
+import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import './GateActivity.css';
@@ -323,13 +323,15 @@ export function GateActivity({ runId, run = null, scope, targetId, events, recei
   const t = copy[locale];
   const ended = runEnded(run);
   const live = active && !ended ? runningGate(events, receipts, scope, targetId) : null;
+  const liveClockActive = nowSec === undefined && live !== null && run?.status !== 'PAUSED' && run?.status !== 'WAITING_HUMAN';
+  const localNowSec = useLiveClock(liveClockActive);
   const own = (receipts ?? []).filter((r) => r.scope === scope && r.target_id === targetId)
     .sort((a, b) => b.event_id - a.event_id);
   return (
     <section className="context-drawer__section gate-activity" data-field="gate-activity">
       <h3>{t.title}</h3>
       {live ? (
-        <LiveGate runId={runId} gate={live} locale={locale} nowSec={gateNowSec(run, events, nowSec)} loadLog={loadLog} />
+        <LiveGate runId={runId} gate={live} locale={locale} nowSec={gateNowSec(run, events, nowSec ?? (liveClockActive ? localNowSec : undefined))} loadLog={loadLog} />
       ) : null}
       {own.length > 0 ? (
         <ul className="gate-activity__receipts">

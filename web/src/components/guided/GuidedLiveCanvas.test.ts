@@ -1,15 +1,17 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { assert, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Edge, ReactFlowProps } from '@xyflow/react';
 import type { RunHandoff } from '../../api/client';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { CanvasWorkspaceProps } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
 
 let canvas: CanvasWorkspaceProps | undefined;
+let canvasRenderCount = 0;
 let flowEdges: Edge[] = [];
 vi.mock('@xyflow/react', async (load) => {
   const flow = await load<typeof import('@xyflow/react')>();
@@ -25,7 +27,7 @@ vi.mock('@xyflow/react', async (load) => {
 });
 vi.mock('../CanvasWorkspace', async (load) => ({
   ...await load<typeof import('../CanvasWorkspace')>(),
-  CanvasWorkspace: (props: CanvasWorkspaceProps) => { canvas = props; return null; },
+  CanvasWorkspace: (props: CanvasWorkspaceProps) => { canvasRenderCount += 1; canvas = props; return null; },
 }));
 
 const { canvasEditingProps } = await import('../CanvasWorkspace');
@@ -51,7 +53,8 @@ function draw(selection: Parameters<typeof GuidedLiveCanvas>[0]['selection'], lo
 const edge = (edges: Edge[], id: string) => edges.find((item) => item.id === id);
 const node = (nodes: BatonFlowNode[], id: string) => nodes.find((item) => item.id === id);
 
-beforeEach(() => { canvas = undefined; flowEdges = []; });
+beforeEach(() => { canvas = undefined; canvasRenderCount = 0; flowEdges = []; });
+afterEach(() => { unmountAll(); });
 
 describe('the read-only relay graph', () => {
   test.each(['RUNNING', 'PASSED'])('renders a %s DSH task without a provider preflight badge', async (status) => {
@@ -233,5 +236,48 @@ describe('fitting the graph again when it grows', () => {
     expect(relayStructureKey(planning)).not.toBe(relayStructureKey(view));
     expect(relayStructureKey(later)).toBe(relayStructureKey(view));
     expect(relayStructureKey(buildLiveRunGraph(snapshot, 'zh'))).toBe(relayStructureKey(view));
+  });
+
+  test('renders nodes in a single pass without a mirror double-render and memoizes callbacks and props', async () => {
+    const onSelect = vi.fn();
+    const waitingNodeIds = ['live-task-T1'];
+    const mounted = await mount(createElement(GuidedLiveCanvas, {
+      view, handoffs, selection: null, locale: 'en', waitingNodeIds, onSelect,
+    }));
+    expect(canvasRenderCount).toBe(1);
+    assert(canvas);
+    const firstProps = canvas;
+    expect(node(firstProps.nodes, 'live-task-T1')?.data.state).toBe('passed');
+    expect(firstProps.waitingNodeIds?.has('live-task-T1')).toBe(true);
+
+    // Re-rendering with identical props is skipped by React.memo.
+    await mounted.render(createElement(GuidedLiveCanvas, {
+      view, handoffs, selection: null, locale: 'en', waitingNodeIds, onSelect,
+    }));
+    expect(canvasRenderCount).toBe(1);
+
+    // Updating view renders CanvasWorkspace once (no useNodesState mirror second render) with stable click handlers.
+    const nextView = buildLiveRunGraph({
+      ...snapshot,
+      tasks: [{ id: 'T1', milestone_id: 'M1', status: 'FAILED' }],
+    }, 'en');
+    await mounted.render(createElement(GuidedLiveCanvas, {
+      view: nextView, handoffs, selection: null, locale: 'en', waitingNodeIds, onSelect,
+    }));
+    expect(canvasRenderCount).toBe(2);
+    assert(canvas);
+    expect(node(canvas.nodes, 'live-task-T1')?.data.state).toBe('failed');
+    expect(canvas.onNodesChange).toBe(firstProps.onNodesChange);
+    expect(canvas.onNodeClick).toBe(firstProps.onNodeClick);
+    expect(canvas.onEdgeClick).toBe(firstProps.onEdgeClick);
+    expect(canvas.onPaneClick).toBe(firstProps.onPaneClick);
+    expect(canvas.waitingNodeIds).toBe(firstProps.waitingNodeIds);
+
+    canvas.onNodeClick!('live-task-T1');
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'node', id: 'live-task-T1' });
+    canvas.onEdgeClick!(recordedEdge);
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'edge', id: recordedEdge });
+    canvas.onPaneClick!();
+    expect(onSelect).toHaveBeenLastCalledWith(null);
   });
 });

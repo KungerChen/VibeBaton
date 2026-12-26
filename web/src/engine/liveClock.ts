@@ -70,8 +70,55 @@ export function formatDurationSec(sec: number, locale: Locale, live = false): st
   return locale === 'en' ? `${hours}h ${minutes}m` : `${hours}时${minutes}分`;
 }
 
+const TICK_INTERVAL_MS = 1000;
+
+type ClockListener = (nowSec: number) => void;
+
+const clockListeners = new Set<ClockListener>();
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+let clockSetInterval: typeof setInterval | null = null;
+let clockClearInterval: typeof clearInterval | null = null;
+let sharedNowSec = Date.now() / 1000;
+
+function readClientNowSec(): number {
+  return Date.now() / 1000;
+}
+
+function tickSharedClock() {
+  const next = readClientNowSec();
+  if (next !== sharedNowSec) {
+    sharedNowSec = next;
+    clockListeners.forEach((listener) => listener(next));
+  }
+}
+
+function ensureClockTimer() {
+  if (clockTimer !== null && clockSetInterval === globalThis.setInterval) return;
+  if (clockTimer !== null && clockClearInterval !== null) {
+    clockClearInterval(clockTimer);
+  }
+  clockSetInterval = globalThis.setInterval;
+  clockClearInterval = globalThis.clearInterval;
+  sharedNowSec = readClientNowSec();
+  clockTimer = clockSetInterval(tickSharedClock, TICK_INTERVAL_MS);
+}
+
+function subscribeLiveClock(listener: ClockListener): () => void {
+  ensureClockTimer();
+  clockListeners.add(listener);
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0 && clockTimer !== null) {
+      (clockClearInterval ?? clearInterval)(clockTimer);
+      clockTimer = null;
+      clockSetInterval = null;
+      clockClearInterval = null;
+    }
+  };
+}
+
 function sampleClock(serverNow: number | null | undefined) {
-  const clientNowSec = Date.now() / 1000;
+  const clientNowSec = readClientNowSec();
   return { clientNowSec, skewSec: computeClockSkewSec(serverNow, clientNowSec) };
 }
 
@@ -85,16 +132,14 @@ export function useLiveClock(active: boolean, serverNow?: number | null): number
   useEffect(() => {
     if (active !== true) return;
 
-    function tick() {
-      const clientNowSec = Date.now() / 1000;
+    function tick(clientNowSec: number) {
       setClock((previous) => (
         previous.clientNowSec === clientNowSec ? previous : { ...previous, clientNowSec }
       ));
     }
 
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
+    tick(readClientNowSec());
+    return subscribeLiveClock(tick);
   }, [active]);
 
   return clock.clientNowSec + clock.skewSec;

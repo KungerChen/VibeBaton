@@ -367,3 +367,110 @@ class TestPricing(unittest.TestCase):
                 cache_path=self.cache_path, custom_path=self.custom_path,
             )
             self.assertIsNotNone(cost)
+
+    def test_repeated_resolution_and_billing_parse_pricing_files_once(self) -> None:
+        fetcher = Mock(return_value={
+            "gpt-4o": {"input_per_1m": 1.5, "output_per_1m": 6.0, "cached_input_per_1m": 0.5},
+        })
+        self.assertTrue(pricing.sync_official_pricing(self.settings, fetcher=fetcher, now=_NOW).ok)
+        pricing.save_custom_pricing(
+            self.custom_path,
+            {"custom-model": {"input_per_1m": 4.0, "output_per_1m": 12.0, "cached_input_per_1m": 1.0}},
+        )
+
+        with patch.object(pricing.json, "loads", wraps=json.loads) as loads_spy:
+            for _ in range(50):
+                official = pricing.resolve_model_pricing(
+                    "gpt-4o", cache_path=self.cache_path, custom_path=self.custom_path,
+                )
+                self.assertEqual(
+                    official,
+                    pricing.ResolvedModelPricing("gpt-4o", 1.5, 6.0, 0.5, "official_cache"),
+                )
+                cost = pricing.compute_token_cost_usd(
+                    "custom-model", 1000, 500, 200,
+                    cache_path=self.cache_path, custom_path=self.custom_path,
+                )
+                self.assertEqual(cost, 0.0094)
+
+        # Exactly one JSON parse for custom_path and one for cache_path across all 100 lookups.
+        self.assertEqual(loads_spy.call_count, 2)
+
+    def test_load_custom_pricing_returns_fresh_copy_isolated_from_cache(self) -> None:
+        pricing.save_custom_pricing(
+            self.custom_path,
+            {"gpt-4o": {"input_per_1m": 2.0, "output_per_1m": 8.0}},
+        )
+        first = pricing.load_custom_pricing(self.custom_path)
+        first["gpt-4o"]["input_per_1m"] = 999.0
+        first["injected"] = {"input_per_1m": 1.0, "output_per_1m": 2.0}
+
+        second = pricing.load_custom_pricing(self.custom_path)
+        self.assertEqual(second, {"gpt-4o": {"input_per_1m": 2.0, "output_per_1m": 8.0}})
+
+    def test_cache_invalidates_on_save_sync_direct_replace_and_delete(self) -> None:
+        paths = {"cache_path": self.cache_path, "custom_path": self.custom_path}
+        fetcher = Mock(return_value={"gpt-4o": {"input_per_1m": 1.0, "output_per_1m": 5.0}})
+        self.assertTrue(pricing.sync_official_pricing(self.settings, fetcher=fetcher, now=_NOW).ok)
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 1.0, 5.0, 1.0, "official_cache"),
+        )
+
+        # Updating official cache via sync_official_pricing (same byte length: 1.0 -> 2.0) invalidates immediately.
+        fetcher_v2 = Mock(return_value={"gpt-4o": {"input_per_1m": 2.0, "output_per_1m": 5.0}})
+        self.assertTrue(pricing.sync_official_pricing(self.settings, force=True, fetcher=fetcher_v2, now=_NOW).ok)
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 2.0, 5.0, 2.0, "official_cache"),
+        )
+
+        # Updating custom pricing via save_custom_pricing (including same byte length: 3.0 -> 4.0) invalidates immediately.
+        pricing.save_custom_pricing(self.custom_path, {"gpt-4o": {"input_per_1m": 3.0, "output_per_1m": 5.0}})
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 3.0, 5.0, 3.0, "custom"),
+        )
+        pricing.save_custom_pricing(self.custom_path, {"gpt-4o": {"input_per_1m": 4.0, "output_per_1m": 5.0}})
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 4.0, 5.0, 4.0, "custom"),
+        )
+
+        # Direct external file replacement invalidates custom and official caches.
+        replaced_custom = self.custom_path.with_name("custom_replace.tmp")
+        replaced_custom.write_text(
+            json.dumps({"gpt-4o": {"input_per_1m": 7.5, "output_per_1m": 15.0}}),
+            encoding="utf-8",
+        )
+        os.replace(replaced_custom, self.custom_path)
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 7.5, 15.0, 7.5, "custom"),
+        )
+
+        # Deleting custom file falls back to official_cache cleanly.
+        self.custom_path.unlink()
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 2.0, 5.0, 2.0, "official_cache"),
+        )
+
+        # Direct external replacement of official cache invalidates immediately.
+        replaced_cache = self.cache_path.with_name("cache_replace.tmp")
+        replaced_cache.write_text(
+            json.dumps({"fetched_at": _NOW, "models": {"gpt-4o": {"input_per_1m": 1.25, "output_per_1m": 6.25}}}),
+            encoding="utf-8",
+        )
+        os.replace(replaced_cache, self.cache_path)
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 1.25, 6.25, 1.25, "official_cache"),
+        )
+
+        # Deleting official cache falls back to builtin cleanly.
+        self.cache_path.unlink()
+        self.assertEqual(
+            pricing.resolve_model_pricing("gpt-4o", **paths),
+            pricing.ResolvedModelPricing("gpt-4o", 2.5, 10.0, 1.25, "builtin"),
+        )

@@ -7,7 +7,7 @@ import { I18nProvider } from '../../i18n';
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { stripInlineMarkdown } from '../ui/MarkdownView';
 import { Term } from './Term';
-import { TermHost, TermHostProvider } from './TermHost';
+import { TermHost, TermHostProvider, useTermRegistry } from './TermHost';
 import { TermLensRoot } from './TermLensRoot';
 import { TermScope } from './TermScope';
 import { allocateMarks } from './allocate';
@@ -211,12 +211,14 @@ class LensTestElement extends TestElement {
     super.setAttribute(name, value);
     if (name.startsWith('data-')) this.dataset[toCamelDatasetKey(name)] = String(value);
     if (name === 'open') this.open = true;
+    (this.ownerDocument as LensTestDocument).notifyAttributeMutation?.(this, name);
   }
 
   override removeAttribute(name: string) {
     super.removeAttribute(name);
     if (name.startsWith('data-')) delete this.dataset[toCamelDatasetKey(name)];
     if (name === 'open') this.open = false;
+    (this.ownerDocument as LensTestDocument).notifyAttributeMutation?.(this, name);
   }
 
   getAttribute(name: string): string | null {
@@ -301,8 +303,30 @@ class LensTestElement extends TestElement {
 
 class LensTestDocument extends TestDocument {
   private registry = new ListenerRegistry();
+  private mutationObservers = new Set<{
+    target: TestNode;
+    filter?: string[];
+    callback: MutationCallback;
+  }>();
   override documentElement: LensTestElement = new LensTestElement('html', this);
   override body: LensTestElement = new LensTestElement('body', this);
+
+  registerMutationObserver(entry: { target: TestNode; filter?: string[]; callback: MutationCallback }) {
+    this.mutationObservers.add(entry);
+  }
+
+  unregisterMutationObserver(entry: { target: TestNode; filter?: string[]; callback: MutationCallback }) {
+    this.mutationObservers.delete(entry);
+  }
+
+  notifyAttributeMutation(target: LensTestElement, attrName: string) {
+    for (const entry of this.mutationObservers) {
+      if (entry.filter && !entry.filter.includes(attrName)) continue;
+      if (entry.target === target || (entry.target instanceof LensTestElement && entry.target.contains(target))) {
+        entry.callback([], {} as MutationObserver);
+      }
+    }
+  }
 
   constructor() {
     super();
@@ -448,9 +472,33 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
       cancelAnimationFrame: (id: number) => clearTimeout(id),
     });
 
+    class TestMutationObserver {
+      private entry: { target: TestNode; filter?: string[]; callback: MutationCallback } | null = null;
+      constructor(private callback: MutationCallback) {}
+      observe(target: Node, options?: MutationObserverInit) {
+        this.disconnect();
+        this.entry = {
+          target: target as unknown as TestNode,
+          filter: options?.attributeFilter,
+          callback: this.callback,
+        };
+        doc.registerMutationObserver(this.entry);
+      }
+      disconnect() {
+        if (this.entry) {
+          doc.unregisterMutationObserver(this.entry);
+          this.entry = null;
+        }
+      }
+      takeRecords(): MutationRecord[] {
+        return [];
+      }
+    }
+
     vi.stubGlobal('window', win);
     vi.stubGlobal('localStorage', storage);
     vi.stubGlobal('document', doc);
+    vi.stubGlobal('MutationObserver', TestMutationObserver);
     vi.stubGlobal('Node', TestNode);
     vi.stubGlobal('Element', LensTestElement);
     vi.stubGlobal('HTMLElement', LensTestElement);
@@ -1114,6 +1162,78 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector('[role="dialog"]')).toBeNull();
     expect(doc.activeElement).toBe(mark);
+  });
+
+  test('TermHost coalesces simultaneous registrations/unmounts into one refresh and skips unrelated parent re-renders', async () => {
+    setupDom();
+
+    let capturedRegistry: ReturnType<typeof useTermRegistry> | null = null;
+    function RegistryProbe() {
+      capturedRegistry = useTermRegistry();
+      return null;
+    }
+
+    function Harness({
+      stageTerms,
+      termIds,
+      tick,
+    }: {
+      stageTerms: readonly string[];
+      termIds: readonly string[];
+      tick: number;
+    }) {
+      return createElement(
+        TermHost,
+        { stageTerms },
+        createElement(RegistryProbe),
+        createElement('span', { 'data-tick': String(tick) }),
+        ...termIds.map((id) => createElement(Term, { key: id, id }, id)),
+      );
+    }
+
+    await renderTree(createElement(Harness, { stageTerms: ['rfc'], termIds: ['rfc'], tick: 0 }));
+    assert(capturedRegistry, 'expected captured TermRegistry');
+    const refreshSpy = vi.spyOn(capturedRegistry, 'refresh');
+
+    // Unrelated parent re-render (even with a new inline stageTerms array of identical contents) must not refresh.
+    await renderTree(createElement(Harness, { stageTerms: ['rfc'], termIds: ['rfc'], tick: 1 }));
+    expect(refreshSpy).not.toHaveBeenCalled();
+
+    // Mounting 5 additional Term anchors in one commit coalesces into a single microtask refresh.
+    await renderTree(
+      createElement(Harness, {
+        stageTerms: ['rfc'],
+        termIds: ['rfc', 'commit', 'branch', 'gate', 'milestone', 'worktree'],
+        tick: 1,
+      }),
+    );
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(findMarks().map((el) => el.attributes['data-term-id'])).toEqual([
+      'rfc', 'commit', 'branch', 'gate', 'milestone', 'worktree',
+    ]);
+
+    // Unmounting 3 Term anchors in one commit coalesces into a single microtask refresh.
+    refreshSpy.mockClear();
+    await renderTree(
+      createElement(Harness, {
+        stageTerms: ['rfc'],
+        termIds: ['rfc', 'commit', 'branch'],
+        tick: 1,
+      }),
+    );
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(findMarks().map((el) => el.attributes['data-term-id'])).toEqual(['rfc', 'commit', 'branch']);
+
+    // Changing stageTerms triggers one refresh.
+    refreshSpy.mockClear();
+    await renderTree(
+      createElement(Harness, {
+        stageTerms: ['branch'],
+        termIds: ['rfc', 'commit', 'branch'],
+        tick: 1,
+      }),
+    );
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
   });
 
   // 8. Legacy removal scan (Milestone 3)

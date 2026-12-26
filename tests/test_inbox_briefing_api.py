@@ -10,9 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import urlopen
 
+from vibebaton import report as report_mod
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_telemetry, derive_briefing, derive_in_flight_review, derive_inbox
-from vibebaton.schemas import RunStatus
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton.web_server import create_server
 
 
@@ -210,6 +211,194 @@ class TestInboxBriefingApi(unittest.TestCase):
 
             expected_briefing = derive_briefing(store, cursor)
             self.assertEqual(merged["briefing"], expected_briefing)
+
+    def test_derive_inbox_skips_compute_run_telemetry_and_matches_attention_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / ".baton").mkdir(parents=True)
+            rfc = repo / ".baton" / "00_RFC.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+            store = StateStore(repo / ".baton" / "state.sqlite")
+            fixed_now = 5000.0
+
+            # 1) PAUSED via limit_reached
+            r_limit = store.create_run(repo, rfc, run_id="run-limit-pause")
+            store.update_run_status(r_limit, RunStatus.PAUSED, summary="Limit reached")
+            store.log_event(
+                r_limit,
+                "limit_reached",
+                message="Cost limit reached",
+                payload={
+                    "limit": "max_cost_usd",
+                    "limit_value": 5.0,
+                    "measured_value": 5.2,
+                    "unit": "usd",
+                    "usage": {"cost_usd": 5.2},
+                },
+            )
+
+            # 2) PAUSED via manual pause (no limit)
+            r_pause = store.create_run(repo, rfc, run_id="run-manual-pause")
+            store.update_run_status(r_pause, RunStatus.PAUSED, summary="Manual pause")
+            store.log_event(r_pause, "run_paused", message="Paused by operator")
+
+            # 3) WAITING_HUMAN
+            r_wait = store.create_run(repo, rfc, run_id="run-wait")
+            store.register_plan(
+                r_wait,
+                PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                    MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+                ]),
+            )
+            store.update_task(r_wait, "M1-T1", status=TaskStatus.WAITING_HUMAN, last_error="Need approval")
+            store.update_run_status(r_wait, RunStatus.WAITING_HUMAN, human_prompt="Approve step")
+
+            # 4) FAILED
+            r_fail = store.create_run(repo, rfc, run_id="run-fail")
+            store.update_run_status(r_fail, RunStatus.FAILED, summary="Boom")
+            store.log_event(r_fail, "run_exception", message="Unhandled crash")
+
+            # 5) RUNNING with COOLDOWN task
+            r_cool = store.create_run(repo, rfc, run_id="run-cool")
+            store.register_plan(
+                r_cool,
+                PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                    MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+                ]),
+            )
+            store.update_task(r_cool, "M1-T1", status=TaskStatus.COOLDOWN)
+            store.update_run_status(r_cool, RunStatus.RUNNING)
+            with patch("vibebaton.db.time.time", return_value=fixed_now - 10.0):
+                store.log_event(
+                    r_cool,
+                    "quota_rate_limited",
+                    task_id="M1-T1",
+                    milestone_id="M1",
+                    message="Rate limited",
+                    payload={"wait_sec": 120},
+                )
+
+            with patch.object(report_mod, "compute_run_telemetry", side_effect=AssertionError("must not be called")):
+                inbox = derive_inbox(store, limit=20, now=fixed_now)
+
+            by_run = {item["run_id"]: item for item in inbox["items"]}
+            self.assertEqual(set(by_run), {r_limit, r_pause, r_wait, r_fail, r_cool})
+            for rid in (r_limit, r_pause, r_wait, r_fail, r_cool):
+                expected_att = compute_run_telemetry(store, rid, now_ts=fixed_now)["attention"]
+                self.assertIsNotNone(expected_att)
+                item = by_run[rid]
+                self.assertEqual(item["kind"], expected_att["category"])
+                self.assertEqual(item["severity"], expected_att["severity"])
+                self.assertEqual(item["title"], expected_att["title"])
+                self.assertEqual(item["message"], expected_att["message"])
+                self.assertEqual(item["target"]["milestone_id"], expected_att["milestone_id"])
+                self.assertEqual(item["target"]["task_id"], expected_att["task_id"])
+                if "limit" in expected_att:
+                    self.assertEqual(item["limit"], expected_att["limit"])
+
+            # compute_run_telemetry on a PAUSED run computes limit_state only once.
+            with patch.object(
+                report_mod, "compute_run_limit_state", wraps=report_mod.compute_run_limit_state,
+            ) as mock_limit:
+                telemetry = compute_run_telemetry(store, r_limit, now_ts=fixed_now)
+            self.assertEqual(mock_limit.call_count, 1)
+            self.assertIsNotNone(telemetry["attention"])
+            self.assertIsNotNone(telemetry["limit_state"]["limit_pause"])
+
+    def test_inbox_briefing_nonzero_cursor_reuses_inbox_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / ".baton").mkdir(parents=True)
+            rfc = repo / ".baton" / "00_RFC.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+            store = StateStore(repo / ".baton" / "state.sqlite")
+            run_id = store.create_run(repo, rfc, run_id="run-paused-cursor")
+            first_events = store.get_events(run_id, limit=-1)
+            cursor_event_id = int(first_events[-1]["id"])
+            self.assertGreater(cursor_event_id, 0)
+
+            store.update_run_status(run_id, RunStatus.PAUSED, summary="Paused after cursor")
+            store.log_event(run_id, "run_paused", message="Paused")
+
+            creds = Path(tmp) / "credentials.json"
+            cursor = {"event_id": cursor_event_id, "at": 100.0}
+            cursor_file = Path(tmp) / "briefing_cursors.json"
+            cursor_file.write_text(json.dumps({str(repo.resolve()): cursor}), encoding="utf-8")
+
+            server = create_server(repo, port=0, credentials_path=creds)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with patch.object(StateStore, "get_events", wraps=StateStore.get_events, autospec=True) as mock_get_events:
+                    with urlopen(f"http://127.0.0.1:{port}/api/inbox-briefing", timeout=5) as resp:
+                        merged = json.loads(resp.read().decode("utf-8"))
+
+                run_event_calls = [c for c in mock_get_events.call_args_list if c.args[1] == run_id]
+                self.assertEqual(len(run_event_calls), 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            self.assertEqual(merged["briefing"], derive_briefing(store, cursor))
+
+    def test_get_runs_uses_batch_progress_counts_without_per_run_milestone_or_task_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / ".baton").mkdir(parents=True)
+            rfc = repo / ".baton" / "00_RFC.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+            store = StateStore(repo / ".baton" / "state.sqlite")
+
+            r1 = store.create_run(repo, rfc, run_id="run-1")
+            store.register_plan(
+                r1,
+                PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                    MilestoneSpec(id="M1", title="M1", tasks=[
+                        TaskSpec(id="M1-T1", title="T1"),
+                        TaskSpec(id="M1-T2", title="T2"),
+                    ]),
+                    MilestoneSpec(id="M2", title="M2", tasks=[
+                        TaskSpec(id="M2-T1", title="T3"),
+                    ]),
+                ]),
+            )
+            store.update_task(r1, "M1-T1", status=TaskStatus.PASSED)
+            store.update_task(r1, "M1-T2", status=TaskStatus.FAILED)
+            with store._connect() as conn, conn:
+                conn.execute("UPDATE milestones SET status = 'PASSED' WHERE run_id = ? AND id = 'M1'", (r1,))
+
+            r2 = store.create_run(repo, rfc, run_id="run-2")
+
+            creds = Path(tmp) / "credentials.json"
+            server = create_server(repo, port=0, credentials_path=creds)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with (
+                    patch.object(StateStore, "get_milestones", wraps=StateStore.get_milestones, autospec=True) as mock_ms,
+                    patch.object(StateStore, "get_tasks", wraps=StateStore.get_tasks, autospec=True) as mock_tasks,
+                ):
+                    with urlopen(f"http://127.0.0.1:{port}/api/runs", timeout=5) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(mock_ms.call_count, 0)
+                self.assertEqual(mock_tasks.call_count, 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            by_id = {row["id"]: row for row in payload["runs"]}
+            self.assertEqual(
+                (by_id[r1]["passed_tasks"], by_id[r1]["total_tasks"],
+                 by_id[r1]["passed_milestones"], by_id[r1]["total_milestones"]),
+                (1, 3, 1, 2),
+            )
+            self.assertEqual(
+                (by_id[r2]["passed_tasks"], by_id[r2]["total_tasks"],
+                 by_id[r2]["passed_milestones"], by_id[r2]["total_milestones"]),
+                (0, 0, 0, 0),
+            )
 
 
 if __name__ == "__main__":

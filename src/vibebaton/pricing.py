@@ -31,6 +31,12 @@ _PROVIDER_PREFIXES = {"anthropic", "openai", "gemini", "deepseek", "opencode", "
 _DEFAULT_CACHE_PATH = "~/.vibebaton/pricing_cache.json"
 _DEFAULT_CUSTOM_PATH = "~/.vibebaton/custom_pricing.json"
 _CUSTOM_WRITE_LOCK = threading.Lock()
+_PRICING_CACHE_LOCK = threading.Lock()
+_MAX_CACHE_ENTRIES = 64
+_StatKey = tuple[int, int, int]
+_CACHE_GENERATION = 0
+_CUSTOM_PRICING_CACHE: dict[str, tuple[_StatKey, dict[str, dict[str, float]]]] = {}
+_OFFICIAL_PRICING_CACHE: dict[str, tuple[_StatKey, _OfficialCache]] = {}
 _MAX_FEED_BYTES = 32 * 1024 * 1024
 _STDLIB_URLOPEN = urllib.request.urlopen
 
@@ -253,6 +259,35 @@ def _read_json_object(path: Path) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
+def _cache_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _file_stat_key(path: Path) -> _StatKey | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
+def _copy_rate_table(table: Mapping[str, Mapping[str, float]]) -> dict[str, dict[str, float]]:
+    return {model: dict(rates) for model, rates in table.items()}
+
+
+def _invalidate_pricing_cache(path: Path | None = None) -> None:
+    global _CACHE_GENERATION
+    with _PRICING_CACHE_LOCK:
+        _CACHE_GENERATION += 1
+        if path is None:
+            _CUSTOM_PRICING_CACHE.clear()
+            _OFFICIAL_PRICING_CACHE.clear()
+            return
+        key = _cache_path_key(path)
+        _CUSTOM_PRICING_CACHE.pop(key, None)
+        _OFFICIAL_PRICING_CACHE.pop(key, None)
+
+
 def _write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.urandom(8).hex()}.tmp")
@@ -262,13 +297,32 @@ def _write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
             json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
         os.replace(temporary, path)
+        _invalidate_pricing_cache(path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def load_custom_pricing(path: _PricingPath) -> dict[str, dict[str, float]]:
     """Read usable per-model overrides from the custom JSON file."""
-    return _parse_rate_table(_read_json_object(studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)))
+    file = studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)
+    cache_key = _cache_path_key(file)
+    stat_key = _file_stat_key(file)
+    if stat_key is None:
+        with _PRICING_CACHE_LOCK:
+            _CUSTOM_PRICING_CACHE.pop(cache_key, None)
+        return {}
+    with _PRICING_CACHE_LOCK:
+        cached = _CUSTOM_PRICING_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stat_key:
+            return _copy_rate_table(cached[1])
+        generation = _CACHE_GENERATION
+    models = _parse_rate_table(_read_json_object(file))
+    with _PRICING_CACHE_LOCK:
+        if _CACHE_GENERATION == generation:
+            if cache_key not in _CUSTOM_PRICING_CACHE and len(_CUSTOM_PRICING_CACHE) >= _MAX_CACHE_ENTRIES:
+                _CUSTOM_PRICING_CACHE.pop(next(iter(_CUSTOM_PRICING_CACHE)), None)
+            _CUSTOM_PRICING_CACHE[cache_key] = (stat_key, models)
+    return _copy_rate_table(models)
 
 
 def save_custom_pricing(
@@ -298,10 +352,27 @@ def save_custom_pricing(
 
 
 def _load_official_cache(path: Path) -> _OfficialCache:
+    cache_key = _cache_path_key(path)
+    stat_key = _file_stat_key(path)
+    if stat_key is None:
+        with _PRICING_CACHE_LOCK:
+            _OFFICIAL_PRICING_CACHE.pop(cache_key, None)
+        return _OfficialCache({}, None)
+    with _PRICING_CACHE_LOCK:
+        cached = _OFFICIAL_PRICING_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stat_key:
+            return cached[1]
+        generation = _CACHE_GENERATION
     data = _read_json_object(path)
     models = _parse_rate_table(data.get("models"))
     fetched_at = _nonnegative_float(data.get("fetched_at")) if models else None
-    return _OfficialCache(models, fetched_at)
+    result = _OfficialCache(models, fetched_at)
+    with _PRICING_CACHE_LOCK:
+        if _CACHE_GENERATION == generation:
+            if cache_key not in _OFFICIAL_PRICING_CACHE and len(_OFFICIAL_PRICING_CACHE) >= _MAX_CACHE_ENTRIES:
+                _OFFICIAL_PRICING_CACHE.pop(next(iter(_OFFICIAL_PRICING_CACHE)), None)
+            _OFFICIAL_PRICING_CACHE[cache_key] = (stat_key, result)
+    return result
 
 
 def _pricing_sources(

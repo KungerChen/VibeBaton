@@ -210,4 +210,62 @@ describe('useLiveClock', () => {
     hook.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  test('shares a single 1s interval across active subscribers and cleans it up when the last unmounts', () => {
+    const schedule = vi.spyOn(globalThis, 'setInterval');
+    const clear = vi.spyOn(globalThis, 'clearInterval');
+    try {
+      const containerA = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+      const containerB = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+      const rootA = createRoot(containerA as unknown as HTMLElement);
+      const rootB = createRoot(containerB as unknown as HTMLElement);
+      let valueA = 0;
+      let valueB = 0;
+
+      function ProbeA() {
+        valueA = useLiveClock(true, 150);
+        return null;
+      }
+      function ProbeB() {
+        valueB = useLiveClock(true, 200);
+        return null;
+      }
+
+      cleanup = () => {
+        act(() => { rootA.unmount(); rootB.unmount(); });
+      };
+
+      act(() => { rootA.render(createElement(ProbeA)); });
+      expect(valueA).toBe(150);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(schedule).toHaveBeenCalledTimes(1);
+
+      act(() => { rootB.render(createElement(ProbeB)); });
+      expect(valueB).toBe(200);
+      // Second subscriber reuses the existing shared interval.
+      expect(vi.getTimerCount()).toBe(1);
+      expect(schedule).toHaveBeenCalledTimes(1);
+
+      advanceTime(1000);
+      expect(valueA).toBe(151);
+      expect(valueB).toBe(201);
+
+      // Unmounting the first subscriber keeps the shared interval running for the remaining one.
+      act(() => { rootA.unmount(); });
+      expect(vi.getTimerCount()).toBe(1);
+      expect(clear).not.toHaveBeenCalled();
+
+      advanceTime(1000);
+      expect(valueB).toBe(202);
+
+      // Unmounting the last subscriber clears the shared interval.
+      act(() => { rootB.unmount(); });
+      cleanup = undefined;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(clear).toHaveBeenCalledTimes(1);
+    } finally {
+      schedule.mockRestore();
+      clear.mockRestore();
+    }
+  });
 });

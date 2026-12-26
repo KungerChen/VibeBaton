@@ -9,7 +9,7 @@ import {
   type RunSnapshot,
 } from '../../api/client';
 import type { RunHandoffResponse } from '../../api/diagnosis';
-import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
+import { computeLiveSeconds, formatDurationSec, isRunStatusActive, useLiveClock } from '../../engine/liveClock';
 import { formatBlockedScope } from '../../i18n/blockedScope';
 import { formatLiveEventMessage } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -30,7 +30,7 @@ import {
 import { localizeGuidedError } from './guidedErrors';
 import { runLevelDecision, waitingDecision } from './GuidedWorkbench';
 import { createLiveOutputPoller } from './LiveCallOutput';
-import { QuotaStatusSection } from './QuotaStatus';
+import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { planTitles, reasonLabel } from './SignoffDiffViewer';
 
 export interface MobileWorkbenchProps {
@@ -42,7 +42,7 @@ export interface MobileWorkbenchProps {
   onRetryLoad?: () => void;
   recentRuns: readonly RunListItem[];
   inboxItems: readonly InboxItem[];
-  liveNowSec: number;
+  liveNowSec?: number;
   controlsBusy: boolean;
   reconnecting?: boolean;
   isRemoteSession: boolean;
@@ -277,7 +277,10 @@ export function MobileWorkbench({
   const isActive = isRunStatusActive(status);
   const telemetry = snapshot?.telemetry ?? null;
   const serverNow = telemetry?.server_now;
-  const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive && Number.isFinite(serverNow), liveNowSec);
+  const hasActiveQuotas = activeProviderQuotas(snapshot?.quotas, Math.floor(Date.now() / 1000)).length > 0;
+  const clockNowSec = useLiveClock(liveNowSec === undefined && (isActive || hasActiveQuotas), serverNow);
+  const effectiveNowSec = liveNowSec ?? clockNowSec;
+  const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive && Number.isFinite(serverNow), effectiveNowSec);
   const doneCount = snapshot?.tasks.filter((t) => t.status === 'PASSED').length ?? 0;
   const totalCount = snapshot?.tasks.length ?? 0;
 
@@ -665,7 +668,7 @@ export function MobileWorkbench({
               <div className="mobile-workbench__metric-val">{runId.slice(-8)}</div>
             </div>
           </div>
-          <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={liveNowSec} />
+          <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={effectiveNowSec} />
           {runId && !isArchived && (status === 'RUNNING' || status === 'PAUSED') ? (
             <div className="mobile-workbench__actions">
               <Button

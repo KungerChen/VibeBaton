@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
+from tests import repair_fixtures as fx
 from vibebaton.db import StateStore, _ACTIVE_RUN_STATUSES
-from vibebaton.schemas import RunStatus
+from vibebaton.review_repair import NodeKey
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus
 
 
 def _explain_details(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> list[str]:
@@ -157,6 +161,110 @@ class TestDbCompositeIndexes(unittest.TestCase):
         self.assertEqual([e["run_id"] for e in unscoped.get_events_after(0)], ["run-a2", "run-b1"])
         self.assertEqual([e["run_id"] for e in scoped_a.get_events_after(0)], ["run-a2"])
         self.assertEqual([e["run_id"] for e in scoped_b.get_events_after(0)], ["run-b1"])
+
+    def test_list_repair_states_matches_get_repair_state_in_single_query(self) -> None:
+        store = StateStore(self.db_path)
+        run_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-repair-batch")
+        nodes = [
+            NodeKey(run_id, "task", "M1-T1"),
+            NodeKey(run_id, "task", "M1-T2"),
+            NodeKey(run_id, "milestone", "M1"),
+        ]
+        with store._connect() as conn, conn:
+            for idx, node in enumerate(nodes, start=1):
+                state = fx.awaiting_review(idx, node=node)
+                conn.execute(
+                    "INSERT INTO review_repair_state(run_id,node_kind,target_id,revision,state_json) "
+                    "VALUES (?,?,?,?,?)",
+                    (run_id, node.node_kind, node.target_id, state.revision, json.dumps(asdict(state))),
+                )
+
+        # Verify single connection and single query on review_repair_state (excluding the contract check's LIMIT 1 probe).
+        queries: list[str] = []
+        conn_count = 0
+        orig_connect = store._connect
+
+        @contextmanager
+        def traced_connect():
+            nonlocal conn_count
+            conn_count += 1
+            with orig_connect() as conn:
+                conn.set_trace_callback(queries.append)
+                try:
+                    yield conn
+                finally:
+                    conn.set_trace_callback(None)
+
+        store._connect = traced_connect  # type: ignore[method-assign]
+        try:
+            batched = store.list_repair_states(run_id)
+        finally:
+            store._connect = orig_connect  # type: ignore[method-assign]
+
+        self.assertEqual(conn_count, 1)
+
+        data_queries = [
+            q for q in queries
+            if "FROM review_repair_state" in q and "LIMIT 1" not in q
+        ]
+        self.assertEqual(len(data_queries), 1)
+        self.assertEqual(set(batched.keys()), {(n.node_kind, n.target_id) for n in nodes})
+        for node in nodes:
+            self.assertEqual(batched[(node.node_kind, node.target_id)], store.get_repair_state(node))
+        self.assertIsNone(batched.get(("task", "M9-T9")))
+        self.assertIsNone(store.get_repair_state(NodeKey(run_id, "task", "M9-T9")))
+
+        # Contract violation still raises SchemaValidationError identically.
+        with store._connect() as conn, conn:
+            conn.execute("UPDATE events SET payload_json='{}' WHERE run_id=? AND kind='run_created'", (run_id,))
+        with self.assertRaises(SchemaValidationError):
+            store.list_repair_states(run_id)
+
+    def test_get_run_progress_counts_matches_per_run_queries(self) -> None:
+        store = StateStore(self.db_path)
+        self.assertEqual(store.get_run_progress_counts([]), {})
+
+        r1 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-p1")
+        r2 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-p2")
+        r3 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-p3")
+        store.register_plan(
+            r1,
+            PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                MilestoneSpec(id="M1", title="M1", tasks=[
+                    TaskSpec(id="M1-T1", title="T1"),
+                    TaskSpec(id="M1-T2", title="T2"),
+                ]),
+                MilestoneSpec(id="M2", title="M2", tasks=[
+                    TaskSpec(id="M2-T1", title="T3"),
+                ]),
+            ]),
+        )
+        store.register_plan(
+            r2,
+            PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+            ]),
+        )
+        store.update_task(r1, "M1-T1", status=TaskStatus.PASSED)
+        store.update_task(r1, "M2-T1", status=TaskStatus.PASSED)
+        store.update_task(r2, "M1-T1", status=TaskStatus.PASSED)
+        with store._connect() as conn, conn:
+            conn.execute("UPDATE milestones SET status = 'PASSED' WHERE run_id = ? AND id = 'M1'", (r1,))
+            conn.execute("UPDATE milestones SET status = 'PASSED' WHERE run_id = ? AND id = 'M1'", (r2,))
+
+        counts = store.get_run_progress_counts([r1, r2, r3])
+        for rid in (r1, r2, r3):
+            ms = store.get_milestones(rid)
+            ts = store.get_tasks(rid)
+            self.assertEqual(
+                counts[rid],
+                {
+                    "milestones_total": len(ms),
+                    "milestones_passed": sum(1 for m in ms if m["status"] == "PASSED"),
+                    "tasks_total": len(ts),
+                    "tasks_passed": sum(1 for t in ts if t["status"] == "PASSED"),
+                },
+            )
 
 
 if __name__ == "__main__":
