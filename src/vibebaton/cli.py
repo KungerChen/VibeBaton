@@ -27,7 +27,10 @@ from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_l
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import ActiveRunError, DecisionConflictError, StateStore, _RunRequest, _validate_policy_version, resolve_plan_file
+from .db import (
+    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore,
+    _RunRequest, _validate_policy_version, resolve_plan_file,
+)
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
@@ -366,6 +369,23 @@ def cmd_status(args: argparse.Namespace) -> int:
     _, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id) if args.run_id else store.get_latest_run()
     if not run:
+        if args.run_id:
+            print(f"[error] Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "run": None,
+                        "milestones": [],
+                        "tasks": [],
+                        "quotas": store.get_all_quotas(),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         print("No runs recorded yet.")
         return 0
     rid = run["id"]
@@ -540,11 +560,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             return 1
         if run["status"] == RunStatus.RUNNING:
             return launch(event_id=deferred_id, deferred=True)
-        _await_executor_exit(store, args.run_id)
         try:
+            _await_executor_exit(store, args.run_id)
             event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI",
                                         observed_event_id=observed)
-        except ActiveRunError as exc:
+        except (ActiveRunError, RunTerminalError) as exc:
             print(f"[error] {exc}", file=sys.stderr)
             return 1
         return launch(event_id=event_id)
@@ -553,7 +573,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
             observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
         )
-    except DecisionConflictError as exc:
+    except (DecisionConflictError, RunTerminalError, ActiveRunError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
