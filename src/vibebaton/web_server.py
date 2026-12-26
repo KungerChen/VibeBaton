@@ -500,6 +500,18 @@ def _normalize_panelists(
     return normalized, corrections
 
 
+def _lineup_store(
+    profiles: list[dict[str, Any]], last: dict[str, Any] | None, *, require_profile: bool = False,
+) -> dict[str, Any]:
+    """Keep the last team's actual selections even when its saved profile disappears."""
+    if last and (pid := last.get("profile_id")):
+        profile = next((p for p in profiles if p["id"] == pid), None)
+        if not profile and require_profile:
+            raise _LineageError("LINEUP_PROFILE_STALE", "The selected lineup profile no longer exists")
+        last = {**last, "profile_id": pid if profile else None, "profile_name": profile and profile["name"]}
+    return {"profiles": profiles, "last_used": last}
+
+
 def _read_lineup_store(path: Path) -> dict[str, Any]:
     empty: dict[str, Any] = {"profiles": [], "last_used": None}
     invalid = _SessionIOError("Saved lineup profiles are malformed", code="LINEUP_STORE_INVALID")
@@ -513,55 +525,40 @@ def _read_lineup_store(path: Path) -> dict[str, Any]:
         raise _SessionIOError("Saved lineup profiles could not be read", code="LINEUP_STORE_IO_ERROR") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("profiles", []), list):
         raise invalid
-    profiles: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for item in raw.get("profiles", []):
-        if not isinstance(item, dict):
+    def read_team(item: Any) -> dict[str, Any]:
+        if not isinstance(item, dict) or not (roles := _sanitize_str_map(item.get("roles"))):
             raise invalid
-        pid = item.get("id")
-        name = item.get("name")
-        roles = _sanitize_str_map(item.get("roles"))
-        if not isinstance(pid, str) or not pid.strip() or pid.strip() in seen_ids:
-            raise invalid
-        if not isinstance(name, str) or not name.strip() or not roles:
-            raise invalid
-        seen_ids.add(pid.strip())
         updated_at = item.get("updated_at")
-        entry: dict[str, Any] = {
-            "id": pid.strip(),
-            "name": name.strip(),
+        team: dict[str, Any] = {
             "roles": roles,
             "model_overrides": _sanitize_str_map(item.get("model_overrides")),
             "updated_at": float(updated_at) if isinstance(updated_at, (int, float)) and math.isfinite(updated_at) else 0.0,
         }
-        panelists = _sanitize_panelists(item.get("panelists"))
-        if panelists:
-            entry["panelists"] = panelists
-        profiles.append(entry)
-    last_raw = raw.get("last_used")
-    last_used: dict[str, Any] | None = None
-    if last_raw is not None:
-        if not isinstance(last_raw, dict):
+        if panelists := _sanitize_panelists(item.get("panelists")):
+            team["panelists"] = panelists
+        return team
+
+    profiles: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw.get("profiles", []):
+        team = read_team(item)
+        pid, name = item.get("id"), item.get("name")
+        if not isinstance(pid, str) or not pid.strip() or pid.strip() in seen_ids:
             raise invalid
-        roles = _sanitize_str_map(last_raw.get("roles"))
-        if not roles:
+        if not isinstance(name, str) or not name.strip():
             raise invalid
-        pid = last_raw.get("profile_id")
-        pname = last_raw.get("profile_name")
-        updated_at = last_raw.get("updated_at")
-        last_used = {
-            "roles": roles,
-            "model_overrides": _sanitize_str_map(last_raw.get("model_overrides")),
-            "profile_id": pid.strip() if isinstance(pid, str) and pid.strip() else None,
-            "profile_name": pname.strip() if isinstance(pname, str) and pname.strip() else None,
-            "updated_at": float(updated_at) if isinstance(updated_at, (int, float)) and math.isfinite(updated_at) else 0.0,
-        }
-        panelists = _sanitize_panelists(last_raw.get("panelists"))
-        if panelists:
-            last_used["panelists"] = panelists
-        if isinstance(last_raw.get("panel_auto_team"), bool):
-            last_used["panel_auto_team"] = last_raw["panel_auto_team"]
-    return {"profiles": profiles, "last_used": last_used}
+        seen_ids.add(pid.strip())
+        profiles.append({"id": pid.strip(), "name": name.strip(), **team})
+    last = raw.get("last_used")
+    last_used = None
+    if last is not None:
+        last_used = read_team(last)
+        for key in ("profile_id", "profile_name"):
+            value = last.get(key)
+            last_used[key] = value.strip() if isinstance(value, str) and value.strip() else None
+        if isinstance(last.get("panel_auto_team"), bool):
+            last_used["panel_auto_team"] = last["panel_auto_team"]
+    return _lineup_store(profiles, last_used)
 
 
 def _normalize_store_entry(entry: dict[str, Any], catalog: Sequence[Any]) -> tuple[dict[str, Any], tuple[dict[str, str], ...]]:
@@ -637,6 +634,8 @@ def _save_lineup_profile(
         if create_only and named is not None:
             raise _LineageError("LINEUP_NAME_TAKEN", "Another lineup profile already uses this name")
         if profile_id:
+            if create_only:
+                raise _BadRequest("A new lineup cannot specify an existing profile id")
             existing = next((p for p in profiles if p["id"] == profile_id), None)
             if existing is None:
                 raise _LineageError("LINEUP_PROFILE_STALE", "The selected lineup profile no longer exists")
@@ -654,10 +653,7 @@ def _save_lineup_profile(
         if clean_panelists:
             entry["panelists"] = clean_panelists
         updated_profiles = [entry, *(p for p in profiles if p["id"] != entry["id"])][:_MAX_LINEUP_PROFILES]
-        last_used = store["last_used"]
-        if isinstance(last_used, dict) and last_used.get("profile_id") == entry["id"]:
-            last_used = {**last_used, "profile_name": entry["name"]}
-        next_store = {"profiles": updated_profiles, "last_used": last_used}
+        next_store = _lineup_store(updated_profiles, store["last_used"])
         _write_lineup_store(path, next_store)
     return {"profile": entry, **next_store}
 
@@ -668,10 +664,7 @@ def _delete_lineup_profile(path: Path, profile_id: str) -> dict[str, Any] | None
         remaining = [p for p in store["profiles"] if p["id"] != profile_id]
         if len(remaining) == len(store["profiles"]):
             return None
-        last_used = store["last_used"]
-        if isinstance(last_used, dict) and last_used.get("profile_id") == profile_id:
-            last_used = {**last_used, "profile_id": None, "profile_name": None}
-        next_store = {"profiles": remaining, "last_used": last_used}
+        next_store = _lineup_store(remaining, store["last_used"])
         _write_lineup_store(path, next_store)
     return next_store
 
@@ -705,7 +698,7 @@ def _save_last_used_lineup(
             last_used["panel_auto_team"] = panel_auto_team
         elif isinstance(prev_last.get("panel_auto_team"), bool):
             last_used["panel_auto_team"] = prev_last["panel_auto_team"]
-        next_store = {"profiles": store["profiles"], "last_used": last_used}
+        next_store = _lineup_store(store["profiles"], last_used, require_profile=True)
         _write_lineup_store(path, next_store)
     return next_store
 
@@ -5389,8 +5382,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         name = _text_field(payload, "name")
         roles = _sanitize_str_map(payload.get("roles"))
         model_overrides = _sanitize_str_map(payload.get("model_overrides"))
-        raw_id = payload.get("id")
-        profile_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+        profile_id = _text_field(payload, "id").strip() if "id" in payload else None
         raw_panelists = payload.get("panelists")
         panelists = _sanitize_panelists(raw_panelists) if raw_panelists is not None else None
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5415,10 +5407,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         roles = _sanitize_str_map(payload.get("roles"))
         model_overrides = _sanitize_str_map(payload.get("model_overrides"))
-        raw_id = payload.get("profile_id")
-        raw_name = payload.get("profile_name")
-        profile_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
-        profile_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        profile_id = _text_field(payload, "profile_id").strip() if payload.get("profile_id") is not None else None
+        profile_name = payload.get("profile_name")
         panelists = _sanitize_panelists(payload.get("panelists")) if "panelists" in payload else None
         panel_auto_team = payload.get("panel_auto_team") if isinstance(payload.get("panel_auto_team"), bool) else None
         path = _lineup_profiles_path(self.server.credentials_path)

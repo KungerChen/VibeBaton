@@ -1171,6 +1171,8 @@ class TestCredentialsApi(WebServerTestCase):
         second = self.send_json(route, {"name": "Beta", "roles": roles})[2]["profile"]
         response = self.send_json(route, {"id": first["id"], "name": "Beta", "roles": {"l0": "changed"}})
         self.assertEqual(response[0], 409)
+        for invalid in (False, 1, {}, "  "):
+            self.assertEqual(self.send_json(route, dict(id=invalid, name="Beta", roles={"l0": "changed"}))[0], 400)
         profiles = self.get(route)[2]["profiles"]
         self.assertEqual([(p["id"], p["name"], p["roles"]) for p in profiles],
                          [(second["id"], "Beta", roles), (first["id"], "Alpha", roles)])
@@ -1180,8 +1182,25 @@ class TestCredentialsApi(WebServerTestCase):
         kept = self.send_json(route, {"name": "Alpha", "roles": {"l0": "agy_sub"}})[2]["profile"]
         status, _, refused = self.send_json(route, {"name": "alpha", "roles": {"l0": "codex_sub"}, "create_only": True})
         self.assertEqual((status, refused["code"]), (409, "LINEUP_NAME_TAKEN"))
+        conflicting = dict(id=kept["id"], name="Beta", roles={"l0": "codex_sub"}, create_only=True)
+        self.assertEqual(self.send_json(route, conflicting)[0], 400)
         self.assertEqual([p["roles"] for p in self.get(route)[2]["profiles"]], [kept["roles"]])
         self.assertEqual(self.send_json(route, {"name": "Beta", "roles": {"l0": "codex_sub"}, "create_only": True})[0], 200)
+
+    def test_last_used_tracks_renames_and_rejects_a_stale_reference_after_eviction(self) -> None:
+        route = "/api/lineup-profiles"
+        roles = {"planner": "codex_sub"}
+        pid = self.send_json(route, dict(name="Old", roles=roles))[2]["profile"]["id"]
+        self.send_json(route, dict(id=pid, name="New", roles=roles))
+        stale = dict(roles=roles, profile_id=pid, profile_name="Old", panel_auto_team=False)
+        self.assertEqual(self.send_json(route + "/last-used", stale)[2]["last_used"]["profile_name"], "New")
+        with patch("vibebaton.web_server._MAX_LINEUP_PROFILES", 1):
+            last = self.send_json(route, dict(name="Other", roles=roles))[2]["last_used"]
+        self.assertEqual((last["profile_id"], last["profile_name"], last["roles"], last["panel_auto_team"]),
+                         (None, None, roles, False))
+        code, _, result = self.send_json(route + "/last-used", stale)
+        self.assertEqual((code, result["code"]), (409, "LINEUP_PROFILE_STALE"))
+        self.assertEqual(self.get(route)[2]["last_used"], last)
 
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
