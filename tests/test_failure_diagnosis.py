@@ -248,6 +248,30 @@ class IsolationStartPointTests(unittest.TestCase):
 
 
 class FactsAndSignalsTests(unittest.TestCase):
+    def test_retry_during_projection_cannot_mix_two_failure_epochs(self) -> None:
+        run = FailedRun(self)
+        self.assertIsNotNone(run.diagnose(FakeDiagnostician()))
+        writer = run.fixture.open_db()
+        calls = diagnosis._model_calls
+
+        def retry(events):
+            writer.retry_failed_run(run.run_id, resume_message="Retry while reading")
+            writer.update_run_status(run.run_id, RunStatus.FAILED, "Second failure")
+            writer.log_event(run.run_id, diagnosis.STARTED, payload={
+                "diagnosis_id": "diagnosis_2", "trigger": "auto", "failure_epoch": 1,
+            })
+            return calls(events)
+
+        def overview():
+            return diagnosis.diagnosis_overview(run.store, run.repo, run.run_id)
+
+        before = overview()
+        with patch.object(diagnosis, "_model_calls", retry):
+            during = overview()
+        after = overview()
+        self.assertEqual((after["facts"]["failure_epoch"], after["current_id"]), (1, "diagnosis_2"))
+        self.assertEqual(during, before)
+
     def test_facts_come_from_the_run_record(self) -> None:
         run = FailedRun(self)
 

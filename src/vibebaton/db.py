@@ -56,6 +56,14 @@ class ApprovalPolicySnapshot(NamedTuple):
     event_id: int
 
 
+class FailureSnapshot(NamedTuple):
+    run: dict[str, Any]
+    events: list[dict[str, Any]]
+    tasks: list[dict[str, Any]]
+    milestones: list[dict[str, Any]]
+    reviews: dict[NodeKey, NodeState | None] | None
+
+
 # plan_signoff is a launch option, not an approval gate, so it is not in ALLOWED_APPROVAL_GATES.
 DecisionKind = Literal[
     "task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general", "plan_signoff",
@@ -2728,6 +2736,28 @@ class StateStore:
                 self._reap_stale_locks_safely(conn)
             row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
+
+    def failure_snapshot(self, run_id: str) -> FailureSnapshot:
+        """Read one failure epoch and release SQLite before inspecting artifacts or building prompts."""
+        with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
+            conn.commit()  # Release any writer lock taken by recovery before reading the event history.
+            conn.execute("BEGIN")
+            row = self._find_run_row(conn, run_id)
+            if row is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY id", (run_id,))]
+            tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at,id", (run_id,))]
+            milestones = [dict(r) for r in conn.execute("SELECT * FROM milestones WHERE run_id=? ORDER BY idx", (run_id,))]
+            reviews = None
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                reviews = {}
+                for kind, nodes in (("task", tasks), ("milestone", milestones)):
+                    for node in nodes:
+                        if node["status"] == TaskStatus.FAILED.value:
+                            key = NodeKey(run_id, kind, node["id"])
+                            reviews[key] = self._repair_state(conn, key)
+            return FailureSnapshot(dict(row), events, tasks, milestones, reviews)
 
     def set_run_lineage(
         self, run_id: str, *, parent_run_id: str | None, base_ref: str | None, start_sha: str | None,

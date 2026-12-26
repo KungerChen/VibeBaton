@@ -25,7 +25,7 @@ from typing import Any, Literal, TypedDict
 from .approval_policy import ApprovalPolicy, validate_idempotency_key
 from .cli_runner import CLIResult, format_command_template, interrupted_cli_usage, invoke_provider
 from .config import BatonConfig, ProviderConfig
-from .db import RunTerminalError, StateStore, run_directory
+from .db import FailureSnapshot, RunTerminalError, StateStore, run_directory
 from .evidence import ReviewEvidence, _payload, _read_bounded, gate_receipts, read_rfc_snapshot
 from .git_ops import GitError, _git_paths, _matches_any_glob, resolve_ref_sha
 from .guided_session import load_session
@@ -454,19 +454,18 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
     Event-based details cover each node's current cycle: events after its own latest explicit
     retry, so retrying a sibling does not hide the evidence of a task still failed.
     """
-    run = store.get_run(run_id)
-    if run is None:
-        raise ValueError(f"Run '{run_id}' not found")
-    events = store.get_events(run_id, limit=-1)
-    tasks = store.get_tasks(run_id)
+    return _failure_facts(store.failure_snapshot(run_id))
 
-    index = (ReviewEvidence(Path(run["repo_path"]), run_id, events)
-             if store.repair_contract(run_id) == Contract.V1 else None)
+
+def _failure_facts(snapshot: FailureSnapshot) -> dict[str, Any]:
+    run, events, tasks, milestones_in_run, reviews = snapshot
+    run_id = run["id"]
+    index = ReviewEvidence(Path(run["repo_path"]), run_id, events) if reviews is not None else None
 
     def add_review(entry: dict[str, Any], node: NodeKey, mid: str) -> None:
-        if index is None:
+        if index is None or reviews is None:
             return
-        state = store.get_repair_state(node)
+        state = reviews[node]
         entry["latest_review"] = None
         if not state or not state.reviews:
             return
@@ -520,7 +519,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
         failed_tasks.append(task_entry)
 
     milestones = []
-    for milestone in store.get_milestones(run_id):
+    for milestone in milestones_in_run:
         milestone_id = milestone["id"]
         entry: dict[str, Any] = {
             "milestone_id": milestone_id,
@@ -2274,8 +2273,9 @@ def _next_chat_turn(history: list[dict[str, Any]], events: list[dict[str, Any]],
 
 def diagnosis_overview(store: StateStore, repo: Path, run_id: str, *, diagnosis_id: str | None = None) -> dict[str, Any]:
     """Facts, signals and the diagnoses of a run; report and chat for the chosen (default: current) one."""
-    facts = failure_facts(store, run_id)
-    entries = list_diagnoses(store, run_id)
+    snapshot = store.failure_snapshot(run_id)
+    facts = _failure_facts(snapshot)
+    entries = diagnosis_entries(snapshot.events, snapshot.run["status"] == RunStatus.FAILED.value)
     in_epoch = [entry for entry in entries if entry["failure_epoch"] == facts["failure_epoch"]]
     current_id = (in_epoch or entries or [{}])[-1].get("diagnosis_id")
     chosen = current_id
@@ -2285,7 +2285,7 @@ def diagnosis_overview(store: StateStore, repo: Path, run_id: str, *, diagnosis_
         chosen = diagnosis_id
     status = next((entry["status"] for entry in entries if entry["diagnosis_id"] == chosen), None)
     latest_skip = None
-    for event in store.get_events(run_id, limit=-1):
+    for event in snapshot.events:
         if event.get("kind") == SKIPPED:
             payload = _payload(event)
             if payload.get("failure_epoch") == facts["failure_epoch"]:
@@ -2381,14 +2381,15 @@ def run_diagnosis_chat(
     from .rfc_format import _agy_markdown, dispatch_read_only
 
     with _chat_lock(repo, run_id, diagnosis_id):
-        events = store.get_events(run_id, limit=-1)
+        snapshot = store.failure_snapshot(run_id)
+        events = snapshot.events
         if _limit_reached(events):
             _log_skipped(store, run_id, "limit_reached", "chat", failure_epoch(events), diagnosis_id=diagnosis_id)
             raise DiagnosisSkipped("limit_reached")
         history = read_chat(repo, run_id, diagnosis_id)
         turn = _next_chat_turn(history, events, diagnosis_id)
         artifact_key = f"{diagnosis_id}_chat_{turn}"
-        facts = failure_facts(store, run_id)
+        facts = _failure_facts(snapshot)
         # A retry can finish while this question waits for the preceding turn.
         if facts["run"]["status"] != RunStatus.FAILED.value or facts["failure_epoch"] != entry["failure_epoch"]:
             raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} no longer matches the run's failure")
