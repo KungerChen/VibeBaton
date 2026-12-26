@@ -312,6 +312,22 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.state(rid)["usage"]["invocations"], n)
             self.assertEqual(len(self.calls), n)
 
+    async def test_panel_retry_does_not_reuse_failures_from_a_previous_limit_pause(self):
+        rid = self._limited_run(1, mode="panel")
+        failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
+        with patch("vibebaton.engine.run_provider_cli", return_value=failed) as offline:
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+            self.store.update_phase_limits(rid, PhaseLimits(8, 0, 0, 0))
+            self.assertEqual(await self.engine.resume_run(rid), "FAILED")
+            self.assertEqual(offline.await_count, 3)
+        self._restart()
+        self.store.retry_failed_run(rid, resume_message="Service recovered")
+        self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        self.assertEqual(len(set(self.calls)), 5)
+        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["reported_cost_usd"]), (8, 4.05))
+
     async def test_two_ready_tasks_drain_last_writer_before_lock_handoff(self):
         tasks = self.plan["milestones"][0]["tasks"]
         tasks.append(dict(tasks[0], id="T2"))

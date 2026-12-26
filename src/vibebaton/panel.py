@@ -79,6 +79,7 @@ from .model_speed import split_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache_path
 from .schemas import RunLimitPause
+from .unattended import SNAPSHOT_EVENT
 
 
 PANEL_STARTED = "panel_started"
@@ -657,8 +658,14 @@ async def run_panel_phase(
     recorded_reviews: dict[int, dict[str, Any]] = {}
     recorded_synthesis: dict[str, Any] = {}
     events = store.get_events(run_id, limit=-1)
-    if settings.cross_review or any(event["kind"] == "limit_reached" for event in events):
-        for event in events:
+    current = events
+    if metered_dispatch and not settings.cross_review and any(e["kind"] == SNAPSHOT_EVENT for e in events):
+        # Resuming a pause continues the same panel. Retrying a failed run starts fresh.
+        retry = max((i for i, event in enumerate(events) if event["kind"] == "failure_retried"), default=-1)
+        if retry >= 0:
+            current = events[retry + 1:]
+    if settings.cross_review or any(event["kind"] == "limit_reached" for event in current):
+        for event in current:
             kind = event["kind"]
             try:
                 if kind == PANEL_MEMBER_COMPLETED:
