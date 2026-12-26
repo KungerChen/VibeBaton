@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, patch
 from vibebaton import cli
 from tests import repair_fixtures as fx
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
+from vibebaton.config import FallbackTarget, HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import RunStatus
@@ -218,38 +218,20 @@ class TestPanelReadOnlyLaunch(PanelEngineTestCase):
     def test_fallback_targets_get_their_own_read_only_flags(self) -> None:
         self._use_write_capable_commands()
         run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
-        launched: list[list[str]] = []
-
-        async def dispatch(_run_id: str, _cfg: Any, _key: str, provider: Any, *args: Any, **kwargs: Any) -> CLIResult:
-            launched.append(list(provider.command))
-            if provider.name == "claude_sub":
-                return CLIResult(status="error", exit_code=1, stdout="", stderr="", duration_sec=0.0, command=["x"])
-            return _ok("report")
-
-        from vibebaton.config import FallbackTarget
-        with patch.object(self.engine, "_dispatch_provider", side_effect=dispatch):
-            asyncio.run(self.engine._invoke_panel_provider(
-                run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
-                fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
-                read_only_flags=["--sandbox", "read-only"],
-            ))
-        self.assertEqual(launched, [["codex", "exec", "--sandbox", "read-only"]])
-
-        launched.clear()
-
-        async def rate_limited_then_ok(_run_id: str, _cfg: Any, _key: str, provider: Any, *args: Any, **kwargs: Any) -> CLIResult:
-            launched.append(list(provider.command))
-            if provider.name == "codex_sub":
-                return CLIResult(status="rate_limited", exit_code=1, stdout="", stderr="", duration_sec=0.0, command=["x"])
-            return _ok("report")
-
-        with patch.object(self.engine, "_dispatch_provider", side_effect=rate_limited_then_ok):
-            asyncio.run(self.engine._invoke_panel_provider(
-                run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
-                fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
-                read_only_flags=["--sandbox", "read-only"],
-            ))
-        self.assertEqual(launched[1], ["claude", "--permission-mode", "plan", "-p"])
+        primary = ["codex", "exec", "--sandbox", "read-only"]
+        backup = ["claude", "--permission-mode", "plan", "-p"]
+        limited = CLIResult("rate_limited", 1, "", "", 0, ["x"])
+        for first, commands in ((_ok("report"), [primary]), (limited, [primary, backup])):
+            with self.subTest(first=first.status), patch.object(
+                self.engine, "_dispatch_provider", side_effect=[first, _ok("report")],
+            ) as dispatch:
+                result = asyncio.run(self.engine._invoke_panel_provider(
+                    run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
+                    fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
+                    read_only_flags=["--sandbox", "read-only"],
+                ))
+                self.assertEqual(result.status, "ok")
+                self.assertEqual([list(call.args[3].command) for call in dispatch.await_args_list], commands)
         self.assertEqual(self.store.get_provider_quota("codex_sub")["quota_kind"], "window_cooldown")
 
 

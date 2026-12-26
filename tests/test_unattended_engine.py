@@ -226,7 +226,8 @@ class EngineTests(_MandatoryStops, _EngineCase):
         self.assertEqual(self.payloads(self.rid, "repair_stopped")[0]["reason"], "budget_exhausted")
         self.assertFalse(self.events(self.rid, "failure_retried"))
 
-    def refuse_then_resume_budget(self):
+    def check_budget_retry(self, key, target, *, require_idle_executor=False):
+        self.assertEqual(len(self.cli.prompts), 1)
         spent = len(self.calls)
         self.store.resolve_decision(self.rid, "reject", require_idle_executor=True)
         self.waiting(asyncio.run(self.engine().resume_run(self.rid)), "general", "修复额度已用完")
@@ -235,17 +236,17 @@ class EngineTests(_MandatoryStops, _EngineCase):
         self.assertEqual(new.get("reason"), "budget_exhausted")
         self.assertEqual(new["candidate_sha"], old["candidate_sha"])
         self.assertEqual(len(self.calls), spent)
+        self.store.resolve_decision(self.rid, "approve", require_idle_executor=require_idle_executor)
+        self.assertEqual(asyncio.run(self.engine().execute_run(self.rid)), RunStatus.READY_FOR_FINAL_GATE)
+        [retry] = self.payloads(self.rid, "failure_retried")
+        self.assertEqual(retry["source"], "human")
+        self.assertEqual(retry[key], [target])
 
     def test_task_budget_requires_human_retry_after_lock_release(self):
         with patch("vibebaton.gates.run_gate_command", return_value=GateCommandResult("check", False, 1, "", "", 1)):
             self.waiting(self.launch(fixed_writer=True), "general", "修复额度已用完")
-        self.assertEqual(len(self.cli.prompts), 1)
         self.assertFalse(self.store.has_run_executor(self.rid))
-        self.refuse_then_resume_budget()
-        self.store.resolve_decision(self.rid, "approve", require_idle_executor=True)
-        self.assertEqual(asyncio.run(self.engine().execute_run(self.rid)), RunStatus.READY_FOR_FINAL_GATE)
-        [retry] = self.payloads(self.rid, "failure_retried")
-        self.assertEqual((retry["source"], retry["task_ids"]), ("human", ["T1"]))
+        self.check_budget_retry("task_ids", "T1", require_idle_executor=True)
 
     def test_two_failures_one_retry_then_refused_after_restart(self):
         tasks = self.plan.milestones[0].tasks
@@ -326,13 +327,7 @@ class EngineTests(_MandatoryStops, _EngineCase):
 
         with patch("vibebaton.gates.run_gate_command", broken):
             self.waiting(self.launch(), "general", "修复额度已用完")
-        self.assertEqual(len(self.cli.prompts), 1)
-        self.refuse_then_resume_budget()
-        self.store.resolve_decision(self.rid, "approve")
-        self.assertEqual(asyncio.run(self.engine().execute_run(self.rid)), RunStatus.READY_FOR_FINAL_GATE)
-        [retry] = self.payloads(self.rid, "failure_retried")
-        self.assertEqual(retry["milestone_ids"], ["M1"])
-        self.assertEqual(retry["source"], "human")
+        self.check_budget_retry("milestone_ids", "M1")
 
     def test_scope_retry_audits_intermediate_commits(self):
         self.plan = pinned_plan()

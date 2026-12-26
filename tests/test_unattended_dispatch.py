@@ -32,6 +32,21 @@ def compete(repo, rid, barrier, key):
         pass
 
 
+def incomplete_review(prompt, verdict):
+    reply = json.loads(fx.pass_review(prompt))
+    reply.update(verdict=verdict, blocking_issues=[dict(
+        file="out/T1.txt", tier="blocking", category="content", line=1,
+        criterion="AC-1", message="Incomplete output", suggested_fix="Finish output",
+        verification="Inspect contents")])
+    return reply
+
+
+def repair_reply(call):
+    return dict(candidate_id=call["candidate_id"], repairs=[dict(
+        id="B001", action="as_suggested", files=["out/T1.txt"],
+        reason="Finish output", verification="Inspect contents")])
+
+
 class DispatchTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         fixture = self.enterContext(LineageFixture())
@@ -46,12 +61,20 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.rfc.write_text("# Feature\n## Verification & Acceptance Criteria\n1. Write output.\n")
         self.config = baton / "baton.toml"
         self.config.write_text(_format_toml_limits(max_invocations=1) + "\n[unattended]\nenabled = true\n")
-        self.store = StateStore(baton / "state.sqlite", workspace=self.repo)
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        self._restart()
         self.plan = _single_task_plan()
         self.calls = []
         self.enterContext(patch("vibebaton.engine.run_provider_cli", self.provider))
         self.enterContext(patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
+
+    def _restart(self):
+        self.store = StateStore(self.repo / ".baton/state.sqlite", workspace=self.repo)
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+
+    def _limited_run(self, invocations, **kwargs):
+        rid = self.engine.create_run(self.rfc, **kwargs)
+        self.store.update_phase_limits(rid, PhaseLimits(invocations, 0, 0, 0))
+        return rid
 
     async def provider(self, provider, *, extra_env, workdir, prompt, **kwargs):
         role = extra_env["VIBEBATON_ROLE"]
@@ -83,8 +106,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         return compute_run_limit_state(self.store.get_events(rid, limit=-1))
 
     async def test_two_processes_one_slot_and_live_executor_exclusion(self):
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         ctx = multiprocessing.get_context("spawn")
         barrier = ctx.Barrier(2)
         workers = [ctx.Process(target=compete, args=(self.repo, rid, barrier, key)) for key in ("left", "right")]
@@ -114,8 +136,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         from dataclasses import replace
         from vibebaton.config import FallbackTarget
 
-        rid = self.engine.create_run(self.rfc, mode="panel")
-        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        rid = self._limited_run(3, mode="panel")
         cfg = self.engine.cfg
         cfg.providers["reserve"] = replace(cfg.providers["fake"], name="reserve")
         cfg.policies.max_quota_sleep_sec = 60
@@ -169,8 +190,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             await self.engine.stop_run_for_replan(rid)
             rid = self.engine.create_run(self.rfc, parent_run_id=rid)
             self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
-            self.store = StateStore(self.store.db_path, workspace=self.repo)
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self._restart()
             self.assertEqual(self.state(rid)["usage"]["invocations"], n)
             self.assertEqual(len(self.calls), n)
 
@@ -229,8 +249,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.events(rid, "task_allocated")), n)
                 self.assertEqual(self.state(rid)["usage"]["invocations"], len(self.calls))
                 self.assertEqual(self.state(rid)["usage"]["reworks"], n - 1)
-                self.store = StateStore(self.store.db_path, workspace=self.repo)
-                self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+                self._restart()
         self.assertIn("task_review", [p["purpose"] for p in self.events(rid, "role_invoked")])
 
     async def test_whitelist_parks_clean_then_mixed_writes_before_self_healing(self):
@@ -289,8 +308,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_paused_failed_gate_preserves_user_changes(self):
         task = self.plan["milestones"][0]["tasks"][0]
         task.update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "raise SystemExit(1)"')
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+        rid = self._limited_run(2)
         self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
         output = Path(self.store.get_task(rid, "T1")["worktree_path"]) / "out/T1.txt"
         output.write_text("user edit")
@@ -386,8 +404,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 1)
                 usage = self.state(rid)["usage"]
                 self.assertEqual((usage["invocations"], usage["reworks"]), (limit, 0))
-                self.store = StateStore(self.store.db_path, workspace=self.repo)
-                self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+                self._restart()
                 self.store.reset_provider_backoff("fake")
             self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
             self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE",
@@ -408,12 +425,23 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self._configure_writer_backup()
         await self._check_cooling_writer("backup")
 
-    def _configure_writer_backup(self):
+    def _configure_writer_backup(self, *, critical=False):
         config = self.config.read_text()
         backup = config[config.index("[providers.fake]"):config.index("[roles.")].replace("providers.fake", "providers.backup")
-        self.config.write_text(config.replace("[roles.bulk_worker]", backup + "[roles.bulk_worker]\n"
-                                              'fallback = [{provider="backup", model="backup-model"}]'))
+        fallback = '\nfallback = [{provider="backup", model="backup-model"}]'
+        config = config.replace("[roles.bulk_worker]", backup + "[roles.bulk_worker]" + fallback)
+        if critical:
+            config = config.replace("[roles.critical_executor]", "[roles.critical_executor]" + fallback)
+        self.config.write_text(config)
         self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+
+    def _authorize_fix_backup(self, role="critical_executor"):
+        from tests.test_repair_routing import entry
+        from vibebaton.review_repair import RepairTarget
+
+        self._configure_writer_backup(critical=role == "critical_executor")
+        target = RepairTarget.from_spec(role, "backup", "backup-model")
+        self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}))
 
     async def _check_cooling_writer(self, expected):
         rid = self.engine.create_run(self.rfc)
@@ -496,12 +524,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 if writes:
                     reply = TaskSequenceTests.review_raw(self, state, "PASS")
                 else:
-                    reply = json.loads(fx.pass_review(kwargs["prompt"]))
                     verdict = "MINOR_FIX" if cooldown == "backup" else "MAJOR_REWORK"
-                    reply.update(verdict=verdict, blocking_issues=[dict(
-                        file="out/T1.txt", tier="blocking", category="content", line=1,
-                        criterion="AC-1", message="Incomplete output", suggested_fix="Finish output",
-                        verification="Inspect contents")])
+                    reply = incomplete_review(kwargs["prompt"], verdict)
             elif call["purpose"] == "task_repair":
                 path = kwargs["workdir"] / "out/T1.txt"
                 if primary_failure and call["attempt"] == 1:
@@ -514,9 +538,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 if cooldown:
                     self.store.reset_provider_backoff("fake")
                 path.write_text("broken" if len(writes) == 1 else "complete")
-                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
-                    id="B001", action="as_suggested", files=["out/T1.txt"],
-                    reason="Finish output", verification="Inspect contents")])
+                reply = repair_reply(call)
             elif call["purpose"] == "milestone_review":
                 reply = json.loads(fx.pass_review(kwargs["prompt"]))
                 reply["issue_checks"] = [dict(id="task/T1/B001", result="resolved", refs=["H1"],
@@ -543,8 +565,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                     self.store.reset_provider_backoff("fake")
             if dirty:
                 path.write_text("user edit")
-            self.store = StateStore(self.store.db_path, workspace=self.repo)
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self._restart()
             self.store.update_phase_limits(rid, PhaseLimits(12, 0, 0, 0))
             result = await self.engine.resume_run(rid)
         if dirty:
@@ -577,16 +598,10 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         async def reject_then_repair(provider, **kwargs):
             call = self.events(rid, "role_invoked")[-1]
             if call["purpose"] == "task_review":
-                reply = json.loads(fx.pass_review(kwargs["prompt"]))
-                reply.update(verdict="MAJOR_REWORK", blocking_issues=[dict(
-                    file="out/T1.txt", tier="blocking", category="content", line=1,
-                    criterion="AC-1", message="Incomplete output", suggested_fix="Finish output",
-                    verification="Inspect contents")])
+                reply = incomplete_review(kwargs["prompt"], "MAJOR_REWORK")
             elif call["purpose"] == "task_repair":
                 (kwargs["workdir"] / "out/T1.txt").write_text("complete")
-                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
-                    id="B001", action="as_suggested", files=["out/T1.txt"],
-                    reason="Finish output", verification="Inspect contents")])
+                reply = repair_reply(call)
             else:
                 return await self.provider(provider, **kwargs)
             return CLIResult("ok", 0, json.dumps(reply), "", 1, [])
@@ -600,8 +615,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.events(rid, "task_escalated"))
 
     async def test_exhausted_daemon_and_approval_cannot_restart(self):
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         args = ["--repo", str(self.repo), "--run-id", rid]
         for _ in range(2):
             daemon = subprocess.run([sys.executable, "-P", "-m", "vibebaton", "daemon", *args], cwd=self.repo,
@@ -640,16 +654,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         await self._milestone_with_backup(auth_failed=True)
 
     async def _milestone_with_backup(self, *, auth_failed=False, charged_error=False):
-        from tests.test_repair_routing import entry
-        from vibebaton.review_repair import RepairTarget
-
-        self._configure_writer_backup()
-        self.config.write_text(self.config.read_text().replace("[roles.critical_executor]",
-            '[roles.critical_executor]\nfallback = [{provider="backup", model="backup-model"}]'))
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-        target = RepairTarget.from_spec("critical_executor", "backup", "backup-model")
-        with patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}):
-            await self._paused_milestone_repair(expected="backup", auth_failed=auth_failed, charged_error=charged_error)
+        self._authorize_fix_backup()
+        await self._paused_milestone_repair(expected="backup", auth_failed=auth_failed, charged_error=charged_error)
 
     async def test_milestone_repair_failed_gate_resumes_after_integration(self):
         await self._paused_milestone_repair(gate=True)
@@ -664,23 +670,20 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'out/T1.txt\').close()"']
         if gate:
             milestone["gate_commands"] = [f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() != \'broken\'"']
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(5 if auth_failed else 4, 0, 0, 0))
+        rid = self._limited_run(5 if auth_failed else 4)
         attempts = []
 
         async def provider(target, **kwargs):
             call = self.events(rid, "role_invoked")[-1]
             if call["purpose"] == "milestone_review":
-                reply = json.loads(fx.pass_review(kwargs["prompt"]))
                 if attempts:
+                    reply = json.loads(fx.pass_review(kwargs["prompt"]))
                     issue = "milestone/M1/B001"
                     reply.update(delta_result="related", issue_checks=[dict(
                         id=issue, result="resolved", refs=["H1"], evidence="Output is complete")],
                         change_checks=[dict(id="H1", issue_ids=[issue], result="related", evidence="Output completed")])
                 else:
-                    reply.update(verdict="MINOR_FIX", blocking_issues=[dict(
-                        file="out/T1.txt", tier="blocking", category="content", line=1, criterion="AC-1",
-                        message="Incomplete output", suggested_fix="Finish output", verification="Inspect contents")])
+                    reply = incomplete_review(kwargs["prompt"], "MINOR_FIX")
             elif call["purpose"] == "milestone_repair":
                 path = kwargs["workdir"] / "out/T1.txt"
                 if auth_failed and call["attempt"] == 1:
@@ -690,9 +693,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                     return self._repair_failure_at_limit(charged_error)
                 self.store.reset_provider_backoff("fake")
                 path.write_text("broken" if gate and len(attempts) == 1 else "complete")
-                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
-                    id="B001", action="as_suggested", files=["out/T1.txt"],
-                    reason="Finish output", verification="Inspect contents")])
+                reply = repair_reply(call)
             else:
                 return await self.provider(target, **kwargs)
             return CLIResult("ok", 0, json.dumps(reply), "", 1, [])
@@ -709,8 +710,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.8)
             if dirty:
                 path.write_text("user edit")
-            self.store = StateStore(self.store.db_path, workspace=self.repo)
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self._restart()
             if auth_failed or expected == "fake":
                 self.store.reset_provider_backoff(expected)
             self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
@@ -752,23 +752,11 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self._authorize_fix_backup()
         await self._cooling_mechanical_fix(expected="backup")
 
-    def _authorize_fix_backup(self):
-        from tests.test_repair_routing import entry
-        from vibebaton.review_repair import RepairTarget
-
-        self._configure_writer_backup()
-        self.config.write_text(self.config.read_text().replace("[roles.critical_executor]",
-            '[roles.critical_executor]\nfallback = [{provider="backup", model="backup-model"}]'))
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-        target = RepairTarget.from_spec("critical_executor", "backup", "backup-model")
-        self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}))
-
     async def _cooling_mechanical_fix(self, *, dirty=False, expected="fake"):
         milestone = self.plan["milestones"][0]
         milestone["tasks"][0]["reviewer_role"] = None
         milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'fixed.txt\').close()"']
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        rid = self._limited_run(3)
         writes = []
 
         async def worker(provider, **kwargs):
@@ -785,8 +773,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.state(rid)["usage"]["invocations"], 3)
             if dirty:
                 path.write_text("user edit")
-            self.store = StateStore(self.store.db_path, workspace=self.repo)
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self._restart()
             if expected == "fake":
                 self.store.reset_provider_backoff("fake")
             self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
@@ -910,8 +897,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             (user_file, _), = attempts
             if dirty:
                 user_file.write_text("user edit")
-            self.store = StateStore(self.store.db_path, workspace=self.repo)
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self._restart()
             if human:
                 self.store.reset_provider_backoff("fake")
             self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
@@ -961,8 +947,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({e["call_id"]: e["executor_id"] for e in self.events(rid, "role_completed")}, owners)
 
     async def test_pause_during_provider_settles_once_and_allows_resume_after_raise(self):
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         entered = asyncio.Event()
 
         async def blocked(*args, **kwargs):
@@ -1074,8 +1059,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.events(rid, "role_completed")), 1)
 
     async def test_pending_last_slot_refunded_to_waiter(self):
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
 
         async def provider(*args, **kwargs):
             if len(self.events(rid, "role_invoked")) == 1:
@@ -1091,16 +1075,25 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
         self.assertEqual(len(self.events(rid, "limit_reached")), 1)
 
-    async def _http_planner(self, rid, provider):
+    def _http_planning_run(self, marked):
+        if not marked:
+            self.config.write_text(_format_toml_limits())
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        rid = self.engine.create_run(self.rfc)
+        self.assertEqual(self.store.unattended_snapshot(rid) is not None, marked)
+        if marked:
+            self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
+        return rid, self.engine.cfg.providers["fake"], "planning" if marked else None
+
+    async def _http_planner(self, rid, provider, model="test"):
         return await self.engine._dispatch_provider(
-            rid, self.engine.cfg, "tactical_planner", provider, "test", "plan", self.repo, "planning", record_role=True,
+            rid, self.engine.cfg, "tactical_planner", provider, model, "plan", self.repo, "planning", record_role=True,
         )
 
     async def test_http_preflight_planning_and_panel_reuse_only_slot(self):
         from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, http_transport, rejected_http
 
-        rid = self.engine.create_run(self.rfc, mode="panel")
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1, mode="panel")
         cfg = self.engine.cfg
         provider = cfg.providers["fake"]
         for scenario in HTTP_LOCAL_ERRORS:
@@ -1124,8 +1117,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         from vibebaton.engine import _ReviewCall
         from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         node = replace(fx.TASK, run_id=rid)
         self.store.register_plan(rid, PlanDAG("1", "small", [
             MilestoneSpec("M1", "Example", tasks=[TaskSpec(node.target_id, "Task")]),
@@ -1164,8 +1156,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         import socket
         import urllib.request as request
 
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         provider = self.engine.cfg.providers["fake"]
         writer, reader = socket.socketpair()
         reader.settimeout(1)
@@ -1203,8 +1194,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         from dataclasses import replace
         from vibebaton import diagnosis, http_provider
 
-        rid = self.engine.create_run(self.rfc)
-        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        rid = self._limited_run(1)
         cfg = self.engine.cfg
         provider = replace(cfg.providers["fake"], type="http", base_url="https://example.invalid/v1")
 
@@ -1268,14 +1258,9 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         await self._repair_with_backup("auth_failed")
 
     async def _repair_with_backup(self, primary_failure=None, *, charged_error=False):
-        from tests.test_repair_routing import entry
-        from vibebaton.review_repair import RepairTarget
-
-        self._configure_writer_backup()
-        target = RepairTarget.from_spec("bulk_worker", "backup", "backup-model")
-        with patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}):
-            await self._paused_repair_gate(dirty=False, cooldown="backup", primary_failure=primary_failure,
-                                           charged_error=charged_error)
+        self._authorize_fix_backup("bulk_worker")
+        await self._paused_repair_gate(dirty=False, cooldown="backup", primary_failure=primary_failure,
+                                       charged_error=charged_error)
 
     @staticmethod
     def _repair_failure_at_limit(charged_error):
@@ -1337,23 +1322,12 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         from tests.test_failure_diagnosis import verdict
         from tests.test_unattended_diagnosis import HTTP_TEXT, http_reply
 
-        if not marked:
-            self.config.write_text(_format_toml_limits())
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-        rid = self.engine.create_run(self.rfc)
-        self.assertEqual(self.store.unattended_snapshot(rid) is not None, marked)
-        if marked:
-            self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
-        cfg = self.engine.cfg
-        provider = cfg.providers["fake"]
-        purpose = "planning" if marked else None
+        rid, provider, purpose = self._http_planning_run(marked)
         for scenario in scenarios:
             with self.subTest(scenario=scenario), http_reply(
                 self, self.store, rid, provider, purpose, scenario, protocol,
             ) as model:
-                result = await self.engine._dispatch_provider(
-                    rid, cfg, "tactical_planner", provider, model, "plan", self.repo, "planning", record_role=True,
-                )
+                result = await self._http_planner(rid, provider, model)
                 self.assertEqual(result.status, "ok" if scenario in HTTP_TEXT else "error")
                 if scenario in HTTP_TEXT:
                     self.assertEqual(result.text, verdict())
@@ -1370,21 +1344,10 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def _failed_http_planning_output(self, operation, *, marked=True):
         from tests.test_unattended_diagnosis import http_output_failure
 
-        if not marked:
-            self.config.write_text(_format_toml_limits())
-            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-        rid = self.engine.create_run(self.rfc)
-        self.assertEqual(self.store.unattended_snapshot(rid) is not None, marked)
-        if marked:
-            self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
-        cfg = self.engine.cfg
-        provider = cfg.providers["fake"]
-        purpose = "planning" if marked else None
+        rid, provider, purpose = self._http_planning_run(marked)
         for cost in ((None, 0, 2.5) if marked else (2.5,)):
             with self.subTest(cost=cost), http_output_failure(self, self.store, rid, provider, purpose, operation, cost):
-                result = await self.engine._dispatch_provider(
-                    rid, cfg, "tactical_planner", provider, "test", "plan", self.repo, "planning", record_role=True,
-                )
+                result = await self._http_planner(rid, provider)
                 self.assertEqual(result.status, "error")
                 self.assertIn("Could not write output file", result.stderr)
 

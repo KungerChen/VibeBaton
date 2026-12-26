@@ -35,22 +35,24 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
         """An early approval and a refusal both lead back to the question. Neither spends a call."""
         store, spent = case.store, len(case.events("role_invoked"))
         seat = case.engine.cfg.roles[role]
-        if unfinished:
+
+        async def refuse_and_resume():
             prior = case.events("waiting_human_decision")[-1]
             answer(store, "reject")
+            self.assertEqual(store.get_run("run")["status"], RunStatus.PAUSED)
             store.resume_run("run")
             await enter()
             again = case.events("waiting_human_decision")[-1]
             self.assertNotEqual(again["decision_id"], prior["decision_id"])
-            self.assertEqual(again.get("reason"), "unfinished_write")
             self.assertEqual(again["candidate_sha"], prior["candidate_sha"])
+            return again
+
+        if unfinished:
+            self.assertEqual((await refuse_and_resume()).get("reason"), "unfinished_write")
         self.assertRegex(answer(store), seat.provider + ":" + seat.model.partition("@")[0]
                          + r" 限流，预计 \d\d-\d\d \d\d:\d\d 恢复。")
         await enter()
-        answer(store, "reject")
-        self.assertEqual(store.get_run("run")["status"], RunStatus.PAUSED)
-        store.resume_run("run")
-        await enter()
+        await refuse_and_resume()
         self.assertEqual(len(case.events("role_invoked")), spent)
         limit_all(case, 0)
         answer(store)

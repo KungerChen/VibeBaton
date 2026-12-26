@@ -33,6 +33,8 @@ def writer(i, purpose="task_execute", **options):
                    artifact_key="T_exec_1", role="worker", provider="p", model="m")
     if purpose.endswith("_repair"):
         payload.update(candidate_id="C", round=1, attempt=1)
+    if purpose == "milestone_repair":
+        payload.update(node_kind="milestone", target_id="M")
     return event(i, "role_invoked", **(payload | options))
 
 
@@ -80,7 +82,7 @@ class ReworkTests(unittest.TestCase):
             event(6, "failure_retried", source="auto_apply", task_ids=["T"]),
             writer(7, cycle=6), writer(8, "task_repair", cycle=6),
             event(9, "failure_retried", source="human", milestone_ids=["M"]),
-            writer(10, "milestone_repair", node_kind="milestone", target_id="M", cycle=9),
+            writer(10, "milestone_repair", cycle=9),
         ]
         for end, expected in ((2, 0), (4, 1), (5, 2), (7, 2), (8, 3), (10, 4)):
             with self.subTest(end=end):
@@ -100,18 +102,16 @@ class ReworkTests(unittest.TestCase):
                                 writer(3, artifact_key="T_exec_1_call_2")]).reworks, 0)
 
     def test_round_zero_is_scope_deferral_only(self):
-        node = dict(node_kind="milestone", target_id="M")
-        first = writer(1, "milestone_repair", round=0, decision_kind="deferral", **node)
-        repair = writer(2, "milestone_repair", **node)
+        first = writer(1, "milestone_repair", round=0, decision_kind="deferral")
+        repair = writer(2, "milestone_repair")
         self.assertEqual(usage([first, repair]).reworks, 1)
-        self.assertEqual(usage([writer(1, "milestone_repair", round=0, **node), repair]).reworks, 1)
-        self.assertEqual(usage([repair, writer(3, "milestone_repair", round=2, **node)]).reworks, 2)
+        self.assertEqual(usage([writer(1, "milestone_repair", round=0), repair]).reworks, 1)
+        self.assertEqual(usage([repair, writer(3, "milestone_repair", round=2)]).reworks, 2)
         self.assertEqual(usage([writer(1), writer(2, "task_repair", round=0)]).reworks, 0)
 
     def test_voided_milestone_write_keeps_charges_and_counts_only_the_human_retry(self):
-        node = dict(node_kind="milestone", target_id="M")
-        draft = writer(1, "milestone_repair", **node)
-        retry = writer(5, "milestone_repair", **node, cycle=4, round=2)
+        draft = writer(1, "milestone_repair")
+        retry = writer(5, "milestone_repair", cycle=4, round=2)
         events = [draft, receipt(draft, status="rate_limited", duration_sec=12, cost_usd=0.25),
                   event(3, "milestone_fix_round_voided", round=1, call_id="c1"),
                   event(4, "failure_retried", source="human", milestone_ids=["M"]),
@@ -122,10 +122,9 @@ class ReworkTests(unittest.TestCase):
         self.assertEqual(lineage_usage([Run(events)], version=1).reworks, 1)
 
     def test_milestone_void_follows_the_logical_write_across_a_refunded_primary(self):
-        node = dict(node_kind="milestone", target_id="M")
-        prior = writer(1, "milestone_repair", **node)
-        heal = writer(3, "milestone_repair", **node, attempt=2, self_heal=True)
-        backup = writer(5, "milestone_repair", **node, attempt=3, provider="backup")
+        prior = writer(1, "milestone_repair")
+        heal = writer(3, "milestone_repair", attempt=2, self_heal=True)
+        backup = writer(5, "milestone_repair", attempt=3, provider="backup")
         events = [prior, receipt(prior, status="ok"), heal, receipt(heal, status="error", failure_kind="startup_error"),
                   backup, receipt(backup, status="ok")]
         self.assertEqual(usage(events).reworks, 2)
@@ -137,7 +136,7 @@ class ReworkTests(unittest.TestCase):
     def test_runs_launched_before_keep_the_count_behind_their_stop_line(self):
         """v1.4.0 发车的运行，停车线按旧算法定，升级后不能突然超线。"""
         marker = launch_snapshot(parse_config_dict({"unattended": {"enabled": True}})).to_dict()
-        repair = writer(3, "milestone_repair", node_kind="milestone", target_id="M")
+        repair = writer(3, "milestone_repair")
         for created, expected in (({"rework_metering": 2}, 1), ({}, 0)):
             events = [event(1, "run_created", repair_contract=1, **created), event(2, "unattended_snapshot", **marker),
                       repair, receipt(repair, status="ok")]

@@ -1258,6 +1258,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         row = self._provider_quota_row(provider)
         return bool(row and row.get("quota_kind") == "billing_exhausted")
 
+    def _provider_ready(self, provider: str, within: float = 0) -> bool:
+        return self.store.get_provider_cooldown(provider) <= within and not self._provider_is_billing_exhausted(provider)
+
     def _record_cooldown(self, run_id: str, limited: ProviderConfig, model: str, result: CLIResult,
                          task_id: str | None = None, milestone_id: str | None = None) -> float:
         wait_sec = self.store.trigger_provider_cooldown(
@@ -1328,7 +1331,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prov = spec.partition(":")[0]
         if prov == current_provider or prov not in cfg.providers:
             return None
-        if self.store.get_provider_cooldown(prov) > 0 or self._provider_is_billing_exhausted(prov):
+        if not self._provider_ready(prov):
             return None
         new_role, new_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
         if new_provider is None:
@@ -1445,8 +1448,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
-            if milestone_wake and (self.store.get_provider_cooldown(active_provider.name) > 0
-                                   or self._provider_is_billing_exhausted(active_provider.name)):
+            if milestone_wake and not self._provider_ready(active_provider.name):
                 milestone_wake(active_provider.name, active_model)
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
@@ -2090,10 +2092,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         eligible = set(select(chain))
         direct_scene = None
         for spec in preferred:
-            if spec not in scenes:
-                scene_fallback(spec, "provider_missing")
-                continue
-            target_role, target_provider = scenes[spec]
+            target_role, target_provider = scenes.get(spec, (None, None))
             if target_provider is None:
                 scene_fallback(spec, "provider_missing")
                 continue
@@ -2177,13 +2176,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
-        def _ready_fallback_available() -> bool:
-            for fb in remaining_fallbacks:
-                if fb.provider not in cfg.providers:
-                    continue
-                if self.store.get_provider_cooldown(fb.provider) <= 0 and not self._provider_is_billing_exhausted(fb.provider):
-                    return True
-            return False
+        def _ready_fallback_available(within: float = 0) -> bool:
+            return any(fb.provider in cfg.providers and self._provider_ready(fb.provider, within)
+                       for fb in remaining_fallbacks)
 
         def _pop_next_fallback(skip_unavailable: bool = False) -> FallbackTarget | None:
             if review_call:
@@ -2201,10 +2196,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 fb = remaining_fallbacks.pop(0)
                 if fb.provider not in cfg.providers:
                     continue
-                if skip_unavailable and (
-                    self.store.get_provider_cooldown(fb.provider) > 0
-                    or self._provider_is_billing_exhausted(fb.provider)
-                ):
+                if skip_unavailable and not self._provider_ready(fb.provider):
                     continue
                 return fb
             return None
@@ -2266,15 +2258,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     scene_writer=direct_scene == (active_provider.name, active_model),
                     **({"milestone_wake": milestone_wake} if milestone_wake else {}),
                 )
-            except _ReviewerUnavailable:
-                alternative = _pop_next_fallback()
-                if alternative is None:
-                    raise
-                active_provider = cfg.providers[alternative.provider]
-                active_model = alternative.model
-                continue
-            except _ProviderQuotaExhausted:
-                if wait_for_review or (not review_call and not self.store.unattended_snapshot(run_id)):
+            except _ProviderQuotaExhausted as exc:
+                if not isinstance(exc, _ReviewerUnavailable) and (
+                    wait_for_review or (not review_call and not self.store.unattended_snapshot(run_id))
+                ):
                     raise
                 alternative = _pop_next_fallback()
                 if alternative is None:
@@ -2369,21 +2356,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     elif wait_sec <= cfg.policies.max_quota_sleep_sec:
                         # Legacy deterministic resets do not consume the wait budget.
                         continue
-                    else:
-                        if not any(
-                            fb.provider in cfg.providers
-                            and not self._provider_is_billing_exhausted(fb.provider)
-                            and self.store.get_provider_cooldown(fb.provider) <= cfg.policies.max_quota_sleep_sec
-                            for fb in remaining_fallbacks
-                        ):
-                            raise _ProviderQuotaExhausted(
-                                actor,
-                                res,
-                                reason=(
-                                    f"cooldown {wait_sec:.0f}s until reset exceeds "
-                                    f"policies.max_quota_sleep_sec ({cfg.policies.max_quota_sleep_sec}s)"
-                                ),
-                            )
+                    elif not _ready_fallback_available(cfg.policies.max_quota_sleep_sec):
+                        raise _ProviderQuotaExhausted(
+                            actor,
+                            res,
+                            reason=(
+                                f"cooldown {wait_sec:.0f}s until reset exceeds "
+                                f"policies.max_quota_sleep_sec ({cfg.policies.max_quota_sleep_sec}s)"
+                            ),
+                        )
                 else:
                     rate_limit_attempts += 1
                     if rate_limit_attempts <= max_rate_limit_waits:
@@ -3179,10 +3160,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         configured = [(name, spec) for name, spec in allowed if name in cfg.providers]
         for index, (name, target_model) in enumerate(configured):
             active = cfg.providers[name]
-            ready_backup = any(
-                self.store.get_provider_cooldown(other) <= 0 and not self._provider_is_billing_exhausted(other)
-                for other, _ in configured[index + 1:]
-            )
+            ready_backup = any(self._provider_ready(other) for other, _ in configured[index + 1:])
             if read_only_flags is not None:
                 # A fallback can be another CLI, so each target gets the flags of its own launcher.
                 flags = read_only_flags if name == provider else read_only_cli_flags(active)
