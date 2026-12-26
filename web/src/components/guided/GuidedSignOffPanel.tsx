@@ -491,10 +491,13 @@ export function useGuidedSignOffView({
   const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
     ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
   const opener = useOpenPath(onOpenPath);
-  const [report, setReport] = useState({ runId, locale, markdown: initialReportMarkdown });
-  const reportMarkdown = report.runId === runId && (!reportFetcher || report.locale === locale) ? report.markdown : null;
-  const [reportLoading, setReportLoading] = useState(Boolean(reportFetcher && initialReportMarkdown === null));
-  const [reportError, setReportError] = useState(false);
+  const [report, setReport] = useState<{ runId: string; locale: Locale; markdown: string | null } | null>(
+    initialReportMarkdown === null ? null : { runId, locale, markdown: initialReportMarkdown },
+  );
+  const currentReport = report?.runId === runId && (!reportFetcher || report.locale === locale) ? report : null;
+  const reportMarkdown = currentReport?.markdown ?? null;
+  const reportLoading = Boolean(reportFetcher && !currentReport);
+  const reportError = currentReport?.markdown === null;
   const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
   const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
   const [receiptRevision, setReceiptRevision] = useState(0);
@@ -815,31 +818,21 @@ export function useGuidedSignOffView({
     notifyLandingData();
   }, [runId, loaded, lineageError, evidenceState, suppliedLineage]);
 
-  // Hosts pass an inline fetcher; reload only when the run or language changes, not on every host render.
+  // Reload the report alongside the evidence. A failed gate can leave the run status unchanged.
   const reportFetcherRef = useRef(reportFetcher);
   reportFetcherRef.current = reportFetcher;
   const hasReportFetcher = Boolean(reportFetcher);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fetchReport = reportFetcherRef.current;
     if (!fetchReport) return;
     let active = true;
-    setReportLoading(true);
-    setReportError(false);
-    fetchReport(runId, locale)
-      .then((markdown) => {
-        if (!active) return;
-        setReport({ runId, locale, markdown });
-      })
-      .catch(() => {
-        if (!active) return;
-        setReport({ runId, locale, markdown: null });
-        setReportError(true);
-      })
-      .finally(() => {
-        if (active) setReportLoading(false);
-      });
+    setReport(null);
+    fetchReport(runId, locale).then(
+      markdown => { if (active) setReport({ runId, locale, markdown }); },
+      () => { if (active) setReport({ runId, locale, markdown: null }); },
+    );
     return () => { active = false; };
-  }, [runId, locale, hasReportFetcher]);
+  }, [runId, locale, hasReportFetcher, receiptStatus, receiptRevision]);
 
   // Hosts may pass a new loader on every render; read it through a ref.
   const approvalLoaderRef = useRef(approvalLoader);

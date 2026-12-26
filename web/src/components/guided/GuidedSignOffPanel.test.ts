@@ -1465,6 +1465,27 @@ describe('page structure and detail panel', () => {
     }
   });
 
+  test.each(['completed', 'failed', 'late'])('refreshes the report once after a gate result (%s)', async mode => {
+    const first = deferred<string>();
+    const fresh = deferred<string>();
+    if (mode !== 'late') first.resolve('Before approval');
+    const reportFetcher = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(fresh.promise);
+    const finalizer = vi.fn().mockResolvedValue(approval(true));
+    if (mode === 'failed') finalizer.mockRejectedValue(new ApiError(409, 'Failed', { code: 'GATE_FAILED', gates: [gate] }));
+    const { press, container, render, dialogs, open } = await mountPage({ reportFetcher, finalizer });
+    await press(container.find('button', el => el.textContent === approveMain)!);
+    expect(finalizer).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain(en.signOff.battleReportLoading);
+    expect(container.querySelectorAll('[data-detail="report"]')[0].find('button')?.hasAttribute('disabled')).toBe(true);
+    const runStatus = mode === 'failed' ? 'READY_FOR_FINAL_GATE' : 'COMPLETED';
+    await render(createElement(GuidedSignOffPanel, defaultProps({ ...full, finalizer, reportFetcher, runStatus })));
+    await act(async () => fresh.resolve('After approval'));
+    await open('report');
+    await act(async () => first.resolve('Before approval'));
+    expect(dialogs()[0].textContent).toContain('After approval');
+    expect(reportFetcher.mock.calls).toEqual([['run-42', 'en'], ['run-42', 'en']]);
+  });
+
   test('the panel copies the report and says so', async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
