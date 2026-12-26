@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
 
-from . import diagnosis, git_ops
+from . import diagnosis, git_ops, review_repair as rr
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
@@ -177,6 +177,34 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     ).returncode == 0
 
 
+def _integrated_base(repo: Path, branch: str, state: rr.NodeState, events: list[dict]) -> str:
+    """Git may already hold the repair while the ledger still names its input."""
+    if not state.merge_intent and not rr.registered_dispatch(state):
+        return state.candidate.candidate_sha
+    for event in reversed(events):
+        if event["id"] <= state.cycle:
+            break
+        if event["milestone_id"] != state.node.target_id or event["task_id"]:
+            continue
+        if event["kind"] == "repair_round_registered":
+            break
+        if event["kind"] != "merge_intent":
+            continue
+        data = _payload(event)
+        if data.get("path") != rr.MergePath.INTERNAL or data.get("target_ref") != branch:
+            continue
+        raw = data["candidate"]
+        source = rr.Candidate(**{**raw, "node": NodeKey(**raw["node"])})
+        intent = rr.MergeIntent(**{**data, "candidate": source, "path": rr.MergePath.INTERNAL})
+        if source.node != state.node or source.cycle != state.cycle or git_ops.merge_pending(repo, intent):
+            continue
+        # Later commits are still the owner's to hand back, never part of the automatic integration.
+        proof = git_ops.read_merge_facts(repo, intent, allow_descendant=True)
+        if proof and _is_ancestor(repo, state.candidate.candidate_sha, proof.result_sha):
+            return proof.result_sha
+    return state.candidate.candidate_sha
+
+
 def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str) -> dict[str, Any] | None:
     """Read the first failed milestone's handoff status without preparing or pruning it."""
     run = _read_run(store, run_id)
@@ -213,6 +241,14 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     )
     is_descendant = dev_sha is None or _is_ancestor(repo, dev_sha, head_sha)
     valid_base = is_descendant and branch_checked_out
+    if valid_base and head_sha != baseline_sha:
+        # Older versions recorded the repair input when integration was interrupted.
+        state = store.get_repair_state(NodeKey(run["id"], "milestone", milestone_id))
+        if state and baseline_sha == state.candidate.candidate_sha:
+            try:
+                baseline_sha = _integrated_base(repo, branch_ref, state, events)
+            except git_ops.GitError:
+                valid_base = False
     ahead_commits = 0
     if head_sha != baseline_sha and valid_base:
         if _is_ancestor(repo, baseline_sha, head_sha):
@@ -299,8 +335,9 @@ def prepare_takeover_worktree(
         if needs_checkout or prepared is None:
             # A commit made here that a retry could not take in still belongs to this hand-back.
             state = store._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
-            if state and _is_ancestor(repo, state.candidate.candidate_sha, head_sha):
-                head_sha = state.candidate.candidate_sha
+            if (state and state.candidate.candidate_sha != head_sha
+                    and _is_ancestor(repo, state.candidate.candidate_sha, head_sha)):
+                head_sha = _integrated_base(repo, branch_ref, state, events)
             store._log_event_in_conn(
                 conn, run_id, "handoff_worktree_prepared", actor=actor, milestone_id=milestone_id,
                 message=f"Prepared takeover worktree for {milestone_id} at {wt_path}",

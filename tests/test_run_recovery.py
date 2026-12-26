@@ -645,6 +645,31 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((done.repairs_used, loop.case.engine._milestone_limit(done)), (0, 1))
                 self.assertFalse(done.unresolved)
 
+    async def test_takeover_counts_only_commits_after_an_interrupted_integration(self):
+        for stop in ("ledger", "gates"):
+            with self.subTest(stop=stop):
+                if stop == "ledger":
+                    loop = self.milestone("bad")
+                    with patch.object(self.store, "finish_internal_merge", side_effect=Crash()), self.assertRaises(Crash):
+                        await loop.execute()
+                    self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                else:
+                    loop = await self.die_in_the_gate_after_a_repair("fixed preset")
+                self.store.update_run_status("run", RunStatus.FAILED)
+                args = (self.store, loop.case.repo, loop.case.engine.cfg, "run")
+                base = loop.git("rev-parse", "ms")
+                first = handoff.prepare_takeover_worktree(*args)
+                self.assertEqual(loop.case.events("handoff_worktree_prepared")[-1]["baseline_sha"], base)
+                self.assertEqual((first["baseline_sha"], first["ahead_commits"], first["can_return"]), (base, 0, False))
+                root = Path(first["worktree_path"])
+                (root / FILE).write_text("by owner\n")
+                loop.git("-C", str(root), "commit", "-qam", "manual")
+                self.store.retry_failed_run("run", before_retry=lambda: handoff.cleanup_takeover_worktrees(*args))
+                self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                self.store.update_run_status("run", RunStatus.FAILED)
+                again = handoff.prepare_takeover_worktree(*args)
+                self.assertEqual((again["baseline_sha"], again["ahead_commits"], again["can_return"]), (base, 1, True))
+
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):
             with self.subTest(initial=initial):
