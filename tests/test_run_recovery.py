@@ -16,6 +16,7 @@ from tests.test_repair_scope import FILE
 from tests.test_review_separation_engine import freeze
 from vibebaton import git_ops, handoff
 from vibebaton.cli_runner import CLIResult
+from vibebaton.db import DecisionConflictError
 from vibebaton.quota_parser import parse_quota_signal
 from vibebaton.review_repair import registered_dispatch
 from vibebaton.schemas import RunLimitPause, RunStatus, TaskStatus
@@ -160,6 +161,11 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         fx = self.task(command=False)
         state = await fx.scheduled([fx.loop.right, lambda *_: CLIResult("auth_failed", 1, "", "login", 0, [])], False)
         answer(fx.store, "reject")
+        before = fx.store.get_events("run", limit=-1)
+        with self.assertRaises(DecisionConflictError):
+            fx.store.record_human_decision("run", "approve", require_single=True, preserve_pause=True)
+        self.assertEqual(fx.store.get_events("run", limit=-1), before)
+        self.assertEqual(fx.store.get_task("run", "T1")["status"], TaskStatus.WAITING_HUMAN)
         fx.store.resume_run("run")
         await fx.scheduled([], False)
         old, new = fx.case.events("waiting_human_decision")

@@ -2270,50 +2270,59 @@ class StateStore:
                              verified_review: NodeState | None = None) -> str | None:
         """Re-ask only the last declined decision in this node's current cycle."""
         with self._write_transaction() as conn:
-            opening = conn.execute(
-                "SELECT id,message,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS ? "
-                "AND kind='waiting_human_decision' ORDER BY id DESC LIMIT 1", (run_id, milestone_id, task_id)).fetchone()
-            if not opening or self._repair_contract(conn, run_id) != Contract.V1:
+            prior = self._declined_wait(conn, run_id, milestone_id, task_id, verified_review)
+            if not prior:
                 return None
-            prior = json.loads(opening["payload_json"])
-            reason = prior.get("reason")
-            if prior.get("decision_kind") != "general" or not prior.get("decision_id"):
-                return None
-            if verified_review is not None:
-                if task_id or reason != rs.ERROR_UNSATISFIABLE:
-                    return None
-            elif (reason not in ("auth_expired", "budget_exhausted", "unfinished_write")
-                    or (reason == "budget_exhausted" and not read_snapshot(conn, run_id))):
-                return None
-            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
-            answer_kind = "review_separation_resolved" if verified_review else "human_decision"
-            since = [dict(row) for row in conn.execute(
-                "SELECT id,kind,payload_json FROM events WHERE run_id=? AND id>? "
-                "AND kind IN (?, 'failure_retried') ORDER BY id", (run_id, opening["id"], answer_kind))]
-            answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == answer_kind)
-            answer = next((a for a in answers if a.get("decision_id") == prior["decision_id"]), None)
-            if node_cycle(since, node) or not answer or answer.get("decision") not in ("reject", "revise"):
-                return None
-            if verified_review is not None:
-                # Abort ended the run but left this review pending. A normal retry must not spend another round.
-                if (answer.get("separation_action") != "abort" or answer.get("candidate_sha") != prior["candidate_sha"]
-                        or not any(row["kind"] == "failure_retried" for row in since)
-                        or self._repair_state(conn, node) != verified_review
-                        or not self._matches_review_wait(conn, verified_review, answer)):
-                    return None
-            if reason == "auth_expired":
-                state = self._repair_state(conn, node)
-                auth = state and state.approval
-                if (not auth or auth.purpose != ApprovalPurpose.REVIEW_AUTH or auth.revision != state.revision
-                        or auth.decision_id != prior["decision_id"] or auth.candidate != state.candidate
-                        or auth.candidate.candidate_sha != prior.get("candidate_sha")
-                        or self._cycle_superseded(conn, state.candidate) or not state.pending or state.pending.kind != "review"
-                        or prior.get("review_id") != state.pending.request.review_id):
-                    return None
             self._open_decision_in_conn(
                 conn, run_id, "general", milestone_id, task_id, prior["candidate_sha"],
-                prompt=opening["message"], reason=reason, details=prior)
-            return opening["message"]
+                prompt=prior["prompt"], reason=prior["reason"], details=prior)
+            return prior["prompt"]
+
+    def _declined_wait(
+        self, conn: sqlite3.Connection, run_id: str, milestone_id: str, task_id: str | None,
+        verified_review: NodeState | None = None,
+    ) -> dict[str, Any] | None:
+        opening = conn.execute(
+            "SELECT id,message,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS ? "
+            "AND kind='waiting_human_decision' ORDER BY id DESC LIMIT 1", (run_id, milestone_id, task_id)).fetchone()
+        if not opening or self._repair_contract(conn, run_id) != Contract.V1:
+            return None
+        prior = json.loads(opening["payload_json"])
+        reason = prior.get("reason")
+        if prior.get("decision_kind") != "general" or not prior.get("decision_id"):
+            return None
+        if verified_review is not None:
+            if task_id or reason != rs.ERROR_UNSATISFIABLE:
+                return None
+        elif (reason not in ("auth_expired", "budget_exhausted", "unfinished_write")
+                or (reason == "budget_exhausted" and not read_snapshot(conn, run_id))):
+            return None
+        node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+        answer_kind = "review_separation_resolved" if verified_review else "human_decision"
+        since = [dict(row) for row in conn.execute(
+            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND id>? "
+            "AND kind IN (?, 'failure_retried') ORDER BY id", (run_id, opening["id"], answer_kind))]
+        answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == answer_kind)
+        answer = next((a for a in answers if a.get("decision_id") == prior["decision_id"]), None)
+        if node_cycle(since, node) or not answer or answer.get("decision") not in ("reject", "revise"):
+            return None
+        if verified_review is not None:
+            # Abort ended the run but left this review pending. A normal retry must not spend another round.
+            if (answer.get("separation_action") != "abort" or answer.get("candidate_sha") != prior["candidate_sha"]
+                    or not any(row["kind"] == "failure_retried" for row in since)
+                    or self._repair_state(conn, node) != verified_review
+                    or not self._matches_review_wait(conn, verified_review, answer)):
+                return None
+        if reason == "auth_expired":
+            state = self._repair_state(conn, node)
+            auth = state and state.approval
+            if (not auth or auth.purpose != ApprovalPurpose.REVIEW_AUTH or auth.revision != state.revision
+                    or auth.decision_id != prior["decision_id"] or auth.candidate != state.candidate
+                    or auth.candidate.candidate_sha != prior.get("candidate_sha")
+                    or self._cycle_superseded(conn, state.candidate) or not state.pending or state.pending.kind != "review"
+                    or prior.get("review_id") != state.pending.request.review_id):
+                return None
+        return {**prior, "prompt": opening["message"]}
 
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
@@ -5057,16 +5066,23 @@ class StateStore:
             ):
                 raise ValueError("Milestone signoff requires a run-level decision")
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
-            if (require_single and decision == "approve" and not selected and not signoff
-                    and (task_id is not None or current["status"] != RunStatus.WAITING_HUMAN)
-                    and not self._has_waiting_tasks(conn, run_id, task_id)):
-                # A run-level approval cannot settle a phase limit or create a new answer.
-                if (task_id is None and current["status"] == RunStatus.PAUSED
-                        and self._phase_state(conn, run_id).get("limit_pause")):
-                    return dict(run_status=current["status"], remaining_open_decisions=0, should_start_daemon=False)
-                raise DecisionConflictError(
-                    f"Run {run_id} has no matching pending approval",
-                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
+            if require_single and decision == "approve" and not selected and not signoff:
+                waiting = conn.execute(
+                    "SELECT milestone_id,id FROM tasks WHERE run_id=? AND status=? AND (? IS NULL OR id=?)",
+                    (run_id, TaskStatus.WAITING_HUMAN, task_id, task_id)).fetchall()
+                # A declined request needs its original candidate and a new decision on resume.
+                if any(self._declined_wait(conn, run_id, row["milestone_id"], row["id"]) for row in waiting):
+                    raise DecisionConflictError(
+                        "The previous decision was declined. Resume the run to reopen it.",
+                        self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
+                if not waiting and (task_id is not None or current["status"] != RunStatus.WAITING_HUMAN):
+                    # A run-level approval cannot settle a phase limit or create a new answer.
+                    if (task_id is None and current["status"] == RunStatus.PAUSED
+                            and self._phase_state(conn, run_id).get("limit_pause")):
+                        return dict(run_status=current["status"], remaining_open_decisions=0, should_start_daemon=False)
+                    raise DecisionConflictError(
+                        f"Run {run_id} has no matching pending approval",
+                        self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             if require_single and len(selected) > 1:
                 asked = self._waiting_payloads_in_conn(conn, run_id)
                 listed = "; ".join(

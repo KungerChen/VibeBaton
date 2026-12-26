@@ -12,6 +12,7 @@ from tests.test_failure_actions import PinnedKeysCase, pinned_plan, verdict
 from tests.test_unattended_diagnosis import _DiagnosisCase
 from vibebaton import diagnosis, web_server
 from vibebaton.cli_runner import CLIResult
+from vibebaton.db import DecisionConflictError
 from vibebaton.gates import GateCommandResult, run_gate_command as REAL_GATE
 from vibebaton.git_ops import MergeConflictError, _run_git, resolve_ref_sha
 from vibebaton.schemas import RunStatus, SchemaValidationError
@@ -230,6 +231,9 @@ class EngineTests(_MandatoryStops, _EngineCase):
         self.assertEqual(len(self.cli.prompts), 1)
         spent = len(self.calls)
         self.store.resolve_decision(self.rid, "reject", require_idle_executor=True)
+        with self.assertRaises(DecisionConflictError):
+            self.store.record_human_decision(self.rid, "approve", require_single=True, preserve_pause=True,
+                                             idempotency_key="outdated")
         self.waiting(asyncio.run(self.engine().resume_run(self.rid)), "general", "修复额度已用完")
         old, new = self.payloads(self.rid, "waiting_human_decision")
         self.assertNotEqual(old["decision_id"], new["decision_id"])

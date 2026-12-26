@@ -11,6 +11,7 @@ from tests import test_repair_review as reviews, test_run_recovery as recovery
 from tests.test_repair_scope import FILE
 from tests.test_run_recovery import answer
 from vibebaton.cli_runner import CLIResult
+from vibebaton.db import DecisionConflictError
 from vibebaton.schemas import RunStatus
 
 LIMITED = CLIResult("rate_limited", 1, "", "usage limit reached", 0, [], retry_after_sec=90_000)
@@ -40,6 +41,10 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
             prior = case.events("waiting_human_decision")[-1]
             answer(store, "reject")
             self.assertEqual(store.get_run("run")["status"], RunStatus.PAUSED)
+            if prior.get("reason") == "unfinished_write" and prior["task_id"]:
+                with self.assertRaises(DecisionConflictError):
+                    store.record_human_decision("run", "approve", task_id=prior["task_id"], require_single=True,
+                                                preserve_pause=True)
             store.resume_run("run")
             await enter()
             again = case.events("waiting_human_decision")[-1]
