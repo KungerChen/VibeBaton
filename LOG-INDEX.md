@@ -602,3 +602,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-051228-audit-limits | 2026-12-26 | 多 Agent 对抗审查首轮，修复达到模型分钟上限仍继续派发 | [LOG.md](LOG.md#20261226-051228-audit-limits) | 68c6f897，已自测，待用户验收
 20261226-051407-audit-decisions-drafts | 2026-12-26 | 修复并发中止、接管预览、草稿归属、迟到请求和部分修改批注 | [LOG.md](LOG.md#20261226-051407-audit-decisions-drafts) | 522beb74，已自测，待用户验收
 20261226-052547-audit-integration | 2026-12-26 | 合并中断恢复、冷却让锁、拒绝后重询、蓝图工作区与同名节点清单 | [LOG.md](LOG.md#20261226-052547-audit-integration) | f5fe0061，已自测，待用户验收
+20261226-053447-audit-handoff-session | 2026-12-26 | 接管误清理、审批恢复、跨页重置保护和 Windows 读取阻塞 | [LOG.md](LOG.md#20261226-053447-audit-handoff-session) | a11d5fdf，已自测，待用户验收
+20261226-054247-audit-lessons | 2026-12-26 | 补充 Git 管道、接管目录归属和跨页重置的验证经验 | [LOG.md](LOG.md#20261226-054247-audit-lessons) | 已自测，待用户验收

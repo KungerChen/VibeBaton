@@ -101,6 +101,11 @@
 <!-- lesson: GIT-004 | dev 与 main 起点不同造成假冲突 | merge 冲突 合并 分支 双亲 -->
 - **`dev` 与 `main` 起点不同时不要直接 merge（`20261208-100000-p16-final-gate-merge`）**：Phase 16 的 `dev` 从上一期终审点起步，而 `main` 上那一期的合入提交不以 `dev` 为父，直接合并出现大量假冲突，同一功能（`open_view`、跳转倒计时）还在两边各实现了一份。解法：核对两树相同后，把 `dev` 的增量用 `git apply -3` 应用到 `main`，再用 `git commit-tree -p dev -p main` 补上双亲并更新 `dev`。发车前先让 `dev` 对齐 `main` 可以避免。
 
+<!-- lesson: GIT-005 | 重复停止运行时原接管路径可能已经另作他用 | stop_and_replan detached 误删 接管目录 分支 | src/vibebaton/handoff.py, tests/test_handoff_and_retry_model_engine.py | GIT-003 -->
+- 停止运行并清理接管目录后，再次收到停止请求时，原路径可能已有新的未提交文件。即使路径和分支同名，也可能是后来建立的工作树。
+- 预检全组接管目录的运行标记和当前分支，在 Git 卸载前再次核实分支。不再属于原运行的目录应保留并记警告。
+- Windows 临时仓库覆盖切分支、分离 HEAD 和新工作树复用旧路径，另测原属接管目录的清理。见[接管回归](../LOG.md#20261226-053447-audit-handoff-session)。
+
 ### 6. 命令行调外部模型做只读评审
 <!-- lesson: CLI-001 | 旧版 Codex 过滤可用模型 | model_not_in_accessible_catalog 缓存 升级 tar -->
 - **`codex` 旧版拿不到新模型（`20261212-214420-assistant-council`）**：`codex exec -m gpt-6.3-astra` 报 `model_not_in_accessible_catalog`，起初误判成账号没有权限。根因是 PATH 上的 CLI 版本太旧，服务端按客户端版本过滤模型目录；模型清单缓存会被不同版本的客户端轮流覆盖，不能当证据。升级后正常。`codex update` 要从 PowerShell 跑，Git Bash 里会用到 Git 自带的 `tar`，把盘符当成远程主机而解包失败。
@@ -175,6 +180,11 @@
 <!-- lesson: WIN-015 | Windows mkdtemp 剥离继承 ACL 导致沙箱审校拒绝访问 | mkdtemp ACL NTFS 沙箱 Permission denied review_parts | src/vibebaton/review_parts.py, tests/test_review_parts.py -->
 - Windows 上 Python 3.12+ 的 `tempfile.mkdtemp` 会以 `0o700` 创建受保护 DACL，剥离父目录继承的 NTFS ACE（包括 `CodexSandboxUsers`），导致只读沙箱审校进程读取 `manifest.json` 时报 `Permission denied`。
 - 凡需由受限沙箱子进程读取的运行期子目录，在 Windows 上改用 `secrets.token_hex` + `Path.mkdir(exist_ok=False)` 原子创建以继承父目录现有 ACL（不得弱化权限或调用 `icacls /grant`），POSIX 仍保留 `tempfile.mkdtemp`。见[Windows ACL 修复记录](../LOG.md#20261220-180000-fix-review-parts-win-acl)。
+
+<!-- lesson: WIN-016 | Git 继承宿主正在读取的标准输入后挂起 | stdin PIPE Windows ls-files Git 卡住 管道 | src/vibebaton/git_ops.py, tests/test_win32_no_window.py | WIN-004 -->
+- Node 通过管道启动 Python，宿主用标准输入等退出信号时，Git for Windows 连 `ls-files -z` 和 `rev-parse` 都可能要等管道关闭才返回。
+- 无输入的非交互调用显式使用 `stdin=DEVNULL`。需要经标准输入提交路径或引用的调用继续传入原始字节。
+- 保持宿主管道开启复测，普通与字节查询均在 0.05 秒内返回，显式传路径的暂存也通过。见[浏览器与管道实测](../LOG.md#20261226-053447-audit-handoff-session)。
 
 ---
 
@@ -348,6 +358,11 @@
 - **实时推送测试连续两次在清理 SQLite 文件时报 `WinError 32`。** 在 `_write_sse` 入口统计连接，发现发送首帧时仍占着一个数据库连接。
   `_stream_changed` 用短连接检查变化，读完即关闭，再发送事件或等待。首帧写出时的连接数从 1 降到 0，4 项推送测试通过。
   见 [`test_web_server.py`](../tests/test_web_server.py) 的 `test_stream_releases_database_before_writing_or_waiting` 和[合入复验](../LOG.md#20261211-201449-audit-integration)。
+
+<!-- lesson: DATA-005 | 旧请求可能覆盖同一工作区的新蓝图 | 草稿 重放 重置 重新开始 多标签页 launch_request_id | src/vibebaton/web_server.py, tests/test_guided_session_api.py, web/src/components/guided/GuidedBrainstormStep.tsx -->
+- 旧发车请求重放时，新输入可能还没有请求编号。两个页面也可能指向同一工作区和同一父运行，却看到不同版本的草稿。
+- 重放只回填空白会话或同一请求。重置可见对话时，在同一把锁内比较工作区、父运行和确认时的草稿，内容已变化就保留新稿并提示刷新。
+- 交叉验证未发送输入、在线草稿、对话消息和粘贴文本，并保留正常重放、重置及重启后的恢复用例。见[蓝图实测](../LOG.md#20261226-053447-audit-handoff-session)。
 
 ---
 
