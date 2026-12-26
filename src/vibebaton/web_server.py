@@ -2893,15 +2893,12 @@ def _auth_approval_target(
 
 
 def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
-    run = store.get_run(run_id) if run_id else None
-    if run is None:
+    data = store.get_run_snapshot_data(run_id) if run_id else None
+    if data is None:
         return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
                 "approval_policy": None, "open_decisions": []}
-    # Reuse the same history for the response and its telemetry.
-    events = store.get_events(run["id"], limit=-1)
-    milestones = store.get_milestones(run["id"])
-    tasks = store.get_tasks(run["id"])
-    approval = _run_approval_state(store, store.get_decision_state(run["id"]))
+    run, events, milestones, tasks = data["run"], data["events"], data["milestones"], data["tasks"]
+    approval = _run_approval_state(store, data["decision_state"])
     telemetry = compute_run_telemetry(
         store, run["id"], run=run, milestones=milestones, tasks=tasks, events=events,
     )
@@ -2910,7 +2907,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
         "milestones": milestones,
         "tasks": tasks,
         "events": events,
-        "quotas": store.get_all_quotas(),
+        "quotas": data["quotas"],
         "telemetry": telemetry,
         **web_unattended.checklist(store, run, events, approval["open_decisions"], telemetry),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
@@ -6292,6 +6289,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         run_ids = [str(run["id"]) for run in raw_runs]
         progress = store.get_run_progress_counts(run_ids)
         decision_states = store.get_decision_states(run_ids)
+        last_activities = store.get_last_activity_timestamps([
+            r for r in raw_runs if r.get("finished_at") is None and r.get("status") not in ("RUNNING", "PLANNING")
+        ])
         items: list[dict[str, Any]] = []
         for run in raw_runs:
             rid = str(run["id"])
@@ -6310,7 +6310,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "base_ref": run.get("base_ref"),
                     "start_sha": run.get("start_sha"),
                     "result_sha": run.get("result_sha"),
-                    "elapsed_sec": run_elapsed_sec(store, run),
+                    "elapsed_sec": run_elapsed_sec(store, run, last_activity_ts=last_activities.get(rid)),
                     "passed_tasks": counts["tasks_passed"],
                     "total_tasks": counts["tasks_total"],
                     "passed_milestones": counts["milestones_passed"],
@@ -6358,14 +6358,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_relay_timeline(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
         _require_run(store, run_id)
-        events = store.get_events(run_id, limit=-1)
+        events = store.get_events_by_kinds(run_id, ("role_invoked", "role_completed"))
         self._send_json(200, evidence.derive_relay_timeline(events, run_id=run_id))
 
     def _get_run_artifact(self, workspace: _RunReadWorkspace, run_id: str, artifact_key: str) -> None:
         store = workspace.store
         run = _require_run(store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
-        artifact = evidence.read_artifact(run_dir, store.get_events(run_id, limit=-1), artifact_key)
+        artifact = evidence.read_artifact(run_dir, store.get_events_by_kinds(run_id, ("role_invoked",)), artifact_key)
         if artifact is None:
             self._send_json(404, {"error": f"Run {run_id!r} recorded no artifact {artifact_key!r}"})
             return
@@ -6524,10 +6524,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         store = workspace.store
         run = _require_run(store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
-        self._send_json(
-            200,
-            {"run_id": run_id, **evidence.read_panel_trace(run_dir, store.get_events(run_id, limit=-1))},
-        )
+        events = store.get_events_by_kinds(run_id, tuple(evidence._PANEL_EVENT_KINDS))
+        self._send_json(200, {"run_id": run_id, **evidence.read_panel_trace(run_dir, events)})
 
     def _get_run_rfc(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         run = _require_run(workspace.store, run_id)

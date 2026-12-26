@@ -116,6 +116,17 @@ def outlier(server, rid: str) -> dict:
         return result
 
 
+_CHECKLIST_ANCESTOR_KINDS = (
+    "unattended_abnormal",
+    "task_scope_extended",
+    "failure_retried",
+    "auto_approved",
+    "auto_retry_audit",
+    "role_invoked",
+    "role_completed",
+)
+
+
 def checklist(store, run, events, decisions, telemetry) -> dict:
     if not any(e["kind"] == SNAPSHOT_EVENT for e in events):
         return {}
@@ -124,7 +135,7 @@ def checklist(store, run, events, decisions, telemetry) -> dict:
                   unresolved=[d.get("reason") or d["decision_kind"] for d in decisions])
     for row in store.get_run_lineage_chain(run["id"]):
         current = row["id"] == run["id"]
-        history = events if current else store.get_events(row["id"], limit=-1)
+        history = events if current else store.get_events_by_kinds(row["id"], _CHECKLIST_ANCESTOR_KINDS)
         scopes, active, models = {}, {}, {}
         for event in history:
             kind, p = event["kind"], web._json_object(event["payload_json"])

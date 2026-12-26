@@ -2784,6 +2784,40 @@ class StateStore:
             row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
 
+    def get_run_snapshot_data(self, run_id: str, *, recover_stale: bool = True) -> dict[str, Any] | None:
+        """Read run, events, milestones, tasks, decision state, and quotas in one atomic snapshot."""
+        with self._connect() as conn:
+            if recover_stale:
+                self._reap_stale_locks_safely(conn)
+                conn.commit()
+            conn.execute("BEGIN")
+            row = self._find_run_row(conn, run_id)
+            if row is None:
+                return None
+            events = [dict(r) for r in conn.execute(
+                "SELECT * FROM events WHERE run_id = ? ORDER BY id ASC", (run_id,)
+            ).fetchall()]
+            milestones = [dict(r) for r in conn.execute(
+                "SELECT * FROM milestones WHERE run_id = ? ORDER BY idx ASC", (run_id,)
+            ).fetchall()]
+            tasks = [dict(r) for r in conn.execute(
+                "SELECT * FROM tasks WHERE run_id = ? ORDER BY created_at ASC, id ASC", (run_id,)
+            ).fetchall()]
+            decision_state = self._decision_state(
+                row,
+                self._latest_approval_policy_in_conn(conn, run_id),
+                self._list_open_decisions_in_conn(conn, run_id),
+            )
+            quotas = self._get_all_quotas_in_conn(conn)
+            return {
+                "run": dict(row),
+                "events": events,
+                "milestones": milestones,
+                "tasks": tasks,
+                "decision_state": decision_state,
+                "quotas": quotas,
+            }
+
     def failure_snapshot(self, run_id: str) -> FailureSnapshot:
         """Read one failure epoch and release SQLite before inspecting artifacts or building prompts."""
         with self._connect() as conn:
@@ -3095,6 +3129,48 @@ class StateStore:
                     break
                 updated_at = _parse_previous_updated_at(event["payload_json"]) or created_at
         return max(updated_at, latest)
+
+    def get_last_activity_timestamps(self, runs: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+        """Return the last non-visibility activity timestamp for multiple runs in one connection."""
+        by_id: dict[str, Mapping[str, Any]] = {}
+        for run in runs:
+            by_id.setdefault(str(run["id"]), run)
+        if not by_id:
+            return {}
+        unique_ids = tuple(by_id.keys())
+        placeholders = ", ".join("?" for _ in unique_ids)
+        latest_by_run: dict[str, tuple[float | None, int | None]] = {}
+        vis_by_run: dict[str, list[sqlite3.Row]] = {}
+        with self._connect() as conn:
+            for row in conn.execute(
+                f"SELECT run_id, MAX(created_at) AS max_ts, MAX(id) AS max_id FROM events "
+                f"WHERE run_id IN ({placeholders}) AND kind NOT IN ('run_archived', 'run_unarchived') "
+                "GROUP BY run_id",
+                unique_ids,
+            ):
+                latest_by_run[str(row["run_id"])] = (
+                    float(row["max_ts"]) if row["max_ts"] is not None else None,
+                    int(row["max_id"]) if row["max_id"] is not None else None,
+                )
+            for row in conn.execute(
+                f"SELECT run_id, id, created_at, payload_json FROM events "
+                f"WHERE run_id IN ({placeholders}) AND kind IN ('run_archived', 'run_unarchived') "
+                "ORDER BY run_id, id DESC",
+                unique_ids,
+            ):
+                vis_by_run.setdefault(str(row["run_id"]), []).append(row)
+        result: dict[str, float] = {}
+        for rid, run in by_id.items():
+            created_at = float(run["created_at"])
+            updated_at = float(run.get("updated_at") or created_at)
+            max_ts, max_id = latest_by_run.get(rid, (None, None))
+            latest = max_ts if max_ts is not None else created_at
+            for event in vis_by_run.get(rid, ()):
+                if (max_id is not None and int(event["id"]) <= max_id) or float(event["created_at"]) != updated_at:
+                    break
+                updated_at = _parse_previous_updated_at(event["payload_json"]) or created_at
+            result[rid] = max(updated_at, latest)
+        return result
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -5772,19 +5848,23 @@ class StateStore:
             remaining = float(row["cooldown_until"]) - time.time()
             return max(0.0, remaining)
 
-    def get_all_quotas(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _get_all_quotas_in_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         now = time.time()
+        rows = conn.execute("SELECT * FROM provider_quotas ORDER BY provider ASC").fetchall()
+        result = []
+        for r in rows:
+            item = dict(r)
+            item["remaining_sec"] = max(0.0, float(item["cooldown_until"]) - now)
+            item.setdefault("reset_at", 0.0)
+            item.setdefault("quota_kind", "")
+            item.setdefault("rate_limit_summary", "")
+            result.append(item)
+        return result
+
+    def get_all_quotas(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM provider_quotas ORDER BY provider ASC").fetchall()
-            result = []
-            for r in rows:
-                item = dict(r)
-                item["remaining_sec"] = max(0.0, float(item["cooldown_until"]) - now)
-                item.setdefault("reset_at", 0.0)
-                item.setdefault("quota_kind", "")
-                item.setdefault("rate_limit_summary", "")
-                result.append(item)
-            return result
+            return self._get_all_quotas_in_conn(conn)
 
     def get_provider_quota(self, provider: str) -> dict[str, Any] | None:
         now = time.time()
