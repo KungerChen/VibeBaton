@@ -640,3 +640,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-085035-audit-archive-protection | 2026-12-26 | 归档后禁改节点模型与样本标记，清除未完成的恢复意图 | [LOG.md](LOG.md#20261226-085035-audit-archive-protection) | 882661e0 / 3759b5f1 / c5b1ecb5，已自测，待用户验收
 20261226-090014-audit-session-carry | 2026-12-26 | 重开对话允许带入同一草稿，切屏恢复后保留手动改写 | [LOG.md](LOG.md#20261226-090014-audit-session-carry) | c4a79806 / 2268b110，已自测，待用户验收
 20261226-090018-audit-db-open | 2026-12-26 | 通过第二轮双平台独立回归，修正命令开库等待后误答后来的问题 | [LOG.md](LOG.md#20261226-090018-audit-db-open) | 38ae45e5，已自测，待用户验收
+20261226-090915-audit-model-locale | 2026-12-26 | 模型下线保留手选，首次打开战报即可切换语言 | [LOG.md](LOG.md#20261226-090915-audit-model-locale) | 77ff6627 / 651e524d，已自测，待用户验收
+20261226-090924-audit-diagnosis-cancel | 2026-12-26 | 归档与诊断受理互斥，执行取消后可恢复 | [LOG.md](LOG.md#20261226-090924-audit-diagnosis-cancel) | f2d530f4 / 6d89b103，已自测，待用户验收
