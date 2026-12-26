@@ -950,7 +950,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const sessionApi = useMemo(() => ({
     getGuidedSession: () => client.getGuidedSession(),
     saveGuidedSession: (...args: Parameters<BatonApiClient['saveGuidedSession']>) => client.saveGuidedSession(...args),
-    resetGuidedSession: (workspace?: WorkspaceIdentity) => client.resetGuidedSession(workspace),
+    resetGuidedSession: (...args: Parameters<BatonApiClient['resetGuidedSession']>) => client.resetGuidedSession(...args),
   }), [client, apiMode, sessionAttempt]);
   const preserveDraft = useCallback(({ path }: WorkspaceIdentity, draft: BlueprintDraft) => {
     draftRecovery?.set(path, { ...draftRecovery.get(path), ...draft });

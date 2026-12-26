@@ -255,7 +255,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/workspace/stash/restore"), "_post_workspace_stash_restore"),
     ("GET", re.compile(r"/api/guided/session"), "_get_guided_session"),
     ("PUT", re.compile(r"/api/guided/session"), "_put_guided_session"),
-    ("POST", re.compile(r"/api/guided/session/reset"), "_post_guided_session_reset"),
+    ("POST", re.compile(r"/api/guided/session/reset(?:/(brainstorm))?"), "_post_guided_session_reset"),
     ("GET", re.compile(r"/api/guided/l0-models"), "_get_guided_l0_models"),
     ("POST", re.compile(r"/api/guided/recommend"), "_post_guided_recommend"),
     ("POST", re.compile(r"/api/guided/propose-bindings"), "_post_guided_propose_bindings"),
@@ -5643,14 +5643,31 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             session = _load_guided_session(repo)
         self._send_json(200, {"session": session})
 
-    def _post_guided_session_reset(self) -> None:
+    def _post_guided_session_reset(self, scope: str | None = None) -> None:
         payload = self._read_json_body(optional=True)
         with self._guided_session_write(payload, operation="reset") as repo:
-            old, session = guided_session.load_session(repo), guided_session.default_session()
-            # A plan the page could not show while a run revised from the phone took its place.
-            hidden = old["active_stage"] in ("build", "signoff") and (
-                old.get("displaced_draft") or self._never_started(old["brainstorm"]))
-            session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
+            if scope == "brainstorm":
+                if "expected_workspace" not in payload or "active_run_id" not in payload:
+                    raise _BadRequest("Restarting a conversation requires its workspace and active_run_id")
+                session = _load_guided_session(repo)
+                parent = session["active_run_id"]
+                if (session["active_stage"] not in ("setup", "blueprint") or parent != payload["active_run_id"]
+                        or session.get("displaced_draft") or session["workflow"].get("guided_pending_launch")
+                        or (parent and (self.server.store.get_run(parent, recover_stale=False) or {}).get("status") != "SUPERSEDED")):
+                    raise _LineageError("BRAINSTORM_SESSION_CHANGED", "The blueprint changed. Reload before restarting.")
+                # Keep the selected model, team, replan context and any separate draft saved for later.
+                session["brainstorm"].update(
+                    messages=[], checklist=[], latest_rfc_draft="", has_online_draft=False, guided_input="",
+                    guided_entry="chat", guided_pasted_rfc="", guided_turn_snapshot=None, guided_responding_models=[],
+                    guided_retry_error=None, guided_scenario=None, guided_draft_parent_run_id=parent,
+                )
+                session["workflow"]["launch_request_id"] = None
+            else:
+                old, session = guided_session.load_session(repo), guided_session.default_session()
+                # A plan the page could not show while a run revised from the phone took its place.
+                hidden = old["active_stage"] in ("build", "signoff") and (
+                    old.get("displaced_draft") or self._never_started(old["brainstorm"]))
+                session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
             _save_guided_session(repo, session)
             key = repo.resolve()
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1

@@ -322,6 +322,37 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(offline["retryable"])
         self.assertEqual(offline["rfc_markdown"], original)
 
+    def test_restart_clears_only_the_visible_conversation_in_its_workspace(self) -> None:
+        route = "/api/guided/session/reset/brainstorm"
+        source = self._get("/api/guided/session")[1]["workspace"]
+        request = {"expected_workspace": source, "active_run_id": None}
+        draft = {"messages": self.MESSAGE, "latest_rfc_draft": self.RFC, "has_online_draft": True,
+                 "guided_pasted_rfc": "# Also pasted", "guided_input": "unsent", "selected_l0_model": "codex_sub:model"}
+        status, body = self.put_session({"active_stage": "blueprint", "brainstorm": draft,
+                                         "workflow": {"lineup": self.lineup()}, "kept_draft": {"guided_input": "hidden"}})
+        self.assertEqual(status, 200, body)
+        before = body["session"]
+        self.assertEqual(self.put_session({"brainstorm": {"has_online_draft": False}})[0], 400)
+        self.assertEqual(self._post(route, {**request, "active_run_id": "other"})[0], 409)
+        self.assertEqual(self._post(route, {**request, "expected_workspace": {**source, "generation": 99}})[0], 409)
+        self.assertEqual(self.get_session(), before)
+        self.assertEqual(self._post(route, request)[0], 200)
+        after = self.get_session()
+        for key in ("workflow", "active_stage", "kept_draft"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["brainstorm"]["selected_l0_model"], draft["selected_l0_model"])
+        for key in ("messages", "latest_rfc_draft", "has_online_draft", "guided_pasted_rfc", "guided_input"):
+            self.assertFalse(after["brainstorm"].get(key))
+        self.assertEqual(self.put_session({"brainstorm": {"guided_input": "new"}})[0], 200)
+        self.assertEqual(self.put_session({"active_stage": "build", "active_run_id": "running"})[0], 200)
+        running = {**request, "active_run_id": "running"}
+        self.assertEqual(self._post(route, running)[0], 409)
+        self.assertEqual(self.put_session({"active_stage": "blueprint"})[0], 200)
+        with patch.object(self.server.store, "get_run", return_value={"status": "RUNNING"}) as read:
+            self.assertEqual(self._post(route, running)[0], 409)
+            read.assert_called_once_with("running", recover_stale=False)
+        self.assertEqual(self.get_session()["brainstorm"]["guided_input"], "new")
+
     def test_recommendation_estimates_size_and_starts_from_the_setup_team(self) -> None:
         def runner(prompt: str) -> tuple[str, str, str]:
             guide = {"question": "", "options": [], "checklist": []}  # no size from the model

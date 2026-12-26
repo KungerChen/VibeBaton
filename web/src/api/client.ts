@@ -3105,9 +3105,10 @@ export class BatonApiClient {
     return response.session;
   }
 
-  async resetGuidedSession(expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
-    const { session } = await this.requestJson<{ session: GuidedSession }>('/api/guided/session/reset', {
-      method: 'POST', body: { expected_workspace: expectedWorkspace },
+  async resetGuidedSession(expectedWorkspace?: WorkspaceIdentity, brainstorm?: Pick<GuidedSession, 'active_run_id'>): Promise<GuidedSession> {
+    const path = '/api/guided/session/reset' + (brainstorm ? '/brainstorm' : '');
+    const { session } = await this.requestJson<{ session: GuidedSession }>(path, {
+      method: 'POST', body: { expected_workspace: expectedWorkspace, active_run_id: brainstorm?.active_run_id },
     });
     return session;
   }

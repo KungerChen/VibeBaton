@@ -728,7 +728,10 @@ test('mounted step preserves, restores, launches once, and replans with failure 
 });
 
 test('start over asks first and only clears the conversation after confirming', async () => {
-  const lane = await mount(blankSession(), { api: fakeApi([turnResult('First response', false)]) }, 'balanced');
+  const workspace = { path: '/repo', generation: 3 };
+  const initial = { ...blankSession(), workspace };
+  initial.brainstorm.guided_pasted_rfc = '# Old paste';
+  const lane = await mount(initial, { api: fakeApi([turnResult('First response', false)]) }, 'balanced');
   const copy = MESSAGES.en.guided.brainstorm;
   const cleared = expect.objectContaining({ brainstorm: expect.objectContaining({ messages: [] }) });
   await lane.say('Build it');
@@ -742,14 +745,22 @@ test('start over asks first and only clears the conversation after confirming', 
   expect(lane.find('guided-brainstorm__restart-confirm')).toBeUndefined();
   expect(lane.container.textContent).toContain('First response');
   await lane.settle();
-  expect(lane.services.saveGuidedSession).not.toHaveBeenCalledWith(cleared);
+  expect(lane.services.resetGuidedSession).not.toHaveBeenCalled();
 
+  lane.services.resetGuidedSession.mockRejectedValueOnce(new Error('Cannot reset')).mockResolvedValueOnce(blankSession());
+  await lane.call('guided-brainstorm__restart', 'onClick');
+  await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+  expect(lane.container.textContent).toContain('First response');
+  expect(lane.container.textContent).toContain('Cannot reset');
+  expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.session.retrySave);
   await lane.call('guided-brainstorm__restart', 'onClick');
   await lane.call('guided-brainstorm__restart-confirm', 'onClick');
   await lane.settle();
   expect(lane.find('guided-brainstorm__restart-confirm')).toBeUndefined();
   expect(lane.container.textContent).not.toContain('First response');
-  expect(lane.services.saveGuidedSession).toHaveBeenCalledWith(cleared);
+  expect(lane.services.resetGuidedSession).toHaveBeenLastCalledWith(workspace, { active_run_id: null });
+  expect(lane.services.saveGuidedSession).not.toHaveBeenCalledWith(cleared, workspace);
+  expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe('');
 });
 
 describe('paste RFC fast lane', () => {

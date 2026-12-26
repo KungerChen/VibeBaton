@@ -468,6 +468,8 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   expect(snapshot.workspace).toEqual(workspace);
   await expect(client.saveGuidedSession(patch, snapshot.workspace)).resolves.toEqual(session);
   await expect(client.resetGuidedSession(snapshot.workspace)).resolves.toEqual(session);
+  fetchImpl.mockResolvedValueOnce(Response.json({ session }));
+  await expect(client.resetGuidedSession(snapshot.workspace, { active_run_id: null })).resolves.toEqual(session);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
     ['/api/guided/session', { method: 'GET' }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch })],
@@ -477,6 +479,7 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
     ['/api/guided/session', { method: 'GET' }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch, expected_workspace: workspace })],
     ['/api/guided/session/reset', jsonRequest('POST', { expected_workspace: workspace })],
+    ['/api/guided/session/reset/brainstorm', jsonRequest('POST', { expected_workspace: workspace, active_run_id: null })],
   ]);
 });
 

@@ -778,7 +778,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const typewriterEnabled = useTypewriterPref();
   const [showRfc, setShowRfc] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [busyAction, setBusyAction] = useState<'send' | 'launch' | null>(null);
+  const [busyAction, setBusyAction] = useState<'send' | 'launch' | 'reset' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -998,6 +998,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
   useEffect(() => {
     if (!sessionReady || !session?.active_run_id || !hasReplanParent(session)) return undefined;
+    if (session.brainstorm.guided_draft_parent_run_id === session.active_run_id) return undefined; // includes Start Over
     if (session.brainstorm.latest_rfc_draft.trim() || rfc.markdown.trim() || typeof services.getRunRfc !== 'function') return undefined;
     let active = true;
     const parentId = session.active_run_id;
@@ -1012,7 +1013,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       void guidedSession.flush().catch(() => {});
     }).catch(() => {});
     return () => { active = false; };
-  }, [sessionReady, session?.active_run_id, session?.brainstorm.latest_rfc_draft, rfc.markdown, messages.length, services]);
+  }, [sessionReady, session?.active_run_id, session?.brainstorm.latest_rfc_draft, session?.brainstorm.guided_draft_parent_run_id,
+    rfc.markdown, messages.length, services]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -1498,7 +1500,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     return brainstormRequestContext(session, revisionPrior.current, text, modelChoice, models.auto_selected);
   }
 
-  async function run(mode: 'send' | 'launch', action: () => Promise<void>): Promise<boolean> {
+  async function run(mode: 'send' | 'reset', action: () => Promise<void>): Promise<boolean> {
     onBusyChange?.(true);
     setBusyAction(mode);
     setError(null);
@@ -1506,7 +1508,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       await action();
       return true;
     } catch (err) {
-      const workspaceChanged = mode === 'send' && err instanceof ApiError && err.code === 'WORKSPACE_CHANGED';
+      const workspaceChanged = err instanceof ApiError && err.code === 'WORKSPACE_CHANGED';
       setError(workspaceChanged ? m3.brainstorm.workspaceChanged : localizeGuidedError(err, locale));
       return false;
     } finally {
@@ -1582,8 +1584,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     }
   }
 
-  function restart() {
-    if (busy || pendingLaunch || !sessionReady) return;
+  async function restart() {
+    if (busy || pendingLaunch || !sessionReady || !session) return;
+    const ok = await run('reset', async () => {
+      await guidedSession.flush();
+      await guidedSession.reset({ active_run_id: session.active_run_id });
+    });
+    if (!ok) return;
     if (projectPath) clearBrainstorm(browserStorage(), projectPath);
     setMessages([]);
     setRespondingModels([]);
@@ -1604,14 +1611,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     initializedSelection.current = false;
     appliedLabTokenRef.current = null;
     setLabLineupApplied(null);
-    if (session) {
-      guidedSession.save({ brainstorm: {
-        messages: [], checklist: [], latest_rfc_draft: '', has_online_draft: false,
-        guided_turn_snapshot: null, guided_responding_models: [], guided_retry_error: null,
-        guided_draft_parent_run_id: null, guided_scenario: null, guided_input: '',
-      }, workflow: { launch_request_id: null, guided_pending_launch: null } });
-      void guidedSession.flush().catch(() => {});
-    }
+    rfc.edit('');
+    setPasted(null);
+    setRequestedPasteReview(null);
+    setRecommendError(null);
+    lastLocalCarry.current = null;
     setShowRfc(false);
   }
 
@@ -1782,7 +1786,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                       {m3.session.cancel}
                     </Button>
                     <Button variant="default" primary className="guided-brainstorm__restart-confirm"
-                      onClick={() => { setConfirmRestart(false); restart(); }}>
+                      onClick={() => { setConfirmRestart(false); void restart(); }}>
                       {labels.restartConfirmAction}
                     </Button>
                   </div>
@@ -1857,7 +1861,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ) : null}
         {!session && guidedSession.loading ? <p role="status">{m3.session.loading}</p> : null}
         {!session && guidedSession.error ? <p role="alert">{m3.session.loadFailed} {localizeGuidedError(guidedSession.error, locale)}</p> : null}
-        {session && !sessionMatches ? <p role="alert">{m3.brainstorm.stale}</p> : null}
+        {session && !sessionMatches && busyAction !== 'reset' ? <p role="alert">{m3.brainstorm.stale}</p> : null}
         {session && guidedSession.error ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{m3.session.saveFailed} {localizeGuidedError(guidedSession.error, locale)}</p>
@@ -1876,7 +1880,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 aria-label={started ? labels.inputPlaceholder : revisionPending ? m3.revision.title : labels.openTitle}
                 aria-describedby={hintId}
                 rows={started ? 2 : 3}
-                disabled={!!pendingLaunch || !sessionReady}
+                disabled={busyAction === 'reset' || !!pendingLaunch || !sessionReady}
                 onChange={(event) => {
                   if (workspaceSwitchPending) return;
                   const value = event.target.value;
