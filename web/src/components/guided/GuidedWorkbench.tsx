@@ -928,8 +928,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const guidedSession = useGuidedSession(sessionApi, undefined, preserveDraft);
   const { session, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession } = guidedSession;
   const recoveredDraft = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
+  const recoveredFields = Object.entries(recoveredDraft ?? {}) as [keyof BlueprintDraft, string][];
   const canRestoreDraft = recoveredDraft && session
-    && Object.entries(recoveredDraft).some(([key, value]) => session.brainstorm[key] !== value);
+    && recoveredFields.some(([key, value]) => session.brainstorm[key] !== value);
   useEffect(() => {
     if (loadedWorkspace && recoveredDraft && session && !canRestoreDraft) draftRecovery?.delete(loadedWorkspace.path);
   }, [canRestoreDraft, draftRecovery, loadedWorkspace, recoveredDraft, session]);
@@ -949,6 +950,22 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [adjustment, setAdjustment] = useState<GuidedWorkbenchProps['labLineup']>();
   const review = reviewSeparation && (!loadedWorkspace || sameWorkspace(reviewSeparation.workspace, loadedWorkspace))
     ? reviewSeparation : undefined;
+  async function resetBlueprint(visible?: GuidedSession) {
+    if (!visible || !loadedWorkspace || !recoveredDraft) return guidedSession.reset(visible);
+    // A workspace change can arrive with the reset response, before React unmounts this session.
+    let switched = false;
+    const unsubscribe = subscribeWorkspaceChanged(next => { switched ||= !sameWorkspace(next, loadedWorkspace); });
+    try {
+      const fresh = await guidedSession.reset(visible);
+      if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
+      if (draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
+        for (const [key, value] of recoveredFields) {
+          if (recoveredDraft[key] === value) delete recoveredDraft[key];
+        }
+      }
+      return fresh;
+    } finally { unsubscribe(); }
+  }
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
     if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
@@ -2655,7 +2672,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   onLineupEditorOpened={() => setEditorRequested(false)}
                   upgradeSession={upgradeSession}
                   upgradeClient={mode === 'local' ? client : undefined}
-                  guidedSession={{ ...guidedSession, save: saveBlueprint }}
+                  guidedSession={{ ...guidedSession, save: saveBlueprint, reset: resetBlueprint }}
                   workspaceSwitchPending={workspaceSwitchPending}
                   hints={hints}
                   carriedDraft={carriedDraft}
