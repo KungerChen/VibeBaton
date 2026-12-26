@@ -264,6 +264,18 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(milestone["started_at"], 110.125)
         self.assertEqual(milestone["wall_sec"], 9.9)
 
+    def test_stage_uses_the_tasks_milestone_only_for_events_without_an_explicit_one(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._log_timed_event(100, "node_model_updated", task_id="M1-T1")
+        self._log_timed_event(101, "task_started", task_id="unknown")
+        self._log_timed_event(102, "task_started", task_id="M1-T1", milestone_id="M2")
+        self._log_timed_event(105, "task_started", task_id="M1-T1")
+        self._log_timed_event(108, "milestone_gate_failed", milestone_id="M1")
+        stage = compute_run_telemetry(self.store, self.run_id, now_ts=120)["stages"][1]
+        self.assertEqual((stage["started_at"], stage["wall_sec"]), (105, 15))
+
     def test_running_milestone_clock_follows_run_pause_resume_and_finish(self) -> None:
         self._register_sample_plan()
         self.store.update_run_status(self.run_id, RunStatus.RUNNING)

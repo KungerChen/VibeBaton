@@ -784,6 +784,18 @@ def _last_run_activity(run: dict[str, Any], events: list[dict[str, Any]]) -> flo
     return max(float(run.get("updated_at") or created_at), latest_event_ts)
 
 
+def _milestone_activity(
+    events: list[dict[str, Any]], task_map: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Older activity records may name only the task. A model choice never starts a stage."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in events:
+        mid = event.get("milestone_id") or task_map.get(event.get("task_id") or "", {}).get("milestone_id")
+        if mid and event.get("kind") != "node_model_updated":
+            grouped[str(mid)].append(event)
+    return grouped
+
+
 def compute_run_telemetry(
     store: StateStore,
     run_id: str,
@@ -869,17 +881,12 @@ def compute_run_telemetry(
             }
         )
 
-    events_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for event in events:
-        ms_id = event.get("milestone_id")
-        if ms_id and event.get("kind") != "node_model_updated":
-            events_by_ms[str(ms_id)].append(event)
-
     tasks_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
     task_map: dict[str, dict[str, Any]] = {}
     for task in tasks:
         task_map[str(task["id"])] = task
         tasks_by_ms[str(task["milestone_id"])].append(task)
+    events_by_ms = _milestone_activity(events, task_map)
 
     cursor = plan_ts if plan_ts is not None else created_at
     for milestone in milestones:

@@ -21,8 +21,8 @@ from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
 from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
 from .report import (
-    _BillingTelemetry, _last_run_activity, _parse_json_payload, _parse_role_event_meta, _record_billing,
-    panel_billing_usage, repair_event_summary,
+    _BillingTelemetry, _last_run_activity, _milestone_activity, _parse_json_payload, _parse_role_event_meta,
+    _record_billing, panel_billing_usage, repair_event_summary,
 )
 from .schemas import is_worktree_id
 
@@ -779,14 +779,11 @@ def _milestone_stages(
     ended_at: float, ctx: _RedactionContext,
 ) -> list[_Row]:
     tasks_by_milestone: dict[str, list[_Row]] = defaultdict(list)
-    milestone_for_task = {task["id"]: task["milestone_id"] for task in tasks}
+    task_map: dict[str, _Row] = {}
     for task in tasks:
+        task_map[task["id"]] = task
         tasks_by_milestone[task["milestone_id"]].append(task)
-    events_by_milestone: dict[str, list[_Row]] = defaultdict(list)
-    for event in events:
-        milestone_id = event.get("milestone_id") or milestone_for_task.get(event.get("task_id"))
-        if milestone_id and event.get("kind") != "node_model_updated":
-            events_by_milestone[milestone_id].append(event)
+    events_by_milestone = _milestone_activity(events, task_map)
 
     stages: list[_Row] = []
     cursor = run["created_at"]
