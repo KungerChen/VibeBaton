@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -2053,6 +2054,7 @@ def merge_branch_with_resolver(
     max_attempts: int = 1,
     squash_merge: _SquashMerge = merge_branch_into,
     worktree_settings: WorktreeSettings | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> MergeResult:
     """Squash-merge in an isolated worktree, with bounded conflict resolution retries.
 
@@ -2061,6 +2063,10 @@ def merge_branch_with_resolver(
     the staged resolution before the target branch advances.
     """
     conflicted: list[str] = []
+
+    def _abort_if_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise MergeConflictError(source_branch, target_branch, conflicted, reason="merge cancelled")
 
     def handle_failed_merge(merge_wt: Path, merge: subprocess.CompletedProcess[str]) -> None:
         nonlocal conflicted
@@ -2071,6 +2077,7 @@ def merge_branch_with_resolver(
             raise MergeConflictError(source_branch, target_branch, conflicted, reason=reason)
         if resolver is None:
             raise MergeConflictError(source_branch, target_branch, conflicted)
+        _abort_if_cancelled()
 
         base_head = resolve_ref_sha(merge_wt, "HEAD")
         pre_staged = set(_git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"]))
@@ -2082,10 +2089,12 @@ def merge_branch_with_resolver(
             raise MergeConflictError(source_branch, target_branch, conflicted, reason=str(exc)) from exc
 
         for _ in range(max_attempts):
+            _abort_if_cancelled()
             try:
                 resolved = resolver(merge_wt, conflicted.copy(), context)
             except Exception as exc:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolver failed") from exc
+            _abort_if_cancelled()
 
             if resolve_ref_sha(merge_wt, "HEAD") != base_head:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolver moved HEAD")
@@ -2138,6 +2147,7 @@ def merge_branch_with_resolver(
             raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolution attempts exhausted")
 
         if gate_checker is not None:
+            _abort_if_cancelled()
             resolved_tree = _run_git(merge_wt, ["write-tree"]).stdout.strip()
             # Recreate the disposable checkout from the staged tree. Even ignored files or an
             # unstaged edit left by the resolver could otherwise change the gate's result.
@@ -2149,16 +2159,19 @@ def merge_branch_with_resolver(
             _run_git(merge_wt, ["read-tree", "--reset", "-u", resolved_tree])
             try:
                 apply_worktree_presets(repo, merge_wt, worktree_settings, include_copy_files=True)
+                _abort_if_cancelled()
                 passed = gate_checker(merge_wt)
             except Exception as exc:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate checker failed") from exc
             finally:
                 detach_worktree_presets(merge_wt, worktree_settings)
+            _abort_if_cancelled()
             if not passed:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate rejected resolution")
             if (resolve_ref_sha(merge_wt, "HEAD") != base_head
                     or _run_git(merge_wt, ["write-tree"]).stdout.strip() != resolved_tree):
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate changed staged resolution")
+        _abort_if_cancelled()
 
     squash_merge(repo, source_branch, target_branch, commit_message, worktree_root, on_merge_failure=handle_failed_merge)
     return {"merged": True, "conflicts": conflicted, "resolved_by_ai": bool(conflicted)}

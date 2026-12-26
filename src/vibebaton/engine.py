@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import ctypes
 import errno
 import hashlib
@@ -13,9 +14,10 @@ import posixpath
 import re
 import sqlite3
 import sys
+import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -2565,12 +2567,79 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     on_resolution_attempt(files.copy())
                 return res.status == "ok"
 
+            cancel_event = threading.Event()
+            cancel_lock = threading.Lock()
+            active_futures: set[concurrent.futures.Future[Any]] = set()
+            active_tasks: set[asyncio.Task[Any]] = set()
+
+            def _cancel_merge_callbacks() -> None:
+                with cancel_lock:
+                    cancel_event.set()
+                    futures = list(active_futures)
+                for task in list(active_tasks):
+                    if not task.done():
+                        task.cancel()
+                for fut in futures:
+                    fut.cancel()
+
+            def _run_on_loop(coro_factory: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+                with cancel_lock:
+                    if cancel_event.is_set():
+                        raise concurrent.futures.CancelledError()
+                    fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+                    done_event = threading.Event()
+                    active_futures.add(fut)
+
+                    def _schedule() -> None:
+                        if cancel_event.is_set() or fut.cancelled():
+                            done_event.set()
+                            return
+                        try:
+                            task = loop.create_task(coro_factory())
+                        except BaseException as exc:
+                            done_event.set()
+                            if not fut.done():
+                                fut.set_exception(exc)
+                            return
+                        active_tasks.add(task)
+
+                        def _on_task_done(done_task: asyncio.Task[Any]) -> None:
+                            active_tasks.discard(done_task)
+                            done_event.set()
+                            if fut.done():
+                                return
+                            if done_task.cancelled():
+                                fut.cancel()
+                            elif (exc := done_task.exception()) is not None:
+                                fut.set_exception(exc)
+                            else:
+                                fut.set_result(done_task.result())
+
+                        task.add_done_callback(_on_task_done)
+
+                    try:
+                        loop.call_soon_threadsafe(_schedule)
+                    except BaseException:
+                        active_futures.discard(fut)
+                        raise
+                try:
+                    return fut.result()
+                finally:
+                    with cancel_lock:
+                        active_futures.discard(fut)
+                    done_event.wait()
+
             def resolver(merge_wt: Path, files: list[str], context: str) -> bool:
-                return asyncio.run_coroutine_threadsafe(resolve_conflict(merge_wt, files, context), loop).result()
+                if cancel_event.is_set():
+                    raise concurrent.futures.CancelledError()
+                return _run_on_loop(lambda: resolve_conflict(merge_wt, files, context))
 
             def gate_checker(merge_wt: Path) -> bool:
-                gate = self._run_gates(run_id, "merge", scope_id, gate_commands or [], merge_wt)
-                suite = asyncio.run_coroutine_threadsafe(gate, loop).result()
+                if cancel_event.is_set():
+                    raise concurrent.futures.CancelledError()
+                suite = _run_on_loop(
+                    lambda: self._run_gates(run_id, "merge", scope_id, gate_commands or [], merge_wt)
+                )
                 if environment_error := suite.environment_error:
                     raise _GateEnvironmentError(suite.results[-1].command, environment_error)
                 return suite.passed
@@ -2583,11 +2652,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 max_attempts=policies.max_conflict_resolve_attempts,
                 squash_merge=squash_merge,
                 worktree_settings=self.cfg.worktree,
+                cancel_event=cancel_event,
             ))
             merged_ok = False
             try:
                 result = await asyncio.shield(merge)
                 merged_ok = True
+            except asyncio.CancelledError:
+                _cancel_merge_callbacks()
+                raise
             except MergeConflictError as exc:
                 if unavailable := _caused_by(exc, _ReviewerUnavailable):
                     raise unavailable from None
