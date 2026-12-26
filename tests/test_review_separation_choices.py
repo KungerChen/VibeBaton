@@ -11,11 +11,12 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from tests import test_lineage_e2e as lineage
-from vibebaton import RESOURCE_ROOT, cli, cli_runner, review_separation
+from tests.test_web_server import WebServerTestCase
+from vibebaton import RESOURCE_ROOT, cli, cli_runner, mcp_server, review_separation
 from vibebaton.config import load_config
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.mcp_server import VibeBatonMCPServer
-from vibebaton.schemas import RunStatus
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 # One model writes the code and holds the only milestone review seat. The task reviewer keeps the rule active.
 WRITER, OTHER = "claude_sub:claude-opus-5-5@high", "codex_sub:gpt-6.2-sol@high"
@@ -174,3 +175,74 @@ class BlockedReviewTests(lineage.LineageEngineCase):
         code, shown = self.run_cli("resolve", "--run-id", rid, "--decision", "abort")
         self.assertEqual(code, 0, shown)
         self.assertEqual(self.store.get_run(rid)["status"], RunStatus.FAILED)
+
+
+class LegacyResolveGuardTests(WebServerTestCase):
+    """Legacy resolve selectors (MCP, HTTP, CLI without decision_id) must enforce review separation."""
+
+    def _seed_waiting_run(self, *, reason: str | None) -> tuple[str, str]:
+        store = self.server.store
+        rid = store.create_run(self.repo, self.repo / "00_RFC.md")
+        store.register_plan(rid, PlanDAG("v1", "M", [MilestoneSpec("M1", "Milestone", tasks=[TaskSpec("M1-T1", "Task")])]))
+        store.update_run_status(rid, RunStatus.RUNNING)
+        details = {"options": list(review_separation.OPTIONS), "model": "claude-opus-5-5"} if reason else None
+        did = store.open_decision(rid, "general", "M1", None, None, prompt="Blocked review", reason=reason, details=details)
+        self.assertEqual(store.get_run(rid)["status"], RunStatus.WAITING_HUMAN.value)
+        return rid, did
+
+    def _assert_untouched(self, rid: str, did: str) -> None:
+        store = self.server.store
+        self.assertEqual(store.get_run(rid)["status"], RunStatus.WAITING_HUMAN.value)
+        self.assertEqual([d["decision_id"] for d in store.list_open_decisions(rid)], [did])
+        self.assertFalse(any(e["kind"] == "human_decision" for e in store.get_events(rid, limit=-1)))
+
+    def test_mcp_rejects_unsatisfiable_general_decision(self) -> None:
+        mcp = VibeBatonMCPServer(self.repo, self.config_path)
+        for decision in ("approve", "reject"):
+            with self.subTest(decision=decision):
+                rid, did = self._seed_waiting_run(reason=review_separation.ERROR_UNSATISFIABLE)
+                with patch.object(mcp_server, "_spawn_detached_daemon", return_value=4242) as mcp_spawn:
+                    with self.assertRaisesRegex(ValueError, "No model meets the review separation rule"):
+                        mcp.dispatch_tool("baton_resolve", {"run_id": rid, "decision": decision})
+                    mcp_spawn.assert_not_called()
+                self._assert_untouched(rid, did)
+                self.server.store.update_run_status(rid, RunStatus.FAILED)
+
+    def test_legacy_http_and_cli_reject_unsatisfiable_general_decision(self) -> None:
+        for decision in ("approve", "reject"):
+            with self.subTest(entry="http_legacy", decision=decision):
+                rid, did = self._seed_waiting_run(reason=review_separation.ERROR_UNSATISFIABLE)
+                status, _, body = self.send_json(f"/api/runs/{rid}/resolve", {"decision": decision})
+                self.assertEqual(status, 409, body)
+                self.assertEqual(body.get("code"), "RUN_STATE_CONFLICT")
+                self.assertIn("No model meets the review separation rule", body.get("error", ""))
+                self.assertFalse(self.spawn_calls)
+                self._assert_untouched(rid, did)
+                self.server.store.update_run_status(rid, RunStatus.FAILED)
+
+        with self.subTest(entry="cli", decision="reject"):
+            rid, did = self._seed_waiting_run(reason=review_separation.ERROR_UNSATISFIABLE)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = cli.main(["resolve", "--repo", str(self.repo), "--config", str(self.config_path),
+                                 "--run-id", rid, "--decision", "reject"])
+            self.assertEqual(code, 1, out.getvalue())
+            self.assertIn("No model meets the review separation rule", out.getvalue())
+            self._assert_untouched(rid, did)
+
+    def test_normal_general_decision_still_resolves_via_mcp_and_legacy_http(self) -> None:
+        rid1, _ = self._seed_waiting_run(reason=None)
+        mcp = VibeBatonMCPServer(self.repo, self.config_path)
+        with patch.object(mcp_server, "_spawn_detached_daemon", return_value=4242) as mcp_spawn:
+            reply = mcp.dispatch_tool("baton_resolve", {"run_id": rid1, "decision": "approve"})
+        self.assertEqual(reply["resumed_daemon_pid"], 4242)
+        mcp_spawn.assert_called_once()
+        self.assertEqual(self.server.store.get_run(rid1)["status"], RunStatus.RUNNING.value)
+        self.assertEqual(self.server.store.list_open_decisions(rid1), [])
+        self.server.store.update_run_status(rid1, RunStatus.COMPLETED)
+
+        rid2, _ = self._seed_waiting_run(reason=None)
+        status, _, body = self.send_json(f"/api/runs/{rid2}/resolve", {"decision": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.server.store.get_run(rid2)["status"], RunStatus.RUNNING.value)
+        self.assertEqual(self.server.store.list_open_decisions(rid2), [])

@@ -4596,11 +4596,8 @@ class StateStore:
             if status == RunStatus.READY_FOR_FINAL_GATE.value:
                 raise ValueError(f"Run {run_id} is {status}; use finalize instead of resolve")
             separation_action = None
-            if target["decision_kind"] == "general" and self._opening_reason(conn, target) == rs.ERROR_UNSATISFIABLE:
-                options, blocked = rs.decision_choices(
-                    self, target, self._waiting_payloads_in_conn(conn, run_id)[target["decision_id"]])
-                if source != "human" or decision not in options:
-                    raise ValueError(f"No model meets the review separation rule. A person has to choose: {', '.join(options)}")
+            if (choices := self._check_separation_choice(conn, target, decision, source)) is not None:
+                _, blocked = choices
                 if decision == "abort" and len(open_decisions) > 1 and not all(
                         self._can_reopen_task_review(conn, item, target["milestone_id"]) for item in open_decisions):
                     raise ValueError("请先处理其他待办，再中止运行。")
@@ -4811,12 +4808,24 @@ class StateStore:
                 return False
         return True
 
+    def _check_separation_choice(
+        self, conn: sqlite3.Connection, waiting: RunDecision, decision: str | None, source: str,
+    ) -> tuple[list[str], list[str]] | None:
+        if waiting["decision_kind"] != "general" or self._opening_reason(conn, waiting) != rs.ERROR_UNSATISFIABLE:
+            return None
+        options, blocked = rs.decision_choices(
+            self, waiting, self._waiting_payloads_in_conn(conn, waiting["run_id"])[waiting["decision_id"]])
+        if source != "human" or decision not in options:
+            raise ValueError(f"No model meets the review separation rule. A person has to choose: {', '.join(options)}")
+        return options, blocked
+
     def _consume_decision_in_conn(
         self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
         source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
         repair_paths_digest: str | None = None, separation_action: str | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        self._check_separation_choice(conn, waiting, separation_action, source)
         if source != "human" and self._requires_rfc_confirmation(conn, waiting):
             raise ValueError("Only a human may approve an RFC change or an uncertain amendment")
         next_status = TaskStatus.PENDING

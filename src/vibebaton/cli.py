@@ -553,7 +553,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
             observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
         )
-    except DecisionConflictError as exc:
+    except (DecisionConflictError, ValueError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
