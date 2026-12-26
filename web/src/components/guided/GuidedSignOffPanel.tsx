@@ -336,7 +336,7 @@ function revealElement(target: Element) {
 /** Go to the evidence rows (or block) matching the selector and move keyboard focus to the first one. */
 function jumpToEvidence(selector: string) {
   const targets = [...document.querySelectorAll<HTMLElement>(`#signoff-evidence :is(${selector})`)];
-  for (const target of targets) highlightElement(target);
+  for (const target of targets) revealElement(target);
   if (!targets[0]) return;
   targets[0].scrollIntoView({ block: 'center' });
   targets[0].tabIndex = -1;
@@ -537,6 +537,7 @@ export function useGuidedSignOffView({
     loading: true, approvals: false, evidence: false, evidenceLoading: false,
   });
   const barRef = useRef<HTMLDivElement>(null);
+  const filesRef = useRef<HTMLDetailsElement>(null);
   const reviseButtonRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const currentRun = useRef(runId);
@@ -1354,10 +1355,7 @@ export function useGuidedSignOffView({
 
       <section className="guided-sign-off__section" aria-labelledby="signoff-changes-title">
         <h3 className="guided-sign-off__section-title" id="signoff-changes-title">{copy.sectionChanges}</h3>
-        <div className="guided-sign-off__files" id="signoff-files">
-          <h3 className="guided-sign-off__files-title">
-            {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
-          </h3>
+        <div className="guided-sign-off__files">
           {diffNotice ? (
             <p className="guided-sign-off__report-state" data-diff-notice="true">
               {diffNotice}
@@ -1367,22 +1365,30 @@ export function useGuidedSignOffView({
             </p>
           ) : null}
           {opener.openFailed && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
-          {/* The diff viewer shows open repair items itself; without it they still show above the file list. */}
-          {!(diff && diffLoader) && <RepairOpenItems repair={repair} locale={locale} />}
-          {diff && diffLoader ? (
-            <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}
-              annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath} repair={repair} />
-          ) : summary.changedFiles.length > 0 ? (
-            <ul className="guided-sign-off__file-list">
-              {summary.changedFiles.map((file) => (
-                <li key={file} className="guided-sign-off__file">
-                  <code data-term-skip="true">{file}</code>
-                  {onOpenPath && <SignOffFileActions className="guided-sign-off__file-actions" path={file}
-                    locale={locale} opener={opener} />}
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          {/* Notices and open repair items stay in sight while the files are folded. */}
+          <RepairOpenItems repair={repair} locale={locale} />
+          <details key={runId} id="signoff-files" ref={filesRef}>
+            <summary>
+              <h3 className="guided-sign-off__files-title">
+                {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
+              </h3>
+            </summary>
+            {diff && diffLoader ? (
+              <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}
+                annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath}
+                onEditShown={() => { if (filesRef.current) filesRef.current.open = true; }} />
+            ) : summary.changedFiles.length > 0 ? (
+              <ul className="guided-sign-off__file-list">
+                {summary.changedFiles.map((file) => (
+                  <li key={file} className="guided-sign-off__file">
+                    <code data-term-skip="true">{file}</code>
+                    {onOpenPath && <SignOffFileActions className="guided-sign-off__file-actions" path={file}
+                      locale={locale} opener={opener} />}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </details>
         </div>
       </section>
 

@@ -4,7 +4,7 @@ import { chrome, page, delay } from './cdp.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
 const { ITEMS, MARKS } = new Function(`${read('items.js')}${read('marks.js')};return { ITEMS, MARKS };`)();
-const OUT = 'D:/Projects/VibeBaton-ui-libraries-run/shots/'; mkdirSync(OUT, { recursive: true });
+const OUT = 'D:/Projects/VibeBaton-signoff-fold-run/shots/'; mkdirSync(OUT, { recursive: true });
 const act = async (action, version, scene) => { const r = await fetch('http://127.0.0.1:7880/act', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, version, scene }) }); const b = await r.json(); if (!r.ok) throw new Error(b.error); return b; };
 const only = process.argv.slice(2), queues = {}, PREV = process.env.PREV;
 for (const item of ITEMS.filter((each) => !only.length || only.includes(each.id))) (MARKS[item.id] ?? []).forEach((frame, n) => {
