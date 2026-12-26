@@ -1206,10 +1206,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const needsSetup = shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
-  // A pending reply reads the next draft from the editor. Keep that editor until the request settles.
-  const keepBusyBlueprint = childBusy && viewingOther && !runId && step === 'brainstorm' && blueprintPanel !== null;
-  // Resizing cannot discard a preview or the original captured on adoption. Neither prevents launch.
+  // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
   const retainEditor = (childBusy || retainFormat) && blueprintPanel !== null;
+  const keepBlueprintInHistory = retainEditor && viewingOther && !runId && step === 'brainstorm';
   useLayoutEffect(() => {
     if (retainEditor || !guidedSession.saving) onBlueprintPending?.(retainEditor);
   }, [retainEditor, guidedSession.saving, session, onBlueprintPending]);
@@ -2665,7 +2664,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </Sheet>
         ) : null}
 
-        {(shownStep === 'brainstorm' || keepBusyBlueprint) && lineup && (
+        {(shownStep === 'brainstorm' || keepBlueprintInHistory) && lineup && (
           <div ref={setBlueprintPanel} hidden={shownStep !== 'brainstorm'} className="guided-workbench__panel guided-workbench__panel--wide">
             <LaunchApprovalContext.Provider value={{
               budget: loadedWorkspace && mode === 'local' ? {

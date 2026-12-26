@@ -116,9 +116,12 @@ async function mount({
     await act(async () => { await change(); });
     await act(async () => { for (const notify of mutations) notify(); });
   };
-  const { container } = await mountDom(createElement(StrictMode, null, createElement(GuidedWorkbench, {
+  const host = (inHistory?: boolean) => createElement(StrictMode, null, createElement(GuidedWorkbench, {
     client, apiMode, locale: 'en', liveSnapshot: null, onFollowRun: vi.fn(),
-  })), { setup: ({ win }) => Object.assign(win, { matchMedia: () => ({ matches: true }) }) });
+    route: inHistory === undefined ? undefined : inHistory ? { view: 'run', runId: 'earlier', stage: 'build' } : { view: 'blueprint' },
+  }));
+  const { container, render } = await mountDom(host(), { setup: ({ win }) => Object.assign(win, { matchMedia: () => ({ matches: true }) }) });
+  const visitHistory = (open: boolean) => render(host(open));
   await act(async () => { for (const notify of mutations) notify(); });
 
   const find = (className: string) => collectElements(container, (el) => el.className.split(/\s+/).includes(className))[0] ?? null;
@@ -152,7 +155,7 @@ async function mount({
     await click(MESSAGES.en.guided.brainstorm.restart);
     await click(MESSAGES.en.guided.brainstorm.restartConfirmAction);
   };
-  return { client, reopen, restart, edit, find, value, button, click, settle, writeText, check, loadHints, recommend,
+  return { client, reopen, restart, edit, find, value, button, click, settle, visitHistory, writeText, check, loadHints, recommend,
     expectLocalActions, saved: () => session.brainstorm };
 }
 
@@ -223,7 +226,9 @@ test.each([false, true])('keeps hints idle while checking a restored draft (chec
   expect(workbench.loadHints).not.toHaveBeenCalled();
 });
 
-test.each(['pending', 'adopted', 'edited', 'restarted'])('keeps formatting within the same conversation (%s)', async mode => {
+test.each(['pending', 'adopted', 'edited', 'restarted', 'history pending', 'history adopted'])('keeps formatting within the same conversation (%s)', async mode => {
+  const inHistory = mode.startsWith('history');
+  const inFlight = mode.endsWith('pending');
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
   const formatter = vi.fn<BatonApiClient['formatRfc']>(async ({ model_spec }) => {
@@ -234,13 +239,19 @@ test.each(['pending', 'adopted', 'edited', 'restarted'])('keeps formatting withi
   await page.settle();
   await page.click(actions.formatWithModel);
   await page.click(paste.format.start);
-  if (mode !== 'pending') {
+  if (!inFlight) {
     await act(async () => finish());
     await page.click(paste.format.adopt);
   }
   if (mode === 'edited') await page.edit('My edits', 'rfc-step__markdown');
-  await page.click(paste.switchToChat);
-  if (mode === 'pending') await act(async () => finish());
+  if (inHistory) await page.visitHistory(true);
+  else await page.click(paste.switchToChat);
+  if (inFlight) await act(async () => finish());
+  if (inHistory) {
+    await page.settle();
+    expect(page.check).toHaveBeenCalledOnce();
+    expect(page.recommend).not.toHaveBeenCalled();
+  }
   expect(page.find('rfc-step__markdown')).toBeNull();
   expect(page.button(paste.format.restoreOriginal)).toBeUndefined();
   expect(formatter).toHaveBeenCalledOnce();
@@ -250,10 +261,11 @@ test.each(['pending', 'adopted', 'edited', 'restarted'])('keeps formatting withi
     expect(page.value('rfc-step__markdown')).toBe('');
     return;
   }
-  await page.click(paste.switchToPaste);
+  if (inHistory) await page.visitHistory(false);
+  else await page.click(paste.switchToPaste);
   expect(page.button(paste.format.downloadMd)).toBeDefined();
-  expect(page.value('rfc-step__markdown')).toBe(mode === 'pending' ? draft : mode === 'edited' ? 'My edits' : readyDraft);
-  if (mode !== 'pending') await page.click(paste.format.restoreOriginal);
+  expect(page.value('rfc-step__markdown')).toBe(inFlight ? draft : mode === 'edited' ? 'My edits' : readyDraft);
+  if (!inFlight) await page.click(paste.format.restoreOriginal);
   if (mode === 'edited') await page.click(MESSAGES.en.inspector.cancel);
   expect(page.value('rfc-step__markdown')).toBe(mode === 'edited' ? 'My edits' : draft);
 });
