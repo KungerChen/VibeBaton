@@ -1,11 +1,11 @@
-import { act, createElement, useEffect } from 'react';
+import { act, createElement, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
 import { ApiError, BatonApiClient, type GuidedSessionSnapshot } from '../../api/client';
 import { formatRoute } from '../../lib/hashRoute';
 import { closeAllOverlays } from '../../lib/overlay';
-import { dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, WORKSPACE_CHANGED_EVENT } from '../../lib/workspaceEvents';
+import { dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, subscribeWorkspaceChanged, WORKSPACE_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from '../guided/GuidedWorkbench';
 import { AssistantApiClient, assistantApi } from './api';
@@ -18,7 +18,9 @@ let loadedWorkspace: WorkspaceIdentity | undefined;
 vi.mock('../guided', async (importOriginal) => ({
   ...await importOriginal<typeof import('../guided')>(),
   GuidedWorkbench: ({ route, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps) => {
-    useEffect(() => { if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace); }, [onWorkspaceLoaded]);
+    const [source, setSource] = useState(loadedWorkspace);
+    useEffect(() => subscribeWorkspaceChanged(setSource), []);
+    useEffect(() => { if (source) onWorkspaceLoaded?.(source); }, [source, onWorkspaceLoaded]);
     return route?.view === 'run' ? createElement('section', null,
       createElement('div', { className: 'bottom-dock', 'data-run': route.runId }),
       createElement('button', { 'data-id': 'live-task-T1', onClick: () => onSelectedTaskChange?.(route.runId, 'T1') }, 'Inspect task'),
@@ -1153,6 +1155,7 @@ describe('AssistantRoot integration', () => {
 
   test('resets the run route and reconnects the stream when Studio changes workspaces', async () => {
     const { window, render, query } = setup('#/run/run-alpha/build');
+    loadedWorkspace = FIRST_WORKSPACE;
     const streams: Array<{ close: ReturnType<typeof vi.fn> }> = [];
     vi.stubGlobal('EventSource', class extends EventTarget {
       close = vi.fn();

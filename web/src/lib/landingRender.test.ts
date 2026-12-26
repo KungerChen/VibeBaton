@@ -49,6 +49,8 @@ const snapshot: LiveRunSnapshot = {
   quotas: [],
 };
 
+const workspace = { path: '/repo', generation: 1 };
+const runQuery = '?' + new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
 const session: GuidedSession = {
   schema_version: 1, active_stage: 'build', workspace_path: '/repo', active_run_id: 'r1',
   brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
@@ -124,7 +126,7 @@ test('a cold settings deep link highlights its group and consumes the address on
 });
 
 /** Serves a paused run and gives the shared test DOM the one selector method it lacks. */
-function pausedRun() {
+function pausedRun(includeWorkspace = true) {
   const prototype = TestElement.prototype as { querySelector?(selector: string): TestElement | null };
   prototype.querySelector = function (this: TestElement, selector: string) { return this.querySelectorAll(selector)[0] ?? null; };
   onTestFinished(() => { delete prototype.querySelector; });
@@ -132,13 +134,23 @@ function pausedRun() {
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     requests(`${init?.method ?? 'GET'} ${path}`);
     if (path === '/api/health') return Response.json({ status: 'ok' });
-    if (path === '/api/guided/session') return Response.json({ session });
-    if (path === '/api/runs/r1') return Response.json({ ...snapshot, run: { id: 'r1', status: 'PAUSED' } });
-    if (path === '/api/runs/r1/handoffs') return Response.json({ handoffs: [], receipts: [] });
+    if (path === '/api/guided/session') return Response.json(includeWorkspace ? { session, workspace } : { session });
+    if (path === '/api/runs/r1' + runQuery) return Response.json({ ...snapshot, run: { id: 'r1', status: 'PAUSED' } });
+    if (path === '/api/runs/r1/handoffs' + runQuery) return Response.json({ handoffs: [], receipts: [] });
     return new Response(null, { status: 404 });
   });
   return requests;
 }
+
+test('a session path alone does not bind run reads or controls on a deep link', async () => {
+  const { container, render } = setup('#/run/r1/build');
+  const requests = pausedRun(false);
+  await render(createElement(App));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(requests).toHaveBeenCalledWith('GET /api/guided/session');
+  expect(requests).not.toHaveBeenCalledWith(expect.stringContaining('/api/runs/r1'));
+  expect(container.querySelectorAll('[data-primary="true"]')).toHaveLength(0);
+});
 
 test('the drawer, dock and main action work while the canvas loads; then the landing reaches its node', async () => {
   let release!: () => void;
@@ -166,7 +178,8 @@ test('the drawer, dock and main action work while the canvas loads; then the lan
   await click(all('.bottom-dock__toggle')[0]);
   expect(all('[data-tab="gates"]')).toHaveLength(0);
   await click(all('[data-primary="true"]')[0]);
-  expect(requests).toHaveBeenCalledWith('POST /api/runs/r1/control');
+  expect(requests).toHaveBeenCalledWith('POST /api/runs/r1/control' + runQuery);
+  expect(requests).not.toHaveBeenCalledWith('POST /api/runs/r1/control');
 
   release();
   await act(async () => { await vi.dynamicImportSettled(); });
@@ -189,11 +202,11 @@ test('Build registers task landings and the App dispatches a corrected address o
   vi.stubGlobal('fetch', async (path: string) => {
     switch (path) {
       case '/api/health': return Response.json({ status: 'ok' });
-      case '/api/guided/session': return Response.json({ session });
+      case '/api/guided/session': return Response.json({ session, workspace });
       case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
-      case '/api/runs': return Response.json({ runs: [] });
-      case '/api/runs/r1': return Response.json(await run);
-      case '/api/runs/r1/handoffs': return Response.json({ handoffs: [], receipts: [] });
+      case '/api/runs' + runQuery: return Response.json({ runs: [] });
+      case '/api/runs/r1' + runQuery: return Response.json(await run);
+      case '/api/runs/r1/handoffs' + runQuery: return Response.json({ handoffs: [], receipts: [] });
       case '/api/inbox': return Response.json({ window: 20, items: [] });
       case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
       default: return new Response(null, { status: 404 });
@@ -244,8 +257,8 @@ test('an export-case address waits for the lazy dialog, highlights it and is con
   onTestFinished(() => { delete prototype.querySelector; });
   vi.stubGlobal('fetch', async (path: string) => {
     if (path === '/api/health') return Response.json({ status: 'ok' });
-    if (path === '/api/guided/session') return Response.json({ session });
-    if (path === '/api/runs/r1') return Response.json(snapshot);
+    if (path === '/api/guided/session') return Response.json({ session, workspace });
+    if (path === '/api/runs/r1' + runQuery) return Response.json(snapshot);
     return new Response(null, { status: 404 });
   });
   await render(createElement(App));
@@ -260,8 +273,8 @@ test('a sign-off address waits for the lazy page, highlights its section and is 
   const { container, location, render, replaceState } = setup('#/run/r1/signoff?section=evidence');
   vi.stubGlobal('fetch', async (path: string) => {
     if (path === '/api/health') return Response.json({ status: 'ok' });
-    if (path === '/api/guided/session') return Response.json({ session: { ...session, active_stage: 'signoff' } });
-    if (path === '/api/runs/r1') return Response.json({ ...snapshot, run: { id: 'r1', status: 'READY_FOR_FINAL_GATE' } });
+    if (path === '/api/guided/session') return Response.json({ session: { ...session, active_stage: 'signoff' }, workspace });
+    if (path === '/api/runs/r1' + runQuery) return Response.json({ ...snapshot, run: { id: 'r1', status: 'READY_FOR_FINAL_GATE' } });
     return new Response(null, { status: 404 });
   });
   const section = () => collectElements(container, (el) => el.getAttribute('id') === 'signoff-evidence')[0];

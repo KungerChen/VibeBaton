@@ -948,7 +948,7 @@ describe('App navigation palette', () => {
     };
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
     vi.spyOn(api, 'getInbox').mockResolvedValue({ items: [], window: 20 });
@@ -1575,7 +1575,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     };
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
     vi.spyOn(api, 'getInboxBriefing').mockResolvedValue({
