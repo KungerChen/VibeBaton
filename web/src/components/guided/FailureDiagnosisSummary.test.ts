@@ -109,6 +109,16 @@ async function mountSummary(
 
 describe('drawer summary', () => {
   test.each([
+    [[], '无'], [[null], '未记录'], [[0], '0秒'], [[0.003], '3毫秒'], [[0.0004], '<1毫秒'],
+    [[5.1, null], '5.1秒 + 未记录'], [[null, 0], '0秒 + 未记录'],
+  ] as const)('model time reflects only recorded durations in %j', async (durations, expected) => {
+    const pack = facts();
+    pack.failed_tasks[0].executions = durations.map(duration_sec => ({ model: 'local:stub', duration_sec, cost_usd: null }));
+    const view = await mountSummary({ data: response(null, { facts: pack }), locale: 'zh' });
+    expect(view.tree().find(node => node.props['data-field'] === 'elapsed')?.props.children).toBe(expected);
+  });
+
+  test.each([
     ['zh', 'transient', TIMEOUT, 124, '37分30秒'],
     ['en', 'deterministic', SCOPE, 1, '37m 30s'],
   ] as const)('the %s summary shows facts for the suggested task, even when another failed first', async (

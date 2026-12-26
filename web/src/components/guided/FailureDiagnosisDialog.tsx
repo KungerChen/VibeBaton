@@ -1,13 +1,12 @@
 import { Fragment, useEffect, useId, useState, type FormEvent, type RefObject } from 'react';
 import type { BatonApiClient, L0ModelsResult } from '../../api/client';
 import type { DiagnosisFacts, RunDiagnosisResponse } from '../../api/diagnosis';
-import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatReportedUsd } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { MarkdownView } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
-import { currentDiagnosis, diagnosisStatusText } from './failureDiagnosis';
+import { currentDiagnosis, diagnosisStatusText, formatDiagnosisTime } from './failureDiagnosis';
 import { BrainstormTurn } from './GuidedBrainstormStep';
 import { localizeGuidedError } from './guidedErrors';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -49,7 +48,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
                 </tr>
                 <tr><th scope="row">{copy.attempts}</th><td data-numeric="true" data-field="attempts">{task.attempts}</td></tr>
                 <tr><th scope="row">{copy.modelTime}</th><td data-numeric="true">
-                  {formatDurationSec(task.executions.reduce((sum, call) => sum + (call.duration_sec ?? 0), 0), locale)}
+                  {formatDiagnosisTime(task.executions, locale)}
                 </td></tr>
                 <tr><th scope="row">{labels.exitCodes}</th><td data-numeric="true" data-field="exit-codes">
                   {task.gate_receipts.length
@@ -65,7 +64,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
                     <ul className="failure-diagnosis-dialog__list">
                       {task.executions.map((call, index) => (
                         <li key={index}>
-                          {[call.model ?? copy.notRecorded, formatDurationSec(call.duration_sec ?? 0, locale),
+                          {[call.model ?? copy.notRecorded, formatDiagnosisTime([call], locale),
                             formatReportedUsd(call.cost_usd, locale)].join(' · ')}
                         </li>
                       ))}

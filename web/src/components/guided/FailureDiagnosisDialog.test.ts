@@ -77,6 +77,18 @@ function section(html: string, name: string): string {
 }
 
 describe('diagnosis dialog', () => {
+  test('a call without a duration is distinct from a zero-duration call in the list and total', () => {
+    const pack = facts();
+    pack.failed_tasks[0].executions = [null, 0, 0.016].map((duration_sec, i) => ({
+      model: `test:model${i}`, duration_sec, cost_usd: null,
+    }));
+    const html = section(render({ data: data(null, { facts: pack }) }), 'facts');
+    expect(html).toContain('16ms + Not recorded');
+    expect(html).toContain('test:model0 · Not recorded ·');
+    expect(html).toContain('test:model1 · 0s ·');
+    expect(html).toContain('test:model2 · 16ms ·');
+  });
+
   test('is a wide modal with three sections in both locales', () => {
     for (const locale of ['en', 'zh'] as const satisfies readonly Locale[]) {
       const copy = MESSAGES[locale].guided.m3.diagnosis.dialog;

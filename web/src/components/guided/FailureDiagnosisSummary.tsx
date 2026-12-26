@@ -1,12 +1,11 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisChatRequest, DiagnosisChatResult, RetryRunRequest, RunDiagnosisResponse, StartRunDiagnosisRequest } from '../../api/diagnosis';
-import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import { renderMarkdownAuto } from '../ui/MarkdownAuto';
 import {
-  currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, diagnosisStatusText, failedTaskSummary, primaryFailureAction, retryRequestFor,
+  currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, diagnosisStatusText, failedTaskSummary, formatDiagnosisTime, primaryFailureAction, retryRequestFor,
   type ConfirmedRetryAction, type FailureActionId, createRetryConfirmation,
 } from './failureDiagnosis';
 import { localizeGuidedError } from './guidedErrors';
@@ -331,7 +330,7 @@ export function FailureDiagnosisSummary({
           <dt>{copy.attempts}</dt>
           <dd data-field="attempts">{summary.attempts}</dd>
           <dt>{copy.modelTime}</dt>
-          <dd data-field="elapsed">{formatDurationSec(summary.durationSec, locale)}</dd>
+          <dd data-field="elapsed">{formatDiagnosisTime(summary, locale)}</dd>
           <dt>{copy.lastExitCode}</dt>
           <dd data-field="exit-code">{summary.lastExitCode ?? copy.notRecorded}</dd>
         </dl>

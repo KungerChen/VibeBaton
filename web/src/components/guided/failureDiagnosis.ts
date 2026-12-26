@@ -1,6 +1,7 @@
 import type {
-  DiagnosisFacts, DiagnosisRecommendedAction, PostRunHandoffRequest, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
+  DiagnosisExecution, DiagnosisFacts, DiagnosisRecommendedAction, PostRunHandoffRequest, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
 } from '../../api/diagnosis';
+import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { createLaunchRequestId } from './useGuidedSession';
 
@@ -137,11 +138,30 @@ export function retryRequestFor(
   return { ...base, gate_timeout_sec: seconds, ...forwarded };
 }
 
-export interface FailedTaskSummary {
+type ModelTime = { durationSec: number | null; incomplete?: true };
+
+function modelTime(calls: DiagnosisExecution[]): ModelTime {
+  // An executor can exit before reporting a duration, even when other calls did report theirs.
+  const recorded = calls.map(call => call.duration_sec).filter((sec): sec is number =>
+    sec != null && Number.isFinite(sec) && sec >= 0);
+  const durationSec = recorded.length ? recorded.reduce((sum, sec) => sum + sec, 0) : null;
+  return recorded.length === calls.length ? { durationSec } : { durationSec, incomplete: true };
+}
+
+export function formatDiagnosisTime(value: ModelTime | DiagnosisExecution[], locale: Locale): string {
+  const { durationSec, incomplete } = Array.isArray(value) ? modelTime(value) : value;
+  const copy = MESSAGES[locale].guided.m3.diagnosis;
+  if (durationSec === null) return incomplete ? copy.notRecorded : copy.facts.none;
+  const time = durationSec > 0 && durationSec < 0.1
+    ? `${durationSec < 0.001 ? '<1' : Math.round(durationSec * 1000)}${locale === 'zh' ? '毫秒' : 'ms'}`
+    : formatDurationSec(durationSec, locale);
+  return incomplete ? `${time} + ${copy.notRecorded}` : time;
+}
+
+export interface FailedTaskSummary extends ModelTime {
   taskId: string;
   moreTasks: number;
   attempts: number;
-  durationSec: number;
   lastExitCode: number | null;
 }
 
@@ -153,7 +173,7 @@ export function failedTaskSummary(facts: DiagnosisFacts | null, taskId?: string 
     taskId: task.task_id,
     moreTasks: facts.failed_tasks.length - 1,
     attempts: task.attempts,
-    durationSec: task.executions.reduce((sum, call) => sum + (call.duration_sec ?? 0), 0),
+    ...modelTime(task.executions),
     lastExitCode: task.gate_receipts.at(-1)?.exit_code ?? null,
   };
 }
