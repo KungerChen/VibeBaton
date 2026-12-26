@@ -92,6 +92,8 @@ export const BRAINSTORM_SCENARIOS: readonly BrainstormScenario[] = scenarioList;
 export const FEATURED_SCENARIO_IDS: readonly string[] = ['new_feature', 'bug_fix', 'ui_redesign', 'not_sure'];
 
 export const CHECKLIST_IDS: readonly ChecklistId[] = ['what', 'who', 'scope', 'limits', 'done'];
+const EDIT_PREFIXES = Object.values(MESSAGES).flatMap(({ guided: { brainstorm } }) =>
+  CHECKLIST_IDS.map((id) => brainstorm.editPrefill(brainstorm.items[id])));
 
 /** The Guided page's L0 role; its lineup choice also drives the brainstorm. */
 const L0_ROLE = 'brainstorm_and_final_gate';
@@ -206,14 +208,8 @@ export function applyExample(current: string, example: string): string {
 
 /** Prefill for "Change": replaces an earlier change prefix, keeps whatever else the user typed. */
 export function editPrefill(current: string, prefix: string, knownPrefixes: readonly string[]): string {
-  let rest = current;
-  for (const known of knownPrefixes) {
-    if (rest.startsWith(known)) {
-      rest = rest.slice(known.length);
-      break;
-    }
-  }
-  return prefix + rest.trimStart();
+  const previous = knownPrefixes.find((known) => current.startsWith(known));
+  return prefix + current.slice(previous?.length ?? 0);
 }
 
 /** Enter sends, Shift+Enter adds a line, and nothing sends while an IME is composing. */
@@ -1289,7 +1285,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   const lastIndex = messages.length - 1;
   const question = !typing && !busy && messages[lastIndex]?.role === 'assistant' ? turn?.guide?.question ?? '' : '';
-  const editPrefixes = CHECKLIST_IDS.map((id) => labels.editPrefill(labels.items[id]));
   const hint = notReadyReason(shownTurn, selectedLineup.ready, labels, zh ? '、' : ', ');
 
   function persist(next: SavedBrainstorm) {
@@ -1596,7 +1591,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function editItem(id: ChecklistId) {
     if (controlsDisabled) return;
-    const next = editPrefill(input, labels.editPrefill(labels.items[id]), editPrefixes);
+    const next = editPrefill(input, labels.editPrefill(labels.items[id]), EDIT_PREFIXES);
     setInput(next);
     guidedSession.save({ brainstorm: { guided_input: next } });
     const box = inputRef.current;

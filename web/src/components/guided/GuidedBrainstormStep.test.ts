@@ -132,6 +132,11 @@ describe('pure helpers', () => {
     expect(editPrefill('', prefixes[0], prefixes)).toBe(prefixes[0]);
     expect(editPrefill(`${prefixes[0]}only admins`, prefixes[1], prefixes)).toBe(`${prefixes[1]}only admins`);
     expect(editPrefill('draft text', prefixes[1], prefixes)).toBe(`${prefixes[1]}draft text`);
+    for (const body of ['\n    indented', prefixes[0].trimEnd(), 'First: ' + prefixes[0]]) {
+      expect(editPrefill(body, prefixes[1], prefixes)).toBe(prefixes[1] + body);
+      expect(editPrefill(prefixes[0] + body, prefixes[1], prefixes)).toBe(prefixes[1] + body);
+    }
+    expect(editPrefill(prefixes[0] + prefixes[1], prefixes[1], prefixes)).toBe(prefixes[1] + prefixes[1]);
   });
 
   test('Enter sends, Shift+Enter and IME composition do not', () => {
@@ -662,6 +667,21 @@ test.each(['retry', 'option'])('%s sends only its own text and keeps the latest 
   expect(input()).toBe(latest);
   await lane.remount();
   expect(input()).toBe(latest);
+});
+
+test.each(['en', 'zh'] as const)('changing a checklist item replaces the exact %s prefix after switching languages', async locale => {
+  const lane = await mount(blankSession(), { locale, api: fakeApi([turnResult('Draft', false)]) });
+  await lane.say('Build it');
+  const body = 'Keep this\n    spacing';
+  await lane.call('guided-brainstorm__input', 'onChange', { target: { value: body } });
+  vi.stubGlobal('requestAnimationFrame', vi.fn());
+  await lane.call('guided-brainstorm__item-edit', 'onClick');
+  const next = locale === 'en' ? 'zh' : 'en';
+  await lane.rerender({ locale: next });
+  await lane.call('guided-brainstorm__item-edit', 'onClick');
+  await lane.settle();
+  const labels = MESSAGES[next].guided.brainstorm;
+  expect(lane.state.session.brainstorm.guided_input).toBe(labels.editPrefill(labels.items.what) + body);
 });
 
 test('mounted step preserves, restores, launches once, and replans with failure context', async () => {
