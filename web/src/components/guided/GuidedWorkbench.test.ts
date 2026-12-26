@@ -1067,13 +1067,19 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('a workspace switch during Resume does not follow the old workspace run', async () => {
     setup(snapshot({ id: 'r1', status: 'PAUSED' }));
+    useStore({ controlsBusy: true });
     const resuming = deferred<unknown>();
     api.controlRun = vi.fn(() => resuming.promise) as unknown as BatonApiClient['controlRun'];
-    await mount();
+    const rerender = await mount();
+    const resume = () => find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    expect(resume().props.disabled).toBe(true); // The overview already sent a request.
+    extra.controlsBusy = false;
+    await rerender();
     follow.mockClear();
-    const resume = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.workbench.resumeRun);
-    await act(async () => { (resume.props.onClick as () => void)(); });
+    expect(resume().props.disabled).toBe(false);
+    await act(async () => { (resume().props.onClick as () => void)(); });
     expect(api.controlRun).toHaveBeenCalledWith('r1', 'resume');
+    expect(overview().props.controls).toMatchObject({ busy: true }); // The banner sent it this time.
     unmountAll();
     await act(async () => { resuming.resolve({}); });
     expect(follow).not.toHaveBeenCalled();

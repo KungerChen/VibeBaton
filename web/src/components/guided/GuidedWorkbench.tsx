@@ -843,7 +843,7 @@ function LandingReady() {
 }
 
 export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparation, setReviewSeparation, subscriptionOnly, onResetSubscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
-  onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
+  onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy: storeBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
@@ -1975,10 +1975,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           : decisionOpen || runDecisionOpen ? copy.errors.openDecision : copy.workbench.pausedBanner))
     : null;
 
-  const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);
+  // The banner and dock resume directly. The overview sends the same request through the run store.
+  const controlsBusy = resumeBusy || Boolean(storeBusy);
+  const pausedBusy = controlsBusy || !runSynced || (shownStep === 'signoff' && childBusy);
   const repairExit = executorRecovered && !limitPause && supportsRecovery && shownStep === 'live';
   const recoveryOffer = { label: recoveryCopy[locale].title, onAct: openRecovery };
-  const dockBusy = pausedBusy || controlsBusy || !runSynced ? copy.dock.actionBusy : undefined;
+  const dockBusy = pausedBusy ? copy.dock.actionBusy : undefined;
   // Sign-Off has its own main action, and only the current run can be moved on from here.
   const dockOffer = shownStep === 'live' && !blueprintReview && hasDock && !viewingOther && !isArchived && !stale && !stopBusy && !stopPending
     ? dockActionFor(shownStatus, locale, {
@@ -2086,12 +2088,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   async function handlePauseAction(form?: HTMLFormElement) {
     const current = () => mounted.current && currentPause.current === pauseKey && !switchingWorkspace.current;
-    if (!runId || resumeBusy || !current()) return;
+    if (!runId || pausedBusy || !current()) return;
     setResumeBusy(true);
     setResumeError(null);
     try {
       if (form) {
-        if (!phase || !signOffWorkspace || !runClient.updatePhaseLimits || !runSynced || controlsBusy) return;
+        if (!phase || !signOffWorkspace || !runClient.updatePhaseLimits) return;
         const patch = Object.fromEntries(reached.map(key => [key, {
           warn: phase.limits[key].warn, stop: (form.elements.namedItem(key) as HTMLInputElement).valueAsNumber,
         }]));
@@ -2270,7 +2272,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             </label>)}
             <button type="submit" className="guided-workbench__button guided-workbench__button--primary"
               data-primary={primaryPause ? 'true' : undefined}
-              disabled={pausedBusy || controlsBusy || !runSynced || !signOffWorkspace || !runClient.updatePhaseLimits}>
+              disabled={pausedBusy || !signOffWorkspace || !runClient.updatePhaseLimits}>
               {limitsCopy.save}
             </button>
           </form>
@@ -2321,7 +2323,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             locale={locale}
             policy={policy}
             decisions={openDecisions}
-            disabled={!runSynced || Boolean(controlsBusy) || isArchived}
+            disabled={!runSynced || controlsBusy || isArchived}
             client={decisionClient}
             onPolicyUpdated={onPolicyUpdated}
             onApprovalRefresh={refreshShownRun}
@@ -2337,7 +2339,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             decisionBlocking={snapshot.decision_blocking}
             approvalPolicy={policy}
             newlyExemptDecisionIds={newlyExemptDecisionIds}
-            disabled={!runSynced || Boolean(controlsBusy) || isArchived}
+            disabled={!runSynced || controlsBusy || isArchived}
             question={decisionForm.question}
             options={decisionForm.options}
             context={decisionForm.context}
@@ -2377,7 +2379,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           onPolicyUpdated={onPolicyUpdated}
           onApprovalRefresh={refreshShownRun}
           locale={locale}
-          busy={Boolean(controlsBusy)}
+          busy={controlsBusy}
           disabled={!runSynced || isArchived}
           onDecide={async (id, action, note, options) => {
             try {
@@ -2397,7 +2399,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     </>
   ) : null;
   const failurePanel = snapshot && shownRunId && onChangeRun && (failedDecisionKey || recovery?.key === recoveryKey) ? {
-    runId: shownRunId, locale, detail: failureDetail(snapshot), busy: Boolean(controlsBusy),
+    runId: shownRunId, locale, detail: failureDetail(snapshot), busy: controlsBusy,
     disabled: !runSynced || isArchived || !failedDecidable || stopBusy || stopPending,
     onRetry: (id: string) => void onChangeRun(id, 'retry'),
     onStopAndReplan: session && !viewingOther ? () => {
@@ -2471,7 +2473,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           ) : null}
           {canArchive && shownRunId && (shownStep === 'live' || shownStep === 'signoff') ? (
             <button type="button" className="guided-workbench__button" data-archive-run={shownRunId}
-              disabled={archiveBusy || Boolean(controlsBusy) || stopBusy || childBusy}
+              disabled={archiveBusy || controlsBusy || stopBusy || childBusy}
               onClick={() => void archiveShownRun()}>
               {copy.inbox.archive}
             </button>
@@ -2738,7 +2740,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             {!stale && !isArchived && (supportsRecovery
               ? failurePanel && !stopPending && !failedDecisionOpen && !repairExit
               : failedDecidable && snapshot?.run?.status === 'FAILED' && (!stopPending || stopBusy)) ? (
-              <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
+              <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || controlsBusy}
                 primary={primaryTarget === 'failed_banner'}
                 recovery={supportsRecovery ? { status: copy.relay.overview.statuses[String(shownStatus)], onOpen: openRecovery } : undefined}
                 onRetry={onChangeRun ? () => void onChangeRun(shownRunId, 'retry') : undefined}
@@ -2874,7 +2876,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                         projectLimits={projectLimits}
                         liveNowSec={liveNowSec}
                         controls={onChangeRun && !reached.length && !repairExit ? {
-                          busy: Boolean(controlsBusy),
+                          busy: controlsBusy,
                           synced: runSynced,
                           changeRun: (id, action) => void onChangeRun(id, action),
                         } : undefined}
