@@ -570,15 +570,15 @@ test('the mobile page shows the run its address names, not the latest one, and t
   }
 });
 
-async function openToastApp(hash: string, answer: (path: string, init?: RequestInit) => Response | undefined, query?: EventTarget) {
-  const document = new TestDocument();
+async function openToastApp(hash: string, answer: (path: string, init?: RequestInit) => Response | undefined, page: object = {}) {
+  // input-otp adds a style tag unless it finds its own, and the test document has no head for it.
+  const document = Object.assign(new TestDocument(), { getElementById: () => ({}) });
   const container = document.createElement('div');
   document.body.appendChild(container);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
-    location: { hash }, setInterval, clearInterval, HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' },
-    ...(query && { matchMedia: () => query }),
+    location: { hash }, setInterval, clearInterval, HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' }, ...page,
   }));
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => answer(path, init) ?? fetchLandingApp(path));
   vi.stubGlobal('EventSource', class {
@@ -669,7 +669,7 @@ test.each([false, true])('animations go by what the server says about Windows, a
   let signedIn = first;
   const browser = Object.assign(new EventTarget(), { matches: false });
   const { root } = await openToastApp('#/blueprint', (path) => path !== '/api/health' ? undefined
-    : signedIn ? Response.json({ status: 'ok', system_animates: true }) : Response.json({ auth_required: true }, { status: 401 }), browser);
+    : signedIn ? Response.json({ status: 'ok', system_animates: true }) : Response.json({ auth_required: true }, { status: 401 }), { matchMedia: () => browser });
   try {
     expect(document.documentElement.dataset.motion).toBe(first ? 'full' : 'system');
     signedIn = true;
@@ -679,6 +679,46 @@ test.each([false, true])('animations go by what the server says about Windows, a
     // What the server said is kept for the life of the page, until the browser notices a change.
     browser.dispatchEvent(new Event('change'));
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([true, false])('a scanned code signs a phone in at most once, and never after Lock (signed in already: %s)', async (already) => {
+  const actual = await vi.importActual<typeof import('./components/guided/RemoteLoginView')>('./components/guided/RemoteLoginView');
+  vi.mocked(RemoteLoginView).mockImplementation(actual.RemoteLoginView);
+  const [scanned, cleared] = ['&pair=WXYZ-6789-ABCD', ''].map((code) => `http://192.168.1.20/?motion=full${code}#/blueprint`);
+  const location = new URL(scanned);
+  const replaceState = (_state: unknown, _title: string, url: string) => { location.href = new URL(url, location).href; };
+  const codes: string[] = [];
+  let signedIn = already;
+  const { root, container } = await openToastApp('', (path, init) => {
+    if (path === '/api/health') {
+      return signedIn ? Response.json({ status: 'ok', remote_auth: { enabled: true, is_remote: true } })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    if (!path.startsWith('/api/remote-auth/')) return undefined;
+    signedIn = path.endsWith('/login');
+    if (signedIn) codes.push(JSON.parse(String(init?.body)).code);
+    return Response.json({ authenticated: signedIn });
+  }, { location, history: { state: null, replaceState }, innerWidth: 375 });
+  const settle = () => act(async () => { await vi.dynamicImportSettled(); });
+  const find = (attribute: string) => collectElements(container, (el) => el.hasAttribute(attribute))[0];
+  // Something opened before the session was checked leaves the scanned address behind it in the history.
+  const back = () => act(async () => { location.href = scanned; window.dispatchEvent(new Event('popstate')); });
+  try {
+    await settle();
+    expect(codes.splice(0)).toEqual(already ? [] : ['WXYZ-6789-ABCD']);
+    const signedInAt = location.href;
+    await back();
+    await act(async () => { (propsOf(find('data-mobile-signout')).onClick as () => void)(); });
+    await settle();
+    await back();
+    expect(codes).toEqual([]);
+    expect(find('data-remote-login') !== undefined).toBe(true);
+    expect([signedInAt, location.href]).toEqual([cleared, cleared]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.mocked(RemoteLoginView).mockReset();
     vi.unstubAllGlobals();
   }
 });
