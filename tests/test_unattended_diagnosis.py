@@ -442,9 +442,9 @@ class DelayedDiagnosisTests(_DiagnosisCase):
         with patch.object(diagnosis, "pick_diagnosis_target", delayed):
             yield rid
 
-    def _post_diagnosis(self, queued):
+    def _post_diagnosis(self, queued, **choices):
         return web_diagnosis.post_run_diagnosis(
-            self.store, self.cfg, self.run_id, {"locale": "en"}, credentials_path=self.repo / "missing",
+            self.store, self.cfg, self.run_id, {"locale": "en", **choices}, credentials_path=self.repo / "missing",
             provider_ready=lambda _: True, dispatch=queued.append,
         )
 
@@ -501,11 +501,27 @@ class DelayedDiagnosisTests(_DiagnosisCase):
         self.assertEqual(len(self.payloads(diagnosis.STARTED)), 1)
 
     def test_manual_does_not_use_facts_from_a_previous_failure(self):
-        with self._during_selection(lambda *_: self._finish_retry(RunStatus.FAILED)):
-            with self.assertRaises(_LineageError) as caught:
-                self._post_diagnosis([])
+        for options in ({}, {"model": "codex_sub:test"}):
+            with self.subTest(options=options), self._during_selection(lambda *_: self._finish_retry(RunStatus.FAILED)):
+                self._assert_stale(**options)
+
+    def test_retry_while_waiting_to_begin_manual_diagnosis(self):
+        start = diagnosis.start_failure_diagnosis
+
+        def delayed(*args, **kwargs):
+            self._finish_retry(RunStatus.FAILED)
+            return start(*args, **kwargs)
+
+        with self._during_selection(lambda *_: None), patch.object(diagnosis, "start_failure_diagnosis", delayed):
+            self._assert_stale()
+
+    def _assert_stale(self, **options):
+        queued = []
+        with self.assertRaises(_LineageError) as caught:
+            self._post_diagnosis(queued, **options)
         self.assertEqual(caught.exception.code, "DIAGNOSIS_STALE")
         self.assertFalse(self.payloads(diagnosis.STARTED))
+        self.assertFalse(queued)
 
     def test_manual_rechecks_failed_status_after_selection(self):
         with self._during_selection(lambda store, rid, _: store.update_run_status(rid, RunStatus.PAUSED)):

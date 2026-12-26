@@ -1766,6 +1766,7 @@ def start_failure_diagnosis(
     expression_style: Mapping[str, str] | None = None,
     credentials_path: Path | None = None,
     provider_ready: Callable[[str], bool] | None = None,
+    expected_epoch: int | None = None,
 ) -> DiagnosisStart:
     """Check the run and its limits, pick a target and write ``failure_diagnosis_started``.
 
@@ -1780,6 +1781,8 @@ def start_failure_diagnosis(
         raise DiagnosisError("run_not_failed", f"Run {run_id} is not FAILED")
     events = store.get_events(run_id, limit=-1)
     epoch = failure_epoch(events)
+    if expected_epoch is not None and epoch != expected_epoch:
+        raise DiagnosisError("diagnosis_stale", f"The failure of run {run_id} has changed")
     if _limit_reached(events):
         _log_skipped(store, run_id, "limit_reached", trigger, epoch)
         raise DiagnosisSkipped("limit_reached")

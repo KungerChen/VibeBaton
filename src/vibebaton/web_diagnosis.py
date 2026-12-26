@@ -91,6 +91,8 @@ def post_run_diagnosis(
             raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits")
         raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
     repo = Path(run["repo_path"])
+    # Bind this request before explicit model selection or a wait behind another manual diagnosis.
+    events = store.get_events(run_id, limit=-1)
     target = None
     if model is not None:
         failed = diagnosis.failed_models(diagnosis.failure_facts(store, run_id))
@@ -100,11 +102,12 @@ def post_run_diagnosis(
             raise _BadRequest(str(exc)) from exc
 
     with _START_LOCK:
-        if any(entry["status"] == "running" for entry in diagnosis.list_diagnoses(store, run_id)):
+        if any(entry["status"] == "running" for entry in diagnosis.diagnosis_entries(events, True)):
             raise _LineageError("DIAGNOSIS_IN_PROGRESS", f"Run {run_id} already has a diagnosis in progress")
         try:
             start = diagnosis.start_failure_diagnosis(
                 store, config, repo, run_id, trigger="manual", target=target, locale=locale,
+                expected_epoch=diagnosis.failure_epoch(events),
                 expression_style=style, credentials_path=credentials_path, provider_ready=provider_ready,
             )
         except DiagnosisSkipped as exc:
