@@ -1,7 +1,7 @@
 import { gateResult } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import {
   ApiError,
@@ -527,6 +527,7 @@ export function useGuidedSignOffView({
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
   const confirmation = pendingConfirmation?.runId === runId ? pendingConfirmation : null;
   const completedResult = completed?.runId === runId ? completed.result : null;
+  const receiptStatus = completedResult?.status ?? runStatus;
   const currentOutcome = outcome?.runId === runId ? outcome.result : null;
   const currentStashed = stashed?.runId === runId ? stashed : null;
   const currentStashRestore = stashRestoreState?.runId === runId ? stashRestoreState : null;
@@ -645,6 +646,8 @@ export function useGuidedSignOffView({
   const costCoverage = usageCoverage(summary.usage, locale);
   const interventions = context?.human_interventions;
   const waivers = context?.waivedAnnotations ?? [];
+  // Clear the previous verdict before painting a new status or returning to a run.
+  useLayoutEffect(() => { setEvidenceState(null); }, [runId, receiptStatus, receiptRevision]);
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
   landingState.current = {
     // An error from an earlier run must not count as this run's answer.
@@ -987,10 +990,7 @@ export function useGuidedSignOffView({
     if (failure instanceof ApiError && failure.data) {
       setStashed(approvalStash(operationRunId, failure.data.stashed, failure.data));
       // A failed gate can add receipts without changing READY_FOR_FINAL_GATE.
-      if (!initial && failure.data.gates?.length) {
-        setEvidenceState(null);
-        setReceiptRevision(value => value + 1);
-      }
+      if (!initial && failure.data.gates?.length) setReceiptRevision(value => value + 1);
     }
     const failed = approvalFailure(failure);
     if (failed) setOutcome({ runId: operationRunId, result: failed });
@@ -1324,7 +1324,7 @@ export function useGuidedSignOffView({
           </div>
         ) : null}
 
-        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={completedResult?.status ?? runStatus} locale={locale} loader={evidenceLoader}
+        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={receiptStatus} locale={locale} loader={evidenceLoader}
           receiptRevision={receiptRevision}
           id="signoff-evidence" translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}

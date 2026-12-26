@@ -3,7 +3,7 @@ import { engineeringText, isCrossLanguage, type Translations } from './engineeri
 import { Term } from '../term/Term';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
 import './EvidenceMatrix.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isStaleRunError } from './guidedErrors';
@@ -375,7 +375,7 @@ export function EvidenceMatrix({ runId, runStatus, receiptRevision, locale, load
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => { setState(null); }, [receiptRevision]);
+  useLayoutEffect(() => { setState(null); }, [runId, runStatus, receiptRevision]);
   useEffect(() => {
     let active = true;
     loader(runId).then(

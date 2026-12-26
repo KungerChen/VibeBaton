@@ -112,7 +112,9 @@ describe('background approval on the sign-off page', () => {
     summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 1 } };
 
   test.each(['sync', 'background'])('a %s completion reads receipts before the run detail catches up, once', async mode => {
-    const evidenceLoader = vi.fn(async (run_id: string) => ({ ...old, run_id }));
+    let finishRead!: (answer: RunEvidenceResponse) => void;
+    const evidenceLoader = vi.fn(async (run_id: string) => ({ ...old, run_id })).mockResolvedValueOnce(old)
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
     const result = succeededResult();
     const approvalLoader = vi.fn().mockResolvedValueOnce(response(null))
       .mockResolvedValue(response({ approval_id: 'a1', state: 'succeeded', result }));
@@ -123,7 +125,11 @@ describe('background approval on the sign-off page', () => {
     await act(async () => { (propsOf(approve).onClick as () => void)(); });
     expect(props.onFinalized).toHaveBeenCalledExactlyOnceWith(result);
     expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42']]);
+    expect(container.textContent).toContain(en.evidence.loading);
+    expect(container.textContent).not.toContain(old.criteria[0].text);
     await render(createElement(GuidedSignOffPanel, { ...props, runStatus: 'COMPLETED' }));
+    await act(async () => { finishRead(old); });
+    expect(container.textContent).toContain(old.criteria[0].text);
     expect(evidenceLoader).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain(en.m3.signOff.reintegrated);
     await render(createElement(GuidedSignOffPanel, { ...props, runId: 'other' }));
@@ -135,6 +141,18 @@ describe('background approval on the sign-off page', () => {
     expect(container.textContent).toContain(approveMain);
     expect(container.textContent).not.toContain(en.m3.signOff.reintegrated);
     expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42'], ['other'], ['run-42']]);
+  });
+
+  test.each(['status', 'return'])('keeps the verdict and matrix pending together on %s change', async mode => {
+    const evidenceLoader = vi.fn().mockResolvedValueOnce(old).mockReturnValue(new Promise(() => {}));
+    const props = defaultProps({ evidenceLoader });
+    const { container, render } = await mount(createElement(GuidedSignOffPanel, props));
+    expect(container.textContent).toContain(old.criteria[0].text);
+    if (mode === 'return') await render(createElement(GuidedSignOffPanel, { ...props, runId: 'other' }));
+    await render(createElement(GuidedSignOffPanel, mode === 'return' ? props : { ...props, runStatus: 'COMPLETED' }));
+    expect(evidenceLoader).toHaveBeenLastCalledWith('run-42');
+    expect(container.textContent).toContain(en.evidence.loading);
+    expect(container.textContent).not.toContain(old.criteria[0].text);
   });
 
   test.each(['sync', 'background', 'offline', 'empty', 'previous'])('checks new gate receipts without losing ticked criteria (%s)', async mode => {
