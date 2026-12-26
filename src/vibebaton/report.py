@@ -956,12 +956,14 @@ def compute_run_telemetry(
     model_starts: dict[tuple[str, str, str], float] = {}
     task_starts: dict[str, float] = {}
     task_durations: dict[str, float] = defaultdict(float)
+    phase = any(event.get("kind") == SNAPSHOT_EVENT for event in events)
     for idx, event in enumerate(events):
         kind = event.get("kind")
         active_start = None
         estimated = False
         if kind == "role_invoked":
             role, provider, model = _parse_role_event_meta(event)
+            source = _parse_json_payload(event.get("payload_json"))
             matched = matched_completions.get(idx)
             if matched is None:
                 payload = {}
@@ -969,6 +971,10 @@ def compute_run_telemetry(
                 estimated = True
             else:
                 payload = _parse_json_payload(matched.get("payload_json"))
+                # Use the same proof of a failed launch as _meter_usage before excluding a call.
+                call_id = source.get("call_id")
+                if isinstance(call_id, str) and call_id and unstarted_call(source, payload, phase=phase):
+                    continue
                 duration = payload.get("duration_sec")
                 if duration is None and payload.get("failure_kind") != "executor_exited":
                     # Legacy receipts may only have wall-clock timestamps. After an executor exit the receipt
@@ -976,18 +982,18 @@ def compute_run_telemetry(
                     duration = float(matched["created_at"]) - float(event["created_at"])
         elif idx in unpaired_completed:
             role, provider, model = _parse_role_event_meta(event)
-            payload = _parse_json_payload(event.get("payload_json"))
+            source = payload = _parse_json_payload(event.get("payload_json"))
             duration = payload.get("duration_sec")
         elif kind in ("panel_member_completed", "panel_synthesized"):
-            panel_payload = _parse_json_payload(event.get("payload_json"))
-            usage = panel_billing_usage(panel_payload)
-            if usage is None:
+            source = _parse_json_payload(event.get("payload_json"))
+            usage = panel_billing_usage(source)
+            if usage is None or _legacy_panel_call(kind, source) is False:
                 continue
             payload = usage
             role = "panel_synthesizer" if kind == "panel_synthesized" else "panel_member"
             model = str(usage.get("model") or "unknown")
-            provider = str(panel_payload.get("provider") or _infer_provider_from_model(model))
-            duration = panel_payload.get("elapsed_sec")
+            provider = str(source.get("provider") or _infer_provider_from_model(model))
+            duration = source.get("elapsed_sec")
         else:
             continue
 
@@ -1017,7 +1023,7 @@ def compute_run_telemetry(
                 "cost_usd": None,
             }
             model_buckets[bucket_key] = entry
-        purpose = _parse_json_payload(event.get("payload_json")).get("purpose")
+        purpose = source.get("purpose")
         if purpose in ("task_execute", "merge_conflict", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES):
             counts = entry.setdefault("calls_by_purpose", {})
             counts[purpose] = counts.get(purpose, 0) + 1

@@ -8,8 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from vibebaton.config import parse_config_dict
 from vibebaton.db import StateStore
-from vibebaton.report import compute_run_telemetry, generate_battle_report
+from vibebaton.report import compute_run_limit_state, compute_run_telemetry, generate_battle_report
 
 _HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
@@ -211,6 +212,34 @@ class TestReportBilling(unittest.TestCase):
 
         # Three role calls with usage, one without, one still running, and two panel calls (one reported).
         self.assertEqual((billing["total_calls"], billing["reported_calls"]), (7, 4))
+
+    def test_refunded_starts_leave_neither_model_time_nor_missing_usage(self) -> None:
+        cfg = parse_config_dict({"unattended": {"enabled": True}})
+        rid = self.store.create_run(self.repo, self.repo / "rfc.md", cfg=cfg)
+        rejected = dict(status="error", failure_kind="startup_error")
+        for key, result in (("panel", rejected), ("diagnosis", dict(rejected, failure_kind="template_error")),
+                            ("charged", dict(rejected, cost_usd=0.75)), ("different", dict(rejected, artifact_key="other")),
+                            ("free", dict(status="ok", cost_usd=0))):
+            call = dict(call_id=key, purpose="diagnosis" if key == "diagnosis" else "panel",
+                        role=key, provider="offline", model="demo", artifact_key=key)
+            self.store.log_event(rid, "role_invoked", payload=call)
+            self.store.log_event(rid, "role_completed", payload=dict(call | result, duration_sec=2))
+        meter = compute_run_limit_state(self.store.get_events(rid, limit=-1))["usage"]
+        telemetry = compute_run_telemetry(self.store, rid)
+        billing = telemetry["billing"]
+        self.assertEqual((billing["total_calls"], billing["reported_calls"], billing["total_cost_usd"]), (3, 2, 0.75))
+        self.assertEqual(billing["total_calls"], meter["invocations"])
+        self.assertEqual(sum(m["duration_sec"] for m in telemetry["models"]), meter["model_duration_sec"])
+        self.assertEqual({m["role"]: m["cost_usd"] for m in telemetry["models"]},
+                         {"charged": 0.75, "different": None, "free": 0})
+
+    def test_legacy_panel_skips_only_proven_local_rejections(self) -> None:
+        for error, cost in (("missing template", None), ("missing template", 0), ("unknown", None)):
+            self.store.log_event(self.run_id, "panel_member_completed",
+                                 payload=dict(ok=False, elapsed_sec=5, error=error, cost_usd=cost))
+        telemetry = compute_run_telemetry(self.store, self.run_id)
+        self.assertEqual((telemetry["billing"]["total_calls"], telemetry["billing"]["reported_calls"]), (2, 1))
+        self.assertEqual(telemetry["models"][0]["duration_sec"], 10)
 
     def test_report_totals_state_how_many_calls_reported_usage(self) -> None:
         self._log_billing_events()
