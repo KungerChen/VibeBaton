@@ -471,6 +471,9 @@ class DelayedDiagnosisTests(_DiagnosisCase):
         self.assertEqual((queued[0].diagnosis_id, queued[0].number), ("diagnosis_2", 2))
         self.assertEqual([d["status"] for d in diagnosis.list_diagnoses(self.store, rid)], ["completed", "running"])
 
+    def _auto(self):
+        return asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, self.run_id))
+
     def test_auto_losing_to_manual_does_not_consume_the_automatic_attempt(self):
         manual = []
 
@@ -478,16 +481,13 @@ class DelayedDiagnosisTests(_DiagnosisCase):
             manual.append(diagnosis.start_failure_diagnosis(store, self.cfg, self.repo, rid, trigger="manual",
                                                              target=target, locale="en"))
 
-        def auto():
-            return asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, self.run_id))
-
         with self._during_selection(start):
-            self.assertIsNone(auto())
+            self.assertIsNone(self._auto())
         self.cli.assert_not_awaited()
         self.assertFalse(self.payloads(diagnosis.SKIPPED))
         self.assertIsNotNone(asyncio.run(diagnosis.finish_failure_diagnosis(self.store, self.cfg, self.repo, manual[0])))
-        self.assertEqual(auto()["diagnosis_id"], "diagnosis_2")
-        self.assertIsNone(auto())
+        self.assertEqual(self._auto()["diagnosis_id"], "diagnosis_2")
+        self.assertIsNone(self._auto())
         self.assertEqual(self.cli.await_count, 2)
 
     def test_concurrent_auto_already_finished_is_not_repeated(self):
@@ -495,10 +495,32 @@ class DelayedDiagnosisTests(_DiagnosisCase):
             first = self._start_auto(store, rid, target)
             store.log_event(rid, diagnosis.FAILED, payload={"diagnosis_id": first.diagnosis_id, "reason": "provider_error"})
 
-        with self._during_selection(finish) as rid:
-            self.assertIsNone(asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, rid)))
+        with self._during_selection(finish):
+            self.assertIsNone(self._auto())
         self.cli.assert_not_awaited()
         self.assertEqual(len(self.payloads(diagnosis.STARTED)), 1)
+
+    def test_auto_waiting_for_rfc_language_cannot_consume_the_next_failure(self):
+        def retry(*_):
+            self.store.retry_failed_run(self.run_id, resume_message="Human retry")
+            if failed_again:
+                self.store.update_run_status(self.run_id, RunStatus.FAILED)
+            return "en"
+
+        for failed_again in (False, True):
+            with self.subTest(failed_again=failed_again):
+                self.cli.reset_mock()
+                self.run_id = self.engine.create_run(self.repo / "README.md")
+                self.store.update_run_status(self.run_id, RunStatus.FAILED)
+                with patch.object(diagnosis, "rfc_locale", retry):
+                    self.assertIsNone(self._auto())
+                self.cli.assert_not_awaited()
+                self.assertFalse(self.payloads(diagnosis.STARTED) or self.payloads(diagnosis.SKIPPED))
+                if not failed_again:
+                    self.store.update_run_status(self.run_id, RunStatus.FAILED)
+                self.assertEqual(self._auto()["failure_epoch"], 1)
+                self.assertIsNone(self._auto())
+                self.cli.assert_awaited_once()
 
     def test_manual_does_not_use_facts_from_a_previous_failure(self):
         for options in ({}, {"model": "codex_sub:test"}):
@@ -532,7 +554,7 @@ class DelayedDiagnosisTests(_DiagnosisCase):
 
     def test_archive_during_auto_selection_prevents_start(self):
         with self._during_selection(lambda store, rid, _: store.archive_run(rid)) as rid:
-            asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, rid))
+            self.assertIsNone(self._auto())
         self.assertEqual(self.store.get_events(rid, limit=-1)[-1]["kind"], "run_archived")
         self.cli.assert_not_awaited()
 

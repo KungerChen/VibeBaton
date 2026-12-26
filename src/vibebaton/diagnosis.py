@@ -2102,15 +2102,21 @@ async def run_failure_diagnosis(
     credentials_path: Path | None = None,
     cli_executor: CliExecutor | None = None,
     provider_ready: Callable[[str], bool] | None = None,
+    expected_epoch: int | None = None,
 ) -> dict[str, Any] | None:
     """Start and finish one diagnosis; ``None`` when it was skipped or failed (see its events)."""
     try:
         start = start_failure_diagnosis(
             store, cfg, repo, run_id, trigger=trigger, target=target, locale=locale,
             expression_style=expression_style, credentials_path=credentials_path, provider_ready=provider_ready,
+            expected_epoch=expected_epoch,
         )
     except (DiagnosisSkipped, RunTerminalError):
         return None
+    except DiagnosisError as exc:
+        if trigger == "auto" and exc.code in {"run_not_failed", "diagnosis_stale"}:
+            return None
+        raise
     return await finish_failure_diagnosis(
         store, cfg, repo, start, credentials_path=credentials_path, cli_executor=cli_executor,
     )
@@ -2141,7 +2147,7 @@ async def auto_diagnose_failed_run(
             pass  # Archived while checking this failure epoch.
         return None
     return await run_failure_diagnosis(
-        store, cfg, repo, run_id, trigger="auto", target=None,
+        store, cfg, repo, run_id, trigger="auto", target=None, expected_epoch=epoch,
         locale=rfc_locale(run, run_directory(repo, run_id)), expression_style=None,
         credentials_path=credentials_path, cli_executor=cli_executor, provider_ready=provider_ready,
     )
