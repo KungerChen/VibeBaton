@@ -843,7 +843,7 @@ class HotReloadConfig:
 
             try:
                 self._config = load_config(self.path)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 self._failed_mtime_ns = stat.st_mtime_ns
                 self._last_error = str(exc)
                 _LOGGER.warning("Failed to hot-reload config %s; keeping previous valid config: %s", self.path, exc)

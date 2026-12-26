@@ -150,6 +150,54 @@ class TestConfigAndSchemas(unittest.TestCase):
             os.utime(cfg_file, (time.time() + 2, time.time() + 2))
             self.assertEqual(loader.current.roles["worker"].model, "m-v3")
 
+    def test_hot_reload_survives_schema_key_type_attr_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "baton.toml"
+            valid_v1 = (
+                '[providers.p1]\ncommand = ["echo"]\n'
+                '[roles.worker]\nprovider = "p1"\nmodel = "m-v1"\n'
+            )
+            cfg_file.write_text(valid_v1, encoding="utf-8")
+            loader = HotReloadConfig(cfg_file)
+            self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+
+            base_ts = time.time() + 10
+            broken_cases = [
+                ("missing_key", '[providers.codex_sub]\ncommand = ["echo"]\n[roles.tmp]\nprovider = "codex_sub"\n'),
+                ("non_table_provider", 'providers.bad = "str"\n'),
+                ("wrong_type_numeric", '[daemon]\ndefault_stall_timeout_sec = []\n'),
+            ]
+            for idx, (label, content) in enumerate(broken_cases, start=1):
+                with self.subTest(case=label):
+                    cfg_file.write_text(content, encoding="utf-8")
+                    ts = base_ts + idx * 2
+                    os.utime(cfg_file, (ts, ts))
+                    with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+                        self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+                        # Same failed mtime should not re-parse or spam warning logs.
+                        self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+                    self.assertEqual(len(logs.output), 1)
+
+            # Force reload still raises on broken config.
+            with self.assertRaises(TypeError):
+                loader.reload(force=True)
+
+            # Subsequent valid edit hot-reloads normally.
+            cfg_file.write_text(
+                '[providers.p1]\ncommand = ["echo"]\n'
+                '[roles.worker]\nprovider = "p1"\nmodel = "m-v2"\n',
+                encoding="utf-8",
+            )
+            valid_ts = base_ts + 20
+            os.utime(cfg_file, (valid_ts, valid_ts))
+            self.assertEqual(loader.current.roles["worker"].model, "m-v2")
+
+            # Initial load still raises on broken config.
+            bad_file = Path(tmp) / "bad.toml"
+            bad_file.write_text('[roles.tmp]\nprovider = "codex_sub"\n', encoding="utf-8")
+            with self.assertRaises(KeyError):
+                HotReloadConfig(bad_file)
+
     def test_plan_dag_cycle_detection(self) -> None:
         cyclic = {
             "rfc_version": "v1",
