@@ -285,13 +285,18 @@ export function MobileWorkbench({
   const [retryModel, setRetryModel] = useState('');
   const [retryNote, setRetryNote] = useState('');
   const [reviseNote, setReviseNote] = useState('');
-  const [busyAction, setBusyAction] = useState(false);
+  const owner = { runId, client };
+  const [actions, setActions] = useState<Array<typeof owner>>([]);
+  const busyAction = actions.some(item => item.runId === runId && item.client === client);
+  function setBusyAction(busy: boolean) {
+    setActions(items => busy ? [...items, owner] : items.filter(item => item !== owner));
+  }
 
   const [handoff, setHandoff] = useState<RunHandoffResponse | null>(null);
   const [liveText, setLiveText] = useState('');
   const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
   const [approval, setApproval] = useState<RunApproval | null>(null);
-  const [mergeTarget, setMergeTarget] = useState<{ runId: string; info: MergeTargetInfo | 'error' } | null>(null);
+  const [mergeTarget, setMergeTarget] = useState<{ runId: string; client: BatonApiClient; info: MergeTargetInfo | 'error' } | null>(null);
   const [mergeTargetAttempt, setMergeTargetAttempt] = useState(0);
   const [mergeFailure, setMergeFailure] = useState<ApiError | null>(null);
   const [confirming, setConfirming] = useState<{ branch: string; sha: string } | null>(null);
@@ -299,8 +304,6 @@ export function MobileWorkbench({
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
   const [loadedFileDiff, setLoadedFileDiff] = useState<Record<string, RunDiffFile>>({});
-
-  useEffect(() => { if (isArchived) setConfirming(null); }, [isArchived]);
 
   useEffect(() => {
     setExpandedFile(null);
@@ -410,8 +413,8 @@ export function MobileWorkbench({
     let active = true;
     const requestedRunId = runId;
     void client.getMergeTarget(requestedRunId).then(
-      (info) => { if (active) setMergeTarget({ runId: requestedRunId, info }); },
-      () => { if (active) setMergeTarget({ runId: requestedRunId, info: 'error' }); },
+      (info) => { if (active) setMergeTarget({ runId: requestedRunId, client, info }); },
+      () => { if (active) setMergeTarget({ runId: requestedRunId, client, info: 'error' }); },
     );
     return () => { active = false; };
   }, [runId, signOffVisible, client, mergeTargetAttempt]);
@@ -427,13 +430,17 @@ export function MobileWorkbench({
     return () => { active = false; clearInterval(timer); };
   }, [approvalRunning, runId, client]);
 
-  const currentTarget = mergeTarget?.runId === runId ? mergeTarget.info : null;
+  const currentTarget = mergeTarget?.runId === runId && mergeTarget.client === client ? mergeTarget.info : null;
   const targetInfo = currentTarget && currentTarget !== 'error' ? currentTarget : null;
   const targetError = currentTarget === 'error';
   const branch = targetInfo?.base_ref?.trim() || null;
   const candidate = targetInfo?.merge_sha?.trim() || null;
   const targetReady = Boolean(branch && candidate);
   const remoteFinalizeBlocked = isRemoteSession && !allowRemoteFinalize;
+  const canFinalize = status === 'READY_FOR_FINAL_GATE' && !isArchived && !update && !busyAction && !approvalRunning;
+  const canApprove = canFinalize && !remoteFinalizeBlocked && targetReady;
+  const canConfirm = canApprove && confirming?.branch === branch && confirming?.sha === candidate;
+  useEffect(() => { if (confirming && !canConfirm) setConfirming(null); }, [confirming, canConfirm]);
 
   async function toggleFileDiff(file: RunDiffFile) {
     if (expandedFile === file.path) {
@@ -505,9 +512,9 @@ export function MobileWorkbench({
   }
 
   async function submitFinalize(action: 'approve' | 'revise', reviewedSha?: string) {
-    if (!runId || busyAction) return;
+    if (!runId || !canFinalize) return;
     if (action === 'revise' && !reviseNote.trim()) return;
-    if (action === 'approve' && (!reviewedSha || remoteFinalizeBlocked)) return;
+    if (action === 'approve' && (!canConfirm || reviewedSha !== candidate)) return;
     setMergeFailure(null);
     setBusyAction(true);
     try {
@@ -885,7 +892,7 @@ export function MobileWorkbench({
               <div className="mobile-workbench__actions">
                 <Button
                   size="sm"
-                  disabled={busyAction || remoteFinalizeBlocked || !targetReady || approvalRunning}
+                  disabled={!canApprove}
                   data-mobile-approve-merge="true"
                   onClick={() => { if (branch && candidate) setConfirming({ branch, sha: candidate }); }}
                 >
@@ -894,7 +901,7 @@ export function MobileWorkbench({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busyAction || !reviseNote.trim()}
+                  disabled={!canFinalize || !reviseNote.trim()}
                   data-mobile-revise="true"
                   onClick={() => void submitFinalize('revise')}
                 >
@@ -909,7 +916,7 @@ export function MobileWorkbench({
       {/* 验收时先看签收，再看过程。 */}
       {signOffVisible ? progressCard : null}
 
-      <Modal open={!isArchived && confirming !== null} title={confirming ? copy.mobileMergeConfirmTitle(confirming.branch) : ''}
+      <Modal open={canConfirm} title={confirming ? copy.mobileMergeConfirmTitle(confirming.branch) : ''}
         onClose={() => setConfirming(null)}>
         {confirming ? (
           <div className="mobile-workbench__confirm" data-field="mobile-merge-confirm">

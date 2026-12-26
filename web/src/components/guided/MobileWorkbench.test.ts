@@ -284,6 +284,30 @@ describe('MobileWorkbench merge', () => {
     return client;
   }
 
+  test.each(['COMPLETED', 'PAUSED', 'SUPERSEDED', 'running', 'target'])('a %s update invalidates an open merge confirmation', async mode => {
+    const client = mergeClient();
+    const run_id = 'run-mobile-01';
+    let settle!: () => void;
+    vi.spyOn(client, 'getRunApproval').mockReturnValueOnce(new Promise(resolve => {
+      settle = () => resolve({ run_id, approval: mode === 'running'
+        ? { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' }
+        : { approval_id: 'a1', state: 'failed', code: 'BASE_MOVED', error: 'Target changed' } });
+    }));
+    const { container, query, press, render } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    await press(query('data-mobile-approve-merge')[0]);
+    expect(query('data-mobile-confirm-merge')).toHaveLength(1);
+    if (mode === 'running' || mode === 'target') {
+      vi.mocked(client.getMergeTarget).mockResolvedValue({ project: 'repo', run_id, base_ref: 'next', merge_sha: 'b'.repeat(40) });
+      await act(async () => settle());
+      if (mode === 'running') {
+        const field = collectElements(container, el => el.tagName === 'TEXTAREA')[0];
+        await act(async () => { (propsOf(field).onChange as (event: unknown) => void)({ target: { value: 'Later' } }); });
+        expect(propsOf(query('data-mobile-revise')[0]).disabled).toBe(true);
+      } else expect(container.textContent).toContain('next');
+    } else await render({ snapshot: makeSnapshot(mode) });
+    expect(query('data-mobile-confirm-merge')).toHaveLength(0);
+  });
+
   test.each(['revise', 'approve', 'background'])('refreshes the shown run after %s finishes', async mode => {
     const client = mergeClient();
     const run_id = 'run-mobile-01';
@@ -441,6 +465,7 @@ describe('MobileWorkbench', () => {
     if (target === 'another workspace') await render({ client: retryClient(), snapshot: makeSnapshot('FAILED') });
     else await render({ snapshot: makeSnapshot('FAILED', 'other') });
     if (target === 'same run again') await render({ snapshot });
+    expect(propsOf(query('data-mobile-retry-btn')[0]).disabled).toBe(target === 'same run again');
     await edit('New note');
     await act(async () => finish());
     expect(field().value).toBe('New note');
