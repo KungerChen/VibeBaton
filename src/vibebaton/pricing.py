@@ -198,7 +198,7 @@ def _nonnegative_float(value: object, scale: int = 1) -> float | None:
         if not number.is_finite() or number < 0:
             return None
         result = float(number * scale)
-    except (DecimalException, OverflowError):
+    except (DecimalException, OverflowError, ValueError):
         return None
     return result if result < float("inf") else None
 
@@ -387,7 +387,7 @@ def compute_token_cost_usd(
         cache_path=cache_path, custom_path=custom_path,
     )
     if reported_usd is not None and (rates is None or rates.source != "custom"):
-        return reported_usd
+        return _nonnegative_float(reported_usd)
     if rates is None:
         return None
     total = (
@@ -395,7 +395,7 @@ def compute_token_cost_usd(
         + cached_tokens * Decimal(str(rates.cached_input_per_1m))
         + completion_tokens * Decimal(str(rates.output_per_1m))
     )
-    return float(total / _TOKENS_PER_MILLION)
+    return _nonnegative_float(total / _TOKENS_PER_MILLION)
 
 
 def estimate_assistant_cost(

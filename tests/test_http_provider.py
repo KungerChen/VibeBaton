@@ -155,6 +155,22 @@ class TestInvokeProvider(unittest.IsolatedAsyncioTestCase):
 
 
 class TestCostHelper(unittest.TestCase):
+    def test_overflowing_cost_is_unknown_and_can_be_serialized(self) -> None:
+        from vibebaton import pricing
+
+        model = "fixture-price"
+        rates = {model: {"input_per_1m": 1e308, "output_per_1m": 1}}
+        for count, expected in ((0, 0), (1_000_000, 1e308), (2_000_000, None), (10**350, None)):
+            with self.subTest(count=count):
+                cost = compute_token_cost_usd(model, count, 0, pricing_table=rates)
+                self.assertEqual(json.loads(json.dumps(cost, allow_nan=False)), expected)
+        for amount, expected in ((0, 0), (2.5, 2.5), (None, None), (float("inf"), None),
+                                 (float("nan"), None), (-1, None), (10**350, None)):
+            with self.subTest(amount=amount):
+                cost = pricing.compute_token_cost_usd(model, 0, 0, reported_usd=amount)
+                self.assertEqual(json.loads(json.dumps(cost, allow_nan=False)), expected)
+        self.assertIsNone(pricing.compute_token_cost_usd(model, 0, 0, reported_usd=10**5000))
+
     def test_exact_cost_at_per_million_rates(self) -> None:
         pricing = {"example": {"input_per_1m": 0.5, "output_per_1m": 1.5}}
         self.assertEqual(compute_token_cost_usd("example", 1000, 500, pricing_table=pricing), 0.00125)
