@@ -4417,6 +4417,14 @@ class StateStore:
                 (run_id, key, json.dumps(response, ensure_ascii=False)),
             )
 
+    def recorded_decision_id(self, run_id: str, key: str) -> str | None:
+        """The CLI can replay a choice after its original card has gone away."""
+        with self._connect() as conn:
+            if self._find_run_row(conn, run_id):
+                receipt = self._read_idempotent_response(conn, run_id, key, "run_status")
+                return receipt.get("decision_id") if receipt else None
+        return None
+
     def _refresh_policy_binding(self, conn: sqlite3.Connection, waiting: RunDecision, version: int) -> bool:
         """Rebind an unchanged wait or live ordinary approval. Return eligibility for same-kind approval."""
         if not waiting["candidate_sha"] or not (waiting["task_id"] or waiting["milestone_id"]):
@@ -4500,6 +4508,7 @@ class StateStore:
             replay = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
             if replay is not None:
                 replay.pop("daemon_launch", None)
+                replay.pop("decision_id", None)
                 return cast(ResolveDecisionResult, replay)
 
             self._reap_stale_locks_in_conn(conn)
@@ -4626,7 +4635,7 @@ class StateStore:
             response = ResolveDecisionResult(
                 run_status=status, remaining_open_decisions=remaining, should_start_daemon=should_start,
             )
-            self._save_idempotent_response(conn, run_id, idempotency_key, response)
+            self._save_idempotent_response(conn, run_id, idempotency_key, dict(response, decision_id=decision_id))
             return response
 
     def _reassign_reviewer(
@@ -4670,8 +4679,14 @@ class StateStore:
         launch_error = None
         with self._write_transaction() as conn:
             cached = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
-            if cached is not None and "daemon_launch" in cached:
-                return ResolveDaemonResult(*cached["daemon_launch"])
+            if cached is not None:
+                if "daemon_launch" in cached:
+                    return ResolveDaemonResult(*cached["daemon_launch"])
+                # Old receipts have no target. Never launch a later card on their behalf.
+                original = cached.get("decision_id")
+                if not original or decision_id is not None and decision_id != original:
+                    return ResolveDaemonResult(None, cached["run_status"])
+                decision_id = original
 
             self._reap_stale_locks_in_conn(conn)
             run = self._require_decision_run(conn, run_id)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import sqlite3
 import tempfile
 import threading
@@ -12,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.readiness_fixtures import all_ready_host
-from vibebaton import cli, mcp_server, web_server
+from vibebaton import cli, mcp_server, review_separation, web_server
 from vibebaton.db import ActiveRunError, DecisionConflictError, StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
 from vibebaton.schemas import RunStatus
@@ -44,12 +46,12 @@ class TestCliMcpExecutorWait(unittest.TestCase):
     def _status(self) -> str:
         return self.store.get_run(self.run_id)["status"]
 
-    def _cli_resolve(self, *extra: str, resume: bool = True) -> int:
+    def _cli_resolve(self, *extra: str, resume: bool = True, decision: str = "approve") -> int:
         return cli.main(["resolve", "--repo", str(self.repo), "--run-id", self.run_id,
-                         "--decision", "approve", *(["--resume"] if resume else []), *extra])
+                         "--decision", decision, *(["--resume"] if resume else []), *extra])
 
-    def _open(self) -> str:
-        return self.store.open_decision(self.run_id, "general", None, None, None, prompt="Review")
+    def _open(self, reason=None) -> str:
+        return self.store.open_decision(self.run_id, "general", None, None, None, prompt="Review", reason=reason)
 
     def _event_count(self, kind: str) -> int:
         return sum(e["kind"] == kind for e in self.store.get_events(self.run_id, limit=-1))
@@ -114,6 +116,53 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertEqual(self._mcp_approve()["resumed_daemon_pid"], 4242)
         with self.assertRaises(ValueError):
             self._mcp_approve()
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 1)
+
+    def test_review_choice_replay_does_not_need_a_current_card(self) -> None:
+        self._allow_launch()
+        for n, choice in enumerate(("redo", "abort"), 1):
+            original = self._open(review_separation.ERROR_UNSATISFIABLE)
+            resolve = partial(self._cli_resolve, "--idempotency-key", choice, decision=choice)
+            self.assertEqual(resolve(resume=False), 0)
+            with patch("sys.stdout", new_callable=io.StringIO) as shown:
+                self.assertEqual(resolve(), 0)
+                self.assertEqual(resolve(), 0)
+            self.assertIn(original, shown.getvalue())
+            self.assertEqual(self.seen, [False])
+            self.assertEqual(self._event_count("human_decision"), n)
+        self.assertEqual(self._status(), "FAILED")
+
+    def test_review_choice_replay_cannot_take_a_new_approval(self) -> None:
+        self._allow_launch()
+        original = self._open(review_separation.ERROR_UNSATISFIABLE)
+        redo = partial(self._cli_resolve, "--idempotency-key", "again", decision="redo")
+        self.assertEqual(redo(resume=False), 0)
+        later = self._open()
+
+        def approve_later(store, run):
+            store.resolve_decision(run, "approve", decision_id=later)
+
+        with (patch("sys.stdout", new_callable=io.StringIO) as shown,
+              patch.object(cli, "_await_executor_exit", approve_later)):
+            self.assertEqual(redo(), 0)
+        self.assertFalse(self.seen)
+        self.assertIn(original, shown.getvalue())
+        self.assertNotIn(later, shown.getvalue())
+        self.assertEqual(self._cli_resolve(), 0)
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 2)
+
+    def test_old_receipt_without_an_identity_only_replays(self) -> None:
+        self._allow_launch()
+        args = dict(decision_id=self._open(), idempotency_key="old")
+        first = self.store.resolve_decision(self.run_id, "approve", **args)
+        with self.store._write_transaction() as conn:
+            conn.execute("UPDATE run_resolve_idempotency SET response_json=?", (json.dumps(first),))
+        self.assertEqual(self.store.resolve_decision(self.run_id, "approve", **args), first)
+        self.assertIsNone(self._mcp_approve(**args)["resumed_daemon_pid"])
+        self.assertFalse(self.seen)
+        self.assertEqual(self._cli_resolve(), 0)
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._event_count("human_decision"), 1)
 

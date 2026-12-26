@@ -510,9 +510,16 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                         store, args.run_id, loader.current, target_options(readiness))
                     if option["model"].lower() not in blocked) or "none"), file=sys.stderr)
             return 1
-        settled = args.decision_id or waiting[0][0]["decision_id"]
-        print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
-        return launch(args.idempotency_key, settled) if result["should_start_daemon"] and args.resume else 0
+        if args.idempotency_key is not None:
+            settled = store.recorded_decision_id(args.run_id, args.idempotency_key)
+            target = f"decision {settled} of " if settled else ""
+            print(f"[ok] Recorded response for {target}run {args.run_id} ({result['run_status']})")
+        else:
+            settled = args.decision_id or waiting[0][0]["decision_id"]
+            print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
+        if result["should_start_daemon"] and args.resume:
+            return launch(args.idempotency_key, args.decision_id or settled)
+        return 0
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
         return 1
