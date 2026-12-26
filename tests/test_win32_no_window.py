@@ -67,6 +67,10 @@ class Win32NoWindowTests(unittest.TestCase):
                 spawned.append(run_mock.call_args.kwargs)
         return spawned
 
+    def test_noninteractive_git_does_not_inherit_the_hosts_input_pipe(self) -> None:
+        for options in self._git_spawn_options(has_console=True):
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+
     def test_git_asks_for_a_hidden_console_when_the_process_has_none(self) -> None:
         # Without it Windows opens a visible console window for every Git call.
         for options in self._git_spawn_options(has_console=False):

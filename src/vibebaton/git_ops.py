@@ -147,6 +147,8 @@ def _run_git_bytes(
         cwd=str(repo),
         env=env,
         capture_output=True,
+        # On Windows, inheriting a pipe another thread is reading can block Git even for ls-files.
+        stdin=subprocess.DEVNULL if input_bytes is None else None,
         input=input_bytes,
         check=False,
         **_no_window_options(),
@@ -182,6 +184,7 @@ def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str
         cwd=str(repo),
         env=_sanitized_git_env(),
         capture_output=True,
+        stdin=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
         errors="replace",
