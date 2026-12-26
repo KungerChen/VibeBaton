@@ -8383,3 +8383,27 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 09:09 UTC。f2d530f4 让诊断受理、跳过和预占复用归档校验，保留已派发的结果与结算。追问在归档、额度通过后写已生成的提示词。曾验证先记调用再落盘会因写入失败多记一次，改由同一事务保证错误回滚。HTTP 临时环境归档后诊断与追问 409，选模型期间归档不再开始，受理后失效按 diagnosis_stale 收尾。五项先红后绿，集成 8 模块 178 项通过。证据 timeline/archive-diagnosis-*、archive-prompt-failure-* 及 f2d530f47ada-4e00f27b4154。
 - 6d89b103 修复执行器取消后锁已释放但运行和任务仍挂在进行中。等子任务清理后按同一执行令牌复用异常退出恢复路径，保留暂停、待办、终态及停止意图。规划与两次取消先在 421dbaa60b9a-1290635ca696 失败，集成双取消单例 6d89b103d22f-34d6fda082e7 通过，5 模块 196 项通过，6d89b103d22f-d945fa82708b。临时仓库模拟普通和无人值守运行从暂停人工继续至 READY_FOR_FINAL_GATE。证据 scheduler/cancel_details_barrier.log、cancel_terminal_actual.log、engine_cancel_resume.log。
 - 普通未标记运行中断后旧计量保留一次调用，无完成回执，见 scheduler/legacy_cancellation.log。本轮遵循 P33 既有计量边界，未对旧运行启用新规则。带标记的 HTTP 取消窗口另查。已自测，待用户验收。回退按影响分别撤销上述提交，无真实进程干预。
+
+## 20261226-092841-audit-rfc-original
+
+- 2026-12-26 09:28 UTC，持续审查。f0cc6a70 同一轮聊天与粘贴往返保留整理预览、原稿和在途请求，隐藏时移除控件，重置或换父运行清理。2c272a52 用正文、工作区、语言、验收命令使旧剪贴板失败回执及手动复制内容过期。06328bc3 在进入恢复确认时终止先前文件读取的回填，取消不复活它。
+- 真实 Chrome 运行打包页面，HTTP 使用临时项目、模型及剪贴板替身。browser/undo-43-red 复现采用后切聊天再回编辑器无法找回原文。undo-43-switch、carry、during 三组确认恢复后的编辑器和存档均与原文一致。hint-43-red 复现验收命令晚到后仍显示旧提示词，review-43-pending、shown 均丢弃旧内容，下一次手动复制能看到新命令。undo-drop-43-red2 复现取消恢复后慢文件覆盖手改。review-43-after、dialog 均保持手稿，后续主动导入成功。首次测试脚本重名变量已修正。
+- 前端独立全量 8e88867d 251 文件、4,323 项通过，含前两处。后续 43-catalog-green 六文件、245 项及类型检查、43-build-9d64fb45 构建通过，仍有大包提示。窄屏卸载下的原稿保留另查。已自测，待用户验收。回退按相反顺序撤销相关提交。
+
+## 20261226-092846-audit-effort-options
+
+- 2026-12-26 09:28 UTC。原 L0 思考强度从 high+fast 只能改成普通 xhigh，速度选项丢失。8d1d3c6b 复用目录上的渠道能力，仅在原选择已有且该模型渠道仍支持时列出同速度选项，保留普通档位可选。9d64fb45 在首读和设置刷新时等待思考强度目录读完，避免把内置临时档位写进新配置。目录失败后仍沿用已有的可用选项。
+- 43-fast-red 两项失败及两项对照，43-effort-format-tests 六文件 168 项通过。browser/effort-43-red 实测原先只可存 xhigh，修后 fast、normal、unsupported 三组检查会话持久化和刷新。effort-43-pending-red 复现新目录只提供 high 和 xhigh 时仍可存 low。43-catalog-red 三条失败，修复后六文件 245 项通过，review-43-fast 证实等待期间不能保存旧档、收到有效目录后可保存 xhigh+fast。未使用真实模型额度。
+- 已自测，待用户验收。回退点分别为 8d1d3c6b 与 9d64fb45 的父提交，未加载到实际服务。
+
+## 20261226-092913-audit-diagnosis-turn
+
+- 2026-12-26 09:29 UTC。8e88867d 按来源、报告和轮次处理追问，避免历史读取与发送回执重叠时重复显示、清空或串入新报告。临时 Chrome 两次发送相同提问，中文与英文实测历史先到或延后均只呈现两问两答，重开无重新提交。最初临时事件用错了动作字段 type，改为实际的 kind 后复验，证据 browser/diagnosis-chat-43-trial、delay。18ae3b03 按字节分隔 JSONL 记录，保留 Unicode 分隔符，遇损坏行仍读其他记录并避免重用轮次。子工作树 4 条先红，25 项通过，见 timeline/chat-boundary-*、chat-half-*。
+- 8f063cc1 在受理事务内校验状态、失败轮次并分配诊断序号，防止自动和人工同时占用一个报告。子分支 6 条先红后绿，24 轮并发对照通过。宿主集成复查又发现两处。无可用模型时跳过路径也写 recovery_accepted，16047e964761-9ac1c2d03cd9 先红，58d8a12d 仅让 STARTED 使用恢复受理，跳过原因独立保留。手选模型及等待进入手动诊断时仍可能复用后一次失败，89017fe96bda-e71ae96ebcfc 两项失败，4cdaf25f 提前绑定失败轮次，变化返回 DIAGNOSIS_STALE。
+- WSL2 4 模块 136 项及 5 模块 142 项通过，964cfabdfc03-d4955155191f、46009f9b77af-2323085b9128。回退 8f063cc1 前需先撤销 4cdaf25f，回退诊断受理接口时同步核对 58d8a12d。已自测，待用户验收。未向实际运行提交任何追问。
+
+## 20261226-092929-audit-http-delivery
+
+- 2026-12-26 09:29 UTC。72c63a90 修复极大费率或整数溢出时在 JSON 写入无穷值或抛错。6d73bca7 与 2eaf3e26 覆盖带计量标记的 HTTP 传输已返回、等待协程尚未读取时发生外部取消或本身超时，复用协议解析器，仅带回有效数字，保留取消或超时结论。不等待迟到结果、不发第二次请求、普通运行维持原路径。
+- WSL2 计量/定价/诊断 9 模块 281 项通过，6d73bca73475-0fbf99c97aff。后补超时竞争 6 处先红，7336c6cd137a-0b4f85797b32 11 项通过。scheduler/price_edge_green.log、provider_overflow_green.log、cancel_http_*、timeout_delivered_green.log、timeout_error_controls.log 均采用本地替身，覆盖已报零、未知、未送达、三类协议、JSON 严格序列化。可依次撤销 2eaf3e26、6d73bca7、72c63a90。
+- 已自测，待用户验收。快照 18ae3b03 在独立验证树启动 --standalone，证据目录 18ae3b03a2fe-2d9e4f5f6faa，结果待补。体量 44-size-18ae3b03 仍超限，较 05f3d6cf 合计 +5,021，生产 +1,162、测试 +3,859，未调整预算。

@@ -642,3 +642,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-090018-audit-db-open | 2026-12-26 | 通过第二轮双平台独立回归，修正命令开库等待后误答后来的问题 | [LOG.md](LOG.md#20261226-090018-audit-db-open) | 38ae45e5，已自测，待用户验收
 20261226-090915-audit-model-locale | 2026-12-26 | 模型下线保留手选，首次打开战报即可切换语言 | [LOG.md](LOG.md#20261226-090915-audit-model-locale) | 77ff6627 / 651e524d，已自测，待用户验收
 20261226-090924-audit-diagnosis-cancel | 2026-12-26 | 归档与诊断受理互斥，执行取消后可恢复 | [LOG.md](LOG.md#20261226-090924-audit-diagnosis-cancel) | f2d530f4 / 6d89b103，已自测，待用户验收
+20261226-092841-audit-rfc-original | 2026-12-26 | 同轮切换保留恢复原稿，取消确认丢弃迟到导入，提示词按当前命令刷新 | [LOG.md](LOG.md#20261226-092841-audit-rfc-original) | f0cc6a70 / 2c272a52 / 06328bc3，已自测，待用户验收
+20261226-092846-audit-effort-options | 2026-12-26 | 合法速度档可随思考强度保留，目录未到不提交旧档位 | [LOG.md](LOG.md#20261226-092846-audit-effort-options) | 8d1d3c6b / 9d64fb45，已自测，待用户验收
+20261226-092913-audit-diagnosis-turn | 2026-12-26 | 同文追问按轮保留，诊断编号与失败轮次一并复核 | [LOG.md](LOG.md#20261226-092913-audit-diagnosis-turn) | 8e88867d / 8f063cc1 / 58d8a12d / 4cdaf25f / 18ae3b03，已自测，待用户验收
+20261226-092929-audit-http-delivery | 2026-12-26 | 已送达的模型用量在取消和超时后仍计一次，拒绝非有限费用 | [LOG.md](LOG.md#20261226-092929-audit-http-delivery) | 72c63a90 / 6d73bca7 / 2eaf3e26，已自测，待用户验收
