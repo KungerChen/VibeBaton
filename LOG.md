@@ -8779,3 +8779,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`3429836e`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,438/4,438 用例通过。
   - Python 双平台独立全量（`3429836e`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,176 passed / 0 failed / 7 skipped，回执 `3429836e3e71-f87699840c22`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-193200-opt-wave19-git-speed-stream-db-auth-css
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@aa1554f1`，代码提交 `beacf6d5`..`0a739d66`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Git 子进程削减与提速（`beacf6d5`）**：`git_ops.py` 与 `evidence.py` 落地 4 项零行为变更提速（`_preset_meta_path` 纯 Python `.git` 解析快路径、`_repair_dirty` 无顶层 `.baton` 时跳过忽略扫描、`_check_sealed_candidate_checkout` 合并 `rev-parse` 并消除 `check_gate_candidate` 重复 `repair_checkout`、`read_merge_facts` 合并 `git show`/`for-each-ref`），实测 `test_conflict_resolver_engine` git 子进程从 3,257 降至 2,408（-26.1%），Windows 耗时从 148.6s 降至 114.7s（-22.8%），全量双平台回归从 351.8s 降至 304.3s（-47.5s）。
+  - **SSE 单连接探针与 DB 热路径批量化（`775cde3c`）**：`db.py` 新增单连接 `get_stream_probe()`（SSE 空闲心跳 5 连接降为 1 连接）、批量 `get_decision_states()`、`get_last_activity_ts()` 与走 `idx_events_run_kind` 索引的 `get_events_by_kinds()`；`report.py` 与 `web_server.py`（净增 0 行）接入后消除 `/api/runs`、`/live-output`、`/gate-logs` 剩余 N+1 与全表事件扫描。
+  - **认证重检密钥补齐（`866407b8`）**：`workflow_recommend.py:rescan_auth_decision` 对无 `auth_check_cmd` 的已就绪驱动（如 `dsh_deepseek`/`dsh_opencode`）补齐 `credentials.provider_keys_ready()` 校验，避免缺 key 误放行审批。
+  - **CSS 合成层动画（`0a739d66`）**：`assistantMetrics.css` 压缩条微光动画改为 GPU 合成层 `transform: translateX(...)`。
+- **验证**：
+  - 前端全量（`0a739d66`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,438/4,438 用例通过。
+  - Python 双平台独立全量（`0a739d66`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,186 passed / 0 failed / 7 skipped，耗时 304.3s，回执 `0a739d66633f-a66a95167836`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

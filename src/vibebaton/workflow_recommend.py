@@ -828,7 +828,12 @@ def rescan_auth_decision(
     )
     installed = [entry for entry in scan["drivers"] if _installed_cli(entry)]
     if any(entry["status"] == "ready" for entry in installed):
-        return None
+        keys = set(scan["http_api_keys_present"])
+        if credentials.provider_keys_ready(name, keys, credentials.read_dsh_credential_refs(), provider.env):
+            return None
+        required = credentials.provider_required_keys(name) or ()
+        missing_key = next((key for key in required if key not in keys and not provider.env.get(key)), None)
+        return {"provider": name, "reason": "missing_key", "login_cmd": None, "api_key_env": missing_key}
     login_driver = drivers[installed[0]["id"]] if installed else next(iter(drivers.values()))
     return {
         "provider": name, "reason": "not_authenticated" if installed else "not_installed",

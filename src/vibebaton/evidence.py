@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
-from .git_ops import GitError, check_sealed_candidate, repair_checkout
+from .git_ops import GitError, _check_sealed_candidate_checkout
 from .regression_lock import STUDIO_MILESTONE, has_regression_runner, register_targeted
 from .regression_commands import classify_regression, targeted_modules
 from .regression_proof import verify_regression
@@ -158,8 +158,7 @@ def gate_receipt_passed(payload: Mapping[str, Any]) -> bool:
 def check_gate_candidate(candidate: Candidate, workdir: Path) -> str:
     """Bind the source branch and root without exposing absolute paths in events."""
     try:
-        attachment = check_sealed_candidate(workdir, candidate)
-        common, _ = repair_checkout(workdir)
+        attachment, common, _ = _check_sealed_candidate_checkout(workdir, candidate)
     except (GitError, OSError) as exc:
         raise SchemaValidationError("Changed gate candidate or dirty checkout") from exc
     return hashlib.sha256(json.dumps([str(common), str(workdir.resolve()), attachment]).encode()).hexdigest()

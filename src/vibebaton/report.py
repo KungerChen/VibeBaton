@@ -823,7 +823,7 @@ def run_elapsed_sec(
         now = time.time() if now_ts is None else float(now_ts)
         end_ts = max(now, float(run.get("updated_at") or created_at))
     else:
-        end_ts = _last_run_activity(run, store.get_events(str(run["id"]), limit=-1))
+        end_ts = store.get_last_activity_ts(run)
     return round(max(0.0, end_ts - created_at), 1)
 
 

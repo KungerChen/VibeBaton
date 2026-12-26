@@ -35,6 +35,7 @@ from vibebaton.workflow_recommend import (
     build_readiness_snapshot,
     plan_flow,
     recommend_workflow,
+    rescan_auth_decision,
     validate_launch_selection,
 )
 
@@ -398,6 +399,33 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         with self.assertRaises(LaunchSelectionError) as caught:
             validate_launch_selection("panel", snapshot, lineup=malformed)
         self.assertEqual(caught.exception.codes, ("lineup_unavailable",))
+
+    def test_rescan_auth_decision_checks_required_api_keys_for_cli_without_auth_cmd(self) -> None:
+        cfg = parse_config_dict({
+            "providers": {
+                "dsh_deepseek": {"command": ["dsh"]},
+            },
+            "roles": {
+                "bulk_worker": {"provider": "dsh_deepseek", "model": "deepseek-v4.1-flash"},
+            },
+        })
+        payload = {"reason": "auth_expired", "provider": "dsh_deepseek"}
+        with tempfile.TemporaryDirectory() as directory:
+            credentials_path = Path(directory) / "credentials.json"
+            credentials_path.write_text("{}", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch("vibebaton.cli_registry.resolve_cli_binary", return_value="C:/fake/dsh.cmd"), \
+                 patch("vibebaton.cli_registry._probe", return_value=(0, "dsh 1.0")), \
+                 patch("vibebaton.credentials.read_dsh_credential_refs", return_value=frozenset()):
+                issue = rescan_auth_decision(payload, Path(directory), cfg, credentials_path)
+                self.assertEqual(issue, {
+                    "provider": "dsh_deepseek",
+                    "reason": "missing_key",
+                    "login_cmd": None,
+                    "api_key_env": "DEEPSEEK_API_KEY",
+                })
+                credentials_path.write_text(json.dumps({"DEEPSEEK_API_KEY": "test-deepseek-key"}), encoding="utf-8")
+                self.assertIsNone(rescan_auth_decision(payload, Path(directory), cfg, credentials_path))
 
 
 class PlanFlowTests(unittest.TestCase):

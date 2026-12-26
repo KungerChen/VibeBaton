@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from vibebaton import git_ops
+from vibebaton import evidence, git_ops
+from vibebaton.review_repair import Candidate, MergeIntent, MergePath, NodeKey
+from vibebaton.schemas import SchemaValidationError
 
 
 def _git(repo: Path, *args: str, input_text: str | None = None) -> str:
@@ -194,6 +196,198 @@ class TestGitOpsBatch(unittest.TestCase):
         self.assertGreater(len(long_chunks), 1)
         for chunk in long_chunks:
             self.assertLessEqual(sum(len(p) + 1 for p in chunk), git_ops._GIT_SYMLINK_BATCH_MAX_CHARS)
+
+    def test_preset_meta_path_fast_path_and_fallbacks(self) -> None:
+        wt = self.tmp / "wt_linked"
+        _git(self.repo, "worktree", "add", "-q", "-b", "wt-branch", str(wt), "HEAD")
+        expected_main = (self.repo / _git(self.repo, "rev-parse", "--git-path", git_ops._PRESET_META_FILE)).resolve()
+        raw_wt = Path(_git(wt, "rev-parse", "--git-path", git_ops._PRESET_META_FILE))
+        expected_wt = (raw_wt if raw_wt.is_absolute() else wt / raw_wt).resolve()
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertEqual(git_ops._preset_meta_path(self.repo), expected_main)
+            self.assertEqual(git_ops._preset_meta_path(wt), expected_wt)
+        self.assertEqual(calls, [], f"Expected 0 git calls on fast path, got {calls}")
+
+        # Subdirectory must fall back to git rev-parse --git-path.
+        sub = self.repo / "sub"
+        sub.mkdir()
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertEqual(git_ops._preset_meta_path(sub), expected_main)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["rev-parse", "--git-path"])
+
+        # Explicit GIT_DIR env var must bypass fast path and fall back to git.
+        calls.clear()
+        with patch.dict(os.environ, {"GIT_DIR": str(self.repo / ".git")}), patch.object(
+            git_ops, "_run_git", side_effect=spy,
+        ):
+            self.assertEqual(git_ops._preset_meta_path(self.repo), expected_main)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["rev-parse", "--git-path"])
+
+    def test_repair_dirty_skips_ignored_baton_scan_when_absent_and_detects_when_present(self) -> None:
+        (self.repo / ".gitignore").write_text(".baton/\n", encoding="utf-8")
+        _git(self.repo, "add", ".gitignore")
+        _git(self.repo, "commit", "-q", "-m", "ignore baton")
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertEqual(git_ops._repair_dirty(self.repo), [])
+        self.assertFalse(any("--ignored" in c for c in calls), calls)
+
+        # Once .baton exists, ignored .baton files must be detected.
+        baton_dir = self.repo / ".baton"
+        baton_dir.mkdir()
+        (baton_dir / "state.json").write_text("{}\n", encoding="utf-8")
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            dirty = git_ops._repair_dirty(self.repo)
+        self.assertEqual(dirty, [".baton/state.json"])
+        self.assertTrue(any("--ignored" in c for c in calls), calls)
+
+    def _make_candidate(self) -> Candidate:
+        base_sha = _git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "work.txt").write_text("v1\n", encoding="utf-8")
+        _git(self.repo, "add", "work.txt")
+        _git(self.repo, "commit", "-q", "-m", "work")
+        cand_sha = _git(self.repo, "rev-parse", "HEAD")
+        tree_sha = _git(self.repo, "rev-parse", "HEAD^{tree}")
+        return Candidate(
+            node=NodeKey("run-1", "task", "T1"),
+            cycle=0,
+            candidate_id="cand-1",
+            base_sha=base_sha,
+            candidate_sha=cand_sha,
+            tree_sha=tree_sha,
+        )
+
+    def test_check_sealed_and_gate_candidate_batching_and_errors(self) -> None:
+        cand = self._make_candidate()
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            attachment = git_ops.check_sealed_candidate(self.repo, cand)
+        self.assertEqual(attachment, "refs/heads/main")
+        rev_parse_calls = [c for c in calls if c and c[0] == "rev-parse"]
+        self.assertEqual(len(rev_parse_calls), 2, rev_parse_calls)
+
+        # check_gate_candidate should not run an extra repair_checkout rev-parse.
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            digest = evidence.check_gate_candidate(cand, self.repo)
+        self.assertEqual(len(digest), 64)
+        gate_rev_parse = [c for c in calls if c and c[0] == "rev-parse"]
+        self.assertEqual(len(gate_rev_parse), 2, gate_rev_parse)
+
+        # Detached HEAD at candidate SHA returns "HEAD".
+        _git(self.repo, "checkout", "-q", "--detach", cand.candidate_sha)
+        self.assertEqual(git_ops.check_sealed_candidate(self.repo, cand), "HEAD")
+        _git(self.repo, "checkout", "-q", "main")
+
+        # Subdirectory preserves "Expected repair worktree root".
+        sub = self.repo / "subdir"
+        sub.mkdir()
+        with self.assertRaisesRegex(git_ops.GitError, "Expected repair worktree root"):
+            git_ops.check_sealed_candidate(sub, cand)
+
+        # Invalid SHA preserves "Invalid repair object name".
+        bad_sha_cand = Candidate(cand.node, 0, "cand-bad", cand.base_sha, "not-a-sha", cand.tree_sha)
+        with self.assertRaisesRegex(git_ops.GitError, "Invalid repair object name"):
+            git_ops.check_sealed_candidate(self.repo, bad_sha_cand)
+
+        # Tree mismatch preserves "Repair candidate tree mismatch".
+        bad_tree_cand = Candidate(cand.node, 0, "cand-tree", cand.base_sha, cand.candidate_sha, "0" * 40)
+        with self.assertRaisesRegex(git_ops.GitError, "Repair candidate tree mismatch"):
+            git_ops.check_sealed_candidate(self.repo, bad_tree_cand)
+
+        # Dirty worktree raises GitError in check_sealed_candidate and SchemaValidationError in check_gate_candidate.
+        (self.repo / "work.txt").write_text("dirty\n", encoding="utf-8")
+        with self.assertRaisesRegex(git_ops.GitError, "Candidate changed in HEAD, index or worktree"):
+            git_ops.check_sealed_candidate(self.repo, cand)
+        with self.assertRaises(SchemaValidationError):
+            evidence.check_gate_candidate(cand, self.repo)
+
+    def test_read_merge_facts_and_check_merge_refs_batching(self) -> None:
+        base_sha = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "-q", "-b", "feature")
+        (self.repo / "feat.txt").write_text("feat\n", encoding="utf-8")
+        _git(self.repo, "add", "feat.txt")
+        _git(self.repo, "commit", "-q", "-m", "feat")
+        feat_sha = _git(self.repo, "rev-parse", "HEAD")
+        feat_tree = _git(self.repo, "rev-parse", "HEAD^{tree}")
+        cand = Candidate(
+            node=NodeKey("run-1", "task", "T1"),
+            cycle=0,
+            candidate_id="cand-merge",
+            base_sha=base_sha,
+            candidate_sha=feat_sha,
+            tree_sha=feat_tree,
+        )
+        intent = MergeIntent(
+            path=MergePath.TASK,
+            candidate=cand,
+            source_ref="refs/heads/feature",
+            source_sha=feat_sha,
+            target_ref="refs/heads/main",
+            target_before=base_sha,
+            expected_tree=feat_tree,
+        )
+
+        # Pending merge returns None.
+        self.assertIsNone(git_ops.read_merge_facts(self.repo, intent))
+
+        # Write receipt + advance target.
+        receipt_ref = git_ops._merge_receipt(intent)
+        _git(self.repo, "update-ref", receipt_ref, feat_sha)
+        _git(self.repo, "update-ref", "refs/heads/main", feat_sha)
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            facts = git_ops.read_merge_facts(self.repo, intent)
+        assert facts is not None
+        self.assertEqual(facts.result_sha, feat_sha)
+        self.assertEqual(facts.target_sha, feat_sha)
+        self.assertEqual(facts.target_tree, feat_tree)
+        self.assertFalse(any(c and c[0] == "symbolic-ref" for c in calls), calls)
+        self.assertEqual(sum(1 for c in calls if c and c[0] == "for-each-ref"), 1, calls)
+        self.assertEqual(sum(1 for c in calls if c and c[0] == "show"), 1, calls)
+        self.assertFalse(any(c and c[0] == "rev-parse" and any("^{tree}" in a for a in c) for c in calls), calls)
+
+        # Symref (both live and dangling) must still be rejected by _check_merge_refs.
+        _git(self.repo, "symbolic-ref", "refs/heads/sym-live", "refs/heads/main")
+        _git(self.repo, "symbolic-ref", "refs/heads/sym-dangling", "refs/heads/does-not-exist")
+        with self.assertRaisesRegex(git_ops.GitError, "Indirect merge branch"):
+            git_ops._check_merge_refs(self.repo, "refs/heads/sym-live", "refs/heads/main")
+        with self.assertRaisesRegex(git_ops.GitError, "Indirect merge branch"):
+            git_ops._check_merge_refs(self.repo, "refs/heads/sym-dangling", "refs/heads/main")
+        # Missing ref (not a symref) must not raise.
+        git_ops._check_merge_refs(self.repo, "refs/heads/nonexistent-branch", "refs/heads/main")
 
 
 if __name__ == "__main__":

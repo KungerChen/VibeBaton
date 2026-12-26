@@ -158,6 +158,44 @@ class GateLiveLogApiTests(GuidedApiTestCase):
         self.assert_error(self._get(f"/api/runs/{run_id}/gate-logs/..%2Fstate"), 404)
         self.assert_error(self._get("/api/runs/run-missing/gate-logs/milestone-M1-abc-1"), 404)
 
+    def test_runs_gate_log_and_live_output_avoid_full_event_scan(self) -> None:
+        from vibebaton.report import compute_run_telemetry
+        from vibebaton.schemas import RunStatus
+
+        run_id = self.seed_run()
+        self.store.update_run_status(run_id, RunStatus.PAUSED)
+        self.store.log_event(run_id, "gate_started", milestone_id="M1", payload={
+            "scope": "milestone", "target_id": "M1", "index": 1, "total": 1, "command": "x",
+            "timeout_sec": 1800, "log_key": "milestone-M1-fast-1",
+        })
+        self.store.log_event(run_id, "role_invoked", actor="worker:m1", task_id="M1-T1", milestone_id="M1", payload={
+            "call_id": "call-1", "artifact_key": "calls/call-1",
+        })
+        self.store.log_event(run_id, "role_completed", actor="worker:m1", task_id="M1-T1", milestone_id="M1", payload={
+            "call_id": "call-1", "status": "ok", "duration_sec": 1.2,
+        })
+        gates = self.repo / ".baton" / "runs" / run_id / "gates"
+        gates.mkdir(parents=True)
+        (gates / "milestone-M1-fast-1.log").write_text("gate ok\n", encoding="utf-8")
+        expected_elapsed = compute_run_telemetry(self.store, run_id)["elapsed_sec"]
+
+        with patch.object(self.store, "get_events", side_effect=AssertionError("get_events(limit=-1) should not be called")):
+            status, runs_body = self._get("/api/runs")
+            self.assertEqual(status, 200, runs_body)
+            row = next(r for r in runs_body["runs"] if r["id"] == run_id)
+            self.assertEqual(row["elapsed_sec"], expected_elapsed)
+
+            status, gate_body = self._get(f"/api/runs/{run_id}/gate-logs/milestone-M1-fast-1")
+            self.assertEqual(status, 200, gate_body)
+            self.assertIn("gate ok", gate_body["text"])
+
+            status, live_body = self._get(f"/api/runs/{run_id}/live-output?target=M1-T1")
+            self.assertEqual(status, 200, live_body)
+            self.assertEqual(live_body["call"]["task_id"], "M1-T1")
+            self.assertEqual(live_body["call"]["role"], "worker")
+            self.assertEqual(live_body["call"]["model"], "m1")
+            self.assertFalse(live_body["running"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,10 +10,15 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from unittest.mock import patch
+
 from tests import repair_fixtures as fx
+from vibebaton.approval_policy import ApprovalPolicy
 from vibebaton.db import StateStore, _ACTIVE_RUN_STATUSES
+from vibebaton.report import compute_run_telemetry, run_elapsed_sec
 from vibebaton.review_repair import NodeKey
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus
+from vibebaton.web_server import _CanvasRequestHandler, _latest_run_snapshot
 
 
 def _explain_details(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> list[str]:
@@ -265,6 +270,207 @@ class TestDbCompositeIndexes(unittest.TestCase):
                     "tasks_passed": sum(1 for t in ts if t["status"] == "PASSED"),
                 },
             )
+
+    def _trace_store(self, store: StateStore) -> tuple[list[int], list[str], object]:
+        counts = [0]
+        queries: list[str] = []
+        orig_connect = store._connect
+
+        @contextmanager
+        def traced_connect():
+            counts[0] += 1
+            with orig_connect() as conn:
+                conn.set_trace_callback(queries.append)
+                try:
+                    yield conn
+                finally:
+                    conn.set_trace_callback(None)
+
+        store._connect = traced_connect  # type: ignore[method-assign]
+        return counts, queries, orig_connect
+
+    def test_stream_probe_single_connection_and_matches_stream_changed(self) -> None:
+        store = StateStore(self.db_path, workspace=self.repo_a)
+        empty_snap = _latest_run_snapshot(store)
+        empty_sig = _CanvasRequestHandler._sse_snapshot_signature(empty_snap)
+
+        counts, queries, orig = self._trace_store(store)
+        try:
+            self.assertFalse(_CanvasRequestHandler._stream_changed(store, empty_snap, empty_sig))
+            self.assertEqual(counts[0], 1)
+            self.assertFalse(any("FROM milestones" in q or "FROM tasks" in q or "FROM provider_quotas" in q for q in queries))
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        run_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-stream-1")
+        store.register_plan(
+            run_id,
+            PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+            ]),
+        )
+        # Transition from no run -> run exists.
+        counts, queries, orig = self._trace_store(store)
+        try:
+            self.assertTrue(_CanvasRequestHandler._stream_changed(store, empty_snap, empty_sig))
+            self.assertEqual(counts[0], 1)
+            self.assertFalse(any("FROM events" in q or "FROM milestones" in q for q in queries))
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        snap = _latest_run_snapshot(store)
+        sig = _CanvasRequestHandler._sse_snapshot_signature(snap)
+
+        # Idle tick opens 1 connection and reports unchanged.
+        counts, _, orig = self._trace_store(store)
+        try:
+            self.assertFalse(_CanvasRequestHandler._stream_changed(store, snap, sig))
+            self.assertEqual(counts[0], 1)
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        # Task update without new event triggers change in 1 connection.
+        store.update_task(run_id, "M1-T1", status=TaskStatus.RUNNING, attempts=1)
+        counts, _, orig = self._trace_store(store)
+        try:
+            self.assertTrue(_CanvasRequestHandler._stream_changed(store, snap, sig))
+            self.assertEqual(counts[0], 1)
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        snap = _latest_run_snapshot(store)
+        sig = _CanvasRequestHandler._sse_snapshot_signature(snap)
+
+        # Milestone status update without new event triggers change.
+        with store._connect() as conn, conn:
+            conn.execute("UPDATE milestones SET status = 'RUNNING' WHERE run_id = ? AND id = 'M1'", (run_id,))
+        self.assertTrue(_CanvasRequestHandler._stream_changed(store, snap, sig))
+
+        snap = _latest_run_snapshot(store)
+        sig = _CanvasRequestHandler._sse_snapshot_signature(snap)
+
+        # Quota change and time-based expiration without DB write trigger change.
+        store.trigger_provider_cooldown("claude", [60], "429", explicit_wait_sec=60.0)
+        self.assertTrue(_CanvasRequestHandler._stream_changed(store, snap, sig))
+        snap = _latest_run_snapshot(store)
+        sig = _CanvasRequestHandler._sse_snapshot_signature(snap)
+        self.assertFalse(_CanvasRequestHandler._stream_changed(store, snap, sig))
+        with patch("vibebaton.db.time.time", return_value=snap["quotas"][0]["cooldown_until"] + 5.0):
+            self.assertTrue(_CanvasRequestHandler._stream_changed(store, snap, sig))
+
+        # New event short-circuits before reading milestones/tasks/quotas.
+        store.log_event(run_id, "custom_tick", message="tick")
+        counts, queries, orig = self._trace_store(store)
+        try:
+            self.assertTrue(_CanvasRequestHandler._stream_changed(store, snap, sig))
+            self.assertEqual(counts[0], 1)
+            self.assertFalse(any("FROM milestones" in q or "FROM tasks" in q or "FROM provider_quotas" in q for q in queries))
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        # Run in another workspace does not disturb scoped probe.
+        other_store = StateStore(self.db_path, workspace=self.repo_b)
+        other_store.create_run(self.repo_b, self.repo_b / "RFC.md", run_id="run-stream-b")
+        snap = _latest_run_snapshot(store)
+        sig = _CanvasRequestHandler._sse_snapshot_signature(snap)
+        self.assertFalse(_CanvasRequestHandler._stream_changed(store, snap, sig))
+
+    def test_get_decision_states_batched_matches_per_run_in_one_connection(self) -> None:
+        store = StateStore(self.db_path, workspace=self.repo_a)
+        other = StateStore(self.db_path, workspace=self.repo_b)
+        self.assertEqual(store.get_decision_states([]), {})
+
+        p1 = ApprovalPolicy(gates=("final_merge",), preset="default", version=1, scope="run", source="explicit")
+        p2 = ApprovalPolicy(gates=("milestone_signoff", "final_merge"), preset="custom", version=2, scope="run", source="explicit")
+        r1 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-ds1", approval_policy=p1)
+        r2 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-ds2", approval_policy=p2)
+        r3 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-ds3")
+        rb = other.create_run(self.repo_b, self.repo_b / "RFC.md", run_id="run-ds-other")
+        store.update_run_status(r1, RunStatus.RUNNING)
+        store.wait_for_plan_signoff(r1, "Approve plan?")
+        store.update_run_status(r2, RunStatus.PAUSED)
+        store.archive_run(r2, reason="done")
+
+        counts, _, orig = self._trace_store(store)
+        try:
+            batched = store.get_decision_states([r1, r2, r3, rb, "run-missing", r1])
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        self.assertEqual(counts[0], 1)
+        self.assertEqual(set(batched.keys()), {r1, r2, r3})
+        for rid in (r1, r2, r3, rb, "run-missing"):
+            self.assertEqual(batched.get(rid), store.get_decision_state(rid))
+
+    def test_get_last_activity_ts_and_run_elapsed_sec_match_telemetry_without_full_events(self) -> None:
+        store = StateStore(self.db_path)
+        repo_a = str(self.repo_a.resolve())
+        rfc_a = str((self.repo_a / "RFC.md").resolve())
+
+        with store._connect() as conn, conn:
+            conn.executemany(
+                "INSERT INTO runs (id, repo_path, rfc_path, status, created_at, updated_at, archived_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("run-paused-events", repo_a, rfc_a, RunStatus.PAUSED.value, 100.0, 140.0, None),
+                    ("run-paused-zero", repo_a, rfc_a, RunStatus.PAUSED.value, 200.0, 235.0, None),
+                    ("run-paused-vis-chain", repo_a, rfc_a, RunStatus.PAUSED.value, 300.0, 390.0, None),
+                    ("run-paused-vis-legacy", repo_a, rfc_a, RunStatus.PAUSED.value, 400.0, 480.0, 480.0),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO events (run_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)",
+                [
+                    ("run-paused-events", "run_created", "{}", 100.0),
+                    ("run-paused-events", "task_passed", "{}", 155.0),
+                    ("run-paused-events", "run_archived", json.dumps({"previous_updated_at": 140.0}), 180.0),
+                    ("run-paused-vis-chain", "run_archived", json.dumps({"previous_updated_at": 325.0}), 360.0),
+                    ("run-paused-vis-chain", "run_unarchived", json.dumps({"previous_updated_at": 360.0}), 390.0),
+                    ("run-paused-vis-legacy", "run_archived", "{}", 480.0),
+                ],
+            )
+
+        for rid in ("run-paused-events", "run-paused-zero", "run-paused-vis-chain", "run-paused-vis-legacy"):
+            run = store.get_run(rid)
+            assert run is not None
+            telemetry = compute_run_telemetry(store, rid, run=run)
+            with patch.object(store, "get_events", side_effect=AssertionError("get_events should not be called")):
+                elapsed = run_elapsed_sec(store, run)
+            self.assertEqual(elapsed, telemetry["elapsed_sec"], msg=f"Mismatch for {rid}")
+
+    def test_get_events_by_kinds_uses_index_and_preserves_order(self) -> None:
+        store = StateStore(self.db_path)
+        run_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-kinds")
+        store.log_event(run_id, "gate_started", payload={"log_key": "k1"})
+        store.log_event(run_id, "role_invoked", actor="worker:m1", payload={"call_id": "c1"})
+        store.log_event(run_id, "other_event", message="skip")
+        store.log_event(run_id, "role_completed", actor="worker:m1", payload={"call_id": "c1", "status": "ok"})
+
+        self.assertEqual(store.get_events_by_kinds(run_id, ()), [])
+        got = store.get_events_by_kinds(run_id, ("role_invoked", "role_completed"))
+        self.assertEqual([e["kind"] for e in got], ["role_invoked", "role_completed"])
+        self.assertLess(got[0]["id"], got[1]["id"])
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            plan_single = " | ".join(
+                _explain_details(
+                    conn,
+                    "SELECT * FROM events WHERE run_id = ? AND kind = ? ORDER BY id ASC",
+                    (run_id, "gate_started"),
+                )
+            )
+            plan_multi = " | ".join(
+                _explain_details(
+                    conn,
+                    "SELECT * FROM events WHERE run_id = ? AND kind = ? "
+                    "UNION ALL SELECT * FROM events WHERE run_id = ? AND kind = ? ORDER BY id ASC",
+                    (run_id, "role_invoked", run_id, "role_completed"),
+                )
+            )
+            self.assertIn("idx_events_run_kind", plan_single)
+            self.assertNotIn("SCAN events", plan_single)
+            self.assertIn("idx_events_run_kind", plan_multi)
+            self.assertNotIn("SCAN events", plan_multi)
 
 
 if __name__ == "__main__":
