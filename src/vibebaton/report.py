@@ -777,6 +777,12 @@ def _estimate_invocation_timing(
     return 0.0, None
 
 
+def _last_run_activity(run: dict[str, Any], events: list[dict[str, Any]]) -> float:
+    created_at = float(run["created_at"])
+    latest_event_ts = max((float(e["created_at"]) for e in events), default=created_at)
+    return max(float(run.get("updated_at") or created_at), latest_event_ts)
+
+
 def compute_run_telemetry(
     store: StateStore,
     run_id: str,
@@ -809,8 +815,7 @@ def compute_run_telemetry(
     elif run_is_active:
         end_ts = max(now, float(run.get("updated_at") or created_at))
     else:
-        latest_event_ts = max((float(e["created_at"]) for e in events), default=created_at)
-        end_ts = max(float(run.get("updated_at") or created_at), latest_event_ts)
+        end_ts = _last_run_activity(run, events)
 
     elapsed_sec = round(max(0.0, end_ts - created_at), 1)
 
@@ -866,7 +871,7 @@ def compute_run_telemetry(
     events_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event in events:
         ms_id = event.get("milestone_id")
-        if ms_id:
+        if ms_id and event.get("kind") != "node_model_updated":
             events_by_ms[str(ms_id)].append(event)
 
     tasks_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)

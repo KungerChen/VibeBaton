@@ -246,8 +246,12 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(stage["wall_sec"], 20.0)
 
     def test_milestone_stage_starts_at_its_first_event_while_active(self) -> None:
-        self._register_sample_plan()
+        with patch("vibebaton.db.time.time", return_value=99.0):
+            self._register_sample_plan()
         self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self._log_timed_event(100.0, "node_model_updated", task_id="M1-T1", milestone_id="M1")
+        self._log_timed_event(105.0, "node_model_updated", milestone_id="M1")
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id, now_ts=108)["stages"][1]["wall_sec"], 0.0)
         self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
         self._log_timed_event(110.125, "milestone_started", milestone_id="M1")
         self._log_timed_event(112.0, "task_passed", task_id="M1-T1", milestone_id="M1")

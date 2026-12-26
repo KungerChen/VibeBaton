@@ -883,6 +883,7 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
                     MilestoneSpec(id="M1", title="Stage", tasks=[TaskSpec(id="A", title="Worker")]),
                 ],
             ))
+            self.store.log_event(run_id, "node_model_updated", task_id="A", milestone_id="M1")
         with patch("vibebaton.db.time.time", return_value=202.0):
             self.store.update_milestone(run_id, "M1", TaskStatus.RUNNING)
             self.store.log_event(run_id, "milestone_running", milestone_id="M1", message="Stage started")
@@ -890,9 +891,17 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
             self.store.update_task(run_id, "A", status=TaskStatus.PASSED, duration_sec=9.0)
             self.store.update_run_status(run_id, RunStatus.PAUSED)
 
-        stage = export_sanitized_case(self.store, run_id)["meta"]["stages"][0]
+        with patch("vibebaton.case_export.time.time", return_value=500.0):
+            meta = export_sanitized_case(self.store, run_id)["meta"]
+        stage = meta["stages"][0]
+        self.assertEqual(meta["elapsed_sec"], 12.0)
         self.assertEqual(stage["wall_sec"], 10.0)
         self.assertEqual(stage["task_sum_sec"], 9.0)
+        with patch("vibebaton.db.time.time", return_value=215.0):
+            self.store.resume_run(run_id)
+        with patch("vibebaton.db.time.time", return_value=218.0):
+            self.store.pause_run(run_id, manual_request="Pause")
+        self.assertEqual(export_sanitized_case(self.store, run_id)["meta"]["stages"][0]["wall_sec"], 16.0)
 
 
 class TestCliAndApi(WebServerTestCase):

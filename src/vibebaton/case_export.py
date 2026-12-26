@@ -21,8 +21,8 @@ from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
 from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
 from .report import (
-    _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage,
-    repair_event_summary,
+    _BillingTelemetry, _last_run_activity, _parse_json_payload, _parse_role_event_meta, _record_billing,
+    panel_billing_usage, repair_event_summary,
 )
 from .schemas import is_worktree_id
 
@@ -40,6 +40,7 @@ _DSH_REFERENCE_RE = re.compile(r"(?:dsh_)?opencode|\bdsh_deepseek\b", re.IGNOREC
 _PANEL_STAGE = "00_PANEL"
 _PANEL_REVIEW_KINDS = frozenset((PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED))
 _PANEL_KINDS = _PANEL_REVIEW_KINDS | {"panel_started", "panel_member_completed", "panel_synthesized"}
+_WAITING_RUN_STATUSES = {"PAUSED", "WAITING_HUMAN", "READY_FOR_FINAL_GATE"}
 
 _REDACTED = "[REDACTED]"
 _REDACTED_RE = re.escape(_REDACTED)
@@ -784,7 +785,7 @@ def _milestone_stages(
     events_by_milestone: dict[str, list[_Row]] = defaultdict(list)
     for event in events:
         milestone_id = event.get("milestone_id") or milestone_for_task.get(event.get("task_id"))
-        if milestone_id:
+        if milestone_id and event.get("kind") != "node_model_updated":
             events_by_milestone[milestone_id].append(event)
 
     stages: list[_Row] = []
@@ -802,7 +803,9 @@ def _milestone_stages(
         else:
             last_task_update = max((task["updated_at"] for task in stage_tasks), default=started_at)
             stage_end = max(last_task_update, milestone["updated_at"], max(activity, default=started_at))
-            if status in ("PASSED", "FAILED", "SKIPPED"):
+            if status == "RUNNING" and run["status"] in _WAITING_RUN_STATUSES:
+                stage_end = max(stage_end, ended_at)
+            elif status in ("PASSED", "FAILED", "SKIPPED"):
                 terminal_kind = f"milestone_{status.lower()}"
                 stage_end = max(
                     (event["created_at"] for event in stage_events if event["kind"] == terminal_kind),
@@ -833,7 +836,7 @@ def build_case_meta(
         graph = build_case_graph(run, milestones, tasks, ctx)
     ended_at = run["finished_at"]
     if ended_at is None:
-        ended_at = time.time()
+        ended_at = _last_run_activity(run, events) if run["status"] in _WAITING_RUN_STATUSES else time.time()
 
     billing: _BillingTelemetry = {
         "total_prompt_tokens": 0,
