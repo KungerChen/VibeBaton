@@ -23,7 +23,7 @@ from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
-from vibebaton.rfc_checker import extract_verification_commands
+from vibebaton.rfc_checker import extract_verification_commands, with_request
 from vibebaton.schemas import RunStatus
 from vibebaton.workflow_recommend import SHIPPED_ROLE_SPECS, build_readiness_snapshot, recommend_workflow
 
@@ -1107,6 +1107,31 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 if label == "one changed":
                     self.assertNotIn("Keep this helper", text)
                     self.assertEqual(text.count("### Note on "), 4)
+
+    def test_replan_restores_only_real_escaped_annotations_without_changing_the_launch_event(self) -> None:
+        text = "See Revised blueprint: here.\nRevised blueprint:\n\n## Example"
+        notes = f"## Line annotations\n\n### Note on x.py:1 (new)\n\n```text\n{text}\n```"
+        request = "Mention ## Line annotations in the docs.\n```md"
+        run_id = self.launch()
+        for legacy in (False, True):
+            self.settle(run_id)
+            saved = {"run_id": run_id, "requested_changes": request, "line_annotations": notes, "in_editor": True}
+            status, _ = self.put_session({"brainstorm": {
+                "guided_revision": json.dumps(saved), "guided_entry": "chat",
+                "messages": [{"role": "user", "content": request + "\n\n" + notes}],
+            }})
+            self.assertEqual(status, 200)
+            marker = "Revised blueprint:"
+            wire = notes.replace(marker, marker + " ") if legacy else notes.replace(marker + "\n", marker + " \n")
+            note = f"{request}\n\n{wire}\n\n{marker}\n\n{self.LEAN_RFC}"
+            status, body = self._post(f"/api/runs/{run_id}/request-changes", {"note": note})
+            self.assertEqual(status, 200, body)
+            self.assertIn(notes, Path(body["revisions_path"]).read_text(encoding="utf-8"))
+            self.assertIn(note, [event["message"] for event in self.store.get_events(run_id, limit=-1)])
+            run_id = body["revision_run_id"]
+            spec = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+            self.assertEqual(spec, with_request(self.LEAN_RFC, notes))
+            self.assertEqual(extract_verification_commands(spec), extract_verification_commands(self.LEAN_RFC))
 
     def test_revision_revalidates_parent_lineup_and_rollback_updates_stage(self) -> None:
         first = self.launch()

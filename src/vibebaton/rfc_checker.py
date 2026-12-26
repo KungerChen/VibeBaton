@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from typing import TypedDict
 
 from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE
@@ -438,28 +439,63 @@ def split_note(note: str) -> tuple[str, str]:
     return (words, blueprint) if blueprint.strip() else (note, "")
 
 
-def line_notes(words: str, sent: list[str] | None = None) -> str:
-    """Carry over each original annotation that the user kept in the chat."""
-    header = "## Line annotations"
-    notes = "".join(words.partition(header)[1:])
-    if not notes or sent is None or any(notes.strip() in turn for turn in sent):
-        return notes
-    # A quoted diff or comment can itself contain something that looks like a note heading.
-    blocks: list[list[str]] = []
+_LINE_NOTES = "## Line annotations"
+
+
+def original_line_notes(words: str, saved: object) -> tuple[str, str] | None:
+    """Restore the saved quotes only when this client sent that exact annotation block."""
+    if not isinstance(saved, str):
+        return None
+    notes = saved.strip().replace("\r\n", "\n").replace("\r", "\n")
+    if not notes.startswith(_LINE_NOTES + "\n"):
+        return None
+    # Studio protects the blueprint separator with a space. Older clients also escaped inline labels.
+    marker = REVISED_BLUEPRINT.rstrip()
+    for encoded in (notes, notes.replace(REVISED_BLUEPRINT, marker + " \n\n"), notes.replace(marker, marker + " ")):
+        prefix, match, tail = words.rstrip().rpartition(encoded)
+        if match and not tail and (not prefix or prefix.endswith("\n\n")):
+            return prefix, notes
+    return None
+
+
+def _annotation_blocks(text: str, *, require_header: bool) -> list[str]:
+    """Read complete notes, keeping headings inside a quoted diff or comment as ordinary text."""
+    lines = text.splitlines()
+    blocks = []
+    enabled = not require_header
+    start = None
     fence = None
-    for line in notes.splitlines():
+    for index, line in enumerate(lines):
         if fence:
             if _closes_fence(line, fence):
+                if start is not None and fence[2] == "text":
+                    blocks.append("\n".join(lines[start:index + 1]))
+                    start = None
                 fence = None
-        elif line.startswith("### Note on "):
-            blocks.append([])
-        else:
+        elif line == _LINE_NOTES:
+            enabled = True
+        elif enabled and re.fullmatch(r"### .+:\d+(?:-\d+)? \((?:old|new)\)", line):
+            start = index  # Early clients omitted the "Note on" prefix.
+        elif line.strip():
             fence = _opening_fence(line)
-        if blocks:
-            blocks[-1].append(line)
-    annotations = ("\n".join(block).rstrip() for block in blocks)
-    kept = [note for note in annotations if any(note in turn for turn in sent)]
-    return "\n\n".join([header, *kept]) if kept else ""
+            if not fence or start is None:
+                start = None
+                enabled = not require_header
+    return blocks
+
+
+def line_notes(words: str, sent: list[str] | None = None) -> str:
+    """Carry over each original annotation that the user kept in the chat."""
+    kept = _annotation_blocks(words, require_header=True)
+    if kept and sent is not None:
+        available = Counter(note for turn in sent for note in _annotation_blocks(turn, require_header=False))
+        selected = []
+        for note in kept:
+            if available[note]:
+                available[note] -= 1
+                selected.append(note)
+        kept = selected
+    return "\n\n".join([_LINE_NOTES, *kept]) if kept else ""
 
 
 def with_request(spec: str, words: str) -> str:

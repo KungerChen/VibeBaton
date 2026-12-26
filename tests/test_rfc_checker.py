@@ -7,8 +7,8 @@ import unittest
 from vibebaton.brainstorm import _offline_rfc
 from vibebaton.evidence import acceptance_criteria
 from vibebaton.rfc_checker import (
-    check_rfc_readiness, extract_boundary_sections, extract_verification_commands, generate_structured_rfc, split_note,
-    with_request,
+    check_rfc_readiness, extract_boundary_sections, extract_verification_commands, generate_structured_rfc, line_notes,
+    original_line_notes, split_note, with_request,
 )
 from vibebaton.repair_material import _repair_sections
 
@@ -448,6 +448,22 @@ class TestStructuredRFCGeneration(unittest.TestCase):
 
 
 class TestRevisionText(unittest.TestCase):
+    def test_only_real_line_notes_survive_and_each_copy_counts_once(self) -> None:
+        heading = "## Line annotations\n\n"
+        note = "### Note on x.py:1 (new)\n\n```text\nFix.\n```"
+        other = note.replace(":1", ":2")
+        for false_title in ("Mention " + heading + note, "#### Line annotations\n\n" + note,
+                            "````md\n" + heading + note + "\n````", "~~~md\n" + heading + note):
+            self.assertEqual(line_notes(false_title), "")
+        two = heading + note + "\n\n" + note
+        self.assertEqual(line_notes(two, [heading + note]), heading + note)
+        self.assertEqual(line_notes(two, [two]), two)
+        self.assertIsNone(original_line_notes(two, two.replace("Fix.", "Changed.")))
+        self.assertIsNone(original_line_notes("Inline " + two, two))
+        self.assertEqual(line_notes(heading + note + "\n\n" + other, [other]), heading + other)
+        self.assertEqual(line_notes(two, ["````md\n" + two + "\n````"]), "")
+        self.assertEqual(line_notes(heading + note.replace("Note on ", "")), heading + note.replace("Note on ", ""))
+
     def test_what_is_asked_for_in_words_never_reads_as_the_spec(self) -> None:
         """附言写成什么样，都不带来命令和验收条件，也不妨碍规范自己的。"""
         checks = "## Verification & Acceptance Criteria\n\n1. Extra.\n\n```bash\nmake extra\n```"

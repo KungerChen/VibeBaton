@@ -123,7 +123,8 @@ from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import (
-    check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes, split_note, with_request,
+    REVISED_BLUEPRINT, check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes,
+    original_line_notes, split_note, with_request,
 )
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -7768,10 +7769,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # replaces the words it was written from, which it may have moved on from. Only v1.4.0 left them out of the editor.
         draft = _load_guided_session(repo)["brainstorm"]
         waiting = _json_object(draft.get("guided_revision"))
+        revision_text = note
         if blueprint and not (blueprint.strip() == original.strip() and not waiting.get("in_editor")):
             sent = None
-            if waiting.get("run_id") == run_id and draft.get("guided_entry") != "paste" and draft["messages"]:
-                sent = [turn["content"] for turn in draft["messages"] if turn["role"] == "user"]
+            if waiting.get("run_id") == run_id:
+                if draft.get("guided_entry") != "paste" and draft["messages"]:
+                    sent = [turn["content"] for turn in draft["messages"] if turn["role"] == "user"]
+                if restored := original_line_notes(words, waiting.get("line_annotations")):
+                    prefix, words = restored
+                    revision_text = f"{prefix}{words}\n\n{REVISED_BLUEPRINT}{blueprint}"
+                    # A sign-off request can end in an unclosed fence. The notes are a separate field.
+                    request = waiting.get("requested_changes")
+                    if sent and isinstance(request, str):
+                        sent = [turn.removeprefix(request.strip() + "\n\n") for turn in sent]
             words = line_notes(words, sent).strip()
         combined_rfc = with_request(blueprint or original, words)
         child_bindings = None
@@ -7840,7 +7850,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             try:
                 revisions.parent.mkdir(parents=True, exist_ok=False)
                 made_directory = True
-                revisions.write_text(f"## Revision request\n\n{note.strip()}\n", encoding="utf-8")
+                revisions.write_text(f"## Revision request\n\n{revision_text.strip()}\n", encoding="utf-8")
                 engine = OrchestrationEngine(repo, self.server.loader, store,
                                              credentials_path=self.server.credentials_path)
                 child = engine.create_run(temporary, parent_run_id=run_id, mode=run["mode"],
