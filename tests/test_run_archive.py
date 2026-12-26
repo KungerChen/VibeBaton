@@ -157,6 +157,11 @@ class RunArchiveTests(GuidedApiTestCase):
             self.store.pause_run(rid)
         with self.assertRaises(RunTerminalError):
             self.store.resolve_decision(rid, "approve", "ok", require_idle_executor=False)
+        for answer in ("approve", "reject", "revise"):
+            with self.subTest(answer=answer), self.assertRaises(RunTerminalError):
+                self.store.record_human_decision(rid, answer, require_single=True)
+        self.assertEqual(self.store.get_run(rid)["status"], RunStatus.WAITING_HUMAN)
+        self.assertFalse(any(e["kind"] == "human_decision" for e in self.store.get_events(rid)))
 
         # New lineage run in same repo succeeds while previous run is archived, and prevents unarchiving conflicting active run.
         with self.store._connect() as conn:

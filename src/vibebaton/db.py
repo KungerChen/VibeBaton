@@ -4904,9 +4904,7 @@ class StateStore:
         payload = json.dumps({"decision": decision, "note": note, "at": now, "task_id": task_id}, ensure_ascii=False)
         next_status = RunStatus.RUNNING if decision == "approve" else RunStatus.PAUSED
         with self._write_transaction(reap=True) as conn:
-            current = self._find_run_row(conn, run_id)
-            if current is None:
-                raise ValueError(f"Run '{run_id}' not found")
+            current = self._require_decision_run(conn, run_id)
             if current["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, current["status"])
             if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
@@ -4929,6 +4927,10 @@ class StateStore:
             if (require_single and decision == "approve" and not selected and not signoff
                     and (task_id is not None or current["status"] != RunStatus.WAITING_HUMAN)
                     and not self._has_waiting_tasks(conn, run_id, task_id)):
+                # A run-level approval cannot settle a phase limit or create a new answer.
+                if (task_id is None and current["status"] == RunStatus.PAUSED
+                        and self._phase_state(conn, run_id).get("limit_pause")):
+                    return dict(run_status=current["status"], remaining_open_decisions=0, should_start_daemon=False)
                 raise DecisionConflictError(
                     f"Run {run_id} has no matching pending approval",
                     self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))

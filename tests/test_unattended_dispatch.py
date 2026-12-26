@@ -818,9 +818,11 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(mcp_server, "_spawn_detached_daemon") as spawn, patch.object(cli, "_spawn_detached_daemon", spawn):
             with self.assertRaises(ActiveRunError):
                 server.dispatch_tool("baton_control", dict(run_id=rid, action="resume"))
-            server.dispatch_tool("baton_resolve", dict(run_id=rid, decision="approve"))
+            result = server.dispatch_tool("baton_resolve", dict(run_id=rid, decision="approve"))
+            self.assertIsNone(result["resumed_daemon_pid"])
             cli.main(["resolve", *args, "--decision", "approve", "--resume"])
             spawn.assert_not_called()
+        self.assertFalse(self.events(rid, "human_decision"))
         self.assertEqual(self.store.get_run(rid)["status"], "PAUSED")
         self.assertFalse(self.store.has_run_executor(rid))
         self.assertEqual(len(self.events(rid, "role_invoked")), 1)

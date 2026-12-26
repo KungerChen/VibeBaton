@@ -530,7 +530,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
-    print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
+    if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
+        print(f"Run {args.run_id} remains PAUSED.")
+    else:
+        print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
         if store.unattended_snapshot(args.run_id) and result["run_status"] != RunStatus.RUNNING:
             print(f"Run remains {result['run_status']}. Check pending decisions and phase limits.", file=sys.stderr)
