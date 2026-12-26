@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
 import { DEFAULT_EXPRESSION_STYLE } from '../../lib/expressionStyle';
+import { receiptCases } from './gateReceipt.testSupport';
 import type { SignOffSummary } from './GuidedSignOffPanel';
 import { buildSignOffOutcome } from './signOffOutcome';
 
@@ -49,6 +50,28 @@ test('derives completed work from task status and actual passing receipts and ke
   expect(outcome.checks).toContain('1/2');
   expect(outcome.changedCount).toBe(2);
   expect(buildSignOffOutcome({ ...input, runStatus: 'READY_FOR_FINAL_GATE' }).intro).not.toBe(outcome.intro);
+});
+
+function criterionOutcome(receipts: GateReceipt[]) {
+  return buildSignOffOutcome({ ...input, summary: { ...summary, deliverables: [] },
+    evidence: { ...evidence, criteria: [{ ...evidence.criteria[0], receipts }] } });
+}
+
+test.each(receiptCases)('%s receipt with a reported pass', (_, receipts, state) => {
+  const outcome = criterionOutcome(receipts);
+  expect(outcome.completed).toHaveLength(state === 'passed' ? 1 : 0);
+  expect(outcome.incomplete.map(item => item.reason)).toEqual(state === 'passed' ? []
+    : [state === 'failed' ? 'The check failed' : 'Still needs a check or manual review.']);
+});
+
+test('a passing command in a different task cannot resolve a failed or unconfirmed receipt', () => {
+  const failed = { ...passed, passed: false, exit_code: 1 };
+  const other = { ...passed, event_id: 2, target_id: 'M1-T2' };
+  const legacy: Partial<GateReceipt> = { ...passed };
+  delete legacy.exit_code;
+  expect(criterionOutcome([failed, other]).incomplete[0]?.reason).toBe('The check failed');
+  expect(criterionOutcome([legacy as GateReceipt, other]).completed).toHaveLength(0);
+  expect(criterionOutcome([{ ...passed, event_id: 3 }, failed, other]).completed).toHaveLength(1);
 });
 
 test('one-line titles drop Markdown emphasis instead of showing literal asterisks', () => {

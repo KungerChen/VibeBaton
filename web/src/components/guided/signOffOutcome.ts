@@ -2,6 +2,7 @@ import type { EvidenceCriterion, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
 import { engineeringText, needsTranslation, type Translations } from './engineeringText';
+import { gateResult } from './gateReceipt';
 import type { SignOffSummary } from './GuidedSignOffPanel';
 import { isCompletedTask } from './signOffLineage';
 
@@ -56,9 +57,10 @@ function taskReason(status: string, copy: OutcomeCopy): string {
 
 function criterionReason(criterion: EvidenceCriterion, copy: OutcomeCopy): string | undefined {
   if (criterion.state === 'receipt') {
-    if (criterion.result === 'failed') return copy.checkFailed;
     if (criterion.result === 'environment_error') return copy.checkEnvironmentError;
-    if (criterion.result === 'passed' && criterion.receipts.some((receipt) => receipt.exit_code === 0 && receipt.passed)) return;
+    const result = gateResult(criterion.receipts);
+    if (criterion.result === 'failed' || result === 'failed') return copy.checkFailed;
+    if (criterion.result === 'passed' && result === 'passed') return;
   }
   if (criterion.state === 'files_only') return copy.filesOnly;
   if (criterion.state === 'bound_not_run') return copy.boundNotRun;
