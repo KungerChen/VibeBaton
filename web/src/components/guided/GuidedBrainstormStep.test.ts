@@ -1408,6 +1408,47 @@ describe('paste RFC fast lane', () => {
     expect(carry('Late')).toBe(false);
   });
 
+  test.each(['chat', 'paste'] as const)('a locked %s blueprint refuses assistant carry-ins during launch replay', async entry => {
+    const workspace = { path: '/repo', generation: 1 };
+    const pending = { rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup, preset: null, launch_request_id: 'pending' };
+    const saved = pendingSession(pending);
+    saved.brainstorm.guided_entry = entry;
+    saved.brainstorm.guided_input = 'Mine';
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    await lane.settle();
+    await act(async () => { expect(dispatchBlueprintCarryIn('New', workspace)).toBe(false); });
+    await lane.settle();
+    expect(lane.state.session.brainstorm.guided_input).toBe('Mine');
+  });
+
+  test.each(['send', 'restart'])('assistant carry-ins follow editor availability while %s waits for a save', async action => {
+    const workspace = { path: '/repo', generation: 1 };
+    const saved = blankSession();
+    saved.brainstorm.messages = [{ role: 'user', content: 'Idea' }, { role: 'assistant', content: 'How?' }];
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    let release!: () => void;
+    const save = lane.services.saveGuidedSession.getMockImplementation()!;
+    lane.services.saveGuidedSession.mockImplementationOnce(async patch => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return save(patch);
+    });
+    await lane.call('guided-brainstorm__input', 'onChange', { target: { value: 'Mine' } });
+    if (action === 'send') {
+      lane.api.brainstormChat.mockResolvedValueOnce(turnResult('Reply', false));
+      await lane.call('guided-brainstorm__composer', 'onSubmit', { preventDefault() {} });
+    } else {
+      lane.services.resetGuidedSession.mockRejectedValueOnce(Error('offline'));
+      await lane.call('guided-brainstorm__restart', 'onClick');
+      await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+    }
+    const carry = (accepted: boolean) => act(async () => { expect(dispatchBlueprintCarryIn('New', workspace)).toBe(accepted); });
+    await carry(action === 'send');
+    await act(async () => release());
+    if (action === 'restart') await carry(true);
+    await lane.settle();
+    expect(lane.state.session.brainstorm.guided_input).toBe(action === 'send' ? 'New' : 'Mine\n\nNew');
+  });
+
   test('the shared paste action carries the draft locally when the host has no callback', async () => {
     const renderPaste = vi.spyOn(rfcStepModule, 'RfcStep');
     const draft = 'Build a health endpoint.';

@@ -999,7 +999,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     flushSync(() => setInput(composer));
     guidedSession.save({ brainstorm: { guided_input: composer } });
   });
-  const carryInWorkspace = active && sessionReady && sessionRestored ? guidedSession.workspace : undefined;
+  const inputDisabled = busyAction === 'reset' || !!pendingLaunch || !sessionReady;
+  const carryInWorkspace = active && !inputDisabled && sessionRestored ? guidedSession.workspace : undefined;
   useEffect(() => carryInWorkspace && subscribeBlueprintCarryIn(carryInWorkspace, receiveCarryIn), [carryInWorkspace]);
 
   // An empty saved paste is also an edit. Older sessions can lack this field entirely.
@@ -1900,7 +1901,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 aria-label={started ? labels.inputPlaceholder : revisionPending ? m3.revision.title : labels.openTitle}
                 aria-describedby={hintId}
                 rows={started ? 2 : 3}
-                disabled={busyAction === 'reset' || !!pendingLaunch || !sessionReady}
+                disabled={inputDisabled}
                 onChange={(event) => {
                   if (workspaceSwitchPending) return;
                   const value = event.target.value;

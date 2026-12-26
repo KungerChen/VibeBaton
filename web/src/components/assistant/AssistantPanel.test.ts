@@ -530,25 +530,27 @@ describe('AssistantPanel', () => {
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-project'))[0]?.textContent).toBe('second');
   });
 
-  test('carries the selection inside a reply, else the whole reply, and says when no blueprint took it', async () => {
+  test.each(['en', 'zh'] as const)('carries the selection inside a reply, else the whole reply, and says when no blueprint took it (%s)', async locale => {
     const fixture = scriptedChats();
-    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    const copy = PANEL_COPY[locale].carryIn;
+    const { container } = await mountPanel(fixture.store, { typewriter: false, locale });
     await showReply(fixture, 'Keep **this** part.');
     for (const name of ['addEventListener', 'removeEventListener']) Reflect.deleteProperty(window, name);
-    const button = findButton(container, 'Carry into blueprint')!;
+    const button = findButton(container, copy.action)!;
     const [reply] = button.parentNode!.childNodes;
     const carry = (anchorNode: unknown, focusNode: unknown) => act(async () => {
       Object.assign(window, { getSelection: () => ({ anchorNode, focusNode, toString: () => 'this' }) });
       (propsOf(button).onClick as (event: object) => void)({ currentTarget: { previousElementSibling: reply } });
     });
     await carry(null, null);
-    expect(container.textContent).toContain(PANEL_COPY.en.carryIn.failed);
+    expect(container.textContent).toContain(copy.failed);
     const receive = vi.fn();
     subscribeBlueprintCarryIn(WORKSPACE, receive);
     await carry(reply.firstChild, reply);
     await carry(reply.firstChild, container);
     expect(receive.mock.calls).toEqual([['this'], ['Keep **this** part.']]);
-    expect(container.textContent).toContain(PANEL_COPY.en.carryIn.done);
+    expect(container.textContent).toContain(copy.done);
+    expect(container.textContent).not.toContain(copy.failed);
   });
 
   test('reports a confirmation transport failure and retries with the same card ID', async () => {
