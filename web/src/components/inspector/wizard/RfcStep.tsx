@@ -79,6 +79,8 @@ type RfcStepProps = {
   /** Receives edits from the paste box, file drops, template and preview actions. */
   onChange(markdown: string): void;
   readOnly?: boolean;
+  /** The same editor can stay mounted while the user leaves or switches entry modes. */
+  entryMode?: 'chat' | 'paste';
   /** Shown inside the empty box. */
   placeholder?: string;
   /** Workspace verification candidates; null when the hints API is unavailable. */
@@ -119,6 +121,7 @@ export function RfcStep({
   rfc,
   onChange,
   readOnly = false,
+  entryMode,
   placeholder,
   hints = null,
   onCarryDraft,
@@ -142,6 +145,7 @@ export function RfcStep({
   const [clipboardFallback, setClipboardFallback] = useState<ClipboardFallback | null>(null);
   const [previewMode, setPreviewMode] = useState<'markdown' | 'raw'>('markdown');
   const copyRequest = useRef(0);
+  const dropRequest = useRef(0);
   const formatAbort = useRef<AbortController | null>(null);
   const formatWorkspaceId = workspaceId ?? '';
   const [formatState, dispatchFormat] = useReducer(
@@ -171,6 +175,7 @@ export function RfcStep({
 
   useLayoutEffect(() => {
     dispatchFormat({ type: 'workspaceChanged', newId: formatWorkspaceId });
+    setDropProblem(null);
     setFormatOpen(false);
     setSelectedSpec(null);
     return () => {
@@ -182,6 +187,9 @@ export function RfcStep({
   useLayoutEffect(() => {
     dispatchFormat({ type: 'editorChanged', text: rfc.markdown });
   }, [formatWorkspaceId, rfc.markdown]);
+
+  // A delayed file read belongs only to the editable draft it was dropped on.
+  useLayoutEffect(() => () => { dropRequest.current += 1; }, [formatWorkspaceId, rfc.markdown, readOnly, entryMode]);
 
   useEffect(() => {
     if (!formatting) return;
@@ -247,14 +255,20 @@ export function RfcStep({
   function drop(event: DragEvent<HTMLTextAreaElement>) {
     const file = event.dataTransfer.files[0];
     // Dragged text needs nothing: the browser inserts it into the box as plain text.
-    if (!file || readOnly) return;
+    if (!file) return;
     event.preventDefault();
+    if (readOnly) return;
+    const request = ++dropRequest.current;
     const problem = droppedFileProblem(file);
     setDropProblem(problem);
-    if (!problem) void file.text().then(editDraft, () => setDropProblem('not_text'));
+    if (!problem) void file.text().then(
+      (text) => { if (request === dropRequest.current) editDraft(text); },
+      () => { if (request === dropRequest.current) setDropProblem('not_text'); },
+    );
   }
 
   function editDraft(next: string) {
+    dropRequest.current += 1;
     setDropProblem(null);
     setActionNote(null);
     copyRequest.current += 1;

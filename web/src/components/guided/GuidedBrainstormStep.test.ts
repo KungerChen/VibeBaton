@@ -999,6 +999,32 @@ describe('paste RFC fast lane', () => {
     expect(failed.onLaunched).toHaveBeenCalledWith('run-42');
   });
 
+  test.each(['chat', 'leaving', 'confirmation', 'cancelling'])('a late file cannot undo %s', async (action) => {
+    const lane = await mount(pasteSession());
+    await lane.settle(2);
+    let finish!: (text: string) => void;
+    const file = { name: 'slow.md', type: 'text/plain', size: 100, text: () => new Promise<string>((r) => { finish = r; }) };
+    await lane.call('rfc-step__markdown', 'onDrop', { dataTransfer: { files: [file] }, preventDefault() {} });
+    if (action === 'chat') await lane.call('guided-brainstorm__entry-switch', 'onClick');
+    else if (action === 'leaving') {
+      await lane.rerender({ active: false });
+      await lane.rerender({ active: true });
+    } else {
+      await lane.call('action-dock__primary', 'onClick');
+      expect(lane.openDialog()).toBeDefined();
+      if (action === 'cancelling') {
+        const back = findNode(lane.container, (node) => node.nodeName === 'BUTTON' && node.textContent === launchCopy.back);
+        await act(async () => (reactProps(back!).onClick as () => void)());
+        expect(lane.openDialog()).toBeUndefined();
+      }
+    }
+    await act(async () => finish('Old file'));
+    await lane.settle();
+    expect(lane.state.session.brainstorm).toMatchObject({
+      guided_entry: action === 'chat' ? 'chat' : 'paste', guided_pasted_rfc: RFC,
+    });
+  });
+
   test('the first screen takes a pasted or dropped RFC and launches it after one confirmation', async () => {
     const lane = await mount(blankSession());
     expect(lane.container.textContent).toContain(pasteCopy.title);

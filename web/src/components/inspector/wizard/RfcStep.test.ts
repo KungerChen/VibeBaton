@@ -238,6 +238,28 @@ afterEach(() => {
 });
 
 describe('draft actions while editing', () => {
+  test.each(['edit', 'file', 'workspace', 'read only'])('ignores a pending file after a newer %s action', async (action) => {
+    const props = { initial: ORIGINAL, workspaceId: 'a', onChange: vi.fn() };
+    const { container, rerender } = await mountStep(props);
+    const editor = () => reactProps(findTextarea(container, 'rfc-step__markdown')!);
+    const drop = async (text: () => Promise<string>) => act(async () => {
+      const file = { name: 'plan.md', type: 'text/plain', size: 100, text };
+      (editor().onDrop as (event: unknown) => void)({ dataTransfer: { files: [file] }, preventDefault() {} });
+    });
+    let finish!: (text: string) => void;
+    await drop(() => new Promise((resolve) => { finish = resolve; }));
+    if (action === 'edit') await act(async () => {
+      (editor().onChange as (event: unknown) => void)({ currentTarget: { value: FORMATTED } });
+    });
+    if (action === 'file') await drop(async () => FORMATTED);
+    if (action === 'workspace') await rerender({ ...props, workspaceId: 'b' });
+    if (action === 'read only') await rerender({ ...props, readOnly: true });
+    props.onChange.mockClear();
+    await act(async () => finish('Old file'));
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(editor().value).toBe(action === 'file' || action === 'edit' ? FORMATTED : ORIGINAL);
+  });
+
   test.each(['en', 'zh'] as const)('fills the empty draft with the complete %s template', async (locale) => {
     const onChange = vi.fn();
     const { container } = await mountStep({ initial: '', locale, onChange });

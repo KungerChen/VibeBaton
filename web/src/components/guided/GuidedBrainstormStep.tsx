@@ -1914,6 +1914,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
             <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
             <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
+              entryMode={active && !confirming ? entry : undefined}
               placeholder={paste.hint} {...pasteDraftActions} />
             {pasting ? (
               <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
