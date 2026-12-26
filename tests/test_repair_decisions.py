@@ -13,7 +13,9 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,13 +57,14 @@ def prompt_material(prompt: str) -> dict:
     return json.loads(material if separator else prompt)
 
 
-def seed_store_only(store: StateStore, repo: Path, run_id: str, kind: str = "task",
-                    cycle: int = 0) -> tuple[NodeKey, str, ScopeRequest, str]:
-    """A v1 node with one stored rejection, optionally in cycle 1, and a path request."""
+def seed_store_rejection(store: StateStore, repo: Path, run_id: str, kind: str,
+                         verdict: VerdictKind, *, sibling: bool) -> NodeState:
     rfc = repo / "RFC.md"
     rfc.write_text("# RFC\n", encoding="utf-8")
     store.create_run(repo, rfc, run_id=run_id)
-    tasks = [TaskSpec("A", "lookup", allowed_paths=["src/**"]), TaskSpec("B", "sibling")]
+    tasks = [TaskSpec("A", "lookup", allowed_paths=["src/**"])]
+    if sibling:
+        tasks.append(TaskSpec("B", "sibling"))
     store.register_plan(run_id, PlanDAG("1", "small", [MilestoneSpec("M1", "delivery", tasks=tasks)]))
     with store._connect() as conn:
         conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
@@ -72,22 +75,33 @@ def seed_store_only(store: StateStore, repo: Path, run_id: str, kind: str = "tas
     state = NodeState(node, 0, 2, before, pending=Pending("review", first))
     store.commit_repair(node, state, expected_revision=None, operation_id="start", request_id=None)
     finding = Finding(FILE, "bug", "wrong preset", "AC-1", "fix lookup", "run test", 1)
-    state = store.commit_repair(
-        node, Review(first, "reviewer", VerdictKind.MINOR_FIX, "listed", (finding,)),
+    return store.commit_repair(
+        node, Review(first, "reviewer", verdict, "listed", (finding,)),
         expected_revision=0, operation_id="review", request_id="R1",
     )
+
+
+def reopen_rejection(store: StateStore, state: NodeState, **changes) -> NodeState:
+    node = state.node
+    payload = ({"task_ids": ["A"], "milestone_ids": [], "reopened_milestone_ids": ["M1"]}
+               if node.node_kind == "task" else {"task_ids": [], "milestone_ids": ["M1"]})
+    store.log_event(node.run_id, "failure_retried", payload=payload)
+    retry = RetryScope.from_event(store.get_events(node.run_id, limit=-1)[-1])
+    fresh = replace(state.candidate, cycle=retry.event_id, candidate_id="C18", **changes)
+    return store.commit_repair(
+        node, CycleOpening(retry, fresh), operation_id="open-cycle",
+        expected_revision=state.revision, request_id=state.pending.request.review_id,
+    )
+
+
+def seed_store_only(store: StateStore, repo: Path, run_id: str, kind: str = "task",
+                    cycle: int = 0) -> tuple[NodeKey, str, ScopeRequest, str]:
+    """A v1 node with one stored rejection, optionally in cycle 1, and a path request."""
+    state = seed_store_rejection(store, repo, run_id, kind, VerdictKind.MINOR_FIX, sibling=True)
+    node = state.node
     if cycle:
-        payload = ({"task_ids": ["A"], "milestone_ids": [], "reopened_milestone_ids": ["M1"]}
-                   if kind == "task" else {"task_ids": [], "milestone_ids": ["M1"]})
-        store.log_event(run_id, "failure_retried", payload=payload)
-        retry = RetryScope.from_event(store.get_events(run_id, limit=-1)[-1])
-        fresh = replace(before, cycle=retry.event_id, candidate_id="C18",
-                        candidate_sha="d" * 40, tree_sha="e" * 40)
-        opened = store.commit_repair(
-            node, CycleOpening(retry, fresh), operation_id="open-cycle",
-            expected_revision=state.revision, request_id=state.pending.request.review_id,
-        )
-        second, suite = request(50, fresh, ("B001",))
+        opened = reopen_rejection(store, state, candidate_sha="d" * 40, tree_sha="e" * 40)
+        second, suite = request(50, opened.candidate, ("B001",))
         queued = store.commit_repair(
             node, ReviewDispatch(second, suite),
             expected_revision=opened.revision, operation_id="queue-cycle", request_id=None,
@@ -354,49 +368,27 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
                 wrong_scope = replace(scope, missing=(replace(scope.missing[0], reason="another reason"),
                                                       scope.missing[1]))
                 task_id = node.target_id if kind == "task" else None
+                approve = partial(self.store.resolve_decision, run, "approve",
+                                  decision_id=key, expected_policy_version=0)
+                exact = partial(approve, repair_paths_digest=digest)
                 routes = {
                     "legacy run approve": lambda: self.store.record_human_decision(run, "approve"),
                     "legacy task approve": lambda: self.store.record_human_decision(run, "approve", task_id=task_id),
-                    "inferred single decision": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=None, expected_policy_version=0, idempotency_key="a1"),
-                    "task selector without id": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=None, task_id=task_id,
-                        expected_policy_version=0, idempotency_key="a2"),
-                    "missing policy version": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=None,
-                        idempotency_key="a3", repair_paths_digest=digest),
-                    "stale policy version": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=1,
-                        idempotency_key="a4", repair_paths_digest=digest),
-                    "missing idempotency key": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key=None, repair_paths_digest=digest),
-                    "invalid idempotency key": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="bad key", repair_paths_digest=digest),
-                    "missing digest": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0, idempotency_key="a5"),
-                    "forged digest": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="a6", repair_paths_digest="0" * 64),
-                    "uppercase digest": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="a7", repair_paths_digest=digest.upper()),
-                    "short digest": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="a8", repair_paths_digest=digest[:63]),
-                    "different request digest": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
+                    "inferred single decision": lambda: approve(decision_id=None, idempotency_key="a1"),
+                    "task selector without id": lambda: approve(decision_id=None, task_id=task_id, idempotency_key="a2"),
+                    "missing policy version": lambda: exact(expected_policy_version=None, idempotency_key="a3"),
+                    "stale policy version": lambda: exact(expected_policy_version=1, idempotency_key="a4"),
+                    "missing idempotency key": lambda: exact(idempotency_key=None),
+                    "invalid idempotency key": lambda: exact(idempotency_key="bad key"),
+                    "missing digest": lambda: approve(idempotency_key="a5"),
+                    "forged digest": lambda: exact(idempotency_key="a6", repair_paths_digest="0" * 64),
+                    "uppercase digest": lambda: exact(idempotency_key="a7", repair_paths_digest=digest.upper()),
+                    "short digest": lambda: exact(idempotency_key="a8", repair_paths_digest=digest[:63]),
+                    "different request digest": lambda: exact(
                         idempotency_key="a9", repair_paths_digest=digest_of(wrong_scope)),
-                    "policy apply": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="a10", source="policy_apply", repair_paths_digest=digest),
-                    "same-kind auto approval": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="a11", auto_approve_same_kind=True, repair_paths_digest=digest),
-                    "unknown decision": lambda: self.store.resolve_decision(
-                        run, "approve", decision_id="missing", expected_policy_version=0,
-                        idempotency_key="a12", repair_paths_digest=digest),
+                    "policy apply": lambda: exact(idempotency_key="a10", source="policy_apply"),
+                    "same-kind auto approval": lambda: exact(idempotency_key="a11", auto_approve_same_kind=True),
+                    "unknown decision": lambda: exact(idempotency_key="a12", decision_id="missing"),
                 }
                 for label, attempt in routes.items():
                     with self.subTest(route=label):
@@ -495,21 +487,24 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
                 self.assertEqual(self.store.repair_grants(node), ())
                 self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run)], [key])
 
+    def open_sibling_scope(self, run, kind, state):
+        """Open a second decision of the same kind to exercise policy changes."""
+        if kind == "task":
+            decision_kind = "task_scope_amendment"
+            sibling = self.store.open_decision(run, decision_kind, MILESTONE, "B", state.candidate.candidate_sha)
+        else:
+            decision_kind = "milestone_amendment"
+            sibling = self.store.open_decision(run, decision_kind, "M2", None, None)
+        return sibling, decision_kind
+
     def test_policy_baseline_never_exempts_exact_paths(self) -> None:
         for kind in ("task", "milestone"):
             with self.subTest(node_kind=kind):
                 run = self.new_run("policy")
                 node, state = self.fresh_node_state(run, kind)
-                # A sibling decision of the same kind is used for explicit policy switching.
-                sibling_kind = "task_scope_amendment" if kind == "task" else "milestone_amendment"
-                sibling = self.store.open_decision(
-                    run, sibling_kind, "M2" if kind == "milestone" else MILESTONE,
-                    "B" if kind == "task" else None,
-                    state.candidate.candidate_sha if kind == "task" else None,
-                )
+                sibling, _ = self.open_sibling_scope(run, kind, state)
                 key, scope, digest = self.open_path_request(state)
-                before = self.store.get_repair_state(node)
-                prior = before.approval
+                prior = self.store.get_repair_state(node).approval
 
                 baseline = self.store.append_policy_baseline(
                     run, ["final_merge"], 0, "baseline", include_decisions=True,
@@ -555,15 +550,9 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
             with self.subTest(node_kind=kind):
                 run = self.new_run("auto")
                 node, state = self.fresh_node_state(run, kind)
-                sibling_kind = "task_scope_amendment" if kind == "task" else "milestone_amendment"
-                sibling = self.store.open_decision(
-                    run, sibling_kind, "M2" if kind == "milestone" else MILESTONE,
-                    "B" if kind == "task" else None,
-                    state.candidate.candidate_sha if kind == "task" else None,
-                )
+                sibling, sibling_kind = self.open_sibling_scope(run, kind, state)
                 key, scope, digest = self.open_path_request(state)
-                before = self.store.get_repair_state(node)
-                prior = before.approval
+                prior = self.store.get_repair_state(node).approval
                 switched = StateStore(self.db_path)
                 result = switched.resolve_decision(
                     run, "approve", decision_id=sibling, expected_policy_version=0,
@@ -654,6 +643,17 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
         self.assertEqual(grants[0], ExactGrant(node_a, retry.event_id, FILE, "modify", "B001"))
 
 
+def run_together(first, second):
+    barrier = threading.Barrier(2)
+
+    def invoke(action):
+        barrier.wait(timeout=10)
+        return action()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return list(pool.map(invoke, (first, second)))
+
+
 class ReplayAndConcurrencyTests(DecisionMatrixFixture):
     def test_competing_approvals_only_one_valid_transition(self) -> None:
         for kind, cycle in ExactPathRouteMatrixTests.CASES:
@@ -661,24 +661,17 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
                 run = self.new_run("race")
                 node, state = self.fresh_node_state(run, kind, cycle)
                 key, scope, digest = self.open_path_request(state)
-                barrier = threading.Barrier(2)
-                outcomes: list[object] = []
 
-                def approve(key_suffix: str) -> None:
-                    barrier.wait(timeout=10)
+                def approve(key_suffix: str):
                     try:
-                        outcomes.append(self.store.resolve_decision(
+                        return self.store.resolve_decision(
                             run, "approve", decision_id=key, expected_policy_version=0,
                             idempotency_key=key_suffix, repair_paths_digest=digest,
-                        ))
+                        )
                     except ValueError as exc:
-                        outcomes.append(exc)
+                        return exc
 
-                threads = [threading.Thread(target=approve, args=(label,)) for label in ("left", "right")]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join()
+                outcomes = run_together(partial(approve, "left"), partial(approve, "right"))
                 self.assertEqual(sorted(type(item).__name__ for item in outcomes),
                                  ["DecisionConflictError", "dict"])
                 self.assertEqual(len(self.payloads(run, key)), 1)
@@ -691,21 +684,9 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
                 run = self.new_run("same-key")
                 node, state = self.fresh_node_state(run, kind)
                 key, _, digest = self.open_path_request(state)
-                barrier = threading.Barrier(2)
-                results: list[object] = []
-
-                def replay() -> None:
-                    barrier.wait(timeout=10)
-                    results.append(self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=0,
-                        idempotency_key="shared-key", repair_paths_digest=digest,
-                    ))
-
-                threads = [threading.Thread(target=replay) for _ in range(2)]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join()
+                replay = partial(self.store.resolve_decision, run, "approve", decision_id=key,
+                                 expected_policy_version=0, idempotency_key="shared-key", repair_paths_digest=digest)
+                results = run_together(replay, replay)
                 self.assertEqual(len(results), 2)
                 self.assertEqual(results[0], results[1])
                 self.assertEqual(len(self.payloads(run, key)), 1)
@@ -719,11 +700,9 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
         key_a = self.open_for(run, node_a, state_a, "task_scope_amendment")
         key_b = self.open_for(run, node_b, state_b, "task_scope_amendment")
         self.assertEqual(len(self.store.list_open_decisions(run)), 2)
-        barrier = threading.Barrier(2)
         outcomes: dict[str, object] = {}
 
         def approve(label: str, key: str) -> None:
-            barrier.wait(timeout=10)
             try:
                 outcomes[label] = self.store.resolve_decision(
                     run, "approve", decision_id=key, expected_policy_version=0,
@@ -732,12 +711,7 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
             except ValueError as exc:
                 outcomes[label] = exc
 
-        threads = [threading.Thread(target=approve, args=(label, key))
-                   for label, key in (("a", key_a), ("b", key_b))]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        run_together(partial(approve, "a", key_a), partial(approve, "b", key_b))
         self.assertEqual(set(outcomes), {"a", "b"})
         self.assertTrue(all(isinstance(item, dict) for item in outcomes.values()), outcomes)
         self.assertEqual(sorted(item["should_start_daemon"] for item in outcomes.values()), [False, True])
@@ -763,18 +737,8 @@ class ReplayAndConcurrencyTests(DecisionMatrixFixture):
             spawned.append("launch")
             return 4343
 
-        launch_barrier = threading.Barrier(2)
-        launches: list[object] = []
-
-        def launch() -> None:
-            launch_barrier.wait(timeout=10)
-            launches.append(self.store.launch_after_resolution(run, spawn, idempotency_key="scope-a"))
-
-        threads = [threading.Thread(target=launch) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        launch = partial(self.store.launch_after_resolution, run, spawn, idempotency_key="scope-a")
+        launches = run_together(launch, launch)
         self.assertEqual(launches, [(4343, RunStatus.RUNNING, None)] * 2)
         self.assertEqual(spawned, ["launch"])
 
@@ -810,7 +774,7 @@ class ClientAndLegacyRouteTests(unittest.TestCase):
         self.store = StateStore(self.repo / ".baton" / "state.sqlite")
 
     def test_cli_and_mcp_route_matrix(self) -> None:
-        for number, (kind, cycle) in enumerate((("task", 0), ("milestone", 0), ("task", 1), ("milestone", 1))):
+        for number, (kind, cycle) in enumerate(ExactPathRouteMatrixTests.CASES):
             with self.subTest(node_kind=kind, cycle=cycle):
                 run_id = f"client-{number}"
                 node, key, scope, digest = seed_store_only(self.store, self.repo, run_id, kind, cycle)
@@ -1269,33 +1233,11 @@ class DiagnosisAndPendingGuardTests(DecisionMatrixFixture):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            rfc = repo / "RFC.md"
-            rfc.write_text("# RFC\n", encoding="utf-8")
             store = StateStore(Path(tmp) / "state.sqlite")
             run_id = "retry-paths-no-pending"
-            store.create_run(repo, rfc, run_id=run_id)
-            tasks = [TaskSpec("A", "lookup", allowed_paths=["src/**"])]
-            store.register_plan(run_id, PlanDAG("1", "small", [MilestoneSpec("M1", "delivery", tasks=tasks)]))
-            with store._connect() as conn:
-                conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
-                             (json.dumps({"repair_contract": 1}), run_id))
-            node = NodeKey(run_id, "milestone", "M1")
-            before = Candidate(node, 0, "C17", "a" * 40, "b" * 40, "c" * 40)
-            first = ReviewRequest("R1", before, "milestone", (), ())
-            state = NodeState(node, 0, 2, before, pending=Pending("review", first))
-            store.commit_repair(node, state, expected_revision=None, operation_id="start", request_id=None)
-            finding = Finding(FILE, "bug", "wrong preset", "AC-1", "fix lookup", "run test", 1)
-            state = store.commit_repair(
-                node, Review(first, "reviewer", VerdictKind.MAJOR_REWORK, "listed", (finding,)),
-                expected_revision=0, operation_id="review", request_id="R1",
-            )
-            store.log_event(run_id, "failure_retried", payload={"task_ids": [], "milestone_ids": ["M1"]})
-            retry = RetryScope.from_event(store.get_events(run_id, limit=-1)[-1])
-            fresh = replace(before, cycle=retry.event_id, candidate_id="C18")
-            opened = store.commit_repair(
-                node, CycleOpening(retry, fresh), operation_id="open-cycle",
-                expected_revision=state.revision, request_id=state.pending.request.review_id,
-            )
+            state = seed_store_rejection(store, repo, run_id, "milestone", VerdictKind.MAJOR_REWORK, sibling=False)
+            opened = reopen_rejection(store, state)
+            node = opened.node
             self.assertIsNone(opened.pending)
             scope = path_scope(opened)
             digest = digest_of(scope)
