@@ -221,11 +221,11 @@ class _Admission(web._HandoffReadStore):
                 "plan_id": self.view["plan_id"], "action": self.view["action"],
             })
 
-    def log_event(self, run_id, kind, **fields):
-        if kind != diagnosis.STARTED:
-            return super().log_event(run_id, kind, **fields)
-        with self._write_transaction() as conn:
-            self._log_event_in_conn(conn, run_id, kind, **fields)
+    def record_diagnosis_request(self, run_id, kind, **fields):
+        # Only starting a diagnosis accepts the recovery plan. A skipped check records its own reason.
+        if kind == diagnosis.STARTED:
+            return super().record_diagnosis_request(run_id, kind, **fields)
+        return self.origin.store.record_diagnosis_request(run_id, kind, **fields)
 
 
 def _execute_server(

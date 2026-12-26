@@ -37,6 +37,18 @@ class _RecoveryCase(_RunServerCase):
 
 
 class RecoveryTests(_RecoveryCase):
+    def test_skipped_diagnosis_does_not_accept_a_recovery(self):
+        plan = self.plan()
+        self.assertEqual(plan["action"], "diagnose")
+        with patch("vibebaton.diagnosis.pick_diagnosis_target", return_value=None):
+            status, response = self.submit(plan)
+        self.assertEqual((status, response.get("code")), (409, "NO_READ_ONLY_TARGET"))
+        self.assertEqual(self.run.kinds().count("failure_diagnosis_skipped"), 1)
+        self.assertNotIn("recovery_accepted", self.run.kinds())
+        self.assertNotIn("failure_diagnosis_started", self.run.kinds())
+        self.assertEqual(self.fake.calls, [])
+        self.spawn.assert_not_called()
+
     def test_delegate_once_then_wait_for_actual_dispatch(self):
         self.assertIn("_post_run_recovery", web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
         self.assertNotIn("_get_run_recovery", web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
@@ -54,6 +66,7 @@ class RecoveryTests(_RecoveryCase):
             responses = list(pool.map(self.submit, [plan, plan]))
         self.assertEqual(sorted(status for status, _ in responses), [200, 409])
         self.assertTrue(diagnosed.wait(120), self.run.kinds())
+        self.assertEqual(self.run.kinds().count("recovery_accepted"), 1)
         other = self.run.repo / "other"
         other.mkdir()
         with self.server.config_lock:
