@@ -90,7 +90,7 @@ describe('RemoteLoginView pairing code', () => {
         // input-otp adds a style tag unless it finds its own, and the test document has no head for it.
         Object.assign(doc, { getElementById: () => ({}), createElement: (tag: string) => Object.assign(create(tag), selection) });
         Object.assign(win, {
-          location: { hostname: '192.168.1.20', pathname: '/', search, hash: '' },
+          location: new URL(`http://192.168.1.20/${search}`),
           history: { state: null, replaceState: vi.fn() },
         });
       },

@@ -5,7 +5,7 @@ import { ApiError, BatonApiClient, type RemoteAccessConfigResponse } from '../..
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
-import { RemoteLoginView, consumePairingCodeFromUrl } from '../guided/RemoteLoginView';
+import { RemoteLoginView } from '../guided/RemoteLoginView';
 import { RemoteAccessSettings } from './RemoteAccessSettings';
 
 let root: Root | undefined;
@@ -299,44 +299,6 @@ describe('RemoteAccessSettings', () => {
 });
 
 describe('RemoteLoginView', () => {
-  test('strips ?pair= from URL, submits one-time pairing code, and handles rate limits', async () => {
-    const { container } = setupDom();
-    const loc = { pathname: '/', search: '?pair=WXYZ-6789-ABCD', hash: '#/blueprint' };
-    const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
-      const hashIdx = url.indexOf('#');
-      const pathAndQuery = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
-      const qIdx = pathAndQuery.indexOf('?');
-      loc.pathname = qIdx >= 0 ? pathAndQuery.slice(0, qIdx) : pathAndQuery;
-      loc.search = qIdx >= 0 ? pathAndQuery.slice(qIdx) : '';
-      loc.hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
-    });
-    vi.stubGlobal('window', Object.assign(new EventTarget(), {
-      location: loc,
-      history: { state: null, replaceState },
-    }));
-
-    const client = new BatonApiClient();
-    client.transportAllowed = true;
-    const loginSpy = vi.spyOn(client, 'loginRemote').mockResolvedValue({ authenticated: true });
-    const onAuthenticated = vi.fn();
-
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(RemoteLoginView, {
-        client,
-        locale: 'en',
-        onChangeLocale: vi.fn(),
-        onAuthenticated,
-      }));
-      await new Promise((r) => setTimeout(r, 0));
-    });
-
-    expect(replaceState).toHaveBeenCalledWith(null, '', '/#/blueprint');
-    expect(loginSpy).toHaveBeenCalledWith('WXYZ-6789-ABCD', expect.any(String));
-    expect(onAuthenticated).toHaveBeenCalledOnce();
-    expect(consumePairingCodeFromUrl()).toBeNull();
-  });
-
   test('shows plaintext LAN blocked error in ZH when transport is denied', async () => {
     const { container } = setupDom();
     vi.stubGlobal('window', Object.assign(new EventTarget(), {

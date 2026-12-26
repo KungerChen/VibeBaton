@@ -1,6 +1,6 @@
 import './App.css';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
+import { ApiError, BatonApiClient, takeLoginCodeFromUrl, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { AssistantHeaderButton } from './components/assistant/AssistantHeaderButton';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -689,6 +689,10 @@ function AppContent() {
 
   // Before a sign-in the server does not say it, so this looks again after one.
   useEffect(() => { if (client.health?.system_animates === true) trustSystemAnimations(); }, [client, mode, authRequired]);
+
+  // A signed-in phone that scans again has no use for the code. Left in the address, it would undo the next Lock.
+  // Checked at every address: going back can bring up one from before the session was known.
+  useEffect(() => { if (mode === 'local' && !authRequired) takeLoginCodeFromUrl('pair'); }, [mode, authRequired, route]);
 
   const reloadSession = useCallback(async () => {
     const nextMode = await client.init();

@@ -27,7 +27,7 @@ import {
   BatonApiClient,
   CrossReviewPlanChangedError,
   DEFAULT_START_RUN_TIMEOUT_MS,
-  extractDesktopCode,
+  extractLoginCode,
   isProviderStillNotReadyError,
   type ApiErrorDetails,
   type ApprovalPolicySnapshot,
@@ -137,9 +137,9 @@ test.each([
   ['?desktop=abc#', 'abc', '#'],
   ['#desktop=abc', 'abc', ''],
   ['?pair=abc#/x', null, '?pair=abc#/x'],
-])('extractDesktopCode strips only desktop parameters from %s', (suffix, code, cleaned) => {
+])('extractLoginCode strips only desktop parameters from %s', (suffix, code, cleaned) => {
   const base = 'http://localhost:7860/';
-  expect(extractDesktopCode(base + suffix)).toEqual({ code, cleanedHref: base + cleaned });
+  expect(extractLoginCode(base + suffix, 'desktop')).toEqual({ code, cleanedHref: base + cleaned });
 });
 
 const desktopSession = {
