@@ -331,3 +331,117 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         self.assertFalse(exhausted["can_execute"])
         self.assertIn("普通返工次数已用完", exhausted["next_step"])
         self.assertFalse(self.case.events("role_invoked"))
+
+    def _prepare_pending_recovery(self):
+        for name in self.case.git:
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.enterContext(patch.object(self.engine.config_loader, "reload", return_value=self.cfg))
+        self.approve()
+        self.fail_milestone(self.store)
+        plan = recovery.preview(*self.args)
+        self.assertTrue(plan["can_execute"], plan)
+        recovery.execute(*self.args, plan["plan_id"])
+
+    def _fix_only_worker(self, *args, **kwargs):
+        path = Path(kwargs["workdir"]) / TEST
+        path.write_text(FIXED)
+        return CLIResult("ok", 0, json.dumps(dict(candidate_id="C17", repairs=[dict(
+            id="B001", action="as_suggested", files=[TEST], reason="Isolate database",
+            verification=COMMAND)])), "", 0, [], cost_usd=0.125)
+
+    async def _assert_return_aborts_on_concurrent_control(self, trigger):
+        self._prepare_pending_recovery()
+        self.case.cli.side_effect = self._fix_only_worker
+        real_seal = git_ops.seal_candidate_ref
+        triggered = False
+
+        def seal_with_race(repo, candidate, *args, **kwargs):
+            nonlocal triggered
+            if not triggered and len(self.case.events("milestone_recovery_check")) == 2:
+                triggered = True
+                trigger()
+            return real_seal(repo, candidate, *args, **kwargs)
+
+        with patch.object(git_ops, "seal_candidate_ref", side_effect=seal_with_race):
+            result = await self.engine.execute_run("run")
+        self.assertTrue(triggered)
+        self.assertEqual(result, RunStatus.PAUSED)
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.PAUSED)
+        self.assertFalse(self.case.events("milestone_recovery_verified"))
+        self.assertFalse(self.case.events("manual_handoff_returned"))
+        self.assertFalse(self.case.events("failure_retried"))
+        self.assertFalse(self.case.events("run_resumed"))
+        self.assertFalse(self.case.events("run_exception"))
+
+    async def test_return_respects_concurrent_pause(self):
+        await self._assert_return_aborts_on_concurrent_control(lambda: self.store.pause_run("run"))
+
+    async def test_return_respects_concurrent_stop(self):
+        await self._assert_return_aborts_on_concurrent_control(lambda: self.store.request_run_stop("run"))
+        self.assertTrue(self.store.is_stop_requested("run"))
+
+    async def test_return_respects_concurrent_archive(self):
+        def archive_run():
+            with self.store._write_transaction() as conn:
+                conn.execute("UPDATE runs SET archived_at = 1.0 WHERE id = 'run'")
+
+        self._prepare_pending_recovery()
+        self.case.cli.side_effect = self._fix_only_worker
+        real_seal = git_ops.seal_candidate_ref
+        triggered = False
+
+        def seal_with_race(repo, candidate, *args, **kwargs):
+            nonlocal triggered
+            if not triggered and len(self.case.events("milestone_recovery_check")) == 2:
+                triggered = True
+                archive_run()
+            return real_seal(repo, candidate, *args, **kwargs)
+
+        with patch.object(git_ops, "seal_candidate_ref", side_effect=seal_with_race):
+            result = await self.engine.execute_run("run")
+        self.assertTrue(triggered)
+        self.assertEqual(result, RunStatus.PAUSED)
+        self.assertIsNotNone(self.store.get_run("run")["archived_at"])
+        self.assertFalse(self.case.events("milestone_recovery_verified"))
+        self.assertFalse(self.case.events("manual_handoff_returned"))
+        self.assertFalse(self.case.events("failure_retried"))
+        self.assertFalse(self.case.events("run_resumed"))
+        self.assertFalse(self.case.events("run_exception"))
+
+    async def _assert_run_pending_aborts_on_concurrent_control(self, trigger):
+        self._prepare_pending_recovery()
+        real_check = self.engine._check_repair_control
+        triggered = False
+
+        def check_then_race(run_id, *args, **kwargs):
+            nonlocal triggered
+            real_check(run_id, *args, **kwargs)
+            if not triggered:
+                triggered = True
+                trigger()
+
+        with patch.object(self.engine, "_check_repair_control", side_effect=check_then_race):
+            result = await self.engine.execute_run("run")
+        self.assertTrue(triggered)
+        self.assertEqual(result, RunStatus.PAUSED)
+        self.assertFalse(self.case.events("milestone_recovery_started"))
+        self.assertFalse(self.case.events("run_exception"))
+        self.assertEqual(self.case.cli.call_count, 0)
+
+    async def test_run_pending_respects_concurrent_pause(self):
+        await self._assert_run_pending_aborts_on_concurrent_control(lambda: self.store.pause_run("run"))
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.PAUSED)
+
+    async def test_run_pending_respects_concurrent_stop(self):
+        await self._assert_run_pending_aborts_on_concurrent_control(lambda: self.store.request_run_stop("run"))
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.PAUSED)
+        self.assertTrue(self.store.is_stop_requested("run"))
+
+    async def test_run_pending_respects_concurrent_archive(self):
+        def archive_run():
+            with self.store._write_transaction() as conn:
+                conn.execute("UPDATE runs SET archived_at = 1.0 WHERE id = 'run'")
+
+        await self._assert_run_pending_aborts_on_concurrent_control(archive_run)
+        self.assertIsNotNone(self.store.get_run("run")["archived_at"])

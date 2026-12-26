@@ -16,7 +16,7 @@ from .config import BatonConfig, RoleConfig
 from .db import StateStore
 from .repair_recovery import milestone_budget
 from .regression_commands import classify_regression
-from .schemas import RunStatus, TaskStatus
+from .schemas import RunLimitPause, RunStatus, TaskStatus
 
 if TYPE_CHECKING:
     from .engine import OrchestrationEngine
@@ -44,6 +44,13 @@ def _digest(*values) -> str:
 def _require(condition, message: str) -> None:
     if not condition:
         raise diagnosis.DiagnosisError("milestone_recovery_conflict", message)
+
+
+def _require_running_control(conn, run_id: str) -> None:
+    row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if (not row or row["status"] != RunStatus.RUNNING.value or row["archived_at"] is not None
+            or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
+        raise RunLimitPause()
 
 
 def _authority(store: StateStore, repo: Path, cfg: BatonConfig, state: rr.NodeState,
@@ -196,6 +203,7 @@ async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
     mid, job = event["milestone_id"], evidence._payload(event)
     engine._check_repair_control(run_id)
     with store._write_transaction() as conn:
+        _require_running_control(conn, run_id)
         _require(event["kind"] == ACCEPTED and conn.execute(
             "SELECT 1 FROM run_execution_locks WHERE run_id=? AND token LIKE ?",
             (run_id, f"pid:{os.getpid()}:%")).fetchone() and not conn.execute(
@@ -317,6 +325,7 @@ def _return(engine, job, delta, receipt, actor, grants):
     rid, mid = node.run_id, node.target_id
     git_ops.seal_candidate_ref(engine.repo_path, candidate)
     with store._write_transaction() as conn:
+        _require_running_control(conn, rid)
         events, limit = store._dispatch_limits(conn, rid)
         policy = store._latest_approval_policy_in_conn(conn, rid)
         _require(not limit and not store._list_open_decisions_in_conn(conn, rid)
