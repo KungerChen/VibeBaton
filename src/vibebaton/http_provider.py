@@ -370,6 +370,17 @@ async def run_http_provider(
                    anthropic_messages._parse_messages_usage if anthropic else _chat_usage)
     send = (_post_chat_completions_with_headers, url, payload, headers, timeout_sec)
     response = None
+
+    def delivered_usage() -> tuple[int, int, int, bool]:
+        # Never wait for a late response or replace the interruption with a transport or parsing error.
+        if response is not None and response.done() and not response.cancelled() and response.exception() is None:
+            with suppress(Exception):
+                doc = json.loads(response.result()[2], object_pairs_hook=unique_transport_object)
+                counts = parse_usage(doc.get("usage"))
+                if counts[3] and counts[2] <= counts[0]:
+                    return counts
+        return 0, 0, 0, False
+
     try:
         if metered and timeout_sec > 0:
             # Keep the worker's future: a response can be delivered just before this task is cancelled.
@@ -379,19 +390,16 @@ async def run_http_provider(
         else:
             http_status, rate_headers, raw = await asyncio.wait_for(asyncio.to_thread(*send), timeout=timeout_sec)
     except asyncio.CancelledError as exc:
-        if response is not None and response.done() and not response.cancelled():
-            # Never await a late response or replace cancellation with a parsing or pricing error.
+        prompt_tokens, completion_tokens, cached_tokens, reported = delivered_usage()
+        if reported:
             with suppress(Exception):
-                doc = json.loads(response.result()[2], object_pairs_hook=unique_transport_object)
-                prompt_tokens, completion_tokens, cached_tokens, reported = parse_usage(doc.get("usage"))
-                if reported and cached_tokens <= prompt_tokens:
-                    usage: dict[str, int | float] = dict(
-                        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, cached_tokens=cached_tokens,
-                    )
-                    amount = cost(prompt_tokens, completion_tokens, cached_tokens, reported)
-                    if amount is not None:
-                        usage["cost_usd"] = amount
-                    _attach_interrupted_usage(exc, usage)
+                usage: dict[str, int | float] = dict(
+                    prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, cached_tokens=cached_tokens,
+                )
+                amount = cost(prompt_tokens, completion_tokens, cached_tokens, reported)
+                if amount is not None:
+                    usage["cost_usd"] = amount
+                _attach_interrupted_usage(exc, usage)
         raise
     except (OSError, ValueError, http.client.HTTPException) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
@@ -400,6 +408,7 @@ async def run_http_provider(
         if isinstance(reason, TimeoutError) or (
             isinstance(exc, urllib.error.URLError) and (normalized == "timeout" or "timed out" in normalized)
         ):
+            error_usage = delivered_usage()
             return failure("timeout", f"HTTP request timed out after {timeout_sec:g}s")
         return failure("error", f"HTTP request failed: {detail}")
 

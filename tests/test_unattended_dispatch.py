@@ -1342,6 +1342,12 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_cancelled_http_keeps_only_already_delivered_metered_usage(self):
+        await self._interrupted_http_receipts(timeout=False)
+
+    async def test_timed_out_http_keeps_only_already_delivered_metered_usage(self):
+        await self._interrupted_http_receipts(timeout=True)
+
+    async def _interrupted_http_receipts(self, *, timeout):
         from tests.test_unattended_diagnosis import http_transport
         from vibebaton import http_provider
 
@@ -1356,8 +1362,15 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             reply.add_done_callback(lambda done: request.cancel("after body"))
             return reply
 
+        def expire_on_delivery(pool, call, *args):
+            # Deliver the result, then expire the real timeout before the coroutine resumes.
+            reply = loop.create_future()
+            loop.call_soon(reply.set_result, call(*args))
+            deadline.reschedule(loop.time())
+            return reply
+
         chat = "chat/completions"
-        cases = [(chat, "zero", 0), (chat, "absent", None), (chat, "ambiguous", None),
+        cases = [(chat, "zero", 0), (chat, "absent", None), (chat, "ambiguous", None), (chat, "invalid", None),
                  (chat, "truncated", None), (chat, "unpriced", None), (chat, "text", 2.5),
                  ("messages", "refusal", 2.5), ("responses", "refusal", 2.5)]
         for count, (protocol, mode, cost) in enumerate(cases, 1):
@@ -1368,15 +1381,27 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                     send.return_value = (200, {}, send.return_value[2][:-1])
                 if mode == "unpriced":
                     model = "offline-model-without-pricing"
-                with patch.object(loop, "run_in_executor", cancel_on_delivery):
-                    request = asyncio.create_task(self._http_planner(rid, provider, model))
-                    with self.assertRaisesRegex(asyncio.CancelledError, "after body"):
-                        await request
+                if timeout:
+                    deadline = asyncio.timeout(30)
+                    with (patch.object(loop, "run_in_executor", expire_on_delivery),
+                          patch.object(asyncio, "timeout", return_value=deadline),
+                          patch.object(provider, "hard_timeout_sec", 30)):
+                        result = await self._http_planner(rid, provider, model)
+                    self.assertTrue(deadline.expired())
+                    self.assertEqual((result.status, result.stderr), ("timeout", "HTTP request timed out after 30s"))
+                else:
+                    with patch.object(loop, "run_in_executor", cancel_on_delivery):
+                        request = asyncio.create_task(self._http_planner(rid, provider, model))
+                        with self.assertRaisesRegex(asyncio.CancelledError, "after body"):
+                            await request
                 receipts = self.events(rid, "role_completed")
                 self.assertEqual(len(receipts), count)
                 receipt = receipts[-1]
                 self.assertEqual(receipt["call_id"], self.events(rid, "role_invoked")[-1]["call_id"])
-                self.assertEqual(receipt["failure_kind"], "interrupted")
+                if timeout:
+                    self.assertEqual(receipt["status"], "timeout")
+                else:
+                    self.assertEqual(receipt["failure_kind"], "interrupted")
                 tokens = (400000, 50000) if cost or mode == "unpriced" else (0, 0)
                 self.assertEqual((receipt.get("prompt_tokens", 0), receipt.get("completion_tokens", 0)), tokens)
                 self.assertEqual(receipt.get("cost_usd"), cost)
