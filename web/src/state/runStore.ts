@@ -237,15 +237,17 @@ export function createRunStore({
     }
 
     // SSE follows the most recently created run. A retried older run can still be executing.
-    let polling = false;
-    async function pollSelectedRun() {
+    let pollingSeq: number | null = null;
+    async function pollSelectedRun(trigger: 'timer' | 'foreground' = 'timer') {
       const { selectedRunId: id, latestRunId, snapshot } = state;
-      if (polling || !id || !latestRunId || id === latestRunId || id !== runIdOf(snapshot)
+      const statuses = trigger === 'foreground' ? ['FAILED', 'READY_FOR_FINAL_GATE']
+        : ['PENDING', 'PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED'];
+      if (!active || pollingSeq === requestSeq || !id || !latestRunId || id === latestRunId || id !== runIdOf(snapshot)
         || state.controlsBusy || state.syncStatus === 'loading'
-        || !['PENDING', 'PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED'].includes(String(snapshot?.run?.status))) return;
+        || !statuses.includes(String(snapshot?.run?.status))) return;
       const seq = requestSeq;
       const stillSelected = () => active && requestSeq === seq && state.selectedRunId === id && state.latestRunId !== id;
-      polling = true;
+      pollingSeq = seq;
       try {
         const updated = withRecentEvents(await client.getRun(id));
         if (!stillSelected() || runIdOf(updated) !== id) return;
@@ -257,10 +259,19 @@ export function createRunStore({
           onError(error);
         }
       } finally {
-        polling = false;
+        if (pollingSeq === seq) pollingSeq = null;
       }
     }
     const pollTimer = setInterval(() => void pollSelectedRun(), 3000);
+    // A historical failure or final review can be archived or restored in another window between visits.
+    const page = globalThis.document;
+    let hidden = page?.visibilityState === 'hidden';
+    function onVisibility() {
+      const returning = hidden && page.visibilityState === 'visible';
+      hidden = page.visibilityState === 'hidden';
+      if (returning) void pollSelectedRun('foreground');
+    }
+    page?.addEventListener?.('visibilitychange', onVisibility);
     source.addEventListener('snapshot', receiveSnapshot);
     source.addEventListener('event', receiveEvent);
     source.onopen = () => setState({ reconnecting: false });
@@ -271,6 +282,7 @@ export function createRunStore({
     closeStream = () => {
       active = false;
       clearInterval(pollTimer);
+      page?.removeEventListener?.('visibilitychange', onVisibility);
       source.removeEventListener('snapshot', receiveSnapshot);
       source.removeEventListener('event', receiveEvent);
       source.onopen = null;

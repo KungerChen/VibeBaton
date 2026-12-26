@@ -263,6 +263,89 @@ describe('runStore stream', () => {
   });
 });
 
+describe('runStore returning to a visible page', () => {
+  let fixture: ReturnType<typeof setup>;
+  const visible = (visibilityState: 'hidden' | 'visible') => {
+    Object.assign(document, { visibilityState });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const returnToPage = () => { visible('hidden'); visible('visible'); };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    fixture = setup();
+    fixture.store.connect();
+    fixture.source().emit('snapshot', snapshot('latest', 'FAILED'));
+  });
+  afterEach(() => { fixture.store.disconnect(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  test.each(['FAILED', 'READY_FOR_FINAL_GATE'])('refreshes the pinned %s run once without adding timer reads', async status => {
+    const { store, client } = fixture;
+    returnToPage();
+    expect(client.getRun).not.toHaveBeenCalled();
+    const archived = status === 'FAILED';
+    const run = (value: boolean) => ({ ...snapshot('old', status), run: { id: 'old', status, archived_at: value ? 5 : null } });
+    client.getRun.mockResolvedValueOnce(run(archived)).mockResolvedValue(run(!archived));
+    await store.selectRun('old', true);
+    client.listRuns.mockClear();
+    visible('visible');
+    visible('hidden');
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(client.getRun).toHaveBeenCalledOnce();
+    visible('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    visible('visible');
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(client.getRun).toHaveBeenCalledTimes(2);
+    expect(store.getState().snapshot).toEqual(run(!archived));
+    expect(client.listRuns).toHaveBeenCalledOnce();
+    returnToPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getRun).toHaveBeenCalledTimes(3);
+    expect(client.listRuns).toHaveBeenCalledOnce();
+  });
+
+  test.each(['latest', 'workspace', 'disconnect'])('ignores a late foreground read after %s', async change => {
+    const { store, client, source } = fixture;
+    const slow = deferred<LiveRunSnapshot>();
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED')).mockReturnValueOnce(slow.promise);
+    await store.selectRun('old', true);
+    returnToPage();
+    returnToPage();
+    expect(client.getRun).toHaveBeenCalledTimes(2);
+    if (change === 'latest') source().emit('snapshot', snapshot('old', 'READY_FOR_FINAL_GATE'));
+    else if (change === 'workspace') {
+      store.reset();
+      store.connect();
+      source().emit('snapshot', snapshot('newest'));
+      await store.selectRun('old', true);
+    } else store.disconnect();
+    const held = store.getState().snapshot;
+    client.getRun.mockClear();
+    returnToPage();
+    slow.resolve(snapshot('old', 'COMPLETED'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getRun).not.toHaveBeenCalled();
+    expect(store.getState().snapshot).toBe(held);
+  });
+
+  test('an older selection still polling cannot block a foreground refresh or replace it later', async () => {
+    const { store, client } = fixture;
+    await store.selectRun('active', true);
+    const poll = deferred<LiveRunSnapshot>();
+    client.getRun.mockReturnValueOnce(poll.promise);
+    returnToPage();
+    expect(client.getRun).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3000);
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED')).mockResolvedValueOnce(snapshot('old', 'COMPLETED'));
+    await store.selectRun('old', true);
+    returnToPage();
+    poll.resolve(snapshot('active', 'PAUSED'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().snapshot).toEqual(snapshot('old', 'COMPLETED'));
+  });
+});
+
 describe('runStore follow latest', () => {
   test('updates a retried earlier run while SSE remains on a newer failed run', async () => {
     vi.useFakeTimers();
