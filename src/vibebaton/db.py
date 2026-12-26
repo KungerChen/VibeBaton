@@ -243,7 +243,9 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_run_kind ON events(run_id, kind, id);
 CREATE INDEX IF NOT EXISTS idx_tasks_run_status ON tasks(run_id, status);
+CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_path, created_at);
 
 CREATE TABLE IF NOT EXISTS run_execution_locks (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
@@ -2928,13 +2930,21 @@ class StateStore:
     def get_active_run(self) -> dict[str, Any] | None:
         """Return the newest nonterminal run in this store, including one awaiting sign-off."""
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
+        statuses = tuple(status.value for status in _ACTIVE_RUN_STATUSES)
         with self._connect() as conn:
             self._reap_stale_locks_safely(conn)
-            row = conn.execute(
-                f"SELECT * FROM runs WHERE archived_at IS NULL AND status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
-                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (*(status.value for status in _ACTIVE_RUN_STATUSES), self.workspace, self.workspace),
-            ).fetchone()
+            if self.workspace is None:
+                row = conn.execute(
+                    f"SELECT * FROM runs WHERE archived_at IS NULL AND status IN ({placeholders}) "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    statuses,
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT * FROM runs WHERE repo_path = ? AND archived_at IS NULL AND status IN ({placeholders}) "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    (self.workspace, *statuses),
+                ).fetchone()
             return dict(row) if row else None
 
     def get_run_lineage_chain(
@@ -2971,10 +2981,16 @@ class StateStore:
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
             self._reap_stale_locks_safely(conn)
-            rows = conn.execute(
-                "SELECT * FROM runs WHERE (? IS NULL OR repo_path = ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (self.workspace, self.workspace, limit),
-            ).fetchall()
+            if self.workspace is None:
+                rows = conn.execute(
+                    "SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM runs WHERE repo_path = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (self.workspace, limit),
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def update_run_status(
@@ -6030,11 +6046,17 @@ class StateStore:
             return []
         with self._connect() as conn:
             if run_ids is None:
-                rows = conn.execute(
-                    "SELECT * FROM events WHERE id > ? AND (? IS NULL OR run_id IN "
-                    "(SELECT id FROM runs WHERE repo_path = ?)) ORDER BY id ASC",
-                    (after_id, self.workspace, self.workspace),
-                ).fetchall()
+                if self.workspace is None:
+                    rows = conn.execute(
+                        "SELECT * FROM events WHERE id > ? ORDER BY id ASC",
+                        (after_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM events WHERE id > ? AND run_id IN "
+                        "(SELECT id FROM runs WHERE repo_path = ?) ORDER BY id ASC",
+                        (after_id, self.workspace),
+                    ).fetchall()
             else:
                 placeholders = ", ".join("?" for _ in run_ids)
                 rows = conn.execute(
