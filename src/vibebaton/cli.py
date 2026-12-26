@@ -27,7 +27,7 @@ from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_l
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import ActiveRunError, DecisionConflictError, StateStore, _RunRequest, resolve_plan_file
+from .db import ActiveRunError, DecisionConflictError, StateStore, _RunRequest, _validate_policy_version, resolve_plan_file
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
@@ -455,6 +455,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     observed = request.event_id if request else None
     key = args.idempotency_key
     try:
+        _validate_policy_version(args.expected_policy_version)
         receipt = store._resolution_receipt(args.run_id, key)
     except ValueError as exc:
         print(f"[error] {exc}", file=sys.stderr)
@@ -548,8 +549,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             return 1
         return launch(event_id=event_id)
     try:
-        result = store.record_human_decision(args.run_id, args.decision, args.note, preserve_pause=True,
-                                             require_single=True, observed_event_id=observed, idempotency_key=key)
+        result = store.record_human_decision(
+            args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
+            observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
+        )
     except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

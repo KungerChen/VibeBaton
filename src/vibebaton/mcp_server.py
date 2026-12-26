@@ -539,8 +539,10 @@ class VibeBatonMCPServer:
                     require_idle_executor=named is None,
                 )
             else:
-                result = store.record_human_decision(rid, decision, note, preserve_pause=True,
-                                                     require_single=True, observed_event_id=observed, idempotency_key=key)
+                result = store.record_human_decision(
+                    rid, decision, note, preserve_pause=True, require_single=True, observed_event_id=observed,
+                    idempotency_key=key, expected_policy_version=args.get("expected_policy_version"),
+                )
             pid = None
             if result["should_start_daemon"]:
                 pid, _, error = store.launch_after_resolution(

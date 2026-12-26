@@ -251,6 +251,28 @@ class TestCliMcpExecutorWait(unittest.TestCase):
                     self.assertNotEqual(current["decision_id"], old)
                     self.assertEqual(self._cli_resolve("--decision-id", current["decision_id"], resume=False), 0)
 
+    def test_implicit_answers_check_the_policy_when_recorded(self) -> None:
+        self._allow_launch()
+        for version, legacy in enumerate((False, True)):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    during = self._during_schema_retry
+                    self.store.update_run_status(self.run_id, RunStatus.WAITING_HUMAN)
+                else:
+                    during = self._during_executor_exit
+                    self._open()
+                switch = partial(self.store.append_policy_baseline, self.run_id, ["final_merge"], version, None)
+                with during(switch):
+                    self.assertEqual(self._cli_resolve("--expected-policy-version", str(version)), 1)
+                with self.assertRaises(DecisionConflictError) as conflict:
+                    self._mcp_approve(expected_policy_version=version)
+                self.assertEqual(conflict.exception.latest_state, self.store.get_decision_state(self.run_id))
+                self.assertEqual(self._status(), "WAITING_HUMAN")
+                self.assertEqual(self._event_count("human_decision"), version)
+                self.assertEqual(len(self.seen), version)
+                self.assertEqual(self._mcp_approve(expected_policy_version=version + 1)["resumed_daemon_pid"], 4242)
+                self.assertEqual(self._event_count("human_decision"), version + 1)
+
     def test_cli_continuation_between_mcp_approval_and_keyed_launch_starts_once(self) -> None:
         self._allow_launch()
         args = dict(decision_id=self._open(), idempotency_key="continue-once")

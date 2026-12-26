@@ -4386,11 +4386,15 @@ class StateStore:
     @staticmethod
     def _decision_state(
         run: sqlite3.Row, snapshot: ApprovalPolicySnapshot | None, decisions: list[RunDecision],
+        expected_policy_version: int | None = None,
     ) -> DecisionState:
-        return {
+        state: DecisionState = {
             "run_status": run["status"], "policy_version": snapshot.policy.version if snapshot else 0,
             "approval_policy": snapshot.policy.to_dict() if snapshot else None, "open_decisions": decisions,
         }
+        if expected_policy_version is not None and expected_policy_version != state["policy_version"]:
+            raise DecisionConflictError("Approval policy version has changed", state)
+        return state
 
     def get_decision_state(self, run_id: str) -> DecisionState | None:
         """Read the policy and open decisions from the same SQLite snapshot."""
@@ -4566,10 +4570,8 @@ class StateStore:
             snapshot = self._latest_approval_policy_in_conn(conn, run_id)
             open_decisions = self._list_open_decisions_in_conn(conn, run_id)
             self._check_implicit_answer(conn, current, task_id, observed_event_id, open_decisions)
-            state = self._decision_state(current, snapshot, open_decisions)
+            state = self._decision_state(current, snapshot, open_decisions, expected_policy_version)
             version = state["policy_version"]
-            if expected_policy_version is not None and expected_policy_version != version:
-                raise DecisionConflictError("Approval policy version has changed", state)
             selectable = open_decisions
             if task_id is not None:
                 selectable = [item for item in open_decisions if item["task_id"] == task_id]
@@ -5012,6 +5014,7 @@ class StateStore:
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
         require_single: bool = False, observed_event_id: int | None = None, idempotency_key: str | None = None,
+        expected_policy_version: int | None = None,
     ) -> ResolveDecisionResult:
         """Resolve through the legacy run or task selector.
 
@@ -5020,6 +5023,7 @@ class StateStore:
         """
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
+        _validate_policy_version(expected_policy_version)
         now = time.time()
         payload = json.dumps({"decision": decision, "note": note, "at": now, "task_id": task_id}, ensure_ascii=False)
         next_status = RunStatus.RUNNING if decision == "approve" else RunStatus.PAUSED
@@ -5044,6 +5048,9 @@ class StateStore:
                 raise ValueError(f"Run {run_id} is {current['status']}; use finalize instead of resolve")
             open_decisions = self._list_open_decisions_in_conn(conn, run_id)
             self._check_implicit_answer(conn, current, task_id, observed_event_id, open_decisions)
+            if expected_policy_version is not None:
+                self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id),
+                                     open_decisions, expected_policy_version)
             signoff = self._pending_milestone_signoff(conn, run_id)
             if task_id is not None and (
                 signoff is not None or any(item["decision_kind"] == "milestone_signoff" for item in open_decisions)
