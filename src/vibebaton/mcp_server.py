@@ -265,6 +265,46 @@ class VibeBatonMCPServer:
         db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
         return StateStore(db_path, workspace=repo, _request=request)
 
+    def _resolve_allowed_preset_path(self, raw_path: Path, default_presets: Path, label: str) -> tuple[Path, Path]:
+        resolved = raw_path.resolve()
+        if resolved.is_relative_to(self.default_repo):
+            allowed_root = self.default_repo
+        elif resolved.is_relative_to(default_presets):
+            allowed_root = default_presets
+        else:
+            raise ValueError(f"{label} must resolve inside repository or default presets directory")
+        if _has_symlink_or_reparse(raw_path, allowed_root):
+            raise ValueError(f"{label} must resolve inside repository or default presets directory without symlinks")
+        return resolved, allowed_root
+
+    def _load_graph_path(self, graph_path: Any) -> Any:
+        from .presets import PRESET_SUFFIX, load_preset, presets_dir
+
+        if not isinstance(graph_path, str) or not graph_path.strip() or "\0" in graph_path:
+            raise ValueError("Invalid graph path")
+
+        source = Path(graph_path)
+        default_presets = presets_dir().resolve()
+        is_explicit = source.is_absolute() or len(source.parts) > 1
+
+        if not is_explicit:
+            if source.name.endswith(PRESET_SUFFIX):
+                repo_candidate = self.default_repo / source
+                if repo_candidate.is_symlink() or repo_candidate.exists():
+                    resolved_graph, allowed_root = self._resolve_allowed_preset_path(
+                        repo_candidate, default_presets, "Graph path"
+                    )
+                    return load_preset(resolved_graph, directory=allowed_root)
+            return load_preset(graph_path, directory=default_presets)
+
+        raw_graph = source if source.is_absolute() else (self.default_repo / source)
+        if not raw_graph.name.endswith(PRESET_SUFFIX):
+            raise ValueError(f"Graph path must end with {PRESET_SUFFIX}: {graph_path}")
+        resolved_graph, allowed_root = self._resolve_allowed_preset_path(
+            raw_graph, default_presets, "Graph path"
+        )
+        return load_preset(resolved_graph, directory=allowed_root)
+
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "baton_list_presets":
             from .presets import list_presets, presets_dir, validate_all_presets
@@ -277,14 +317,8 @@ class VibeBatonMCPServer:
                 raw_dir = Path(directory)
                 if not raw_dir.is_absolute():
                     raw_dir = self.default_repo / raw_dir
-                resolved_dir = raw_dir.resolve()
                 default_presets = presets_dir().resolve()
-                if _has_symlink_or_reparse(raw_dir) or not (
-                    resolved_dir.is_relative_to(self.default_repo)
-                    or resolved_dir.is_relative_to(default_presets)
-                ):
-                    raise ValueError("Preset directory must resolve inside repository or default presets directory")
-                target_dir = resolved_dir
+                target_dir, _ = self._resolve_allowed_preset_path(raw_dir, default_presets, "Preset directory")
             summaries = list_presets(target_dir)
             validation_by_id = validate_all_presets(target_dir)
             presets: list[dict[str, Any]] = []
@@ -303,11 +337,10 @@ class VibeBatonMCPServer:
         if name == "baton_validate_graph":
             from .graph_engine import simulate_graph
             from .graph_schema import WorkflowGraph, validate_graph
-            from .presets import load_preset
 
             try:
                 if "graph_path" in args:
-                    graph = load_preset(args["graph_path"])
+                    graph = self._load_graph_path(args["graph_path"])
                 elif "graph_json" in args:
                     graph_json = args["graph_json"]
                     graph = WorkflowGraph.from_dict(

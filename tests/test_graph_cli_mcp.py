@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,7 @@ from typing import Any
 
 from vibebaton import cli
 from vibebaton.mcp_server import VibeBatonMCPServer
+from vibebaton.presets import load_preset, presets_dir
 
 PRESET_IDS = (
     "claude_only_3tier",
@@ -171,6 +174,116 @@ class TestMCPGraphTools(unittest.TestCase):
                 )
                 self.assertIs(payload["valid"], False)
                 self.assertTrue(payload["errors"])
+
+    def test_validate_graph_tool_enforces_boundary_and_rejects_symlinks(self) -> None:
+        valid_graph_text = json.dumps(load_preset("starter_2tier").to_dict())
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            outside_dir = base / "outside"
+            (repo / "workflows").mkdir(parents=True)
+            outside_dir.mkdir(parents=True)
+
+            repo_root_graph = repo / "root_custom.baton.json"
+            repo_nested_graph = repo / "workflows" / "custom.baton.json"
+            outside_graph = outside_dir / "external.baton.json"
+            repo_root_graph.write_text(valid_graph_text, encoding="utf-8")
+            repo_nested_graph.write_text(valid_graph_text, encoding="utf-8")
+            outside_graph.write_text(valid_graph_text, encoding="utf-8")
+
+            scoped_server = VibeBatonMCPServer(default_repo=repo)
+
+            def call_scoped(graph_path: str) -> dict[str, Any]:
+                response = scoped_server.handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "baton_validate_graph",
+                            "arguments": {"graph_path": graph_path},
+                        },
+                    }
+                )
+                self.assertIsNotNone(response)
+                result = response["result"]
+                self.assertIs(result["isError"], False, result["content"])
+                return json.loads(result["content"][0]["text"])
+
+            # Normal controls: builtin preset ID, builtin preset path, repo relative & absolute paths
+            for label, valid_path in (
+                ("builtin_id", "flagship_4tier"),
+                ("builtin_filename", "flagship_4tier.baton.json"),
+                ("builtin_abs", str(presets_dir().resolve() / "flagship_4tier.baton.json")),
+                ("repo_root_rel", "root_custom.baton.json"),
+                ("repo_nested_rel", "workflows/custom.baton.json"),
+                ("repo_abs", str(repo_nested_graph)),
+            ):
+                with self.subTest(control=label):
+                    payload = call_scoped(valid_path)
+                    self.assertIs(payload["valid"], True, payload["errors"])
+
+            # Outside repo and presets_dir must be rejected (absolute, traversal, non-preset suffix, invalid input)
+            non_preset = repo / "workflows" / "not_a_preset.json"
+            non_preset.write_text(valid_graph_text, encoding="utf-8")
+            for label, bad_path in (
+                ("outside_abs", str(outside_graph)),
+                ("outside_traversal", "../outside/external.baton.json"),
+                ("non_preset_suffix", "workflows/not_a_preset.json"),
+                ("empty_path", "   "),
+                ("null_byte", "root_custom.baton.json\0"),
+            ):
+                with self.subTest(rejected=label):
+                    payload = call_scoped(bad_path)
+                    self.assertIs(payload["valid"], False)
+                    self.assertTrue(payload["errors"])
+
+            # Directory symlink / junction inside repo pointing outside must be rejected
+            dir_link = repo / "linked_outside"
+            try:
+                if sys.platform == "win32":
+                    from _winapi import CreateJunction
+
+                    CreateJunction(str(outside_dir), str(dir_link))
+                else:
+                    os.symlink(outside_dir, dir_link, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                try:
+                    for label, bad_path in (
+                        ("dir_link_rel", "linked_outside/external.baton.json"),
+                        ("dir_link_abs", str(dir_link / "external.baton.json")),
+                    ):
+                        with self.subTest(rejected=label):
+                            payload = call_scoped(bad_path)
+                            self.assertIs(payload["valid"], False)
+                            self.assertTrue(payload["errors"])
+                finally:
+                    dir_link.rmdir() if sys.platform == "win32" else dir_link.unlink()
+
+            # File symlinks inside repo (pointing outside or inside) must be rejected when supported
+            for link_label, link_name, target_file in (
+                ("file_link_outside", "link.baton.json", outside_graph),
+                ("file_link_inside", "inside_link.baton.json", repo_nested_graph),
+            ):
+                file_link = repo / link_name
+                try:
+                    os.symlink(target_file, file_link)
+                except OSError:
+                    pass
+                else:
+                    try:
+                        for suffix, bad_path in (
+                            ("rel", link_name),
+                            ("abs", str(file_link)),
+                        ):
+                            with self.subTest(rejected=f"{link_label}_{suffix}"):
+                                payload = call_scoped(bad_path)
+                                self.assertIs(payload["valid"], False)
+                                self.assertTrue(payload["errors"])
+                    finally:
+                        file_link.unlink()
 
 
 if __name__ == "__main__":
