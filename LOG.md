@@ -8763,3 +8763,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`4804b306`，后续 `ae7de89a` 仅改 `cli.py`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,437/4,437 用例通过。
   - Python 双平台独立全量（`ae7de89a`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,169 passed / 0 failed / 7 skipped，回执 `ae7de89a6519-81699711527f`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-191600-opt-wave18-dsh-opencode-gate-lessons
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@b80d06b7`，代码提交 `bcc45ae2`..`3429836e`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **`dsh_profiles` 缓存与自定义路径修复（`bcc45ae2`）**：将 `_DISCOVERY_CACHE` 查询前置到 `read_dsh_credential_records()` 之前实现命中零读盘；统一透传 `dsh_home` 修复 `VIBEBATON_DSH_CREDENTIALS` 自定义文件名失效；缓存键纳入 `has_profiles_dir` 与凭据路径避免新建空 `profiles/` 目录命中旧缓存。
+  - **OpenCode Go 请求头与 HTTP/缓存容错（`fb6a92f9`）**：`http_provider.py` 对 OpenCode Go 路径补齐必需的 `x-opencode-session` 请求头；`opencode_api.py` 为 `_http_get()` 补充 `with exc:` 关闭 `HTTPError` 句柄、捕获 `http.client.HTTPException` 转为 `OpenCodeApiError(502)` 触发回退，并为 `_write_disk_cache()` 增加失败时 `.tmp` 清理。
+  - **`GateActivity` 1s 时钟记忆化（`5424340d`）**：记忆化 `runningGate`、`receiptHistory`、`ReceiptRow` 与 `LiveGateView` 日志摘要，消除每秒时钟跳动触发的重复 `JSON.parse` 与全量正则扫描。
+  - **工程经验库更新（`3429836e`）**：沉淀 13–17 波 4 条经验（`SAFE-004`、`WIN-019`、`DATA-008`、`UI-020`），重建 `docs/ENGINEERING_LESSONS_INDEX.json`（103 → 107 条）。
+- **验证**：
+  - `python scripts/search_lessons.py --check`：107 条全部通过。
+  - 前端全量（`3429836e`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,438/4,438 用例通过。
+  - Python 双平台独立全量（`3429836e`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,176 passed / 0 failed / 7 skipped，回执 `3429836e3e71-f87699840c22`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
