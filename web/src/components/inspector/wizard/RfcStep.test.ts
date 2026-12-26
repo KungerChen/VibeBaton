@@ -286,6 +286,14 @@ async function click(node: TestNode) {
   await act(async () => onClick!());
 }
 
+async function dropMarkdown(container: TestNode, text: () => Promise<string>) {
+  const editor = reactProps(findTextarea(container, 'rfc-step__markdown')!);
+  const file = { name: 'plan.md', type: 'text/plain', size: 100, text };
+  await act(async () => {
+    (editor.onDrop as (event: unknown) => void)({ dataTransfer: { files: [file] }, preventDefault() {} });
+  });
+}
+
 afterEach(() => {
   unmountAll();
   vi.useRealTimers();
@@ -298,16 +306,12 @@ describe('draft actions while editing', () => {
     const props = { initial: ORIGINAL, workspaceId: 'a', onChange: vi.fn() };
     const { container, rerender } = await mountStep(props);
     const editor = () => reactProps(findTextarea(container, 'rfc-step__markdown')!);
-    const drop = async (text: () => Promise<string>) => act(async () => {
-      const file = { name: 'plan.md', type: 'text/plain', size: 100, text };
-      (editor().onDrop as (event: unknown) => void)({ dataTransfer: { files: [file] }, preventDefault() {} });
-    });
     let finish!: (text: string) => void;
-    await drop(() => new Promise((resolve) => { finish = resolve; }));
+    await dropMarkdown(container, () => new Promise((resolve) => { finish = resolve; }));
     if (action === 'edit') await act(async () => {
       (editor().onChange as (event: unknown) => void)({ currentTarget: { value: FORMATTED } });
     });
-    if (action === 'file') await drop(async () => FORMATTED);
+    if (action === 'file') await dropMarkdown(container, async () => FORMATTED);
     if (action === 'workspace') await rerender({ ...props, workspaceId: 'b' });
     if (action === 'read only') await rerender({ ...props, readOnly: true });
     props.onChange.mockClear();
@@ -695,7 +699,7 @@ describe('model formatting', () => {
     expect(findPreview(container)?.textContent).toBe(FORMATTED);
   });
 
-  test('asks before replacing manual edits and preserves them on cancel', async () => {
+  test.each(['no file', 'during confirmation', 'after cancel'])('asks before replacing manual edits and preserves them on cancel (%s)', async (when) => {
     const onChange = vi.fn();
     const { container } = await mountStep({
       initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS,
@@ -706,6 +710,8 @@ describe('model formatting', () => {
 
     const manual = `${FORMATTED}\r\nManual note.  \r\n`;
     await changeField(editor(container), manual);
+    let finish!: (text: string) => void;
+    if (when !== 'no file') await dropMarkdown(container, () => new Promise((resolve) => { finish = resolve; }));
 
     await click(findButton(container, FORMAT.restoreOriginal));
 
@@ -715,11 +721,18 @@ describe('model formatting', () => {
     expect(dialog()?.textContent).toContain(FORMAT.confirmRestoreBody);
     expect(reactProps(editor(container)).value).toBe(manual);
     onChange.mockClear();
+    if (when === 'during confirmation') await act(async () => finish('Old file'));
     await click(findButton(dialog(), MESSAGES.en.inspector.cancel));
+    if (when === 'after cancel') await act(async () => finish('Old file'));
 
     expect(reactProps(editor(container)).value).toBe(manual);
     expect(onChange).not.toHaveBeenCalled();
     expect(dialog()).toBeUndefined();
+    if (when !== 'no file') {
+      await dropMarkdown(container, async () => 'Fresh file');
+      expect(reactProps(editor(container)).value).toBe('Fresh file');
+      onChange.mockClear();
+    }
 
     await click(findButton(container, FORMAT.restoreOriginal));
     await click(findButton(dialog(), FORMAT.restoreOriginal));

@@ -205,7 +205,9 @@ export function RfcStep({
   }, [formatWorkspaceId, rfc.markdown, locale, promptHints]);
 
   // A delayed file read belongs only to the editable draft it was dropped on.
-  useLayoutEffect(() => () => { dropRequest.current += 1; }, [formatWorkspaceId, rfc.markdown, readOnly, entryMode, hidden]);
+  useLayoutEffect(() => () => { dropRequest.current += 1; }, [
+    formatWorkspaceId, rfc.markdown, readOnly, entryMode, hidden, formatState.needsConfirm,
+  ]);
 
   useEffect(() => {
     if (!formatting) return;
