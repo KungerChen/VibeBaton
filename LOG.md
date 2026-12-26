@@ -8525,3 +8525,13 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`448b24a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：341 模块（337 WSL2 + 17 Windows，含 `test_worktree_presets.py` Windows 14 项），**5,052 passed, 0 failed, 7 skipped**（341.7s），回执 `448b24a81ec8-bee2cf387d29`，`report.json` SHA256 `4fe5d265de09a58beeff42d24de57a20923b39453562d0eb5118ecd039e2102d`。
   - 前端全量（`4f964457`，其后 `c14c0f6b`/`448b24a8` 无前端改动）：**251/251 文件、4,402/4,402 项通过**，`tsc --noEmit` 0 错误，`npm run build` 成功（9.58s）。
   - 工程经验索引 `python scripts/search_lessons.py --check` 97 条通过；体量单项红线（`web_server.py`、`engine.py` ≤ 200 行，无新增超 1,500 行生产文件）全绿，总净增因 60+ 项缺陷加固仍超出默认 0 行预算（已获用户批复按专项口径推进）。全部改动仅在隔离分支 `codex/audit-1226-ui`，已自测，待用户验收。
+
+## 20261226-114100-audit-wave4-5-fixes-and-full-regression
+
+- 2026-12-26 11:41 UTC。第四、五波只读对抗审查及独立工作树修复全部复核集成至 `codex/audit-1226-ui`（最新代码提交 `9366c4ff`，未触碰主工作区 `main=05f3d6cf`）：
+  - `d09b79dd`：`model_catalog.py` 加固 `_read_catalog_entries` / `_read_catalog_cache`，拒绝布尔时间戳、防字符串 `providers` 被按字符拆分、对非法 `rank` 与任意反序列化异常安全降级为空缓存，确保损坏缓存不再导致读取与 `sync_model_catalog(force=True)` 永久崩溃无法自愈（2 模块 46 项通过）。
+  - `bf8015f1`：`mcp_server.py` 抽取共享 `_resolve_allowed_preset_path` 与 `_load_graph_path`，让 `baton_validate_graph` 与 `baton_list_presets` 一致执行仓库/预设目录边界校验、相对路径按 `default_repo` 解析及符号链接/重解析点拦截（4 模块 80 项通过）。
+  - `9366c4ff`：`cli.py` 在 `cmd_resolve` 的 `PAUSED` 恢复与 `record_human_decision` 入口捕获 `RunTerminalError`/`ActiveRunError`（同时严格保留 `WAITING_HUMAN` 执行器锁 `ActiveRunError` 与精确路径审批 `ValueError` 原有契约），并修复 `baton status --run-id <不存在ID>` 静默返回 0 / `--json` 输出非 JSON 文本的问题（12 模块 218 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`9366c4ff`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：342 模块（338 WSL2 + 17 Windows），**5,063 passed, 0 failed, 7 skipped**（340.1s），回执 `9366c4ff9145-fb4b2300fb1f`，`report.json` SHA256 `f460f1f6899bfa0441630bcf418e5cc49b39a56622b65d34cc5706f0c593d89a`。
+  - 前端全量自 `4f964457` 后无前端文件改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
