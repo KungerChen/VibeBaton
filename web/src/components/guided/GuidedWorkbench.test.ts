@@ -3279,6 +3279,7 @@ describe('GuidedWorkbench live interactions', () => {
       expect(banner.props.children).toBeTruthy();
       expect(elements(view).some((node) => node.props['data-archive-run'] === 'r1')).toBe(false);
       expect(elements(view).some((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
+      expect(overview().props.onStop).toBeUndefined();
 
       const unarchiveButton = find((node) => node.type === 'button' && node.props['data-unarchive-run'] === 'r1');
       await act(async () => { (unarchiveButton.props.onClick as () => void)(); });
@@ -3286,6 +3287,31 @@ describe('GuidedWorkbench live interactions', () => {
       expect(unarchiveRun).toHaveBeenCalledWith('r1');
       expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
       expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.unarchivedToast, 'ok');
+    });
+
+    test.each(['archive', 'history', 'workspace'])('a stop confirmation cannot survive a change to %s', async (change) => {
+      const paused = relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: null });
+      setup(paused);
+      useStore({ runWorkspace: { path: '/repo', generation: 7 } });
+      const rerender = await mount();
+      const confirming = () => has(node => node.props['data-confirm-open'] === 'true');
+      await act(async () => { (overview().props.onStop as () => void)(); });
+      expect(confirming()).toBe(true);
+      if (change === 'archive') current = relaySnapshot({}, { ...paused.run, archived_at: 9 });
+      else if (change === 'history') {
+        await viewOld();
+        current = relaySnapshot({}, { id: OLD, status: 'PAUSED' });
+      } else extra = { ...extra, runWorkspace: { path: '/repo', generation: 8 } };
+      await rerender();
+      expect(confirming()).toBe(false);
+      if (change === 'history') {
+        const history = overview().props.history as { onSelect(runId: string): void };
+        await act(async () => { history.onSelect('r1'); });
+      }
+      current = paused;
+      await rerender();
+      expect(confirming()).toBe(false);
+      expect(overview().props.onStop).toBeTypeOf('function');
     });
   });
 });

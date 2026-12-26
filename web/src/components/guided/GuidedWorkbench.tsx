@@ -1305,6 +1305,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     return runWorkspace ? runClient : runClient.withRunWorkspace(recoveryWorkspace);
   }, [runClient, supportsRecovery, recoveryWorkspace, runWorkspace, loadedWorkspace]);
   const recoveryKey = JSON.stringify([shownRunId, recoveryWorkspace?.path, recoveryWorkspace?.generation]);
+  useLayoutEffect(() => { setConfirmingStop(false); }, [recoveryKey, isArchived]);
   const [recovery, setRecovery] = useState<{ key: string; open: boolean }>();
   const openRecovery = () => setRecovery({ key: recoveryKey, open: true });
   const closeRecovery = () => setRecovery({ key: recoveryKey, open: false });
@@ -2029,7 +2030,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   else if (blueprintReview) primaryTarget = null;
   else if (shownStep === 'brainstorm') primaryTarget = 'brainstorm';
   else if (shownStep === 'live') {
-    if (stale) primaryTarget = null;
+    if (stale || isArchived) primaryTarget = null;
     else if (confirmingStop && !stopBusy && !viewingOther) primaryTarget = 'confirm_stop';
     else if (stopPending && !stopBusy && !viewingOther) primaryTarget = 'retry_stop';
     else if (owner === 'decision' && decision && decisionOpen) primaryTarget = 'task_decision';
@@ -2114,7 +2115,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }
 
   async function stopAndReplan(revision?: { prior_rfc: string; requested_changes: string; line_annotations?: string }) {
-    if (!runId || stopInFlight.current || resetBusy || resetInFlight.current || stale || !session) return;
+    if (!runId || stopInFlight.current || resetBusy || resetInFlight.current || stale || isArchived || !session) return;
     stopInFlight.current = true;
     setConfirmingStop(false);
     setStopBusy(true);
@@ -2231,7 +2232,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     }
   }
 
-  const stopConfirmation = !viewingOther && confirmingStop && !stale && !stopBusy ? (
+  const stopConfirmation = !viewingOther && confirmingStop && !stale && !isArchived && !stopBusy ? (
     <div className={shownStep === 'live' ? 'guided-workbench__notice' : undefined} role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
       <span>{locale === 'zh'
         ? '停止运行并返回蓝图？蓝图会显示运行摘要和失败任务。接手目录中未提交的改动会丢失，请先提交要保留的内容。'
@@ -2402,7 +2403,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     runId: shownRunId, locale, detail: failureDetail(snapshot), busy: controlsBusy,
     disabled: !runSynced || isArchived || !failedDecidable || stopBusy || stopPending,
     onRetry: (id: string) => void onChangeRun(id, 'retry'),
-    onStopAndReplan: session && !viewingOther ? () => {
+    onStopAndReplan: session && !viewingOther && !isArchived ? () => {
       if (recoveryOpen) closeRecovery();
       setConfirmingStop(true);
     } : undefined,
@@ -2750,7 +2751,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
               <p className="guided-workbench__notice" role="status">{copy.m3.failed.stopping}</p>
             ) : null}
-            {!viewingOther && stopPending && !stopBusy && !stale ? (
+            {!viewingOther && stopPending && !stopBusy && !stale && !isArchived ? (
               <div className="guided-workbench__notice" role="status">
                 <span>{locale === 'zh' ? '停止请求已提交，请确认运行已完全停止后再重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
                 <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'retry_stop' ? 'true' : undefined}
@@ -2882,7 +2883,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                           changeRun: (id, action) => void onChangeRun(id, action),
                         } : undefined}
                         // The existing stop and replan flow, only where it already allows stopping the current run.
-                        onStop={!viewingOther && session && !stale && !stopBusy && !stopPending
+                        onStop={!viewingOther && session && !stale && !isArchived && !stopBusy && !stopPending
                           && ((!supportsRecovery && snapshot.run?.status === 'FAILED') || snapshot.run?.status === 'PAUSED')
                           ? () => { setResumeError(null); setConfirmingStop(true); } : undefined}
                         client={runClient}
