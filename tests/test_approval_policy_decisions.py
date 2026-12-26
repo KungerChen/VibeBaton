@@ -25,7 +25,7 @@ from tests.approval_policy_fixtures import (
 from tests.approval_policy_helpers import ApprovalEngineCase, _FIRST_CASE, _NEW_CASE, _PASS, rerun_roles
 from vibebaton.approval_policy import resolve_launch_policy
 from vibebaton.cli_runner import CLIResult
-from vibebaton.db import ActiveRunError, DecisionConflictError, DecisionKind, ResolveDecisionResult, StateStore
+from vibebaton.db import ActiveRunError, DecisionConflictError, DecisionKind, ResolveDecisionResult, RunDecision, StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 
@@ -257,7 +257,7 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(stopping, paused)
         self.assertTrue(self.store.is_stop_requested(self.run_id))
 
-    def test_rejected_signoff_can_open_a_new_decision_on_resume(self) -> None:
+    def _reject_signoff(self) -> tuple[str, RunDecision]:
         sha = "a" * 40
         with self.store._connect() as conn:
             conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
@@ -268,12 +268,51 @@ class DecisionTransactionsTests(unittest.TestCase):
         rejected = self.store.resolve_decision(self.run_id, "reject", decision_id=first["decision_id"])
         self.assertEqual(rejected["run_status"], RunStatus.PAUSED)
         self.assertEqual(self.events("milestone_signoff_recorded"), [])
+        return sha, first
 
+    def _open_task_after_rejected_signoff(self) -> str:
+        self._reject_signoff()
+        self.store.append_policy_baseline(self.run_id, ["final_merge"], 1, "skip-signoff")
+        self.store.resume_run(self.run_id, manual_request="Continue")
+        self.store.register_plan(self.run_id, PlanDAG("v1", "M", [
+            MilestoneSpec("M1", "Cases"), MilestoneSpec("M2", "Next", tasks=[TaskSpec("T", "Following")])]))
+        return self.store.open_decision(self.run_id, "general", "M2", "T", None)
+
+    def test_task_approval_is_not_blocked_by_a_rejected_signoff(self) -> None:
+        self._open_task_after_rejected_signoff()
+        result = self.store.record_human_decision(self.run_id, "approve", task_id="T", require_single=True)
+        self.assertTrue(result["should_start_daemon"])
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def test_run_level_approval_of_one_task_does_not_sign_a_rejected_milestone(self) -> None:
+        self._open_task_after_rejected_signoff()
+        result = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertTrue(result["should_start_daemon"])
+        self.assertFalse(self.store.list_open_decisions(self.run_id))
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def test_legacy_and_unmatched_signoff_records_still_block_task_approval(self) -> None:
+        _, first = self._reject_signoff()
+        other = self.store.create_run(self.root / "other", self.root / "RFC.md")
+        for run, milestone, details in (
+            (self.run_id, "M1", {}), (self.run_id, "M1", {"decision_id": "missing"}),
+            (self.run_id, "M2", first), (other, "M1", first),
+        ):
+            with self.subTest(run=run, milestone=milestone, decision=details.get("decision_id")):
+                self.store.log_event(run, "waiting_human_decision", milestone_id=milestone,
+                                     payload={**details, "decision_kind": "milestone_signoff"})
+                with self.assertRaisesRegex(ValueError, "Milestone signoff"):
+                    self.store.record_human_decision(run, "approve", task_id="T", require_single=True)
+
+    def test_rejected_signoff_can_open_a_new_decision_on_resume(self) -> None:
+        sha, first = self._reject_signoff()
         self.store.resume_run(self.run_id)
         self.assertTrue(self.store.wait_for_milestone_signoff(self.run_id, "M1", "Review M1", commit_sha=sha))
         second, = self.store.list_open_decisions(self.run_id)
         self.assertNotEqual(second["decision_id"], first["decision_id"])
         self.assertEqual((second["task_id"], second["candidate_sha"]), (None, sha))
+        with self.store._connect() as conn:
+            self.assertIsNotNone(self.store._pending_milestone_signoff(conn, self.run_id))
         self.assertTrue(self.store.resolve_decision(self.run_id, "approve", decision_id=second["decision_id"])["should_start_daemon"])
         recorded, = self.events("milestone_signoff_recorded")
         self.assertEqual(recorded["payload"]["decision_id"], second["decision_id"])

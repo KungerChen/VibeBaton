@@ -4911,10 +4911,22 @@ class StateStore:
             "ORDER BY id DESC LIMIT 1",
             (run_id,),
         ).fetchone()
-        if (checkpoint is not None and checkpoint["kind"] == "waiting_human_decision"
-            and json.loads(checkpoint["payload_json"]).get("decision_kind") == "milestone_signoff"):
-            return checkpoint
-        return None
+        if checkpoint is None or checkpoint["kind"] != "waiting_human_decision":
+            return None
+        payload = json.loads(checkpoint["payload_json"])
+        if payload.get("decision_kind") != "milestone_signoff":
+            return None
+        # A refusal consumes the card without recording a signature. An unrelated
+        # approval must never sign it later. Keep unmatched legacy waits intact.
+        key = payload.get("decision_id")
+        if isinstance(key, str) and conn.execute(
+            "SELECT 1 FROM run_decisions WHERE run_id=? AND milestone_id=? AND decision_id=? "
+            "AND decision_kind='milestone_signoff' AND task_id IS NULL "
+            "AND status='consumed' AND consumed_at IS NOT NULL",
+            (run_id, checkpoint["milestone_id"], key),
+        ).fetchone():
+            return None
+        return checkpoint
 
     # ------------------------------------------------------------------
     # Plan / Milestones / Tasks
