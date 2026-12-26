@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -771,3 +773,48 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
             )
             self.assertEqual(by_id["opencode/gpt-6.1-sol"]["family"], "openai")
             self.assertEqual(by_id["opencode-go/deepseek-v4.1-flash"]["family"], "deepseek")
+
+    def test_http_get_converts_http_client_exceptions_to_502_api_error(self) -> None:
+        for exc in (
+            http.client.IncompleteRead(b"partial"),
+            http.client.BadStatusLine("BAD"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                with patch("urllib.request.urlopen", side_effect=exc):
+                    with self.assertRaises(opencode_api.OpenCodeApiError) as ctx:
+                        opencode_api._http_get("https://opencode.ai/console/models", "oc_sk_secret")
+                self.assertEqual(ctx.exception.status_code, 502)
+
+    def test_http_get_closes_http_error_response_handle(self) -> None:
+        closed = False
+
+        class _TrackedBody(io.BytesIO):
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+                super().close()
+
+        err = urllib.error.HTTPError(
+            "https://opencode.ai/console/models",
+            503,
+            "Service Unavailable",
+            {},
+            _TrackedBody(b'{"error":{"code":"unavailable","message":"retry later"}}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(opencode_api.OpenCodeApiError) as ctx:
+                opencode_api._http_get("https://opencode.ai/console/models", "oc_sk_secret")
+
+        self.assertTrue(closed)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(ctx.exception.code, "unavailable")
+        self.assertEqual(ctx.exception.message, "retry later")
+
+    def test_write_disk_cache_cleans_up_tmp_file_when_replace_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "opencode_models_cache.json"
+            with patch("os.replace", side_effect=OSError("replace failed")):
+                with self.assertRaises(OSError):
+                    opencode_api._write_disk_cache(target, {"opencode": {"models": []}})
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+            self.assertFalse(target.exists())

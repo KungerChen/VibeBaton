@@ -349,6 +349,7 @@ async def run_http_provider(
         headers = {"Authorization": f"Bearer {api_key}", **headers}
         if not use_responses:
             headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
+    headers.update(opencode_api.opencode_go_session_headers(url, headers))
     if metered:
         # Exercise the same stdlib encoders in memory. Only endheaders/send would open a socket.
         try:
