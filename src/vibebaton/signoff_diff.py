@@ -74,6 +74,26 @@ def parse_name_status(text: str) -> dict[str, str]:
     return {tokens[i + 1]: _STATUSES.get(tokens[i][:1], "modified") for i in range(0, len(tokens) - 1, 2)}
 
 
+def parse_raw_numstat(text: str) -> tuple[dict[str, tuple[int, int] | None], dict[str, str]]:
+    """Parse ``diff --raw --numstat -z --no-renames`` into (counts, statuses)."""
+    records = text.split("\0")
+    i = 0
+    n = len(records)
+    statuses: dict[str, str] = {}
+    while i + 1 < n and records[i].startswith(":"):
+        status_code = records[i].rsplit(" ", 1)[-1][:1]
+        statuses[records[i + 1]] = _STATUSES.get(status_code, "modified")
+        i += 2
+    counts: dict[str, tuple[int, int] | None] = {}
+    while i < n:
+        record = records[i]
+        if record:
+            added, deleted, path = record.split("\t", 2)
+            counts[path] = None if added == "-" else (int(added), int(deleted))
+        i += 1
+    return counts, statuses
+
+
 def parse_patch(text: str, limit: int = MAX_FILE_LINES) -> tuple[list[dict[str, Any]], bool]:
     """Parse the hunks of one file's unified diff; also return whether lines past ``limit`` were dropped.
 
@@ -177,17 +197,27 @@ def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = No
     if not head:
         raise DiffUnavailable("no_result", "The run has no result commit yet")
     repo = Path(run["repo_path"])
+    for sha in (base, head):
+        if any(ch.isspace() for ch in sha):
+            raise DiffUnavailable("commits_missing", f"Commit {sha} is not in the repository")
     try:
-        for sha in (base, head):
-            if git_ops._run_git_bytes(repo, ["cat-file", "-e", f"{sha}^{{commit}}"], check=False).returncode != 0:
-                raise DiffUnavailable("commits_missing", f"Commit {sha} is not in the repository")
+        proc = git_ops._run_git_bytes(
+            repo, ["cat-file", "--batch-check=%(objecttype)"],
+            input_bytes=f"{base}^{{commit}}\n{head}^{{commit}}\n".encode("utf-8"),
+            check=False,
+        )
     except OSError as exc:
         # Git cannot start in a repository directory that no longer exists.
         raise DiffUnavailable("commits_missing", f"The repository cannot be read: {exc}") from exc
+    lines = proc.stdout.splitlines() if proc.returncode == 0 else []
+    if len(lines) != 2:
+        raise DiffUnavailable("commits_missing", f"Commit {base} is not in the repository")
+    for sha, line in zip((base, head), lines):
+        if line != b"commit":
+            raise DiffUnavailable("commits_missing", f"Commit {sha} is not in the repository")
 
-    counts = parse_numstat(_git_text(repo, [*_GIT_OPTIONS, "diff", "--numstat", "-z", "--no-renames", base, head]))
-    statuses = parse_name_status(
-        _git_text(repo, [*_GIT_OPTIONS, "diff", "--name-status", "-z", "--no-renames", base, head]),
+    counts, statuses = parse_raw_numstat(
+        _git_text(repo, [*_GIT_OPTIONS, "diff", "--raw", "--numstat", "-z", "--no-renames", base, head]),
     )
     if file is not None and file not in counts:
         raise UnknownDiffFile("file must be a path changed by this run")
@@ -368,9 +398,10 @@ def _rank(
     verdicts: list[tuple[str, str, Any]] = []
     if store.repair_contract(run_id) == Contract.V1:
         index = evidence.ReviewEvidence(repo, run_id, events)
+        repair_states = store.list_repair_states(run_id)
         for source, owner in order:
             node = NodeKey(run_id, source, owner)
-            state = store.get_repair_state(node)
+            state = repair_states.get((source, owner))
             if not state:
                 continue
             mid = task_rows[owner]["milestone_id"] if source == "task" else owner

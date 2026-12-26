@@ -649,6 +649,61 @@ class AvailabilityTests(RunDiffTestCase):
             "totals": {"files": 0, "additions": 0, "deletions": 0}, "milestones": [], "files": [],
         })
 
+    def test_combined_diff_and_batch_check_handle_renames_binary_non_ascii_and_invalid_refs(self) -> None:
+        base = commit(self.fx, "Base", {
+            "src/old_name.py": b"alpha\nbeta\n",
+            "docs/中文.txt": "旧内容\n".encode("utf-8"),
+        })
+        self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=base)
+        head = self.finish({
+            "src/old_name.py": None,
+            "src/new_name.py": b"alpha\nbeta\n",
+            "docs/中文.txt": "新内容\n第二行\n".encode("utf-8"),
+            "assets/图标.png": b"\x89PNG\r\n\x1a\n\x00\x00bin",
+            "src/colon.py": b"x = 1\n",
+        })
+
+        calls: list[list[str]] = []
+        orig_run = signoff_diff.git_ops._run_git_bytes
+
+        def spy(repo: Path, args: list[str], check: bool = True, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return orig_run(repo, args, check, **kwargs)
+
+        with patch.object(signoff_diff.git_ops, "_run_git_bytes", spy):
+            body = self.diff()
+
+        cat_calls = [a for a in calls if "cat-file" in a and "--batch-check=%(objecttype)" in a]
+        summary_diff_calls = [a for a in calls if "diff" in a and "--raw" in a and "--numstat" in a]
+        self.assertEqual(len(cat_calls), 1)
+        self.assertEqual(len(summary_diff_calls), 1)
+
+        by_path = self.by_path(body)
+        # With --no-renames, a rename is reported as deleted old path + added new path.
+        self.assertEqual(by_path["src/old_name.py"]["status"], "deleted")
+        self.assertEqual((by_path["src/old_name.py"]["additions"], by_path["src/old_name.py"]["deletions"]), (0, 2))
+        self.assertEqual(by_path["src/new_name.py"]["status"], "added")
+        self.assertEqual((by_path["src/new_name.py"]["additions"], by_path["src/new_name.py"]["deletions"]), (2, 0))
+        self.assertEqual(by_path["docs/中文.txt"]["status"], "modified")
+        self.assertEqual((by_path["docs/中文.txt"]["additions"], by_path["docs/中文.txt"]["deletions"]), (2, 1))
+        self.assertEqual(by_path["assets/图标.png"]["status"], "added")
+        self.assertTrue(by_path["assets/图标.png"]["binary"])
+        self.assertEqual((by_path["assets/图标.png"]["additions"], by_path["assets/图标.png"]["deletions"]), (0, 0))
+
+        # Whitespace or non-commit object SHAs raise commits_missing.
+        blob_sha = self.fx.git("rev-parse", f"{head}:src/new_name.py")
+        run = dict(self.store.get_run(self.run_id))
+        for bad_sha in (f"{base} extra", f"{base}\n{head}", blob_sha):
+            with self.assertRaises(signoff_diff.DiffUnavailable) as caught:
+                signoff_diff.run_diff(self.store, {**run, "start_sha": bad_sha})
+            self.assertEqual(caught.exception.reason, "commits_missing")
+
+        # parse_raw_numstat handles a path starting with ":" cleanly.
+        raw_numstat = ":000000 100644 0000000 1111111 A\x00:leading.py\x002\t0\t:leading.py\x00"
+        counts, statuses = signoff_diff.parse_raw_numstat(raw_numstat)
+        self.assertEqual(counts, {":leading.py": (2, 0)})
+        self.assertEqual(statuses, {":leading.py": "added"})
+
 
 class ModuleBoundaryTests(unittest.TestCase):
     def test_no_subprocess_and_no_web_server_import(self) -> None:

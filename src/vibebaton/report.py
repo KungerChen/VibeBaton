@@ -184,13 +184,16 @@ def _compute_run_attention(
     task_map: dict[str, dict[str, Any]],
     events: list[dict[str, Any]],
     now: float,
+    *,
+    limit_state: dict[str, Any] | None = None,
 ) -> _RunAttention | None:
     if run.get("archived_at") is not None:
         return None
     if run_status in _BLOCKING_RUN_STATUSES:
         category = run_status.lower()
         if run_status == "PAUSED":
-            limit_state = compute_run_limit_state(events)
+            if limit_state is None:
+                limit_state = compute_run_limit_state(events)
             limit_pause = limit_state["limit_pause"]
             if limit_pause is not None:
                 return {
@@ -1137,10 +1140,13 @@ def compute_run_telemetry(
     if any(conflicts.values()):
         telemetry["conflicts"] = conflicts
     if run_status != "PENDING" or stages or tasks:
+        limit_state = compute_run_limit_state(events)
         telemetry["server_now"] = round(now, 3)
         telemetry["task_timings"] = task_timings
-        telemetry["attention"] = _compute_run_attention(run, run_status, milestones, task_map, events, now)
-        telemetry["limit_state"] = compute_run_limit_state(events)
+        telemetry["attention"] = _compute_run_attention(
+            run, run_status, milestones, task_map, events, now, limit_state=limit_state,
+        )
+        telemetry["limit_state"] = limit_state
     return telemetry
 
 
@@ -1206,8 +1212,15 @@ def _decision_inbox_items(
     return items
 
 
-def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
+def derive_inbox(
+    store: StateStore,
+    *,
+    limit: int = 20,
+    now: float | None = None,
+    events_out: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
+    now_ts = time.time() if now is None else float(now)
     items: list[dict[str, Any]] = []
     for run in store.list_runs(limit=limit):
         if run.get("archived_at") is not None:
@@ -1218,15 +1231,11 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         milestones = store.get_milestones(run_id)
         tasks = store.get_tasks(run_id)
         events = store.get_events(run_id, limit=-1)
-        attention = compute_run_telemetry(
-            store,
-            run_id,
-            now_ts=now,
-            run=run,
-            milestones=milestones,
-            tasks=tasks,
-            events=events,
-        ).get("attention")
+        if events_out is not None:
+            events_out[run_id] = events
+        run_status = str(run.get("status") or "PENDING")
+        task_map = {str(task["id"]): task for task in tasks}
+        attention = _compute_run_attention(run, run_status, milestones, task_map, events, now_ts)
         if not attention:
             continue
 
@@ -1423,6 +1432,7 @@ def derive_briefing(
     limit: int = 20,
     now: float | None = None,
     inbox: dict[str, Any] | None = None,
+    events_by_run: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Summarize events after each run's reading cursor.
 
@@ -1444,11 +1454,15 @@ def derive_briefing(
     recent_runs = store.list_runs(limit=limit)
     run_ids = [str(run["id"]) for run in recent_runs]
     all_events = store.get_events_after(ws_event_id, run_ids=run_ids)
-    events_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    after_events_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event in all_events:
-        events_by_run[str(event["run_id"])].append(event)
+        after_events_by_run[str(event["run_id"])].append(event)
 
-    resolved_inbox = derive_inbox(store, limit=limit, now=now) if inbox is None else inbox
+    prefetched_events = dict(events_by_run) if events_by_run is not None else {}
+    if inbox is None:
+        resolved_inbox = derive_inbox(store, limit=limit, now=now, events_out=prefetched_events)
+    else:
+        resolved_inbox = inbox
     inbox_items = resolved_inbox["items"]
     inbox_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in inbox_items:
@@ -1464,13 +1478,16 @@ def derive_briefing(
         if run_position is not None and run_position["event_id"] > ws_event_id:
             since = run_position
 
-        events = [event for event in events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
+        events = [event for event in after_events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
         if not events:
             continue
         last_event_id = int(events[-1]["id"])
-        run_history = events_by_run[run_id]
+        run_history = after_events_by_run[run_id]
         if ws_event_id != 0:
-            run_history = [event for event in store.get_events(run_id, limit=-1) if event["id"] <= last_event_id]
+            full_events = prefetched_events.get(run_id)
+            if not full_events or int(full_events[-1]["id"]) < last_event_id:
+                full_events = store.get_events(run_id, limit=-1)
+            run_history = [event for event in full_events if event["id"] <= last_event_id]
         scope_deferrals = _scope_deferral_details(run_history)
         plan_lint_warnings = 0
         for history_event in run_history:
@@ -1899,8 +1916,9 @@ def _repair_section(
     lines.append("- " + " · ".join(f"{k}={v}" for k, v in usage["calls"].items() if k != "invocations"))
     index = ReviewEvidence(Path(run["repo_path"]), run_id, events)
     parents = {t["id"]: t["milestone_id"] for t in tasks}
+    repair_states = store.list_repair_states(run_id) if nodes else {}
     for kind, target in sorted(nodes):
-        state = store.get_repair_state(NodeKey(run_id, kind, target))
+        state = repair_states.get((kind, target))
         if state:
             lines.append(f"- {_inline_code_text(target)} · cycle={state.cycle} · valid_rejects={state.valid_rejects}"
                          f" · {'修复预算' if zh else 'repair budget'} {state.repairs_used}/{state.repair_limit}")

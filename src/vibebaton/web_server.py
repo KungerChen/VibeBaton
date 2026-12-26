@@ -6204,12 +6204,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         workspace = str(repo_path.resolve())
         with _BRIEFING_CURSORS_LOCK:
             cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
-        inbox = derive_inbox(store)
+        inbox_events: dict[str, list[dict[str, Any]]] = {}
+        inbox = derive_inbox(store, events_out=inbox_events)
         self._send_json(200, {
             "workspace": {"path": str(repo_path), "generation": generation},
             "workspace_key": workspace_key(repo_path),
             "inbox": inbox,
-            "briefing": derive_briefing(store, cursors.get(workspace), inbox=inbox),
+            "briefing": derive_briefing(store, cursors.get(workspace), inbox=inbox, events_by_run=inbox_events),
         })
 
     def _get_briefing(self) -> None:
@@ -6288,11 +6289,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_runs(self, workspace: _RunReadWorkspace) -> None:
         store = workspace.store
         raw_runs = store.list_runs(limit=20)
+        progress = store.get_run_progress_counts([str(run["id"]) for run in raw_runs])
         items: list[dict[str, Any]] = []
         for run in raw_runs:
             rid = str(run["id"])
-            milestones = store.get_milestones(rid)
-            tasks = store.get_tasks(rid)
+            counts = progress[rid]
             items.append(
                 {
                     "id": rid,
@@ -6308,10 +6309,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "start_sha": run.get("start_sha"),
                     "result_sha": run.get("result_sha"),
                     "elapsed_sec": run_elapsed_sec(store, run),
-                    "passed_tasks": sum(1 for t in tasks if t["status"] == "PASSED"),
-                    "total_tasks": len(tasks),
-                    "passed_milestones": sum(1 for m in milestones if m["status"] == "PASSED"),
-                    "total_milestones": len(milestones),
+                    "passed_tasks": counts["tasks_passed"],
+                    "total_tasks": counts["tasks_total"],
+                    "passed_milestones": counts["milestones_passed"],
+                    "total_milestones": counts["milestones_total"],
                     **_run_approval_state(store, store.get_decision_state(rid)),
                 }
             )
