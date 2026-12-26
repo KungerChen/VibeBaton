@@ -606,3 +606,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-054247-audit-lessons | 2026-12-26 | 补充 Git 管道、接管目录归属和跨页重置的验证经验 | [LOG.md](LOG.md#20261226-054247-audit-lessons) | 已自测，待用户验收
 20261226-055446-audit-reviews-billing | 2026-12-26 | 并行审查中止恢复、候补调度、蓝图批注、返修计数与停止提醒 | [LOG.md](LOG.md#20261226-055446-audit-reviews-billing) | 2eab2eab，已自测，待用户验收
 20261226-055458-audit-first-full | 2026-12-26 | 第一轮独立全量和后续定向验证，待解决净增行数 | [LOG.md](LOG.md#20261226-055458-audit-first-full) | 0a2de8af，已自测，待用户验收
+20261226-060111-audit-retry-usage | 2026-12-26 | 恢复原候选的审查，未启动退位与返修候补的计数 | [LOG.md](LOG.md#20261226-060111-audit-retry-usage) | e4613d14，已自测，待用户验收
+20261226-060149-audit-resume-dialog | 2026-12-26 | 暂停恢复跨页面、跨服务去重和发车中断接续 | [LOG.md](LOG.md#20261226-060149-audit-resume-dialog) | 4a1d6a47，已自测，待用户验收

@@ -8058,3 +8058,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - Python 341 模块，WSL2 337 模块、Windows 16 模块含补验，共 4925 项，4918 通过，7 跳过（真实运行导出 1 项、模型档位资料 4 项、Docker 2 项），333.577 秒。公共 Git 目录 vibebaton-regression/wsl-runs/2eab2eab364f-2ec44e09d6f1/report.json，SHA256 78dc4911c67d452a24c790613e19924ab595910b19bd0111f09ae71253b64ab8。前端 244 文件 3986 项全部通过。输出在 D:\Projects\VibeBaton-audit-evidence-1226\14-standalone-2eab2eab.txt 和 14-frontend-2eab2eab.txt。
 - 后续增量 adcbd40e 复用会话并发测试准备，补充重置期间的迟到回应，WSL2 52 项通过（77c465fd2238-144c41790b69）。8f009fd8 复用蓝图返修摘要、数据读取和动效设置，外部 drafts/guided-diff.cjs 对照 6720 种草稿、336 种工作台、100 种动效、12 种 JSON 输入。0a2de8af 复用额度判断与离线数据准备，保留 137 个测试名，WSL2 8 模块 188 项通过（0a2de8af9fa9-9fd7e5c01537）。前端 5 文件 378 项、类型检查和构建通过，见 15-guided-integrated.txt 等。
 - 已自测，待用户验收。增量未包含在上述全量。0a2de8af 的单文件上限及主包 gzip 509930 字节通过，生产 +188、测试 +332，合计 +520 超出零净增预算。继续查找改动范围内可以共享的重复实现。
+
+## 20261226-060111-audit-retry-usage
+
+- 2026-12-26 05:55–06:01 UTC，隔离分支 codex/audit-1226 延续授权内的并行排错。此条及下一条证据相对 D:\Projects\VibeBaton-audit-evidence-1226，按下列提交可逐项回退。
+- 068918c0 严格审查因无法分离角色而中止后，首次重试曾报 pending_milestone_review，后续可能另起一轮。现在核验原提交、请求与原绑定，重新打开关联旧决定的卡片，不代替人工批准，不重置次数。见 recovery/strictms-6319-red.log、ms-red.log、ms-final.log、msmatrix-final.log 的 6 种组合，含工作区脏、分支变化、预算和再次中止。a78ae91e 共享接管检查和夹具，12 项通过，recovery/dedupCompare.log 核对 118 个测试名、667 处检查及 41 处 patch。
+- eac1794b 原始回执证明根本未启动时，报表剔除已退回的调用。真实收费、零费用、不明费用、身份不匹配或缺少确证的回执仍计入。修前 WSL2 090b9a648b4c-bd5f9c3eb2d5 两项失败，修后 19 项通过，scheduler/startup_telemetry_fixed.log、telemetry_proof.log、diagnosis_telemetry_precision.log 核对新旧格式、总耗时和费用。外部探针起初混用精度，已分开核对。首次集成定向命令含两个不存在的模块，入口拒绝，改为核对过的模块名。b647b3ce 上 10 模块 257 项通过（b647b3ce7765-eeb30b2dda3e，16-milestone-billing-checked.txt）。
+- e4613d14 等槽期间遇到其他请求已登记的欠费，未实际派发的返修请求曾报 Stale repair dispatch 并重复记账。现在重新选候补且保留首次尝试。WSL2 78f48561acca-8322f08595cd 修前失败，修后 13 项通过。scheduler/queued_repair_control.log 和 queued_scene_fixed.log 核对有无候补、旧版及 V1，未派发不重复计数。已自测，待用户验收。
+
+## 20261226-060149-audit-resume-dialog
+
+- 2026-12-26 05:55–06:01 UTC，codex/audit-1226 隔离分支，外部证据位置同上条。b647b3ce 互锁工作台暂停横幅、底栏和总览。原来同时点两个入口会发两次。前端 167 项通过（16-guided-lock.txt），构建通过（17-lock-build.txt）。真实 Chrome 在临时仓库和替身进程下，中文浅色点横幅、英文深色点总览，核对两个按钮等待中都禁用、完成后只记录一次恢复。截图和状态见 browser/resume-01、resume-02。此版本收到的请求尚未带工作区身份，另行修复。
+- 688f3239 Web、助手和 MCP 手动继续仅消费 PAUSED，控制事件和状态同一事务写入。引擎和统一恢复仍可接续中断运行。修前双请求可触发两次拉起，第二次若失败会把第一条运行改回暂停。临时 HTTP 单服务、双服务各两种结果，见 17-resume-red.log 和 17-resume-green.log，修后均为一次拉起、200 与 409 RUN_BUSY、状态 RUNNING。替身仅证明启动请求次数。WSL2 两项失败（33464b01413c-e51b9efc38d3）后 4 项通过（636f974ad090-1daa3d170c91），含真实启动失败分支的模拟和立即重试。e4613d14 定向 12 模块 259 项通过（e4613d14514b-805bc78da3a1，17-control-repair-e4613d14.txt）。
+- 4a1d6a47 重试事务提交后、发车前退出，恢复窗口即使过了原有 30 秒等待期仍永久等待。将 run_resumed 纳入现有接续判断，修前失败 375b6144b907-8584bc9db0f5，修后 3 项通过 e75f962317e8-8f0aa39823c8。17-gap-check.log 验证写暂停和继续事件失败时事务回滚、进程或锁存活、已有进展、新的暂停、过期方案、不重复重置任务等 8 组。已自测，待用户验收，未在用户运行中操作。
