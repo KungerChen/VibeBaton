@@ -11,6 +11,11 @@ export type BlueprintDraft = {
   selected_l0_model?: string | null;
 };
 
+// Reply metadata echoes the displayed selection even when the user never changed it.
+function editedModelChoice(edit: GuidedSessionPatch['brainstorm']) {
+  return edit?.guided_turn_snapshot === undefined ? edit?.selected_l0_model : undefined;
+}
+
 export function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
   const draft: BlueprintDraft = {};
   for (const patch of patches) {
@@ -18,10 +23,8 @@ export function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | nu
     if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
     if (typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
     if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
-    // Reply metadata echoes the displayed selection even when the user never changed it.
-    if (edit?.selected_l0_model !== undefined && edit.guided_turn_snapshot === undefined) {
-      draft.selected_l0_model = edit.selected_l0_model;
-    }
+    const model = editedModelChoice(edit);
+    if (model !== undefined) draft.selected_l0_model = model;
   }
   return draft;
 }
@@ -80,7 +83,9 @@ function enqueue(queue: GuidedSessionPatch[], patch: GuidedSessionPatch): void {
   // Clearing a map and adding entries requires two writes: a nonempty map merges on the server.
   const needsSeparateWrite = before?.some((map, index) => map !== undefined && Object.keys(map).length === 0
     && after[index] !== undefined && Object.keys(after[index]!).length > 0);
-  if (!previous || needsSeparateWrite) queue.push(structuredClone(patch));
+  // Keep a failed reply distinguishable from a later explicit choice during draft recovery.
+  const choiceAfterReply = previous?.brainstorm?.guided_turn_snapshot !== undefined && editedModelChoice(patch.brainstorm) !== undefined;
+  if (!previous || needsSeparateWrite || choiceAfterReply) queue.push(structuredClone(patch));
   else queue[queue.length - 1] = mergeObjects(previous, patch, '', true) as GuidedSessionPatch;
 }
 

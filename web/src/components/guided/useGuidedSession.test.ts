@@ -125,6 +125,31 @@ describe('useGuidedSession', () => {
     expect(state.session).toEqual(loaded);
   });
 
+  test.each(['explicit', 'automatic', 'retry'])('separates a failed reply from a later model choice (%s)', async mode => {
+    const workspace = { path: '/repo', generation: 7 };
+    const loaded = initialSession();
+    const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(loaded);
+    if (mode !== 'retry') save.mockRejectedValueOnce(new Error('offline'));
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const preserve = vi.fn();
+    const hook = await mountSession(api, false, preserve);
+    const reply = { brainstorm: { guided_turn_snapshot: '{}', selected_l0_model: 'codex:old' } };
+    const edits = { selected_l0_model: mode === 'automatic' ? null : 'codex:last', guided_input: 'New notes' };
+    await act(async () => { state.save(reply); await expect(state.flush()).rejects.toThrow('offline'); });
+    await act(async () => {
+      state.save({ brainstorm: { selected_l0_model: 'codex:first' } });
+      state.save({ brainstorm: { guided_input: edits.guided_input } });
+      state.save({ brainstorm: { selected_l0_model: edits.selected_l0_model } });
+      if (mode === 'retry') await state.flush();
+      else await expect(state.flush()).rejects.toThrow('offline');
+    });
+    await hook.rerender({ ...api });
+    if (mode === 'retry') {
+      expect(save.mock.calls).toEqual([[reply, workspace], [reply, workspace], [{ brainstorm: edits }, workspace]]);
+      expect(preserve).not.toHaveBeenCalled();
+    } else expect(preserve).toHaveBeenCalledExactlyOnceWith(workspace, edits);
+  });
+
   test('preserves map clear followed by additions as two ordered writes', async () => {
     const loaded = initialSession();
     const cleared = { ...loaded, workflow: { ...loaded.workflow, lineup: { roles: {}, model_overrides: {} } } };
