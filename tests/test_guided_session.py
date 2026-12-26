@@ -14,7 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vibebaton.brainstorm import brainstorm_turn
-from vibebaton.guided_session import default_session, load_session, reset_session, save_session
+from vibebaton.guided_session import (
+    commit_session, default_session, load_session, parse_expected_revision,
+    reset_session, save_session, session_conflict,
+)
 from vibebaton.workflow_recommend import (
     ProviderReadiness,
     ReadinessSnapshot,
@@ -34,6 +37,7 @@ class GuidedSessionTests(unittest.TestCase):
         """A complete session, suitable as a template for subsequent milestones."""
         return {
             "schema_version": 1,
+            "revision": 0,
             "active_stage": "build",
             "workspace_path": str(self.repo),
             "brainstorm": {
@@ -196,6 +200,22 @@ with patch('vibebaton.guided_session.json.dump', side_effect=interrupt):
         self.assertEqual(process.returncode, 71)
         self.assertEqual(self.path.read_bytes(), previous)
         self.assertEqual(load_session(self.repo), session)
+
+    def test_commit_session_monotonically_advances_revision_and_detects_conflicts(self) -> None:
+        self.assertIsNone(parse_expected_revision({}))
+        self.assertEqual(parse_expected_revision({"expected_revision": 0}), 0)
+        for bad in (-1, True, "1", 1.5):
+            with self.assertRaises(ValueError):
+                parse_expected_revision({"expected_revision": bad})
+        first = default_session()
+        self.assertEqual(commit_session(self.repo, first), 1)
+        self.assertEqual(load_session(self.repo)["revision"], 1)
+        second = load_session(self.repo)
+        self.assertEqual(commit_session(self.repo, second), 2)
+        conflict = session_conflict(load_session(self.repo), {"active_stage": "blueprint"}, expected_revision=1)
+        self.assertIsNotNone(conflict)
+        self.assertEqual(conflict["code"], "SESSION_CONFLICT")
+        self.assertEqual(conflict["current_revision"], 2)
 
 
 class GuideSizeTests(unittest.TestCase):

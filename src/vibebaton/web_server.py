@@ -1024,9 +1024,9 @@ def _load_guided_session(repo: Path) -> dict[str, Any]:
         raise _SessionIOError(f"Guided session could not be read: {exc}") from exc
 
 
-def _save_guided_session(repo: Path, session: dict[str, Any]) -> None:
+def _save_guided_session(repo: Path, session: dict[str, Any]) -> int:
     try:
-        guided_session.save_session(repo, session)  # type: ignore[arg-type]
+        return guided_session.commit_session(repo, session)
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
     except OSError as exc:
@@ -5738,11 +5738,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         update = payload.get("session")
         if not isinstance(update, dict):
             raise _BadRequest("session must be an object")
+        try:
+            expected_revision = guided_session.parse_expected_revision(payload)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
         # The desktop page would send a prepared launch as it was saved, without showing its text.
         if _json_object(update.get("workflow")).get("guided_pending_launch") and self._refuse_remote_launch():
             return
         with self._guided_session_write(payload, operation="saved") as repo:
             previous = _load_guided_session(repo)
+            if conflict := guided_session.session_conflict(previous, update, expected_revision):
+                self._send_json(409, conflict)
+                return
             session = _merge_session_update(previous, update)
             if previous["brainstorm"]["has_online_draft"] and (
                 not isinstance(session.get("brainstorm"), dict)
@@ -6028,6 +6035,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         session["active_run_id"] == original_session["active_run_id"]):
                     session["active_stage"] = "blueprint"
                 _save_guided_session(repo, session)
+                result["session_revision"] = session["revision"]
             completed_draft = deepcopy(current_draft)
         if result.get("blueprint", {}).get("ready_to_launch"):
             readiness = self._readiness(repo, config)
@@ -7113,7 +7121,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 session["workflow"]["preset"] = preset
             session["open_human_gate"] = None
             session["open_drawer"] = None
-            _save_guided_session(repo, session)
+            return _save_guided_session(repo, session)
 
     def _run_rfc_text(self, run_id: str | None) -> str:
         run = self.server.store.get_run(run_id) if run_id else None
@@ -7196,9 +7204,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _send_existing_launch(self, run: dict[str, Any]) -> None:
         lineup, _, preset, _ = self._run_selection(run)
-        self._record_session_run(run, lineup, preset, only_if_current=True)
-        self._send_json(200, {"run_id": run["id"], "daemon_pid": None,
-                              "status": run["status"], "reused": True})
+        rev = self._record_session_run(run, lineup, preset, only_if_current=True)
+        body: dict[str, Any] = {"run_id": run["id"], "daemon_pid": None, "status": run["status"], "reused": True}
+        if rev is not None:
+            body["session_revision"] = rev
+        self._send_json(200, body)
 
     def _launch_approval_policy(self, mode: str, payload: dict[str, Any]) -> ApprovalPolicy:
         explicit_policy = payload.get("approval_policy")
@@ -7431,10 +7441,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if pid is not None:
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
             try:
-                self._record_session_run(run, effective_lineup, preset)
+                rev = self._record_session_run(run, effective_lineup, preset)
             except _SessionIOError as exc:
                 raise _SessionIOError(str(exc), run_id=run_id) from exc
-            response: dict[str, Any] = {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"}
+            response: dict[str, Any] = {"run_id": run_id, "daemon_pid": pid, "status": "STARTED", "session_revision": rev}
             if not saved:
                 response["recommendation_not_saved"] = True
             if warnings:

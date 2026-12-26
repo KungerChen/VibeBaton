@@ -1972,6 +1972,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           // The stop endpoint itself moved this session to Blueprint. Never put an old run
           // back in the session if another client has already selected a newer one.
           const latestSession = await client.getGuidedSession();
+          guidedSession.syncRevision?.(latestSession.revision);
           if (!active) return;
           if (latestSession.active_run_id !== runId || latestSession.active_stage !== 'blueprint') {
             setStaleRunId(runId);
@@ -2163,6 +2164,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       // Finish queued view writes before the server changes the session stage.
       const latestSession = await client.getGuidedSession();
+      guidedSession.syncRevision?.(latestSession.revision);
       if (latestSession.active_run_id !== runId) {
         setStaleRunId(runId);
         setStopBusy(false);
@@ -2250,6 +2252,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     setStopError(null);
     try {
       const latestSession = await client.getGuidedSession();
+      guidedSession.syncRevision?.(latestSession.revision);
       const selected = latestSession.active_run_id;
       let current = selected && selected !== runId ? await runClient.getRun(selected) : null;
       if (!current || current.run?.status === 'SUPERSEDED') current = await runClient.getLatestRun();

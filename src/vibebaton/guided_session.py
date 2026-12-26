@@ -6,8 +6,9 @@ import copy
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from .workflow_recommend import WorkflowLineup, WorkflowMode
 
@@ -55,6 +56,7 @@ class DrawerState(TypedDict):
 
 class GuidedSession(TypedDict):
     schema_version: int
+    revision: int
     active_stage: GuidedStage
     workspace_path: str | None
     brainstorm: BrainstormDraft
@@ -68,6 +70,7 @@ def default_session() -> GuidedSession:
     """Return a new, independent empty session."""
     return {
         "schema_version": SESSION_VERSION,
+        "revision": 0,
         "active_stage": "setup",
         "workspace_path": None,
         "brainstorm": {
@@ -110,11 +113,13 @@ def _string_or_none(value: object) -> bool:
 def _valid_session(session: dict) -> bool:
     """Validate known fields; additions from newer writers are left intact."""
     version = session["schema_version"]
+    revision = session["revision"]
     draft = session["brainstorm"]
     workflow = session["workflow"]
     lineup = workflow["lineup"]
     if (
         type(version) is not int or version < 1
+        or type(revision) is not int or revision < 0
         or session["active_stage"] not in ("setup", "blueprint", "build", "signoff")
         or not _string_or_none(session["workspace_path"])
         or not _string_or_none(session["active_run_id"])
@@ -245,3 +250,70 @@ def reset_session(repo_path: str | Path) -> GuidedSession:
     session = default_session()
     save_session(repo_path, session)
     return session
+
+
+def parse_expected_revision(payload: Mapping[str, Any]) -> int | None:
+    """Validate an optional optimistic-concurrency revision precondition."""
+    if "expected_revision" not in payload or payload["expected_revision"] is None:
+        return None
+    value = payload["expected_revision"]
+    if type(value) is not int or value < 0:
+        raise ValueError("expected_revision must be a non-negative integer")
+    return value
+
+
+def _pending_launch_request_id(raw: object) -> str | None:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(raw, Mapping):
+        key = raw.get("launch_request_id")
+        if isinstance(key, str) and key:
+            return key
+    return None
+
+
+def session_conflict(
+    previous: Mapping[str, Any],
+    update: Mapping[str, Any],
+    expected_revision: int | None,
+) -> dict[str, Any] | None:
+    """Return a 409 SESSION_CONFLICT payload when a conditional PUT cannot safely apply."""
+    current_revision = previous.get("revision", 0)
+    if expected_revision is not None and current_revision != expected_revision:
+        return {
+            "error": "The guided session was updated in another window or device.",
+            "code": "SESSION_CONFLICT",
+            "current_revision": current_revision,
+            "session": copy.deepcopy(dict(previous)),
+        }
+    workflow_update = update.get("workflow")
+    if isinstance(workflow_update, Mapping) and workflow_update.get("guided_pending_launch") is not None:
+        existing_pending = (
+            previous.get("workflow", {}).get("guided_pending_launch")
+            if isinstance(previous.get("workflow"), Mapping)
+            else None
+        )
+        incoming_pending = workflow_update.get("guided_pending_launch")
+        if existing_pending is not None:
+            existing_id = _pending_launch_request_id(existing_pending)
+            incoming_id = _pending_launch_request_id(incoming_pending)
+            if existing_id is None or incoming_id is None or existing_id != incoming_id:
+                return {
+                    "error": "Another window already prepared a launch request for this session.",
+                    "code": "SESSION_CONFLICT",
+                    "current_revision": current_revision,
+                    "session": copy.deepcopy(dict(previous)),
+                }
+    return None
+
+
+def commit_session(repo_path: str | Path, session: dict[str, Any]) -> int:
+    """Advance the monotonic session revision and atomically persist the document."""
+    current = load_session(repo_path, strict_size=False)
+    next_rev = int(current.get("revision", 0)) + 1
+    session["revision"] = next_rev
+    save_session(repo_path, cast(GuidedSession, session))
+    return next_rev

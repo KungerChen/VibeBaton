@@ -766,6 +766,7 @@ export interface BrainstormTurnResult {
   responding_model?: string | null;
   retryable?: boolean;
   recommendation?: WorkflowRecommendation;
+  session_revision?: number;
 }
 
 export type ChecklistId = 'what' | 'who' | 'scope' | 'limits' | 'done';
@@ -1028,6 +1029,7 @@ export interface GuidedRecommendResult {
 export type GuidedStage = 'setup' | 'blueprint' | 'build' | 'signoff';
 export interface GuidedSession {
   schema_version: number;
+  revision?: number;
   active_stage: GuidedStage;
   workspace_path: string | null;
   brainstorm: {
@@ -1329,7 +1331,7 @@ export interface RoleFallbackWarning extends LaunchNotReadyEntry {
 
 type LaunchWarnings = { warnings?: RoleFallbackWarning[] };
 
-export type StartRunResult = LaunchWarnings & { recommendation_not_saved?: boolean } & (
+export type StartRunResult = LaunchWarnings & { recommendation_not_saved?: boolean; session_revision?: number } & (
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
   | { run_id: string; daemon_pid: null; status: string; reused: true }
 );
@@ -3119,9 +3121,15 @@ export class BatonApiClient {
     return workspace ? { ...session, workspace } : session;
   }
 
-  async saveGuidedSession(session: GuidedSessionPatch, expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
+  async saveGuidedSession(
+    session: GuidedSessionPatch,
+    expectedWorkspace?: WorkspaceIdentity,
+    expectedRevision?: number,
+  ): Promise<GuidedSession> {
+    const body: Record<string, unknown> = { session, expected_workspace: expectedWorkspace };
+    if (expectedRevision !== undefined) body.expected_revision = expectedRevision;
     const response = await this.requestJson<{ session: GuidedSession }>('/api/guided/session', {
-      method: 'PUT', body: { session, expected_workspace: expectedWorkspace },
+      method: 'PUT', body,
     });
     return response.session;
   }

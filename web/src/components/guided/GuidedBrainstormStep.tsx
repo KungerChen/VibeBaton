@@ -54,7 +54,7 @@ import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, typ
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
-import { openRfcEditor, PendingLaunchConflict, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import { createLaunchRequestId, isSessionConflictError, openRfcEditor, PendingLaunchConflict, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 import {
   browserStorage,
   isTypewriterOn,
@@ -70,7 +70,7 @@ export { browserStorage, loadTypewriterPref, saveTypewriterPref, TYPEWRITER_CHAN
 /** The two backend calls this step needs; inject a fake in tests or the App's shared client. */
 export interface GuidedBrainstormApi {
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult>;
-  startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }>;
+  startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[]; session_revision?: number }>;
   /** Read-only repair path for the confirmation; without it a launch keeps the conservative baseline. */
   previewRepair?: RepairPreviewFetch;
   /** Read-only: the commit a launch would start from; without it the confirmation does not mention it. */
@@ -702,7 +702,7 @@ export function initialWorkflow(
 export async function startKeyedLaunch(options: {
   api: Pick<GuidedBrainstormApi, 'startRun'>;
   session: GuidedSession;
-  persistence: Pick<GuidedSessionState, 'save' | 'flush' | 'ensureLaunchRequestId'>;
+  persistence: Pick<GuidedSessionState, 'save' | 'flush' | 'ensureLaunchRequestId' | 'syncRevision'>;
   pending: LaunchPayload | null;
   /** Exactly what the confirmation showed; ignored when a pending payload is replayed. */
   request: LaunchRequest;
@@ -723,6 +723,7 @@ export async function startKeyedLaunch(options: {
     options.onPrepared(payload);
   }
   const result = await api.startRun(payload);
+  if (typeof result.session_revision === 'number') persistence.syncRevision?.(result.session_revision);
   options.onWarnings?.(result.warnings ?? []);
   return result.run_id;
 }
@@ -864,7 +865,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const draftChanged = checkLaunch && pasting && session?.brainstorm.guided_entry === 'paste'
     && typeof session.brainstorm.guided_pasted_rfc === 'string'
     && comparableRfc(rfc.markdown) !== comparableRfc(checkLaunch.rfc_markdown);
-  const launchConflict = draftChanged ? m3.launch.draftConflict
+  const launchConflict = guidedSession.sessionConflict ? m3.launch.sessionConflict
+    : draftChanged ? m3.launch.draftConflict
     : checkLaunch && !launchAttempt ? m3.launch.requestChanged : null;
   const sessionReady = sessionMatches && !workspaceSwitchPending && !launchConflict;
 
@@ -1324,6 +1326,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (session) {
       // The chat endpoint already persisted the authoritative transcript and draft.
       // Edits are already queued. Only persist the automatic clear after sending the input.
+      if (typeof selected.turn.session_revision === 'number') guidedSession.syncRevision?.(selected.turn.session_revision);
       const clearedInput = session.brainstorm.guided_input && inputRef.current?.value === '';
       guidedSession.save({ brainstorm: {
         selected_l0_model: modelChoice,
@@ -1467,10 +1470,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setConfirmationState((current) => current && { ...current, open: false });
   }
 
-  function saveWorkflow(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
-    if (!session) return;
-    const current = session.workflow.lineup;
-    guidedSession.save({ workflow: {
+  function workflowUpdate(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
+    const current = session!.workflow.lineup;
+    return {
       mode: nextMode, preset: nextPreset, panel_enabled: nextMode === 'panel',
       lineup: {
         roles: replacementMap(current.roles, nextLineup.roles),
@@ -1481,7 +1483,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ...(nextLineup.remembered !== current.remembered ? { remembered: nextLineup.remembered ?? null } : {}),
         ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
-    } });
+    };
+  }
+
+  function saveWorkflow(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
+    if (!session) return;
+    guidedSession.save({ workflow: workflowUpdate(nextLineup, nextMode, nextPreset, size) });
     void guidedSession.flush().catch(() => {});
   }
 
@@ -1676,20 +1683,47 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           return ''; // Nothing was saved or sent; the reason shows next to the launch card.
         }
         // An earlier editor save can reveal a request prepared in another window.
-        if (!pendingLaunch && (await guidedSession.flush()).workflow.guided_pending_launch) throw new PendingLaunchConflict();
-        // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
-        if (pasting && !pendingLaunch) {
-          guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+        const flushed = !pendingLaunch ? await guidedSession.flush() : session;
+        if (!pendingLaunch && flushed.workflow.guided_pending_launch) throw new PendingLaunchConflict();
+        const launchReq = { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) };
+        let runId: string;
+        if (!pendingLaunch && typeof flushed.revision === 'number') {
+          // Collapse draft, workflow, request ID and frozen pending launch into one conditional PUT.
+          const sameParent = !flushed.active_run_id || flushed.workflow.guided_launch_parent === flushed.active_run_id;
+          const requestId = sameParent && flushed.workflow.launch_request_id
+            ? flushed.workflow.launch_request_id : createLaunchRequestId();
+          const payload: LaunchPayload = { ...launchReq, launch_request_id: requestId };
+          guidedSession.save({
+            ...(pasting ? { brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } } : {}),
+            workflow: {
+              ...workflowUpdate(selectedLineup, mode, preset, (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size),
+              launch_request_id: requestId,
+              guided_pending_launch: JSON.stringify(payload),
+              guided_launch_parent: flushed.active_run_id,
+            },
+          });
+          await guidedSession.flush();
+          dispatched = true;
+          setPendingLaunch(payload);
+          const result = await (api ?? defaultApi()).startRun(payload);
+          if (typeof result.session_revision === 'number') guidedSession.syncRevision?.(result.session_revision);
+          warnings = result.warnings ?? [];
+          runId = result.run_id;
+        } else {
+          // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
+          if (pasting && !pendingLaunch) {
+            guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+          }
+          // Preview edits stay ephemeral until the user explicitly confirms this launch.
+          if (!pendingLaunch) {
+            saveWorkflow(selectedLineup, mode, preset,
+              (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
+          }
+          runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
+            pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; setPendingLaunch(payload); },
+            request: launchReq,
+            onWarnings: (next) => { warnings = next; } });
         }
-        // Preview edits stay ephemeral until the user explicitly confirms this launch.
-        if (!pendingLaunch) {
-          saveWorkflow(selectedLineup, mode, preset,
-            (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
-        }
-        const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; setPendingLaunch(payload); },
-          request: { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) },
-          onWarnings: (next) => { warnings = next; } });
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
@@ -1718,7 +1752,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         else onLaunched(runId);
         return runId;
       } catch (failure) {
-        if (failure instanceof PendingLaunchConflict) {
+        if (failure instanceof PendingLaunchConflict || isSessionConflictError(failure)) {
           closeConfirmation();
         } else if (!dispatched) {
           setPendingLaunch('recheck');

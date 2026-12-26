@@ -53,6 +53,7 @@ function launchMessages(locale: Locale) {
     notSent: text('The start request was not sent. Check the blueprint before retrying.', '启动请求尚未发送。请核对蓝图后重试。'),
     draftConflict: text('The current RFC differs from the saved start request.', '当前蓝图正文与已保存的启动请求不一致。'),
     requestChanged: text('The saved start request changed while you were editing.', '编辑期间，已保存的启动请求发生了变化。'),
+    sessionConflict: text('Another window or device updated this session.', '另一窗口或设备已更新当前会话。'),
     resolveConflict: text('Copy any draft you want to keep. Check whether the original request started, then refresh or start a new session.',
       '请先复制需要保留的草稿，核对原请求是否已启动，再刷新页面或开始新会话。'),
     preflightFailed: text(

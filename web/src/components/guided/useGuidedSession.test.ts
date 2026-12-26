@@ -1,8 +1,8 @@
 import { act, createElement, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { GuidedSession, GuidedSessionPatch } from '../../api/client';
+import { ApiError, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
 import { deferred, mount, unmountAll } from '../../testSupport/reactDom';
-import { createLaunchRequestId, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import { createLaunchRequestId, PendingLaunchConflict, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 
 function initialSession(): GuidedSession {
   return {
@@ -311,5 +311,106 @@ describe('useGuidedSession', () => {
   test('creates a UUID-shaped ID from secure random bytes when randomUUID is unavailable', () => {
     vi.stubGlobal('crypto', { getRandomValues: (bytes: Uint8Array) => bytes.fill(0) });
     expect(createLaunchRequestId()).toBe('00000000-0000-4000-8000-000000000000');
+  });
+
+  test('sends expected_revision on every PUT, advances it on ack, and supports syncRevision', async () => {
+    const workspace = { path: '/repo', generation: 3 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const rev3 = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, guided_pasted_rfc: '# v1' } };
+    const rev6 = { ...rev3, revision: 6, active_stage: 'blueprint' as const };
+    const save = vi.fn().mockResolvedValueOnce(rev3).mockResolvedValueOnce(rev6);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({ brainstorm: { guided_pasted_rfc: '# v1' } });
+      await state.flush();
+    });
+    expect(save).toHaveBeenLastCalledWith({ brainstorm: { guided_pasted_rfc: '# v1' } }, workspace, 2);
+
+    act(() => state.syncRevision?.(5));
+    await act(async () => {
+      state.save({ active_stage: 'blueprint' });
+      await state.flush();
+    });
+    expect(save).toHaveBeenLastCalledWith({ active_stage: 'blueprint' }, workspace, 5);
+  });
+
+  test('enters conflict mode on 409 SESSION_CONFLICT without overwriting server or dropping local draft', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 4 };
+    const conflict = new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' });
+    const save = vi.fn().mockRejectedValueOnce(conflict);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({ brainstorm: { guided_pasted_rfc: '# Local unsent draft' } });
+      await expect(state.flush()).rejects.toBe(conflict);
+    });
+    expect(state.sessionConflict).toBe(true);
+    expect(state.canSave).toBe(false);
+    expect(state.error).toBeNull();
+    // Local draft stays visible for the user to copy and is never resent to the server.
+    expect(state.session?.brainstorm.guided_pasted_rfc).toBe('# Local unsent draft');
+    await act(async () => { await state.flush(); });
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  test('maps 409 SESSION_CONFLICT during atomic launch freeze to PendingLaunchConflict without retrying', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const conflict = new ApiError(409, 'Another window prepared a launch', { code: 'SESSION_CONFLICT' });
+    const save = vi.fn().mockRejectedValueOnce(conflict);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
+    await act(async () => {
+      state.save({
+        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
+      });
+      await expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict);
+    });
+    expect(state.sessionConflict).toBe(true);
+    expect(state.canSave).toBe(false);
+    expect(state.needsLaunchCheck).toBe(false);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  test('rechecks uncertain atomic launch freeze via GET using revision without auto-launching', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
+    const committed = {
+      ...loaded, revision: 3,
+      brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+      workflow: { ...loaded.workflow, launch_request_id: 'key-a', guided_pending_launch: pending },
+    };
+    const api = {
+      getGuidedSession: vi.fn()
+        .mockResolvedValueOnce({ ...loaded, workspace })
+        .mockResolvedValueOnce({ ...committed, workspace }),
+      saveGuidedSession: vi.fn().mockRejectedValueOnce(new Error('network timeout')),
+      resetGuidedSession: vi.fn(),
+    };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({
+        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
+      });
+      await expect(state.flush()).rejects.toThrow('network timeout');
+    });
+    // Recheck read back our committed freeze at revision 3, without resending PUT or auto-launching.
+    expect(api.saveGuidedSession).toHaveBeenCalledTimes(1);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(state.needsLaunchCheck).toBe(false);
+    expect(state.sessionConflict).toBe(false);
+    expect(state.session?.revision).toBe(3);
+    expect(state.session?.workflow.guided_pending_launch).toBe(pending);
   });
 });
