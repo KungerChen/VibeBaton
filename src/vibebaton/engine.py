@@ -3171,10 +3171,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         cfg = panel_cfg or self.cfg
         prompt = self._with_output_language(run_id, prompt)
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
-        res: CLIResult | None = None
         allowed = self._candidate_filter(run_id, cfg, artifact_key)(targets)
         remaining = [target for target in allowed if target[0] in cfg.providers]
+        if not remaining:
+            raise RuntimeError(f"No configured provider for panel call {artifact_key} ({provider}/{model})")
         deferred: list[Candidate] = []
+        last_limit: CLIResult | _ProviderQuotaExhausted | None = None
 
         def recovered() -> Candidate | None:
             return next((target for target in deferred if self._provider_ready(target[0])), None)
@@ -3207,22 +3209,33 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     skip_on_cooldown=ready_backup,
                 )
             except _ProviderQuotaExhausted as exc:
-                if type(exc) is not _ProviderQuotaExhausted or not (remaining or recovered()):
+                if type(exc) is not _ProviderQuotaExhausted:
                     raise
+                if not isinstance(last_limit, CLIResult) or last_limit.failure_kind == "billing_skipped":
+                    last_limit = exc
                 res = None
             if res is None or res.failure_kind == "billing_skipped":
+                # A skipped backup must not replace the receipt of an actual call.
+                last_limit = last_limit or res
                 if not restored and (remaining or deferred):
                     deferred.append((name, target_model))
                 continue
             if res.status == "rate_limited":
                 self._record_cooldown(run_id, active, target_model, res)
+                last_limit = res
                 continue
             if res.status == "ok":
                 self.store.reset_provider_backoff(name, only_if_expired=True)
             return res
-        if res is None:
-            raise RuntimeError(f"No configured provider for panel call {artifact_key} ({provider}/{model})")
-        return res
+        if isinstance(last_limit, _ProviderQuotaExhausted):
+            raise last_limit
+        if last_limit is not None:
+            return last_limit
+        # The last ready backup cooled down after the slot holder yielded to it.
+        raise _ProviderQuotaExhausted(
+            f"{name}:{target_model}",
+            CLIResult("rate_limited", 1, "", "No panel provider remains ready", 0, [], quota_kind="window_cooldown"),
+        )
 
     def _guided_launch_selection(self, run_id: str) -> dict[str, Any]:
         """Payload of the run's latest ``guided_launch_selection`` event; {} when absent or unreadable."""

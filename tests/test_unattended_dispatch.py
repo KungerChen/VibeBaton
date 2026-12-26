@@ -195,6 +195,47 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
         self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.5)
 
+    async def test_panel_skipped_backup_does_not_replace_a_real_limit(self):
+        from dataclasses import replace
+
+        rid = self._limited_run(3, mode="panel")
+        backup = self._panel_backup()
+        paid = CLIResult("rate_limited", 429, "", "actual 429", 1, [], retry_after_sec=120, cost_usd=0.25)
+        with patch("vibebaton.engine.run_provider_cli", return_value=paid):
+            for kind in ("window_cooldown", "billing_exhausted"):
+                self.store.reset_provider_backoff("fake")
+                self.store.trigger_provider_cooldown("reserve", [180], "other request", quota_kind=kind)
+                result = await self.engine._invoke_panel_provider(
+                    rid, provider="fake", model="test", prompt="read", artifact_key=f"panel_{kind}",
+                    fallback=backup, cwd=self.repo)
+                call_id = self.events(rid, "role_invoked")[-1]["call_id"]
+                self.assertEqual(result, replace(paid, call_id=call_id, artifact_key=f"panel_{kind}"))
+        self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "fake"])
+        self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.5)
+
+    async def test_panel_losing_a_ready_backup_still_reports_quota(self):
+        from vibebaton.engine import _ProviderQuotaExhausted
+
+        rid = self._limited_run(1, mode="panel")
+        backup = self._panel_backup()
+        self.store.trigger_provider_cooldown("fake", [120], "initial")
+        dispatch = self.engine._dispatch_provider
+
+        async def shift(*args, **kwargs):
+            name = args[3].name
+            self.store.trigger_provider_cooldown(name, [120], "busy while queued")
+            self.store.reset_provider_backoff("fake" if name == "reserve" else "reserve")
+            result = await dispatch(*args, **kwargs)
+            if name == "fake":  # The backup becomes unavailable just after its last readiness check.
+                self.store.trigger_provider_cooldown("reserve", [180], "other request")
+            return result
+
+        with patch.object(self.engine, "_dispatch_provider", shift), self.assertRaises(_ProviderQuotaExhausted):
+            await self.engine._invoke_panel_provider(
+                rid, provider="fake", model="test", prompt="read", artifact_key="panel_race",
+                fallback=backup, cwd=self.repo)
+        self.assertEqual(self.events(rid, "role_invoked"), [])
+
     async def test_panel_tries_authorized_backup_when_reset_exceeds_wait_limit(self):
         import time
         await self._panel_with_limited_primary(CLIResult(
