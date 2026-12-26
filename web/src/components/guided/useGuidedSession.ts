@@ -26,16 +26,20 @@ function mixesDraftSources(metadata: GuidedSessionPatch['brainstorm'], edit: Gui
     || (hasRfcMetadata(metadata) && !hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string');
 }
 
-export function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
+// Preserve the user's edits separately from the values copied into a server patch.
+type QueuedSave = { patch: GuidedSessionPatch; edits: BlueprintDraft };
+type SaveSource = 'rfc-seed';
+
+export function blueprintEdits(patch: GuidedSessionPatch, source?: SaveSource): BlueprintDraft {
   const draft: BlueprintDraft = {};
-  for (const patch of patches) {
-    const edit = patch?.brainstorm;
-    if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
-    if (!hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
-    if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
-    const model = editedModelChoice(edit);
-    if (model !== undefined) draft.selected_l0_model = model;
+  const edit = patch.brainstorm;
+  if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
+  if (source !== 'rfc-seed' && !hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string') {
+    draft.guided_pasted_rfc = edit.guided_pasted_rfc;
   }
+  if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
+  const model = editedModelChoice(edit);
+  if (model !== undefined) draft.selected_l0_model = model;
   return draft;
 }
 
@@ -54,13 +58,23 @@ export interface GuidedSessionState {
   error: unknown | null;
   canSave?: boolean;
   /** Queue a partial server merge and update the local view immediately. */
-  save(patch: GuidedSessionPatch): void;
+  save(patch: GuidedSessionPatch, source?: SaveSource): void;
   /** Wait for all queued writes; call before a workspace switch or launch. */
   flush(): Promise<GuidedSession>;
   /** Persist and reuse one key until the session explicitly starts a new launch intent. */
   ensureLaunchRequestId(): Promise<string>;
   /** Discard queued edits and reset after any in-flight write settles. */
   reset(visible?: GuidedSession): Promise<GuidedSession>;
+}
+
+/** Entering the editor and recovering that choice should present the same current RFC. */
+export function openRfcEditor(save: GuidedSessionState['save'], draft: GuidedSession['brainstorm'],
+  current: string, other: BlueprintDraft = {}) {
+  const entry = { ...other, guided_entry: 'paste' };
+  const saved = draft.guided_pasted_rfc;
+  if (current.trim() && !(typeof saved === 'string' && saved.trim())) {
+    save({ brainstorm: { ...entry, guided_pasted_rfc: current } }, 'rfc-seed');
+  } else save({ brainstorm: entry });
 }
 
 type ObjectValue = Record<string, unknown>;
@@ -86,17 +100,20 @@ function lineupMaps(patch: GuidedSessionPatch): (Record<string, string | null> |
   return [patch.workflow?.lineup?.roles, patch.workflow?.lineup?.model_overrides];
 }
 
-function enqueue(queue: GuidedSessionPatch[], patch: GuidedSessionPatch): void {
+function enqueue(queue: QueuedSave[], patch: GuidedSessionPatch, edits: BlueprintDraft): void {
   const previous = queue[queue.length - 1];
-  const before = previous && lineupMaps(previous);
+  const before = previous && lineupMaps(previous.patch);
   const after = lineupMaps(patch);
   // Clearing a map and adding entries requires two writes: a nonempty map merges on the server.
   const needsSeparateWrite = before?.some((map, index) => map !== undefined && Object.keys(map).length === 0
     && after[index] !== undefined && Object.keys(after[index]!).length > 0);
-  // Coalescing these writes would lose the distinction between a user edit and a copied field.
-  const mixed = mixesDraftSources(previous?.brainstorm, patch.brainstorm) || mixesDraftSources(patch.brainstorm, previous?.brainstorm);
-  if (!previous || needsSeparateWrite || mixed) queue.push(structuredClone(patch));
-  else queue[queue.length - 1] = mergeObjects(previous, patch, '', true) as GuidedSessionPatch;
+  const prior = previous?.patch.brainstorm;
+  const mixed = mixesDraftSources(prior, patch.brainstorm) || mixesDraftSources(patch.brainstorm, prior);
+  if (!previous || needsSeparateWrite || mixed) queue.push({ patch: structuredClone(patch), edits });
+  else {
+    previous.patch = mergeObjects(previous.patch, patch, '', true) as GuidedSessionPatch;
+    Object.assign(previous.edits, edits);
+  }
 }
 
 export function createLaunchRequestId(): string {
@@ -120,11 +137,11 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
   const [error, setError] = useState<unknown | null>(null);
   const sessionRef = useRef<GuidedSession | null>(null);
   const workspaceRef = useRef<WorkspaceIdentity | undefined>(undefined);
-  const queue = useRef<GuidedSessionPatch[]>([]);
-  const resetQueue = useRef<GuidedSessionPatch[]>([]);
+  const queue = useRef<QueuedSave[]>([]);
+  const resetQueue = useRef<QueuedSave[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inFlight = useRef<Promise<GuidedSession> | null>(null);
-  const inFlightPatch = useRef<GuidedSessionPatch | null>(null);
+  const inFlightWrite = useRef<QueuedSave | null>(null);
   const launchKeyPromise = useRef<Promise<string> | null>(null);
   const mounted = useRef(false);
   const resetting = useRef(false);
@@ -161,7 +178,8 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (preserveDraft && source) {
         // A pending write may already be on disk. Preserve the latest edit even when it
         // returns to the last acknowledged value, and compare it after reloading the workspace.
-        const draft = pendingBlueprintDraft([inFlightPatch.current, ...queue.current, ...resetQueue.current]);
+        const draft: BlueprintDraft = {};
+        for (const write of [inFlightWrite.current, ...queue.current, ...resetQueue.current]) Object.assign(draft, write?.edits);
         if (Object.keys(draft).length) preserveDraft(source, draft);
       }
       queue.current = [];
@@ -169,7 +187,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       sessionRef.current = null;
       workspaceRef.current = undefined;
       inFlight.current = null;
-      inFlightPatch.current = null;
+      inFlightWrite.current = null;
       launchKeyPromise.current = null;
       resetting.current = false;
     };
@@ -193,20 +211,21 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     if (mounted.current) setSaving(true);
     const operation = (async () => {
       while (queue.current.length) {
-        const patch = queue.current.shift()!;
-        inFlightPatch.current = patch;
+        const write = queue.current.shift()!;
+        inFlightWrite.current = write;
+        const { patch } = write;
         let saved: GuidedSession;
         try {
           saved = await (workspace ? api.saveGuidedSession(patch, workspace) : api.saveGuidedSession(patch));
         } catch (reason) {
-          if (generation.current === currentGeneration) queue.current.unshift(patch);
+          if (generation.current === currentGeneration) queue.current.unshift(write);
           throw reason;
         } finally {
-          if (generation.current === currentGeneration) inFlightPatch.current = null;
+          if (generation.current === currentGeneration) inFlightWrite.current = null;
         }
         if (generation.current !== currentGeneration) throw new Error('Session changed during save');
         const view = queue.current.reduce<GuidedSession>(
-          (current, queued) => mergeObjects(current, queued) as GuidedSession, saved,
+          (current, queued) => mergeObjects(current, queued.patch) as GuidedSession, saved,
         );
         sessionRef.current = view;
         if (mounted.current) setSession(view);
@@ -227,9 +246,9 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     }
   }, [api]);
 
-  const save = useCallback((patch: GuidedSessionPatch) => {
+  const save = useCallback<GuidedSessionState['save']>((patch, source) => {
     if (!sessionRef.current || resetting.current) throw new Error('Session is not ready to save');
-    enqueue(queue.current, patch);
+    enqueue(queue.current, patch, blueprintEdits(patch, source));
     const view = mergeObjects(sessionRef.current, patch) as GuidedSession;
     sessionRef.current = view;
     setSession(view);
@@ -286,7 +305,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         queue.current = [...queue.current, ...resetQueue.current];
         if (sessionRef.current) {
           const view = queue.current.reduce<GuidedSession>(
-            (current, patch) => mergeObjects(current, patch) as GuidedSession, sessionRef.current,
+            (current, queued) => mergeObjects(current, queued.patch) as GuidedSession, sessionRef.current,
           );
           sessionRef.current = view;
           if (mounted.current) setSession(view);

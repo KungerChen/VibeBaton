@@ -5,7 +5,7 @@ import { recoveryCopy } from './recoveryCopy';
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
-  type FinalizeAction, type PhaseMetric, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
+  type FinalizeAction, type PhaseMetric, type GateReceipt, type GuidedSession, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneModeResponse, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
   type WorkflowLineup, type WorkspaceInfo,
@@ -76,7 +76,7 @@ import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeMode
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
-import { pendingBlueprintDraft, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
+import { blueprintEdits, openRfcEditor, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 import { MarkdownInline } from '../ui/MarkdownView';
 
@@ -968,17 +968,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       return fresh;
     } finally { unsubscribe(); }
   }
-  const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
+  const saveBlueprint = useCallback<typeof rawSaveSession>((patch, source) => {
     if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
     if (!pending) {
-      rawSaveSession(patch);
+      rawSaveSession(patch, source);
       // A second model choice can be queued behind the first write. Null explicitly selects Automatic.
       if (patch.brainstorm?.selected_l0_model !== undefined) onBlueprintPending?.(true);
       // A newer edit, including an explicit clear, supersedes only that part of the recovery draft.
       const kept = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
       if (kept && patch.brainstorm) {
-        for (const field of Object.keys(pendingBlueprintDraft([patch])) as (keyof BlueprintDraft)[]) delete kept[field];
+        for (const field of Object.keys(blueprintEdits(patch, source)) as (keyof BlueprintDraft)[]) delete kept[field];
       }
       return;
     }
@@ -2555,7 +2555,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <button type="button" className="guided-workbench__button" disabled={workspaceSwitchPending || resetBusy || childBusy}
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
-              saveBlueprint({ brainstorm: Object.fromEntries(unsaved) });
+              const changes = Object.fromEntries(unsaved);
+              if (session && changes.guided_entry === 'paste' && recoveredDraft?.guided_pasted_rfc === undefined) {
+                openRfcEditor(saveBlueprint, session.brainstorm, session.brainstorm.latest_rfc_draft, changes);
+              } else saveBlueprint({ brainstorm: changes });
               draftRecovery?.delete(loadedWorkspace.path);
               setRestoredDraftVersion((value) => value + 1);
               void flushSession().catch(() => {});

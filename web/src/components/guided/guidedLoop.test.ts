@@ -703,6 +703,53 @@ describe('mounted four-stage loop', () => {
       }
     });
 
+  test.each(['restore', 'unmount', 'clear', 'new session'])(
+    'opening a chat reply for direct editing keeps recovery separate from the seed (%s)', async mode => {
+      vi.useFakeTimers();
+      const saved = session('blueprint');
+      Object.assign(saved.brainstorm, { latest_rfc_draft: '', has_online_draft: false,
+        ...(mode === 'restore' && { guided_entry: 'chat', guided_pasted_rfc: '' }) });
+      const workspace = { path: '/repo', generation: 1 };
+      server = fakeServer(saved);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+      const pending = { guided_pasted_rfc: '# Unsent' };
+      const recovery = new Map([[workspace.path, { ...pending }]]);
+      const restore = await mountWithDraft(recovery);
+      await submitBlueprintMessage('Draft a plan');
+      await click(byClass('guided-brainstorm__entry-switch'));
+      const markdown = () => propsOf(byClass('rfc-step__markdown')).value;
+      expect(markdown()).toBe('# Revised blueprint');
+      if (mode === 'unmount') {
+        unmountAll();
+        expect(recovery.get(workspace.path)).toEqual({ ...pending, guided_entry: 'paste' });
+        return;
+      }
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(server.saved().brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: '# Revised blueprint' });
+      expect(container.textContent).toContain(restore);
+      if (mode === 'new session') {
+        await click(button('Start a new session'));
+        await click(button('Discard and reset'));
+        expect(recovery.size).toBe(0);
+      } else {
+        if (mode === 'clear') await editBlueprint('', 'rfc-step__markdown');
+        else await click(button(restore));
+        expect(markdown()).toBe(mode === 'clear' ? '' : pending.guided_pasted_rfc);
+      }
+      expect(container.textContent).not.toContain(restore);
+    });
+
+  test.each([false, true])('restoring the editor after a reset respects a manual clear (%s)', async cleared => {
+    const saved = blueprintSession(), workspace = { path: '/repo', generation: 1 };
+    Object.assign(saved.brainstorm, { guided_entry: 'chat', guided_pasted_rfc: '' });
+    server = fakeServer(saved);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const pending = { guided_entry: 'paste' as const, ...(cleared && { guided_pasted_rfc: '' }) };
+    const restore = await mountWithDraft(new Map([[workspace.path, pending]]));
+    await click(button(restore));
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(cleared ? '' : saved.brainstorm.latest_rfc_draft);
+  });
+
   test.each(['before', 'after'])('returning from history %s a reply keeps the next blueprint draft', async (when) => {
     const saved = blueprintSession();
     saved.brainstorm.selected_l0_model = 'codex:preferred@high';

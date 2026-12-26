@@ -54,7 +54,7 @@ import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, typ
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
-import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import { openRfcEditor, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 import {
   browserStorage,
   isTypewriterOn,
@@ -1404,35 +1404,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function changeEntry(next: 'chat' | 'paste') {
-    if (next === 'paste' && !rfc.markdown.trim() && !hasSavedPaste) {
-      const seed = turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
-      if (seed.trim()) {
-        rfc.edit(seed);
-        setEntry('paste');
-        closeConfirmation();
-        setRecommendError(null);
-        if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: 'paste', guided_pasted_rfc: seed } });
-        return;
-      }
-    }
-    if (next === 'chat' && rfc.markdown.trim() && hasReplanParent(session)) {
-      revisionPrior.current = rfc.markdown;
-    }
-    if (next === 'chat') {
-      setRequestedPasteReview(null);
-      setClearedPasteParent(revisingParent && hasSavedPaste && !rfc.markdown.trim() ? session?.active_run_id ?? null : null);
-    }
     setEntry(next);
     closeConfirmation();
     setRecommendError(null);
-    if (sessionReady) {
-      guidedSession.save({
-        brainstorm: {
-          guided_entry: next,
-          ...(next === 'chat' && rfc.markdown.trim() && hasReplanParent(session) ? { latest_rfc_draft: rfc.markdown } : {}),
-        },
-      });
+    const hasText = !!rfc.markdown.trim();
+    if (next === 'paste') {
+      const current = hasText || hasSavedPaste ? rfc.markdown
+        : turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
+      if (current !== rfc.markdown && current.trim()) rfc.edit(current);
+      if (sessionReady) openRfcEditor(guidedSession.save, session.brainstorm, current);
+      return;
     }
+    setRequestedPasteReview(null);
+    setClearedPasteParent(revisingParent && hasSavedPaste && !hasText ? session?.active_run_id ?? null : null);
+    if (revisingParent && hasText) revisionPrior.current = rfc.markdown;
+    if (sessionReady) guidedSession.save({ brainstorm: {
+      guided_entry: next, ...(revisingParent && hasText ? { latest_rfc_draft: rfc.markdown } : {}),
+    } });
   }
 
   function changeLeanFlow(next: boolean) {
