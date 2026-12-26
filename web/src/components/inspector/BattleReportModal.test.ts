@@ -63,19 +63,31 @@ test.each(['close', 'back', 'hide'])('cancel a language reload via %s without bl
   expect(state.report?.markdown).toBe('New');
 });
 
-test('changing locale during the first request keeps the open button disabled until the new report arrives', async () => {
+test.each(['success', 'failure', 'late failure'])('switch locale without waiting for the first report (%s)', async result => {
   let state!: ReturnType<typeof useBattleReport>;
-  const pending: ((text: string) => void)[] = [];
-  const client = { getRunReport: () => new Promise<string>(resolve => pending.push(resolve)) };
+  let finish!: () => void;
+  let current!: (text: string) => void;
+  const getRunReport = vi.fn().mockReturnValueOnce(new Promise<string>((resolve, reject) => {
+    finish = () => result === 'success' ? resolve('English') : reject(Error('obsolete'));
+  })).mockReturnValueOnce(new Promise<string>(resolve => { current = resolve; }));
   const onToast = vi.fn();
-  function Probe({ lang }: { lang: 'en' | 'zh' }) { state = useBattleReport(client, lang, onToast); return null; }
+  function Probe({ lang }: { lang: 'en' | 'zh' }) {
+    state = useBattleReport({ getRunReport }, lang, (...args) => onToast(...args));
+    return null;
+  }
   const { render } = await mount(createElement(Probe, { lang: 'en' }));
   await act(async () => { void state.show('sample'); });
   await render(createElement(Probe, { lang: 'zh' }));
   expect(state.loading).toBe(true);
-  await act(async () => pending[0]('English'));
+  expect(getRunReport.mock.calls).toEqual([['sample', 'en'], ['sample', 'zh']]);
+  if (result !== 'late failure') await act(async () => finish());
+  await render(createElement(Probe, { lang: 'zh' }));
   expect(state.loading).toBe(true);
-  await act(async () => pending[1]('中文'));
+  expect(state.report).toBeNull();
+  await act(async () => current('中文'));
+  if (result === 'late failure') await act(async () => finish());
+  expect(onToast).not.toHaveBeenCalled();
+  expect(getRunReport).toHaveBeenCalledTimes(2);
   expect(state.loading).toBe(false);
   expect(state.report?.markdown).toBe('中文');
 });

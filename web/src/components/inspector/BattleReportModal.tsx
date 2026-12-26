@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useTextCopy } from '../../lib/useTextCopy';
@@ -28,41 +28,45 @@ export function useBattleReport(
 ) {
   const [report, setReport] = useState<BattleReport | null>(null);
   const [loading, setLoading] = useState(false);
-  const request = useRef(0);
-  useEffect(() => () => { request.current++; }, []);
+  const pending = useRef<{ runId: string } | null>(null);
+  useEffect(() => () => { pending.current = null; }, []);
 
-  const load = useCallback(async (id: number, runId: string) => {
+  async function load(runId: string) {
+    const request = { runId };
+    pending.current = request;
     setLoading(true);
     try {
       const markdown = await client.getRunReport(runId, locale);
-      if (id === request.current) setReport({ runId, lang: locale, markdown });
+      if (pending.current === request) setReport({ runId, lang: locale, markdown });
     } catch (error) {
-      if (id === request.current) {
+      if (pending.current === request) {
         setReport(null);
         onToast(errorText(error), 'err');
       }
     } finally {
-      if (id === request.current) setLoading(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setLoading(false);
+      }
     }
-  }, [client, locale, onToast]);
+  }
 
-  useEffect(() => {
-    if (!visible || !report || report.lang === locale) return;
-    const id = ++request.current;
-    void load(id, report.runId);
-    return () => {
-      if (id !== request.current) return;
-      request.current++;
+  const refresh = useEffectEvent(() => {
+    const runId = pending.current?.runId ?? report?.runId;
+    if (visible && runId && report?.lang !== locale) void load(runId);
+    else if (pending.current) {
+      pending.current = null;
       setLoading(false);
-    };
-  }, [load, locale, report, visible]);
+    }
+  });
+  useEffect(() => { refresh(); }, [locale, visible]);
 
   async function show(runId: string) {
-    if (!loading) await load(++request.current, runId);
+    if (visible && !pending.current) await load(runId);
   }
 
   function close() {
-    request.current++;
+    pending.current = null;
     setReport(null);
     setLoading(false);
   }
