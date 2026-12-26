@@ -960,6 +960,8 @@ def _metered_error_excerpt(event: _JSONEvent) -> str:
     elif not (excerpt or body.get("error") or body.get("errors") or body.get("is_error")
               or body.get("type") in ("error", "turn.failed")):
         return ""
+    elif kind == "result" and isinstance(body.get("message"), str):
+        fields += ("message",)
     details = quota_parser.service_diagnostics({k: body[k] for k in fields if k in body})
     return "\n".join(dict.fromkeys(filter(None, (excerpt, *details))))
 

@@ -131,16 +131,35 @@ class StreamJsonRateLimitTests(unittest.IsolatedAsyncioTestCase):
                 "result": "429 rate_limit_error: Please try again in 15 seconds",
             },
         )
-        limited = await self._run(limited_stdout, exit_code=1)
-        self.assertEqual(limited.status, "rate_limited")
-        self.assertEqual(limited.retry_after_sec, 15.0)
-
         auth_stdout = _jsonl(
             {"type": "system", "subtype": "init"},
             {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Error: 401 Unauthorized"},
         )
-        auth_failed = await self._run(auth_stdout, exit_code=1)
-        self.assertEqual(auth_failed.status, "auth_failed")
+        for meter_cli, exit_code in ((False, 1), (True, 0)):
+            with self.subTest(meter_cli=meter_cli, exit_code=exit_code):
+                limited = await self._run(limited_stdout, exit_code=exit_code, meter_cli=meter_cli)
+                self.assertEqual(limited.status, "rate_limited")
+                self.assertEqual(limited.retry_after_sec, 15.0)
+                auth_failed = await self._run(auth_stdout, exit_code=exit_code, meter_cli=meter_cli)
+                self.assertEqual(auth_failed.status, "auth_failed")
+
+    async def test_metered_auth_uses_only_failed_service_diagnostics(self) -> None:
+        auth = "401 Unauthorized"
+        for frame, expected in (
+            ({"type": "turn.failed", "error": {"message": auth}}, "auth_failed"),
+            ({"type": "error", "error": {"message": auth}}, "auth_failed"),
+            ({"type": "result", "is_error": True, "message": auth}, "auth_failed"),
+            ({"type": "error", "error": {"message": "bad request", "request_id": "req-401"}}, "error"),
+        ):
+            with self.subTest(frame=frame):
+                stdout = _jsonl(
+                    {"type": "tool_result", "error": {"message": auth}},
+                    {"type": "result", "is_error": False, "result": auth},
+                    frame,
+                )
+                self.assertEqual((await self._run(stdout, meter_cli=True)).status, expected)
+        success = _jsonl({"type": "result", "is_error": False, "result": auth})
+        self.assertEqual((await self._run(success, exit_code=0, meter_cli=True)).status, "ok")
 
 
 class TailCaptureBufferTests(unittest.IsolatedAsyncioTestCase):

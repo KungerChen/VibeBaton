@@ -1008,11 +1008,12 @@ async def run_provider_cli(
     quota_summary = ""
     reliable_reset = False
     plain = ""
+    classify_failure = exit_code != 0 or ((review_startup or meter_cli) and bool(parsed.error))
     if timed_out:
         status = "timeout"
     elif stalled:
         status = "stalled"
-    elif exit_code != 0 or (review_startup and parsed.error):
+    elif classify_failure:
         if review_startup:
             # Do not rescan tool logs, review text or model-authored usage fields.
             plain, quota_text = _plain_diagnostics(stdout_text) if not parsed.structured else ("", "")
@@ -1054,9 +1055,12 @@ async def run_provider_cli(
         status = "error"
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
-    if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
-        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:] if review_startup else "")))
-        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
+    if classify_failure and status == "error" and provider.auth_error_regex:
+        if meter_cli and not review_startup:
+            auth_text = haystack
+        else:
+            auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:])))
+        if re.search(provider.auth_error_regex, auth_text, flags):
             status = "auth_failed"
     return CLIResult(
         status=status,
