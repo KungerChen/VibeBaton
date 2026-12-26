@@ -25,6 +25,7 @@ import {
 } from '../../lib/locationLanding';
 import { gatesForPreset, isPolicyGateKind, normalizeGates } from '../../policy/approvalPolicy';
 import type { LabLineupHandoff } from '../lab/labLineup';
+import type { ToastOptions } from '../types';
 import {
   carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
   needsCrossReviewConfirmation, useRfcCheckHints,
@@ -815,7 +816,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   /** Pause, resume, approve or reject the named run; resolves true once the server took it. */
   onChangeRun?: (runId: string, action: RunAction, note?: string) => Promise<boolean>;
   onRunArchivedChange?: () => void;
-  onToast?: (message: string, kind?: 'ok' | 'err') => void;
+  onToast?: (message: string, kind?: 'ok' | 'warn' | 'err', options?: ToastOptions) => void;
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
@@ -900,6 +901,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks' | 'billingKinds'>>({});
+  const [policyAttempt, setPolicyAttempt] = useState(0);
   const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   /** The workspace info read behind `workspacePath`; its `config_is_default` reaches the launch bar. */
@@ -1119,7 +1121,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       () => { if (current) { setProjectApprovalPolicy(null); setProjectPolicy({}); } },
     );
     return () => { current = false; };
-  }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration, loadedWorkspace, setReviewSeparation]);
+  }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration, loadedWorkspace, setReviewSeparation, policyAttempt]);
   const followedStatus = recentRuns?.find((item) => item.id === runId)?.status;
   const followedStep = viewingOther && runId !== null
     ? (followedStatus === 'PAUSED' && session?.active_stage === 'signoff'
@@ -1752,7 +1754,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? slot => <ReviewConfirmation client={client} locale={locale} render={policySlot}
         settings={slot.disabled && (frozenPolicy === 'relaxed' || frozenPolicy === 'default' || frozenPolicy === 'strict')
           ? { ...review, policy: frozenPolicy, legacyProject: false } : review}
-        slot={{ ...slot, disabled: slot.disabled || review.saving, onReviewSeparationChange: async policy => {
+        // Panel members are listed too, but only the roles of the project config have an order to save.
+        slot={{ ...slot, reorder: role => !slot.disabled && review.roles.includes(role) && {
+          onToast, onStale: () => setPolicyAttempt(attempt => attempt + 1),
+          onChange: fallback => client.updateRole(role, { fallback }, review.workspace).then(saved => setProjectPolicy(current => (
+            { ...current, fallbacks: { ...current.fallbacks, [role]: saved.fallback } }))),
+        }, disabled: slot.disabled || review.saving, onReviewSeparationChange: async policy => {
           if (!setReviewSeparation || review.saving) return;
           const saving = { ...review, saving: true };
           setReviewSeparation(saving);
@@ -1880,8 +1887,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         launchClient.previewRepair(body, signal),
       ...(apiMode === 'demo' ? {} : { getLaunchBase: () => client.getLaunchBase() }),
     }),
+  // Repairs follow the saved fallback order: a new one makes the shown repair path stale, and a new object loads it again.
   }), [client, apiMode, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
-    loadedWorkspace, launchClient, rawSaveSession, onToast, launchVisit]);
+    loadedWorkspace, launchClient, rawSaveSession, onToast, launchVisit, projectPolicy.fallbacks]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -2652,7 +2660,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                     setResolvedDecisionKey(null);
                     if (replanContext && onToast) {
                       onToast(copy.m3.revision.created, 'ok');
-                      if (warnings?.length) onToast(warnings.map((entry) => fallbackWarningText(entry, locale)).join(' '), 'ok');
+                      if (warnings?.length) onToast(warnings.map((entry) => fallbackWarningText(entry, locale)).join(' '), 'warn');
                       setLaunchWarnings(null);
                     } else {
                       setLaunchWarnings(warnings?.length ? { runId: launchedRunId, entries: warnings } : null);

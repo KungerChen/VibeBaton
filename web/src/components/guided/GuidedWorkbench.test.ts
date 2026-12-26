@@ -874,7 +874,7 @@ describe('GuidedWorkbench live interactions', () => {
     });
     expect(toast).toHaveBeenNthCalledWith(1, MESSAGES.en.guided.m3.revision.created, 'ok');
     if (hasWarnings) expect(toast).toHaveBeenNthCalledWith(2,
-      'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'ok');
+      'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'warn');
     expect(toast).toHaveBeenCalledTimes(hasWarnings ? 2 : 1);
   });
 

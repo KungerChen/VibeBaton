@@ -506,6 +506,8 @@ const STATUS_WAITING_ALLOWED_FILES = new Set([
   'components/guided/LineageSummary.css',
   'components/guided/NodeDetailDrawer.css',
   'components/guided/ReadinessCapsule.css',
+  // A toast that warns, such as a run starting on its fallback model.
+  'components/ui/Toaster.css',
 ]);
 
 const STATUS_ALLOWED_FILES: Record<StatusColorToken, ReadonlySet<string>> = {

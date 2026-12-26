@@ -63,8 +63,9 @@ class UnreadableRemoteAuthError(RuntimeError):
 class AuthRateLimitedError(RuntimeError):
     """Raised when too many failed pairing attempts arrive from one client IP."""
 
-    def __init__(self, retry_after_sec: float) -> None:
+    def __init__(self, retry_after_sec: float, *, code_rejected: bool = False) -> None:
         self.retry_after_sec = max(1, int(round(retry_after_sec)))
+        self.code_rejected = code_rejected
         super().__init__(f"Too many failed pairing attempts; retry after {self.retry_after_sec}s")
 
 
@@ -576,7 +577,7 @@ class RemoteAuthManager:
         delay = min(300, 2 ** min(fails - 3, 9)) if fails >= 3 else 0
         self._ip_failures[ip_key] = (fails, now + delay)
         if delay:
-            raise AuthRateLimitedError(delay)
+            raise AuthRateLimitedError(delay, code_rejected=True)
 
     def exchange_pairing_code(
         self,

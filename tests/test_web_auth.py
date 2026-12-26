@@ -183,6 +183,11 @@ class RemoteAuthManagerTests(unittest.TestCase):
             with self.assertRaises(web_auth.AuthRateLimitedError) as rl:
                 mgr.exchange_pairing_code("WRONG-CODE-0000", client_ip="192.0.2.50")
             self.assertEqual(rl.exception.retry_after_sec, 1)
+            self.assertTrue(rl.exception.code_rejected)
+            # Until the wait is over, codes are turned away without being looked at.
+            with self.assertRaises(web_auth.AuthRateLimitedError) as waiting:
+                mgr.exchange_pairing_code(code, client_ip="192.0.2.50")
+            self.assertFalse(waiting.exception.code_rejected)
 
             # Different IP can pair cleanly; pairing code is single-use.
             raw_token, meta = mgr.exchange_pairing_code(

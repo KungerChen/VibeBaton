@@ -166,7 +166,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     setPopup(name);
   }
 
-  // Popover 不处理外部点击；弹层已 portal 出工具栏，按标记属性判断是否仍在弹层内。
+  // 点外面由 Popover 关闭，这里管焦点移到别处。弹层已 portal 出工具栏，按标记属性判断是否仍在弹层内。
   useLayoutEffect(() => {
     const doc = root.current?.ownerDocument;
     if (!popup || !doc) return;
@@ -174,12 +174,8 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
       const target = event.target as Element | null;
       if (!root.current?.contains(target) && !target?.closest?.('[data-assistant-popup]')) setPopup(null);
     };
-    doc.addEventListener('pointerdown', outside, true);
     doc.addEventListener('focusin', outside, true);
-    return () => {
-      doc.removeEventListener('pointerdown', outside, true);
-      doc.removeEventListener('focusin', outside, true);
-    };
+    return () => doc.removeEventListener('focusin', outside, true);
   }, [popup]);
 
   useEffect(() => { setPopup(null); setError(false); }, [state.currentWorkspace, connection?.model, provider]);
@@ -263,7 +259,8 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     + ' / ' + formatTokenCount(windowTokens, locale);
   return <div ref={root} className="assistant-tools"
     onClickCapture={(event) => {
-      if (!popup || (event.target as Element | null)?.closest?.('[data-assistant-popup]')) return;
+      const target = event.target as Element | null;
+      if (!popup || target?.closest?.('[data-assistant-popup]') || anchorRef.current?.contains(target)) return;
       setPopup(null);
       setError(false);
     }}>

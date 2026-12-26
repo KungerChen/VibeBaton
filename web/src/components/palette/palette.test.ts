@@ -438,6 +438,23 @@ describe('3. Matcher order & empty query', () => {
     // No matches
     expect(matchPaletteCommands(sampleCommands, 'no-such-command-xyz')).toEqual([]);
   });
+
+  test('separators never have to be typed, and several words may match in any order', () => {
+    const command = (id: string, en: string, zh: string, keywords: string[] = [], value?: PaletteCommand['value']): PaletteCommand =>
+      ({ id, group: 'navigation', label: { en, zh }, keywords, value, run: vi.fn() });
+    const commands = [
+      command('notify', 'Settings: Notifications', '设置：通知', ['alerts']),
+      command('models', 'Settings: Models', '设置：模型'),
+      command('run', 'run-12', 'run-12', [], { en: 'Failed', zh: '失败' }),
+    ];
+    const ids = (query: string) => matchPaletteCommands(commands, query).map(({ id }) => id);
+    expect(ids('设置通知')).toEqual(['notify']);
+    expect(ids('settings notifications')).toEqual(['notify']);
+    expect(ids('通知 设置')).toEqual(['notify']);
+    expect(ids('失败 run')).toEqual(['run']);
+    expect(ids('设置')).toEqual(['notify', 'models']);
+    expect(ids('通知 模型')).toEqual([]);
+  });
 });
 
 describe('4. Shortcut, IME composition & confirmation dialog guard', () => {

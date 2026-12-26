@@ -243,12 +243,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .glossary-drawer__panel {
-    animation: none;
-  }
-}
-
 @media (max-width: 40rem) {
   .glossary-drawer__panel {
     width: 100%;

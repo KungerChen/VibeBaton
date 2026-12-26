@@ -1,5 +1,5 @@
 import { TermHostProvider } from '../term/TermHost';
-import { useOverlay, reconcileDialogClose, handleOverlayEscape } from '../../lib/overlay';
+import { useOverlay, clickedBackdrop, reconcileDialogClose, handleOverlayEscape } from '../../lib/overlay';
 import './ui.css';
 import { X } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
@@ -48,7 +48,7 @@ export function Modal({ open, title, wide = false, nested = false, onClose, chil
       aria-labelledby={titleId}
       onKeyDown={handleOverlayEscape}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (clickedBackdrop(event)) onClose();
       }}
     >
       <div className={`modal__panel${wide ? ' modal__panel--wide' : ''} panel`}>

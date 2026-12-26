@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ActionDockProps } from '../types';
 import { Button } from './button';
 import { Popover } from './Popover';
@@ -11,18 +11,6 @@ export function ActionDock({ summary, secondaryActions, primary, primaryClassNam
   const blocked = primary.reason != null;
   const showReason = blocked && !yieldPrimary;
   if (!showReason && expanded) setExpanded(false);
-  useEffect(() => {
-    if (!expanded || typeof document === 'undefined') return;
-    const onPointerDown = (event: Event) => {
-      const target = event.target as Element | null;
-      if (!target) return;
-      if (anchorRef.current?.contains?.(target)) return;
-      if (target.closest?.('.action-dock__reason')) return;
-      setExpanded(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [expanded, reasonId]);
 
   return (
     <div className="action-dock">

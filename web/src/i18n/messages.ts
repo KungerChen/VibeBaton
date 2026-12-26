@@ -1473,7 +1473,7 @@ const TUTORIAL_CHAPTERS_EN: readonly {
     title: '2. Your first real run in the workbench',
     summary: 'Real work happens in the workbench in three steps: Blueprint, Build, Sign-off. Use Back to workbench in the header to begin.',
     points: [
-      'Blueprint: pick the project folder and connect an AI tool, talk the goal through with the architect model (or paste a finished RFC), check the team and budget, then click Confirm Blueprint & start building.',
+      'Blueprint: pick the project folder and connect an AI tool, talk the goal through with the architect model (or paste a finished RFC), check the team and budget, then click Review and start.',
       'Build: the task map updates as work progresses; click any step to see what happened there. You are alerted when a decision needs you.',
       'Sign-off: read the battle report and changed files, then Approve & merge or Request changes. After merging you can still roll back until the main branch gets a new commit.',
     ],
@@ -2060,7 +2060,7 @@ const TUTORIAL_CHAPTERS_ZH: typeof TUTORIAL_CHAPTERS_EN = [
     title: '2. 在工作台跑第一个真实任务',
     summary: '真实开发在工作台完成，分为蓝图、施工、验收三步。点击顶栏「返回工作台」即可开始。',
     points: [
-      '蓝图：选择项目目录并连接编程工具，与架构模型对齐需求（也可直接粘贴已有 RFC），确认阵容与预算后点击「确认蓝图并开始施工」。',
+      '蓝图：选择项目目录并连接编程工具，与架构模型对齐需求（也可直接粘贴已有 RFC），确认阵容与预算后点击「核对并启动」。',
       '施工：任务地图随进度实时更新，点击任意节点可查看执行详情；需要人工决策时将发送提醒。',
       '验收：审阅战报与文件变更，选择「批准并合并」或「要求修改」；合并后在主分支产生新提交前支持一键回滚。',
     ],
@@ -2260,6 +2260,7 @@ function messages(locale: Locale) {
         errors: {
           sizeLimit: text('Transfer payload exceeds the 4 MB size limit.', '导入内容超过 4 MB 大小上限。'),
           notTransfer: text('Enter a recipe, replay case, or recipe share link.', '请输入配方、回放案例或配方分享链接。'),
+          brokenLink: text('The recipe link is incomplete or damaged. Copy it again.', '配方链接不完整或已损坏，请重新复制。'),
           caseSchema: text('Case bundle must have schema_version baton-case/v1.', '案例文件的 schema_version 必须为 baton-case/v1。'),
           caseFields: text('Case bundle requires case_id, title, summary, and created_at strings.', '案例文件缺少 case_id、title、summary 或 created_at 文本字段。'),
           caseTutorialFlag: text('isOfficialTutorial must be a boolean.', 'isOfficialTutorial 必须为布尔值。'),
@@ -2559,8 +2560,6 @@ function messages(locale: Locale) {
       replayLoaded: text('Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded', '已加载一期真实自举回放（v0.2.0 · 107 分钟 @ 60×）'),
       unknownPreset: (id: string) =>
         locale === 'en' ? `Unknown preset '${id}'` : `未知预置工作流 '${id}'`,
-      savedRole: (role: string, model: string) =>
-        locale === 'en' ? `Saved ${role} -> ${model} (hot-reloaded)` : `已保存 ${role} → ${model}（热重载生效）`,
       reportCopied: text('Battle report copied to clipboard', '已复制战报 Markdown 到剪贴板'),
     },
     quickStart: {
@@ -2711,7 +2710,6 @@ function messages(locale: Locale) {
       save: text('Save', '保存'),
       cancel: text('Cancel', '取消'),
       resetToOfficial: text('Reset to official', '恢复官方价'),
-      invalidNumber: text('Enter a finite, non-negative number.', '请输入大于或等于 0 的数字。'),
       saved: text('Prices saved', '单价已保存'),
       saveFailed: text('Could not save custom prices', '保存自定义单价失败'),
       close: text('Close', '关闭'),
@@ -2721,10 +2719,6 @@ function messages(locale: Locale) {
       searchCount: (shown: number, total: number) =>
         locale === 'en' ? (shown === total ? `${total} models` : `Showing ${shown} of ${total}`) : (shown === total ? `共 ${total} 个模型` : `匹配 ${shown} / ${total} 个`),
       noMatches: text('No models match your search.', '没有匹配该关键词的模型。'),
-      previousPage: text('Previous page', '上一页'),
-      nextPage: text('Next page', '下一页'),
-      pricePage: (page: number, total: number) =>
-        locale === 'en' ? 'Page ' + page + ' of ' + total : '第 ' + page + ' / ' + total + ' 页',
     },
     nodeReadiness: {
       statuses: { ready: text('Ready', '就绪'), cooldown: text('Cooldown', '冷却中'), missing: text('Missing', '缺失') } satisfies Record<'ready' | 'cooldown' | 'missing', string>,
@@ -2994,6 +2988,7 @@ function messages(locale: Locale) {
         retry: text('Try again', '重试'),
         dropTooLarge: text('This file is too large. Drop a text file under 256 KB.', '文件过大，请拖入 256 KB 以内的文本文件。'),
         dropNotText: text('Only text files (.md or .txt) can be dropped here.', '仅支持拖入文本文件（.md 或 .txt）。'),
+        dropSkipped: text('Only one file can be dropped here. The rest were not read.', '仅支持拖入一个文件，其余未读取。'),
         draftActions: {
           formatWithModel: text('Format with model', '用模型整理 RFC'),
           fillTemplate: text('Fill template', '填入模板'),
@@ -3655,7 +3650,6 @@ function messages(locale: Locale) {
         desktopCodeExpired: text('This code has expired. Please reopen Studio.', '口令已失效，请重新打开 Studio。'),
         plaintextBlocked: text('Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.', '局域网明文 HTTP 访问已禁用。请改用 Tailscale / HTTPS 隧道，或在桌面端设置中勾选允许明文局域网。'),
         codeLabel: text('Pairing code', '一次性配对码'),
-        codePlaceholder: text('XXXX-XXXX-XXXX', '输入配对码，如 XXXX-XXXX-XXXX'),
         loginButton: text('Unlock Studio', '解锁 Studio'),
         pairingInProgress: text('Verifying pairing code...', '正在验证配对码…'),
         invalidCode: text('Pairing code is invalid or expired. Generate a fresh code on desktop.', '配对码无效或已过期，请在桌面端重新生成。'),

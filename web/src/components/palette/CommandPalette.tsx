@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { clickedBackdrop } from '../../lib/overlay';
 import { optionId, paletteMatches, PaletteResults, selectionIndex, usePaletteDialog } from './PaletteLauncher';
 import type { PaletteCommand } from './registry';
 
@@ -59,6 +60,15 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
         if (matches.length) setSelectedIndex((activeIndex + direction + matches.length) % matches.length);
         break;
       }
+      case 'PageDown':
+      case 'PageUp': {
+        event.preventDefault();
+        const list = event.currentTarget.querySelector<HTMLElement>('[role="listbox"]');
+        const row = list?.querySelector<HTMLElement>('[role="option"]');
+        const page = list && row ? Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1) : 1;
+        setSelectedIndex(Math.max(0, Math.min(matches.length - 1, activeIndex + (event.key === 'PageDown' ? page : -page))));
+        break;
+      }
       case 'Enter':
         event.preventDefault();
         if (active) choose(active);
@@ -88,7 +98,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
         event.stopPropagation();
         if (!composingRef.current) onClose();
       }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      onClick={(event) => { if (clickedBackdrop(event)) onClose(); }}
     >
       <div
         className="command-palette__panel"
@@ -123,7 +133,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
             }}
           />
         </div>
-        <PaletteResults id={id} locale={locale} matches={matches} active={active} query={query} choose={choose} />
+        <PaletteResults id={id} locale={locale} matches={matches} active={active} query={query} choose={choose} point={(command) => setSelectedIndex(matches.indexOf(command))} />
       </div>
     </dialog>
   );

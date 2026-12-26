@@ -1,4 +1,5 @@
 .settings-centre {
+  --height: min(48rem, 88dvh);
   width: min(72rem, 92vw, calc(100% - 1.5rem));
   max-width: none;
   margin: auto;
@@ -15,7 +16,7 @@
   display: grid;
   /* The save bar takes the last row, under the content only, and no space when there is nothing to save. */
   grid-template: auto minmax(0, 1fr) auto / minmax(12rem, 14rem) minmax(0, 1fr);
-  height: min(48rem, 88dvh);
+  height: var(--height);
 }
 .settings-header {
   grid-column: 1 / -1;
@@ -64,6 +65,12 @@
   background: var(--card);
 }
 .settings-savebar p { flex: 1 1 auto; margin: 0; color: var(--text-strong); }
+/* Errors stay until dismissed, so they sit above the save bar instead of over its buttons. */
+.settings-centre:has(.settings-savebar) .toast-host { inset-block-end: calc((100dvh - var(--height)) / 2 + 4rem); }
+/* There the buttons of the bar can take two lines. */
+@media (max-width: 56rem) {
+  .settings-centre:has(.settings-savebar) .toast-host { inset-block-end: calc((100dvh - var(--height)) / 2 + 6rem); }
+}
 .settings-link { color: var(--text-strong); font-size: var(--fs-meta); text-decoration: underline; text-underline-offset: 0.2em; }
 .settings-scope-label { padding: 0 0.4rem; border: 1px solid var(--border); border-radius: 999px; font-weight: var(--fw-regular); }
 .settings-centre button:not([class]):not([role='radio']), .settings-centre form > input:not([class]) {
@@ -316,7 +323,8 @@
 .settings-preview ul { padding-inline-start: 1.25rem; list-style: disc; }
 
 @media (max-width: 40rem) {
-  .settings-shell { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 90dvh; }
+  .settings-centre { --height: 90dvh; }
+  .settings-shell { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); }
   .settings-nav-group { flex-direction: row; flex-wrap: wrap; }
   .settings-centre nav { grid-row: auto; gap: 0.5rem; max-height: 40dvh; border-inline-end: 0; border-bottom: 1px solid var(--border); }
   .settings-savebar { grid-column: 1; padding-inline: 0.75rem; }

@@ -1,6 +1,7 @@
 """Bind Studio's Vite build to the contents of both the checkout and the bundle."""
 
 import hashlib
+import json
 import tempfile
 from collections.abc import Iterable
 from html.parser import HTMLParser
@@ -24,6 +25,18 @@ def web_inputs(root: Path) -> str:
              or p.name in ("index.html", "package.json", "package-lock.json")]
     files.extend(p for folder in ("src", "public") for p in (web / folder).rglob("*") if p.is_file())
     return _digest(web, files)
+
+
+def web_packages_match(web: Path) -> bool:
+    """Whether node_modules holds what package-lock.json asks for. npm notes there what it has installed."""
+    try:
+        wanted, installed = (json.loads(path.read_text(encoding="utf-8"))["packages"] for path in (
+            web / "package-lock.json", web / "node_modules/.package-lock.json"))
+    except (OSError, ValueError, KeyError):
+        return False
+    # Packages for other systems are optional, and npm leaves them out.
+    return all(installed.get(name, {}).get("version") == package.get("version")
+               for name, package in wanted.items() if name and not package.get("optional"))
 
 
 class _Entries(HTMLParser):

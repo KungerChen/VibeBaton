@@ -63,20 +63,23 @@ export const CATEGORY_LABELS: Readonly<Record<GlossaryCategory, Record<Locale, s
   errors: { en: 'Errors', zh: '常见错误' },
 };
 
-/** Entries whose term, aliases, id, or localized text contains `query`; term matches rank first. */
+/** "mergeconflict" and "merge conflict" are the same name: separators never have to be typed. */
+export const plain = (text: string) => text.toLowerCase().replace(/[\s:：/·-]+/g, '');
+
+/** Entries whose term, aliases, id, or localized text contains every word of `query`; term matches rank first. */
 export function searchGlossary<T extends GlossaryIndexEntry>(entries: readonly T[], query: string, locale?: Locale): T[] {
-  const needle = query.trim().toLowerCase();
+  const words = query.split(/\s+/).map(plain).filter(Boolean);
+  const needle = words.join('');
   if (!needle) return [...entries];
   const rank = (entry: T): number => {
-    const term = entry.term.toLowerCase();
-    const aliases = (entry.aliases ?? []).map((item) => item.toLowerCase());
-    if (term === needle || entry.id === needle || aliases.includes(needle)) return 0;
-    if (term.startsWith(needle) || aliases.some((item) => item.startsWith(needle))) return 1;
-    if (term.includes(needle) || entry.id.includes(needle) || aliases.some((item) => item.includes(needle))) return 2;
+    const names = [entry.term, ...(entry.aliases ?? [])].map(plain);
+    if (entry.id === needle || names.includes(needle)) return 0;
+    if (names.some((name) => name.startsWith(needle))) return 1;
+    if ([plain(entry.id), ...names].some((name) => words.every((word) => name.includes(word)))) return 2;
     if (!locale || !('oneLiner_en' in entry)) return -1;
     const full = entry as unknown as GlossaryEntry;
     const text = locale === 'zh' ? `${full.oneLiner_zh}\n${full.plainExplain_zh}` : `${full.oneLiner_en}\n${full.plainExplain_en}`;
-    return text.toLowerCase().includes(needle) ? 3 : -1;
+    return query.trim().toLowerCase().split(/\s+/).every((word) => text.toLowerCase().includes(word)) ? 3 : -1;
   };
   return entries
     .map((entry, index) => ({ entry, index, score: rank(entry) }))

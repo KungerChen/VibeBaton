@@ -1,6 +1,6 @@
 import { TermHostProvider } from '../term/TermHost';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useExclusiveOverlay, handleOverlayEscape } from '../../lib/overlay';
+import { clickedBackdrop, useExclusiveOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { subscribeGlossaryTermRequests } from '../../lib/overlayLanding';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
@@ -145,7 +145,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
         else handleOverlayEscape(event.nativeEvent);
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (clickedBackdrop(event)) onClose();
       }}
     >
       <div className="glossary-drawer__panel">

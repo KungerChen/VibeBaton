@@ -165,6 +165,8 @@
 - **执行策略绕过**：系统禁用 `.ps1` 脚本策略时，`npx` / `npm` 会被拦截，应直接调用 `npx.cmd` / `npm.cmd`。
 <!-- lesson: WIN-010 | 工作树共享只读前端依赖 | node_modules 目录联接 Vite 构建 | web/package.json, AGENTS.md -->
 - **只读共享 `node_modules` 联接（`AGENTS.md`）**：在独立工作树为 `web/node_modules` 建目录联接后，Vite 构建需使用 `npm run build -- --configLoader runner`，避免默认配置加载器向只读联接目标写入临时文件。删工作树前先用 `cmd /c rmdir` 只解除联接，再 `git worktree remove`（一直按这个顺序做；直接删会不会波及联接目标没有单独验证过）。
+<!-- lesson: WIN-016 | 新增前端依赖要演练旧依赖升级 | 依赖 package-lock node_modules npm ci 升级 启动器 构建失败 | src/vibebaton/studio_launcher.py, src/vibebaton/studio_build.py -->
+- **新增前端依赖后，要拿旧的依赖目录演练一次升级（`20261225-224812-ui-libraries-approved`）**：启动器原来只在没有 `node_modules` 时安装，已经装过旧依赖的用户拉取新版后启动，会直接构建失败，而开发用的工作树里依赖是齐的，测试全过也发现不了。演练方法是把新代码和旧版的 `node_modules` 放进临时目录，走 `_run_web_build`。
 <!-- lesson: WIN-011 | shell 转义改坏 Markdown 和脚本 | heredoc 反引号 反斜杠 | LOG.md -->
 - **含反引号、反斜杠或 `\n` 的内容不要用 shell heredoc 写文件**：写 LOG 条目和实测场景脚本时内容被 shell 转义改坏过，改用写文件工具后没再出现。
 
@@ -181,7 +183,7 @@
 - Windows 上 Python 3.12+ 的 `tempfile.mkdtemp` 会以 `0o700` 创建受保护 DACL，剥离父目录继承的 NTFS ACE（包括 `CodexSandboxUsers`），导致只读沙箱审校进程读取 `manifest.json` 时报 `Permission denied`。
 - 凡需由受限沙箱子进程读取的运行期子目录，在 Windows 上改用 `secrets.token_hex` + `Path.mkdir(exist_ok=False)` 原子创建以继承父目录现有 ACL（不得弱化权限或调用 `icacls /grant`），POSIX 仍保留 `tempfile.mkdtemp`。见[Windows ACL 修复记录](../LOG.md#20261220-180000-fix-review-parts-win-acl)。
 
-<!-- lesson: WIN-016 | Git 继承宿主正在读取的标准输入后挂起 | stdin PIPE Windows ls-files Git 卡住 管道 | src/vibebaton/git_ops.py, tests/test_win32_no_window.py | WIN-004 -->
+<!-- lesson: WIN-017 | Git 继承宿主正在读取的标准输入后挂起 | stdin PIPE Windows ls-files Git 卡住 管道 | src/vibebaton/git_ops.py, tests/test_win32_no_window.py | WIN-004 -->
 - Node 通过管道启动 Python，宿主用标准输入等退出信号时，Git for Windows 连 `ls-files -z` 和 `rev-parse` 都可能要等管道关闭才返回。
 - 无输入的非交互调用显式使用 `stdin=DEVNULL`。需要经标准输入提交路径或引用的调用继续传入原始字节。
 - 保持宿主管道开启复测，普通与字节查询均在 0.05 秒内返回，显式传路径的暂存也通过。见[浏览器与管道实测](../LOG.md#20261226-053447-audit-handoff-session)。
@@ -284,6 +286,10 @@
 - 独立定向要包含暂存、修改、删除和新增的输入。相同快照、选择、选项、平台策略与门禁上下文才共享在途执行，失败也要传给等待者。执行中输入改变时禁止签收新内容。
 - 用未提交的故障用例、并发提交、执行中改动、预检失败和关闭开关分别验证。拿原门禁逐例对照通过结果，见 [20261220-052200-studio-wsl-signoff](../LOG.md#20261220-052200-studio-wsl-signoff)。
 
+### 10. 前端的假页面
+<!-- lesson: TEST-015 | 断言不要直接比较假页面的元素 | vitest 断言 toBe 元素 卡住 超时 内存 reactDom | web/src/testSupport/reactDom.ts -->
+- **`expect(元素).toBe(另一个元素)` 失败时会打印整棵假页面**，进程卡住直到超时或内存耗尽，看上去像用例没有结果。改成 `expect(a === b).toBe(true)`，或者比较下标和文字。
+
 ---
 
 ## 五、Studio 前端架构、并发竞态与 UX 规范
@@ -325,6 +331,11 @@
 - **点选运行中的模型后，蓝色行变灰。** 通用的 `[aria-pressed='true']` 规则排在运行样式之后，覆盖了蓝底。
   在通用规则后补上 `[data-running='true'][aria-pressed='true']`。浏览器点击示例行后，蓝底加深、边框和运行标记仍可见。
   见 [`BottomDock.css`](../web/src/components/guided/BottomDock.css) 和[选中状态复验](../LOG.md#20261214-210129-dock-selected)。
+
+<!-- lesson: UI-017 | 浏览器会误报减少动效 | 动效 消失 不滚动 跳动 prefers-reduced-motion 误报 Edge 自启 matchMedia dnd-kit sonner | web/src/lib/motion.ts, src/vibebaton/studio_startup.py -->
+- **动效「没了」，先查浏览器报告了什么（`20261225-223000-ui-libraries-review`）**：随 Windows 登录自启的浏览器可能过早读到动画设置，此后一直报告「减少动效」。全新配置的浏览器和无头测试都重现不了，用 CDP 的 `Emulation.setEmulatedMedia` 设 `prefers-reduced-motion: reduce` 才能重现。新写的动效看 `data-motion` 或 `useReducedMotion`，不要只写媒体查询。第三方库用脚本问浏览器的，由 `answerMotionQueries` 统一回答；样式里自带媒体查询的，要单独盖回去。
+<!-- lesson: UI-018 | 靠样式实现的行为要在真实浏览器里验证 | CSS 优先级 animation 简写 animation-play-state 悬停 暂停 不生效 | web/src/components/QuickStartModal.css -->
+- **`animation` 简写会把播放状态设回 `running`**：暂停规则写在后面但优先级更低时，从来不会生效。教程的「鼠标放上去就停住」就是这样，单元测试直接调用回调，照样全过。靠样式实现的行为要在真实浏览器里量一次，再留一条比较两条规则优先级的用例。
 
 ### 4. 助手面板的打开速度、重放与会话记忆
 <!-- lesson: UI-011 | 助手重开时重复扫描模型 | CLI 探测 缓存 首屏 性能 | src/vibebaton/cli_registry.py, web/src/components/settings/AssistantSettings.tsx -->

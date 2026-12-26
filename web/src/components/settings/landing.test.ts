@@ -305,6 +305,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   mounted.window.location.hash = '#/settings/data?dialog=pricing';
   const route = parseHash(mounted.window.location.hash);
   await act(async () => { dispatchLanding(route, { local: true, onLab: false }); });
+  await act(async () => { await vi.dynamicImportSettled(); });
 
   const [pricing] = mounted.findId('settings-pricing');
   assert(pricing, 'Missing the pricing dialog after the landing');

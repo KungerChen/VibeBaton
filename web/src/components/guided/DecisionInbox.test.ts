@@ -342,20 +342,20 @@ describe('DecisionInbox', () => {
     expect(decisionInboxSource).not.toMatch(/\b(approve|reject|merge)\b/i);
   });
 
-  test('stays open when clicking inside .assistant-root while outside clicks still close it', async () => {
+  test('stays open for a click in the assistant or on a toast, while any other click outside closes it', async () => {
     const mounted = await mountInbox(createElement(DecisionInbox, { items: FIVE_ITEMS, locale: 'en', onOpen: vi.fn() }));
     await mounted.click(mounted.trigger());
     expect(mounted.trigger().getAttribute('aria-expanded')).toBe('true');
 
-    // Click inside .assistant-root: popover remains open.
-    const assistant = mounted.doc.createElement('div');
-    assistant.className = 'assistant-root';
-    mounted.body.appendChild(assistant);
-    await mounted.dispatchFrom(assistant, 'mousedown');
-    expect(mounted.trigger().getAttribute('aria-expanded')).toBe('true');
+    for (const className of ['assistant-root', 'toast-host']) {
+      const beside = mounted.doc.createElement('div');
+      beside.className = className;
+      mounted.body.appendChild(beside);
+      await mounted.dispatchFrom(beside, 'pointerdown');
+      expect(mounted.trigger().getAttribute('aria-expanded'), className).toBe('true');
+    }
 
-    // Click outside both inbox and assistant: popover closes.
-    await mounted.dispatchFrom(mounted.externalInput, 'mousedown');
+    await mounted.dispatchFrom(mounted.externalInput, 'pointerdown');
     expect(mounted.trigger().getAttribute('aria-expanded')).toBe('false');
   });
 });

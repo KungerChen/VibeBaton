@@ -19,7 +19,8 @@ afterEach(async () => {
 });
 
 function setupDom() {
-  const document = new TestDocument();
+  // input-otp adds a style tag unless it finds its own, and the test document has no head for it.
+  const document = Object.assign(new TestDocument(), { getElementById: () => ({}) });
   const container = document.createElement('div');
   document.body.appendChild(container);
   vi.stubGlobal('document', document);

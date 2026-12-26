@@ -1,6 +1,4 @@
-import { MOTION_STORAGE_KEY } from './motion';
-
-export type SplashMotionPreference = 'system' | 'full' | 'reduced';
+import { MOTION_STORAGE_KEY, readMotionPreference, type MotionPreference } from './motion';
 
 export interface SplashMotionSyncOptions {
   initialDelayMs?: number;
@@ -8,26 +6,6 @@ export interface SplashMotionSyncOptions {
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-
-function isSplashMotionPreference(value: unknown): value is SplashMotionPreference {
-  return value === 'system' || value === 'full' || value === 'reduced';
-}
-
-export function readCurrentMotion(): SplashMotionPreference {
-  try {
-    const attr = globalThis.document?.documentElement?.dataset?.motion;
-    if (isSplashMotionPreference(attr)) return attr;
-  } catch {
-    // Ignore restricted DOM access.
-  }
-  try {
-    const stored = globalThis.window?.localStorage?.getItem(MOTION_STORAGE_KEY);
-    if (isSplashMotionPreference(stored)) return stored;
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
-  return 'system';
-}
 
 export function startSplashMotionSync(options: SplashMotionSyncOptions = {}): () => void {
   const win = globalThis.window;
@@ -39,10 +17,12 @@ export function startSplashMotionSync(options: SplashMotionSyncOptions = {}): ()
 
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const initialDelayMs = options.initialDelayMs ?? 800;
-  let lastSent: SplashMotionPreference | null = null;
+  let lastSent: MotionPreference | null = null;
   let disposed = false;
 
-  const sync = (value: SplashMotionPreference) => {
+  // The choice itself. data-motion holds what the page makes of it, and only tells when to look again.
+  const sync = () => {
+    const value = readMotionPreference();
     if (disposed || !fetchFn || value === lastSent) return;
     lastSent = value;
     Promise.resolve(
@@ -55,15 +35,11 @@ export function startSplashMotionSync(options: SplashMotionSyncOptions = {}): ()
     ).catch(() => {});
   };
 
-  const timer = win.setTimeout(() => {
-    sync(readCurrentMotion());
-  }, initialDelayMs);
+  const timer = win.setTimeout(sync, initialDelayMs);
 
   let observer: MutationObserver | null = null;
   if (typeof globalThis.MutationObserver === 'function' && doc.documentElement) {
-    observer = new globalThis.MutationObserver(() => {
-      sync(readCurrentMotion());
-    });
+    observer = new globalThis.MutationObserver(sync);
     observer.observe(doc.documentElement, {
       attributes: true,
       attributeFilter: ['data-motion'],
@@ -72,7 +48,7 @@ export function startSplashMotionSync(options: SplashMotionSyncOptions = {}): ()
 
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === MOTION_STORAGE_KEY) {
-      sync(readCurrentMotion());
+      sync();
     }
   };
   win.addEventListener?.('storage', onStorage);

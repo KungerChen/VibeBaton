@@ -241,7 +241,7 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     const decoded = decodeRecipeHash(sharedRecipeHash);
     if (!decoded) return;
     if ('error' in decoded) {
-      onToast(messages.toasts.invalidShared(decoded.error), 'err');
+      onToast(decoded.broken ? messages.transfer.importModal.errors.brokenLink : messages.toasts.invalidShared(decoded.error), 'err');
       return;
     }
     latestPresetRequest.current += 1;

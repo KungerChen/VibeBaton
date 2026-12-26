@@ -211,6 +211,20 @@
   color: var(--muted-foreground);
 }
 
+/* 可拖动的备用项另起一行逐项排开，主用仍跟在角色名后面。 */
+.launch-policy__chain:has(.order-list) {
+  display: contents;
+}
+
+.launch-policy__chain .order-list {
+  flex: 1 0 100%;
+  color: var(--muted-foreground);
+}
+
+.launch-policy__chain .order-list__text::before {
+  content: '→ ' / '';
+}
+
 .launch-policy__arrow {
   color: var(--muted-foreground);
 }

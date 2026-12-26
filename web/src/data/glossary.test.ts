@@ -156,6 +156,8 @@ describe('glossary helpers', () => {
 
   test('search includes unflagged terms and reviewed Chinese aliases', () => {
     expect(searchGlossary(GLOSSARY, 'build', 'en')[0].id).toBe('build');
-    expect(searchGlossary(GLOSSARY, '合并冲突', 'zh')[0].id).toBe('merge-conflict');
+    for (const query of ['合并冲突', '冲突 合并', 'mergeconflict', 'conflict merge']) expect(searchGlossary(GLOSSARY, query)[0].id, query).toBe('merge-conflict');
+    // Only names ignore separators: in a sentence, "rag" is not inside "their agent".
+    expect(searchGlossary([{ ...GLOSSARY[0], oneLiner_en: 'their agent' }], 'rag', 'en')).toEqual([]);
   });
 });

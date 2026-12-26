@@ -538,12 +538,6 @@
   padding-left: 1rem;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .guided-brainstorm__item {
-    transition: none;
-  }
-}
-
 .guided-brainstorm__restart-actions {
   display: flex;
   justify-content: flex-end;

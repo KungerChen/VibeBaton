@@ -82,7 +82,6 @@ export function ModelPicker({
   const baseId = useId();
   const listId = `${baseId}-list`;
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -134,17 +133,7 @@ export function ModelPicker({
 
   useEffect(() => {
     if (!open) return;
-    function onPointerDown(event: Event) {
-      const target = event.target as Node | null;
-      const popover = searchRef.current?.parentElement;
-      if (target && (triggerRef.current?.contains(target) || popover?.contains(target))) return;
-      dismiss();
-    }
-    document.addEventListener?.('pointerdown', onPointerDown, true);
-    return () => {
-      document.removeEventListener?.('pointerdown', onPointerDown, true);
-      if (activeDismiss === dismiss) activeDismiss = null;
-    };
+    return () => { if (activeDismiss === dismiss) activeDismiss = null; };
   }, [open]);
 
   function close() {
@@ -196,9 +185,11 @@ export function ModelPicker({
         <Chevron />
       </button>
       <Popover open={open} anchorRef={triggerRef} onClose={dismiss} className="model-picker__popover"
-        data-assistant-popup={assistantPopup} aria-label={ariaLabel ?? copy.placeholder}>
+        data-assistant-popup={assistantPopup} aria-label={ariaLabel ?? copy.placeholder}
+        // The search box keeps the focus, so typing and the arrow keys work after a click on a heading too.
+        onMouseDown={(event) => { if ((event.target as Element).tagName !== 'INPUT') event.preventDefault(); }}>
         <input
-          ref={node => { searchRef.current = node; focusOnMount(node); }}
+          ref={focusOnMount}
           className="model-picker__search"
           type="text"
           role="combobox"
@@ -222,7 +213,6 @@ export function ModelPicker({
               className: 'model-picker__option',
               'data-active': index === activeIndex ? 'true' : undefined,
               onMouseMove: () => setActive(index),
-              onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(),
               onClick: () => choose(row),
             } as const;
             if (row.kind !== 'option') {

@@ -1,7 +1,7 @@
 import { act, createElement, type ComponentProps } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { collectElements, mount, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { PricingModelEntry, PricingStatusResponse, ProviderQuotaEntry } from '../../types/graph';
 import { ProjectPricing } from './ProjectPricing';
 
@@ -130,4 +130,124 @@ test('Sheet keeps the landing id and waits for pendingChange before locating pri
     close!.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+const fire = (el: TestElement, handler: string, event: object = {}) =>
+  act(async () => (propsOf(el)[handler] as (event: object) => void)(event));
+
+test('headers sort in three steps: names naturally and without case, prices as numbers, custom prices first', async () => {
+  const price = (name: string, input: number, source: PricingModelEntry['source'] = 'official_cache') =>
+    ({ ...model(name), input_per_1m: input, source });
+  const { container } = await mountProjectPricing(mockClient({
+    models: [price('gpt-10', 9), price('gpt-5', 0.5, 'custom'), price('GPT-7', 10, 'builtin')],
+  }));
+  const header = (label: string) => container.find('th', (el) => el.textContent === label)!;
+  async function sort(label: string) {
+    await fire(header(label).find('button')!, 'onClick');
+    const names = container.findAll('th', (el) => el.getAttribute('scope') === 'row').map((el) => el.textContent);
+    return [header(label).getAttribute('aria-sort'), ...names];
+  }
+
+  expect(await sort('模型')).toEqual(['ascending', 'gpt-5', 'GPT-7', 'gpt-10']);
+  expect(await sort('模型')).toEqual(['descending', 'gpt-10', 'GPT-7', 'gpt-5']);
+  expect(await sort('模型')).toEqual(['none', 'gpt-10', 'gpt-5', 'GPT-7']);
+  expect(await sort('输入')).toEqual(['ascending', 'gpt-5', 'gpt-10', 'GPT-7']);
+  expect(await sort('来源')).toEqual(['ascending', 'gpt-5', 'gpt-10', 'GPT-7']);
+  expect(header('输入').getAttribute('aria-sort')).toBe('none');
+  expect(header('操作').find('button')).toBeUndefined();
+});
+
+test('keys keep scrolling after the focused row has left, and a refused save goes to the wrong price', async () => {
+  const { container, doc } = await mountProjectPricing(mockClient({
+    models: Array.from({ length: 100 }, (_, index) => ({ ...model('model-' + index), source: 'custom' as const })),
+  }));
+  const view = container.find('div', (el) => el.getAttribute('role') === 'region')! as TestElement & { scrollTop: number };
+  const scrollToRow = (index: number) => {
+    view.scrollTop = index * 41;
+    return fire(view, 'onScroll', { currentTarget: view });
+  };
+  const button = (label: string) => container.find('button', (el) => el.textContent === label)!;
+  // Comparing the elements themselves would print the whole page when they differ.
+  const focused = (el: TestElement) => doc.activeElement === el;
+  button('编辑').focus();
+  await scrollToRow(3);
+  expect(focused(button('编辑'))).toBe(true);
+  await scrollToRow(50);
+  expect(focused(view)).toBe(true);
+
+  Object.assign(view, { querySelector: (selector: string) => view.querySelectorAll(selector)[0] });
+  await fire(button('编辑'), 'onClick');
+  const [input, cached] = view.findAll('input');
+  expect(focused(input)).toBe(true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await fire(cached, 'onChange', { currentTarget: { value: '' } });
+    button('保存').focus();
+    await fire(button('保存'), 'onClick');
+    expect(focused(cached)).toBe(true);
+  }
+});
+
+test('the second half of a double-click presses none of the buttons that took the place of the first', async () => {
+  const client = mockClient({ models: [{ ...model('gpt'), source: 'custom' }] });
+  client.saveCustomPricing.mockReturnValue(new Promise(() => {}));
+  const { container } = await mountProjectPricing(client);
+  const button = (label: string) => container.find('button', (el) => el.textContent === label);
+  await fire(button('恢复官方价')!, 'onClick', { detail: 2 });
+  expect(client.saveCustomPricing).not.toHaveBeenCalled();
+  await fire(button('编辑')!, 'onClick', { detail: 1 });
+  await fire(button('取消')!, 'onClick', { detail: 2 });
+  expect(button('保存')).toBeDefined();
+  await fire(button('取消')!, 'onClick', { detail: 1 });
+  await fire(button('编辑')!, 'onClick', { detail: 2 });
+  expect(button('保存')).toBeUndefined();
+  await fire(button('恢复官方价')!, 'onClick', { detail: 1 });
+  expect(client.saveCustomPricing).toHaveBeenCalledExactlyOnceWith({ gpt: null });
+});
+
+test('scrolling draws the rows in view, keeps an edit whose row left, and only searching or sorting returns to the top', async () => {
+  const models = Array.from({ length: 300 }, (_, index) => model('model-' + String(index).padStart(3, '0')));
+  const client = mockClient({ models });
+  const { container } = await mountProjectPricing(client);
+  const view = container.find('div', (el) => el.getAttribute('role') === 'region')! as TestElement & { scrollTop: number };
+  const drawn = () => container.findAll('tr', (el) => el.hasAttribute('aria-rowindex')).slice(1);
+  const row = (name: string) => drawn().find((el) => el.textContent.startsWith(name));
+  const button = (scope: TestElement, label: string) => scope.find('button', (el) => el.textContent === label)!;
+  async function scrollToRow(index: number) {
+    view.scrollTop = index * 41;
+    await fire(view, 'onScroll', { currentTarget: view });
+  }
+
+  for (const top of [0, 1, 5, 6, 7, 150, 289, 300]) {
+    await scrollToRow(top);
+    const rows = drawn();
+    const first = Number(rows[0].getAttribute('aria-rowindex')) - 2;
+    expect(rows.map((el) => el.find('code')!.textContent)).toEqual(models.slice(first, first + rows.length).map((entry) => entry.model));
+    // The table is at most eleven rows high.
+    expect(first).toBeLessThanOrEqual(top);
+    expect(first + rows.length).toBeGreaterThanOrEqual(Math.min(300, top + 11));
+    const gaps = container.findAll('td', (el) => el.className === 'pricing-modal__gap');
+    const gapRows = gaps.reduce((sum, el) => sum + (propsOf(el).style as { height: number }).height / 41, 0);
+    expect(gapRows + rows.length).toBe(300);
+  }
+
+  await scrollToRow(150);
+  await fire(button(row('model-152')!, '编辑'), 'onClick');
+  await fire(row('model-152')!.find('input')!, 'onChange', { currentTarget: { value: '7.5' } });
+  await scrollToRow(0);
+  expect(row('model-152')).toBeUndefined();
+  await scrollToRow(150);
+  expect(propsOf(row('model-152')!.find('input')!).value).toBe('7.5');
+
+  const { cache, custom_path } = await client.getPricing();
+  client.saveCustomPricing.mockResolvedValueOnce({ cache, custom_path, models: models.map((entry) =>
+    entry.model === 'model-152' ? { ...entry, input_per_1m: 7.5, source: 'custom' as const } : entry) });
+  await fire(button(row('model-152')!, '保存'), 'onClick');
+  expect(row('model-152')!.textContent).toContain('$7.50');
+  expect(view.scrollTop).toBe(150 * 41);
+
+  await fire(container.find('input', (el) => propsOf(el).type === 'search')!, 'onChange', { currentTarget: { value: 'MODEL-1 ' } });
+  expect([view.scrollTop, drawn()[0].textContent.slice(0, 9)]).toEqual([0, 'model-100']);
+  await scrollToRow(50);
+  await fire(button(container, '输出'), 'onClick');
+  expect([view.scrollTop, drawn()[0].getAttribute('aria-rowindex')]).toEqual([0, '2']);
 });

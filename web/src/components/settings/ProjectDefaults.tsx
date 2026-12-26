@@ -1,12 +1,16 @@
 import { Term } from '../term/Term';
-import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
-import type { BatonApiClient, ModelCatalogEntry, ModelUpgrade, RolesConfigResponse, UpgradeSlot } from '../../api/client';
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import {
+  ApiError, type BatonApiClient, type ModelCatalogEntry, type ModelUpgrade, type RolesConfigResponse, type UpgradeSlot,
+} from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import {
   formatDshChannelLabel, formatProviderDisplay, groupProvidersForSelect, isDshProvider, translateRole,
 } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
+import type { ToastOptions } from '../types';
 import { useLiveClock } from '../../engine/liveClock';
 import { derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
@@ -16,6 +20,7 @@ import { Chevron } from '../ui/Chevron';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
+import type { OrderListProps } from '../ui/OrderList';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
@@ -34,7 +39,7 @@ export interface ProjectDefaultsProps {
     & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'
       | 'cachedQuotas'>>;
   defaultsVersion?: number;
-  onToast(message: string, kind?: 'ok' | 'err'): void;
+  onToast(message: string, kind?: 'ok' | 'err', options?: ToastOptions): void;
   onSaved?: () => void;
   /** Shown under the roles: what is assigned automatically, this setting included, and the saved lineups. */
   afterRoles?(budget: ReactNode): ReactNode;
@@ -59,6 +64,64 @@ function limitDraft(limits?: RunLimits): Record<RunLimitKey, string> {
 
 function modelWithEffort(model: string, effort: string, speed = ''): string {
   return model && effort ? model + '@' + withSpeed(effort, speed) : model;
+}
+
+const OrderList = lazy(() => import('../ui/OrderList').catch(() => ({ default: FixedOrder })));
+// Not in copy.ts, which the setup page brings into the first screen.
+const ORDER_COPY: Readonly<Record<Locale, { title: string; ranks: OrderListProps['ranks']; stale: string }>> = {
+  en: {
+    title: 'Order of use', ranks: ['Primary', 'Fallback'],
+    stale: 'The models of this role in baton.toml have changed. They were read again; make the change once more.',
+  },
+  zh: {
+    title: '使用顺序', ranks: ['主用', '备用'],
+    stale: 'baton.toml 中该角色的模型已变更，已重新读取，需重新设置',
+  },
+};
+
+/** The same rows without handles: until the draggable list has loaded, and where it cannot work. */
+function FixedOrder({ label, items, ranks }: OrderListProps) {
+  return (
+    <ol aria-label={label} className="ps-8.5">
+      {items.map((text, index) => (
+        <li key={index} className="flex min-h-7 min-w-0 items-center gap-1.5">
+          <span className="shrink-0 text-muted-foreground">{ranks?.[index ? 1 : 0]}</span>
+          <span className="min-w-0 wrap-anywhere">{text}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/**
+ * One change to a role that is not saved yet: other fields for its primary, or all its targets in a new order.
+ * A role keeps its changes in the order they were made, since the server takes the two kinds in separate requests.
+ * `base` is the primary that the first of them changes: by the time it is saved, the file may have another one.
+ */
+type RoleEdit = { provider?: string; model?: string; order?: readonly string[]; base?: Pick<RoleConfig, 'provider' | 'model'> };
+
+const primaryOf = ({ provider, model }: Pick<RoleConfig, 'provider' | 'model'>) => ({ provider, model });
+
+/** The primary and then the fallbacks, as `provider:model`. */
+function targetsOf({ provider, model, fallback }: RoleConfig): string[] {
+  return [`${provider}:${model}`, ...fallback];
+}
+
+function splitTarget(target: string) {
+  const colon = target.indexOf(':');
+  return { provider: target.slice(0, colon), model: target.slice(colon + 1) };
+}
+
+function applyEdit(role: RoleConfig, { order, base: _base, ...fields }: RoleEdit): RoleConfig {
+  if (!order) return { ...role, ...fields };
+  const [primary, ...fallback] = order;
+  return { ...role, ...splitTarget(primary), fallback };
+}
+
+function moved(targets: readonly string[], from: number, to: number): string[] {
+  const order = [...targets];
+  order.splice(to, 0, ...order.splice(from, 1));
+  return order;
 }
 
 type UpgradeLineup = { roles: Record<string, string>; model_overrides: Record<string, string> };
@@ -93,6 +156,14 @@ function roleUpgrade(
   return null;
 }
 
+/** Scrolls Settings by as far as the change moves the element, which so stays where it is on the screen. */
+function inPlace(element: HTMLElement, change: () => void) {
+  const { top } = element.getBoundingClientRect();
+  flushSync(change);
+  const pane = element.closest('.settings-content');
+  if (pane) pane.scrollTop += element.getBoundingClientRect().top - top;
+}
+
 export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
@@ -108,9 +179,11 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
   const catalog = remoteCatalog
     ? { ...remoteCatalog, efforts: remoteCatalog.efforts ?? BUILTIN_MODEL_CATALOG.efforts }
     : BUILTIN_MODEL_CATALOG;
-  const [editedRoles, setEditedRoles] = useState<Record<string, Partial<Pick<RoleConfig, 'provider' | 'model'>>>>({});
+  const [editedRoles, setEditedRoles] = useState<Record<string, readonly RoleEdit[]>>({});
   const [openRoles, setOpenRoles] = useState<Record<string, boolean>>({});
-  const [upgrades, setUpgrades] = useState<{ key: string; rows: ModelUpgrade[] } | null>(null);
+  const [upgrades, setUpgrades] = useState<ModelUpgrade[] | null>(null);
+  /** The order of each role that is open. */
+  const orders = useRef<Record<string, HTMLElement | null>>({});
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState<string | null>(null);
@@ -194,10 +267,10 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
       return;
     }
     let current = true;
-    setUpgrades(null);
+    // Until the answer the hints stay. One is only shown while the role has the model it is for.
     void queryUpgrades({ lineup }).then(
       (reply) => {
-        if (current) setUpgrades({ key: upgradeKey, rows: reply.upgrades ?? [] });
+        if (current) setUpgrades(reply.upgrades ?? []);
       },
       () => { if (current) setUpgrades(null); },
     );
@@ -219,17 +292,25 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     if (writeProjectCache(client, project, 'rolesConfig', next)) setConfig(next);
   }
 
-  /** Runs one save after another, in the order they were made. */
-  function save(key: string, write: () => Promise<void>): Promise<boolean> {
+  /**
+   * Runs one save after another, in the order they were made. A choice that is saved at once passes its name: its error
+   * says which one failed and offers a retry. A draft may have changed by then, and its Save button is still there.
+   */
+  function save(key: string, write: () => Promise<void>, choice?: string): Promise<boolean> {
     setSaving(key);
+    const id = `save-${key}`;
     const turn = queue.current.then(async () => {
       setSaving(key);
+      // An earlier failure of this setting no longer counts: its Retry would bring back the older choice.
+      if (choice) onToast('', 'err', { id });
       try {
         await write();
         onSaved?.();
         return true;
       } catch (error) {
-        onToast(error instanceof Error ? error.message : String(error), 'err');
+        const message = error instanceof Error ? error.message : String(error);
+        if (choice) onToast(message, 'err', { id, detail: choice, action: { label: layout.retry, run: () => void save(key, write, choice) } });
+        else onToast(message, 'err');
         return false;
       } finally {
         if (last.current === turn) setSaving(null);
@@ -240,10 +321,10 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     return turn;
   }
 
-  async function saveChoice(choice: { budget?: BudgetProfile; policy?: ApprovalGate[] }, key: string, write: () => Promise<void>) {
+  async function saveChoice(choice: { budget?: BudgetProfile; policy?: ApprovalGate[] }, key: string, name: string, write: () => Promise<void>) {
     // The budget and the approval policy can both be on their way; each keeps its own latest choice.
     setWriting((current) => ({ ...current, ...choice }));
-    await save(key, write);
+    await save(key, write, name);
     setWriting((current) => current && {
       budget: current.budget === choice.budget ? undefined : current.budget,
       policy: current.policy === choice.policy ? undefined : current.policy,
@@ -252,16 +333,16 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
 
   function saveBudget(profile: BudgetProfile) {
     if (profile === (writing?.budget ?? config?.budget_profile)) return;
-    void saveChoice({ budget: profile }, 'budget', async () => {
+    void saveChoice({ budget: profile }, 'budget', SETTINGS_COPY[locale].workflow.budget, async () => {
       const result = await client.setBudgetProfile(profile, workspace);
       applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
-      onToast(layout.saved, 'ok');
+      onToast(layout.saved, 'ok', { detail: SETTINGS_COPY[locale].workflow.budget });
     });
   }
 
   function saveApprovalPolicy(gates: ApprovalGate[]) {
     if (gates.join() === (writing?.policy ?? savedPolicy?.gates)?.join()) return;
-    void saveChoice({ policy: gates }, 'approval_policy', async () => {
+    void saveChoice({ policy: gates }, 'approval_policy', policyCopy.projectTitle, async () => {
       const result = await client.updateRolesConfig({ policies: { approval_policy: gates } }, workspace);
       applyConfig((current) => ({
         ...current,
@@ -271,10 +352,13 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     });
   }
 
-  function editRole(role: string, patch: { provider?: string; model?: string }) {
-    setEditedRoles((current) => ({
-      ...current, [role]: { ...current[role], ...patch },
-    }));
+  function editRole(role: string, edit: RoleEdit) {
+    setEditedRoles((current) => {
+      const edits = current[role] ?? [];
+      const last = edits.at(-1);
+      const next = edits.length || edit.order ? edit : { base: config!.roles[role], ...edit };
+      return { ...current, [role]: last && !last.order === !edit.order ? [...edits.slice(0, -1), { ...last, ...next }] : [...edits, next] };
+    });
   }
 
   /** Saves the limits that were edited; false when one of them is not a number. */
@@ -321,34 +405,56 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     const saved = config?.roles[role];
     const edits = editedRoles[role];
     if (!saved || !edits) return true;
-    const draft = { ...saved, ...edits };
-    const parsed = parseRoleSpec(draft.model, draft.provider);
-    if (!parsed.model.trim()) return false;
-    const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
-    // A default goes back as it was shipped: only then does the role follow the recommendation again.
-    const model = `${draft.provider}:${draft.model}` === config?.role_defaults?.[role]
-      ? draft.model : modelWithEffort(parsed.model, effort, parsed.speed);
+    if (edits.some(missesModel)) return false;
     return save(role, async () => {
-      const result = await client.updateRole(
-        role, { ...(edits.provider && { provider: edits.provider }), model }, workspace,
-      );
-      applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
-      setEditedRoles((current) => {
-        const next = { ...current };
-        delete next[role];
-        return next;
-      });
-      onToast(messages.toasts.savedRole(role, result.model), 'ok');
+      let current = saved;
+      // The server may write a target differently, say with an effort the model has. The orders that follow name it as on file.
+      const written = new Map<string, string>();
+      const named = (edit: RoleEdit) => edit.order ? { order: edit.order.map((target) => written.get(target) ?? target) } : edit;
+      for (const draft of edits) {
+        const edit = named(draft);
+        const result = await client.updateRole(role, roleRequest(role, current, edit), workspace).catch((error) => {
+          if (!(error instanceof ApiError) || error.code !== 'ROLE_CHANGED') throw error;
+          // The draft was made from models that are no longer in the file.
+          setEditedRoles(({ [role]: _gone, ...others }) => others);
+          setAttempt((count) => count + 1);
+          throw new Error(ORDER_COPY[locale].stale);
+        });
+        const onFile = targetsOf(result);
+        targetsOf(applyEdit(current, draft)).slice(0, draft.order ? undefined : 1).forEach((target, index) => written.set(target, onFile[index]));
+        current = result;
+        applyConfig((shown) => ({ ...shown, roles: { ...shown.roles, [role]: result } }));
+        // What is saved leaves the draft at once, so a later failure does not send it again.
+        setEditedRoles((shown) => {
+          const { [role]: [, ...rest] = [], ...others } = shown;
+          return rest.length ? { ...others, [role]: rest.map(named) } : others;
+        });
+      }
+      onToast(layout.saved, 'ok', { detail: translateRole(role, locale) });
     });
   }
 
+  function roleRequest(role: string, current: RoleConfig, edit: RoleEdit): Parameters<typeof client.updateRole>[1] {
+    const { provider, model, fallback } = applyEdit(current, edit);
+    if (edit.order) return { ...((provider !== current.provider || model !== current.model) && { provider, model }), fallback };
+    const parsed = parseRoleSpec(model, provider);
+    const effort = normalizeRoleEffort(provider, parsed.model, parsed.effort, catalog.models);
+    return {
+      expected: primaryOf(edit.base ?? current),
+      ...(edit.provider && { provider }),
+      // A default goes back as it was shipped: only then does the role follow the recommendation again.
+      model: `${provider}:${model}` === config?.role_defaults?.[role] ? model : modelWithEffort(parsed.model, effort, parsed.speed),
+    };
+  }
+
+  const missesModel = ({ model }: RoleEdit) => model !== undefined && !parseRoleSpec(model, '').model.trim();
   const changedRoles = Object.entries(editedRoles).filter(([role, edits]) => {
     const saved = config?.roles[role];
-    return saved && ((edits.provider ?? saved.provider) !== saved.provider || (edits.model ?? saved.model) !== saved.model);
+    return saved && targetsOf(edits.reduce(applyEdit, saved)).join('\n') !== targetsOf(saved).join('\n');
   });
   const sharedSave = useSettingsForm({
     dirty: hasEditedLimits || changedRoles.length > 0,
-    blocked: changedRoles.some(([, { model }]) => model !== undefined && !parseRoleSpec(model, '').model.trim()),
+    blocked: changedRoles.some(([, edits]) => edits.some(missesModel)),
     save: async () => {
       let ok = await saveLimits();
       for (const [role] of changedRoles) ok = await saveRole(role) && ok;
@@ -361,6 +467,18 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
     const options = effortOptionsFor(entry, provider, catalog.efforts);
     const fallback = entry.provider_defaults?.[provider] || entry.default_effort;
     return modelWithEffort(entry.id, coerceEffort(effort, options, fallback), offersFastSpeed(entry, provider) ? speed : '');
+  }
+
+  /** A target as its fields show it: no effort when the model has none, fast only where the switch shows. */
+  function describeTarget({ provider, model: spec }: { provider: string; model: string }): string {
+    const { model, effort, speed } = parseRoleSpec(spec, provider);
+    const entry = modelsForProvider(catalog.models, provider).find(({ id }) => id === model);
+    const hasEffort = !entry || effortOptionsFor(entry, provider, catalog.efforts).length > 0;
+    const effortName = effort
+      ? messages.settings.effortNames[effort as keyof typeof messages.settings.effortNames] ?? effort : copy.effortDefault;
+    return [formatProviderDisplay(provider), entry?.label ?? model, hasEffort && effortName,
+      hasEffort && effort && offersFastSpeed(entry, provider) && speed === FAST_SPEED && messages.guided.setup.speedFast,
+    ].filter(Boolean).join(' · ');
   }
 
   const limitsSummary = config?.limits && limitKeys.some((key) => (config.limits?.[key] ?? 0) > 0)
@@ -415,7 +533,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
             {!afterRoles && budgetRow}
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
-              const draft = { ...saved, ...edits };
+              const draft = (edits ?? []).reduce(applyEdit, saved);
               const parsed = parseRoleSpec(draft.model, draft.provider);
               const providers = [...new Set([...config.role_providers?.[role] ?? Object.keys(config.providers), draft.provider].filter(Boolean))];
               const groupedProviders = groupProvidersForSelect(providers);
@@ -446,17 +564,28 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
               // Collapsed to one summary line until the user opens it; fields can only be edited while open,
               // and the save button sits in the header, so folding never hides unsaved work.
               const expanded = openRoles[role] === true;
-              // The summary mirrors the fields: no effort when the model has none, fast only where the switch shows.
-              const effortUnsupported = Boolean(selectedModel) && !efforts.length;
-              const effortName = effortUnsupported ? '' : parsed.effort
-                ? messages.settings.effortNames[parsed.effort as keyof typeof messages.settings.effortNames] ?? parsed.effort
-                : copy.effortDefault;
-              const fastShown = !effortUnsupported && offersFastSpeed(selectedModel, draft.provider) && Boolean(parsed.effort)
-                && parsed.speed === FAST_SPEED;
-              const summary = [formatProviderDisplay(draft.provider), selectedModel?.label ?? parsed.model, effortName,
-                fastShown ? messages.guided.setup.speedFast : ''].filter(Boolean).join(' · ');
+              const targets = targetsOf(draft);
+              const orderList: OrderListProps = {
+                label: `${roleLabel} ${ORDER_COPY[locale].title}`,
+                items: targets.map((target) => describeTarget(splitTarget(target))),
+                ranks: ORDER_COPY[locale].ranks,
+                // In a narrow window the fields of another primary take more lines, or fewer.
+                onChange: (_order, from, to) => inPlace(orders.current[role]!, () => editRole(role, { order: moved(targets, from, to) })),
+              };
               const fieldsId = `${budgetGroupId}-${role}-fields`;
               const [shippedProvider, shippedModel] = config.role_defaults?.[role]?.split(':') ?? [];
+              const restore = shippedModel && (draft.provider !== shippedProvider || draft.model !== shippedModel) && (
+                <Button type="button" variant="ghost" size="xs" className="-me-2 justify-self-end" data-role-restore={role}
+                  onClick={() => {
+                    // Takes the place of the saved primary: on top of the draft may be a fallback, which would be lost.
+                    const targets = targetsOf(saved);
+                    const from = targets.indexOf(`${shippedProvider}:${shippedModel}`);
+                    setEditedRoles((current) => ({ ...current, [role]: [from < 0
+                      ? { base: saved, provider: shippedProvider, model: shippedModel } : { order: moved(targets, from, 0) }] }));
+                  }}>
+                  {SETTINGS_COPY[locale].storage.restore}
+                </Button>
+              );
               return (
                 <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
@@ -467,7 +596,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                     <button type="button" className="settings-role__toggle" aria-expanded={expanded} aria-controls={fieldsId}
                       onClick={() => setOpenRoles((current) => ({ ...current, [role]: !expanded }))}>
                       <span className="text-sm font-medium text-text-strong">{roleLabel}</span>
-                      <span className="settings-role__summary" data-role-summary={role}>{summary}</span>
+                      <span className="settings-role__summary" data-role-summary={role}>{orderList.items[0]}</span>
                       <Chevron open={expanded} />
                     </button>
                     {!sharedSave && (edits || saving === role) && (
@@ -476,42 +605,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                       </Button>
                     )}
                   </div>
-                  {(() => {
-                    const savedSpec = parseRoleSpec(saved.model, saved.provider);
-                    if (draft.provider !== saved.provider || draft.model !== saved.model) return null;
-                    const activeUpgrades = upgrades && upgrades.key === upgradeKey ? upgrades.rows : [];
-                    const found = roleUpgrade(activeUpgrades, role, savedSpec.provider, savedSpec.model);
-                    if (!found) return null;
-                    const label = found.upgrade.to_label || found.upgrade.to_model;
-                    const target = parseRoleSpec(found.slot.to_spec, savedSpec.provider);
-                    if (!target.model) return null;
-                    return (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="justify-self-start"
-                        data-role-upgrade={role}
-                        onClick={() => {
-                          const currentDraft = { ...saved, ...editedRoles[role] };
-                          if (currentDraft.provider !== saved.provider || currentDraft.model !== saved.model) return;
-                          editRole(role, {
-                            ...(target.provider !== currentDraft.provider && { provider: target.provider }),
-                            model: modelWithEffort(target.model, target.effort, target.speed),
-                          });
-                        }}
-                      >
-                        {`${messages.guided.m3.lineup.firstUse.newModel}${locale === 'zh' ? '：' : ': '}${label}`}
-                      </Button>
-                    );
-                  })()}
                   <div id={fieldsId} className="grid min-w-0 gap-2" hidden={!expanded}>
-                  {shippedModel && (draft.provider !== shippedProvider || draft.model !== shippedModel) && (
-                    <Button type="button" variant="ghost" size="xs" className="justify-self-start" data-role-restore={role}
-                      onClick={() => editRole(role, { provider: shippedProvider, model: shippedModel })}>
-                      {SETTINGS_COPY[locale].storage.restore}
-                    </Button>
-                  )}
                   {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
                   <div className={`grid min-w-0 items-end gap-3 ${
                     showDshChannel
@@ -566,10 +660,15 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                       />
                     </div>
                     {selectedModel && !efforts.length ? (
-                      <p className="self-center text-xs text-muted-foreground">{messages.guided.setup.effortUnsupported}</p>
+                      <p className="flex min-h-13 items-center text-xs text-muted-foreground">{messages.guided.setup.effortUnsupported}</p>
                     ) : (
                       <div className="grid min-w-0 gap-1 text-xs">
-                        <label htmlFor={`${budgetGroupId}-${role}-effort`}>{copy.effort}<span className="sr-only"> ({copy.scope})</span></label>
+                        <div className="flex gap-2 whitespace-nowrap">
+                          <label htmlFor={`${budgetGroupId}-${role}-effort`}>{copy.effort}<span className="sr-only"> ({copy.scope})</span></label>
+                          {effortSourceFor(selectedModel, draft.provider) === 'default' && (
+                            <span className="text-muted-foreground" title={messages.guided.setup.effortUnverifiedTitle}>{messages.guided.setup.effortUnverified}</span>
+                          )}
+                        </div>
                         <div className="flex min-w-0 items-center gap-2">
                           <Select id={`${budgetGroupId}-${role}-effort`} name="effort" className="min-w-0 flex-1" value={parsed.effort}
                             disabled={!parsed.model} onChange={(event) => {
@@ -583,7 +682,7 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                               {messages.settings.effortNames[id as keyof typeof messages.settings.effortNames] ?? label}
                             </option>)}
                             {parsed.effort && !efforts.some(({ id }) => id === parsed.effort)
-                              && <option value={parsed.effort}>{parsed.effort}</option>}
+                              && <option value={parsed.effort}>{messages.settings.effortNames[parsed.effort as keyof typeof messages.settings.effortNames] ?? parsed.effort}</option>}
                           </Select>
                           {offersFastSpeed(selectedModel, draft.provider) && parsed.effort && (
                             <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={messages.guided.setup.speedFastHint}>
@@ -598,10 +697,44 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                       </div>
                     )}
                   </div>
-                  {effortSourceFor(selectedModel, draft.provider) === 'default' && (
-                    <p className="text-xs text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
-                  )}
+                  {/* What comes and goes with another primary is beside or below the list, or the list would jump when a row is dropped. */}
+                  {expanded && draft.fallback.length > 0 ? (
+                    <div ref={(node) => { orders.current[role] = node; }} className="grid min-w-0 gap-1 text-xs">
+                      <div className="flex min-h-6 items-center justify-between">{ORDER_COPY[locale].title}{restore}</div>
+                      {/* A primary without a model cannot be saved, so it cannot become a fallback either. */}
+                      {typeof PointerEvent === 'undefined' || !parsed.model ? <FixedOrder {...orderList} />
+                        : <Suspense fallback={<FixedOrder {...orderList} />}><OrderList {...orderList} /></Suspense>}
+                    </div>
+                  ) : restore}
                   </div>
+                  {(() => {
+                    const savedSpec = parseRoleSpec(saved.model, saved.provider);
+                    if (draft.provider !== saved.provider || draft.model !== saved.model) return null;
+                    const found = upgrades && roleUpgrade(upgrades, role, savedSpec.provider, savedSpec.model);
+                    if (!found) return null;
+                    const label = found.upgrade.to_label || found.upgrade.to_model;
+                    const target = parseRoleSpec(found.slot.to_spec, savedSpec.provider);
+                    if (!target.model) return null;
+                    return (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="justify-self-start"
+                        data-role-upgrade={role}
+                        onClick={() => {
+                          const currentDraft = (editedRoles[role] ?? []).reduce(applyEdit, saved);
+                          if (currentDraft.provider !== saved.provider || currentDraft.model !== saved.model) return;
+                          editRole(role, {
+                            ...(target.provider !== currentDraft.provider && { provider: target.provider }),
+                            model: modelWithEffort(target.model, target.effort, target.speed),
+                          });
+                        }}
+                      >
+                        {`${messages.guided.m3.lineup.firstUse.newModel}${locale === 'zh' ? '：' : ': '}${label}`}
+                      </Button>
+                    );
+                  })()}
                 </form>
               );
             })}
@@ -635,8 +768,8 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                     onCheckedChange={(checked) => void save('unattended', async () => {
                       const updated = await setUnattended({ ...unattended, [key]: checked }, workspace);
                       applyConfig((current) => ({ ...current, unattended: updated }));
-                      onToast(layout.saved, 'ok');
-                    })}
+                      onToast(layout.saved, 'ok', { detail: label });
+                    }, label)}
                   />
                 ))}
               </div>

@@ -212,6 +212,8 @@ class StudioLauncherHelperTests(unittest.TestCase):
             with open_loopback_request(Request(url), timeout=3) as resp:
                 html = resp.read().decode("utf-8")
                 self.assertIn("VibeBaton Studio", html)
+                # Following the system: Windows animates, whatever the browser reports.
+                self.assertIn('data-motion="full"', html)
             with open_loopback_request(Request(f"{url}status"), timeout=3) as resp:
                 observed_phases.append(json.loads(resp.read().decode("utf-8"))["phase"])
             return "browser"
@@ -222,6 +224,7 @@ class StudioLauncherHelperTests(unittest.TestCase):
 
         with (patch.object(studio_launcher.time, "sleep"),
               patch.object(studio_launcher, "runtime_snapshot", return_value={"revision": "test"}),
+              patch.object(studio_launcher, "system_animates", return_value=True),
               patch.object(studio_launcher, "_is_port_listening", return_value=False)):
             rc = studio_launcher.launch_studio(
                 repo_path=repo,

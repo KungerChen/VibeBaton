@@ -283,12 +283,6 @@ summary::before { margin-inline-end: 0.5rem; }
   animation: modal-in 160ms ease-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .modal[open] .modal__panel {
-    animation: none;
-  }
-}
-
 .modal__panel--wide {
   width: min(100%, 60rem);
 }
@@ -334,9 +328,7 @@ summary::before { margin-inline-end: 0.5rem; }
 }
 
 @keyframes sheet-in { from { transform: var(--sheet-enter, translateX(100%)); } }
-@media (prefers-reduced-motion: no-preference) {
-  .sheet[open] .sheet__panel { animation: sheet-in 160ms var(--ease); }
-}
+.sheet[open] .sheet__panel { animation: sheet-in 160ms var(--ease); }
 
 @container (max-width: 600px) {
   .sheet__panel { --sheet-width: 100%; --sheet-height: 85%; --sheet-enter: translateY(100%); }
@@ -450,19 +442,14 @@ summary::before { margin-inline-end: 0.5rem; }
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   overflow-wrap: anywhere;
-}
-
-/* 错误会一直留着：可以点按钮、选中文字，太长时在框内滚动。 */
-.toast-host__item--err {
-  align-items: flex-start;
-  border-color: var(--status-failed-border);
   pointer-events: auto;
 }
 
-.toast-host__item--err .toast-host__icon {
-  margin-top: 0.125rem;
+.toast-host__item--err {
+  border-color: var(--status-failed-border);
 }
 
+/* 错误会一直留着，太长时在框内滚动。 */
 .toast-host__message {
   flex: 1;
   min-width: 0;
@@ -470,21 +457,25 @@ summary::before { margin-inline-end: 0.5rem; }
   overflow-y: auto;
 }
 
+.toast-host :is(small, [data-description]) {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: inherit;
+  font-weight: var(--fw-regular);
+}
+
 .toast-host__close {
   flex-shrink: 0;
   margin: -0.25rem -0.5rem -0.25rem 0;
 }
 
-.toast-host__item--ok .toast-host__icon {
+.toast-host__icon {
+  flex-shrink: 0;
   color: var(--muted-foreground);
 }
 
 .toast-host__item--err .toast-host__icon {
   color: var(--status-failed);
-}
-
-.toast-host__icon {
-  flex-shrink: 0;
 }
 
 .ui-popover,
@@ -493,7 +484,9 @@ summary::before { margin-inline-end: 0.5rem; }
   z-index: 50;
   box-sizing: border-box;
   max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 16px);
+  max-height: var(--room, calc(100vh - 16px));
+  /* 向上展开时高度不随内容变短，多出来的空间留在下方，不摊给各行。 */
+  align-content: start;
   overflow: auto;
   overflow-wrap: anywhere;
   padding: 0.5rem;

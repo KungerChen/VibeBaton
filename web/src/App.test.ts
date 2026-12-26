@@ -1,12 +1,14 @@
-import { act, createElement, Fragment, StrictMode, useCallback, useState } from 'react';
+import { act, createElement, Fragment, StrictMode, useCallback, useState, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { assert, expect, test, vi } from 'vitest';
 import App from './App';
 import { assistantStore } from './components/assistant/assistantStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
+import { SETTINGS_COPY } from './components/settings/copy';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
+import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
 import appSource from './App.tsx?raw';
 import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
@@ -21,18 +23,22 @@ vi.mock('./components/guided', () => ({
 }));
 vi.mock('./components/guided/GlossaryDrawer', () => ({ GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null) }));
 vi.mock('./components/assistant/PersonaAvatar', () => ({ PersonaAvatar: () => null }));
+vi.mock('./components/guided/RemoteLoginView', () => ({ RemoteLoginView: vi.fn((_props: RemoteLoginViewProps) => null) }));
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 
 const noop = () => {};
 
+const inboxWorkspace = { path: '/project-a', generation: 1 };
 async function fetchLandingApp(path: string) {
   switch (path) {
     case '/api/config/roles': return Response.json({ roles: {}, providers: {}, model_catalog: [], budget_profile: 'balanced' });
     case '/api/health': return Response.json({ status: 'ok' });
     case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
     case '/api/runs': return Response.json({ runs: [] });
-    case '/api/inbox': return Response.json({ window: 20, items: [] });
-    case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
+    case '/api/inbox-briefing': return Response.json({
+      workspace: inboxWorkspace, workspace_key: 'wk-a', inbox: { window: 20, items: [] },
+      briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+    });
     default: throw new Error(`Unexpected request ${path}`);
   }
 }
@@ -87,6 +93,8 @@ test.each([
       // 落点处理完成后，路由会在当前历史项中清除查询参数。
       expect(location.hash).toBe(path + query);
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    // The pricing dialog is a chunk of its own, asked for once the settings page is there.
     await act(async () => { await vi.dynamicImportSettled(); });
     if (id) {
       const target = getElementById(id);
@@ -615,6 +623,125 @@ test('the mobile page shows the run its address names, not the latest one, and t
     await act(async () => { verify(Response.json(workspace)); });
     expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileReconnecting);
   } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+async function openToastApp(hash: string, answer: (path: string, init?: RequestInit) => Response | undefined, query?: EventTarget) {
+  const document = new TestDocument();
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    location: { hash }, setInterval, clearInterval, HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' },
+    ...(query && { matchMedia: () => query }),
+  }));
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => answer(path, init) ?? fetchLandingApp(path));
+  vi.stubGlobal('EventSource', class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  await act(async () => root.render(createElement(App)));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const toasts = () => collectElements(container, (el) => el.className.startsWith('toast-host__item'));
+  return {
+    root, container,
+    texts: () => toasts().map((el) => el.textContent),
+    press: (index: number, label: string) => act(async () => {
+      const button = collectElements(toasts()[index], (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
+      (propsOf(button).onClick as () => void)();
+    }),
+  };
+}
+
+test('runs archived one after another each come back from their own toast', async () => {
+  assistantStore.setCurrentWorkspace({ ...inboxWorkspace, workspace_key: 'wk-a' });
+  const posts: string[] = [];
+  const workspaces: (string | null)[] = [];
+  let broken = false;
+  const { root, texts, press } = await openToastApp('#/blueprint', (path) => {
+    if (path === '/api/runs/latest') return Response.json({ run: null, tasks: [], milestones: [], events: [], quotas: [] });
+    const url = new URL(path, 'http://localhost');
+    if (!url.pathname.endsWith('archive')) return undefined;
+    posts.push(url.pathname);
+    workspaces.push(url.searchParams.get('expected_workspace'));
+    return broken ? Response.json({ error: 'disk full' }, { status: 500 }) : Response.json({ ok: true });
+  });
+  try {
+    const { onArchive } = (vi.mocked(HeaderBar).mock.lastCall![0].inbox as ReactElement<{ onArchive(item: { run_id: string }): Promise<void> }>).props;
+    for (const run_id of ['run-20261225-aaa111', 'run-20261225-bbb222']) await act(async () => onArchive({ run_id }));
+    expect(texts()).toEqual(['Archivedaaa111Undo', 'Archivedbbb222Undo']);
+    await act(async () => { assistantStore.setCurrentWorkspace({ path: '/project-b', generation: 2 }); });
+    await press(0, 'Undo');
+    expect(posts.at(-1)).toBe('/api/runs/run-20261225-aaa111/unarchive');
+    expect(texts()).toEqual(['Archivedbbb222Undo', 'Unarchivedaaa111']);
+    broken = true;
+    await press(0, 'Undo');
+    expect(texts()).toEqual(['Unarchivedaaa111', 'disk fullbbb222Retry']);
+    broken = false;
+    await press(1, 'Retry');
+    expect(posts.at(-1)).toBe('/api/runs/run-20261225-bbb222/unarchive');
+    expect(texts()).toEqual(['Unarchivedaaa111', 'Unarchivedbbb222']);
+    expect(workspaces).toEqual(Array(5).fill(JSON.stringify(inboxWorkspace)));
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('a project default that could not be saved is saved again from its toast', async () => {
+  const saves: unknown[] = [];
+  let broken = true;
+  const { root, container, texts, press } = await openToastApp('#/settings/workflow', (path, init) => {
+    if (path !== '/api/config/budget') return undefined;
+    saves.push(JSON.parse(String(init?.body)).budget_profile);
+    return broken ? Response.json({ error: 'disk full' }, { status: 500 })
+      : Response.json({ budget_profile: 'eco', model_catalog: [] });
+  });
+  const choose = (profile: 'eco' | 'max_quality') => act(async () => {
+    const { label } = MESSAGES.en.budgetProfile.options[profile];
+    const radio = collectElements(container, (el) => el.attributes.role === 'radio' && el.textContent.endsWith(label))[0];
+    (propsOf(radio).onClick as () => void)();
+  });
+  try {
+    await choose('eco');
+    const failed = `disk full${SETTINGS_COPY.en.workflow.budget}Retry`;
+    expect(texts()).toEqual([failed]);
+    broken = false;
+    await press(0, 'Retry');
+    expect(saves).toEqual(['eco', 'eco']);
+    const saved = MESSAGES.en.settings.layout.saved + SETTINGS_COPY.en.workflow.budget;
+    expect(texts()).toEqual([saved]);
+    // Once the setting is saved another way, the old Retry must not be there to undo that.
+    broken = true;
+    await choose('eco');
+    expect(texts()).toEqual([saved, failed]);
+    broken = false;
+    await choose('max_quality');
+    expect(texts()).toEqual([saved]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([false, true])('animations go by what the server says about Windows, at once or after a sign-in (signed in: %s)', async (first) => {
+  let signedIn = first;
+  const browser = Object.assign(new EventTarget(), { matches: false });
+  const { root } = await openToastApp('#/blueprint', (path) => path !== '/api/health' ? undefined
+    : signedIn ? Response.json({ status: 'ok', system_animates: true }) : Response.json({ auth_required: true }, { status: 401 }), browser);
+  try {
+    expect(document.documentElement.dataset.motion).toBe(first ? 'full' : 'system');
+    signedIn = true;
+    if (!first) await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
+    expect(document.documentElement.dataset.motion).toBe('full');
+  } finally {
+    // What the server said is kept for the life of the page, until the browser notices a change.
+    browser.dispatchEvent(new Event('change'));
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }

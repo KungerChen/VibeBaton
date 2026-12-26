@@ -1,8 +1,8 @@
 import { act, createElement, StrictMode } from 'react';
 import { describe, expect, test, vi } from 'vitest';
-import { readStoredTheme, shouldRespectReducedMotion, THEME_STORAGE_KEY, ThemeProvider, useTheme } from './index';
+import { readStoredTheme, THEME_STORAGE_KEY, ThemeProvider, useTheme } from './index';
 import { mount, unmountAll } from '../testSupport/reactDom';
-import { MOTION_STORAGE_KEY, readMotionPreference, type MotionPreference } from '../lib/motion';
+import { MOTION_STORAGE_KEY, readMotionPreference, trustSystemAnimations, type MotionPreference } from '../lib/motion';
 
 describe('theme preferences', () => {
   test('defaults to dark theme safely in non-browser/default contexts', () => {
@@ -58,7 +58,13 @@ describe('theme preferences', () => {
       expect(window.localStorage.getItem(MOTION_STORAGE_KEY)).toBe('full');
       expect(dataset.motion).toBe('full');
       expect(readMotionPreference()).toBe('full');
-      expect(shouldRespectReducedMotion()).toBe(false);
+
+      // Windows shows animations, so following the system means them, also when it is chosen again.
+      await act(async () => trustSystemAnimations());
+      for (const [choice, followed] of [['reduced', 'reduced'], ['system', 'full']] as const) {
+        await act(async () => setMotion(choice));
+        expect(dataset.motion).toBe(followed);
+      }
     } finally {
       unmountAll();
       vi.unstubAllGlobals();

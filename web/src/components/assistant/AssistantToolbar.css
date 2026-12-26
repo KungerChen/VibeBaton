@@ -130,7 +130,7 @@
   --info: var(--status-progress);
   --chart-4: var(--decor-tier);
   --chart-2: var(--status-progress);
-  max-height: min(480px, calc(100vh - 16px));
+  max-height: min(480px, var(--room, calc(100vh - 16px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: normal;

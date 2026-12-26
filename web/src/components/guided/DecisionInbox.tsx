@@ -52,7 +52,6 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   const [open, setOpen] = useState(false);
   const [archivingRuns, setArchivingRuns] = useState<ReadonlySet<string>>(() => new Set());
   const archivingRef = useRef(new Set<string>());
-  const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const briefingRef = useRef<HTMLElement>(null);
   const popoverId = useId();
@@ -91,18 +90,11 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     syncAssistantHost();
   }, [open, items.length]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onOutside(event: MouseEvent) {
-      const target = event.target as Element | null;
-      if (container.current?.contains(target) || target?.closest?.('.decision-inbox__popover') || target?.closest?.('.assistant-root')) return;
-      setOpen(false);
-    }
-    document.addEventListener('mousedown', onOutside);
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-    };
-  }, [open]);
+  /** A click in the assistant or on a toast does not close the list: an archived row that is undone comes back to it. */
+  function close(event?: Event) {
+    if ((event?.target as Element | null)?.closest?.('.assistant-root, .toast-host')) return false;
+    setOpen(false);
+  }
 
   async function handleArchive(item: InboxItem) {
     if (!onArchive || archivingRef.current.has(item.run_id)) return;
@@ -138,7 +130,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   const showBriefingSection = Boolean(briefing && (briefing.data !== undefined || briefing.failed || briefing.onOpenRun || briefing.onMarkRead));
 
   return (
-    <div className="decision-inbox" ref={container}>
+    <div className="decision-inbox">
       <Button ref={trigger} size="sm" aria-expanded={open ? 'true' : 'false'} aria-controls={open ? popoverId : undefined}
         aria-label={briefing?.attention ? `${copy.buttonAria(items.length)}. ${briefingCopy.markAria}` : copy.buttonAria(items.length)}
         onClick={() => setOpen((current) => !current)}>
@@ -149,7 +141,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
           <span className="decision-inbox__since-badge" data-briefing-mark="true">{briefingCopy.title}</span>
         )}
       </Button>
-      <Popover open={open} anchorRef={trigger} onClose={() => setOpen(false)}
+      <Popover open={open} anchorRef={trigger} onClose={close}
         id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
         {items.length > 0 ? (
           <ul className="decision-inbox__list">

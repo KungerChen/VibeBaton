@@ -26,10 +26,6 @@
   50% { opacity: 0.3; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .gate-activity__pulse { animation: none; }
-}
-
 .gate-activity__receipts {
   display: grid;
   gap: 0.5rem;
