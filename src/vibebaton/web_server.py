@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -4117,9 +4118,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _effective_client_ip(self) -> str:
         client_ip = self._client_ip()
         if web_auth.is_loopback_ip(client_ip):
-            xff = self.headers.get("X-Forwarded-For")
-            if xff:
-                return web_auth.normalize_ip_address(xff.split(",", 1)[0])
+            get_all = getattr(self.headers, "get_all", None)
+            raw_values = (get_all("X-Forwarded-For") or []) if callable(get_all) else [self.headers.get("X-Forwarded-For") or ""]
+            candidates = [part.strip() for header in raw_values for part in str(header).split(",") if part.strip()]
+            if candidates:
+                candidate = web_auth.normalize_ip_address(candidates[-1])
+                try:
+                    ipaddress.ip_address(candidate)
+                    return candidate
+                except ValueError:
+                    return client_ip
         return client_ip
 
     def _is_https_request(self) -> bool:
@@ -4132,17 +4140,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _transport_allowed(self) -> bool:
         if self._is_loopback_direct() or self._is_https_request():
             return True
-        host = self.headers.get("Host") or ""
-        try:
-            hostname = urlsplit("//" + host).hostname
-        except ValueError:
-            hostname = None
-        if web_auth.is_tailscale_host_or_ip(self._effective_client_ip()) or web_auth.is_tailscale_host_or_ip(hostname):
+        if web_auth.is_tailscale_host_or_ip(self._effective_client_ip()):
             return True
         return self.server.remote_auth.allow_plaintext_lan
 
     def _remote_auth_required(self) -> bool:
         return self.server.remote_auth.is_enabled() and not self._is_trusted_local_request()
+
+    def _stream_access_revoked(self) -> bool:
+        if not self.server.remote_auth.is_enabled():
+            return not self._is_loopback_direct() and os.environ.get("VIBEBATON_ALLOW_REMOTE") != "1"
+        if self._remote_auth_required():
+            return not self._transport_allowed() or self._current_remote_session() is None
+        return False
 
     def _cookie_token(self) -> str | None:
         # Cookies are kept per host, not per port, so other local apps add theirs to this header.
@@ -6791,7 +6801,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             grace = self.server.exit_on_disconnect_sec
             wait_step = min(1.0, max(0.05, grace / 3.0)) if grace is not None else 1.0
             while not self.server.shutdown_event.wait(wait_step):
-                if self._from_network_while_off() or (grace is not None and _is_socket_closed(self.connection)):
+                if self._stream_access_revoked() or (grace is not None and _is_socket_closed(self.connection)):
                     break
                 if expected is not None:
                     with self.server.config_lock:

@@ -635,6 +635,172 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         self.assertTrue(body_desktop.get("restored"))
         self.assertEqual(local_file.read_text(encoding="utf-8"), "desktop local edit\n")
 
+    def test_open_sse_stream_closes_on_revoke_plaintext_disable_and_proxy_remote_off(self) -> None:
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+        run_id = self._seed_ready_lineage_run()
+
+        # Control: direct desktop stream stays open and receives updates when remote access is off.
+        with urlopen(Request(self.base + "/api/runs/stream"), timeout=6) as stream:
+            self.assertEqual(stream.readline(), b"event: snapshot\n")
+            while stream.readline().strip():
+                pass
+            self.server.store.log_event(run_id, "desktop_sse_ping")
+            self.assertEqual(stream.readline(), b"event: snapshot\n")
+
+        # 1) Revoking a paired remote session closes its already-open SSE stream.
+        desktop, phone = self._pair_remote_phone()
+        with urlopen(Request(self.base + "/api/runs/stream", headers=phone), timeout=6) as stream:
+            self.assertEqual(stream.readline(), b"event: snapshot\n")
+            while stream.readline().strip():
+                pass
+            st_rev, _, _ = self._raw_http("POST", "/api/remote-auth/revoke", body={}, headers=desktop)
+            self.assertEqual(st_rev, 200)
+            self.server.store.log_event(run_id, "after_revoke_should_not_push")
+            self.assertEqual(stream.read(), b"")
+
+        # 2) Turning remote access off closes an open SSE stream connected via local reverse proxy.
+        tunnel = {
+            "X-Forwarded-For": "203.0.113.10",
+            "X-Forwarded-Proto": "https",
+            "Host": "studio.example.com",
+            "Origin": "https://studio.example.com",
+        }
+        _, _, pair2 = self._raw_http(
+            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
+        )
+        st_l2, hdrs_l2, _ = self._raw_http(
+            "POST", "/api/remote-auth/login", body={"code": pair2["pairing_code"]}, headers=tunnel,
+        )
+        self.assertEqual(st_l2, 200)
+        phone2 = {**tunnel, "Cookie": hdrs_l2["set-cookie"].split(";", 1)[0]}
+        with urlopen(Request(self.base + "/api/runs/stream", headers=phone2), timeout=6) as stream:
+            self.assertEqual(stream.readline(), b"event: snapshot\n")
+            while stream.readline().strip():
+                pass
+            self.server.remote_auth.update_config(enabled=False)
+            self.server.store.log_event(run_id, "after_proxy_off_should_not_push")
+            self.assertEqual(stream.read(), b"")
+
+        # 3) Disabling allow_plaintext_lan closes an open plaintext LAN SSE stream.
+        self.server.remote_auth.update_config(enabled=True, allow_plaintext_lan=True)
+        code = self.server.remote_auth.create_pairing_code("http://192.168.1.10:7860")["pairing_code"]
+        token, _ = self.server.remote_auth.exchange_pairing_code(code, client_ip="192.168.1.77")
+        with patch.object(web_server._CanvasRequestHandler, "_client_ip", return_value="192.168.1.77"):
+            req = Request(
+                self.base + "/api/runs/stream",
+                headers={"Cookie": f"{web_auth.COOKIE_NAME}={token}", "Host": "192.168.1.10:7860"},
+            )
+            with urlopen(req, timeout=6) as stream:
+                self.assertEqual(stream.readline(), b"event: snapshot\n")
+                while stream.readline().strip():
+                    pass
+                self.server.remote_auth.update_config(allow_plaintext_lan=False)
+                self.server.store.log_event(run_id, "after_lan_off_should_not_push")
+                self.assertEqual(stream.read(), b"")
+
+    def test_non_loopback_lan_peer_cannot_spoof_tailscale_host_header(self) -> None:
+        handler_cls = web_server._CanvasRequestHandler
+        self.server.remote_auth.update_config(enabled=True, allow_plaintext_lan=False)
+
+        def make_fake(client_ip: str, headers: dict[str, str]) -> web_server._CanvasRequestHandler:
+            fake = handler_cls.__new__(handler_cls)
+            fake.server = self.server
+            fake.client_address = (client_ip, 54321)
+            fake.headers = headers
+            return fake
+
+        # Attack: non-loopback LAN peer spoofing Host: *.ts.net or 100.64.x.x must be blocked.
+        self.assertFalse(make_fake("192.168.1.77", {"Host": "spoof.ts.net"})._transport_allowed())
+        self.assertFalse(make_fake("192.168.1.77", {"Host": "100.64.0.1:7860"})._transport_allowed())
+        # Attack: LAN peer behind local HTTP proxy spoofing leftmost XFF + Host must be blocked.
+        self.assertFalse(
+            make_fake(
+                "127.0.0.1",
+                {"Host": "spoof.ts.net", "X-Forwarded-For": "100.64.0.1, 192.168.1.77"},
+            )._transport_allowed()
+        )
+
+        # Controls: legitimate Tailscale direct IP and local reverse proxy HTTPS / Tailscale XFF remain allowed.
+        self.assertTrue(make_fake("100.64.1.9", {"Host": "100.64.1.2:7860"})._transport_allowed())
+        self.assertTrue(
+            make_fake("127.0.0.1", {"Host": "box.ts.net", "X-Forwarded-Proto": "https"})._transport_allowed()
+        )
+        self.assertTrue(
+            make_fake("127.0.0.1", {"Host": "100.88.12.2:7860", "X-Forwarded-For": "100.88.12.34"})._transport_allowed()
+        )
+
+    def test_effective_client_ip_uses_rightmost_xff_and_enforces_login_rate_limit(self) -> None:
+        from http.client import HTTPMessage
+
+        handler_cls = web_server._CanvasRequestHandler
+
+        def make_fake(client_ip: str, header_pairs: list[tuple[str, str]]) -> web_server._CanvasRequestHandler:
+            fake = handler_cls.__new__(handler_cls)
+            fake.server = self.server
+            fake.client_address = (client_ip, 54321)
+            msg = HTTPMessage()
+            for k, v in header_pairs:
+                msg.add_header(k, v)
+            fake.headers = msg
+            return fake
+
+        self.assertEqual(
+            make_fake("127.0.0.1", [("X-Forwarded-For", "100.64.0.5")])._effective_client_ip(),
+            "100.64.0.5",
+        )
+        self.assertEqual(
+            make_fake("127.0.0.1", [("X-Forwarded-For", "198.51.100.1, 203.0.113.10")])._effective_client_ip(),
+            "203.0.113.10",
+        )
+        self.assertEqual(
+            make_fake(
+                "127.0.0.1",
+                [("X-Forwarded-For", "198.51.100.1"), ("X-Forwarded-For", "203.0.113.10")],
+            )._effective_client_ip(),
+            "203.0.113.10",
+        )
+        self.assertEqual(
+            make_fake("127.0.0.1", [("X-Forwarded-For", "100.64.0.5, not-an-ip")])._effective_client_ip(),
+            "127.0.0.1",
+        )
+
+        # End-to-end login rate limit behind local reverse proxy cannot be bypassed by rotating leftmost XFF.
+        _, headers, _ = self._raw_http("PUT", "/api/remote-auth/config", body={"enabled": True})
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+        self._raw_http(
+            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
+        )
+        statuses = []
+        for idx in range(3):
+            st, _, _ = self._raw_http(
+                "POST",
+                "/api/remote-auth/login",
+                body={"code": "AAAA-BBBB-CCCC"},
+                headers={
+                    "X-Forwarded-For": f"198.51.100.{idx + 1}, 203.0.113.10",
+                    "X-Forwarded-Proto": "https",
+                    "Host": "studio.example.com",
+                    "Origin": "https://studio.example.com",
+                },
+            )
+            statuses.append(st)
+        self.assertEqual(statuses, [401, 401, 429])
+
+        # Control: a distinct real client IP is not rate-limited by the attacker's failures.
+        st_other, _, _ = self._raw_http(
+            "POST",
+            "/api/remote-auth/login",
+            body={"code": "AAAA-BBBB-CCCC"},
+            headers={
+                "X-Forwarded-For": "203.0.113.99",
+                "X-Forwarded-Proto": "https",
+                "Host": "studio.example.com",
+                "Origin": "https://studio.example.com",
+            },
+        )
+        self.assertEqual(st_other, 401)
+
 
 if __name__ == "__main__":
     unittest.main()
