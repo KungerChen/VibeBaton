@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import time
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -130,8 +131,25 @@ USAGE_ROTATE_BYTES = 5 * 1024 * 1024
 _ROTATE_RETRY_TIMEOUT_SEC = 0.25
 _ROTATE_RETRY_INTERVAL_SEC = 0.01
 _WINDOWS_SHARING_WINERRORS = (5, 32)
+_TOTAL_COST_CACHE_MAX = 64
+_StatSig = tuple[int, int, int] | None
+_TotalCostCacheKey = tuple[str, _StatSig, _StatSig]
+_total_cost_cache: OrderedDict[_TotalCostCacheKey, CostTotal] = OrderedDict()
 _usage_lock = Lock()
 logger = logging.getLogger(__name__)
+
+
+def _stat_signature(path: Path) -> _StatSig:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _invalidate_total_cost_cache(ledger_key: str) -> None:
+    for key in [entry for entry in _total_cost_cache if entry[0] == ledger_key]:
+        del _total_cost_cache[key]
 
 
 def _rotate_ledger_file(source: Path, backup: Path) -> bool:
@@ -211,16 +229,32 @@ class UsageLedger:
                 size = self.path.stat().st_size
             except FileNotFoundError:
                 size = 0
-            if size + len(line) > USAGE_ROTATE_BYTES:
-                _rotate_ledger_file(self.path, self.path.with_name(self.path.name + ".1"))
-            with self.path.open("ab") as ledger:
-                ledger.write(line)
+            try:
+                if size + len(line) > USAGE_ROTATE_BYTES:
+                    _rotate_ledger_file(self.path, self.path.with_name(self.path.name + ".1"))
+                with self.path.open("ab") as ledger:
+                    ledger.write(line)
+            finally:
+                _invalidate_total_cost_cache(os.path.normcase(str(self.path)))
 
     def total_cost(self) -> CostTotal:
         """Sum recorded charges and estimates in the retained usage history."""
-        total = CostTotal()
+        backup = self.path.with_name(self.path.name + ".1")
+        ledger_key = os.path.normcase(str(self.path))
         with _usage_lock:
-            for path in (self.path.with_name(self.path.name + ".1"), self.path):
+            backup_sig = _stat_signature(backup)
+            current_sig = _stat_signature(self.path)
+            cache_key: _TotalCostCacheKey = (ledger_key, backup_sig, current_sig)
+            cached = _total_cost_cache.get(cache_key)
+            if cached is not None:
+                _total_cost_cache.move_to_end(cache_key)
+                return CostTotal(amount=cached.amount, source=cached.source)
+
+            total = CostTotal()
+            cacheable = True
+            for path, sig in ((backup, backup_sig), (self.path, current_sig)):
+                if sig is None:
+                    continue
                 try:
                     with path.open(encoding="utf-8", errors="replace") as stream:
                         for line in stream:
@@ -241,7 +275,14 @@ class UsageLedger:
                                 except OverflowError:
                                     continue
                 except OSError:
+                    cacheable = False
                     continue
+
+            if cacheable:
+                _invalidate_total_cost_cache(ledger_key)
+                _total_cost_cache[cache_key] = CostTotal(amount=total.amount, source=total.source)
+                while len(_total_cost_cache) > _TOTAL_COST_CACHE_MAX:
+                    _total_cost_cache.popitem(last=False)
         return total
 
 

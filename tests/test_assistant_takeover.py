@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 from tests.lineage_fixtures import LineageFixture
-from vibebaton import assistant_takeover, assistant_tools_run  # noqa: F401 - registers the tool
+from vibebaton import assistant_takeover, assistant_tools_run, case_export  # noqa: F401 - registers the tool
 from vibebaton.assistant_takeover import build_takeover_brief
 from vibebaton.assistant_tools import ToolContext, call_tool
 from vibebaton.config import parse_config_dict
@@ -92,3 +93,39 @@ class TakeoverBriefTests(unittest.TestCase):
         for arguments in ({}, {"run_id": "missing"}, {"run_id": self.run_id, "extra": 1}):
             self.assertFalse(call_tool("get_takeover_brief", context, arguments).ok)
         self.assertEqual(set(build_takeover_brief(self.store, self.repo, "missing", "en")), {"error"})
+
+    def test_build_takeover_brief_compiles_literal_secrets_once(self) -> None:
+        literal_secret = "custom-literal-secret-value-987654"
+        self.store.open_decision(
+            self.run_id,
+            "task_scope_amendment",
+            "M1",
+            "T1",
+            None,
+            reason=f"decision mentions {literal_secret}",
+        )
+        self.store.update_task(
+            self.run_id,
+            "T1",
+            status=TaskStatus.FAILED,
+            last_error=f"failed with {TOKEN} and {literal_secret}",
+        )
+        self.log_gate(f"deploy {literal_secret}", 2, f"output {TOKEN} {literal_secret}")
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": literal_secret}),
+            patch.object(
+                case_export,
+                "_literal_secret_patterns",
+                wraps=case_export._literal_secret_patterns,
+            ) as literal_spy,
+        ):
+            brief = self.brief(RunStatus.FAILED, "en")
+
+        self.assertEqual(literal_spy.call_count, 1)
+        dumped = json.dumps(brief)
+        self.assertNotIn(TOKEN, dumped)
+        self.assertNotIn(literal_secret, dumped)
+        self.assertEqual(brief["failed_gates"][0]["command"], "deploy [REDACTED]")
+        self.assertIn("output [REDACTED] [REDACTED]", brief["failed_gates"][0]["output_tail"])
+        self.assertEqual(brief["open_decisions"][0]["reason"], "decision mentions [REDACTED]")
+        self.assertIn("failed with [REDACTED] and [REDACTED]", brief["markdown"])

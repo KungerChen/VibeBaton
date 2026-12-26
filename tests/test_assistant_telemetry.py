@@ -230,6 +230,85 @@ class TestUsageLedgerConcurrencyAndRotation(unittest.TestCase):
 
         self.assertEqual(errors, [])
 
+    def test_total_cost_caches_until_append_rotate_replace_or_delete(self) -> None:
+        self._append_row("m-0", reported_cost_usd=0.5)
+        self._append_row("m-1", reported_cost_usd=0.75)
+
+        backup = self.path.with_name(self.path.name + ".1")
+        orig_open = Path.open
+        read_opens = 0
+
+        def counting_open(path_self: Path, mode: str = "r", *args, **kwargs):
+            nonlocal read_opens
+            if path_self in (self.path, backup) and "r" in mode:
+                read_opens += 1
+            return orig_open(path_self, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", counting_open):
+            first = self.ledger.total_cost()
+            self.assertAlmostEqual(first.amount or 0.0, 1.25)
+            self.assertEqual(first.source, "billed")
+            self.assertEqual(read_opens, 1)
+
+            # Mutating caller's CostTotal must not corrupt the cached value.
+            first.add(99.0, "api_estimate")
+
+            second = self.ledger.total_cost()
+            self.assertAlmostEqual(second.amount or 0.0, 1.25)
+            self.assertEqual(second.source, "billed")
+            self.assertEqual(read_opens, 1)
+
+            # Appending invalidates the cache immediately.
+            self._append_row("m-2", reported_cost_usd=0.25)
+            third = self.ledger.total_cost()
+            self.assertAlmostEqual(third.amount or 0.0, 1.5)
+            self.assertEqual(read_opens, 2)
+            self.assertAlmostEqual(self.ledger.total_cost().amount or 0.0, 1.5)
+            self.assertEqual(read_opens, 2)
+
+            # Rotation invalidates the cache and reads both .1 and current once.
+            current_size = self.path.stat().st_size
+            with patch.object(assistant_telemetry, "USAGE_ROTATE_BYTES", current_size + 10):
+                self._append_row("m-3", reported_cost_usd=1.0)
+            fourth = self.ledger.total_cost()
+            self.assertAlmostEqual(fourth.amount or 0.0, 2.5)
+            self.assertEqual(read_opens, 4)
+            self.assertAlmostEqual(self.ledger.total_cost().amount or 0.0, 2.5)
+            self.assertEqual(read_opens, 4)
+
+            # External replacement is detected via stat signature mismatch.
+            replacement = self.path.with_name("replacement.jsonl")
+            replacement.write_text(
+                json.dumps({"channel": "api", "reported_cost_usd": 4.0}) + "\n",
+                encoding="utf-8",
+            )
+            replacement.replace(self.path)
+            fifth = self.ledger.total_cost()
+            self.assertAlmostEqual(fifth.amount or 0.0, 5.5)
+            self.assertEqual(read_opens, 6)
+
+            # Deleting backup and current returns an empty CostTotal.
+            backup.unlink()
+            self.path.unlink()
+            sixth = self.ledger.total_cost()
+            self.assertIsNone(sixth.amount)
+            self.assertIsNone(sixth.source)
+            self.assertEqual(read_opens, 6)
+
+    def test_total_cost_cache_is_bounded(self) -> None:
+        with patch.object(assistant_telemetry, "_TOTAL_COST_CACHE_MAX", 4):
+            for idx in range(6):
+                ledger = UsageLedger(self.directory / f"ledger_{idx}.jsonl")
+                ledger.append(
+                    channel="api",
+                    provider="example",
+                    model="m",
+                    workspace_path=self.workspace,
+                    reported_cost_usd=float(idx + 1),
+                )
+                self.assertAlmostEqual(ledger.total_cost().amount or 0.0, float(idx + 1))
+            self.assertLessEqual(len(assistant_telemetry._total_cost_cache), 4)
+
 
 if __name__ == "__main__":
     unittest.main()
