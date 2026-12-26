@@ -1404,7 +1404,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       const saved = await runClient.putNodeModel(id, body);
       // An answer that arrives after another run is shown must not replace that run's models.
-      if (shownRun.current.id !== id) return;
+      if (!isShownRun(id)) return;
       setNodeModels({ runId: id, data: saved });
       setNodeModelsAttempt((attempt) => attempt + 1);
     } catch (failure) {
@@ -1548,22 +1548,25 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   // A link into the run (a task, a decision) needs the run's own stage in front.
   useEffect(() => { if (runLandingRequested) setLookBack(null); }, [runLandingRequested]);
 
-  const shownRun = useRef({ id: shownRunId, viewingOther, onSelectRun, onFollowRun });
+  const refreshRun = viewingOther ? onSelectRun : onFollowRun;
+  const shownRun = useRef({ key: recoveryKey, refreshRun });
   useLayoutEffect(() => {
-    shownRun.current = { id: shownRunId, viewingOther, onSelectRun, onFollowRun };
-  }, [shownRunId, viewingOther, onSelectRun, onFollowRun]);
+    shownRun.current = { key: recoveryKey, refreshRun };
+  }, [recoveryKey, refreshRun]);
 
-  /** A late response may refresh only its own run, while that run is still shown. */
+  /** A late response belongs to a run in a particular workspace generation. */
+  function isShownRun(id: string) {
+    return mounted.current && id === shownRunId && shownRun.current.key === recoveryKey;
+  }
+
   function refreshShownRun(id: string) {
-    const current = shownRun.current;
-    if (id !== current.id) return;
+    if (!isShownRun(id)) return;
     setResumeError(null); // it can name a question that was just answered
-    if (current.viewingOther) current.onSelectRun?.(id);
-    else current.onFollowRun(id);
+    shownRun.current.refreshRun?.(id);
   }
 
   function onPolicyUpdated(id: string, result: UpdateRunApprovalPolicyResult) {
-    if (shownRun.current.id !== id) return;
+    if (!isShownRun(id)) return;
     setApprovalUpdate({ runId: id, result });
     refreshShownRun(id);
   }
@@ -2375,7 +2378,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       ) : null}
     </>
   ) : null;
-  const failurePanel = snapshot && shownRunId && onChangeRun && (failedDecisionKey || recovery?.key === recoveryKey) ? {
+  const failurePanel = (snapshot || recoveryOpen) && shownRunId && onChangeRun && (failedDecisionKey || recovery?.key === recoveryKey) ? {
     runId: shownRunId, locale, detail: failureDetail(snapshot), busy: controlsBusy,
     disabled: !runSynced || isArchived || !failedDecidable || stopBusy || stopPending,
     onRetry: (id: string) => void onChangeRun(id, 'retry'),
@@ -2708,7 +2711,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             {archivedBanner}
             {recoveryOpen && failurePanel && (
               <Suspense fallback={<p role="status">{recoveryCopy[locale].loading}</p>}>
-                <RecoveryDialog key={recoveryKey} {...failurePanel} client={recoveryClient} workspacePath={recoveryWorkspace?.path}
+                <RecoveryDialog key={recoveryKey} {...failurePanel} readingRun={!snapshot} client={recoveryClient} workspacePath={recoveryWorkspace?.path}
                   onLater={closeRecovery}>
                   {humanDecision || (limitPause && pausedBanner)}
                 </RecoveryDialog>

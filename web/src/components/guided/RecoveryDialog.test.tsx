@@ -26,9 +26,10 @@ async function mountDialog(remote = false, response = Response.json(plan), local
   client.mode = 'local';
   if (remote) client.remoteAuthInfo = { enabled: true, is_remote: true, allow_remote_finalize: false, allow_remote_launch: false };
   const close = () => root.render(null);
-  const element = () => (
+  const element = (eventId: number | null = 1) => (
     <RecoveryDialog runId={plan.run_id} locale={locale} busy={false} client={client}
-      diagnosis={diagnosis ? { client, refreshKey: 1, onRetried: vi.fn() } : undefined}
+      readingRun={eventId === null} disabled={eventId === null}
+      diagnosis={diagnosis ? { client, refreshKey: eventId ?? undefined, onRetried: vi.fn() } : undefined}
       detail="raw" onRetry={vi.fn()} onLater={close} />
   );
   const { doc, container: host, root: mountedRoot, render } = await mount(element(), {
@@ -39,7 +40,7 @@ async function mountDialog(remote = false, response = Response.json(plan), local
     },
   });
   root = mountedRoot;
-  const open = () => render(element());
+  const open = (eventId?: number | null) => render(element(eventId));
   const find = (text: string) => collectElements(host, el => el.textContent === text && el.tagName === 'BUTTON')[0];
   const click = (text: string) => (propsOf(find(text)).onClick as () => void)();
   return { host, send, open, document: doc, trigger, find, click };
@@ -136,7 +137,7 @@ async function openModelRetry() {
   send.mockImplementation(async input => String(input).includes('/handoff?') ? Response.json({
     run_id: plan.run_id, handoff: null, failed_models: [],
     retry_models: [{ provider: 'codex_sub', model: 'second', label: 'Second', family: 'GPT', efforts: ['medium'], default_effort: 'medium' }],
-  }) : Response.json({}, { status: 404 }));
+  }) : String(input).includes('/recovery?') ? Response.json(plan) : Response.json({}, { status: 404 }));
   await toggle(true);
   await act(async () => { (propsOf(action('open_retry_with_model')).onClick as () => void)(); });
   await act(async () => { (propsOf(note()).onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep this instruction' } }); });
@@ -157,6 +158,30 @@ test('folding advanced options preserves the retry draft until the dialog closes
   await toggle(true);
   expect(action('open_retry_with_model')).toBeDefined();
   expect(note()).toBeUndefined();
+});
+
+test('a temporary gap preserves the draft and only a new event refreshes its recovery plan', async () => {
+  const { send, action, find, note, open } = await openModelRetry();
+  const submit = () => action('submit_retry_with_model');
+  await open(2);
+  expect(send).toHaveBeenCalledTimes(6); // plan, diagnosis and handoff, for each of two events
+  await open(null);
+  expect(submit().hasAttribute('disabled')).toBe(true);
+  expect(find('Repair and continue').hasAttribute('disabled')).toBe(true);
+  await act(async () => { (propsOf(submit()).onClick as () => void)(); });
+  expect(send).toHaveBeenCalledTimes(6);
+  await open(2);
+  expect(submit().hasAttribute('disabled')).toBe(false);
+  expect(propsOf(note()).value).toBe('Keep this instruction');
+  expect(send).toHaveBeenCalledTimes(6);
+
+  let finish!: (response: Response) => void;
+  send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { (propsOf(submit()).onClick as () => void)(); });
+  await open(3);
+  await act(async () => { finish(Response.json({}, { status: 503 })); });
+  expect(send.mock.calls.filter(([url]) => String(url).includes('/recovery?'))).toHaveLength(3);
+  expect(propsOf(note()).value).toBe('Keep this instruction');
 });
 
 test.each(['submit_retry_with_model', 'retry', 'recovery'])('only %s submits while a recovery action is pending', async (first) => {

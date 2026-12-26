@@ -11,10 +11,11 @@ import './RecoveryDialog.css';
 type Props = FailedRunDecisionPanelProps & {
   client: BatonApiClient | null;
   workspacePath?: string;
+  readingRun?: boolean;
   children?: ReactNode;
 };
 
-export default function RecoveryDialog({ client, workspacePath, children, ...panel }: Props) {
+export default function RecoveryDialog({ client, workspacePath, children, readingRun, ...panel }: Props) {
   const { locale, runId, diagnosis, onLater } = panel;
   const copy = recoveryCopy[locale];
   const [plan, setPlan] = useState<RecoveryPlan>();
@@ -28,7 +29,12 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   const later = useRef<HTMLButtonElement>(null);
   const refresh = () => setAttempt(n => n + 1);
   const remote = client?.remoteAuthInfo?.is_remote;
-  const busy = panel.busy || panel.disabled || !!sending;
+  // A newer stream snapshot may temporarily displace this run. Keep its draft and last valid event.
+  const [refreshKey, setRefreshKey] = useState(diagnosis?.refreshKey);
+  useEffect(() => {
+    if (!readingRun && !sending) setRefreshKey(diagnosis?.refreshKey);
+  }, [readingRun, sending, diagnosis?.refreshKey]);
+  const busy = !!readingRun || panel.busy || panel.disabled || !!sending;
   const executable = !children && !!client && !busy && !remote && plan?.state === 'ready'
     && plan.can_execute === true && plan.action !== 'manual' && !!plan.plan_id.trim();
 
@@ -85,7 +91,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
     }
   }
 
-  useEffect(() => { void request(); }, [client, runId, attempt, diagnosis?.refreshKey]);
+  useEffect(() => { void request(); }, [client, runId, attempt, refreshKey]);
   useEffect(() => {
     if (!plan || sending || !['accepted', 'waiting'].includes(plan.state)) return;
     const timer = setTimeout(refresh, 2000);
@@ -114,11 +120,12 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
           {[...plan.paths, ...plan.evidence].map((line, index) => <pre key={index}>{line}</pre>)}
         </details>}
         {!remote && client && notice !== 'workspace' && children}
-        {!remote && client && !children && !panel.disabled && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
+        {!remote && client && !children && (!panel.disabled || (readingRun && advanced !== undefined))
+          && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
           <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
             <summary>{manual ? copy.choose : copy.advanced}</summary>
             {advanced !== undefined && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced
-              diagnosis={diagnosis && { ...diagnosis, beginRunChange }} />}
+              diagnosis={diagnosis && { ...diagnosis, refreshKey, beginRunChange }} />}
           </details>}
       </section>
     </Modal>

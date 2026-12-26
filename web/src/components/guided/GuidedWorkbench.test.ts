@@ -623,6 +623,17 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { (first.props.onLater as () => void)(); });
     await land('#/run/r1/build?panel=failure', rerender);
     expect(dialog().type).toBe(first.type);
+    current = snapshot({ id: 'r2', status: 'RUNNING' });
+    extra.syncStatus = 'loading';
+    await rerender();
+    expect(dialog().key).toBe(first.key);
+    expect(dialog().props.readingRun).toBe(true);
+    extra.runWorkspace = { ...workspace, generation: 8 };
+    await rerender();
+    expect(elements(view).some(node => node.props.workspacePath === '/repo' && !!node.props.onLater)).toBe(false);
+    follow.mockClear();
+    await act(async () => { (first.props.diagnosis as { onRetried(): void }).onRetried(); });
+    expect(follow).not.toHaveBeenCalled();
     expect(extra.onChangeRun).not.toHaveBeenCalled();
   });
 
