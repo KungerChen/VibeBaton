@@ -53,13 +53,14 @@ Failure policy
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
@@ -625,6 +626,13 @@ def _is_recorded_file(path: Path, recorded_path: object) -> bool:
     return recorded_path == str(path) and path.resolve() == path.absolute() and path.is_file()
 
 
+def _report_digest(member: PanelMemberConfig, prompt: str, report: bytes) -> str:
+    """Bind a completed report to its seat, fallback choices and rendered request."""
+    digest = hashlib.sha256(json.dumps([asdict(member), prompt], ensure_ascii=False).encode("utf-8"))
+    digest.update(report)
+    return digest.hexdigest()
+
+
 async def run_panel_phase(
     *,
     cfg: BatonConfig,
@@ -654,26 +662,29 @@ async def run_panel_phase(
     panel_dir = run_dir / "panel"
     panel_dir.mkdir(parents=True, exist_ok=True)
     members = list(settings.members)
-    recorded: dict[str, PanelMemberResult] = {}
+    recorded: dict[str, tuple[PanelMemberResult, str | None]] = {}
     recorded_reviews: dict[int, dict[str, Any]] = {}
     recorded_synthesis: dict[str, Any] = {}
     events = store.get_events(run_id, limit=-1)
     current = events
-    if metered_dispatch and not settings.cross_review and any(e["kind"] == SNAPSHOT_EVENT for e in events):
+    tracked = metered_dispatch and not settings.cross_review and any(e["kind"] == SNAPSHOT_EVENT for e in events)
+    if tracked:
         # Resuming a pause continues the same panel. Retrying a failed run starts fresh.
         retry = max((i for i, event in enumerate(events) if event["kind"] == "failure_retried"), default=-1)
         if retry >= 0:
             current = events[retry + 1:]
-    if settings.cross_review or any(event["kind"] == "limit_reached" for event in current):
+    limited = any(event["kind"] == "limit_reached" for event in current)
+    if settings.cross_review or limited or tracked:
         for event in current:
             kind = event["kind"]
             try:
                 if kind == PANEL_MEMBER_COMPLETED:
                     data = json.loads(event.get("payload_json") or "{}")
                     metered = data.pop("metered_dispatch", False)
+                    digest = data.pop("report_sha256", None)
                     if (settings.cross_review or metered) and isinstance(data.get("ok"), bool):
                         member = PanelMemberResult(**data)
-                        recorded[member.member_id] = member
+                        recorded[member.member_id] = member, digest
                 elif settings.cross_review and kind in (PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED):
                     data = json.loads(event.get("payload_json") or "{}")
                     if data.get("run_id") == run_id and type(data.get("index")) is int and type(data.get("ok")) is bool:
@@ -748,14 +759,18 @@ async def run_panel_phase(
 
     async def consult(member: PanelMemberConfig) -> PanelMemberResult:
         output = panel_dir / f"{member.id}.md"
-        previous = recorded.get(member.id)
-        if (previous and previous.perspective == member.perspective and previous.provider == member.provider
-                and previous.model == member.model):
+        previous, digest = recorded.get(member.id, (None, None))
+        if previous and (previous.perspective, previous.provider, previous.model) != (
+            member.perspective, member.provider, member.model,
+        ):
+            previous = None
+        if previous and (settings.cross_review or (limited and digest is None)):
             if not previous.ok or _is_recorded_file(output, previous.output_path):
                 return previous
             if settings.cross_review:
                 raise PanelPhaseError(f"Completed panel report unavailable for {member.id}")
         result = PanelMemberResult(member.id, member.perspective, member.provider, member.model, ok=False)
+        receipt = {}
         t0 = time.monotonic()
         res: CLIResult | None = None
         try:
@@ -771,9 +786,14 @@ async def run_panel_phase(
                 )
                 res, result.error = dispatch.response, dispatch.error
             else:
+                prompt = make_prompt(repo_path)
+                if (tracked and previous and previous.ok and digest
+                        and _is_recorded_file(output, previous.output_path)
+                        and digest == _report_digest(member, prompt, output.read_bytes())):
+                    return previous
                 async with semaphore:
                     res = await invoke_provider(
-                        provider=member.provider, model=member.model, prompt=make_prompt(repo_path),
+                        provider=member.provider, model=member.model, prompt=prompt,
                         artifact_key=artifact_key, fallback=list(member.fallback), cwd=repo_path,
                         read_only_flags=read_only_flags(member.provider),
                     )
@@ -785,6 +805,8 @@ async def run_panel_phase(
                     result.ok = True
                     result.output_path = str(output)
                     result.preview = _preview(res.text)
+                    if tracked:
+                        receipt["report_sha256"] = _report_digest(member, prompt, res.text.encode("utf-8"))
         except RunLimitPause:
             raise
         except Exception as exc:  # noqa: BLE001 - one specialist must not sink the panel
@@ -799,7 +821,7 @@ async def run_panel_phase(
             payload={
                 "member_id": member.id, "perspective": member.perspective, "provider": member.provider,
                 "model": member.model, "ok": result.ok, **usage, "elapsed_sec": result.elapsed_sec,
-                "preview": result.preview, "output_path": result.output_path, "error": result.error, **metering,
+                "preview": result.preview, "output_path": result.output_path, "error": result.error, **metering, **receipt,
             },
         )
         return result

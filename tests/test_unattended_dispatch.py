@@ -312,6 +312,44 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.state(rid)["usage"]["invocations"], n)
             self.assertEqual(len(self.calls), n)
 
+    async def test_panel_manual_pauses_reuse_only_completed_members(self):
+        rid = self._limited_run(5, mode="panel")
+
+        async def pause(provider, **kwargs):
+            result = await self.provider(provider, **kwargs)
+            self.store.pause_run(rid)
+            return result
+
+        with patch("vibebaton.engine.run_provider_cli", pause):
+            for step in (1, 2):
+                run = self.engine.execute_run if step == 1 else self.engine.resume_run
+                self.assertEqual(await run(rid), "PAUSED")
+                self.assertEqual(len(set(self.calls)), step)
+                self.assertFalse(self.events(rid, "limit_reached"))
+                self._restart()
+        self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
+        self.assertEqual(len(set(self.calls)), 5)
+        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        self.assertEqual(len(self.events(rid, "panel_member_completed")), 3)
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["model_duration_sec"], usage["reported_cost_usd"]), (5, 150, 3.75))
+
+    async def test_panel_rechecks_report_and_prompt_on_limit_resume(self):
+        rid = self._limited_run(1, mode="panel")
+        self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        member, = self.events(rid, "panel_member_completed")
+        report = Path(member["output_path"])
+        report.write_bytes(b"# Report\r\n")  # Same preview, different file.
+        self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+        self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
+        self.assertEqual(report.read_bytes(), b"# Report")
+        template = self.repo / "prompts/panel_specialist.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("Different request: {{rfc}}", encoding="utf-8")
+        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
+        self.assertEqual(self.calls, [f"panel_{member['member_id']}"] * 3)
+
     async def test_panel_retry_does_not_reuse_failures_from_a_previous_limit_pause(self):
         rid = self._limited_run(1, mode="panel")
         failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
