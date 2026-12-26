@@ -251,7 +251,26 @@ describe('Phase 31 workbench', () => {
     async function resize(width: number) {
       await act(async () => { win.innerWidth = width; win.dispatchEvent(new Event('resize')); });
     }
-    return { api, container, resize };
+    // Pause only the pending editor debounce, never the lazy mobile import.
+    async function toMobile(editBeforeResize?: () => Promise<void>) {
+      if (editBeforeResize) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        if (editBeforeResize) await editBeforeResize();
+        await resize(390);
+      } finally { if (editBeforeResize) vi.useRealTimers(); }
+      await act(async () => { await vi.dynamicImportSettled(); });
+    }
+    const control = (name = 'guided-brainstorm__input') => propsOf(collectElements(container, el => el.className.split(' ').includes(name))[0]);
+    const edit = (value: string, name?: string) => act(async () => {
+      (control(name).onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } });
+    });
+    function deferNextSave() {
+      const pending = deferred<void>();
+      const save = api.saveGuidedSession.getMockImplementation()!;
+      api.saveGuidedSession.mockImplementationOnce(async patch => { await pending.promise; return save(patch); });
+      return pending;
+    }
+    return { api, container, toMobile, toDesktop: () => resize(1280), control, edit, deferNextSave };
   }
 
   test.each(['none', 'create', 'save'])('new project honors a competing switch during %s', async during => {
@@ -291,25 +310,21 @@ describe('Phase 31 workbench', () => {
   });
 
   test.each(['queued', 'failed'])('offers a %s draft for manual recovery after a mobile resize', async (state) => {
-    const { api, container, resize } = await mountApp();
-    const input = () => propsOf(collectElements(container, el => el.className === 'guided-brainstorm__input')[0]);
+    const { api, container, toMobile, toDesktop, control, edit } = await mountApp();
     const restore = MESSAGES.en.guided.m3.session.restoreDraft;
     const value = 'Unsent blueprint details';
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      await act(async () => { (input().onChange as (event: unknown) => void)({ target: { value } }); });
+    await toMobile(async () => {
+      await edit(value);
       if (state === 'failed') {
         api.saveGuidedSession.mockRejectedValueOnce(new Error('offline'));
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       }
-      await resize(390);
-    } finally { vi.useRealTimers(); }
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await resize(1280);
-    expect(input().value).toBe('');
+    });
+    await toDesktop();
+    expect(control().value).toBe('');
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBeUndefined();
     await click(container, restore);
-    expect(input().value).toBe(value);
+    expect(control().value).toBe(value);
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(value);
     expect(container.textContent).not.toContain(restore);
   });
@@ -326,18 +341,15 @@ describe('Phase 31 workbench', () => {
   }
 
   test.each(['early return', 'other provider', 'automatic'])('finishes the last model choice during a resize (%s)', async mode => {
-    const { api, container, resize } = await mountApp(modelList);
-    const first = deferred<void>();
-    const save = api.saveGuidedSession.getMockImplementation()!;
-    api.saveGuidedSession.mockImplementationOnce(async patch => { await first.promise; return save(patch); });
+    const { api, container, toMobile, toDesktop, deferNextSave } = await mountApp(modelList);
+    const first = deferNextSave();
     await chooseModel(container, firstL0.spec);
     const expected = mode === 'automatic' ? null : mode === 'early return' ? firstL0 : secondL0;
     if (mode !== 'early return') await chooseModel(container, expected?.spec ?? null);
-    await resize(390);
-    await act(async () => { await vi.dynamicImportSettled(); });
-    if (mode === 'early return') await resize(1280);
+    await toMobile();
+    if (mode === 'early return') await toDesktop();
     await act(async () => first.resolve());
-    if (mode !== 'early return') await resize(1280);
+    if (mode !== 'early return') await toDesktop();
     expect((await api.getGuidedSession()).brainstorm.selected_l0_model).toBe(expected?.spec ?? null);
     if (expected) expect(picker(container).textContent).toContain(expected.label);
     else expect(propsOf(picker(container))['data-empty']).toBe('true');
@@ -346,25 +358,18 @@ describe('Phase 31 workbench', () => {
 
   test.each(['model', 'automatic', 'unavailable', 'both', 'new model', 'new text'])(
     'manual recovery names the unsaved Blueprint fields and restores only those fields (%s)', async mode => {
-      const { api, container, resize } = await mountApp(modelList);
-      const input = () => propsOf(collectElements(container, el => el.className === 'guided-brainstorm__input')[0]);
-      const edit = (value: string) => act(async () => {
-        (input().onChange as (event: unknown) => void)({ target: { value } });
-      });
+      const { api, container, toMobile, toDesktop, control, edit } = await mountApp(modelList);
       if (mode === 'automatic') await chooseModel(container, firstL0.spec);
       const original = await api.getGuidedSession();
       const hasText = ['both', 'new model', 'new text'].includes(mode);
       const choice = mode === 'automatic' ? null : secondL0.spec;
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      try {
+      await toMobile(async () => {
         api.saveGuidedSession.mockRejectedValueOnce(new Error('offline'));
         if (hasText) await edit('Unsent notes');
         await chooseModel(container, choice);
-        await resize(390);
-      } finally { vi.useRealTimers(); }
-      await act(async () => { await vi.dynamicImportSettled(); });
+      });
       if (mode === 'unavailable') api.getL0Models.mockResolvedValue({ ...modelList, models: [firstL0] });
-      await resize(1280);
+      await toDesktop();
       expect((await api.getGuidedSession()).brainstorm).toEqual(original.brainstorm);
       if (mode === 'new model') await chooseModel(container, firstL0.spec);
       if (mode === 'new text') await edit('Updated notes');
@@ -374,7 +379,7 @@ describe('Phase 31 workbench', () => {
       await click(container, label);
       const { brainstorm } = await api.getGuidedSession();
       expect(brainstorm.selected_l0_model).toBe(mode === 'new model' ? firstL0.spec : choice);
-      expect(input().value).toBe(mode === 'new text' ? 'Updated notes' : hasText ? 'Unsent notes' : '');
+      expect(control().value).toBe(mode === 'new text' ? 'Updated notes' : hasText ? 'Unsent notes' : '');
       if (mode === 'new model') expect(api.saveGuidedSession.mock.calls[0][0].brainstorm).not.toHaveProperty('selected_l0_model');
       if (mode === 'unavailable') expect(picker(container).textContent).toContain(secondL0.spec);
       if (mode === 'automatic') expect(propsOf(picker(container))['data-empty']).toBe('true');
@@ -382,12 +387,8 @@ describe('Phase 31 workbench', () => {
     });
 
   test.each(['before chat', 'return first', 'reply first', 'next edit'])('keeps a pending chat across mobile layout changes (%s)', async order => {
-    const { api, container, resize } = await mountApp();
-    const firstSave = deferred<void>();
-    if (order === 'before chat') {
-      const save = api.saveGuidedSession.getMockImplementation()!;
-      api.saveGuidedSession.mockImplementationOnce(async patch => { await firstSave.promise; return save(patch); });
-    }
+    const { api, container, toMobile, toDesktop, control, edit, deferNextSave } = await mountApp();
+    const firstSave = order === 'before chat' ? deferNextSave() : undefined;
     const reply = deferred<void>();
     const chat = vi.spyOn(BatonApiClient.prototype, 'brainstormChat').mockImplementation(async request => {
       await reply.promise;
@@ -399,10 +400,6 @@ describe('Phase 31 workbench', () => {
         messages: [...request.messages, { role: 'assistant', content: turn.reply }] } });
       return turn;
     });
-    const control = (name: string) => propsOf(collectElements(container, el => el.className.split(' ').includes(name))[0]);
-    const edit = (value: string) => act(async () => {
-      (control('guided-brainstorm__input').onChange as (event: unknown) => void)({ target: { value } });
-    });
     await edit('Already sent');
     await act(async () => {
       (control('guided-brainstorm__composer').onSubmit as (event: unknown) => void)({ preventDefault() {} });
@@ -410,8 +407,7 @@ describe('Phase 31 workbench', () => {
     expect(chat).toHaveBeenCalledTimes(order === 'before chat' ? 0 : 1);
     const next = order === 'next edit' ? 'Next question' : '';
     if (next) await edit(next);
-    await resize(390);
-    await act(async () => { await vi.dynamicImportSettled(); });
+    await toMobile();
     expect(collectElements(container, el => propsOf(el)['data-mobile-workbench'] === 'true')).toHaveLength(1);
     const desktop = collectElements(container, el => el.className === 'guided-app')[0];
     expect(propsOf(desktop).hidden).toBe(true);
@@ -419,10 +415,10 @@ describe('Phase 31 workbench', () => {
     api.getL0Models.mockClear();
     api.recommendBlueprint.mockClear();
     if (order === 'reply first') await click(container, '中文');
-    await act(async () => firstSave.resolve());
+    await act(async () => firstSave?.resolve());
     expect(chat).toHaveBeenCalledTimes(1);
     if (order === 'return first') {
-      await resize(1280);
+      await toDesktop();
       expect(control('guided-brainstorm__send').disabled).toBe(true);
     }
     await act(async () => reply.resolve());
@@ -430,34 +426,29 @@ describe('Phase 31 workbench', () => {
       expect(api.getL0Models).not.toHaveBeenCalled();
       expect(api.recommendBlueprint).not.toHaveBeenCalled();
       expect(collectElements(container, el => el.className === 'guided-app')).toHaveLength(0);
-      await resize(1280);
+      await toDesktop();
       expect(api.getL0Models).toHaveBeenCalledOnce();
       expect(api.recommendBlueprint).toHaveBeenCalled();
     }
-    expect(control('guided-brainstorm__input').value).toBe(next);
+    expect(control().value).toBe(next);
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(next);
     expect(chat).toHaveBeenCalledTimes(1);
   });
 
   test('recovering a pasted RFC respects a newer manual clear in the chat box', async () => {
-    const { api, container, resize } = await mountApp();
-    const edit = (name: string, value: string) => act(async () => {
-      const control = collectElements(container, el => el.className.split(' ').includes(name))[0];
-      (propsOf(control).onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } });
-    });
+    const { api, container, toMobile, toDesktop, edit } = await mountApp();
     await api.saveGuidedSession({ brainstorm: { guided_input: 'Saved text' } });
-    await edit('guided-brainstorm__input', 'Unsent text');
-    await edit('rfc-step__markdown', '# Unsent RFC');
-    await resize(390);
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await resize(1280);
-    await edit('guided-brainstorm__input', '');
+    await edit('Unsent text');
+    await edit('# Unsent RFC', 'rfc-step__markdown');
+    await toMobile();
+    await toDesktop();
+    await edit('');
     await click(container, MESSAGES.en.guided.m3.session.restoreDraft);
     expect((await api.getGuidedSession()).brainstorm).toMatchObject({ guided_input: '', guided_pasted_rfc: '# Unsent RFC' });
   });
 
   test('a custom scene PUT completed in mobile view reaches the next desktop launch', async () => {
-    const { api, container, resize } = await mountApp();
+    const { api, container, toMobile, toDesktop } = await mountApp();
     const copy = MESSAGES.en.guided.m3.launch;
     const put = deferred<SceneModeResponse>();
     api.updateSceneMode.mockReturnValueOnce(put.promise);
@@ -466,13 +457,12 @@ describe('Phase 31 workbench', () => {
     expect(api.updateSceneMode).toHaveBeenCalledOnce();
     const table = api.updateSceneMode.mock.calls[0][0].table!;
     expect(table.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
-    await resize(390);
-    await act(async () => { await vi.dynamicImportSettled(); });
+    await toMobile();
     expect(collectElements(container, el => propsOf(el)['data-mobile-workbench'] === 'true')).toHaveLength(1);
     const saved = { ...await api.getSceneMode(), table };
     await act(async () => put.resolve(saved));
     api.queryModelUpgrades.mockResolvedValue({ upgrades: [], refreshing: false });
-    await resize(1280);
+    await toDesktop();
     await click(container, copy.action);
     await click(container, copy.confirm);
     expect(api.startRun.mock.calls[0][0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
@@ -658,11 +648,17 @@ describe('Phase 31 workbench', () => {
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
   });
 
-  async function open(options: Parameters<typeof server>[0] = {}, locale: 'en' | 'zh' = 'en') {
+  function savedLineupServer(options: Parameters<typeof server>[0]) {
     const fixture = server({ draft: true, ...options });
-    const { profiles, client, replay } = fixture;
-    if (options.replay) profiles.last_used = null;
+    const { profiles, replay } = fixture;
+    if (options?.replay) profiles.last_used = null;
     profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    return fixture;
+  }
+
+  async function open(options: Parameters<typeof server>[0] = {}, locale: 'en' | 'zh' = 'en') {
+    const fixture = savedLineupServer(options);
+    const { client, replay } = fixture;
     const container = await mount(client, locale, replay.scenes);
     const copy = MESSAGES[locale].guided.m3.launch;
     await click(container, copy.action);
@@ -1047,8 +1043,7 @@ describe('Phase 31 workbench', () => {
     const onSceneModeUpdated = vi.fn<(sceneMode: SceneModeResponse) => void>((next) => {
       currentSceneTable = next.state === 'on' ? next.table : undefined;
     });
-    const custom = server({ draft: true, customized: true });
-    custom.profiles.profiles.push({ ...structuredClone(custom.replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const custom = savedLineupServer({ customized: true });
     currentSceneTable = custom.replay.scenes;
     const returned = {
       state: 'on' as const, customized: true, eligible: true, usable_models: 4, families: 2,
@@ -1072,8 +1067,7 @@ describe('Phase 31 workbench', () => {
     await click(customContainer, copy.confirm);
     expect(custom.api.startRun.mock.calls[0]?.[0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
 
-    const auto = server({ draft: true, customized: false });
-    auto.profiles.profiles.push({ ...structuredClone(auto.replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const auto = savedLineupServer({ customized: false });
     const autoUpdater = vi.fn();
     const autoContainer = await mount(auto.client, 'en', auto.replay.scenes, autoUpdater);
     await click(autoContainer, copy.action);
@@ -1083,8 +1077,7 @@ describe('Phase 31 workbench', () => {
   });
 
   test('fallback-only upgrade preserves scenes refreshed while project write is pending', async () => {
-    const { api, client, replay, profiles } = server({ draft: true, customized: true });
-    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const { api, client, replay } = savedLineupServer({ customized: true });
     const fallbackOnly = upgrades();
     fallbackOnly.upgrades = [{ ...fallbackOnly.upgrades[0], slots: fallbackOnly.upgrades[0].slots.filter(slot => slot.kind === 'fallback') }];
     const project = deferred<Awaited<ReturnType<BatonApiClient['applyRoleModelUpgrades']>>>();
@@ -1108,101 +1101,23 @@ describe('Phase 31 workbench', () => {
     expect(api.startRun.mock.calls[0][0].scenes).toEqual(refreshed);
   });
 
-  test.each([true, false])('successor effort follows the provider catalog (refresh still running: %s)', async refreshing => {
-    const { api, client, replay, profiles } = server({ draft: true, customized: false });
-    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
-    api.getModelCatalog.mockResolvedValueOnce({
-      ...BUILTIN_MODEL_CATALOG,
-      cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: true, refresh_interval_hours: 24 },
-    });
-    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: refreshing });
-    if (refreshing) api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing: true });
-    const container = await mount(client, 'en', replay.scenes);
+  function solCatalog(efforts: string[], fetchedAt: number) {
+    const sol = { ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol',
+      providers: ['codex_sub'], efforts, provider_efforts: { codex_sub: [...efforts] } };
+    return { ...BUILTIN_MODEL_CATALOG, models: [...BUILTIN_MODEL_CATALOG.models, sol],
+      cache: { path: '', fetched_at: fetchedAt, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 } };
+  }
 
-    const refreshedCatalog = {
-      ...BUILTIN_MODEL_CATALOG, models: [
-        ...BUILTIN_MODEL_CATALOG.models,
-        {
-          ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
-          efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
-        },
-      ], cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
-    };
-    api.getModelCatalog.mockResolvedValue(refreshedCatalog);
-    const late = deferred<typeof refreshedCatalog>();
-    if (!refreshing) api.getModelCatalog.mockReturnValueOnce(late.promise);
-    api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [upgrades().upgrades[0]], refreshing: false });
-
-    const copy = MESSAGES.en.guided.m3.launch;
-    vi.useFakeTimers();
-    try {
-      await click(container, copy.action);
-      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
-    } finally { vi.useRealTimers(); }
-    await click(container, copy.upgrades.all);
-    await click(container, copy.back);
-
-    const upgradedPickers = () => collectElements(container, el => el.tagName === 'FIELDSET')
+  function upgradedPickers(container: TestElement) {
+    return collectElements(container, el => el.tagName === 'FIELDSET')
       .filter(row => collectElements(row, el => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox'
         && (el.textContent?.includes('GPT-6.3 Sol') || el.textContent?.includes('gpt-6.3-sol'))).length > 0)
       .map(row => collectElements(row, el => el.tagName === 'SELECT')[1]);
-    if (!refreshing) {
-      expect(upgradedPickers()).toHaveLength(2);
-      for (const picker of upgradedPickers()) expect(propsOf(picker).disabled).toBe(true);
-      await act(async () => late.resolve(refreshedCatalog));
-    }
-    expect(upgradedPickers()).toHaveLength(2);
-    for (const picker of upgradedPickers()) {
-      expect(propsOf(picker).disabled).toBeFalsy();
-      expect(collectElements(picker, el => el.tagName === 'OPTION').map(el => propsOf(el).value).filter(Boolean))
-        .toEqual(['low', 'medium', 'high']);
-    }
-    const editor = collectElements(container, el => Boolean(propsOf(el).className?.toString().includes('guided-launch-bar__panel-editor')))[0];
-    const firstSeat = collectElements(editor, el => el.tagName === 'FIELDSET')[0];
-    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[1];
-    const onEffortChange = propsOf(effortSelect).onChange as (event: { currentTarget: { value: string } }) => void;
-    await act(async () => { onEffortChange({ currentTarget: { value: 'medium' } }); });
+  }
 
-    await click(container, copy.action);
-    await click(container, copy.confirm);
-    expect(api.startRun).toHaveBeenCalledOnce();
-    expect(api.startRun.mock.calls[0][0].panelists?.[0]).toEqual({
-      id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'gpt-6.3-sol@medium',
-    });
-  });
-
-  test('syncs refreshed catalog when an existing successor narrows efforts before the card opens', async () => {
-    const { api, client, replay, profiles } = server({ draft: true, customized: false });
-    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
-    const wideSol = {
-      ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
-      efforts: ['low', 'medium', 'high', 'max'], provider_efforts: { codex_sub: ['low', 'medium', 'high', 'max'] },
-    };
-    const narrowSol = {
-      ...wideSol, efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
-    };
-    api.getModelCatalog.mockResolvedValueOnce({
-      ...BUILTIN_MODEL_CATALOG, models: [...BUILTIN_MODEL_CATALOG.models, wideSol],
-      cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
-    });
-    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: false });
-    api.queryModelUpgrades.mockResolvedValue({ upgrades: [upgrades().upgrades[0]], refreshing: false });
-    const container = await mount(client, 'en', replay.scenes);
-
-    api.getModelCatalog.mockResolvedValue({
-      ...BUILTIN_MODEL_CATALOG, models: [...BUILTIN_MODEL_CATALOG.models, narrowSol],
-      cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
-    });
-
+  async function verifyUpgradedEfforts(container: TestElement, api: ReturnType<typeof server>['api']) {
     const copy = MESSAGES.en.guided.m3.launch;
-    await click(container, copy.action);
-    await click(container, copy.upgrades.all);
-    await click(container, copy.back);
-
-    const pickers = collectElements(container, el => el.tagName === 'FIELDSET')
-      .filter(row => collectElements(row, el => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox'
-        && (el.textContent?.includes('GPT-6.3 Sol') || el.textContent?.includes('gpt-6.3-sol'))).length > 0)
-      .map(row => collectElements(row, el => el.tagName === 'SELECT')[1]);
+    const pickers = upgradedPickers(container);
     expect(pickers).toHaveLength(2);
     for (const picker of pickers) {
       expect(propsOf(picker).disabled).toBeFalsy();
@@ -1221,11 +1136,61 @@ describe('Phase 31 workbench', () => {
     expect(api.startRun.mock.calls[0][0].panelists?.[0]).toEqual({
       id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'gpt-6.3-sol@medium',
     });
+  }
+
+  test.each([true, false])('successor effort follows the provider catalog (refresh still running: %s)', async refreshing => {
+    const { api, client, replay } = savedLineupServer({ customized: false });
+    api.getModelCatalog.mockResolvedValueOnce({
+      ...BUILTIN_MODEL_CATALOG,
+      cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: true, refresh_interval_hours: 24 },
+    });
+    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: refreshing });
+    if (refreshing) api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing: true });
+    const container = await mount(client, 'en', replay.scenes);
+
+    const refreshedCatalog = solCatalog(['low', 'medium', 'high'], 2);
+    api.getModelCatalog.mockResolvedValue(refreshedCatalog);
+    const late = deferred<typeof refreshedCatalog>();
+    if (!refreshing) api.getModelCatalog.mockReturnValueOnce(late.promise);
+    api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [upgrades().upgrades[0]], refreshing: false });
+
+    const copy = MESSAGES.en.guided.m3.launch;
+    vi.useFakeTimers();
+    try {
+      await click(container, copy.action);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    } finally { vi.useRealTimers(); }
+    await click(container, copy.upgrades.all);
+    await click(container, copy.back);
+
+    if (!refreshing) {
+      const pending = upgradedPickers(container);
+      expect(pending).toHaveLength(2);
+      for (const picker of pending) expect(propsOf(picker).disabled).toBe(true);
+      await act(async () => late.resolve(refreshedCatalog));
+    }
+    await verifyUpgradedEfforts(container, api);
+  });
+
+  test('syncs refreshed catalog when an existing successor narrows efforts before the card opens', async () => {
+    const { api, client, replay } = savedLineupServer({ customized: false });
+    api.getModelCatalog.mockResolvedValueOnce(solCatalog(['low', 'medium', 'high', 'max'], 1));
+    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: false });
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [upgrades().upgrades[0]], refreshing: false });
+    const container = await mount(client, 'en', replay.scenes);
+
+    api.getModelCatalog.mockResolvedValue(solCatalog(['low', 'medium', 'high'], 2));
+
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(container, copy.action);
+    await click(container, copy.upgrades.all);
+    await click(container, copy.back);
+
+    await verifyUpgradedEfforts(container, api);
   });
 
   test('turning off scene mode while project upgrade write is pending does not save or re-inject scenes', async () => {
-    const { api, client, replay, profiles } = server({ draft: true, customized: true });
-    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const { api, client, replay } = savedLineupServer({ customized: true });
     const solUpgrade = upgrades().upgrades[0];
     const project = deferred<Awaited<ReturnType<BatonApiClient['applyRoleModelUpgrades']>>>();
     api.queryModelUpgrades.mockResolvedValue({ upgrades: [solUpgrade], refreshing: false });
