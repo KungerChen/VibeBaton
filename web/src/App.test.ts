@@ -584,3 +584,98 @@ test('App.tsx no longer uses DOM scraper MutationObserver or node CSS selectors'
   expect(appSource).not.toContain('.guided-relay__node--selected');
   expect(appSource).not.toContain('.node-detail-drawer__task-id');
 });
+
+test('unauthenticated run deep link preserves hash without error toast and opens after login', async () => {
+  let signedIn = false;
+  let workspaceInfoCalls = 0;
+  let runFetchCalls = 0;
+  const address = '#/run/run_1/build?ws=ws_a&decision=dec_1';
+  const location = { hash: address };
+  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+  const pushState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+
+  vi.stubGlobal('fetch', async (input: string) => {
+    const url = new URL(input, 'http://studio.test');
+    const path = url.pathname;
+    if (path === '/api/health') {
+      return signedIn
+        ? Response.json({ status: 'ok' })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    if (path === '/api/workspace/info') {
+      workspaceInfoCalls += 1;
+      return signedIn
+        ? Response.json({ path: '/project-a', generation: 1, workspace_key: 'ws_a' })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    if (path === '/api/runs/run_1') {
+      runFetchCalls += 1;
+      return signedIn
+        ? Response.json({ run: { id: 'run_1', status: 'WAITING_USER' }, tasks: [], milestones: [], events: [], quotas: [] })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    return fetchLandingApp(path);
+  });
+
+  const { container } = await mountApp({ location, history: { state: null, replaceState, pushState } }, { locale: 'zh' });
+  await act(async () => { await Promise.resolve(); });
+
+  expect(location.hash).toBe(address);
+  expect(workspaceInfoCalls).toBe(0);
+  expect(runFetchCalls).toBe(0);
+  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
+
+  signedIn = true;
+  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
+  await act(async () => { await Promise.resolve(); });
+
+  expect(workspaceInfoCalls).toBeGreaterThanOrEqual(1);
+  expect(runFetchCalls).toBe(1);
+  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
+  const lastWorkbenchProps = vi.mocked(GuidedWorkbench).mock.lastCall?.[0];
+  expect(lastWorkbenchProps?.route).toMatchObject({ view: 'run', runId: 'run_1', stage: 'build', workspaceKey: 'ws_a' });
+});
+
+test('unauthenticated settings landing does not time out or strip query params and lands after login', async () => {
+  vi.useFakeTimers();
+  let signedIn = false;
+  const address = '#/settings/workflow?dialog=pricing';
+  const location = { hash: address };
+  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+  const pushState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/health') {
+      return signedIn
+        ? Response.json({ status: 'ok' })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    return fetchLandingApp(path);
+  });
+
+  let getElementById!: (key: string) => TestElement | null;
+  const { container } = await mountApp({ location, history: { state: null, replaceState, pushState } }, {
+    locale: 'zh',
+    setup({ doc }) {
+      getElementById = (key) => doc.body.find('*', (el) => el.getAttribute('id') === key) ?? null;
+      Object.assign(doc, { getElementById });
+    },
+  });
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_TIMEOUT_MS + 100); });
+  expect(location.hash).toBe(address);
+  expect(replaceState).not.toHaveBeenCalled();
+  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
+
+  signedIn = true;
+  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+
+  const target = getElementById('settings-pricing');
+  assert(target);
+  expect(target.getAttribute('data-location-highlight')).toBe('true');
+  expect(location.hash).toBe('#/settings/workflow');
+  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
+});

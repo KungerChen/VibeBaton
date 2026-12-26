@@ -227,7 +227,7 @@ function AppContent() {
       setOpenedRun(null);
       return;
     }
-    if (mode === null) return;
+    if (mode === null || authRequired) return;
     const copy = ASSISTANT_STRINGS[locale];
     const { runId } = linkedRun;
     const sourceHint = copy.navigateOtherProject.replace('{project}', () => sourceId);
@@ -259,7 +259,7 @@ function AppContent() {
     }
     void openRunLink();
     return () => { active = false; };
-  }, [client, linkedRun, locale, mode]);
+  }, [client, linkedRun, locale, mode, authRequired]);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -588,7 +588,7 @@ function AppContent() {
   }), [openGlossary]);
 
   useEffect(() => {
-    if (!landingRequested || mode === null || openingRunLink || route.view === 'none') {
+    if (!landingRequested || mode === null || authRequired || openingRunLink || route.view === 'none') {
       runLandingDeadline.current = null;
       return;
     }
@@ -609,7 +609,7 @@ function AppContent() {
       if (window.location.hash === hash) expireLanding(route);
     }, Math.max(0, remainingMs));
     return () => clearTimeout(timer);
-  }, [route, landingRequested, mode, openingRunLink, inLab, runStageReady]);
+  }, [route, landingRequested, mode, authRequired, openingRunLink, inLab, runStageReady]);
 
   async function markBriefingRead(runId?: string) {
     try {

@@ -330,4 +330,162 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
     expect(markup).toContain(MESSAGES.en.lab.reviewSeparation.notEvaluated);
     expect(markup).not.toContain(MESSAGES.en.lab.reviewSeparation.upstreamWriters);
   });
+
+  test('ignores stale doctor resolve after node config changes while applying fresh probe', async () => {
+    let resolveFirst!: (value: { provider: string; ok: boolean; detail: string; install_hint: string; latency_ms: number }) => void;
+    let resolveSecond!: (value: { provider: string; ok: boolean; detail: string; install_hint: string; latency_ms: number }) => void;
+    const client = new BatonApiClient();
+    const doctorSpy = vi.spyOn(client, 'doctorRole')
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    const onDoctorResult = vi.fn();
+
+    const nodeA: WorkflowNode = {
+      id: 'worker_1',
+      type: 'worker_node',
+      label: 'Worker',
+      role: 'bulk_worker',
+      position: { x: 0, y: 0 },
+      config: { provider: 'claude_sub', model: 'sonnet@low' },
+    };
+    const nodeB: WorkflowNode = {
+      ...nodeA,
+      config: { provider: 'codex_cli', model: 'gpt-5@high' },
+    };
+
+    const { container, render } = await mount(createElement(I18nProvider, {
+      children: createElement(NodeEditor, {
+        node: nodeA,
+        mode: 'local',
+        client,
+        providerListId: 'providers',
+        onUpdateNode: () => {},
+        onToast: () => {},
+        onDoctorResult,
+      }),
+    }));
+
+    const doctorBtn = container.find('button', (el) => el.textContent.includes(MESSAGES.en.nodeReadiness.doctorButton));
+    expect(doctorBtn).toBeDefined();
+    await click(doctorBtn!);
+    expect(doctorSpy).toHaveBeenCalledTimes(1);
+
+    await render(createElement(I18nProvider, {
+      children: createElement(NodeEditor, {
+        node: nodeB,
+        mode: 'local',
+        client,
+        providerListId: 'providers',
+        onUpdateNode: () => {},
+        onToast: () => {},
+        onDoctorResult,
+      }),
+    }));
+
+    await act(async () => {
+      resolveFirst({ provider: 'claude_sub', ok: true, detail: 'Stale config A', install_hint: '', latency_ms: 99 });
+      await Promise.resolve();
+    });
+
+    expect(onDoctorResult).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Stale config A');
+    expect(container.textContent).not.toContain('99 ms');
+
+    const freshBtn = container.find('button', (el) => el.textContent.includes(MESSAGES.en.nodeReadiness.doctorButton));
+    await click(freshBtn!);
+    expect(doctorSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond({ provider: 'codex_cli', ok: true, detail: 'Fresh config B', install_hint: '', latency_ms: 15 });
+      await Promise.resolve();
+    });
+
+    expect(onDoctorResult).toHaveBeenCalledTimes(1);
+    expect(onDoctorResult).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'codex_cli', detail: 'Fresh config B' }),
+      expect.any(Number),
+      undefined,
+    );
+    expect(container.textContent).toContain('Fresh config B');
+    expect(container.textContent).toContain('15 ms');
+  });
+
+  test('ignores stale doctor reject and timeout after node config changes', async () => {
+    vi.useFakeTimers();
+    let rejectFirst!: (reason?: unknown) => void;
+    const client = new BatonApiClient();
+    vi.spyOn(client, 'doctorRole')
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const onDoctorResult = vi.fn();
+
+    const nodeA: WorkflowNode = {
+      id: 'worker_1',
+      type: 'worker_node',
+      label: 'Worker',
+      role: 'bulk_worker',
+      position: { x: 0, y: 0 },
+      config: { provider: 'claude_sub', model: 'sonnet@low' },
+    };
+    const nodeB: WorkflowNode = {
+      ...nodeA,
+      config: { provider: 'codex_cli', model: 'gpt-5@high' },
+    };
+    const nodeC: WorkflowNode = {
+      ...nodeA,
+      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max' },
+    };
+
+    const { container, render } = await mount(createElement(I18nProvider, {
+      children: createElement(NodeEditor, {
+        node: nodeA,
+        mode: 'local',
+        client,
+        providerListId: 'providers',
+        onUpdateNode: () => {},
+        onToast: () => {},
+        onDoctorResult,
+      }),
+    }));
+
+    const doctorBtn = () => container.find('button', (el) => el.textContent.includes(MESSAGES.en.nodeReadiness.doctorButton))!;
+
+    await click(doctorBtn());
+    await render(createElement(I18nProvider, {
+      children: createElement(NodeEditor, {
+        node: nodeB,
+        mode: 'local',
+        client,
+        providerListId: 'providers',
+        onUpdateNode: () => {},
+        onToast: () => {},
+        onDoctorResult,
+      }),
+    }));
+
+    await act(async () => {
+      rejectFirst(new Error('Stale network boom'));
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Stale network boom');
+
+    await click(doctorBtn());
+    await render(createElement(I18nProvider, {
+      children: createElement(NodeEditor, {
+        node: nodeC,
+        mode: 'local',
+        client,
+        providerListId: 'providers',
+        onUpdateNode: () => {},
+        onToast: () => {},
+        onDoctorResult,
+      }),
+    }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(container.textContent).not.toContain(MESSAGES.en.nodeReadiness.doctorTimeout);
+    expect(onDoctorResult).not.toHaveBeenCalled();
+  });
 });

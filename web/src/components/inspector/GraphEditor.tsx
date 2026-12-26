@@ -1,5 +1,5 @@
 import { LoaderCircle } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { BatonApiClient, GraphValidateReviewSeparation } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -100,19 +100,26 @@ function DoctorControl({ mode, client, request, onDoctorResult }: Pick<NodeDocto
 }) {
   const { messages: { nodeReadiness } } = useI18n();
   const [feedback, setFeedback] = useState<DoctorFeedback | null>(null);
+  const requestSeqRef = useRef(0);
   const pending = feedback?.state === 'pending';
   const result = feedback?.state === 'result' ? feedback.result : null;
   const visibleInstallHint = result ? formatDoctorInstallHint(result, nodeReadiness.dshInstallHint) : '';
 
   useEffect(() => {
+    requestSeqRef.current += 1;
     setFeedback(null);
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [client, request.provider, request.role, request.model]);
 
   async function runDoctor() {
+    const requestSeq = ++requestSeqRef.current;
     const sequence = ++doctorSequence;
     setFeedback({ state: 'pending' });
     try {
       const result = await probeDoctorRole(client, request);
+      if (requestSeqRef.current !== requestSeq) return;
       if (!result) {
         setFeedback({ state: 'timeout' });
         return;
@@ -122,6 +129,7 @@ function DoctorControl({ mode, client, request, onDoctorResult }: Pick<NodeDocto
       if (provider) onDoctorResult({ ...result, provider }, sequence, usesRoleProvider ? request.role : undefined);
       setFeedback({ state: 'result', result });
     } catch (error) {
+      if (requestSeqRef.current !== requestSeq) return;
       setFeedback({ state: 'error', detail: error instanceof Error ? error.message : String(error) });
     }
   }
