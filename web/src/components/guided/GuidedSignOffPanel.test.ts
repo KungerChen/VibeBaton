@@ -524,6 +524,56 @@ test('asks the model once for text the dictionary cannot translate and shows the
   expect(translationLoader).toHaveBeenCalledTimes(1);
 });
 
+function translated(translations: Record<string, string>): RunTranslationsResponse {
+  return { status: 'complete', translations, model: 'p:m', error: null };
+}
+
+describe('sign-off translations', () => {
+  const english = 'Write the greeting script';
+  const chinese = '为采购部门增加对账记录的筛选入口';
+  const titles = (...texts: string[]) => ({ ...summary,
+    deliverables: texts.map((title, i) => ({ id: 'T' + i, title, status: 'PASSED' })) });
+  const response = (text: string) => translated({ [text]: text === chinese ? 'Filter records' : '编写问候脚本' });
+
+  test.each(['success', 'failure'])('a late %s cannot displace the active language', async result => {
+    const old = deferred<RunTranslationsResponse>();
+    const translationLoader = vi.fn(async (_id, locale) => locale === 'zh' ? old.promise : response(chinese));
+    const rerender = await mount({ locale: 'zh', summary: titles(english, chinese), translationLoader });
+    await rerender({ locale: 'en' });
+    expect(html()).toContain('Filter records');
+    await act(async () => result === 'success' ? old.resolve(response(english)) : old.reject(new Error('late')));
+    expect(html()).toContain('Filter records');
+    await rerender({ locale: 'zh' });
+    expect(html()).toContain(result === 'success' ? '编写问候脚本' : '暂时无法翻译');
+    expect(translationLoader).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(['ready', 'pending'])('returning with a %s translation asks only for added text', async state => {
+    const added = 'Use a different greeting on Fridays';
+    const old = deferred<RunTranslationsResponse>();
+    const translationLoader = vi.fn(async (_id, _locale, texts: string[]) =>
+      texts.includes(added) ? translated({ [added]: '周五换用另一句问候语' })
+        : texts[0] === english ? old.promise : response(chinese));
+    const rerender = await mount({ locale: 'zh', summary: titles(english, chinese), translationLoader });
+    if (state === 'ready') await act(async () => old.resolve(response(english)));
+    await rerender({ locale: 'en' });
+    await rerender({ locale: 'zh', summary: titles(english, chinese, added) });
+    if (state === 'pending') await act(async () => old.resolve(response(english)));
+    expect(translationLoader.mock.calls.map(call => call[2])).toEqual([[english], [chinese], [added]]);
+    expect(html()).toContain('编写问候脚本');
+    expect(html()).toContain('周五换用另一句问候语');
+  });
+
+  test('the same run id and source text from another loader use its own translation', async () => {
+    const old = deferred<RunTranslationsResponse>();
+    const rerender = await mount({ locale: 'zh', summary: titles(english), translationLoader: () => old.promise });
+    await rerender({ translationLoader: async () => translated({ [english]: '当前项目的问候语' }) });
+    await act(async () => old.resolve(response(english)));
+    expect(html()).toContain('当前项目的问候语');
+    expect(html()).not.toContain('编写问候脚本');
+  });
+});
+
 test('asks the model once for plain explanations of the criteria and hands them to the evidence matrix', async () => {
   const criterionText = '`python hello.py` prints the greeting.';
   const translationLoader = vi.fn(async (_runId: string, _locale: string, texts: string[], mode?: 'plain') => ({

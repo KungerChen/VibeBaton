@@ -659,9 +659,12 @@ export function useGuidedSignOffView({
     evidence: Boolean(evidenceLoader),
     evidenceLoading: Boolean(evidenceLoader) && evidenceState?.runId !== runId,
   };
-  const [translationState, setTranslationState] = useState<TranslatedTexts | null>(null);
+  // A slow translation can finish while the reader is viewing a different run or language.
+  const [translationsBySource, setTranslationsBySource] = useState(() => new Map<TranslationLoader, Map<string, TranslatedTexts>>());
   const translationKey = runId + '\u0000' + locale;
-  const translations = translationState?.key === translationKey ? translationState.map : undefined;
+  const translationState = translationLoader && translationsBySource.get(translationLoader)?.get(translationKey);
+  const translations = translationState?.map;
+  const translating = translationState?.status === 'loading';
   const signOffOutcome = buildSignOffOutcome({
     summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale, translations,
   });
@@ -671,26 +674,32 @@ export function useGuidedSignOffView({
       .filter(text => needsTranslation(text, locale) && !translations?.has(text)),
   ])];
   const untranslatedKey = untranslated.join('\u0000');
-  const requestedTranslations = useRef(new Set<string>());
+  const requestedTranslations = useRef(new WeakMap<TranslationLoader, Set<string>>());
   useEffect(() => {
-    if (landingPending || !translationLoader || !untranslated.length) return;
+    // New evidence can arrive before the titles are translated. Ask for the remaining texts afterwards.
+    if (landingPending || !translationLoader || !untranslated.length || translating) return;
     const request = translationKey + '\u0001' + untranslatedKey;
-    if (requestedTranslations.current.has(request)) return;
-    requestedTranslations.current.add(request);
-    const key = translationKey;
-    setTranslationState(previous => ({ key, status: 'loading', map: previous?.key === key ? previous.map : new Map() }));
+    const requested = requestedTranslations.current.get(translationLoader) ?? new Set<string>();
+    if (requested.has(request)) return;
+    requested.add(request);
+    requestedTranslations.current.set(translationLoader, requested);
+    const update = (status: TranslatedTexts['status'], texts: Record<string, string> = {}) =>
+      setTranslationsBySource(previous => {
+        const entries = new Map(previous.get(translationLoader));
+        const map = new Map(entries.get(translationKey)?.map);
+        for (const [text, translation] of Object.entries(texts)) map.set(text, translation);
+        entries.set(translationKey, { key: translationKey, status, map });
+        return new Map(previous).set(translationLoader, entries);
+      });
+    update('loading');
     translationLoader(runId, locale, untranslated).then(
-      result => setTranslationState(previous => ({
-        key, status: result.status,
-        map: new Map([...(previous?.key === key ? previous.map : []), ...Object.entries(result.translations)]),
-      })),
-      () => setTranslationState(previous => ({ key, status: 'failed', map: previous?.key === key ? previous.map : new Map() })),
+      result => update(result.status, result.translations),
+      () => update('failed'),
     );
     // `untranslatedKey` stands for the list; a new list for the same run asks only for the new texts.
-  }, [landingPending, translationLoader, translationKey, untranslatedKey]);
-  const translationStatus = translationState?.key === translationKey ? translationState.status : null;
+  }, [landingPending, translationLoader, translationKey, untranslatedKey, translating]);
   const translationNote = !untranslated.length ? null
-    : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
+    : translating ? m3.signOff.outcome.translating(untranslated.length)
       : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
   // Plain-language explanations of the criteria come from the same model, once per run and language.
   const [plainState, setPlainState] = useState<TranslatedTexts | null>(null);
