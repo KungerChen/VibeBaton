@@ -41,6 +41,8 @@ export interface SignoffDiffViewerProps {
   onOpenPath?: (options: { path?: string; reveal?: boolean }) => Promise<unknown>;
   /** An unsaved or suggested note was put on screen by itself, so a folded page section has to open. */
   onEditShown?(): void;
+  /** Incrementing this counter closes any open NoteEditor and discards its local unsaved input state. */
+  discardEpoch?: number;
 }
 
 export interface TaskGroup { taskId: string; title: string; files: RunDiffFile[] }
@@ -204,7 +206,7 @@ function NoteEditor({ copy, title, source, draft, field, full, returnTo, onType,
   );
 }
 
-function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath, onEditShown }: SignoffDiffViewerProps) {
+function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath, onEditShown, discardEpoch }: SignoffDiffViewerProps) {
   const signOffCopy = MESSAGES[locale].guided.signOff;
   const copy = signOffCopy.diff;
   const [view, setView] = useState<ViewMode>('priority');
@@ -262,6 +264,18 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     setOpen(edit.path, true);
     onEditShown?.();
   }, [canAnnotate, notes, annotations.stagedEdits]);
+
+  const lastDiscardEpoch = useRef(discardEpoch ?? 0);
+
+  // Sync with external "discard unsaved edits" actions by closing any open editor and clearing local draft state.
+  useEffect(() => {
+    const current = discardEpoch ?? 0;
+    if (current === lastDiscardEpoch.current) return;
+    lastDiscardEpoch.current = current;
+    anchor.current = null;
+    editorText.current = '';
+    setEditor(null);
+  }, [discardEpoch]);
 
   // Not on mount of the field: it also mounts when its view, its file or the right to annotate comes back.
   useEffect(() => {

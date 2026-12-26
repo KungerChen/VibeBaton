@@ -1127,6 +1127,7 @@ export function useGuidedSignOffView({
   }
 
   const [unsavedEditsBlock, setUnsavedEditsBlock] = useState(false);
+  const [discardEpoch, setDiscardEpoch] = useState(0);
 
   async function requestRevision() {
     const requested = note.trim();
@@ -1388,6 +1389,7 @@ export function useGuidedSignOffView({
             {diff && diffLoader ? (
               <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}
                 annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath}
+                discardEpoch={discardEpoch}
                 onEditShown={() => { if (filesRef.current) filesRef.current.open = true; }} />
             ) : summary.changedFiles.length > 0 ? (
               <ul className="guided-sign-off__file-list">
@@ -1622,7 +1624,7 @@ export function useGuidedSignOffView({
             <div
               className="guided-sign-off__revise"
               onKeyDown={(event) => {
-                if (event.key === 'Escape') {
+                if (event.key === 'Escape' && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
                   event.preventDefault();
                   closeRevise();
                 }
@@ -1653,6 +1655,7 @@ export function useGuidedSignOffView({
                   </span>
                   <Button variant="ghost" size="xs" data-action="discard-unsaved-edits" onClick={() => {
                     annotations.clearEdits();
+                    setDiscardEpoch((epoch) => epoch + 1);
                     setUnsavedEditsBlock(false);
                   }}>
                     {locale === 'zh' ? '放弃未保存草稿' : 'Discard unsaved edits'}

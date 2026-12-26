@@ -4,28 +4,39 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from './strings';
 import { PANEL_COPY } from './panelCopy';
 
-export function SuggestionChips({ label, suggestions, onPick, disabled, animated, limit = 3 }: {
+/** A suggestion is the text to send, or a short label paired with the full text it puts in the composer. */
+export function SuggestionChips({ label, suggestions, onPick, disabled, animated }: {
   label: string;
-  suggestions: readonly string[];
+  suggestions: readonly (string | readonly [label: string, text: string])[];
   onPick(text: string): void;
   disabled: boolean;
   animated?: boolean;
-  limit?: number;
 }) {
   if (!suggestions.length) return null;
   return (
     <div className="assistant-suggestions" role="group" aria-label={label} data-animated={animated || undefined}>
-      {suggestions.slice(0, limit).map((text, index) => (
-        <button key={`${index}-${text}`} type="button" className="assistant-suggestion" title={animated ? text : undefined} disabled={disabled} onClick={() => onPick(text)}>
-          <span aria-hidden="true">↳</span> {text}
-        </button>
-      ))}
+      {suggestions.slice(0, 3).map((suggestion, index) => {
+        const [name, text] = typeof suggestion === 'string' ? [suggestion, suggestion] : suggestion;
+        return (
+          <button key={`${index}-${text}`} type="button" className="assistant-suggestion" title={animated || name !== text ? text : undefined} disabled={disabled} onClick={() => onPick(text)}>
+            <span aria-hidden="true">↳</span> {name}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 const TRACK = 'M10 86 L44 86 C84 86 90 62 130 62 C170 62 176 86 216 86 L250 86';
 const STEPS = [[111, 121, 'a'], [125, 135, 'b'], [139, 149, 'c']] as const;
+
+type PromptGroup = keyof typeof PANEL_COPY.en.projectPrompts;
+const PROMPT_GROUPS: Record<string, PromptGroup> = {
+  PENDING: 'active', PLANNING: 'active', RUNNING: 'active',
+  WAITING_HUMAN: 'waiting',
+  PAUSED: 'stopped', FAILED: 'stopped', HALTED: 'stopped',
+  READY_FOR_FINAL_GATE: 'review', COMPLETED: 'finished',
+};
 
 function runHint(snapshot: LiveRunSnapshot | null | undefined, run: string | null | undefined, locale: Locale) {
   const row = snapshot?.run;
@@ -42,8 +53,7 @@ function runHint(snapshot: LiveRunSnapshot | null | undefined, run: string | nul
   const age = seconds == null ? null : seconds >= 86400 ? relative.format(-Math.floor(seconds / 86400), 'day')
     : seconds >= 3600 ? relative.format(-Math.floor(seconds / 3600), 'hour')
     : seconds >= 60 ? relative.format(-Math.floor(seconds / 60), 'minute') : relative.format(0, 'second');
-  return { summary: [run, status, age].filter(Boolean).join(' · '), rejected,
-    takeover: ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED'].includes(row.status) };
+  return { summary: [run, status, age].filter(Boolean).join(' · '), rejected, group: PROMPT_GROUPS[row.status] };
 }
 
 export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot, onPick, disabled }: {
@@ -64,11 +74,9 @@ export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot
   const displaySummary = !temporary && run && run.length > 16 && run.startsWith('run-')
     ? 'run-' + run.slice(-6) + summary.slice(run.length)
     : summary;
-  const projectQuestions = [...copy.projectQuestions, copy.conventionsRecipe];
-  const questions = temporary ? copy.temporaryQuestions : hint?.rejected
-    ? [locale === 'zh' ? hint.rejected + ' 为何被退回' : 'Why was ' + hint.rejected + ' returned?', ...projectQuestions.slice(1)]
-    : projectQuestions;
-  const runRecipes = hint?.takeover ? [copy.takeoverRecipe, ...copy.runRecipes] : copy.runRecipes;
+  const prompts = copy.projectPrompts[hint?.group ?? 'idle'];
+  const questions = temporary ? copy.temporaryQuestions
+    : hint?.rejected ? [copy.returnedPrompt(hint.rejected), ...prompts.slice(1)] : prompts;
 
   return (
     <li className="assistant-panel__empty">
@@ -111,12 +119,8 @@ export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot
           <h3>{temporary ? mode.labels.temporary : copy.projectHeading}</h3>
           {summary && <p title={summary}>{displaySummary}</p>}
         </div>
-        <SuggestionChips label={copy.quickPrompts} suggestions={questions} limit={4}
+        <SuggestionChips label={copy.quickPrompts} suggestions={questions}
           disabled={disabled} onPick={onPick} />
-        {!temporary && run && (
-          <SuggestionChips label={copy.runRecipesLabel} suggestions={runRecipes} limit={4}
-            disabled={disabled} onPick={onPick} />
-        )}
       </section>
     </li>
   );

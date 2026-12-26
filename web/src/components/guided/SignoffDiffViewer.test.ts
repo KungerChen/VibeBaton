@@ -936,6 +936,23 @@ describe('unsaved edits', () => {
     expect(typed(view)).toBe('Half written');
     expect(view.button('save').hasAttribute('disabled')).toBe(true);
   });
+
+  test('incrementing discardEpoch closes the open NoteEditor and clears its selection', async () => {
+    const view = await mountDiffViewer({ discardEpoch: 0 }, memoryStorage());
+    await view.write('src/core.py', 'new', 12, 'Unsaved note');
+    expect(view.hasField()).toBe(true);
+    expect(controller.latestEdit()?.text).toBe('Unsaved note');
+
+    controller.clearEdits();
+    await view.rerender({ discardEpoch: 1 });
+    expect(view.hasField()).toBe(false);
+    expect(controller.latestEdit()).toBeNull();
+    expect(view.all((el) => el.attributes['data-selected'] === 'true')).toHaveLength(0);
+
+    await view.click(view.lineButton('src/core.py', 'new', 12));
+    expect(view.hasField()).toBe(true);
+    expect(typed(view)).toBe('');
+  });
 });
 
 describe('copy', () => {

@@ -122,7 +122,9 @@ from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
 from .model_speed import split_speed
 from .notifier import AttentionEvent, AttentionNotifier, workspace_key
-from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
+from .report import (
+    compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals, run_elapsed_sec,
+)
 from .unattended import PreviewChanged
 from .rfc_checker import (
     REVISED_BLUEPRINT, check_rfc_readiness, extract_verification_commands, generate_structured_rfc, line_notes,
@@ -6202,11 +6204,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         workspace = str(repo_path.resolve())
         with _BRIEFING_CURSORS_LOCK:
             cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
+        inbox = derive_inbox(store)
         self._send_json(200, {
             "workspace": {"path": str(repo_path), "generation": generation},
             "workspace_key": workspace_key(repo_path),
-            "inbox": derive_inbox(store),
-            "briefing": derive_briefing(store, cursors.get(workspace)),
+            "inbox": inbox,
+            "briefing": derive_briefing(store, cursors.get(workspace), inbox=inbox),
         })
 
     def _get_briefing(self) -> None:
@@ -6290,9 +6293,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             rid = str(run["id"])
             milestones = store.get_milestones(rid)
             tasks = store.get_tasks(rid)
-            telemetry = compute_run_telemetry(
-                store, rid, run=run, milestones=milestones, tasks=tasks, events=store.get_events(rid, limit=-1),
-            )
             items.append(
                 {
                     "id": rid,
@@ -6307,7 +6307,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "base_ref": run.get("base_ref"),
                     "start_sha": run.get("start_sha"),
                     "result_sha": run.get("result_sha"),
-                    "elapsed_sec": telemetry["elapsed_sec"],
+                    "elapsed_sec": run_elapsed_sec(store, run),
                     "passed_tasks": sum(1 for t in tasks if t["status"] == "PASSED"),
                     "total_tasks": len(tasks),
                     "passed_milestones": sum(1 for m in milestones if m["status"] == "PASSED"),
