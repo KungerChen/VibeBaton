@@ -8552,3 +8552,14 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`195030a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,078 passed, 0 failed, 7 skipped**（342.9s），回执 `195030a88007-4fdd74b716b4`，`report.json` SHA256 `49e4ecad4c3617da1d077b08433dd45af42fec96bccfd083669140249dc5072b`。
   - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-124300-audit-wave8-security-engine-gates-and-full-regression
+
+- 2026-12-26 12:43 UTC。第八波三路深水区对抗审查（前端深层运行时 C 路确认 0 个高价值缺陷），在远端安全与引擎/门禁/Git 并发方向确认并修复 6 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `d08f78c0`（`web_server.py` 仅净增 +10 行）：三处远端安全加固——`/api/runs/stream` 每次唤醒前通过 `_stream_access_revoked()` 重检会话吊销/过期、明文 LAN 开关及反代关闭远端状态并立即断流；`_transport_allowed()` 移除对客户端可控 `Host` 头的 Tailscale 信任，封堵明文 LAN 伪造 `Host: *.ts.net`/`100.64.x.x` 绕过；`_effective_client_ip()` 改取多头拼接后最右端合法 IP，封堵本地反代场景轮换 XFF 绕过配对限速（3 模块 148 项通过）。
+  - `9528c284`：`gates.py` `_drain_gate_stream` 改用有界 `deque` 保留尾部 `MAX_CAPTURE_BYTES` 并剥离截断边界的 UTF-8 前导续字节，防止超长输出截断 `VB-REGRESSION <sha256>` 误拒里程碑全量回归并保留尾部错误摘要（8 模块含 Windows 补验共 105 项通过）。
+  - `d806945a`：`engine.py` `_merge_with_conflict_resolution` 与 `git_ops.py` `merge_branch_with_resolver` 接入线程安全取消信号与在途协程跟踪，暂停/取消时立即向冲突解决与门禁协程注入 `CancelledError` 并等清理完成后中止合并，阻止长期占锁卡死与越权推进目标分支（7 模块 66 项通过）。
+  - `5e6798ea`：`engine_review.py` 按三类分支生命周期（合入落库后清理、持久化引用中保留、无引用失败时回收）清理 `refs/heads/baton/recheck/<sha>` 临时分支，保持 `engine_review.py` 在 1,499 行上限内（34 个 `test_repair*` 模块 745 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`5e6798ea`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows，含 Windows `test_gates` 15 项与 `test_conflict_resolver_engine` 7 项），**5,089 passed, 0 failed, 7 skipped**（342.9s），回执 `5e6798ead8b2-e1afa10b8a34`，`report.json` SHA256 `6bc20df479bdc79813aee3d66b4646239f6d48bf4e901ef1eacc3330aa2968e6`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
