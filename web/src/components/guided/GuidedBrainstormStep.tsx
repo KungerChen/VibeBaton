@@ -820,6 +820,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: paste or directly edit the RFC markdown, including when revising a stopped run.
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
+  const [clearedPasteParent, setClearedPasteParent] = useState<string | null>(null);
   const started = messages.length > 0 || pendingText !== null;
   const pasting = entry === 'paste';
   const showPasteEditor = pasting || !started;
@@ -999,9 +1000,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const carryInWorkspace = active && sessionReady && sessionRestored ? guidedSession.workspace : undefined;
   useEffect(() => carryInWorkspace && subscribeBlueprintCarryIn(carryInWorkspace, receiveCarryIn), [carryInWorkspace]);
 
+  // An empty saved paste is also an edit. Older sessions can lack this field entirely.
+  const hasSavedPaste = (session?.brainstorm.guided_entry === 'paste' && typeof session.brainstorm.guided_pasted_rfc === 'string')
+    || (clearedPasteParent !== null && clearedPasteParent === session?.active_run_id);
   // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
   useEffect(() => {
-    if (!sessionReady || !session?.active_run_id || !hasReplanParent(session)) return undefined;
+    if (!sessionReady || hasSavedPaste || !session?.active_run_id || !hasReplanParent(session)) return undefined;
     if (session.brainstorm.guided_draft_parent_run_id === session.active_run_id) return undefined; // includes Start Over
     if (session.brainstorm.latest_rfc_draft.trim() || rfc.markdown.trim() || typeof services.getRunRfc !== 'function') return undefined;
     let active = true;
@@ -1017,7 +1021,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       void guidedSession.flush().catch(() => {});
     }).catch(() => {});
     return () => { active = false; };
-  }, [sessionReady, session?.active_run_id, session?.brainstorm.latest_rfc_draft, session?.brainstorm.guided_draft_parent_run_id,
+  }, [sessionReady, hasSavedPaste, session?.active_run_id, session?.brainstorm.latest_rfc_draft, session?.brainstorm.guided_draft_parent_run_id,
     rfc.markdown, messages.length, services]);
 
   useEffect(() => {
@@ -1314,7 +1318,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (!selected.retryError) {
       setRevisionPending(false);
       revisionPrior.current = '';
-      if (session?.active_run_id && selected.turn.rfc_markdown.trim()) rfc.edit(selected.turn.rfc_markdown);
+      if (session?.active_run_id && selected.turn.rfc_markdown.trim()) {
+        setClearedPasteParent(null);
+        rfc.edit(selected.turn.rfc_markdown);
+      }
       if (result.turn.recommendation) {
         setRecommendation(result.turn.recommendation);
         adoptRecommendation(result.turn.recommendation);
@@ -1397,7 +1404,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function changeEntry(next: 'chat' | 'paste') {
-    if (next === 'paste' && !rfc.markdown.trim()) {
+    if (next === 'paste' && !rfc.markdown.trim() && !hasSavedPaste) {
       const seed = turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
       if (seed.trim()) {
         rfc.edit(seed);
@@ -1411,7 +1418,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (next === 'chat' && rfc.markdown.trim() && hasReplanParent(session)) {
       revisionPrior.current = rfc.markdown;
     }
-    if (next === 'chat') setRequestedPasteReview(null);
+    if (next === 'chat') {
+      setRequestedPasteReview(null);
+      setClearedPasteParent(revisingParent && hasSavedPaste && !rfc.markdown.trim() ? session?.active_run_id ?? null : null);
+    }
     setEntry(next);
     closeConfirmation();
     setRecommendError(null);
@@ -1623,6 +1633,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     appliedLabTokenRef.current = null;
     setLabLineupApplied(null);
     rfc.edit('');
+    setClearedPasteParent(null);
     setPasted(null);
     setRequestedPasteReview(null);
     setRecommendError(null);

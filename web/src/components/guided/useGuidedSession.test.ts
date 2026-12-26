@@ -150,6 +150,25 @@ describe('useGuidedSession', () => {
     } else expect(preserve).toHaveBeenCalledExactlyOnceWith(workspace, edits);
   });
 
+  test.each(['reply', 'snapshot'])('preserves only manual RFC edits around an automatic %s', async source => {
+    const workspace = { path: '/repo', generation: 7 };
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...initialSession(), workspace }),
+      saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
+    const preserve = vi.fn();
+    const hook = await mountSession(api, false, preserve);
+    const generated = { brainstorm: { guided_pasted_rfc: '# Generated', ...(source === 'reply'
+      ? { guided_turn_snapshot: '{}', selected_l0_model: 'codex:old' } : { latest_rfc_draft: '# Generated' }) } };
+    const manual = { brainstorm: { guided_pasted_rfc: '', selected_l0_model: null } };
+    for (const writes of [[generated], [manual, generated], [generated, manual]]) {
+      act(() => { for (const patch of writes) state.save(patch); });
+      await hook.rerender({ ...api });
+      if (writes.length === 1) expect.soft(preserve).not.toHaveBeenCalled();
+      else expect.soft(preserve).toHaveBeenCalledExactlyOnceWith(workspace, manual.brainstorm);
+      preserve.mockClear();
+    }
+    expect(api.saveGuidedSession).not.toHaveBeenCalled();
+  });
+
   test('preserves map clear followed by additions as two ordered writes', async () => {
     const loaded = initialSession();
     const cleared = { ...loaded, workflow: { ...loaded.workflow, lineup: { roles: {}, model_overrides: {} } } };

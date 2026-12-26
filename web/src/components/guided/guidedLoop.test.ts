@@ -658,6 +658,51 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(edit ?? 'Unsent notes');
   });
 
+  test.each(['reply', 'parent', 'restored clear', 'manual clear', 'new edit'])(
+    'an automatic replan RFC respects unsaved paste edits (%s)', async mode => {
+      const saved = mode === 'reply' ? blueprintSession() : session('blueprint');
+      const workspace = { path: '/repo', generation: 1 };
+      saved.active_run_id = 'run-1';
+      saved.brainstorm.replan_contexts = { 'run-1': JSON.stringify({ ok: true, status: 'SUPERSEDED',
+        run_id: 'run-1', failed_tasks: [], last_errors: {}, current_sha: shaB, run_summary: '' }) };
+      if (mode !== 'reply') Object.assign(saved.brainstorm, { latest_rfc_draft: '', has_online_draft: false,
+        guided_entry: 'paste', ...(mode === 'restored clear' && { guided_pasted_rfc: '# Previous' }) });
+      const unsaved = mode === 'restored clear' ? '' : '# Unsent notes';
+      server = fakeServer(saved);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+      let finish!: () => void;
+      server.client.getRunRfc = vi.fn<BatonApiClient['getRunRfc']>(async run_id => {
+        await new Promise<void>(resolve => { finish = resolve; });
+        return { run_id, rfc: { text: '# Parent', bytes: 8, truncated: false } };
+      });
+      const restore = await mountWithDraft(new Map([[workspace.path, { guided_pasted_rfc: unsaved }]]));
+      const markdown = () => propsOf(byClass('rfc-step__markdown')).value;
+      if (mode === 'new edit' || mode === 'manual clear') {
+        const value = mode === 'new edit' ? '# New' : '';
+        await editBlueprint('# Initial', 'rfc-step__markdown');
+        await editBlueprint(value, 'rfc-step__markdown');
+        await act(async () => finish());
+        expect(server.client.getRunRfc).toHaveBeenCalledOnce();
+        expect(container.textContent).not.toContain(restore);
+        expect(markdown()).toBe(value);
+        return;
+      }
+      if (mode === 'reply') await submitBlueprintMessage('Improve it');
+      if (mode === 'parent') await act(async () => finish());
+      if (mode !== 'restored clear') expect(server.saved().brainstorm.guided_pasted_rfc)
+        .toBe(mode === 'reply' ? '# Revised blueprint' : '# Parent');
+      await click(button(restore));
+      if (mode === 'restored clear') expect(server.client.getRunRfc).not.toHaveBeenCalled();
+      if (mode === 'reply') await click(byClass('guided-brainstorm__entry-switch'));
+      expect(markdown()).toBe(unsaved);
+      if (mode === 'reply') {
+        await editBlueprint('', 'rfc-step__markdown');
+        await click(byClass('guided-brainstorm__entry-switch'));
+        await click(byClass('guided-brainstorm__entry-switch'));
+        expect(markdown()).toBe('');
+      }
+    });
+
   test.each(['before', 'after'])('returning from history %s a reply keeps the next blueprint draft', async (when) => {
     const saved = blueprintSession();
     saved.brainstorm.selected_l0_model = 'codex:preferred@high';

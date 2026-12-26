@@ -16,12 +16,22 @@ function editedModelChoice(edit: GuidedSessionPatch['brainstorm']) {
   return edit?.guided_turn_snapshot === undefined ? edit?.selected_l0_model : undefined;
 }
 
+// A reply or a parent snapshot copies the RFC into the editor without a paste event.
+function hasRfcMetadata(edit: GuidedSessionPatch['brainstorm']) {
+  return edit?.guided_turn_snapshot !== undefined || edit?.latest_rfc_draft !== undefined;
+}
+
+function mixesDraftSources(metadata: GuidedSessionPatch['brainstorm'], edit: GuidedSessionPatch['brainstorm']) {
+  return (metadata?.guided_turn_snapshot !== undefined && editedModelChoice(edit) !== undefined)
+    || (hasRfcMetadata(metadata) && !hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string');
+}
+
 export function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
   const draft: BlueprintDraft = {};
   for (const patch of patches) {
     const edit = patch?.brainstorm;
     if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
-    if (typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
+    if (!hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
     if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
     const model = editedModelChoice(edit);
     if (model !== undefined) draft.selected_l0_model = model;
@@ -83,9 +93,9 @@ function enqueue(queue: GuidedSessionPatch[], patch: GuidedSessionPatch): void {
   // Clearing a map and adding entries requires two writes: a nonempty map merges on the server.
   const needsSeparateWrite = before?.some((map, index) => map !== undefined && Object.keys(map).length === 0
     && after[index] !== undefined && Object.keys(after[index]!).length > 0);
-  // Keep a failed reply distinguishable from a later explicit choice during draft recovery.
-  const choiceAfterReply = previous?.brainstorm?.guided_turn_snapshot !== undefined && editedModelChoice(patch.brainstorm) !== undefined;
-  if (!previous || needsSeparateWrite || choiceAfterReply) queue.push(structuredClone(patch));
+  // Coalescing these writes would lose the distinction between a user edit and a copied field.
+  const mixed = mixesDraftSources(previous?.brainstorm, patch.brainstorm) || mixesDraftSources(patch.brainstorm, previous?.brainstorm);
+  if (!previous || needsSeparateWrite || mixed) queue.push(structuredClone(patch));
   else queue[queue.length - 1] = mergeObjects(previous, patch, '', true) as GuidedSessionPatch;
 }
 
