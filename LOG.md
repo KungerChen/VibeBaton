@@ -8220,3 +8220,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 两边分别新增 WIN-016。主线保留前端依赖升级条目，审查分支的 Git 管道条目改用 WIN-017。原日志 20261226-0542 时段的 WIN-016 指改号前的 Git 条目。正文合并后运行 search_lessons.py --build 和 --check，94 条通过并按新旧编号回读。未手改索引。
 - 独立 web/node_modules 离线安装 176 个依赖。27-ui-ts.txt 与 27-ui-build.txt 通过。首轮 27-ui-targeted.txt 和 27-ui-targeted-identity.txt 各 357 项通过、1 项失败，归档用例沿用老接口，组合执行还继承了前一用例的项目标识。单例通过后固定测试来源，补查两条归档及其撤销、失败重试均绑定源工作区。27-ui-archive-workspace.txt 18 项通过。相对 05f3d6cf 的暂存差异检查通过，相对 86ee62cf 报告主线已含的 ProjectDefaultsModal.test.ts 行尾空白，文件与 05f3d6cf 完全相同，保留原状。
 - 正在复验组合后的浏览器行为、体量和完整回归，尚未提交至主线、推送或部署。
+
+## 20261226-071455-audit-integration
+
+- 2026-12-26 07:14 UTC。持续审查授权，codex/audit-1226-ui。证据根目录 D:\Projects\VibeBaton-audit-evidence-1226，Python 回执在公共 Git 目录 vibebaton-regression/wsl-runs 下。以下均为隔离验证。
+- f0b5a64a 的 27-precheck 与 27-standalone 通过。统一入口 --standalone 共 341 模块，WSL2 337、Windows 16，4,959 通过、7 跳过，涉及实际运行库、工具数据和 Docker。回执 f0b5a64a6583-c57bd750d223/report.json，SHA256 72ec4a8e0fb999f8448a1f76c85e6af20077ee400a7e077448da313aa9f98293。27-frontend 全部 249 文件、4,151 项通过，BatonEdge 保留 animateMotion 大小写警告。27-verify-ts 与 27-ui-build 通过。27-size 首包 gzip 503,389 字节，生产与测试合计 +1,739 行，零增量预算未通过。本次基线未覆盖以下新提交。
+- c910934e 修复项目切换后撤销原项目归档返回 409 时仍让用户重试的问题。28-archive-switch 红 1 项，绿 40 项。浏览器初次点击被遮挡，改为定位收件箱对应按钮。browser/undo-27-switch 复现英文和无效重试，undo-28zh、undo-28en 验证中英文均指引返回原项目，两边同名运行仍归档。undo-28-normal 验证当前项目能撤销，另一项目不受影响。
+- eb0ed3ea 修复暂停后归档、恢复累计多算时间。保存变更前时间，只在尾部归档事件能对上当前时间时回溯。旧事件缺少原时间时只能依据可见业务事件估计。timeline/archive-clock-before、after 复现 3,660 秒和 86,460 秒，修后均为 60 秒。archive-tests、archive-gate、archive-live、archive-ui 覆盖两轮归档、旧事件、继续运行及时间线，前端相关 87 项通过。
+- 28-archive-http-acad4ef9.txt 记录跨模块验证，WSL2 4 模块、Windows 1 模块，141 通过、1 跳过（隔离工作树无真实运行库）。可逐项按提交回退。已自测，待用户验收。无真实模型调用、启动任务、主线合入或部署。
+
+## 20261226-071507-audit-drafts-signals
+
+- 2026-12-26 07:15 UTC。继续在 codex/audit-1226-ui 审查，证据根目录同 20261226-071455-audit-integration。各项按下列独立提交回退。
+- 911b0e36、acad4ef9 在浏览历史时保留正在等回复的蓝图，隐藏期间推迟重载模型。drafts/histChatProof 和 histAlt 复现输入丢失或重复请求，histFinal、visibleVersions 共 16 项通过。28-ui-acad4ef9 首轮 214 通过、1 项仍匹配旧的挂载条件。b4db3769 改为同时检查保留条件与隐藏属性，28-ui-inventory 全部 215 项通过。browser/hist-28a 和 hist-28-early 复验回复前后返回、刷新和焦点，均只有一个编辑器，无实际发车。drop-28merged 复验拖放。
+- c655f4b5 让未存字段随 App 保留，按工作区与客户端区分，后续编辑或清空仅替换对应字段。drafts/appResizeProof 与浏览器分别复现排队、保存返回 503 时缩放后失去恢复入口。初次验图脚本固定宽度，改为校验实际视口。browser/resize-29-red-pending、resize-29-red-fail 旧版失败，resize-29-pending、resize-29-fail 新版按 1280→470→1280 切换，均未自动回写，手动恢复后刷新仍在。发送在途时切换移动页的重复发送另案继续查。
+- d09a65ef、2bb1bf0f 按项目、运行和当前版本约束战报加载、切换语言与复制回执。缺少剪贴板时显示原文，取消旧加载后不再卡住。timeline/report-interactions、report-locale、report-copy、report-lang-races、report-race-tests 记录前后对照，末轮 265 项通过。82c93930 修复配对链接复制失败仍显示成功及上一条延迟回执污染新条目。28-clipboard-red 和 late-red 各失败 1 项，green 10 项通过，共享准备逻辑后 shared 81 项通过。使用模拟接口，不涉及实际配对。
+- 402fba59、082b8527 让按量 HTTP 和 CLI 仅使用服务诊断识别额度与恢复时间。复现普通输出、用量数值误触发限额或误切备用。WSL2 回执分别从 7f5ef5f1a893-b25f02a618b0 到 e7adc63ae3a4-d5f41a5d812d（14 通过），从 b236892b20dc-ed119dcb9490 到 9ba2c6942a4e-510f4421d1eb（18 通过）。scheduler/http_panel_false_quota_after、http_metered_signal_matrix、cli_secondary_* 使用本地合成输入与假进程，4,374 个旧策略对照一致。
+- 082b8527 上 29-cli 五模块 113 项通过，29-ui 六文件 144 项通过，29-ts 和 29-build 通过。29-size 对照 05f3d6cf，首包 gzip 503,792 字节，生产 +452、测试 +1,685，合计 +2,137 行，仍超预算。后续继续核对复用空间和相关问题。已自测，待用户验收，未推送或部署。
