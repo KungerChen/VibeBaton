@@ -144,6 +144,22 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertIsNone(body["session"]["active_run_id"])
         self.assertIsNotNone(self.store.get_run(run_id))
 
+    def test_stale_blueprint_cannot_use_another_workspace_or_remember_its_team(self) -> None:
+        source = self._get("/api/guided/session")[1]["workspace"]
+        other = self.repo / "other"
+        other.mkdir()
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(other)})[0], 200)
+        with patch.object(web_server.rfc_format, "format_rfc", return_value={}) as fmt, \
+                patch.object(brainstorm, "propose_criterion_bindings", return_value={}) as bindings:
+            for route, payload in (("guided/recommend", {"rfc_markdown": self.RFC}),
+                                   ("guided/propose-bindings", {"rfc_markdown": self.RFC}),
+                                   ("rfc/format", {"markdown": self.RFC}), ("lineup-profiles/last-used", self.lineup())):
+                with self.subTest(route=route):
+                    status, body = self._post("/api/" + route, {**payload, "expected_workspace": source})
+                    self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+            fmt.assert_not_called()
+            bindings.assert_not_called()
+
     def test_panel_missing_synthesizer_credentials_creates_nothing(self) -> None:
         # A panel the user wrote is used as written, so its unready synthesizer still refuses the launch.
         # (The shipped members are no longer used as written; see the next test.)

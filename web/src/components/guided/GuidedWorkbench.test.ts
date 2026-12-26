@@ -467,6 +467,7 @@ describe('GuidedWorkbench live interactions', () => {
     follow = vi.fn();
     resetSpy = vi.fn();
     api = {
+      withRunWorkspace: () => api,
       getGuidedSession: vi.fn(async () => structuredClone(stored)),
       saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
         stored = merge(stored, patch as Record<string, unknown>) as unknown as GuidedSession;

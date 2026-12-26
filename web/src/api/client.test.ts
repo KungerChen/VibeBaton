@@ -870,6 +870,13 @@ test('a client bound to a run workspace tags run writes as well as reads', async
   const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) }).toString();
   const paths = fetchImpl.mock.calls.slice(-2).map(([url]) => String(url));
   expect(paths).toEqual([`/api/runs/run-1/control?${query}`, '/api/runs/run-1/control']);
+  await bound.formatRfc({ markdown: 'draft', model_spec: 'model', locale: 'en' });
+  await bound.recommendBlueprint('draft');
+  await bound.proposeBindings('draft');
+  await bound.saveLastUsedLineup({ roles: {} });
+  for (const [, request] of fetchImpl.mock.calls.slice(-4)) {
+    expect(JSON.parse(String(request?.body)).expected_workspace).toEqual(workspace);
+  }
 });
 
 // Golden example for Studio: load, sync, then save or clear overrides by model ID.

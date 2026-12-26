@@ -2261,7 +2261,7 @@ export class BatonApiClient {
     return this.desktopExchangeFailed;
   }
 
-  /** Bind run requests and their Sign-Off workspace actions to a verified project. */
+  /** Bind Blueprint, run and Sign-Off requests to a verified project. */
   withRunWorkspace(workspace: WorkspaceIdentity): BatonApiClient {
     const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
     client.mode = this.mode;
@@ -2593,7 +2593,7 @@ export class BatonApiClient {
 
   async formatRfc(req: RfcFormatRequest, signal?: AbortSignal): Promise<RfcFormatResult> {
     if (this.mode === 'demo') throw new ApiError(0, 'offline', { code: 'offline' });
-    return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
+    return this.requestJson('/api/rfc/format', { method: 'POST', body: { ...req, expected_workspace: this.runWorkspace } }, signal);
   }
 
   async updateRole(
@@ -3084,7 +3084,7 @@ export class BatonApiClient {
     panel_auto_team?: boolean;
   }): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson('/api/lineup-profiles/last-used', { method: 'POST', body: payload });
+    return this.requestJson('/api/lineup-profiles/last-used', { method: 'POST', body: { ...payload, expected_workspace: this.runWorkspace } });
   }
 
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult> {
@@ -3119,7 +3119,7 @@ export class BatonApiClient {
   /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
   recommendBlueprint(rfcMarkdown: string, size?: ProjectSize | null, keepTeam?: boolean): Promise<GuidedRecommendResult> {
     return this.requestJson('/api/guided/recommend', {
-      method: 'POST', body: { rfc_markdown: rfcMarkdown, size, keep_team: keepTeam },
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, size, keep_team: keepTeam, expected_workspace: this.runWorkspace },
     });
   }
 
@@ -3127,7 +3127,9 @@ export class BatonApiClient {
     if (this.mode === 'demo') {
       return { criteria: [], commands: [], bindings: [], status: 'unavailable', model: null, error: null };
     }
-    return this.requestJson('/api/guided/propose-bindings', { method: 'POST', body: { rfc_markdown: rfcMarkdown } }, signal);
+    return this.requestJson('/api/guided/propose-bindings', {
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, expected_workspace: this.runWorkspace },
+    }, signal);
   }
 
   async getDismissedAttention(): Promise<string[]> {

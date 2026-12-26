@@ -606,9 +606,15 @@ describe('mounted four-stage loop', () => {
     const api = new BatonApiClient('', fetchImpl);
     api.mode = 'local';
     server.client.startRun = api.startRun.bind(api);
-    server.calls.withRunWorkspace.mockImplementation((expected) => api.withRunWorkspace(expected));
+    const recommendBlueprint = vi.fn(server.calls.recommendBlueprint);
+    server.calls.withRunWorkspace.mockImplementation((expected) => {
+      const bound = api.withRunWorkspace(expected);
+      return { ...server.client, recommendBlueprint, startRun: bound.startRun.bind(bound),
+        previewRepair: bound.previewRepair.bind(bound) } as unknown as BatonApiClient;
+    });
 
     await mount();
+    expect(recommendBlueprint).toHaveBeenCalled();
     await launchAndConfirm();
 
     expect(workspace).toBe(target);

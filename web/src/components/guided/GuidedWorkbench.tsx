@@ -1822,6 +1822,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     );
   }, [labApplied, review, draft, client, subscriptionOnly, projectPolicy, onToast, locale]);
 
+  const launchClient = useMemo(() => loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client,
+    [client, loadedWorkspace]);
   const brainstormApi = useMemo<GuidedBrainstormApi>(() => ({
     brainstormChat: async (payload) => {
       const request = loadedWorkspace ? { ...payload, expected_workspace: loadedWorkspace } : payload;
@@ -1870,7 +1872,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         const request = pending?.id === payload.launch_request_id ? {
           ...payload, cross_review: true, cross_review_snapshot: pending.snapshot,
         } : payload;
-        const launchClient = loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client;
         const savedIntent = asRecord(saved.workflow.guided_pending_launch);
         const recordedLocale = savedIntent?.launch_request_id === payload.launch_request_id ? savedIntent.locale : locale;
         // Older launch records have no locale. Replaying them keeps their original request shape.
@@ -1907,11 +1908,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     // A revision inherits its parent's choices and has no repair confirmation of its own.
     ...(replanContext ? {} : {
       previewRepair: (body: RepairPreviewRequest, signal: AbortSignal) =>
-        (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
+        launchClient.previewRepair(body, signal),
       ...(apiMode === 'demo' ? {} : { getLaunchBase: () => client.getLaunchBase() }),
     }),
   }), [client, apiMode, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
-    loadedWorkspace, rawSaveSession, onToast, launchVisit]);
+    loadedWorkspace, launchClient, rawSaveSession, onToast, launchVisit]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -2600,7 +2601,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 firstUse={firstUse}
                 onFirstUseRead={reportFirstUse}
                 onAcceptRecommendation={async (selected) => {
-                  await client.saveLastUsedLineup({
+                  await launchClient.saveLastUsedLineup({
                     roles: selected.roles, model_overrides: selected.model_overrides ?? {},
                     profile_id: null, profile_name: null,
                   });
@@ -2658,7 +2659,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}
                   api={brainstormApi}
-                  services={client}
+                  services={launchClient}
                   firstUse={firstUse}
                   onLastUsedSaved={() => reportFirstUse('configured')}
                   lineupEditorRequested={editorRequested}

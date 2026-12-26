@@ -4656,6 +4656,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _check_config_workspace_locked(self, body: Mapping[str, Any]) -> None:
         self._check_run_workspace(_expected_workspace(body))
 
+    def _blueprint_workspace(self, payload: Mapping[str, Any]) -> tuple[Path, BatonConfig]:
+        with self.server.config_lock:
+            self._check_config_workspace_locked(payload)
+            return self.server.repo_path, self.server.loader.current
+
     def _config_request(self, handle: Callable[[_CanvasHTTPServer, dict[str, Any]], _JsonResponse]) -> None:
         body = self._read_json_body()
         with self.server.config_lock:
@@ -5429,16 +5434,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 {"roles": roles, "model_overrides": model_overrides}, catalog)[0]["model_overrides"]
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
-            # What this project's settings chose stays here: the remembered team serves every project.
-            laid = {} if profile_id else _load_guided_session(self.server.repo_path)["workflow"].get("guided_settings_roles")
-            for role, specs in _json_object(laid).items():
-                plain = {split_speed(spec)[0]: own for spec, own in _json_object(specs).items()}
-                if own := plain.get(split_speed(model_overrides.get(role, ""))[0]):  # with or without Fast
-                    roles[role], model_overrides[role] = own.partition(":")[0], own
-            result = _save_last_used_lineup(
-                path, roles, model_overrides, profile_id, profile_name,
-                panelists=panelists, panel_auto_team=panel_auto_team,
-            )
+            with self._guided_session_write(payload, operation="saved") as repo:
+                # What this project's settings chose stays here: the remembered team serves every project.
+                laid = {} if profile_id else _load_guided_session(repo)["workflow"].get("guided_settings_roles")
+                for role, specs in _json_object(laid).items():
+                    plain = {split_speed(spec)[0]: own for spec, own in _json_object(specs).items()}
+                    if own := plain.get(split_speed(model_overrides.get(role, ""))[0]):  # with or without Fast
+                        roles[role], model_overrides[role] = own.partition(":")[0], own
+                result = _save_last_used_lineup(
+                    path, roles, model_overrides, profile_id, profile_name,
+                    panelists=panelists, panel_auto_team=panel_auto_team,
+                )
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
             return
@@ -5473,8 +5479,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_rfc_format(self) -> None:
         payload = self._read_json_body()
-        with self.server.config_lock:
-            repo, config = self.server.repo_path, self.server.loader.current
+        repo, config = self._blueprint_workspace(payload)
         try:
             result = rfc_format.format_rfc(
                 config, repo, payload.get("markdown"), payload.get("model_spec"), payload.get("locale"),
@@ -5939,8 +5944,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         size = payload.get("size")
         if size is not None and size not in ("small", "medium", "large"):
             raise _BadRequest("size must be small, medium, large, or null")
-        with self.server.config_lock:
-            repo, config = self.server.repo_path, self.server.loader.current
+        repo, config = self._blueprint_workspace(payload)
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
@@ -5956,9 +5960,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
     def _post_guided_propose_bindings(self) -> None:
-        markdown = _text_field(self._read_json_body(), "rfc_markdown")
-        with self.server.config_lock:
-            repo, config = self.server.repo_path, self.server.loader.current
+        payload = self._read_json_body()
+        markdown = _text_field(payload, "rfc_markdown")
+        repo, config = self._blueprint_workspace(payload)
         self._send_json(200, brainstorm.propose_criterion_bindings(config, markdown, dispatch=self._l0_dispatch(repo, config)))
 
     def _post_run_translations(self, run_id: str) -> None:
