@@ -300,7 +300,8 @@ export function MobileWorkbench({
 
   const [handoff, setHandoff] = useState<RunHandoffResponse | null>(null);
   const [liveText, setLiveText] = useState('');
-  const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
+  const [evidence, setEvidence] = useState<RunEvidenceResponse | 'error' | null>(null);
+  const [evidenceAttempt, setEvidenceAttempt] = useState(0);
   const [lastCheck, setLastCheck] = useState<typeof owner & { completed: boolean }>();
   const [approval, setApproval] = useState<RunApproval | null>(null);
   const [mergeTarget, setMergeTarget] = useState<{ runId: string; client: BatonApiClient; info: MergeTargetInfo | 'error' } | null>(null);
@@ -390,15 +391,15 @@ export function MobileWorkbench({
   // The stream and the approval response can report the same completion in either order.
   const check = lastCheck?.runId === runId && lastCheck.client === client ? lastCheck : undefined;
   const evidenceKey = status === 'COMPLETED' || check?.completed ? 'completed' : check;
-  useEffect(() => { setEvidence(null); }, [signOffVisible, evidenceKey]);
+  useEffect(() => { setEvidence(null); }, [signOffVisible, evidenceKey, evidenceAttempt]);
   useEffect(() => {
     if (!runId || !signOffVisible || typeof client.getRunEvidence !== 'function') return;
     let active = true;
     void client.getRunEvidence(runId).then(res => {
       if (active) setEvidence(res);
-    }).catch(() => {});
+    }).catch(() => { if (active) setEvidence('error'); });
     return () => { active = false; };
-  }, [runId, signOffVisible, client, reconnecting, evidenceKey]);
+  }, [runId, signOffVisible, client, reconnecting, evidenceKey, evidenceAttempt]);
 
   // Approvals are numbered a1, a2…; overlapping reads can also repeat the same completion.
   const newestApproval = useRef<RunApproval | null>(null);
@@ -577,7 +578,7 @@ export function MobileWorkbench({
     id: ev.id,
     summary: formatLiveEventMessage(String(ev.kind ?? ''), String(ev.message ?? ''), locale, ev.payload ?? ev.payload_json).summary,
   })).filter(({ summary }) => summary !== emptySummary).slice(-8).reverse();
-  const gates = receiptHistory(collectEvidenceGates(evidence), locale);
+  const gates = receiptHistory(collectEvidenceGates(evidence === 'error' ? null : evidence), locale);
   const diffFiles = diff?.files ?? [];
   const titles = planTitles(diff?.milestones ?? []);
   const reasonCopy = messages.guided.signOff.diff.reasons;
@@ -831,7 +832,13 @@ export function MobileWorkbench({
 
           {targetInfo && !targetReady ? <p className="mobile-workbench__notice" data-field="mobile-target-unknown">{copy.mobileMergeUnknown}</p> : null}
 
-          {gates.length > 0 ? (
+          {evidence === 'error' ? (
+            <div className="mobile-workbench__decision" data-field="mobile-evidence-error">
+              <p className="mobile-workbench__notice" role="alert">{messages.guided.m3.signOff.outcome.evidenceUnavailable}</p>
+              <Button size="sm" variant="outline" data-mobile-evidence-retry="true"
+                onClick={() => setEvidenceAttempt(n => n + 1)}>{copy.mobileMergeRetry}</Button>
+            </div>
+          ) : gates.length > 0 ? (
             <ul className="mobile-workbench__list" data-field="mobile-gates">
               {gates.map(({ receipt, label, suffix }) => (
                 <li key={receipt.event_id} className="mobile-workbench__list-item mobile-workbench__diff-head">

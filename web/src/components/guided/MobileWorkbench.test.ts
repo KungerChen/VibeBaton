@@ -395,7 +395,17 @@ describe('MobileWorkbench merge', () => {
     expect(client.getRunDiff).toHaveBeenCalledOnce();
     expect(client.getRunApproval).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain('old gate');
-    if (mode !== 'unavailable') expect(container.textContent).toContain(mode === 'completed' ? 'fresh gate通过' : 'fresh gate未通过');
+    if (mode === 'unavailable') {
+      expect(container.textContent).toContain(MESSAGES.zh.guided.m3.signOff.outcome.evidenceUnavailable);
+      evidence.mockResolvedValue(proof('fresh gate', false));
+      await press(query('data-mobile-evidence-retry')[0]);
+      expect(query('data-mobile-evidence-retry')).toHaveLength(0);
+      expect(evidence).toHaveBeenCalledTimes(3);
+      expect(client.finalizeRun).toHaveBeenCalledOnce();
+      expect(client.getRunApproval).toHaveBeenCalledOnce();
+      expect(client.getRunDiff).toHaveBeenCalledOnce();
+    }
+    expect(container.textContent).toContain(mode === 'completed' ? 'fresh gate通过' : 'fresh gate未通过');
   });
 
   test('archiving while confirming a merge keeps the review visible and discards the pending confirmation', async () => {
