@@ -34,6 +34,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const [customUrl, setCustomUrl] = useState('');
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
   const copyRequest = useRef(0);
+  const mountedRef = useRef(true);
+  const configSeqRef = useRef(0);
   const enableId = useId();
   const lanId = useId();
   const finalizeId = useId();
@@ -43,15 +45,25 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const hasLivePairing = Boolean(pairing);
   const nowSec = useLiveClock(hasLivePairing);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadConfig = useCallback(async () => {
     if (typeof client.getRemoteAccessConfig !== 'function') return;
+    const seq = ++configSeqRef.current;
     setLoadFailed(false);
     try {
       const next = await client.getRemoteAccessConfig();
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       setConfig(next);
       setDesktopOnly(false);
       setCustomUrl((prev) => prev || next.candidate_urls[0]?.url || `http://127.0.0.1:${next.port}`);
     } catch (err) {
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       if (isLocalDesktopError(err)) setDesktopOnly(true);
       else setLoadFailed(true);
     }
@@ -59,6 +71,9 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
 
   useEffect(() => {
     void loadConfig();
+    return () => {
+      configSeqRef.current += 1;
+    };
   }, [loadConfig]);
 
   async function patchConfig(patch: {
@@ -68,16 +83,19 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
     allow_remote_launch?: boolean;
   }) {
     if (typeof client.updateRemoteAccessConfig !== 'function') return;
+    const seq = ++configSeqRef.current;
     setBusy(true);
     try {
       const next = await client.updateRemoteAccessConfig(patch);
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       setConfig(next);
       if (patch.enabled === false) setPairing(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       if (isLocalDesktopError(err)) setDesktopOnly(true);
       onToast?.(err instanceof Error ? err.message : String(err), 'err');
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -88,22 +106,27 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
     setCopyStatus(undefined);
     try {
       const result = await client.createRemotePairing(customUrl.trim() || undefined);
+      if (!mountedRef.current) return;
       setPairing(result);
     } catch (err) {
+      if (!mountedRef.current) return;
       onToast?.(err instanceof Error ? err.message : String(err), 'err');
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function revoke(sessionId?: string) {
     if (typeof client.revokeRemoteSessions !== 'function') return;
+    const seq = ++configSeqRef.current;
     setBusy(true);
     try {
       const next = await client.revokeRemoteSessions(sessionId);
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       setConfig(next);
       if (!sessionId) setPairing(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== configSeqRef.current) return;
       if (err instanceof ApiError && err.code === 'CANNOT_REVOKE_CURRENT_SESSION') {
         onToast?.(copy.cannotRevokeCurrent, 'err');
         void loadConfig();
@@ -111,7 +134,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
         onToast?.(err instanceof Error ? err.message : String(err), 'err');
       }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -121,9 +144,9 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
     setCopyStatus(undefined);
     try {
       await navigator.clipboard.writeText(pairing.pair_url);
-      if (request === copyRequest.current) setCopyStatus('copied');
+      if (mountedRef.current && request === copyRequest.current) setCopyStatus('copied');
     } catch {
-      if (request === copyRequest.current) setCopyStatus('failed');
+      if (mountedRef.current && request === copyRequest.current) setCopyStatus('failed');
     }
   }
 
