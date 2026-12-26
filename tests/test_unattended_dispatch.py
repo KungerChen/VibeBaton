@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -134,8 +135,6 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
     def _panel_with_backup(self, invocations=3, *, earlier_backups=()):
-        from dataclasses import replace
-
         rid = self._limited_run(invocations, mode="panel")
         cfg = self.engine.cfg
         cfg.providers["reserve"] = replace(cfg.providers["fake"], name="reserve")
@@ -194,8 +193,6 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.5)
 
     async def test_panel_skipped_backup_does_not_replace_a_real_limit(self):
-        from dataclasses import replace
-
         rid, invoke = self._panel_with_backup()
         paid = CLIResult("rate_limited", 429, "", "actual 429", 1, [], retry_after_sec=120, cost_usd=0.25)
         with patch("vibebaton.engine.run_provider_cli", return_value=paid):
@@ -1136,6 +1133,9 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         owners = {e["call_id"]: e["executor_id"] for e in self.events(rid, "role_invoked")}
         self.assertEqual({e["call_id"]: e["executor_id"] for e in self.events(rid, "role_completed")}, owners)
 
+    def _invoke_planner(self, rid, key="plan"):
+        return self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, key, {})
+
     async def test_pause_during_provider_settles_once_and_allows_resume_after_raise(self):
         rid = self._limited_run(1)
         entered = asyncio.Event()
@@ -1145,7 +1145,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Future()
 
         with patch("vibebaton.engine.invoke_provider", blocked):
-            task = asyncio.create_task(self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {}))
+            task = asyncio.create_task(self._invoke_planner(rid))
             await asyncio.wait_for(entered.wait(), 10)
             self.assertEqual(self.state(rid)["pending"], 1)
             self.store.pause_run(rid)
@@ -1181,7 +1181,6 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def _rollback_planner_receipt(self, fail_at, *, overlap=False, failures=1):
         import sqlite3
-        from dataclasses import replace
 
         rid = self.engine.create_run(self.rfc)
         cost = 2.5 if failures > 1 else 0.75
@@ -1241,7 +1240,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         rid = self.engine.create_run(self.rfc)
         with patch("vibebaton.engine.invoke_provider", side_effect=RuntimeError("provider disconnected")):
             with self.assertRaisesRegex(RuntimeError, "provider disconnected"):
-                await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
+                await self._invoke_planner(rid)
         state = self.state(rid)
         self.assertEqual(state["pending"], 0)
         self.assertEqual(state["usage"]["invocations"], 1)
@@ -1257,7 +1256,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             # First read fails after the CLI exits. The same directory blocks launch on retry.
             for _ in range(2):
                 with self.assertRaises(OSError):
-                    await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
+                    await self._invoke_planner(rid)
         receipts = self.events(rid, "role_completed")
         self.assertEqual([r["failure_kind"] for r in receipts], ["interrupted", "startup_error"])
         self.assertEqual([r.get("cost_usd") for r in receipts], [2.5, None])
@@ -1270,9 +1269,6 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         rid = self.engine.create_run(self.rfc)
         self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
 
-        async def invoke():
-            await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
-
         for cost in (None, 0, 2.5):
             stdout = json.dumps(dict(type="result", subtype="success", result="private text",
                                      usage={"input_tokens": 12}, total_cost_usd=cost))
@@ -1281,7 +1277,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             executor = cancelled_cli(stdout)
             with patch("vibebaton.engine.run_provider_cli", executor), patch("vibebaton.cli_runner.run_provider_cli", executor):
                 with self.assertRaisesRegex(asyncio.CancelledError, "after stdout"):
-                    await asyncio.create_task(invoke())
+                    await asyncio.create_task(self._invoke_planner(rid))
             receipt = self.events(rid, "role_completed")[-1]
             self.assertEqual(receipt["failure_kind"], "interrupted")
             self.assertNotIn("private text", json.dumps(receipt))
@@ -1289,7 +1285,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt.get("prompt_tokens"), 12 if cost is not None else None)
             self.assertEqual(self.state(rid)["pending"], 0)
         with self.assertRaises(RunLimitPause):
-            await invoke()
+            await self._invoke_planner(rid)
         self.assertEqual(self.state(rid)["hits"], ["max_reported_cost_usd"])
         self.assertEqual(len(self.events(rid, "role_invoked")), 3)
 
@@ -1304,8 +1300,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             return CLIResult("ok", 0, "plan", "", 10, [])
 
         with patch("vibebaton.engine.run_provider_cli", provider):
-            await asyncio.gather(*(self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, key, {})
-                                   for key in ("first", "second")))
+            await asyncio.gather(*(self._invoke_planner(rid, key) for key in ("first", "second")))
         self.assertEqual([p["status"] for p in self.events(rid, "role_completed")], ["error", "ok"])
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
         self.assertEqual(len(self.events(rid, "limit_reached")), 1)
@@ -1347,7 +1342,6 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
 
     async def test_http_preflight_review_refunds_only_slot(self):
-        from dataclasses import replace
         from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, http_transport, rejected_http
         from vibebaton.engine import _ReviewCall
         from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
@@ -1415,18 +1409,14 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_unmarked_http_preflight_planning_keeps_legacy_receipts(self):
         from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, rejected_http
 
-        self.config.write_text(_format_toml_limits())
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-        rid = self.engine.create_run(self.rfc)
-        provider = self.engine.cfg.providers["fake"]
+        rid, provider, purpose = self._http_planning_run(marked=False)
         for scenario in HTTP_LOCAL_ERRORS:
-            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, None, scenario):
+            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, purpose, scenario):
                 result = await self._http_planner(rid, provider)
                 self.assertEqual((result.status, result.exit_code), ("error", 1))
                 self.assertIn("HTTP request failed", result.stderr)
 
     async def test_http_preflight_refunds_both_paths_but_sent_errors_still_count(self):
-        from dataclasses import replace
         from vibebaton import diagnosis, http_provider
 
         rid = self._limited_run(1)
