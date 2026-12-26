@@ -1433,6 +1433,30 @@ describe('page structure and detail panel', () => {
     expect(container.find('a', (el) => el.textContent === en.signOff.battleReport)).toBeDefined();
   });
 
+  test.each([true, false])('the open report only offers the requested language (offline: %s)', async (offline) => {
+    const pending = deferred<string>();
+    const reportFetcher = vi.fn().mockResolvedValueOnce('English report').mockReturnValueOnce(pending.promise);
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const { open, dialogs, render, press, container } = await mountPage({ reportFetcher });
+    await open('report');
+    await render(createElement(GuidedSignOffPanel, defaultProps({ ...full, reportFetcher, locale: 'zh' })));
+    const labels = MESSAGES.zh.guided.signOff;
+    const dialog = () => dialogs()[0];
+    expect(dialog().textContent).toContain(labels.battleReportLoading);
+    expect(dialog().textContent).not.toContain('English report');
+    expect(dialog().textContent).not.toContain(labels.copyReport);
+    await act(async () => offline ? pending.reject(Error('offline')) : pending.resolve('中文战报'));
+    if (offline) {
+      expect(dialog().textContent).toContain(labels.battleReportFailed);
+      expect(dialog().textContent).not.toContain(labels.copyReport);
+      expect(container.querySelectorAll('[data-detail="report"]')[0].find('button')?.hasAttribute('disabled')).toBe(true);
+    } else {
+      await press(dialog().find('button', el => el.textContent === labels.copyReport)!);
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('中文战报');
+    }
+  });
+
   test('the panel copies the report and says so', async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });

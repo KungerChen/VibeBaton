@@ -2,6 +2,7 @@ import { Check } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { useTextCopy } from '../../lib/useTextCopy';
 import { Button } from '../ui/button';
 import { MarkdownView } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
@@ -36,7 +37,10 @@ export function useBattleReport(
       const markdown = await client.getRunReport(runId, locale);
       if (id === request.current) setReport({ runId, lang: locale, markdown });
     } catch (error) {
-      if (id === request.current) onToast(errorText(error), 'err');
+      if (id === request.current) {
+        setReport(null);
+        onToast(errorText(error), 'err');
+      }
     } finally {
       if (id === request.current) setLoading(false);
     }
@@ -75,38 +79,21 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
 }) {
   const messages = MESSAGES[locale];
   const [rawMode, setRawMode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number | undefined>(undefined);
-  const copyRequest = useRef(0);
-
-  useEffect(() => {
-    setCopied(false);
-    return () => {
-      copyRequest.current++;
-      if (copyTimer.current !== undefined && typeof window !== 'undefined') {
-        window.clearTimeout(copyTimer.current);
-      }
-    };
-  }, [locale, report]);
+  const current = report.lang === locale;
+  const copy = useTextCopy(current ? report.markdown : null, report, 2000);
+  if (!current) return (
+    <Modal open wide title={messages.inspector.modalReportTitle} onClose={onClose}>
+      <p role="status">{messages.guided.signOff.battleReportLoading}</p>
+    </Modal>
+  );
 
   async function copyMarkdown() {
-    const id = ++copyRequest.current;
-    try {
-      await navigator.clipboard.writeText(report.markdown);
-    } catch {
-      if (id !== copyRequest.current) return;
-      setCopied(false);
+    const result = await copy.write();
+    if (result === 'copied') onToast(messages.toasts.reportCopied, 'ok');
+    if (result === 'failed') {
       setRawMode(true);
       onToast(messages.guided.pasteRfc.draftActions.clipboardUnavailable, 'err');
-      return;
     }
-    if (id !== copyRequest.current) return;
-    setCopied(true);
-    if (typeof window !== 'undefined') {
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
-    }
-    onToast(messages.toasts.reportCopied, 'ok');
   }
 
   return (
@@ -131,7 +118,7 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
             {messages.inspector.reportRaw}
           </Button>
           <Button variant="secondary" size="sm" aria-live="polite" onClick={() => void copyMarkdown()}>
-            {copied ? (
+            {copy.status === 'copied' ? (
               <>
                 <Check size={14} aria-hidden="true" />
                 <span>{messages.inspector.copiedInline}</span>

@@ -490,9 +490,8 @@ export function useGuidedSignOffView({
   const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
     ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
   const opener = useOpenPath(onOpenPath);
-  // Kept with its run, so another run's report never shows while this one loads.
-  const [report, setReport] = useState({ runId, markdown: initialReportMarkdown });
-  const reportMarkdown = report.runId === runId ? report.markdown : null;
+  const [report, setReport] = useState({ runId, locale, markdown: initialReportMarkdown });
+  const reportMarkdown = report.runId === runId && (!reportFetcher || report.locale === locale) ? report.markdown : null;
   const [reportLoading, setReportLoading] = useState(Boolean(reportFetcher && initialReportMarkdown === null));
   const [reportError, setReportError] = useState(false);
   const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
@@ -735,6 +734,8 @@ export function useGuidedSignOffView({
       content: <SignOffOriginals records={originals} locale={locale} /> },
   ] as const;
   const shownDetail = details.find(({ id, shown }) => shown && id === openDetail);
+  const reportNotice = reportError ? <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>
+    : reportLoading && <p className="guided-sign-off__report-state" role="status">{copy.battleReportLoading}</p>;
 
   useEffect(() => {
     setConfirmation(null);
@@ -820,10 +821,11 @@ export function useGuidedSignOffView({
     fetchReport(runId, locale)
       .then((markdown) => {
         if (!active) return;
-        setReport({ runId, markdown });
+        setReport({ runId, locale, markdown });
       })
       .catch(() => {
         if (!active) return;
+        setReport({ runId, locale, markdown: null });
         setReportError(true);
       })
       .finally(() => {
@@ -1329,8 +1331,7 @@ export function useGuidedSignOffView({
         {details.map(({ id, title, shown, content }) => shown && (
           <div key={id} className="guided-sign-off__detail" data-detail={id}>
             <h3 className="guided-sign-off__files-title">{title}</h3>
-            {id === 'report' && reportLoading && <p className="guided-sign-off__report-state">{copy.battleReportLoading}</p>}
-            {id === 'report' && reportError && <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>}
+            {id === 'report' && reportNotice}
             <Button variant="secondary" size="xs" aria-label={`${copy.viewDetail} ${title}`} aria-haspopup="dialog"
               disabled={!content} onClick={() => setOpenDetail(id)}>
               {copy.viewDetail}
@@ -1381,7 +1382,7 @@ export function useGuidedSignOffView({
             </Button>
           ) : null}>
           {shownDetail.id === 'report' && reportCopy.status === 'failed' && <p role="alert">{manualCopy}</p>}
-          {shownDetail.content}
+          {shownDetail.content ?? (shownDetail.id === 'report' && reportNotice)}
         </InspectorPanel>
       )}
 

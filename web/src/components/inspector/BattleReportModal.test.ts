@@ -80,6 +80,29 @@ test('changing locale during the first request keeps the open button disabled un
   expect(state.report?.markdown).toBe('中文');
 });
 
+test('the previous report cannot be copied during a language change, and a failed reload can be retried', async () => {
+  let fail!: () => void;
+  const client = { getRunReport: vi.fn().mockResolvedValueOnce('English')
+    .mockReturnValueOnce(new Promise<string>((_, reject) => { fail = () => reject(Error('offline')); })).mockResolvedValue('中文') };
+  const onToast = vi.fn();
+  let state!: ReturnType<typeof useBattleReport>;
+  function Probe({ locale }: { locale: 'en' | 'zh' }) {
+    state = useBattleReport(client, locale, onToast);
+    return state.report && createElement(BattleReportModal, { report: state.report, locale, onToast, onClose: state.close });
+  }
+  const { container, render } = await mount(createElement(Probe, { locale: 'en' }));
+  await act(async () => state.show('sample'));
+  await render(createElement(Probe, { locale: 'zh' }));
+  expect(container.textContent).toContain(MESSAGES.zh.guided.signOff.battleReportLoading);
+  expect(container.textContent).not.toContain('English');
+  expect(container.textContent).not.toContain(MESSAGES.zh.inspector.reportCopy);
+  await act(async () => fail());
+  expect(onToast).toHaveBeenCalledWith('offline', 'err');
+  expect(state.report).toBeNull();
+  await act(async () => state.show('sample'));
+  expect(container.textContent).toContain('中文');
+});
+
 test.each(['missing', 'denied', 'available'])('copy feedback with a %s clipboard', async (state) => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   if (state === 'denied') writeText.mockRejectedValue(new Error('Denied'));

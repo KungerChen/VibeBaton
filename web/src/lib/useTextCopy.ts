@@ -13,7 +13,7 @@ export function useTextCopy(text: string | null | undefined, scope: unknown, cle
     };
   }, [text, scope]);
 
-  async function write() {
+  async function write(): Promise<'copied' | 'failed' | undefined> {
     if (text == null) return;
     const id = ++request.current;
     clearTimeout(timer.current);
@@ -21,12 +21,14 @@ export function useTextCopy(text: string | null | undefined, scope: unknown, cle
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      if (request.current === id) setStatus('failed');
-      return;
+      if (request.current !== id) return;
+      setStatus('failed');
+      return 'failed';
     }
     if (request.current !== id) return;
     setStatus('copied');
     if (clearAfterMs) timer.current = setTimeout(() => setStatus(undefined), clearAfterMs);
+    return 'copied';
   }
   return { status, write };
 }
