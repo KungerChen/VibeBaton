@@ -73,6 +73,23 @@ class Step65M1Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.store.try_dispatch_task(rid, "T2", resume_existing=True))
         self.assertFalse(self.store.try_dispatch_task(rid, "T2", resume_existing=False))
 
+    async def test_cooling_sibling_yields_to_a_new_decision_without_clearing_quota(self):
+        plan = PlanDAG("v1", "s", [MilestoneSpec("M1", "m1", tasks=[TaskSpec("T1", "t1"), TaskSpec("T2", "t2")])])
+        rid, _ = self._setup_v1_run(plan)
+        self.assertTrue(self.store.try_dispatch_task(rid, "T2"))
+        self.store.trigger_provider_cooldown("stub", [60], "limited")
+
+        async def tick(_):
+            self.assertEqual(self.store.get_task(rid, "T2")["status"], TaskStatus.COOLDOWN)
+            self.assertFalse(self.store.list_open_decisions(rid), "kept sleeping while T1 needs a decision")
+            self.store.open_decision(rid, "general", "M1", "T1", None, prompt="wait")
+
+        with patch("vibebaton.engine.asyncio.sleep", tick), self.assertRaises(RunLimitPause):
+            await self.engine._invoke_role(rid, "bulk_worker", "work", self.repo, "T2_exec_1", {},
+                                           task_id="T2", milestone_id="M1")
+        self.assertGreater(self.store.get_provider_cooldown("stub"), 0)
+        self.assertEqual(self.store.get_task(rid, "T2")["status"], TaskStatus.RUNNING)
+
     async def test_2a_sibling_without_review_parks_and_resumes_without_unregistered_checkout(self):
         plan = PlanDAG("v1", "s", [MilestoneSpec("M1", "m1", tasks=[
             TaskSpec("T1", "t1", assignee_role="bulk_worker", reviewer_role=None, allowed_paths=["a.txt"]),

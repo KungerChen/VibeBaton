@@ -1490,6 +1490,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
+                    # A waiting sibling needs the executor lock released before its decision can be answered.
+                    if task_id and self._waiting_sibling(run_id, task_id) and self.store.repair_contract(run_id) == Contract.V1:
+                        raise RunLimitPause()
                     if milestone_wake:
                         # The effective lock may have changed before the old provider's timeout.
                         milestone_wake(active_provider.name, active_model)
