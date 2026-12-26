@@ -8071,3 +8071,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 05:55–06:01 UTC，codex/audit-1226 隔离分支，外部证据位置同上条。b647b3ce 互锁工作台暂停横幅、底栏和总览。原来同时点两个入口会发两次。前端 167 项通过（16-guided-lock.txt），构建通过（17-lock-build.txt）。真实 Chrome 在临时仓库和替身进程下，中文浅色点横幅、英文深色点总览，核对两个按钮等待中都禁用、完成后只记录一次恢复。截图和状态见 browser/resume-01、resume-02。此版本收到的请求尚未带工作区身份，另行修复。
 - 688f3239 Web、助手和 MCP 手动继续仅消费 PAUSED，控制事件和状态同一事务写入。引擎和统一恢复仍可接续中断运行。修前双请求可触发两次拉起，第二次若失败会把第一条运行改回暂停。临时 HTTP 单服务、双服务各两种结果，见 17-resume-red.log 和 17-resume-green.log，修后均为一次拉起、200 与 409 RUN_BUSY、状态 RUNNING。替身仅证明启动请求次数。WSL2 两项失败（33464b01413c-e51b9efc38d3）后 4 项通过（636f974ad090-1daa3d170c91），含真实启动失败分支的模拟和立即重试。e4613d14 定向 12 模块 259 项通过（e4613d14514b-805bc78da3a1，17-control-repair-e4613d14.txt）。
 - 4a1d6a47 重试事务提交后、发车前退出，恢复窗口即使过了原有 30 秒等待期仍永久等待。将 run_resumed 纳入现有接续判断，修前失败 375b6144b907-8584bc9db0f5，修后 3 项通过 e75f962317e8-8f0aa39823c8。17-gap-check.log 验证写暂停和继续事件失败时事务回滚、进程或锁存活、已有进展、新的暂停、过期方案、不重复重置任务等 8 组。已自测，待用户验收，未在用户运行中操作。
+
+## 20261226-061145-audit-quota-handoff
+
+- 2026-12-26 06:01–06:11 UTC，codex/audit-1226 独立工作树。本批证据相对 D:\Projects\VibeBaton-audit-evidence-1226。按所列本地提交可逐项逆序回退。
+- b1956ca1 修复同渠道旧成功或限流回执冲掉新欠费限制。保留启动与人工解除、顺序重试，按请求看见的欠费次数判断是否还是同一次。WSL2 先失败 51335cbf82b7-f317d2213d52，修后 b3ed00f6b79f-a39abaa683a1 的 14 项及补验 3 项通过。scheduler/concurrent_quota_fixed.log、legacy_quota_race_control.log 包含并发、跨型号、显式放行后再次耗尽。包含恢复窗口的 10 模块 257 项通过（18-quota-recovery-b1956ca1.txt，b1956ca1f3e0-3f9f15b92093）。
+- eda46f41 结算等待释放名额后复查暂停、欠费及冷却，防止用最后一个名额误派已不可用的渠道。WSL2 a7ae64971bab-ee66e5a05c8a 失败，417e999a7c2a-1beb454b5e6e 的 14 项通过，scheduler/settle_quota_matrix.log 8 种有无候补、初始状态和等待期间信号的组合通过。
+- ae23365a 旧阵容请求可用过期或类型错误的编号覆盖已有选择。创建专用请求拒绝同时指定旧编号，已删编号拒绝写入，改名按当前名称显示，超过存量上限移出时只断开失效链接。19-lineup-red.log、19-malformed-red.log、19-lineup-final.log，WSL2 两项失败 f0b2d967fe08-74585e9ef666 后 6 项通过 54237dc0ae75-8aeaa6a54cb1。19-read-compare.log 中 8640 组无失效引用的正常及异常数据与修改前一致。
+- a9d77019 仅批准一次修改的返修文件，人工交还时误入普通交付范围，导致删除也被接受。按最新执行周期的首次交付核验授权，累计增量仍用于评审影响。仅取第一轮输入和笼统沿用历史交付均有反例，显式重新实现可产生新文件，仅复审不能扩大授权。见 recovery/r8-red.log、r8natural.log、r8-suite-final.log、r8natural_matrix-final.log、r8rerun-final.log、r8verify_unwritten-final.log、r8legacy-final.log 和 r8matrix_check.log，8 个 WSL2 单例和 36 项临时仓库检查。合并后 11 模块 416 项通过（a9d77019b401-da0a872da21b，19-lineup-handoff-a9d77019.txt）。
+- 已自测，待用户验收。以上均为测试仓库与本地替身，不测真实扣费。
+
+## 20261226-061238-audit-bound-control
+
+- 2026-12-26 06:04–06:12 UTC，codex/audit-1226。临时证据相对 D:\Projects\VibeBaton-audit-evidence-1226。主工作区 HEAD 仍为 1464fe07，原有本机配置与未跟踪文档保留。
+- cb94d4f8 统一按已核实的工作区读取和控制桌面、移动端历史运行及待办，收件箱归档也使用其来源。同一运行编号的 A、B 两个临时项目，在 A 页面点击继续、请求处理前切到 B。修前未带来源，B 被恢复（browser/rotate-red、rotate-over-red）。修后 409，两边均 PAUSED、无额外拉起（rotate-01、rotate-02）。251145a9 共享历史事件读取和归档流程，13 个前端文件 660 项通过，见 19-app-integration.txt。
+- 3659f773 弥补同次恢复会话时等待来源确认导致跟随被固定的问题。已选历史运行固定不变，自动跟随新运行仍生效。App 挂载另核对手机首次查询失败后重试、显式链接与切换、审批备注保留。5 文件 248 项、类型检查与构建通过（20-follow-front.txt、20-follow-ts.txt、20-follow-build.txt）。Chrome 桌面和 640 像素触屏正常继续时记录一次 run_resumed，初次截图早于慢启动响应，补等实际 200（browser/resume-overview-20b、resume-banner-20b，启动计数包含准备运行的一次拉起）。跨工作区两种入口复测 409，见 browser/rotate-banner-20、rotate-overview-20。
+- 2e40d482 战报曾把硬性欠费也写成 429 自动冷却。保留既有统计窗口，单列账户额度耗尽，合并中英文表格共同逻辑。WSL2 修前 272273be255c-cba95dcfbf0a 失败，修后 4 项通过 629133b6cd02-cbf0c267b408。20-report-compare.py 对照 20736 组不含硬性欠费事件的双语主体，未涉附加部分使用相同替身，输出逐字节相同。758e80c3 复用审批拒绝准备和双线程同步，recovery/r9-before.json、r9-final.json 前后 1382 个检查、参数及调用记录一致。合并后 11 模块 153 项通过（758e80c36624-ad7a4613daed，20-reports-decisions-758e80c3.txt）。
+- 已自测，待用户验收。参考上述提交逐项逆序回退。首屏主包 gzip 509935 字节，单文件预算通过，生产 +85、测试 +478 合计 +563 行，零净增仍未通过。新一轮全量尚未执行。
