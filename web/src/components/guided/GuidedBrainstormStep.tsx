@@ -1294,13 +1294,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     persist({ messages: result.messages, scenario, turn: selected.turn });
     if (session) {
       // The chat endpoint already persisted the authoritative transcript and draft.
-      // Only add UI metadata here, so a newer server turn cannot be overwritten.
+      // Edits are already queued. Only persist the automatic clear after sending the input.
+      const clearedInput = session.brainstorm.guided_input && inputRef.current?.value === '';
       guidedSession.save({ brainstorm: {
         selected_l0_model: modelChoice,
         guided_turn_snapshot: JSON.stringify(selected.turn),
         guided_responding_models: nextModels,
         guided_scenario: scenario,
-        guided_input: inputRef.current?.value ?? '',
+        ...(clearedInput ? { guided_input: '' } : {}),
         guided_retry_error: selected.retryError,
         ...(!selected.retryError ? {
           guided_draft_parent_run_id: session.active_run_id,

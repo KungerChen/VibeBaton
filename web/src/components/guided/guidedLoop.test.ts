@@ -630,6 +630,40 @@ describe('mounted four-stage loop', () => {
     expect(container.textContent).toContain('Workspace changed');
   });
 
+  test.each([
+    ['option', 'Saved input', null], ['option', '', null], ['retry', 'Saved input', null],
+    ['option', 'Saved input', 'New question'], ['retry', 'Saved input', ''],
+  ] as const)('%s preserves a recoverable draft unless the user edits the box (%j to %j)', async (action, input, edit) => {
+    const saved = blueprintSession();
+    const prompt = turn(saved.brainstorm.latest_rfc_draft);
+    prompt.guide = { ...prompt.guide, question: 'Continue?', options: ['Yes'] };
+    Object.assign(saved.brainstorm, { guided_turn_snapshot: JSON.stringify(prompt), guided_input: input,
+      guided_retry_error: action === 'retry' ? 'Try again' : null });
+    server = fakeServer(saved);
+    const workspace = { path: '/repo', generation: 1 };
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const draftRecovery = new Map([[workspace.path, { guided_input: 'Unsent notes' }]]);
+    ({ container } = await mountDom(createElement(GuidedWorkbench, {
+      locale: 'en', client: server.client, apiMode: 'local', draftRecovery, liveSnapshot: null, onFollowRun: vi.fn(),
+    })));
+    const restore = MESSAGES.en.guided.m3.session.restoreDraft;
+    expect(container.textContent).toContain(restore);
+    await click(byClass('guided-brainstorm__' + action));
+    expect(server.calls.brainstormChat).toHaveBeenCalledOnce();
+    expect(server.saved().brainstorm.messages.at(-2)?.content).toBe(action === 'option' ? 'Yes' : 'Build it');
+    expect(server.saved().brainstorm.guided_input).toBe(input);
+    expect(container.textContent).toContain(restore);
+    if (edit === null) {
+      await click(button(restore));
+    } else {
+      await act(async () => {
+        (propsOf(byClass('guided-brainstorm__input')).onChange as (event: unknown) => void)({ target: { value: edit } });
+      });
+    }
+    expect(container.textContent).not.toContain(restore);
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(edit ?? 'Unsent notes');
+  });
+
   test.each(['before', 'after'])('returning from history %s a reply keeps the next blueprint draft', async (when) => {
     const saved = blueprintSession();
     saved.brainstorm.selected_l0_model = 'codex:preferred@high';
