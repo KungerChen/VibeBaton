@@ -273,6 +273,11 @@ def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -
     return commands
 
 
+def _atx_heading_level(line: str) -> int:
+    stripped = line.lstrip(" \t")
+    return len(stripped) - len(stripped.lstrip("#"))
+
+
 def _parse_document(
     text: str, *, include_bold_boundaries: bool = False,
 ) -> tuple[dict[str, list[str]], list[str], list[str], list[tuple[str, list[str]]], set[str]]:
@@ -282,6 +287,7 @@ def _parse_document(
     acceptance_blocks: list[tuple[str, list[str]]] = []
     populated: set[str] = set()
     section: str | None = None
+    section_level: int | None = None
     fence: tuple[str, int, str] | None = None
     block: list[str] = []
 
@@ -310,12 +316,26 @@ def _parse_document(
         if heading and heading[1] is None and not include_bold_boundaries and _BOLD_RE.match(line):
             heading = None  # A bold note must not remove commands from an existing plan.
         if heading is not None:
-            label, section, inline_body = heading
+            label, next_section, inline_body = heading
             headings.append(label)
-            if section is not None:
+            level = _atx_heading_level(line) if _HEADING_RE.match(line) else None
+            if next_section is not None:
+                if not (
+                    next_section == section
+                    and level is not None
+                    and section_level is not None
+                    and level > section_level
+                ):
+                    section_level = level
+                section = next_section
                 sections.setdefault(section, []).append(inline_body)
                 if inline_body.strip():
                     populated.add(section)
+            elif section is None or section_level is None or level is None or level <= section_level:
+                section = None
+                section_level = None
+            else:
+                sections[section].append("")
         elif section is not None:
             sections[section].append(line)
             if line.strip():

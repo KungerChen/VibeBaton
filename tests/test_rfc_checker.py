@@ -643,6 +643,84 @@ class TestVerificationCommandExtraction(unittest.TestCase):
 
         self.assertEqual(_clean_label("2.0 Release"), "2.0 Release")
 
+    def test_deeper_subheadings_do_not_truncate_parent_sections(self) -> None:
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## Goal",
+            "",
+            _LONG_GOAL,
+            "",
+            "## Constraints",
+            "### Concurrency & Boundaries",
+            "- Serialize writes under a single lock.",
+            "",
+            "## Acceptance Criteria",
+            "",
+            "1. All targeted tests pass.",
+            "",
+            "### Commands",
+            "",
+            "```bash",
+            "pytest -q tests/test_rfc_checker.py",
+            "```",
+            "",
+            "## Appendix",
+            "",
+            "```bash",
+            "echo not-a-verification-command",
+            "```",
+            "",
+            "# Notes",
+            "",
+            "```bash",
+            "echo also-not-a-verification-command",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertEqual(
+            extract_verification_commands(text),
+            ["pytest -q tests/test_rfc_checker.py"],
+        )
+        self.assertTrue(report["safe_for_overnight"])
+
+    def test_matching_subsection_preserves_parent_section_level(self) -> None:
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## Goal",
+            "",
+            _LONG_GOAL,
+            "",
+            "## Constraints",
+            "",
+            "- Keep it deterministic.",
+            "",
+            "## Acceptance Criteria",
+            "",
+            "1. All checks pass.",
+            "",
+            "### Verification",
+            "### Commands",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
+            "",
+            "## Notes",
+            "",
+            "```bash",
+            "echo appendix-only",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertEqual(extract_verification_commands(text), ["pytest -q"])
+        self.assertTrue(report["safe_for_overnight"])
+
 
 if __name__ == "__main__":
     unittest.main()
