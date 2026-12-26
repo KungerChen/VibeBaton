@@ -7,10 +7,9 @@ import { useExpressionStyle } from '../../lib/expressionStyle';
 import { renderMarkdownAuto } from '../ui/MarkdownAuto';
 import {
   currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, diagnosisStatusText, failedTaskSummary, primaryFailureAction, retryRequestFor,
-  type ConfirmedRetryAction, type FailureActionId,
+  type ConfirmedRetryAction, type FailureActionId, createRetryConfirmation,
 } from './failureDiagnosis';
 import { localizeGuidedError } from './guidedErrors';
-import { createLaunchRequestId } from './useGuidedSession';
 import './FailureDiagnosis.css';
 
 const FailureDiagnosisDialog = lazy(() => import('./FailureDiagnosisDialog').then(({ FailureDiagnosisDialog }) => ({ default: FailureDiagnosisDialog })));
@@ -118,7 +117,9 @@ export function FailureDiagnosisSummary({
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [confirming, setConfirming] = useState<{ action: ConfirmedRetryAction; key: string; note: string } | null>(null);
+  const [confirming, setConfirming] = useState<{
+    action: ConfirmedRetryAction; diagnosisId: string; request: ReturnType<typeof createRetryConfirmation>; note: string;
+  } | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
@@ -135,9 +136,9 @@ export function FailureDiagnosisSummary({
   const diagnosing = starting || current?.status === 'running';
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
   // A confirmation lasts only while the diagnosis it came from is still the current one.
-  const confirmOpen = confirming && usable ? confirming : null;
+  const confirmOpen = usable && confirming?.diagnosisId === usable.diagnosis_id ? confirming : null;
   const confirmRequest = confirmOpen && usable
-    ? retryRequestFor(confirmOpen.action, usable, confirmOpen.note, confirmOpen.key)
+    ? retryRequestFor(confirmOpen.action, usable, confirmOpen.note)
     : null;
   const status = binding ? (starting ? copy.starting : diagnosisStatusText(diagnosis.data, diagnosis.load, locale)) : null;
 
@@ -146,7 +147,7 @@ export function FailureDiagnosisSummary({
     (confirmOpen.action === 'retry_with_note' ? noteRef.current : confirmRef.current)?.focus({ preventScroll: true });
     // The step is taller than the buttons it replaces; bring its confirm button into the drawer's view.
     confirmRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [confirmOpen?.key]);
+  }, [confirmOpen?.request]);
 
   useLayoutEffect(() => {
     if (confirmOpen || !focusAfterCancel.current) return;
@@ -217,8 +218,8 @@ export function FailureDiagnosisSummary({
     else if (id === 'diagnose') void startDiagnosis(null);
     else if (id === 'view_diagnosis') setDialogOpen(true);
     else if (usable) {
-      // One key per confirmation: confirming again after an error replays the same request.
-      setConfirming({ action: id as ConfirmedRetryAction, key: createLaunchRequestId(), note: usable.recommended_action?.note?.trim() ?? '' });
+      setConfirming({ action: id as ConfirmedRetryAction, diagnosisId: usable.diagnosis_id, request: createRetryConfirmation(),
+        note: usable.recommended_action?.note?.trim() ?? '' });
     }
   }
 
@@ -339,7 +340,7 @@ export function FailureDiagnosisSummary({
           <div className="context-drawer__actions">
             <button type="button" className="context-drawer__button" data-primary={primary ? 'true' : undefined}
               disabled={blocked || submitting || !confirmRequest}
-              onClick={() => { if (confirmRequest) void retry(confirmRequest); }}>
+              onClick={() => { if (confirmRequest) void retry(confirmOpen.request(confirmRequest)); }}>
               {submitting ? confirmCopy.working : confirmCopy.submit}
             </button>
             <button type="button" className="context-drawer__button" disabled={submitting}

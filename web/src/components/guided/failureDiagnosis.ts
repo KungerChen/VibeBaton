@@ -1,7 +1,19 @@
 import type {
-  DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
+  DiagnosisFacts, DiagnosisRecommendedAction, PostRunHandoffRequest, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
 } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { createLaunchRequestId } from './useGuidedSession';
+
+/** One key per exact submission in this confirmation, including a restored earlier choice. */
+export function createRetryConfirmation() {
+  const keys = new Map<string, string>();
+  return <T extends RetryRunRequest | PostRunHandoffRequest>(body: T) => {
+    const request = JSON.stringify(body);
+    const idempotency_key = keys.get(request) ?? createLaunchRequestId();
+    keys.set(request, idempotency_key);
+    return { ...body, idempotency_key };
+  };
+}
 
 /** Every control the failed-run panel can show; the three `retry_with_*` actions confirm before they run. */
 export type FailureActionId =
@@ -103,7 +115,7 @@ export function retryRequestFor(
   action: ConfirmedRetryAction,
   diagnosis: RunDiagnosisEntry,
   note: string,
-  idempotencyKey: string,
+  idempotencyKey?: string,
 ): RetryRunRequest | null {
   const suggested = diagnosis.recommended_action;
   // A `diagnosis` note is valid only with its diagnosis_id, which every confirmed request carries.

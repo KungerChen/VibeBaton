@@ -9,7 +9,7 @@ import { cooldownProviderSet } from '../../lib/providerQuota';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import type { QuotaRowInput } from './QuotaStatus';
-import { createLaunchRequestId } from './useGuidedSession';
+import { createRetryConfirmation } from './failureDiagnosis';
 import './FailureDiagnosis.css';
 
 export interface FailureRecoverySectionProps {
@@ -258,7 +258,7 @@ type RecoveryError = keyof RecoveryCopy['errors'];
 type RecoveryAction = 'retry' | 'prepare' | 'return';
 type CopyField = 'handoff-path' | 'handoff-branch';
 type Snapshot = { data: RunHandoffResponse; open: boolean };
-type RetryDraft = { model: string; effort: string; note: string; tasks: string[] };
+type RetryDraft = { model: string; effort: string; note: string; tasks: string[]; request: ReturnType<typeof createRetryConfirmation> };
 
 const RETURN_REFRESH_ERRORS: ReadonlySet<RecoveryError> = new Set([
   'WORKTREE_DIRTY', 'NO_HANDOFF_COMMIT', 'INVALID_HANDOFF_BASE', 'RUN_NOT_FAILED', 'RUN_BUSY',
@@ -316,9 +316,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
   const [copied, setCopied] = useState<Partial<Record<CopyField, string>>>({});
   const latestRead = useRef(0);
   const submitPending = useRef(false);
-  const lastReturn = useRef<{ request: string; key: string }>(undefined);
-  // One key per exact retry request: a changed target or model is a new request, a resubmission reuses its key.
-  const retryKeys = useRef(new Map<string, string>());
+  const [returnRequest] = useState(createRetryConfirmation);
 
   const refresh = useCallback(async () => {
     if (typeof client?.getRunHandoff !== 'function') return;
@@ -407,8 +405,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
   function openRetry() {
     if (blocked || !preferred) return;
     setRetryError(undefined);
-    retryKeys.current = new Map();
-    setDraft({ model: modelId(preferred), effort: preferred.default_effort, note: '', tasks: [...failedTasks] });
+    setDraft({ model: modelId(preferred), effort: preferred.default_effort, note: '', tasks: [...failedTasks], request: createRetryConfirmation() });
   }
 
   function retry() {
@@ -419,10 +416,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
         retry_model: retryModel, ...(note ? { note, note_source: 'human' as const } : {}),
         ...(failedTasks.length ? { retry_task_ids: chosen } : {}),
       };
-      const request = JSON.stringify(body);
-      const idempotency_key = retryKeys.current.get(request) ?? createLaunchRequestId();
-      retryKeys.current.set(request, idempotency_key);
-      await diagnosis.client.retryRun(runId, { ...body, idempotency_key });
+      await diagnosis.client.retryRun(runId, draft.request(body));
       setDraft(null);
       diagnosis.onRetried();
     });
@@ -446,11 +440,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
       const note = reviewNote.trim();
       const choice: Pick<PostRunHandoffRequest, 'rerun_failed_tasks'> = failedTasks.length && rerun !== 'auto'
         ? { rerun_failed_tasks: rerun === 'rerun' } : {};
-      const request = JSON.stringify([note, choice]);
-      if (lastReturn.current?.request !== request) lastReturn.current = { request, key: createLaunchRequestId() };
-      await postHandoff.call(client, runId, {
-        action: 'return', ...(note ? { note } : {}), ...choice, idempotency_key: lastReturn.current.key,
-      });
+      await postHandoff.call(client, runId, returnRequest({ action: 'return', ...(note ? { note } : {}), ...choice }));
       diagnosis.onRetried();
     });
   }

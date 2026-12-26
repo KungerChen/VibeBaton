@@ -594,9 +594,21 @@ describe('targeted retry and hand-back on repair-contract runs', () => {
     await view.click('handoff_return');
     await view.call(view.field('handoff-rerun-rerun'), 'onChange');
     await view.click('handoff_return');
+    await view.call(view.field('handoff-rerun-verify'), 'onChange');
+    await view.render({ diagnosis: { ...view.diagnosis, refreshKey: 2 } });
+    await view.click('handoff_return');
+    await view.call(view.textarea(EN.reviewNoteLabel), 'onChange', { value: 'Review A' });
+    await view.click('handoff_return');
+    await view.render({ runId: 'another-run' });
+    await view.call(view.field('handoff-rerun-verify'), 'onChange');
+    await view.click('handoff_return');
     const keys = client.postRunHandoff.mock.calls.map(([, body]) => body.idempotency_key);
     expect(keys[0]).toBe(keys[1]);
     expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[3]).toBe(keys[0]);
+    expect(keys[4]).not.toBe(keys[0]);
+    expect(keys[5]).not.toBe(keys[0]);
+    expect(client.postRunHandoff.mock.calls[5][1].note).toBeUndefined();
   });
 });
 

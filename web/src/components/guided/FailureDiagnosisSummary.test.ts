@@ -172,6 +172,39 @@ describe('drawer summary', () => {
     expect(view.actions()[0]).toBe('retry_with_scope');
   });
 
+  test('a replacement diagnosis needs a new confirmation for its own scope', async () => {
+    const view = await mountSummary({});
+    await view.click(view.button('retry_with_scope'));
+    const paths = ['tests/another_test.py'];
+    const next = response(entry({ diagnosis_id: 'd2', recommended_action: { ...SCOPE, add_paths: paths } }));
+    next.facts.failed_tasks[0].out_of_scope_tests = next.signals.out_of_scope_tests = paths;
+    view.client.getRunDiagnosis.mockResolvedValueOnce(next);
+    view.client.retryRun.mockRejectedValueOnce(Object.assign(new Error('stale'), { status: 409, code: 'DIAGNOSIS_STALE' }));
+    await view.click(view.primaries()[0]);
+    expect(view.tree().some(node => node.props['data-confirm-open'])).toBe(false);
+    await view.click(view.button('retry_with_scope'));
+    expect(view.client.retryRun).toHaveBeenCalledOnce();
+    await view.click(view.primaries()[0]);
+    const [first, second] = view.client.retryRun.mock.calls.map(([, body]) => body!);
+    expect(second).toMatchObject({ diagnosis_id: 'd2', scope_extension: { add_paths: paths } });
+    expect(second.idempotency_key).not.toBe(first.idempotency_key);
+  });
+
+  test('a retry key follows the trimmed note within one confirmation', async () => {
+    const view = await mountSummary({ data: response(entry({ category: 'transient', recommended_action: TIMEOUT })) });
+    view.client.retryRun.mockRejectedValue(new Error('lost response'));
+    await view.click(view.button('retry_with_note'));
+    for (const value of ['Try A', ' Try A ', 'Try B', 'Try A']) {
+      const note = view.tree().find(node => node.type === 'textarea')!;
+      await act(async () => { (note.props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
+      await view.click(view.primaries()[0]);
+    }
+    const [first, same, edited, restored] = view.client.retryRun.mock.calls.map(([, body]) => body!);
+    expect(first).toEqual(same);
+    expect(first).toEqual(restored);
+    expect(edited.idempotency_key).not.toBe(first.idempotency_key);
+  });
+
   test('a replayed key reads as the retry it repeats: no error, the confirmation closes and the run is read again', async () => {
     const view = await mountSummary({});
     view.client.retryRun.mockResolvedValueOnce({
