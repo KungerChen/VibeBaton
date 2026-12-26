@@ -8702,3 +8702,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,412/4,412 用例通过。
   - Python 双平台独立全量（`870a2c64`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（345 模块：341 WSL2 + 17 Windows，5,138 passed / 0 failed / 7 skipped，回执 `870a2c64ac02-d9b43cd4b7e6`）。
   - 体量检查：生产代码净增 +70 行（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件），新增回归测试 +395 行。
+
+
+## 20261226-182600-opt-wave14-pricing-git-n1-render-clock-ux
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@d46a3f2a`，代码提交 `5362a0ca`..`cbc77539`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **价格表缓存（`5362a0ca`）**：`pricing.py` 为自定义价表与官方缓存增加基于 `(normcase(abspath), mtime_ns, size, ino)` 的线程安全缓存，写入时主动失效并返回独立副本，消除单次遥测请求内重复磁盘读取与全表 `Decimal` 解析。
+  - **Git 批量化与中文冲突修复（`03062143`）**：`git_ops.py` 新增分批 `ls-files --stage -z` / `ls-tree -z HEAD` 检查，将 20 文件提交的符号链接检查由 80 次子进程降至 ≤2 次；修复 `restore_stashed_changes` 缺失 `-z` 导致非 ASCII 冲突路径被八进制转义；新增 `tests/test_git_ops_batch.py`。
+  - **后端 N+1 与签收 Diff 优化（`d223ba5d`）**：`derive_inbox` 改为直调 `_compute_run_attention` 并与 `derive_briefing` 共享 `events_by_run`；`db.py` 新增 `list_repair_states` 与 `get_run_progress_counts` 消除 `_rank`/`_repair_section`/`_get_runs` N+1 查询；`signoff_diff.py` 合并 `cat-file --batch-check` 与 `git diff --raw --numstat -z`（`web_server.py` 净增仅 1 行）。
+  - **前端相机与 IME 修复（`6b625517`）**：`CanvasWorkspaceCamera.tsx` 清空选中时重置 `checked.current`，修复取消选中再重选屏幕外节点不自动居中；为 `GuidedSetupStep.tsx` 路径输入框与 `ModelPicker.tsx` 搜索框补齐中文输入法组合态 `onKeyDown` 保护。
+  - **前端渲染与时钟优化（`cec2c09f`、`d0a3ea01`、`cbc77539`）**：`TermHost.tsx` 合并单次提交内的批量注册刷新并跳过无关重渲染；`BottomDock.tsx` 记忆化 200 行时间线与门禁推导；`GuidedLiveCanvas.tsx` 去除冗余 `useNodesState` 双渲染；`App.tsx` 修复远端登录后未加载已忽略提醒、跳过相同 5s 轮询重渲染并移除根级 1s `useLiveClock`（改为模块级共享单定时器由叶组件按需订阅）。
+- **验证**：
+  - Python 双平台独立全量（`d0a3ea01`，后续 `cbc77539` 仅改前端两文件）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（346 模块：342 WSL2 + 17 Windows，5,155 passed / 0 failed / 7 skipped，回执 `d0a3ea01021b-49364ad39345`）。
+  - 前端全量（`cbc77539`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,421/4,421 用例通过。
+  - 体量检查：单文件红线全部通过（`web_server.py` 净增 +1、`engine.py` +0、无超 1,500 行新文件）。
