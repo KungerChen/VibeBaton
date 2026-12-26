@@ -122,6 +122,34 @@ describe('testSummary', () => {
 });
 
 describe('GateActivity', () => {
+  test.each([
+    ['PAUSED', 1025, 1020, '25s'], ['WAITING_HUMAN', 1025, 1035, '35s'],
+    ['RUNNING', 1025, 1035, '1m 40s'], ['READY_FOR_FINAL_GATE', 1025, 1035, '1m 40s'],
+  ] as const)('uses the last recorded activity only while suspended (%s)', (status, updated_at, created_at, elapsed) => {
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', run: { status, updated_at }, scope: 'milestone', targetId: 'M1', active: true, locale: 'en',
+      events: [started(1, 'milestone', 'M1'), { id: 2, created_at }], receipts: [], nowSec: 1100,
+    }));
+    expect(html).toContain(`Elapsed ${elapsed}`);
+  });
+
+  test.each(['COMPLETED', 'FAILED', 'SUPERSEDED'])('keeps receipts without a stale live command after %s', (status) => {
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', run: { status }, scope: 'milestone', targetId: 'M1', active: true, locale: 'en',
+      events: [started(2, 'milestone', 'M1')], receipts: [receipt(1, 'M1')],
+    }));
+    expect(html).toContain('gate-1');
+    expect(html).not.toContain('data-field="gate-live"');
+  });
+
+  test('a stopped check without a receipt is not reported as never started', () => {
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', run: { status: 'SUPERSEDED' }, scope: 'task', targetId: 'T1', active: true, locale: 'en',
+      events: [started(1, 'task', 'T1')], receipts: [],
+    }));
+    expect(html).toContain('No gate receipts');
+  });
+
   test('lists this target\'s receipts newest first with the test summary', () => {
     const html = renderToStaticMarkup(createElement(GateActivity, {
       runId: 'r', scope: 'milestone', targetId: 'M1', events: [], active: false, locale: 'zh',

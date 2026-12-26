@@ -3,7 +3,7 @@ import { receiptHistory, receiptDetail, closesGate } from './gateReceipt';
 import { useEffect, useRef, useState } from 'react';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
-import type { Locale } from '../../i18n/messages';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import './GateActivity.css';
 
@@ -103,11 +103,23 @@ export function runningGate(
   return latest && !receipts?.some(r => closesGate(r, latest)) ? latest : null;
 }
 
+function runEnded(run: LiveRunSnapshot['run']) {
+  return run?.status === 'COMPLETED' || run?.status === 'FAILED' || run?.status === 'SUPERSEDED';
+}
+
+/** Suspended runs use the same activity cutoff as report.py. Final sign-off can run new checks. */
+export function gateNowSec(run: LiveRunSnapshot['run'], events: readonly Record<string, unknown>[], nowSec?: number) {
+  if (run?.status !== 'PAUSED' && run?.status !== 'WAITING_HUMAN') return nowSec ?? Date.now() / 1000;
+  return events.reduce((latest, event) => Math.max(latest, Number(event.created_at) || 0),
+    Number(run.updated_at ?? run.created_at) || 0);
+}
+
 /** All gate commands currently running across active tasks, milestones, and final sign-off, newest first. */
 export function runningGates(
   snapshot: LiveRunSnapshot,
   receipts: readonly GateReceipt[] | null,
 ): RunningGateItem[] {
+  if (runEnded(snapshot.run)) return [];
   const activeTargets = new Set<string>();
   for (const task of snapshot.tasks) {
     if (task.status === 'GATE_CHECKING') activeTargets.add(`task:${task.id}`);
@@ -288,8 +300,9 @@ function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof 
 }
 
 /** Gate commands of one task or milestone: the one running now, then the recorded receipts, newest first. */
-export function GateActivity({ runId, scope, targetId, events, receipts, active, locale, nowSec, loadLog }: {
+export function GateActivity({ runId, run = null, scope, targetId, events, receipts, active, locale, nowSec, loadLog }: {
   runId: string;
+  run?: LiveRunSnapshot['run'];
   scope: GateActivityScope;
   targetId: string;
   events: readonly Record<string, unknown>[];
@@ -301,21 +314,24 @@ export function GateActivity({ runId, scope, targetId, events, receipts, active,
   loadLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
 }) {
   const t = copy[locale];
-  const live = active ? runningGate(events, receipts, scope, targetId) : null;
+  const ended = runEnded(run);
+  const live = active && !ended ? runningGate(events, receipts, scope, targetId) : null;
   const own = (receipts ?? []).filter((r) => r.scope === scope && r.target_id === targetId)
     .sort((a, b) => b.event_id - a.event_id);
   return (
     <section className="context-drawer__section gate-activity" data-field="gate-activity">
       <h3>{t.title}</h3>
       {live ? (
-        <LiveGate runId={runId} gate={live} locale={locale} nowSec={nowSec ?? Date.now() / 1000} loadLog={loadLog} />
+        <LiveGate runId={runId} gate={live} locale={locale} nowSec={gateNowSec(run, events, nowSec)} loadLog={loadLog} />
       ) : null}
       {own.length > 0 ? (
         <ul className="gate-activity__receipts">
           {receiptHistory(own, locale).map(row => <ReceiptRow key={row.receipt.event_id} {...row} locale={locale} />)}
         </ul>
       ) : null}
-      {!live && own.length === 0 ? <p className="context-drawer__hint">{t.none}</p> : null}
+      {!live && own.length === 0 ? (
+        <p className="context-drawer__hint">{ended ? MESSAGES[locale].guided.relay.handoff.noReceipts : t.none}</p>
+      ) : null}
     </section>
   );
 }

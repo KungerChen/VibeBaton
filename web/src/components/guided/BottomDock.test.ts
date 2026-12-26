@@ -920,6 +920,25 @@ describe('dock interactions', () => {
       expect(collectElements(dock.container, (el) => el.getAttribute('data-field') === 'live-output')).toEqual([]);
     });
 
+    test('freezes the gate clock on pause, resumes it and stops polling on replacement', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1744000);
+      const loadGateLog = vi.fn().mockResolvedValue({ text: 'building', finished: false });
+      const at = (status: string) => ({
+        ...snapshot, run: { ...snapshot.run, status, updated_at: 135 }, tasks: [{ id: 'T1', status: 'GATE_CHECKING' }],
+        events: [{ id: 5, kind: 'gate_started', created_at: 110, payload: { scope: 'task', target_id: 'T1', log_key: 'log' } }],
+      });
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' }, { snapshot: at('PAUSED'), loadGateLog });
+      expect(dock.container.textContent).toContain('Elapsed 25s');
+      await dock.rerender({ snapshot: at('RUNNING'), nowSec: 210 });
+      expect(dock.container.textContent).toContain('Elapsed 1m 40s');
+      expect(loadGateLog).toHaveBeenCalledTimes(1);
+      await dock.rerender({ snapshot: at('SUPERSEDED'), nowSec: undefined });
+      expect(dock.container.textContent).not.toContain('Running check');
+      await act(async () => { await vi.advanceTimersByTimeAsync(3001); });
+      expect(loadGateLog).toHaveBeenCalledTimes(1);
+    });
+
     test.each([
       [true, '1 passed in 15.2s', 'Passed'],
       [false, 'Ran 0 tests in 0.1s', 'Failed'],

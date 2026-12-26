@@ -2806,7 +2806,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                     ) : null}
                     {detailTaskId ? (
                       <GateActivity runId={shownRunId} scope="task" targetId={detailTaskId} locale={locale}
-                        events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                        run={snapshot.run} events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
                         active={snapshot.tasks.find((task) => task.id === detailTaskId)?.status === 'GATE_CHECKING'} />
                     ) : null}
                   </DrawerPanel>
@@ -2832,7 +2832,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                       ) : null}
                       {selectedMilestoneId ? (
                         <GateActivity runId={shownRunId} scope="milestone" targetId={selectedMilestoneId} locale={locale}
-                          events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                          run={snapshot.run} events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
                           active={snapshot.milestones.find((ms) => ms.id === selectedMilestoneId)?.status === 'RUNNING'} />
                       ) : null}
                     </DrawerPanel>

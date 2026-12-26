@@ -17,7 +17,7 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { browserStorage } from './ContextDrawer';
-import { LiveGate, runningGates, testSummary } from './GateActivity';
+import { gateNowSec, LiveGate, runningGates, testSummary } from './GateActivity';
 import { localizeGuidedError } from './guidedErrors';
 import { LiveCallOutput } from './LiveCallOutput';
 import { RelaySwimlanes } from './RelaySwimlanes';
@@ -703,7 +703,7 @@ export function BottomDock({
                     <code>{resolvedLive.target_id}</code>
                   </p>
                   <LiveGate runId={runId} gate={resolvedLive} locale={locale}
-                    nowSec={nowSec ?? Date.now() / 1000} loadLog={loadGateLog} fillHeight />
+                    nowSec={gateNowSec(snapshot.run, snapshot.events, nowSec)} loadLog={loadGateLog} fillHeight />
                 </div>
               ) : resolvedReceipt && detail ? (
                 <div className="bottom-dock__gate-receipt-detail">
