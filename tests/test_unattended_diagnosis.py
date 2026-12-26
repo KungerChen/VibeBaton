@@ -52,6 +52,16 @@ def cancelled_cli(stdout, **settings):
     return execute
 
 
+async def unreadable_cli_output(provider, **kwargs):
+    from tests.test_cli_usage_billing import _python_cli
+
+    command = _python_cli(
+        '{"type":"result","subtype":"success","result":"done","usage":{"input_tokens":12},"total_cost_usd":2.5}',
+        str(kwargs["output_file"]), "--output-format", "json", setup="Path(sys.argv[1]).mkdir()",
+    )
+    return await run_provider_cli(replace(provider, command=command), **kwargs)
+
+
 @contextmanager
 def rejected_http(case, store, rid, provider, purpose, scenario):
     """Exercise request construction without permitting a connection, including via a proxy."""
@@ -942,6 +952,15 @@ class DiagnosisReceiptTests(_DiagnosisCase):
             self.assertEqual(receipt.get("cached_tokens"), 20000)
             self.assertEqual(self.usage()["reported_cost_usd"], 1.98 * index)
             self.assertEqual(self.usage()["coverage"]["completed"], index + 1)
+        self.assertEqual(self.status(), "PAUSED")
+
+    def test_unreadable_cli_output_keeps_diagnosis_and_chat_usage(self):
+        self.diagnose(calls=6, cost=4)
+        self.cli.side_effect = unreadable_cli_output
+        self.assertIsNone(self.manual())
+        self.assertEqual(self.chat()[0], 502)
+        self.assertEqual([p.get("cost_usd") for p in self.payloads("role_completed")[1:]], [2.5, 2.5])
+        self.assertEqual(self.usage()["reported_cost_usd"], 5)
         self.assertEqual(self.status(), "PAUSED")
 
 

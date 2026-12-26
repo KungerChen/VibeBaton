@@ -1081,6 +1081,22 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(state["usage"]["reported_cost_usd"])
         self.assertEqual(len(self.events(rid, "role_completed")), 1)
 
+    async def test_unreadable_cli_output_keeps_only_started_call_usage(self):
+        from tests.test_unattended_diagnosis import unreadable_cli_output
+
+        rid = self._limited_run(2)
+        with (patch("vibebaton.engine.run_provider_cli", unreadable_cli_output),
+              patch("vibebaton.cli_runner.run_provider_cli", unreadable_cli_output)):
+            # First read fails after the CLI exits. The same directory blocks launch on retry.
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
+        receipts = self.events(rid, "role_completed")
+        self.assertEqual([r["failure_kind"] for r in receipts], ["interrupted", "startup_error"])
+        self.assertEqual([r.get("cost_usd") for r in receipts], [2.5, None])
+        self.assertEqual([r.get("prompt_tokens") for r in receipts], [12, None])
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+
     async def test_cancelled_cli_keeps_reported_amount_and_blocks_extra_dispatch(self):
         from tests.test_unattended_diagnosis import cancelled_cli
 

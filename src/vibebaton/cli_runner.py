@@ -717,9 +717,9 @@ def _usage_fields(parsed: ParsedCLIOutput, provider: ProviderConfig, model: str,
     return fields
 
 
-def cancelled_cli_usage(exc: BaseException | None) -> dict[str, int | float]:
-    """Only carry usage from the cancelled CLI itself, never reply text or command arguments."""
-    return getattr(exc, "_vibebaton_cli_usage", {}) if isinstance(exc, asyncio.CancelledError) else {}
+def interrupted_cli_usage(exc: BaseException | None) -> dict[str, int | float]:
+    """Only carry usage from the interrupted CLI itself, never reply text or command arguments."""
+    return getattr(exc, "_vibebaton_cli_usage", {})
 
 
 async def run_provider_cli(
@@ -935,6 +935,17 @@ async def run_provider_cli(
     stalled = False
     owns_job = job is not None and job is not _managed_job
 
+    def preserve_usage(exc: BaseException) -> None:
+        # A complete stdout receipt may precede cancellation or a local output-file error.
+        # Parsing must never replace the original exception.
+        if meter_cli:
+            with suppress(Exception):
+                parsed = parse_cli_output_and_usage(
+                    stdout_chunks.decode(), "", None, review=True, truncated=stdout_chunks.truncated,
+                    provider_type=provider.type, command=cmd, provider_name=provider.name,
+                )
+                exc._vibebaton_cli_usage = _usage_fields(parsed, provider, model, pricing_settings)
+
     try:
         while not finished.done():
             await asyncio.sleep(0.1)
@@ -953,14 +964,8 @@ async def run_provider_cli(
         # The pipes may have closed while we were polling. A background descendant can still be alive.
         if owns_job or not finished.done() or proc.returncode is None:
             await terminate_and_reap_process(proc, finished, job=job)
-        if meter_cli and isinstance(exc, asyncio.CancelledError):
-            # The CLI can report usage before it exits. Keep the original cancellation even if parsing fails.
-            with suppress(Exception):
-                parsed = parse_cli_output_and_usage(
-                    stdout_chunks.decode(), "", None, review=True, truncated=stdout_chunks.truncated,
-                    provider_type=provider.type, command=cmd, provider_name=provider.name,
-                )
-                exc._vibebaton_cli_usage = _usage_fields(parsed, provider, model, pricing_settings)
+        if isinstance(exc, (asyncio.CancelledError, OSError)):
+            preserve_usage(exc)
         raise
     else:
         if timed_out or stalled:
@@ -971,17 +976,24 @@ async def run_provider_cli(
         if owns_job:
             job.release()
 
+    def read_output(errors: str) -> str | None:
+        try:
+            return output_file.read_text(encoding="utf-8", errors=errors) if output_file.exists() else None
+        except OSError as exc:
+            preserve_usage(exc)
+            raise
+
     duration = time.monotonic() - start
     invalid_utf8 = False
     errors = "strict" if review_startup else "replace"
     try:
         stdout_text = stdout_chunks.decode(errors=errors)
-        out_file_text = output_file.read_text(encoding="utf-8", errors=errors) if output_file.exists() else None
+        out_file_text = read_output(errors)
     except UnicodeDecodeError:
         # Preserve the distinction between corrupt transport and a real U+FFFD in user text.
         invalid_utf8 = True
         stdout_text = stdout_chunks.decode()
-        out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
+        out_file_text = read_output("replace")
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
 
