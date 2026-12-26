@@ -218,4 +218,15 @@ describe('mounted diagnosis dialog', () => {
     expect(rediagnose?.props.disabled).toBe(true);
     expect(view.tree().some((node) => node.type === 'form')).toBe(false);
   });
+
+  test('a failed refresh keeps the previous report read-only and labels the read action', async () => {
+    const view = await mountDialog({ startStatus: 'loadFailed', load: 'error' });
+    const refresh = view.tree().find(node => node.props.children === MESSAGES.en.guided.relay.failureRecovery.refresh);
+    assert(refresh);
+    expect(refresh.props.disabled).toBe(false);
+    expect(view.tree().some(node => node.type === 'form')).toBe(false);
+    expect(view.tree().some(node => node.props.children === MESSAGES.en.guided.m3.diagnosis.loadFailed)).toBe(true);
+    await act(async () => { (refresh.props.onClick as () => void)(); });
+    expect(view.full.onRediagnose).toHaveBeenCalledOnce();
+  });
 });

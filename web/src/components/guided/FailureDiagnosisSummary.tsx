@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
-import type { DiagnosisChatRequest, DiagnosisChatResult, RetryRunRequest, RunDiagnosisResponse } from '../../api/diagnosis';
+import type { DiagnosisChatRequest, DiagnosisChatResult, RetryRunRequest, RunDiagnosisResponse, StartRunDiagnosisRequest } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -55,7 +55,9 @@ export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefi
           return { source, data: keep ? { ...data, chat: prior.chat } : data, load: 'ready', refreshKey, attempt };
         });
       },
-      () => { if (active) setState(previous => ({ source, data: previous.source === source ? previous.data : null, load: 'error' })); },
+      () => { if (active) setState(previous => ({
+        source, data: previous.source === source ? previous.data : null, load: 'error', refreshKey, attempt,
+      })); },
     );
     return () => { active = false; };
   }, [client, enabled, runId, refreshKey, attempt, source]);
@@ -63,7 +65,7 @@ export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefi
   return {
     enabled,
     data: own.data,
-    load: own.load === 'ready' && (state.refreshKey !== refreshKey || state.attempt !== attempt) ? 'loading' as const : own.load,
+    load: state.refreshKey !== refreshKey || state.attempt !== attempt ? 'loading' as const : own.load,
     reload: () => setAttempt((value) => value + 1),
     appendChat(request: DiagnosisChatRequest, result: DiagnosisChatResult) {
       // One-based turn numbers distinguish repeat questions. Read any missing earlier turns from the server.
@@ -135,7 +137,8 @@ export function FailureDiagnosisSummary({
   const confirmTitleId = useId();
   const noteId = useId();
   const diagnosis = useRunDiagnosis(binding?.client, runId, binding?.refreshKey);
-  const [starting, setStarting] = useState(false);
+  const [start, setStart] = useState<'posting' | 'reading' | 'DIAGNOSIS_STALE' | 'DIAGNOSIS_IN_PROGRESS'>();
+  const pendingStart = useRef<StartRunDiagnosisRequest | null>(null);
   const [sending, setSending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -158,14 +161,30 @@ export function FailureDiagnosisSummary({
   const actions = [plan.primary, ...plan.secondary]
     .filter((id) => !advanced || id !== 'later')
     .filter((id) => binding || (id !== 'diagnose' && id !== 'view_diagnosis'));
-  const diagnosing = starting || current?.status === 'running';
+  const running = current?.status === 'running';
+  const refreshOnly = start !== 'posting' && diagnosis.load === 'error' && Boolean(start || running);
+  const startStatus = refreshOnly ? 'loadFailed' : start === 'posting' ? 'starting' : start ? 'loading' : undefined;
+  const diagnosing = !refreshOnly && (Boolean(start) || running);
+  const conflict = start === 'DIAGNOSIS_STALE' || start === 'DIAGNOSIS_IN_PROGRESS' ? copy.errors[start] : null;
+  if (refreshOnly && !actions.includes('diagnose')) actions.push('diagnose');
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
   // A confirmation lasts only while the diagnosis it came from is still the current one.
   const confirmOpen = usable && confirming?.diagnosisId === usable.diagnosis_id ? confirming : null;
-  const confirmRequest = confirmOpen && usable && diagnosis.load === 'ready'
+  const confirmRequest = confirmOpen && usable && !startStatus && diagnosis.load === 'ready'
     ? retryRequestFor(confirmOpen.action, usable, confirmOpen.note)
     : null;
-  const status = binding ? (starting ? copy.starting : diagnosisStatusText(diagnosis.data, diagnosis.load, locale)) : null;
+  const status = startStatus ? copy[startStatus] : binding ? diagnosisStatusText(diagnosis.data, diagnosis.load, locale) : null;
+
+  useLayoutEffect(() => {
+    setStart(undefined);
+    setActionError(null);
+    return () => { pendingStart.current = null; };
+  }, [binding?.client, runId]);
+
+  // A 202 only accepts the request. Keep the old report read-only until a current GET (including SSE) succeeds.
+  useLayoutEffect(() => {
+    if (start && start !== 'posting' && diagnosis.load === 'ready') setStart(undefined);
+  }, [start, diagnosis.load]);
 
   useEffect(() => {
     if (!confirmOpen) return;
@@ -181,17 +200,32 @@ export function FailureDiagnosisSummary({
   }, [confirmOpen]);
 
   async function startDiagnosis(model: string | null) {
-    if (!binding || diagnosing || blocked) return;
-    setStarting(true);
-    setActionError(null);
-    try {
-      await binding.client.startRunDiagnosis(runId, { ...(model ? { model } : {}), locale, expression_style: style });
+    if (!binding || diagnosing || pendingStart.current || blocked) return;
+    if (refreshOnly) {
+      setStart('reading');
       diagnosis.reload();
-    } catch (failure) {
-      setActionError(errorText(failure, locale));
-    } finally {
-      setStarting(false);
+      return;
     }
+    const request = { ...(model ? { model } : {}), locale, expression_style: style };
+    pendingStart.current = request;
+    setStart('posting');
+    setActionError(null);
+    let next: typeof start = 'reading';
+    try {
+      await binding.client.startRunDiagnosis(runId, request);
+    } catch (failure) {
+      if (pendingStart.current !== request) return;
+      const code = errorCode(failure);
+      if (code === 'DIAGNOSIS_STALE' || code === 'DIAGNOSIS_IN_PROGRESS') next = code;
+      else {
+        next = undefined;
+        setActionError(errorText(failure, locale));
+      }
+    }
+    if (pendingStart.current !== request) return;
+    pendingStart.current = null;
+    setStart(next);
+    if (next) diagnosis.reload();
   }
 
   useLayoutEffect(() => {
@@ -201,7 +235,7 @@ export function FailureDiagnosisSummary({
   }, [binding?.client, runId, usable?.diagnosis_id]);
 
   async function sendChat(message: string): Promise<boolean> {
-    if (!binding || !usable || pendingChat.current || blocked) return false;
+    if (!binding || !usable || startStatus || pendingChat.current || blocked) return false;
     const request = { diagnosis_id: usable.diagnosis_id, message, locale, expression_style: style };
     pendingChat.current = request;
     setSending(true);
@@ -253,7 +287,7 @@ export function FailureDiagnosisSummary({
     else if (id === 'later') onLater();
     else if (id === 'diagnose') void startDiagnosis(null);
     else if (id === 'view_diagnosis') setDialogOpen(true);
-    else if (usable) {
+    else if (usable && !startStatus) {
       setConfirming({ action: id as ConfirmedRetryAction, diagnosisId: usable.diagnosis_id, request: createRetryConfirmation(),
         note: usable.recommended_action?.note?.trim() ?? '' });
     }
@@ -264,7 +298,9 @@ export function FailureDiagnosisSummary({
       case 'retry': return messages.failed.retry;
       case 'replan': return messages.failed.replan;
       case 'later': return messages.failed.later;
-      case 'diagnose': return current ? copy.rediagnose : copy.diagnose;
+      case 'diagnose':
+        if (refreshOnly || startStatus === 'loading') return MESSAGES[locale].guided.relay.failureRecovery.refresh;
+        return current ? copy.rediagnose : copy.diagnose;
       case 'view_diagnosis': return copy.viewFull;
       case 'retry_with_note': return copy.retryWithNote;
       case 'retry_with_scope': return copy.retryWithScope(plan.executable?.add_paths?.length ?? 0);
@@ -392,17 +428,18 @@ export function FailureDiagnosisSummary({
               data-primary={primary && id === plan.primary ? 'true' : undefined}
               aria-haspopup={id === 'view_diagnosis' ? 'dialog' : undefined}
               ref={id === 'view_diagnosis' ? viewRef : undefined}
-              disabled={submitting || disabled(id) || (CONFIRMED.includes(id) && !usable)}
+              disabled={submitting || disabled(id) || (CONFIRMED.includes(id) && (!usable || Boolean(startStatus)))}
               onClick={() => run(id)}>{label(id)}</button>
           ))}
         </div>
       )}
-      {actionError ? <p className="failure-diagnosis__error" role="alert">{actionError}</p> : null}
+      {actionError || conflict ? <p className="failure-diagnosis__error" role="alert">{actionError ?? conflict}</p> : null}
 
       {binding && dialogOpen ? (
         <Suspense fallback={<p className="failure-diagnosis__status" role="status">{copy.loading}</p>}>
           <FailureDiagnosisDialog nested={advanced} title={copy.dialog.title(shortId)} locale={locale} data={diagnosis.data} load={diagnosis.load}
-            client={binding.client} diagnosing={diagnosing || blocked} sending={sending || blocked} error={chatError ?? actionError}
+            client={binding.client} startStatus={startStatus} diagnosing={diagnosing || blocked} sending={sending || blocked}
+            error={chatError ?? actionError ?? conflict}
             returnFocusTo={viewRef} onRediagnose={(model) => void startDiagnosis(model)} onSend={sendChat}
             onClose={() => setDialogOpen(false)} />
         </Suspense>

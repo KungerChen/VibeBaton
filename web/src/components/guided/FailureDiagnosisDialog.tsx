@@ -98,6 +98,8 @@ export interface FailureDiagnosisDialogProps {
   client?: Pick<BatonApiClient, 'getL0Models'>;
   /** A diagnosis is starting or running, so another cannot start. */
   diagnosing: boolean;
+  /** While awaiting a new report, keep the saved report visible without offering actions on it. */
+  startStatus?: 'starting' | 'loading' | 'loadFailed';
   sending: boolean;
   error: string | null;
   /** The control that opened the dialog; it gets the focus back on close. */
@@ -113,7 +115,7 @@ export interface FailureDiagnosisDialogProps {
  * Its only primary button is Send; fixes are confirmed in the drawer.
  */
 export function FailureDiagnosisDialog({
-  nested, title, locale, data, load, client, diagnosing, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
+  nested, title, locale, data, load, client, diagnosing, startStatus, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
 }: FailureDiagnosisDialogProps) {
   const copy = MESSAGES[locale].guided.m3.diagnosis;
   const dialogCopy = copy.dialog;
@@ -129,9 +131,9 @@ export function FailureDiagnosisDialog({
   const current = currentDiagnosis(data);
   const [draft, setDraft] = useState<{ client: typeof client; diagnosisId?: string; text: string }>();
   const question = draft && draft.client === client && draft.diagnosisId === current?.diagnosis_id ? draft.text : '';
-  const status = diagnosisStatusText(data, load, locale);
+  const status = startStatus ? copy[startStatus] : diagnosisStatusText(data, load, locale);
   const report = current?.status === 'completed' ? data?.report_markdown?.trim() ?? '' : '';
-  const canChat = current?.status === 'completed' && !current.superseded;
+  const canChat = !startStatus && current?.status === 'completed' && !current.superseded;
 
   useEffect(() => {
     if (typeof client?.getL0Models !== 'function') { setModelsLoading(false); return; }
@@ -174,7 +176,7 @@ export function FailureDiagnosisDialog({
               loading={modelsLoading} error={modelsError} label={dialogCopy.modelChoice} onChange={setModel}
               onRetry={() => setModelsAttempt((value) => value + 1)} />
             <Button variant="outline" size="sm" disabled={diagnosing} onClick={() => onRediagnose(model)}>
-              {dialogCopy.rediagnose}
+              {startStatus && startStatus !== 'starting' ? MESSAGES[locale].guided.relay.failureRecovery.refresh : dialogCopy.rediagnose}
             </Button>
           </div>
           {current?.target && typeof current.heterogeneous === 'boolean' ? (

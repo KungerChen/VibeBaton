@@ -322,10 +322,76 @@ describe('drawer summary', () => {
     expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
   });
 
-  async function pendingChat(chat: RunDiagnosisResponse['chat'] = []) {
+  async function openDiagnosis(chat: RunDiagnosisResponse['chat'] = []) {
     const view = await mountSummary({ data: response(entry(), { chat }) });
     await view.click(view.button('view_diagnosis'));
     const dialog = () => view.tree().find(isDiagnosisDialog)!.props;
+    const rediagnose = () => act(async () => { (dialog().onRediagnose as (model: string) => void)('two:second@high'); });
+    return { ...view, dialog, rediagnose };
+  }
+
+  test('accepted requests wait for a fresh read, even if the event stream overtakes that read', async () => {
+    const view = await mountSummary({ data: response(null) });
+    let fail!: () => void;
+    view.client.getRunDiagnosis.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error('late')); }));
+    await view.click(view.button('diagnose'));
+    expect(view.button('diagnose').props.disabled).toBe(true);
+    await view.click(view.button('diagnose'));
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledOnce();
+    view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ diagnosis_id: 'd2' })));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    await act(async () => fail());
+    expect(view.actions()).toContain('retry_with_scope');
+    expect(view.text()).not.toContain(MESSAGES.en.guided.m3.diagnosis.loadFailed);
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(3);
+  });
+
+  test.each(['accepted', 'DIAGNOSIS_IN_PROGRESS', 'DIAGNOSIS_STALE'])('after %s, retry a failed read without another POST', async code => {
+    const view = await openDiagnosis();
+    if (code !== 'accepted') view.client.startRunDiagnosis.mockRejectedValueOnce(Object.assign(new Error(code), { status: 409, code }));
+    view.client.getRunDiagnosis.mockRejectedValueOnce(new Error('offline'));
+    await view.rediagnose();
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
+    expect(view.text()).toContain(MESSAGES.en.guided.m3.diagnosis.loadFailed);
+    expect(view.dialog().diagnosing).toBe(false);
+    expect(view.button('retry_with_scope').props.disabled).toBe(true);
+    expect(await (view.dialog().onSend as (message: string) => Promise<boolean>)('old?')).toBe(false);
+    expect(view.client.sendDiagnosisChat).not.toHaveBeenCalled();
+    let finish!: () => void;
+    view.client.getRunDiagnosis.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve(response(entry({ diagnosis_id: 'd2' })));
+    }));
+    await view.rediagnose();
+    expect(view.dialog().startStatus).toBe('loading');
+    expect(view.dialog().diagnosing).toBe(true);
+    await view.rediagnose();
+    await act(async () => finish());
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(3);
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledOnce();
+    expect((view.dialog().data as RunDiagnosisResponse).current_id).toBe('d2');
+    expect(view.button('retry_with_scope').props.disabled).toBe(false);
+    expect(view.dialog().error).toBeNull();
+  });
+
+  test.each(['success', 'failure'])('late start %s cannot touch a new project with the same IDs', async outcome => {
+    const view = await openDiagnosis();
+    let finish!: () => void;
+    view.client.startRunDiagnosis.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => outcome === 'failure' ? reject(new Error('late')) : resolve({ diagnosis_id: 'd2', status: 'running' });
+    }));
+    await view.rediagnose();
+    const next = fakeClient(response(entry()));
+    view.binding.client = next;
+    await view.refresh();
+    expect(view.dialog().diagnosing).toBe(false);
+    await act(async () => finish());
+    expect(next.getRunDiagnosis).toHaveBeenCalledOnce();
+    expect(view.dialog().error).toBeNull();
+  });
+
+  async function pendingChat(chat: RunDiagnosisResponse['chat'] = []) {
+    const view = await openDiagnosis(chat);
     let finish!: (error?: boolean) => void;
     view.client.sendDiagnosisChat.mockReturnValueOnce(new Promise((resolve, reject) => {
       finish = error => error ? reject(new Error('Late failure')) : resolve({
@@ -333,8 +399,8 @@ describe('drawer summary', () => {
       });
     }));
     let sent!: Promise<boolean>;
-    await act(async () => { sent = (dialog().onSend as (message: string) => Promise<boolean>)('Why?'); });
-    return { ...view, dialog, sent, finish };
+    await act(async () => { sent = (view.dialog().onSend as (message: string) => Promise<boolean>)('Why?'); });
+    return { ...view, sent, finish };
   }
 
   test.each(['history first', 'receipt first'])('identical questions appear once per turn, %s', async order => {
