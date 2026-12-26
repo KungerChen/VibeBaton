@@ -220,18 +220,18 @@ def _ancestors(task_id: str, dependencies: dict[str, list[str]]) -> set[str]:
 
 def _paths_overlap(left: str, right: str) -> bool | None:
     """Return whether two entries overlap, with None for distinct glob pairs."""
-    if left == right:
+    left_path = PureWindowsPath(left).as_posix()
+    right_path = PureWindowsPath(right).as_posix()
+    if left_path == right_path:
         return True
-    left_is_glob = any(char in left for char in "*?[")
-    right_is_glob = any(char in right for char in "*?[")
+    left_is_glob = any(char in left_path for char in "*?[")
+    right_is_glob = any(char in right_path for char in "*?[")
     if left_is_glob and right_is_glob:
         return None
     if left_is_glob:
-        return _matches_any_glob(PureWindowsPath(right).as_posix(), [left])
+        return _matches_any_glob(right_path, [left_path])
     if right_is_glob:
-        return _matches_any_glob(PureWindowsPath(left).as_posix(), [right])
-    left_path = PureWindowsPath(left).as_posix()
-    right_path = PureWindowsPath(right).as_posix()
+        return _matches_any_glob(left_path, [right_path])
     return left_path.startswith(right_path + "/") or right_path.startswith(left_path + "/")
 
 

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from tests.plan_lint_fixtures import make_plan, touch_files
-from vibebaton.plan_lint import lint_plan, plan_sha256
+from vibebaton.plan_lint import _paths_overlap, lint_plan, parallel_overlap, plan_sha256
 from vibebaton.schemas import CriterionBinding, PlanDAG
 
 
@@ -180,6 +180,46 @@ class PlanLintTests(unittest.TestCase):
             {"check": "parallel_overlap", "task_id": None, "reason": "glob_vs_glob"},
             {"check": "parallel_overlap", "task_id": None, "reason": "glob_vs_glob"},
         ])
+
+    def test_paths_overlap_normalizes_equivalent_paths_and_globs(self) -> None:
+        for left, right in (
+            ("src\\app.py", "src/app.py"),
+            ("src/pkg/", "src/pkg"),
+            ("./src/app.py", "src/app.py"),
+            ("src\\*.py", "src/app.py"),
+            ("./src/*.py", "./src/app.py"),
+            ("src\\*.py", "src/*.py"),
+        ):
+            with self.subTest(overlap=(left, right)):
+                self.assertTrue(_paths_overlap(left, right))
+                self.assertTrue(_paths_overlap(right, left))
+
+        for left, right in (
+            ("src/app.py", "src/app.py.bak"),
+            ("src/pkg", "src/pkg2"),
+            ("src\\*.py", "tests/app.py"),
+        ):
+            with self.subTest(disjoint=(left, right)):
+                self.assertFalse(_paths_overlap(left, right))
+                self.assertFalse(_paths_overlap(right, left))
+
+    def test_parallel_overlap_reports_equivalent_path_spellings_and_ignores_disjoint(self) -> None:
+        plan = make_plan([{"tasks": [
+            {"id": "A", "allowed_paths": ["src\\app.py", "src/pkg/", "./src/mod.py", "src/only.py"]},
+            {"id": "B", "allowed_paths": ["src/app.py", "src/pkg", "src/mod.py", "src/only.py.bak", "src/pkg2"]},
+        ]}])
+
+        findings, undetermined = parallel_overlap(plan)
+
+        self.assertEqual(undetermined, [])
+        self.assertEqual([
+            (row["check"], row["milestone_id"], row["task_id"], row["subjects"]) for row in findings
+        ], [(
+            "parallel_overlap",
+            "M1",
+            "A",
+            ["./src/mod.py", "src/app.py", "src/mod.py", "src/pkg", "src/pkg/", "src\\app.py"],
+        )])
 
 
 if __name__ == "__main__":
