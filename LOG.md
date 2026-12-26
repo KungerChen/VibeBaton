@@ -8608,6 +8608,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`429c4e69`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,131 passed, 0 failed, 7 skipped**（353.6s），回执 `429c4e691411-78d401006e08`，`report.json` SHA256 `00a979813293ccde1ab84259849473ea07e5c5653263debf97bf1b860d147107`。
   - 前端全量（`502ecb3a`，其后无前端改动）：**251/251 文件、4,409/4,409 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.55s）；全部单文件体量红线通过（`web_server.py` +156 ≤ 200，`engine.py` +112 ≤ 200，`engine_review.py` 1,499 ≤ 1,500）。已自测，待用户验收。
+
+## 20261226-144800-audit-1226-main-delivery
+
+- 2026-12-26 14:48 UTC。经用户授权推进本地合入、清理本轮临时子工作树并整理交付说明：
+  - 安全清理本轮创建的 34 个 `VibeBaton-wt-r2-*` 临时子工作树及 34 个 `audit/r2-*` 分支（先断开 `web/node_modules` junction，未触碰其他会话遗留工作树与证据目录）。
+  - 在隔离工作树 `D:\Projects\VibeBaton-wt-audit-1226-ui` 中将最新 `main`（`5386f67d`，含签收长列表折叠与扫码锁保持 7 个提交）合入 `codex/audit-1226-ui`（合并提交 `17e5dcf8`，后端零冲突，5 个前端文件小冲突全部精确化解）。
+  - 合并后整体验证全绿：
+    - Python 双平台独立全量（`17e5dcf8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,131 passed, 0 failed, 7 skipped**（351.8s），回执 `17e5dcf84d2a-514f421ca73f`，`report.json` SHA256 `4b4a631c676fbbb708a00f8ab5c7167814f98ae87c3711e6d86f8df5020acae4`。
+    - 前端全量（`17e5dcf8`）：**251/251 文件全绿**，`tsc --noEmit` 0 错，`npm run build` 成功（9.49s）。
+  - 为合并前 `main`（`5386f67d`）打本地回退标签 `pre-audit-1226-merge`，随后在 `D:\Projects\VibeBaton` 执行 `git merge --ff-only codex/audit-1226-ui` 本地快进合入 `main`，完整保留主工作区 `.baton/baton.toml` 修改与未跟踪文档；未推送远端，未重启运行中服务。
 ## 20261226-024432-signoff-fold
 
 - **日期**：2026-12-26
