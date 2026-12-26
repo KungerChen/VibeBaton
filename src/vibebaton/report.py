@@ -805,6 +805,25 @@ def _milestone_activity(
     return grouped
 
 
+def run_elapsed_sec(
+    store: StateStore,
+    run: dict[str, Any],
+    *,
+    now_ts: float | None = None,
+) -> float:
+    """Compute a run's elapsed seconds, skipping event queries for finished or active runs."""
+    created_at = float(run["created_at"])
+    run_status = str(run.get("status") or "PENDING")
+    if run.get("finished_at") is not None:
+        end_ts = float(run["finished_at"])
+    elif run_status in ("RUNNING", "PLANNING"):
+        now = time.time() if now_ts is None else float(now_ts)
+        end_ts = max(now, float(run.get("updated_at") or created_at))
+    else:
+        end_ts = _last_run_activity(run, store.get_events(str(run["id"]), limit=-1))
+    return round(max(0.0, end_ts - created_at), 1)
+
+
 def compute_run_telemetry(
     store: StateStore,
     run_id: str,
@@ -1196,7 +1215,18 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
-        attention = compute_run_telemetry(store, run_id, now_ts=now).get("attention")
+        milestones = store.get_milestones(run_id)
+        tasks = store.get_tasks(run_id)
+        events = store.get_events(run_id, limit=-1)
+        attention = compute_run_telemetry(
+            store,
+            run_id,
+            now_ts=now,
+            run=run,
+            milestones=milestones,
+            tasks=tasks,
+            events=events,
+        ).get("attention")
         if not attention:
             continue
 
@@ -1204,7 +1234,7 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         stage = "build"
         if kind == "ready_for_final_gate" or (
             kind == "paused" and any(
-                event.get("kind") == "ready_for_final_gate" for event in store.get_events(run_id, limit=-1)
+                event.get("kind") == "ready_for_final_gate" for event in events
             )
         ):
             stage = "signoff"
@@ -1227,13 +1257,12 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             pending = _decision_inbox_items(store, item, decisions)
         else:
             pending = [item]
-        tasks, milestones = store.get_tasks(run_id), store.get_milestones(run_id)
         for entry in pending:
             entry["blocked"] = blocked_scope(
                 tasks, milestones, task_id=entry["target"]["task_id"], milestone_id=entry["target"]["milestone_id"],
             )
         if kind == "paused":
-            item["in_flight_review"] = derive_in_flight_review(store.get_events(run_id, limit=-1))
+            item["in_flight_review"] = derive_in_flight_review(events)
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]
         items.extend(pending)
@@ -1393,6 +1422,7 @@ def derive_briefing(
     *,
     limit: int = 20,
     now: float | None = None,
+    inbox: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Summarize events after each run's reading cursor.
 
@@ -1418,7 +1448,8 @@ def derive_briefing(
     for event in all_events:
         events_by_run[str(event["run_id"])].append(event)
 
-    inbox_items = derive_inbox(store, limit=limit, now=now)["items"]
+    resolved_inbox = derive_inbox(store, limit=limit, now=now) if inbox is None else inbox
+    inbox_items = resolved_inbox["items"]
     inbox_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in inbox_items:
         inbox_by_run[str(item["run_id"])].append(item)
