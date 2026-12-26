@@ -332,6 +332,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                                          "workflow": {"lineup": self.lineup()}, "kept_draft": {"guided_input": "hidden"}})
         self.assertEqual(status, 200, body)
         before = body["session"]
+        self.assertEqual(self._post(route, request)[0], 400)
+        request["brainstorm"] = before["brainstorm"]
         self.assertEqual(self.put_session({"brainstorm": {"has_online_draft": False}})[0], 400)
         self.assertEqual(self._post(route, {**request, "active_run_id": "other"})[0], 409)
         self.assertEqual(self._post(route, {**request, "expected_workspace": {**source, "generation": 99}})[0], 409)
@@ -344,8 +346,9 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         for key in ("messages", "latest_rfc_draft", "has_online_draft", "guided_pasted_rfc", "guided_input"):
             self.assertFalse(after["brainstorm"].get(key))
         self.assertEqual(self.put_session({"brainstorm": {"guided_input": "new"}})[0], 200)
+        self.assertEqual(self._post(route, request)[0], 409)
         self.assertEqual(self.put_session({"active_stage": "build", "active_run_id": "running"})[0], 200)
-        running = {**request, "active_run_id": "running"}
+        running = {**request, "active_run_id": "running", "brainstorm": self.get_session()["brainstorm"]}
         self.assertEqual(self._post(route, running)[0], 409)
         self.assertEqual(self.put_session({"active_stage": "blueprint"})[0], 200)
         with patch.object(self.server.store, "get_run", return_value={"status": "RUNNING"}) as read:

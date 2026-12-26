@@ -5647,11 +5647,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body(optional=True)
         with self._guided_session_write(payload, operation="reset") as repo:
             if scope == "brainstorm":
-                if "expected_workspace" not in payload or "active_run_id" not in payload:
-                    raise _BadRequest("Restarting a conversation requires its workspace and active_run_id")
+                if "expected_workspace" not in payload or "active_run_id" not in payload or not isinstance(payload.get("brainstorm"), dict):
+                    raise _BadRequest("Restarting requires the workspace, active_run_id and visible conversation")
                 session = _load_guided_session(repo)
                 parent = session["active_run_id"]
                 if (session["active_stage"] not in ("setup", "blueprint") or parent != payload["active_run_id"]
+                        or session["brainstorm"] != payload["brainstorm"]
                         or session.get("displaced_draft") or session["workflow"].get("guided_pending_launch")
                         or (parent and (self.server.store.get_run(parent, recover_stale=False) or {}).get("status") != "SUPERSEDED")):
                     raise _LineageError("BRAINSTORM_SESSION_CHANGED", "The blueprint changed. Reload before restarting.")

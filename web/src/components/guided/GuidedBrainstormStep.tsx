@@ -1508,8 +1508,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       await action();
       return true;
     } catch (err) {
-      const workspaceChanged = err instanceof ApiError && err.code === 'WORKSPACE_CHANGED';
-      setError(workspaceChanged ? m3.brainstorm.workspaceChanged : localizeGuidedError(err, locale));
+      const code = err instanceof ApiError && err.code;
+      setError(code === 'WORKSPACE_CHANGED' ? m3.brainstorm.workspaceChanged
+        : code === 'BRAINSTORM_SESSION_CHANGED' ? m3.brainstorm.stale : localizeGuidedError(err, locale));
       return false;
     } finally {
       setBusyAction(null);
@@ -1588,7 +1589,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (busy || pendingLaunch || !sessionReady || !session) return;
     const ok = await run('reset', async () => {
       await guidedSession.flush();
-      await guidedSession.reset({ active_run_id: session.active_run_id });
+      await guidedSession.reset(session);
     });
     if (!ok) return;
     if (projectPath) clearBrainstorm(browserStorage(), projectPath);

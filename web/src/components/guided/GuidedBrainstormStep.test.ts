@@ -747,18 +747,26 @@ test('start over asks first and only clears the conversation after confirming', 
   await lane.settle();
   expect(lane.services.resetGuidedSession).not.toHaveBeenCalled();
 
-  lane.services.resetGuidedSession.mockRejectedValueOnce(new Error('Cannot reset')).mockResolvedValueOnce(blankSession());
-  await lane.call('guided-brainstorm__restart', 'onClick');
-  await lane.call('guided-brainstorm__restart-confirm', 'onClick');
-  expect(lane.container.textContent).toContain('First response');
-  expect(lane.container.textContent).toContain('Cannot reset');
-  expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.session.retrySave);
+  for (const [failure, message] of [
+    [new Error('Cannot reset'), 'Cannot reset'],
+    [new ApiError(409, 'Changed', { code: 'BRAINSTORM_SESSION_CHANGED' }), MESSAGES.en.guided.m3.brainstorm.stale],
+  ] as const) {
+    lane.services.resetGuidedSession.mockRejectedValueOnce(failure);
+    await lane.call('guided-brainstorm__restart', 'onClick');
+    await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+    expect(lane.container.textContent).toContain('First response');
+    expect(lane.container.textContent).toContain(message);
+    expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.session.retrySave);
+  }
+  lane.services.resetGuidedSession.mockResolvedValueOnce(blankSession());
   await lane.call('guided-brainstorm__restart', 'onClick');
   await lane.call('guided-brainstorm__restart-confirm', 'onClick');
   await lane.settle();
   expect(lane.find('guided-brainstorm__restart-confirm')).toBeUndefined();
   expect(lane.container.textContent).not.toContain('First response');
-  expect(lane.services.resetGuidedSession).toHaveBeenLastCalledWith(workspace, { active_run_id: null });
+  expect(lane.services.resetGuidedSession).toHaveBeenLastCalledWith(workspace, expect.objectContaining({
+    active_run_id: null, brainstorm: expect.objectContaining({ messages: expect.any(Array) }),
+  }));
   expect(lane.services.saveGuidedSession).not.toHaveBeenCalledWith(cleared, workspace);
   expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe('');
 });

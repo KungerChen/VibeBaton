@@ -42,7 +42,7 @@ export interface GuidedSessionState {
   /** Persist and reuse one key until the session explicitly starts a new launch intent. */
   ensureLaunchRequestId(): Promise<string>;
   /** Discard queued edits and reset after any in-flight write settles. */
-  reset(brainstorm?: Pick<GuidedSession, 'active_run_id'>): Promise<GuidedSession>;
+  reset(visible?: GuidedSession): Promise<GuidedSession>;
 }
 
 type ObjectValue = Record<string, unknown>;
@@ -236,7 +236,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     return operation;
   }, [flush, save]);
 
-  const reset = useCallback(async (brainstorm?: Pick<GuidedSession, 'active_run_id'>): Promise<GuidedSession> => {
+  const reset = useCallback(async (visible?: GuidedSession): Promise<GuidedSession> => {
     if (resetting.current) throw new Error('Session reset is already in progress');
     if (!sessionRef.current) throw new Error('Session is not loaded');
     const currentGeneration = generation.current;
@@ -255,7 +255,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (generation.current !== currentGeneration) throw new Error('Session changed during reset');
       resetQueue.current = [...queue.current, ...resetQueue.current];
       queue.current = [];
-      const fresh = await (brainstorm ? api.resetGuidedSession(workspace, brainstorm)
+      const fresh = await (visible ? api.resetGuidedSession(workspace, visible)
         : workspace ? api.resetGuidedSession(workspace) : api.resetGuidedSession());
       if (generation.current !== currentGeneration) throw new Error('Session changed during reset');
       sessionRef.current = fresh;
@@ -272,7 +272,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
           if (mounted.current) setSession(view);
         }
         // A failed Start Over is shown by the action itself. Retrying a save would not retry the reset.
-        if (mounted.current && !brainstorm) setError(reason);
+        if (mounted.current && !visible) setError(reason);
       }
       throw reason;
     } finally {
