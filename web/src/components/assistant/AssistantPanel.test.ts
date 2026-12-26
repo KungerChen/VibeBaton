@@ -1135,60 +1135,53 @@ describe('AssistantReply', () => {
     expect(again).toContain('Second paragraph');
   });
 
-  test('offers takeover and convention recipes with state, mode and locale rules', async () => {
+  test('offers one group of three prompts that follows the run status', async () => {
     const { EmptyStage } = await import('./EmptyStage');
     const { PANEL_COPY } = await import('./panelCopy');
-    expect(PANEL_COPY.en.runRecipes).toHaveLength(3);
-    expect(PANEL_COPY.zh.runRecipes).toHaveLength(3);
-    for (const locale of ['en', 'zh'] as const) {
-      expect(PANEL_COPY[locale].conventionsRecipe.startsWith(locale === 'zh' ? '梳理项目约定' : 'Check project conventions')).toBe(true);
-      expect(PANEL_COPY[locale].takeoverRecipe).toBeTruthy();
-    }
-    for (const recipe of [...PANEL_COPY.en.runRecipes, PANEL_COPY.en.takeoverRecipe, PANEL_COPY.en.conventionsRecipe]) {
-      expect(/^[\x20-\x7e]+$/.test(recipe)).toBe(true);
-    }
-
     const picked: string[] = [];
-    const snap = (status: string, id = 'run-123') => ({ run: { id, status }, milestones: [], tasks: [], quotas: [], events: [] });
+    const returned = { kind: 'milestone_rejected', milestone_id: 'M2' };
+    const snap = (status: string, events: unknown[] = []) => ({ run: { id: 'run-123', status }, milestones: [], tasks: [], quotas: [], events });
     const stage = (locale: 'en' | 'zh', run: string | null, extra: Record<string, unknown> = {}) => createElement(EmptyStage, {
       locale, temporary: false, dimmed: false, run, disabled: false, onPick: (text: string) => { picked.push(text); }, ...extra,
     } as never);
     const { container: host, render } = await mount(stage('en', 'run-123'), {
       setup: ({ win }) => { Object.assign(win, { location: { hash: '' } }); },
     });
-    const group = (label: string) => collectElements(host, (el) => el.attributes['aria-label'] === label)[0];
-    const texts = (label: string) => collectElements(group(label), (el) => el.tagName === 'BUTTON').map((el) => el.textContent);
-    const arrows = (items: readonly string[]) => items.map((item) => '↳ ' + item);
-    const project = [...PANEL_COPY.en.projectQuestions, PANEL_COPY.en.conventionsRecipe];
+    const chips = () => {
+      expect(collectElements(host, (el) => el.attributes.role === 'group')).toHaveLength(1);
+      return collectElements(host, (el) => el.tagName === 'BUTTON');
+    };
+    const names = () => chips().map((el) => el.textContent.replace('↳ ', ''));
+    const labels = (prompts: readonly (readonly [string, string])[]) => prompts.map(([label]) => label);
     try {
-      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(project));
-      expect(texts(PANEL_COPY.en.quickPrompts)).toHaveLength(4);
-      expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(PANEL_COPY.en.runRecipes));
-      expect(texts(PANEL_COPY.en.runRecipesLabel)).toHaveLength(3);
-      const chips = collectElements(group(PANEL_COPY.en.runRecipesLabel), (el) => el.tagName === 'BUTTON');
-      await act(async () => { (propsOf(chips[0]).onClick as () => void)(); });
-      expect(picked).toEqual([PANEL_COPY.en.runRecipes[0]]);
-      for (const status of ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED', 'RUNNING', 'COMPLETED']) {
-        await render(stage('en', 'run-123', { snapshot: snap(status) }));
-        const handoff = ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED'].includes(status);
-        expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(handoff ? [PANEL_COPY.en.takeoverRecipe, ...PANEL_COPY.en.runRecipes] : PANEL_COPY.en.runRecipes));
+      for (const locale of ['en', 'zh'] as const) {
+        const { projectPrompts: prompts, temporaryQuestions } = PANEL_COPY[locale];
+        for (const [group, statuses] of Object.entries({
+          active: ['PENDING', 'PLANNING', 'RUNNING'], waiting: ['WAITING_HUMAN'], stopped: ['PAUSED', 'FAILED', 'HALTED'],
+          review: ['READY_FOR_FINAL_GATE'], finished: ['COMPLETED'], idle: ['SUPERSEDED', 'SOMETHING_NEW'],
+        })) {
+          expect(prompts[group as keyof typeof prompts]).toHaveLength(3);
+          for (const status of statuses) {
+            await render(stage(locale, 'run-123', { snapshot: snap(status) }));
+            expect(names(), status).toEqual(labels(prompts[group as keyof typeof prompts]));
+          }
+        }
+        for (const [run, extra] of [[null, {}], ['run-123', {}], ['other-run', { snapshot: snap('FAILED') }]] as const) {
+          await render(stage(locale, run, extra));
+          expect(names()).toEqual(labels(prompts.idle));
+        }
+        await render(stage(locale, 'run-123', { temporary: true, snapshot: snap('FAILED') }));
+        expect(names()).toEqual([...temporaryQuestions]);
+        await render(stage(locale, 'run-123', { snapshot: snap('PAUSED', [returned]) }));
+        expect(names()).toEqual([PANEL_COPY[locale].returnedPrompt('M2')[0], ...labels(prompts.stopped).slice(1)]);
       }
-      await render(stage('en', 'run-123', { snapshot: snap('FAILED') }));
-      const takeoverChips = collectElements(group(PANEL_COPY.en.runRecipesLabel), (el) => el.tagName === 'BUTTON');
-      expect(takeoverChips).toHaveLength(4);
-      await act(async () => { (propsOf(takeoverChips[0]).onClick as () => void)(); });
-      expect(picked.at(-1)).toBe(PANEL_COPY.en.takeoverRecipe);
-      await render(stage('en', 'other-run', { snapshot: snap('FAILED') }));
-      expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(PANEL_COPY.en.runRecipes));
-      await render(stage('zh', 'run-123'));
-      expect(texts(PANEL_COPY.zh.runRecipesLabel)).toEqual(arrows(PANEL_COPY.zh.runRecipes));
-      expect(texts(PANEL_COPY.zh.quickPrompts)).toEqual(arrows([...PANEL_COPY.zh.projectQuestions, PANEL_COPY.zh.conventionsRecipe]));
-      await render(stage('en', 'run-123', { temporary: true }));
-      expect(group(PANEL_COPY.en.runRecipesLabel)).toBeUndefined();
-      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(PANEL_COPY.en.temporaryQuestions));
-      await render(stage('en', null));
-      expect(group(PANEL_COPY.en.runRecipesLabel)).toBeUndefined();
-      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(project));
+      // The chip shows the short label; the composer receives the full question.
+      await render(stage('en', 'run-123', { snapshot: snap('COMPLETED') }));
+      const [label, text] = PANEL_COPY.en.projectPrompts.finished[0];
+      expect(label).not.toBe(text);
+      expect(chips()[0].attributes.title).toBe(text);
+      await act(async () => { (propsOf(chips()[0]).onClick as () => void)(); });
+      expect(picked).toEqual([text]);
     } finally {
       unmountAll();
       vi.unstubAllGlobals();
