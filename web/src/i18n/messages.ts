@@ -1874,6 +1874,9 @@ function failureRecoveryMessages(locale: Locale) {
         '当前运行正在处理任务或等待决策，请查看运行状态后再试。',
       ),
       HANDOFF_UNAVAILABLE: text('Manual takeover is unavailable for this run.', '当前运行无法人工接手。'),
+      WORKSPACE_CHANGED: text('The workspace changed. Check the active workspace before trying again.', '工作区已切换，请确认当前工作区后再试。'),
+      RUN_LIMIT_REACHED: text('The run reached its usage limit. Check the limit before trying again.', '运行已达用量上限，请先检查限额。'),
+      UNCONFIRMED: text('Could not confirm the result. Check the run status before trying again.', '无法确认操作结果，请先查看运行状态再决定是否重试。'),
       PROVIDER_NOT_READY: text(
         'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
         '所选模型的服务商尚未就绪。请选择其他模型，或在「工作区」检查连接。',

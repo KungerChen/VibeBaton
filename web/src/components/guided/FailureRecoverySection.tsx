@@ -289,15 +289,13 @@ function handoffStatus(handoff: RunHandoffInfo, copy: RecoveryCopy['status']): s
   return copy.awaitingCommit;
 }
 
-function recoveryError(failure: unknown, action: RecoveryAction, copy: RecoveryCopy): RecoveryError {
+function recoveryError(failure: unknown, copy: RecoveryCopy): RecoveryError {
   const code = typeof failure === 'object' && failure !== null && 'code' in failure && typeof failure.code === 'string'
     ? failure.code.toUpperCase() : undefined;
   if (code && Object.hasOwn(copy.errors, code)) return code as RecoveryError;
   const status = typeof failure === 'object' && failure !== null && 'status' in failure && typeof failure.status === 'number'
     ? failure.status : undefined;
-  if (status === 400) return 'INVALID_INPUT';
-  if (status === 409) return 'RUN_BUSY';
-  return action === 'retry' ? 'PROVIDER_NOT_READY' : 'HANDOFF_UNAVAILABLE';
+  return status === 400 ? 'INVALID_INPUT' : 'UNCONFIRMED';
 }
 
 export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis, repair, quotas, nowSec }: FailureRecoverySectionProps) {
@@ -394,7 +392,7 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
     try {
       await perform();
     } catch (failure) {
-      const error = recoveryError(failure, action, copy);
+      const error = recoveryError(failure, copy);
       setError(error);
       if (action === 'return' && RETURN_REFRESH_ERRORS.has(error)) await refresh();
     } finally {

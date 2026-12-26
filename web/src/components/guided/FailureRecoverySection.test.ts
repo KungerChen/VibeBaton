@@ -326,21 +326,25 @@ describe('failed run recovery', () => {
     expect(removeEventListener).toHaveBeenCalledWith('focus', addEventListener.mock.calls[0][1]);
   });
 
-  test('maps 400 validation errors on handoff return distinctly from handoff unavailability', async () => {
+  test.each([
+    [new ApiError(400, 'note exceeds 4000 characters'), 'INVALID_INPUT'],
+    [new ApiError(409, 'workspace changed', { code: 'WORKSPACE_CHANGED' }), 'WORKSPACE_CHANGED'],
+    [new ApiError(409, 'limit reached', { code: 'RUN_LIMIT_REACHED' }), 'RUN_LIMIT_REACHED'],
+    [new ApiError(409, 'unknown conflict', { code: 'UNKNOWN' }), 'UNCONFIRMED'],
+    [new ApiError(503, 'server error'), 'UNCONFIRMED'],
+    [new TypeError('network unavailable'), 'UNCONFIRMED'],
+  ] as const)('reports %s as %s for handoff and retry', async (failure, code) => {
     const client = fakeClient(response(worktree({ ahead_commits: 1, can_return: true })));
     const view = await mountRecovery(client, { locale: 'zh' });
-    client.postRunHandoff.mockRejectedValueOnce(new ApiError(400, 'note exceeds 4000 characters'));
+    client.postRunHandoff.mockRejectedValueOnce(failure);
     await view.click('handoff_return');
-    expect(view.get('role', 'alert').props.children).toBe(ZH.errors.INVALID_INPUT);
-  });
+    expect(view.get('role', 'alert').props.children).toBe(ZH.errors[code]);
 
-  test('maps 400 validation errors on retry with model distinctly from provider readiness', async () => {
-    const client = fakeClient(response(null));
-    const view = await mountRecovery(client, { locale: 'zh' });
-    await view.click('open_retry_with_model');
-    client.retryRun.mockRejectedValueOnce(new ApiError(400, 'invalid retry_model'));
-    await view.click('submit_retry_with_model');
-    expect(view.get('role', 'alert').props.children).toBe(ZH.errors.INVALID_INPUT);
+    const retry = await mountRecovery(client, { locale: 'zh' });
+    await retry.click('open_retry_with_model');
+    client.retryRun.mockRejectedValueOnce(code === 'INVALID_INPUT' ? new ApiError(400, 'invalid retry_model') : failure);
+    await retry.click('submit_retry_with_model');
+    expect(retry.get('role', 'alert').props.children).toBe(ZH.errors[code]);
   });
 });
 
