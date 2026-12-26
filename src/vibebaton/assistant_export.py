@@ -138,13 +138,26 @@ def build_export(
     redaction_context: _RedactionContext | None,
 ) -> tuple[str, str]:
     """Return the suggested filename and complete export text."""
-    items = store.list_items()
-    summaries = store.list_sessions()
     if scope == "selected":
         wanted_memories = set(memory_ids or ())
         wanted_sessions = set(session_ids or ())
-        items = [item for item in items if item["id"] in wanted_memories]
-        summaries = [summary for summary in summaries if summary["session_id"] in wanted_sessions]
+        if wanted_memories:
+            try:
+                items = [item for item in store.list_items() if item["id"] in wanted_memories]
+            except ValueError:
+                items = []
+        else:
+            items = []
+        summaries = (
+            [summary for summary in store.list_sessions() if summary["session_id"] in wanted_sessions]
+            if wanted_sessions else []
+        )
+    else:
+        try:
+            items = store.list_items()
+        except ValueError:
+            items = []
+        summaries = store.list_sessions()
     sessions = [(summary, store.read_session(summary["session_id"])) for summary in summaries]
     sanitize = _redactor(redacted, redaction_context)
 

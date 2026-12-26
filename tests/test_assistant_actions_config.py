@@ -489,6 +489,11 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
         path.write_text("{not json", encoding="utf-8")
         self.assertIs(definition.fingerprint({"content": self.CONTENT}, ctx), False)
 
+        card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
+        status, _ = self.confirm(card, ctx)
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["content"] for entry in MemoryStore(self.repo_a).list_items()], [self.CONTENT])
+
     def test_full_store_rejects_the_save_without_writing(self) -> None:
         server = self.server(self.repo_a)
         ctx = self.context(server)
