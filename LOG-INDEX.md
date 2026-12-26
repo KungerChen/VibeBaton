@@ -623,3 +623,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-071507-audit-drafts-signals | 2026-12-26 | 保留待存蓝图、隔离战报操作和服务额度诊断 | [LOG.md](LOG.md#20261226-071507-audit-drafts-signals) | 082b8527，已自测，待用户验收
 20261226-072742-audit-visible-archive | 2026-12-26 | 隔离归档操作、撤销停止确认、核对复审和命令状态 | [LOG.md](LOG.md#20261226-072742-audit-visible-archive) | 8992f797，已自测，待用户验收
 20261226-072802-audit-resize-copy | 2026-12-26 | 修复发送过程中切换布局的漏发与重复发送、纠正复制反馈 | [LOG.md](LOG.md#20261226-072802-audit-resize-copy) | 98a951bd / 4d1a46a8，已自测，待用户验收
+20261226-074655-audit-return-export | 2026-12-26 | 前台返回、建议答复和导出内容切换的迟到结果 | [LOG.md](LOG.md#20261226-074655-audit-return-export) | d5bfb918 / ec531380 / 912f229c，已自测，待用户验收
+20261226-074719-audit-review-stop | 2026-12-26 | 未派发复审卡住停止流程的修复及 61b58543 独立全量回归 | [LOG.md](LOG.md#20261226-074719-audit-review-stop) | 61b58543，已自测，待用户验收
+20261226-074830-audit-mobile-retry | 2026-12-26 | 移动重试反馈、独立读取失败恢复与清空草稿确认 | [LOG.md](LOG.md#20261226-074830-audit-mobile-retry) | 92c0b5d9 / 13db7a4b，已自测，待用户验收

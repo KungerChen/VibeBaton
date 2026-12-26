@@ -8252,3 +8252,24 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 98a951bd 让接手目录、分支名、验收战报和命令只展示相应内容最后一次复制的结果。失败时提示手动复制，旧报告的成功回执不能影响新报告。31-copy-red.txt 确认 3 项失败，首轮 31-copy-green.txt 通过 198 项，但遗漏暂存命令的旧调用，另有 2 项报错。改正并加缺少剪贴板断言后 31-copy-green2.txt 通过 215 项，31-copy-ts.txt 通过。临时浏览器夹具初次 esbuild 缺少 virtual:glossary-index，改用项目原 Vite 插件生成数据。browser/copy-30-zh-a、copy-30-en-a、copy-31a、copy-31-en 在 Chrome 实操示例战报、示例链接、接手路径与分支，核对拒绝、缺失、切换对象和延迟成功。未读写系统剪贴板或真实设备。
 - 4d1a46a8 保留从蓝图提交到回复写完期间的同一编辑器，切移动页时隐藏且停用桌面交互，推迟隐藏时的模型、推荐刷新。drafts/resizeDuplicate 和 pending* 的模拟覆盖双提交、语言、设置、历史和空闲对照。浏览器 resize-chat-30-wait、30-early 在请求到服务端前缩小，输入先清空却未发出聊天。30-sent-wait、30-sent-early 等请求发出后缩小，已发内容回填。resize-chat-32-slow 刻意延迟首个草稿保存 1.35 秒，另外五组 32-early、32-sent-early、32-sent-wait、32-next-early、32-next-wait 均走相同的 1280→470→1280 路径。六组均检查恰好一条聊天请求、两条会话消息、移动页焦点与刷新，四组已发内容保持空白，另两组完整保留补写的 35 字符。仅临时服务和模拟模型，发车数为 0。
 - 集成至 8992f797，32-ui-archive-resize 共 7 文件 412 项通过，32-build-archive-resize、32-typecheck-8992f797、相对 05f3d6cf 的 git diff --check 通过。32-size-8992f797 为首包 gzip 504,282 字节，生产 +524、测试 +1,974，净增 +2,498 行，零增长预算未通过。旧工作区归档迟到消息和已过期操作只在组件中测过，草稿提示出现后点建议、重试时消失的问题继续查。已自测，待用户验收，未合入主线、推送或部署。
+
+## 20261226-074655-audit-return-export
+
+- 2026-12-26 07:46 UTC。继续在隔离分支 codex/audit-1226-ui 对抗审查。证据在 D:\Projects\VibeBaton-audit-evidence-1226，以下提交可单独回退。
+- d5bfb918 让已选的历史 FAILED 和 READY_FOR_FINAL_GATE 从隐藏回到可见时各补读一次，延迟响应只给原选择。timeline/archive-front-valid 首轮曾写反模拟时间，纠正后旧版 4 项失败，修复后 5 项及 8 项稳定性对照通过，archive-front-tests-green 264 项通过。browser/pinned-33-red 旧页面回前台没有补读，pinned-33-zh 实测归档和恢复各一次 GET。第一份英文样本直接写就绪状态被 V1 校验拒绝，第二份创建冲突的活跃运行也被拒。先将旧运行置为失败，完成新运行，再用项目测试夹具 settle 手动提交临时交付样本，pinned-33-en-older 通过。该项只验证历史页刷新，未实际批准或合入。
+- ec531380 只在发送后确实自动清空时额外保存空串，建议答复或重试的元数据不再删除未恢复输入。drafts/recoveryPaths、inflightRecovery、pendingFinal、recoverOnReply 的 11、16、26、32 项通过。browser/suggest-33-red-a 和 b 直接从服务端创建会话，没有浏览器首轮保存的建议快照。改为从浏览器正常发送第一条，red-c 和 d 均复现点击建议后恢复入口消失。suggest-33-zh、en 的保存排队和 503 两组都能手动恢复并刷新，resize-chat-33-repeat 与 next 验证正常自动清空和补写。33-build 与 33-frontend-ec531380 通过，前端 250 文件 4,205 项通过，BatonEdge 仍有 animateMotion 大小写提示。
+- 912f229c 共用案例和配方导出的剪贴板处理。切换选项、更改配方或后一次点击会让旧的复制结果和备用选择失效。34-export-red 3 项失败，34-export-green 7 文件 70 项及 34-export-ts 通过。browser/export-34-red-* 的 6 种错误在 green-* 中全部消失。旧写入拒绝后选择复制由 1 次降至 0 次。fallback-case 和 fallback-recipe 验证当前内容备用选择、焦点与失败反馈。使用合成数据、本地静态组件、模拟剪贴板与选择命令。已自测，待用户验收。
+
+## 20261226-074719-audit-review-stop
+
+- 2026-12-26 07:47 UTC。codex/audit-1226-ui，证据目录同 20261226-074655-audit-return-export。61b58543 对无执行锁、停止请求 had_executor=0 的在忙任务逐项核对。仅 V1 未被替换的当前候选、待复审状态、匹配批准与申请且之后无角色调用时允许结束等待。完成事务再次核验，明确未派发的复审回到 PENDING，保留实际失败清单。其他忙碌任务仍等待。回退参考 61b58543。
+- 复审排队前后暂停、旧执行器退出及还有待办等场景下，旧版无法完成停止，首次修复还会把未派发任务误加进失败清单。定向回执 9d4eef659fc0-ea4d494e08c1、a37a876a70b2-955470b1a5b5 先红，f956306ac4fd-b3bbab88e24c 共 14 项通过。scheduler/queued_review_stop_green.log、queued_review_guards_green.log、queued_review_failure_context_green.log 共 12 组临时库、31 项竞争/证据、4 组临时 Git 与停止重放对照。未对真实任务发起操作。
+- 独立全量前确认 61b58543 干净，无同提交在跑任务。34-precheck 与 34-standalone-61b58543.txt 记录项目入口 --standalone。共 341 模块，WSL2 337、Windows 16，4,970 通过，7 跳过（无真实运行库 1、工具数据 4、Docker 2），耗时 320.897 秒。公共 Git 目录 vibebaton-regression/wsl-runs/61b58543a071-c092173c52fc/report.json，SHA256 1bd4b36d1c0bf51efcf52fc2960c4b68b923d45e664ab766c17e5f8646985b48。该回执仅覆盖此提交，未作里程碑门禁签收。
+- 同一提交的 34-build-61b58543 通过，34-size-61b58543 的首包 gzip 504,444 字节，生产 +547、测试 +2,211，净增 +2,758，超零增长预算。各项已自测，待用户验收。未推送、部署或合入主线。
+
+## 20261226-074830-audit-mobile-retry
+
+- 2026-12-26 07:48 UTC。codex/audit-1226-ui，证据同 20261226-074655-audit-return-export，以下本地提交各自可回退。
+- 92c0b5d9 只在确认清空当前对话并成功后移除对应的本地待恢复字段。保留已经更改、已换工作区与服务端留存的草稿。drafts/restartRecovery、restartGuard、restartBorders 的 7、11、8 个场景通过。browser/reset-35-red-a、b 复现后端清空后仍有恢复入口，reset-35-zh、en 核对取消保留、确认清空并重新挂载后不能复原。首轮 conflict 点击后等不到取消按钮，补查按钮可用、模型选择器加载和实际点击。conflict-b 和 conflict-en 的并发修改均保留另一窗口输入、原会话和本地候选，未强制覆盖。
+- 13db7a4b 移动端在重试、打回、同步验收及后台验收完成后刷新当前运行，保留选中状态，操作成功但详情读取失败时提供单独刷新。timeline/mobile-actions-tests-red.log 7 项失败，green 95 通过。mobile-pinned、mobile-final、mobile-lineage、mobile-refresh 都用模拟响应。browser/retry-35-red 首轮临时库直接从 FAILED 切 RUNNING 被状态机退回 409，改为临时路由调用真实 retry_failed_run。red-actual 只提交不读取，red-other-actual 旧响应清空其他运行备注。green 成功 1 POST 和 1 GET，green-other 保留另一运行的备注，green-fail 刻意让首次详情 503 后点刷新，总共 1 POST 和 2 GET。未启动实际模型或合并。
+- 35-build-13db7a4b、35-web-13db7a4b（六文件 372 项）和对照 05f3d6cf 的 git diff --check 通过。移动验收仍只在本地测试替身上验证。已自测，待用户验收。
