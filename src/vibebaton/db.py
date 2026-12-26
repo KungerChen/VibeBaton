@@ -1795,38 +1795,43 @@ class StateStore:
                     self._settle_exited_executor(conn, rid, tok)
                     reaped_any = True
                 continue
-            removed = conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (rid, tok))
-            if not removed.rowcount:
-                continue
-            reaped_any = True
-            run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (rid,)).fetchone()
-            stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (rid,)).fetchone()
-            if stop:
-                conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (rid,))
-            else:
-                self._release_busy_tasks(conn, rid, run, now, legacy=True)
-            # Approval leaves the run waiting while the executor drains. A crash must
-            # still offer manual resume, but a legacy blocker can outlive its decision.
-            answered = (
-                run and run["status"] == RunStatus.WAITING_HUMAN and not stop
-                and self._all_decisions_answered(conn, rid) and not self._has_waiting_tasks(conn, rid)
-                and not conn.execute("SELECT 1 FROM milestones WHERE run_id=? AND status=? LIMIT 1",
-                                     (rid, TaskStatus.WAITING_HUMAN)).fetchone()
-                and not self._pending_milestone_signoff(conn, rid)
-                and not self._phase_state(conn, rid).get("limit_pause")
-            )
-            if run and (run["status"] in (RunStatus.RUNNING, RunStatus.PLANNING) or answered):
-                msg = "Recovered after unexpected executor exit"
-                conn.execute(
-                    "UPDATE runs SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
-                    (RunStatus.PAUSED.value, run["summary"] if (stop and run["summary"]) else msg, now, rid),
-                )
-                conn.execute(
-                    "INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'executor_recovered', ?, ?)",
-                    (rid, msg, now),
-                )
-            self._settle_exited_executor(conn, rid, tok)
+            if self._recover_run_executor(conn, rid, tok, now):
+                reaped_any = True
         return reaped_any
+
+    def _recover_run_executor(self, conn: sqlite3.Connection, rid: str, tok: str, now: float) -> bool:
+        """Recover an interrupted executor only if its token still owns the run."""
+        removed = conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (rid, tok))
+        if not removed.rowcount:
+            return False
+        run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (rid,)).fetchone()
+        stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (rid,)).fetchone()
+        if stop:
+            conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (rid,))
+        else:
+            self._release_busy_tasks(conn, rid, run, now, legacy=True)
+        # Approval leaves the run waiting while the executor drains. A crash must
+        # still offer manual resume, but a legacy blocker can outlive its decision.
+        answered = (
+            run and run["status"] == RunStatus.WAITING_HUMAN and not stop
+            and self._all_decisions_answered(conn, rid) and not self._has_waiting_tasks(conn, rid)
+            and not conn.execute("SELECT 1 FROM milestones WHERE run_id=? AND status=? LIMIT 1",
+                                 (rid, TaskStatus.WAITING_HUMAN)).fetchone()
+            and not self._pending_milestone_signoff(conn, rid)
+            and not self._phase_state(conn, rid).get("limit_pause")
+        )
+        if run and (run["status"] in (RunStatus.RUNNING, RunStatus.PLANNING) or answered):
+            msg = "Recovered after unexpected executor exit"
+            conn.execute(
+                "UPDATE runs SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
+                (RunStatus.PAUSED.value, run["summary"] if (stop and run["summary"]) else msg, now, rid),
+            )
+            conn.execute(
+                "INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'executor_recovered', ?, ?)",
+                (rid, msg, now),
+            )
+        self._settle_exited_executor(conn, rid, tok)
+        return True
 
     def _conflicting_run(self, conn: sqlite3.Connection, run: sqlite3.Row) -> str | None:
         """Find other reservations or executors in the same repository."""
@@ -2184,8 +2189,11 @@ class StateStore:
         """欠费标记会拦住调用，而只有调用成功才会清掉它。人工批准或引擎启动时放行一次，仍欠费会重新记录。"""
         conn.execute("UPDATE provider_quotas SET quota_kind='', rate_limit_summary='' WHERE quota_kind='billing_exhausted'")
 
-    def release_run_execution(self, run_id: str, token: str) -> None:
+    def release_run_execution(self, run_id: str, token: str, *, cancelled: bool = False) -> None:
         with self._write_transaction() as conn:
+            if cancelled:
+                self._recover_run_executor(conn, run_id, token, time.time())
+                return
             owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
             run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not owner or owner["token"] != token:

@@ -479,6 +479,7 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
 
         async def slow_task(**kwargs: object) -> bool:
             tid = kwargs["spec"].id
+            self.store.update_task(run_id, tid, status=TaskStatus.RUNNING)
             self.timing.mark(f"entered {tid}")
             started.append(tid)
             if len(started) == 2:
@@ -505,6 +506,8 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + 2.0
                 await asyncio.wait_for(cleaning_up.wait(), timeout=2.0)
+                self.assertTrue(self.store.has_run_executor(run_id))
+                self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.RUNNING)
                 self.assertTrue(runner.cancel())
                 release.set()
                 with self.assertRaises(asyncio.CancelledError):
@@ -519,6 +522,13 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(sorted(child_cancelled), ["T1", "T2"])
         self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
+        for tid in started:
+            self.assertEqual(self.store.get_task(run_id, tid)["status"], TaskStatus.PENDING)
+        kinds = [e["kind"] for e in self.store.get_events(run_id, limit=-1)]
+        self.assertEqual(kinds.count("executor_recovered"), 1)
+        self.store.resume_run(run_id, manual_request="Continue after interruption")
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.RUNNING)
 
     async def test_3c_pause_run_not_overwritten_by_planning_or_running_status_updates(self) -> None:
         run_id = self.engine.create_run(self.rfc)

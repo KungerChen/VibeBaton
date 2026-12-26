@@ -2646,12 +2646,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
     async def _execute_locked(self, run_id: str, token: str) -> RunStatus:
         self._run_children[run_id] = set()
         normal_exit = False
+        cancelled = False
         result_status: RunStatus | None = None
         try:
-            result_status = await self._execute_run_claimed(run_id)
-            normal_exit = True
-        finally:
             try:
+                result_status = await self._execute_run_claimed(run_id)
+                normal_exit = True
+            finally:
                 children = self._run_children.pop(run_id, set())
                 if children:
                     replan = self.store.is_stop_requested(run_id)
@@ -2672,10 +2673,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     result_status = RunStatus.PAUSED
                 if normal_exit:
                     self.store.audit_review_waivers(run_id)
-            finally:
-                self._limited_runs.discard(run_id)
-                self._failures.pop(run_id)
-                self.store.release_run_execution(run_id, token)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            self._limited_runs.discard(run_id)
+            self._failures.pop(run_id)
+            self.store.release_run_execution(run_id, token, cancelled=cancelled)
         return result_status
 
     async def _after_run_failed(self, run_id: str, pending: FailureDelivery | None = None) -> RunStatus | None:

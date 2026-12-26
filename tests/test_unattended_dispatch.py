@@ -1138,8 +1138,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     def _invoke_planner(self, rid, key="plan"):
         return self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, key, {})
 
-    async def test_pause_during_provider_settles_once_and_allows_resume_after_raise(self):
-        rid = self._limited_run(1)
+    async def _interrupt_planner(self, rid, *, cancel_run):
         entered = asyncio.Event()
 
         async def blocked(*args, **kwargs):
@@ -1147,17 +1146,36 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Future()
 
         with patch("vibebaton.engine.invoke_provider", blocked):
-            task = asyncio.create_task(self._invoke_planner(rid))
+            task = asyncio.create_task(self.engine.execute_run(rid) if cancel_run else self._invoke_planner(rid))
             await asyncio.wait_for(entered.wait(), 10)
             self.assertEqual(self.state(rid)["pending"], 1)
-            self.store.pause_run(rid)
-            self.assertTrue(await self.engine._stop_if_paused(self.store.get_run(rid), [task]))
+            if cancel_run:
+                self.assertEqual(self.store.get_run(rid)["status"], "PLANNING")
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            else:
+                self.store.pause_run(rid)
+                self.assertTrue(await self.engine._stop_if_paused(self.store.get_run(rid), [task]))
         self.assertTrue(task.cancelled())
         self.assertEqual(self.state(rid)["pending"], 0)
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
         completion, = self.events(rid, "role_completed")
         self.assertEqual(completion["call_id"], self.events(rid, "role_invoked")[0]["call_id"])
         self.assertEqual(completion["status"], "error")
+        self.assertEqual(completion["failure_kind"], "interrupted")
+
+    async def test_cancelled_planning_releases_the_executor_and_preserves_one_charge(self):
+        rid = self._limited_run(8)
+        await self._interrupt_planner(rid, cancel_run=True)
+        self.assertFalse(self.store.has_run_executor(rid))
+        self.assertEqual(self.store.get_run(rid)["status"], "PAUSED")
+        self.store.resume_run(rid, manual_request="Continue after interruption")
+        self.assertEqual(self.store.get_run(rid)["status"], "RUNNING")
+
+    async def test_pause_during_provider_settles_once_and_allows_resume_after_raise(self):
+        rid = self._limited_run(1)
+        await self._interrupt_planner(rid, cancel_run=False)
         self.assertEqual(len(self.events(rid, "limit_reached")), 1)
         self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
         self.store.resume_run(rid)
