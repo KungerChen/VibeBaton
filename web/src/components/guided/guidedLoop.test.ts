@@ -1010,8 +1010,9 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
   });
 
-  test.each(['success', 'cancel', 'rejected', 'new edit', 'replacement', 'reopened', 'switch at receipt'])(
-    'clearing the conversation discards only its confirmed recovery fields (%s)', async (outcome) => {
+  test.each(['success', 'cancel', 'rejected', 'new edit', 'replacement', 'reopened', 'switch at receipt']
+    .flatMap(outcome => [['conversation', outcome], ['session', outcome]]))(
+    'clearing the %s discards only its confirmed recovery fields (%s)', async (scope, outcome) => {
       const saved = blueprintSession();
       let workspace = { path: '/repo', generation: 1 };
       const pending = { guided_input: 'Unsent', guided_pasted_rfc: '# Unsaved RFC', guided_entry: 'chat' as const };
@@ -1022,12 +1023,18 @@ describe('mounted four-stage loop', () => {
       server.calls.resetGuidedSession.mockImplementation(async () => {
         await new Promise<void>(resolve => { finish = resolve; });
         if (outcome === 'rejected') throw new ApiError(409, 'Changed', { code: 'BRAINSTORM_SESSION_CHANGED' });
+        if (scope === 'session') return session('setup');
         return { ...saved, brainstorm: { ...saved.brainstorm, messages: [], latest_rfc_draft: '',
           guided_turn_snapshot: null, guided_input: '', guided_pasted_rfc: '', guided_entry: 'chat' } };
       });
       const restore = await mountWithDraft(draftRecovery);
-      await click(byClass('guided-brainstorm__restart'));
-      await click(byClass('guided-brainstorm__restart-' + (outcome === 'cancel' ? 'cancel' : 'confirm')));
+      if (scope === 'session') {
+        await click(button('Start a new session'));
+        await click(button(outcome === 'cancel' ? 'Cancel' : 'Discard and reset'));
+      } else {
+        await click(byClass('guided-brainstorm__restart'));
+        await click(byClass('guided-brainstorm__restart-' + (outcome === 'cancel' ? 'cancel' : 'confirm')));
+      }
       expect(server.calls.resetGuidedSession).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1);
       if (outcome === 'new edit') draftRecovery.get(workspace.path)!.guided_input = 'New input';
       if (outcome === 'replacement') draftRecovery.set(workspace.path, { ...pending });

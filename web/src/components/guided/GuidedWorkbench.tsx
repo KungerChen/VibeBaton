@@ -953,16 +953,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const review = reviewSeparation && (!loadedWorkspace || sameWorkspace(reviewSeparation.workspace, loadedWorkspace))
     ? reviewSeparation : undefined;
   async function resetBlueprint(visible?: GuidedSession) {
-    if (!visible || !loadedWorkspace || !recoveredDraft) return guidedSession.reset(visible);
+    if (!loadedWorkspace) return guidedSession.reset(visible);
     // A workspace change can arrive with the reset response, before React unmounts this session.
     let switched = false;
     const unsubscribe = subscribeWorkspaceChanged(next => { switched ||= !sameWorkspace(next, loadedWorkspace); });
     try {
       const fresh = await guidedSession.reset(visible);
       if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
-      if (draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
+      if (recoveredDraft && draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
         for (const [key, value] of recoveredFields) {
-          if (key !== 'selected_l0_model' && recoveredDraft[key] === value) delete recoveredDraft[key];
+          if (visible && key === 'selected_l0_model') continue;
+          if (recoveredDraft[key] === value) delete recoveredDraft[key];
         }
       }
       return fresh;
@@ -2200,11 +2201,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   async function resetSession() {
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
     resetInFlight.current = true;
+    // Keep the desktop from this click, including the time spent waiting for an earlier save.
+    onBlueprintPending?.(true);
     setResetBusy(true);
     setResetError(null);
     try {
-      await guidedSession.reset();
-      if (loadedWorkspace) draftRecovery?.delete(loadedWorkspace.path);
+      await resetBlueprint();
       if (workspacePath && typeof window !== 'undefined') {
         try { clearBrainstorm(window.localStorage, workspacePath); } catch { /* Storage may be unavailable. */ }
       }
@@ -2229,6 +2231,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       return false;
     } finally {
       resetInFlight.current = false;
+      if (mounted.current) onBlueprintPending?.(false);
       setResetBusy(false);
     }
   }

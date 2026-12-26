@@ -329,6 +329,46 @@ describe('Phase 31 workbench', () => {
     expect(container.textContent).not.toContain(restore);
   });
 
+  test.each(['pending', 'queued', 'return first', 'failed'])('a mobile resize honors the session reset result (%s)', async mode => {
+    const { api, container, toMobile, toDesktop, control, edit } = await mountApp();
+    const copy = MESSAGES.en.guided.m3.session;
+    const pending = deferred<void>();
+    const reset = vi.spyOn(BatonApiClient.prototype, 'resetGuidedSession').mockImplementation(async () => {
+      await pending.promise;
+      if (mode === 'failed') throw new Error('offline');
+      return api.saveGuidedSession.getMockImplementation()!({ active_stage: 'setup',
+        brainstorm: { latest_rfc_draft: '', guided_turn_snapshot: null, guided_input: '' } });
+    });
+    const type = async () => { await edit('Unsent notes'); };
+    if (mode === 'queued') await type();
+    else {
+      await toMobile(type);
+      await toDesktop();
+      expect(container.textContent).toContain(copy.restoreDraft);
+    }
+    await click(container, copy.reset);
+    if (mode === 'queued') {
+      await act(async () => {
+        button(container, copy.confirmReset).dispatchEvent(new Event('click', { bubbles: true }));
+        await toMobile();
+      });
+    } else {
+      await click(container, copy.confirmReset);
+      await toMobile();
+    }
+    expect(collectElements(container, el => el.className === 'guided-app').map(el => propsOf(el).hidden)).toEqual([true]);
+    expect(control().disabled).toBe(true);
+    if (mode === 'return first') await toDesktop();
+    await act(async () => pending.resolve());
+    if (mode !== 'return first') await toDesktop();
+    expect(reset).toHaveBeenCalledExactlyOnceWith({ path: '/repo', generation: 3 });
+    expect(container.textContent.includes(copy.restoreDraft)).toBe(mode === 'failed');
+    if (mode === 'failed') {
+      await click(container, copy.restoreDraft);
+      expect(control().value).toBe('Unsent notes');
+    }
+  });
+
   const firstL0 = { provider: 'codex_sub', model: 'gpt-6.2-astra', effort: 'high', spec: 'codex_sub:gpt-6.2-astra@high', label: 'Astra via Codex' };
   const secondL0 = { ...firstL0, provider: 'openai_http', spec: 'openai_http:gpt-6.2-astra@high', label: 'Astra via API' };
   const modelList = { models: [firstL0, secondL0], auto_selected: firstL0.spec };
