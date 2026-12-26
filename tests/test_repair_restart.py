@@ -488,6 +488,150 @@ class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
             conn.execute("DELETE FROM tasks WHERE id='child'")
             store._require_completed_tasks(conn, "run", "M1")
 
+    async def test_recheck_merge_cleans_up_temporary_recheck_branch(self):
+        """One-shot recheck merge removes both the recheck worktree and baton/recheck/<sha>."""
+        from vibebaton.cli_runner import CLIResult
+
+        fx = self.task()
+        loop, rest = fx.loop, "\nline" * 9
+
+        def other_task(text):
+            file = fx.case.repo / loop.path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(text)
+            loop.git("add", loop.path)
+            loop.git("commit", "-qm", "other task")
+            fx.case.start = loop.git("rev-parse", "HEAD")
+            loop.git("update-ref", "refs/heads/ms", fx.case.start)
+
+        def accept(file, state):
+            if "other" not in file.read_text():
+                other_task("<main>" + rest + " other")
+            return CLIResult("ok", 0, json.dumps(dict(
+                engine_tests.reviews.initial_pass(), target_id="T1", verdict="PASS",
+                candidate_id=state.candidate.candidate_id,
+            )), "", 0, [])
+
+        other_task("<main>" + rest)
+        await fx.enter([loop.right + rest, accept, accept], True)
+        loop.right = loop.right + rest + " other"
+        fx.assert_merged_once()
+        self.assertNotIn("recheck-", loop.git("worktree", "list"))
+        self.assertEqual(loop.git("branch", "--list", "baton/recheck/*"), "")
+
+    async def test_recheck_rejection_keeps_branch_while_unreferenced_gate_failure_cleans_it(self):
+        """A recheck rejection retains baton/recheck/<sha>; a pre-review gate failure deletes it."""
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.engine import RepairGateFailed
+        from vibebaton.review_repair import GateSuite
+
+        fx = self.task()
+        loop, rest = fx.loop, "\nline" * 9
+
+        def other_task(text):
+            file = fx.case.repo / loop.path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(text)
+            loop.git("add", loop.path)
+            loop.git("commit", "-qm", "other task")
+            fx.case.start = loop.git("rev-parse", "HEAD")
+            loop.git("update-ref", "refs/heads/ms", fx.case.start)
+
+        def accept(file, state):
+            if "other" not in file.read_text():
+                other_task("<main>" + rest + " other")
+            return CLIResult("ok", 0, json.dumps(dict(
+                engine_tests.reviews.initial_pass(), target_id="T1", verdict="PASS",
+                candidate_id=state.candidate.candidate_id,
+            )), "", 0, [])
+
+        other_task("<main>" + rest)
+        rejected = await fx.enter([loop.right + rest, accept, "MINOR_FIX"], False)
+        recheck_branch = "baton/recheck/" + rejected.candidate.candidate_sha
+        self.assertIn(recheck_branch, loop.git("branch", "--list", "baton/recheck/*"))
+        self.assertNotIn("recheck-", loop.git("worktree", "list"))
+
+        # Unreferenced recheck failure (gate fails before ReviewDispatch commits the recheck candidate):
+        fx2 = self.task()
+        loop2 = fx2.loop
+
+        def other_task2(text):
+            file = fx2.case.repo / loop2.path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(text)
+            loop2.git("add", loop2.path)
+            loop2.git("commit", "-qm", "other task")
+            fx2.case.start = loop2.git("rev-parse", "HEAD")
+            loop2.git("update-ref", "refs/heads/ms", fx2.case.start)
+
+        def accept2(file, state):
+            if "other" not in file.read_text():
+                other_task2("<main>" + rest + " other")
+            return CLIResult("ok", 0, json.dumps(dict(
+                engine_tests.reviews.initial_pass(), target_id="T1", verdict="PASS",
+                candidate_id=state.candidate.candidate_id,
+            )), "", 0, [])
+
+        other_task2("<main>" + rest)
+        orig_validate = fx2.case.engine.validate_candidate
+        calls = 0
+
+        async def fail_recheck_gate(candidate, workdir, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RepairGateFailed(GateSuite("g-recheck", (), (), False))
+            return await orig_validate(candidate, workdir, **kwargs)
+
+        with mock.patch.object(fx2.case.engine, "validate_candidate", side_effect=fail_recheck_gate):
+            await fx2.enter([loop2.right + rest, accept2], False)
+        self.assertEqual(calls, 2)
+        self.assertNotIn("recheck-", loop2.git("worktree", "list"))
+        self.assertEqual(loop2.git("branch", "--list", "baton/recheck/*"), "")
+
+    async def test_recheck_waiting_keeps_referenced_branch_until_merged(self):
+        """A recheck that pauses for human decision retains baton/recheck/<sha> until resumed and merged."""
+        from vibebaton.cli_runner import CLIResult
+
+        fx = self.task()
+        loop, store, rest = fx.loop, fx.store, "\nline" * 9
+
+        def other_task(text):
+            file = fx.case.repo / loop.path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(text)
+            loop.git("add", loop.path)
+            loop.git("commit", "-qm", "other task")
+            fx.case.start = loop.git("rev-parse", "HEAD")
+            loop.git("update-ref", "refs/heads/ms", fx.case.start)
+
+        def accept(file, state):
+            if "other" not in file.read_text():
+                other_task("<main>" + rest + " other")
+            return CLIResult("ok", 0, json.dumps(dict(
+                engine_tests.reviews.initial_pass(), target_id="T1", verdict="PASS",
+                candidate_id=state.candidate.candidate_id,
+            )), "", 0, [])
+
+        def signed_out(file, state):
+            return CLIResult("auth_failed", 1, "", "login required", 0, [])
+
+        other_task("<main>" + rest)
+        waiting = await fx.enter([loop.right + rest, accept, signed_out], False)
+        recheck_branch = "baton/recheck/" + waiting.candidate.candidate_sha
+        self.assertIn(recheck_branch, loop.git("branch", "--list", "baton/recheck/*"))
+        self.assertNotIn("recheck-", loop.git("worktree", "list"))
+
+        decision, = store.list_open_decisions("run")
+        store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        if store.get_run("run")["status"] != RunStatus.RUNNING:
+            store.resume_run("run")
+        await fx.scheduled([accept])
+        loop.right = loop.right + rest + " other"
+        fx.assert_merged_once()
+        self.assertNotIn("recheck-", loop.git("worktree", "list"))
+        self.assertEqual(loop.git("branch", "--list", "baton/recheck/*"), "")
+
     async def test_scope_approval_rechecks_the_candidate_without_granting_worker_access(self):
         from vibebaton.cli_runner import CLIResult
 

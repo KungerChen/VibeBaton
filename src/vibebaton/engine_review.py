@@ -103,31 +103,24 @@ class ReviewMixin:
         self, state: _engine.rr.NodeState, facts: _engine.rr.ProgressFacts, workdir: Path,
         candidate: _engine.rr.Candidate, mid: str, overrides: dict[str, str],
     ) -> tuple[_engine.rr.NodeState, _engine.rr.ProgressFacts, _engine.ReviewVerdict | None]:
-        node = state.node
-        rid = node.run_id
-        spec = self._repair_plan(node)
+        node, rid, spec = state.node, state.node.run_id, self._repair_plan(state.node)
         task = isinstance(spec, _engine.TaskSpec)
         self._check_repair_control(rid)
         gates = await self.validate_candidate(candidate, workdir)
-        proposed = replace(state, candidate=candidate, gate_suite=gates.suite)
-        deferrals = [] if task else self.store.open_scope_deferrals(rid, mid)
+        proposed, deferrals = replace(state, candidate=candidate, gate_suite=gates.suite), ([] if task else self.store.open_scope_deferrals(rid, mid))
         facts = replace(facts, candidate=candidate, gates=gates.suite)
         if not state.review_required:
             return proposed, facts, None
         sample = self._initial_candidate_review(proposed, spec, gates, workdir, 256_000, initial=False)
-        request = sample.request
-        role = state.duty.reviewer(self.cfg.roles)
-        if not self.store.commit_repair(
-            node, _engine.rr.ReviewDispatch(request, gates.suite), expected_revision=state.revision,
-            operation_id="queue/" + request.review_id, request_id=None,
-        ):
+        request, role = sample.request, state.duty.reviewer(self.cfg.roles)
+        if not self.store.commit_repair(node, _engine.rr.ReviewDispatch(request, gates.suite),
+                                        expected_revision=state.revision, operation_id="queue/" + request.review_id, request_id=None):
             raise _engine.RepairStopped("merge_review_unavailable")
         if role is None or role in ("critical_executor", "bulk_worker", "tactical_planner"):
             queued = self.store.get_repair_state(node)
-            self.store.commit_repair(
-                node, _engine.ReviewFailure(request, "reviewer_unavailable", "", unavailable=True),
-                expected_revision=queued.revision, request_id=request.review_id,
-                operation_id="missing-seat/" + request.review_id)
+            self.store.commit_repair(node, _engine.ReviewFailure(request, "reviewer_unavailable", "", unavailable=True),
+                                     expected_revision=queued.revision, request_id=request.review_id,
+                                     operation_id="missing-seat/" + request.review_id)
             raise _engine._ReviewWaiting()
         manual = _engine.diagnosis.node_models(self.store.get_events(rid, limit=-1), node.node_kind, spec.id).review_model
         verdict = await self._run_review(
@@ -157,15 +150,11 @@ class ReviewMixin:
         *, active: _engine.rr.NodeState | None = None,
     ) -> tuple[_engine.rr.NodeState, _engine.rr.ProgressFacts, _engine.git_ops.MergeFacts, _engine.ReviewVerdict | None]:
         """Called under the merge lock, held through the caller's completion transaction."""
-        rid = state.node.run_id
-        original = state.candidate
+        rid, original = state.node.run_id, state.candidate
         before = _engine.resolve_ref_sha(workdir, "refs/heads/" + target)
         if active and before != original.base_sha:
             raise _engine.RepairStopped("milestone_moved")
-        rewrite = None
-        verdict = None
-        # A clean rebase can also require rechecking. Only a resolver attempt represents a conflict.
-        resolutions: list[list[str]] = []
+        rewrite, verdict, resolutions = None, None, []  # Only a resolver attempt represents a conflict.
         try:
             try:
                 ready = _engine.prepare_candidate_merge(workdir, state, facts, path, source, target)
@@ -179,8 +168,7 @@ class ReviewMixin:
         except _engine.git_ops.MergeRecheckRequired as exc:
             rewrite = exc
 
-        checkout = workdir
-        original_source = None
+        checkout, original_source, merged = workdir, None, False
         try:
             if rewrite:
                 # A scope deferral was accepted for this exact candidate. An approval lets the merged one be reviewed.
@@ -196,8 +184,7 @@ class ReviewMixin:
                                     tree_sha=_engine._run_git(workdir, ["rev-parse", sha + "^{tree}"]).stdout.strip())
                 if not set(_engine.git_ops.delivery_paths(workdir, candidate)) <= set(_engine.git_ops.delivery_paths(workdir, original)):
                     raise _engine.MergeConflictError(source, target, [], reason="Resolution exceeded delivery paths")
-                original_source = ("refs/heads/" + source, original.candidate_sha)
-                source = rewrite.branch
+                original_source, source = ("refs/heads/" + source, original.candidate_sha), rewrite.branch
                 isolated = self._worktree_root() / ("recheck-" + candidate.candidate_id)
                 _engine.git_ops.create_worktree(self.repo_path, isolated, None, sha)
                 checkout = isolated
@@ -210,10 +197,8 @@ class ReviewMixin:
                         raise
                     conflict = _engine.MergeConflictError(original_source[0].removeprefix("refs/heads/"), target,
                                                   resolutions[0], reason="gate rejected resolution")
-                    self.store.log_event(
-                        rid, "merge_conflict_failed", message=str(conflict),
-                        payload={"conflicted_files": conflict.conflicted_files, "reason": conflict.reason},
-                    )
+                    self.store.log_event(rid, "merge_conflict_failed", message=str(conflict),
+                                         payload={"conflicted_files": conflict.conflicted_files, "reason": conflict.reason})
                     raise conflict from exc
                 if _engine.git_ops.check_sealed_candidate(workdir, original) != original_source[0]:
                     raise _engine.GitError("Original checkout changed during recheck")
@@ -228,22 +213,33 @@ class ReviewMixin:
                 _engine.git_ops.check_candidate_ref(self.repo_path, state.candidate)
             recorded = self.store.record_merge_intent(state, facts, intent, active=active)
             proof = _engine.git_ops.merge_branch_into(checkout, source, target, message, self._worktree_root(),
-                                              source_sha=intent.source_sha, intent=intent,
-                                              original_source=original_source)
+                                                      source_sha=intent.source_sha, intent=intent, original_source=original_source)
             if not proof or _engine.git_ops.read_merge_facts(checkout, intent) != proof:
                 raise _engine.GitError("Missing merge receipt")
-            _engine.rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
-                                  target_sha=proof.target_sha, target_tree=proof.target_tree)
+            _engine.rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha, target_sha=proof.target_sha, target_tree=proof.target_tree)
             if resolutions:
-                self.store.log_event(
-                    rid, "merge_conflict_resolved", message=f"Resolved merge conflict in {state.node.target_id}",
-                    payload={"conflicted_files": resolutions[0], "attempts": len(resolutions)},
-                )
+                self.store.log_event(rid, "merge_conflict_resolved", message=f"Resolved merge conflict in {state.node.target_id}",
+                                     payload={"conflicted_files": resolutions[0], "attempts": len(resolutions)})
+            merged = True
             return recorded, facts, proof, verdict
         finally:
-            if checkout != workdir:
-                _engine.git_ops.remove_worktree(self.repo_path, checkout, expected_branch=source, allow_detached=True,
-                                         force=True, worktree_settings=self.cfg.worktree)
+            if rewrite:
+                # Keep baton/recheck/<sha> until complete_task/complete_milestone verifies intent.source_ref, or while persisted state references it.
+                drop = None
+                if not merged:
+                    ref = "refs/heads/" + rewrite.branch
+                    states = (self.store.get_repair_state(state.node), self.store.pending_task_merge(state.node) if state.node.node_kind == "task" else None)
+                    row = self.store.get_task(rid, state.node.target_id) if state.node.node_kind == "task" else None
+                    if not (any(s and (s.candidate.candidate_sha == rewrite.candidate_sha or (s.merge_intent and s.merge_intent.source_ref == ref)) for s in states) or (row and row.get("branch_name") == rewrite.branch)):
+                        drop = rewrite.branch
+                if checkout != workdir:
+                    _engine.git_ops.remove_worktree(self.repo_path, checkout, branch_name=drop, expected_branch=source, allow_detached=True, force=True, worktree_settings=self.cfg.worktree)
+                elif drop:
+                    _engine._run_git(self.repo_path, ["branch", "-D", drop], check=False)
+
+    def _cleanup_recheck_branch(self, intent: _engine.rr.MergeIntent, *, keep: str = "") -> None:
+        if intent.source_ref.startswith("refs/heads/baton/recheck/") and intent.source_ref != "refs/heads/" + keep:
+            _engine._run_git(self.repo_path, ["branch", "-D", intent.source_ref.removeprefix("refs/heads/")], check=False)
 
     def _open_retry_cycle(self, state: _engine.rr.NodeState, cycle: int, *,
                           handback: _engine.rr.Candidate | None = None) -> _engine.rr.NodeState:
@@ -403,7 +399,7 @@ class ReviewMixin:
                     )
                 except _engine.SchemaValidationError as exc:
                     return stop("merge_unverified", error=str(exc)[:300])
-            # The caller's cleanup removes the checkout of a PASSED task; the candidate ref keeps the commit.
+            self._cleanup_recheck_branch(intent, keep=branch)
             return True
         heal = None
         cooldown = []
@@ -684,6 +680,7 @@ class ReviewMixin:
                 summary=state.reviews[-1].review.summary if state.reviews and (state.rounds or accepted) else summary,
                 commit_sha=proof.result_sha, merge_base_sha=intent.target_before, verified_state=ready, facts=facts,
             )
+            self._cleanup_recheck_branch(intent, keep=branch)
             return True
 
     def _retired_gate_checkout(self, candidate: _engine.rr.Candidate, start: dict, events: list[dict]) -> bool:
@@ -782,6 +779,7 @@ class ReviewMixin:
                 rid, spec.id, review=_engine.compatibility_projection(state), reviewer=state.reviews[-1].review.reviewer,
                 message=f"Reconciled Git delivery of {spec.id}", deferral_ids=ids,
                 milestone_commit_sha=state.candidate.candidate_sha, verified_state=state, facts=facts)
+            self._cleanup_recheck_branch(intent)
             return None
         if (intent.path != _engine.rr.MergePath.INTERNAL or intent.source_ref != "refs/heads/" + source
                 or intent.target_ref != "refs/heads/" + branch or intent.expected_tree != intent.candidate.tree_sha):
@@ -1105,6 +1103,7 @@ class ReviewMixin:
                 self.store.complete_milestone(run_id, spec.id, review=verdict.to_dict(), reviewer=verdict.reviewer,
                                               message=message, deferral_ids=ids, milestone_commit_sha=ready.candidate.candidate_sha,
                                               verified_state=ready, facts=facts)
+                self._cleanup_recheck_branch(ready.merge_intent)
             finally:
                 _engine._run_git(workdir, ["switch", "--no-guess", source])
             return True
