@@ -308,6 +308,14 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(model["active_started_at"], 105.0)
         self.assertEqual(model["calls"], 3)
         self.assertEqual(model["duration_sec"], 29.0)
+        self.assertEqual(model.get("active_calls"), 2)
+        self._log_timed_event(121, "role_invoked", actor="milestone_reviewer:flash", milestone_id="M1")
+        groups = compute_run_telemetry(self.store, self.run_id, now_ts=122)["models"]
+        self.assertEqual({m["role"]: m.get("active_calls") for m in groups},
+                         {"bulk_worker": 2, "milestone_reviewer": None})
+        self.store.pause_run(self.run_id)
+        paused = compute_run_telemetry(self.store, self.run_id, now_ts=123)["models"]
+        self.assertTrue(all("active_calls" not in m and m["active_started_at"] is None for m in paused))
 
     def test_unpaired_invocation_with_legacy_end_event_has_no_live_anchor(self) -> None:
         self._register_sample_plan()

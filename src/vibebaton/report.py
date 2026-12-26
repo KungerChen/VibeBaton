@@ -966,7 +966,7 @@ def compute_run_telemetry(
         "reported_calls": 0,
     }
     model_buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
-    model_starts: dict[tuple[str, str, str], float] = {}
+    model_starts: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     task_starts: dict[str, float] = {}
     task_durations: dict[str, float] = defaultdict(float)
     phase = any(event.get("kind") == SNAPSHOT_EVENT for event in events)
@@ -1013,7 +1013,7 @@ def compute_run_telemetry(
         dur = _parse_duration_sec(duration)
         bucket_key = (role, provider, model)
         if active_start is not None:
-            model_starts[bucket_key] = min(active_start, model_starts.get(bucket_key, active_start))
+            model_starts[bucket_key].append(active_start)
         task_id = str(event.get("task_id") or "")
         if task_id in task_map:
             task_durations[task_id] += dur
@@ -1050,6 +1050,7 @@ def compute_run_telemetry(
     total_model_sec = sum(item["duration_sec"] for item in model_buckets.values())
     models: list[dict[str, Any]] = []
     for bucket_key, item in model_buckets.items():
+        starts = model_starts.get(bucket_key, [])
         dur_rounded = round(float(item["duration_sec"]), 1)
         avg_rounded = round(float(item["duration_sec"]) / max(1, int(item["calls"])), 1)
         share_pct = (
@@ -1062,7 +1063,8 @@ def compute_run_telemetry(
                 "duration_sec": dur_rounded,
                 "avg_sec": avg_rounded,
                 "share_pct": share_pct,
-                "active_started_at": model_starts.get(bucket_key),
+                "active_started_at": min(starts, default=None),
+                **({"active_calls": len(starts)} if len(starts) > 1 else {}),
             }
         )
     models.sort(key=lambda item: (-item["duration_sec"], -item["calls"], item["role"]))

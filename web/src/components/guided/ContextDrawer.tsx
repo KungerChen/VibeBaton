@@ -723,7 +723,8 @@ export function RunOverviewPanel({
   const models = telemetry?.models ?? [];
   const modelTimings = models.map((item) => {
     const active = isActive && Number.isFinite(item.active_started_at);
-    return { active, durationSec: computeLiveSeconds(item.duration_sec, serverNow, active, now) };
+    const elapsedPerCall = computeLiveSeconds(0, serverNow, active, now);
+    return { active, durationSec: item.duration_sec + elapsedPerCall * (item.active_calls ?? 1) };
   });
   const modelLiveTotal = modelTimings.reduce((sum, { durationSec }) => sum + durationSec, 0);
   const pauseOrResume = !isArchived && controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;

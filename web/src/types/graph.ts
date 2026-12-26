@@ -337,6 +337,8 @@ export interface ModelTelemetry {
   completion_tokens?: number;
   cost_usd?: number | null;
   active_started_at?: number | null;
+  /** Present when several calls in this role, provider and model group are still running. */
+  active_calls?: number;
 }
 
 export interface BillingTelemetry {

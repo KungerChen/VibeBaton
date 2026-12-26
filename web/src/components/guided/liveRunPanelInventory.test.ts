@@ -305,6 +305,13 @@ const inventory: InventoryItem[] = [
       const live = { ...snapshot.telemetry!.models[0], active_started_at: 990 };
       expect(overview({ ...snapshot, telemetry: { ...snapshot.telemetry!, models: [live] } }))
         .toContain(inspector.avgDuration('16.7s'));
+      const concurrent = { ...live, active_calls: 2 };
+      const other = { ...snapshot.telemetry!.models[0], actor: 'bulk_worker:gpt-5', role: 'bulk_worker' };
+      const parallel = overview({ ...snapshot, telemetry: { ...snapshot.telemetry!, models: [concurrent, other] } });
+      expect(parallel).toContain('1m 00s');
+      expect(parallel).toContain(inspector.avgDuration('20.0s'));
+      expect(parallel).toContain('60.0%');
+      expect(parallel).toContain('40.0%');
       expect(places.overview).toContain('100.0%');
       expect(places.overview).toContain(`(${inspector.estimatedTag})`);
     },
