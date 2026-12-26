@@ -767,10 +767,13 @@ function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
 
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
   const focusListeners = new Set<EventListener>();
-  const content = createElement(I18nProvider, {
-    children: createElement(GuidedSetupStep, { ...extra, locale: 'en', api, onReady }),
-  });
-  const { container, unmount } = await mount(strict ? createElement(StrictMode, null, content) : content, { setup: ({ doc, win }) => {
+  const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => {
+    const content = createElement(I18nProvider, {
+      children: createElement(GuidedSetupStep, { locale: 'en', ...extra, ...override, api, onReady }),
+    });
+    return strict ? createElement(StrictMode, null, content) : content;
+  };
+  const { container, render, unmount } = await mount(elementFor(), { setup: ({ doc, win }) => {
     // Without a body the install popover renders in place, so each card holds its own dialog.
     Object.assign(doc, { body: undefined });
     Object.assign(win, {
@@ -790,6 +793,7 @@ async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), e
   }
   return {
     container, button, click, onReady, unmount,
+    rerender: (override: Partial<GuidedSetupStepProps>) => render(elementFor(override)),
     focus() { for (const listener of focusListeners) listener(new Event('focus')); },
     focusListenerCount: () => focusListeners.size,
   };
@@ -1760,6 +1764,40 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     });
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
+    await screen.unmount();
+  });
+
+  test('updating initialRoles, initialModelOverrides, onFirstUseRead, or locale does not re-run the initial load or CLI scan', async () => {
+    const api = setupApi(['missing', 'ready']);
+    const reports: SetupReadinessReport[] = [];
+    const screen = await mountSetup(api, vi.fn(), {
+      initialRoles: null,
+      initialModelOverrides: null,
+      onFirstUseRead: vi.fn(),
+      onReadiness: (report) => { reports.push(report); },
+    });
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(1);
+    expect(api.getCliRegistry).toHaveBeenCalledTimes(1);
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    expect(reports.at(-1)?.checking).toBe(false);
+    const reportsBefore = reports.length;
+
+    await screen.rerender({
+      initialRoles: { ...sixRoles },
+      initialModelOverrides: { tactical_planner: 'claude_sub:claude-opus-5-5@medium' },
+      onFirstUseRead: vi.fn(),
+    });
+    await screen.rerender({
+      locale: 'zh',
+      initialRoles: { ...sixRoles },
+      initialModelOverrides: { tactical_planner: 'claude_sub:claude-opus-5-5@medium' },
+      onFirstUseRead: vi.fn(),
+    });
+
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(1);
+    expect(api.getCliRegistry).toHaveBeenCalledTimes(1);
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    expect(reports.slice(reportsBefore).every((report) => !report.checking)).toBe(true);
     await screen.unmount();
   });
 });

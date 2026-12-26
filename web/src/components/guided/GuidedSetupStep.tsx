@@ -1067,6 +1067,15 @@ function GuidedSetupBody({
   const manualInFlight = useRef(false);
   const autoContinued = useRef(false);
 
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const initialRolesRef = useRef(initialRoles);
+  initialRolesRef.current = initialRoles;
+  const initialModelOverridesRef = useRef(initialModelOverrides);
+  initialModelOverridesRef.current = initialModelOverrides;
+  const onFirstUseReadRef = useRef(onFirstUseRead);
+  onFirstUseReadRef.current = onFirstUseRead;
+
   const run = useCallback(async (key: string, task: () => Promise<void>) => {
     const generation = ++busyGeneration.current;
     const epoch = workspaceEpoch.current;
@@ -1077,12 +1086,12 @@ function GuidedSetupBody({
       await task();
     } catch (failure) {
       if (!mounted.current || epoch !== workspaceEpoch.current) return;
-      if (key === 'create') setCreateError(errorText(failure, locale));
-      else setError(errorText(failure, locale));
+      if (key === 'create') setCreateError(errorText(failure, localeRef.current));
+      else setError(errorText(failure, localeRef.current));
     } finally {
       if (mounted.current && generation === busyGeneration.current) setBusy(null);
     }
-  }, [locale]);
+  }, []);
 
   const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
     setModelCatalog(catalog);
@@ -1199,7 +1208,7 @@ function GuidedSetupBody({
     void run('load', async () => {
       const profiles = readProfiles();
       void profiles.then(store => {
-        if (active) onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+        if (active) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
       });
       const [info, registry, rolesCfg, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
         api.getWorkspaceInfo(),
@@ -1222,8 +1231,8 @@ function GuidedSetupBody({
         setSavedProfiles(lineupStore.profiles);
         setSavedCorrections(lineupStore.corrections ?? []);
         if (
-          initialRoles === null
-          && initialModelOverrides === null
+          initialRolesRef.current === null
+          && initialModelOverridesRef.current === null
           && lineupStore.last_used
           && Object.keys(lineupStore.last_used.roles).length > 0
         ) {
@@ -1241,7 +1250,7 @@ function GuidedSetupBody({
       await scanAfterLoad(info.path);
     });
     return () => { active = false; };
-  }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly, onFirstUseRead, readProfiles]);
+  }, [api, apiMode, providersOnly, applyRemoteCatalog, readProfiles, run]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
 
