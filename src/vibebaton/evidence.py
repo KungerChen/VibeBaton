@@ -401,14 +401,16 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         payload = _payload(event)
         if not isinstance(payload.get("command"), str) or type(payload.get("exit_code")) is not int:
             continue
+        # Only older standalone receipts can omit a verdict. Keep zero-test and failure evidence authoritative.
+        if "passed" not in payload and "gate_suite_id" not in payload and not payload.get("regression_required"):
+            payload = dict(payload, passed=payload["exit_code"] == 0)
         receipt = {
             "event_id": event["id"],
             "scope": str(payload.get("scope") or ""),
             "target_id": str(payload.get("target_id") or ""),
             "command": payload["command"],
             "exit_code": payload["exit_code"],
-            "passed": _successful(payload) if "gate_suite_id" in payload or payload.get("regression_required")
-                      else payload["exit_code"] == 0,
+            "passed": _successful(payload),
             "duration_sec": float(payload.get("duration_sec") or 0.0),
             "output_tail": str(payload.get("output_tail") or ""),
             "created_at": event["created_at"],

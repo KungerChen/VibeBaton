@@ -65,6 +65,30 @@ class GateReceiptTests(unittest.TestCase):
                          [(2, "python hello.py", 0, True), (3, "false", 1, False)])
         self.assertEqual(evidence.gate_receipts([event(1, "milestone_passed")]), [])
 
+    def test_exit_zero_does_not_overrule_an_explicit_failure_or_an_empty_test_run(self) -> None:
+        command = "python -m unittest discover -s tests"
+        legacy = {"scope": "final", "target_id": "R", "command": command, "exit_code": 0}
+        empty = evidence.receipt_payload("final", "R", {
+            "command": command, "exit_code": 0, "passed": True, "duration_sec": 0.1,
+            "stdout": "Ran 0 tests in 0.01s\n" + "x" * 5000, "stderr": "",
+        })
+        self.assertTrue(empty["zero_tests"])
+        self.assertNotIn("Ran 0", empty["output_tail"])
+        for name, fields, passed in (
+            ("explicit failure", {"passed": False}, False),
+            ("empty run outside visible tail", empty, False),
+            ("legacy empty output", {"output_tail": "\x1b[32mNo tests found\x1b[0m"}, False),
+            ("legacy success", {"output_tail": "Ran 1 test"}, True),
+            ("suite missing verdict", {"gate_suite_id": "S1"}, False),
+            ("regression missing proof", {"regression_required": True}, False),
+        ):
+            with self.subTest(name=name):
+                table = evidence.derive_evidence(RFC, [event(1, "gate_receipt", {**legacy, **fields})])
+                row = table["criteria"][0]
+                self.assertEqual(row["receipts"][0]["passed"], passed)
+                self.assertEqual(row["result"], "passed" if passed else "failed")
+                self.assertEqual(table["summary"]["passed"], int(passed))
+
 
 class AcceptanceCriteriaTests(unittest.TestCase):
     def test_numbered_items_of_the_acceptance_section_with_their_continuation_lines(self) -> None:
