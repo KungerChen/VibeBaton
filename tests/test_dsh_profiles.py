@@ -310,6 +310,50 @@ class DshProfilesUnitTests(unittest.TestCase):
         self.assertEqual(names["dsh_qianwen"], "DeepSeek Harness · 千问AI平台")
         self.assertEqual(names["dsh_opencode"], "DeepSeek Harness · OpenCode Go")
 
+    def test_discovery_cache_avoids_rereading_credentials_on_hit(self) -> None:
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        (self.dsh_home / ".credentials.yaml").write_text(
+            "version: 1\nrecords:\n  deepseek-account-platform/default: local\n",
+            encoding="utf-8",
+        )
+        with patch.object(
+            dsh_profiles,
+            "read_dsh_credential_records",
+            wraps=dsh_profiles.read_dsh_credential_records,
+        ) as read_mock:
+            first = dsh_profiles.discover_dsh_providers()
+            second = dsh_profiles.discover_dsh_providers()
+        self.assertEqual([p.vibe_provider_id for p in first], [p.vibe_provider_id for p in second])
+        self.assertIn("dsh_account", [p.vibe_provider_id for p in first])
+        self.assertEqual(read_mock.call_count, 1)
+
+    def test_custom_credentials_filename_honored_by_discovery(self) -> None:
+        custom_dir = self.root / "custom-dsh"
+        custom_dir.mkdir(parents=True)
+        custom_creds = custom_dir / "custom-creds.yaml"
+        custom_creds.write_text(
+            "version: 1\nrecords:\n  deepseek-account-platform/default: local\n",
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"VIBEBATON_DSH_CREDENTIALS": str(custom_creds)}):
+            os.environ.pop("VIBEBATON_DSH_HOME", None)
+            providers = dsh_profiles.discover_dsh_providers(None)
+        self.assertEqual([p.vibe_provider_id for p in providers], ["dsh_account"])
+
+    def test_creating_empty_profiles_dir_invalidates_discovery_cache(self) -> None:
+        fresh_home = self.root / "fresh-dsh"
+        fresh_home.mkdir(parents=True)
+        (fresh_home / ".credentials.yaml").write_text(
+            "version: 1\nrecords:\n  deepseek-account-platform/default: local\n",
+            encoding="utf-8",
+        )
+        before = [p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers(fresh_home)]
+        self.assertEqual(before, ["dsh_account"])
+
+        (fresh_home / "profiles").mkdir()
+        after = [p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers(fresh_home)]
+        self.assertEqual(after, ["dsh_account", "dsh_deepseek"])
+
 
 if __name__ == "__main__":
     unittest.main()

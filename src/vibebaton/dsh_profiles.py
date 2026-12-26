@@ -43,7 +43,10 @@ _BUILTIN_DSH_PATCH_BASENAME = "dsh-headless-opencode-go.patch.yml"
 _BUILTIN_DSH_DEEPSEEK_PATCH_BASENAME = "dsh-headless-deepseek.patch.yml"
 
 _DISCOVERY_LOCK = threading.Lock()
-_DISCOVERY_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[DshLocalProvider]] = {}
+_DISCOVERY_CACHE: dict[
+    tuple[str, str, bool, tuple[tuple[str, int, int], ...]],
+    list[DshLocalProvider],
+] = {}
 
 
 @dataclass(frozen=True)
@@ -147,7 +150,7 @@ def dsh_profiles_revision(dsh_home: Path | None = None) -> tuple[tuple[str, int,
                 revision.append((child.name, stat.st_mtime_ns, stat.st_size))
     except OSError:
         pass
-    cred_path = _credentials_file_path(dsh_home if dsh_home is not None else home)
+    cred_path = _credentials_file_path(dsh_home)
     if cred_path is not None:
         try:
             if cred_path.is_file():
@@ -495,22 +498,23 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
     home = resolve_dsh_home(dsh_home)
     if home is None:
         return []
-    rev = dsh_profiles_revision(home)
+    rev = dsh_profiles_revision(dsh_home)
     profiles_dir = home / "profiles"
     try:
         has_profiles_dir = profiles_dir.is_dir()
     except OSError:
         has_profiles_dir = False
-    records = read_dsh_credential_records(dsh_home if dsh_home is not None else home)
-    has_account = "deepseek-account-platform/default" in records
-    if not rev and not has_profiles_dir and not has_account:
+    if not rev and not has_profiles_dir:
         return []
 
-    cache_key = (str(home), rev)
+    cache_key = (str(home), str(_credentials_file_path(dsh_home) or ""), has_profiles_dir, rev)
     with _DISCOVERY_LOCK:
         cached = _DISCOVERY_CACHE.get(cache_key)
         if cached is not None:
             return list(cached)
+
+    records = read_dsh_credential_records(dsh_home)
+    has_account = "deepseek-account-platform/default" in records
 
     available_profiles = {name for name, _, _ in rev if name != "__credentials__"}
     ordered_profiles = [name for name in _PROFILE_PRIORITY if name in available_profiles]
