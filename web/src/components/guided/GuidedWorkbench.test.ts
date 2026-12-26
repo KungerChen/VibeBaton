@@ -1015,6 +1015,28 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
   });
 
+  test('unmounting while stopAndReplan is awaiting does not follow the old run or save session', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED', summary: 'Build failed' }));
+    const stop = deferred<StopAndReplanResult>();
+    const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
+      failed_tasks: [{ id: 'T1', title: 'Check' }], last_errors: { T1: 'Tests failed' },
+      current_sha: 'abc', run_summary: 'Build failed' };
+    api.stopAndReplan = vi.fn(() => stop.promise);
+    await mount();
+    const banner = find((node) => node.type === GuidedFailedBanner);
+    await act(async () => { (banner.props.onStopAndReplan as () => void)(); });
+    const confirm = find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary');
+    await act(async () => { (confirm.props.onClick as () => void)(); });
+    expect(api.stopAndReplan).toHaveBeenCalledOnce();
+    const savesBeforeUnmount = vi.mocked(api.saveGuidedSession).mock.calls.length;
+    follow.mockClear();
+    // The workbench is keyed by workspace, so a switch unmounts this instance mid-flight.
+    unmountAll();
+    await act(async () => { stop.resolve(context); });
+    expect(follow).not.toHaveBeenCalled();
+    expect(vi.mocked(api.saveGuidedSession).mock.calls.length).toBe(savesBeforeUnmount);
+  });
+
   test.each(['build', 'signoff'] as const)('only a marked limit pause can raise stops in %s without resuming', async stage => {
     const workspace = { path: '/repo', generation: 8 };
     const limit = { warn: 2, stop: 4 };

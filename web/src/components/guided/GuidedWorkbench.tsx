@@ -2170,6 +2170,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       // Finish queued view writes before the server changes the session stage.
       const latestSession = await client.getGuidedSession();
+      if (!mounted.current) return;
       guidedSession.syncRevision?.(latestSession.revision);
       if (latestSession.active_run_id !== runId) {
         setStaleRunId(runId);
@@ -2183,6 +2184,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         ...(revision ? { brainstorm: { guided_revision: JSON.stringify({ run_id: runId, ...revision }),
           guided_draft_parent_run_id: null } } : {}) });
       const saved = await flushSession();
+      if (!mounted.current) return;
       if (saved.active_run_id !== runId) {
         setStaleRunId(runId);
         setStopBusy(false);
@@ -2192,13 +2194,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       setStopPending(true);
       requested = true;
       const result = await runClient.stopAndReplan(runId);
+      if (!mounted.current) return;
       if (result.run_id !== runId || result.status !== 'SUPERSEDED') throw new Error('Unexpected stop result');
       saveSession({ replan_pending: { [runId]: JSON.stringify({ run_id: runId, result }) } });
       setSettling(result);
-      void flushSession().catch((failure: unknown) => setStopError(localizeGuidedError(failure, locale)));
+      void flushSession().catch((failure: unknown) => {
+        if (mounted.current) setStopError(localizeGuidedError(failure, locale));
+      });
       onFollowRun(runId);
       return result;
     } catch (failure) {
+      if (!mounted.current) return;
       const replaced = isStaleRunError(failure);
       if (replaced) setStaleRunId(runId);
       else setStopError(localizeGuidedError(failure, locale));
@@ -2732,6 +2738,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   checkReadiness={checkBeforeLaunch}
                   authUnverified={authUnverified}
                   onLaunched={(launchedRunId, warnings) => {
+                    if (!mounted.current) return;
                     setPreviewConflict(undefined);
                     setStaleRunId(null);
                     setResolvedDecisionKey(null);
