@@ -31,10 +31,19 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
     finish = recovery.MilestoneRecoveryTests.finish
     writer = recovery.MilestoneRecoveryTests.writer
 
-    async def wait_out(self, case, enter, role):
+    async def wait_out(self, case, enter, role, *, unfinished=False):
         """An early approval and a refusal both lead back to the question. Neither spends a call."""
         store, spent = case.store, len(case.events("role_invoked"))
         seat = case.engine.cfg.roles[role]
+        if unfinished:
+            prior = case.events("waiting_human_decision")[-1]
+            answer(store, "reject")
+            store.resume_run("run")
+            await enter()
+            again = case.events("waiting_human_decision")[-1]
+            self.assertNotEqual(again["decision_id"], prior["decision_id"])
+            self.assertEqual(again.get("reason"), "unfinished_write")
+            self.assertEqual(again["candidate_sha"], prior["candidate_sha"])
         self.assertRegex(answer(store), seat.provider + ":" + seat.model.partition("@")[0]
                          + r" 限流，预计 \d\d-\d\d \d\d:\d\d 恢复。")
         await enter()
@@ -60,7 +69,7 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
                 fx.case.cli.side_effect = respond
                 repair = dict(limited=[lambda *_: LIMITED], unfinished=[self.write_then(LIMITED)]).get(how, [])
                 await fx.scheduled([fx.loop.wrong, "MINOR_FIX", *repair], False)
-                await self.wait_out(fx.case, lambda: fx.scheduled([], False), "bulk_worker")
+                await self.wait_out(fx.case, lambda: fx.scheduled([], False), "bulk_worker", unfinished=how == "unfinished")
                 done = await fx.scheduled([fx.loop.right, "PASS"])
                 # An unfinished draft is never continued. The repair starts again from the sealed commit.
                 self.assertEqual([r.failure_key for r in done.rounds],
@@ -125,7 +134,7 @@ class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
                         limit_all(case)
                     self.assertEqual(answer(self.store), "Amend")
                     await self.finish(False)
-                await self.wait_out(case, lambda: self.finish(False), "critical_executor")
+                await self.wait_out(case, lambda: self.finish(False), "critical_executor", unfinished=how == "unfinished")
                 done = await self.finish()
                 self.assertFalse(done.unresolved)
                 self.assertEqual(loop.git("show", "dev:" + FILE).strip(), "fixed preset")

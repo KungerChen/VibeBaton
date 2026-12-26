@@ -1077,6 +1077,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             run_id, kind, milestone_id, task_id, candidate_sha, prompt=human_prompt, duration_sec=duration_sec,
             reason=reason, details=details,
         )
+        await self._notify_decision(run_id, milestone_id, human_prompt, task_id=task_id, extra=extra)
+
+    async def _notify_decision(self, run_id: str, milestone_id: str | None, human_prompt: str, *,
+                               task_id: str | None = None, extra: dict[str, Any] | None = None) -> None:
         await self._emit_attention(
             run_id, "waiting_human", "warning", "Human decision required", human_prompt,
             "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id, extra=extra,
@@ -3540,10 +3544,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         if task and task["status"] == TaskStatus.WAITING_HUMAN:
                             self.effective_approval_policy(run_id)
                             # Ask for the same request again. The approval of a plain question does not settle it.
-                            node = NodeKey(run_id, "task", tid)
-                            if self.store.reopen_review_login(node):
+                            if self.store.reopen_declined_wait(run_id, milestone.id, tid):
                                 continue
-                            request = self.store.unanswered_request(node)
+                            request = self.store.unanswered_request(NodeKey(run_id, "task", tid))
                             asked = self.store.waiting_decision_payloads(run_id).get(request.decision_id, {}) if request else {}
                             self.store.open_decision(
                                 run_id, "task_scope_amendment" if request and request.kind == "amendment" else "general",
@@ -3551,10 +3554,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                 prompt=task["last_error"], reason=asked.get("reason"))
                     self.store.set_waiting_human_prompt(run_id, human_prompt)
                     for tid in task_ids:
-                        await self._emit_attention(
-                            run_id, "waiting_human", "warning", "Human decision required", human_prompt,
-                            "Review and resolve the blocker in Studio.", milestone_id=milestone.id, task_id=tid,
-                        )
+                        await self._notify_decision(run_id, milestone.id, human_prompt, task_id=tid)
                     return False
 
                 if done_ids == tasks_by_id.keys():
@@ -5193,11 +5193,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             reviewer=verdict.reviewer if verdict is not None else "engine",
             candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
         ):
-            await self._emit_attention(
-                run_id, "waiting_human", "warning", "Human decision required", prompt,
-                "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
-                extra={"decision_kind": "milestone_amendment"},
-            )
+            await self._notify_decision(run_id, milestone_id, prompt, extra={"decision_kind": "milestone_amendment"})
 
     def _milestone_checkout(self, run_id: str, mid: str, cycle: int, events: list[dict]) -> tuple[Path, str]:
         """An interrupted merge still belongs to the checkout of the cycle that recorded it."""
@@ -5311,6 +5307,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         review_wt, fix_branch = self._milestone_checkout(run_id, milestone.id, latest_retry_id, events)
         while True:
             if await self._stop_if_paused(self.store.get_run(run_id)):
+                return False
+            if question := self.store.reopen_declined_wait(run_id, milestone.id):
+                await self._notify_decision(run_id, milestone.id, question)
                 return False
             if deferrals and not any(command.strip() for command in milestone.gate_commands):
                 await self._wait_for_milestone_amendment(

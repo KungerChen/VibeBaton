@@ -2212,28 +2212,42 @@ class StateStore:
         with self._connect() as conn:
             return self._unanswered(conn, self._repair_state(conn, node))
 
-    def reopen_review_login(self, node: NodeKey) -> str | None:
-        """A refused login still belongs to the same review call when the user resumes."""
+    def reopen_declined_wait(self, run_id: str, milestone_id: str, task_id: str | None = None) -> str | None:
+        """Re-ask only the last declined retry or review login in this node's current cycle."""
         with self._write_transaction() as conn:
-            state = self._repair_state(conn, node)
-            auth = state and state.approval
-            if (not auth or auth.purpose != ApprovalPurpose.REVIEW_AUTH or auth.revision != state.revision
-                    or auth.candidate != state.candidate or self._cycle_superseded(conn, state.candidate)
-                    or not state.pending or state.pending.kind != "review"):
+            opening = conn.execute(
+                "SELECT id,message,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS ? "
+                "AND kind='waiting_human_decision' ORDER BY id DESC LIMIT 1", (run_id, milestone_id, task_id)).fetchone()
+            if not opening or self._repair_contract(conn, run_id) != Contract.V1:
                 return None
-            if not conn.execute(
-                "SELECT 1 FROM events WHERE run_id=? AND kind='human_decision' AND "
-                "json_extract(payload_json,'$.decision_id')=? AND "
-                "json_extract(payload_json,'$.decision') IN ('reject','revise')",
-                (node.run_id, auth.decision_id)).fetchone():
+            prior = json.loads(opening["payload_json"])
+            reason = prior.get("reason")
+            if (prior.get("decision_kind") != "general" or not prior.get("decision_id")
+                    or reason not in ("auth_expired", "budget_exhausted", "unfinished_write")
+                    or (reason == "budget_exhausted" and not read_snapshot(conn, run_id))):
                 return None
-            prior = self._waiting_payloads_in_conn(conn, node.run_id).get(auth.decision_id)
-            if not prior or prior.get("review_id") != state.pending.request.review_id:
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            since = [dict(row) for row in conn.execute(
+                "SELECT id,kind,payload_json FROM events WHERE run_id=? AND id>? "
+                "AND kind IN ('human_decision','failure_retried') ORDER BY id", (run_id, opening["id"]))]
+            answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == "human_decision")
+            if node_cycle(since, node) or not any(
+                    answer.get("decision_id") == prior["decision_id"] and answer.get("decision") in ("reject", "revise")
+                    for answer in answers):
                 return None
+            if reason == "auth_expired":
+                state = self._repair_state(conn, node)
+                auth = state and state.approval
+                if (not auth or auth.purpose != ApprovalPurpose.REVIEW_AUTH or auth.revision != state.revision
+                        or auth.decision_id != prior["decision_id"] or auth.candidate != state.candidate
+                        or auth.candidate.candidate_sha != prior.get("candidate_sha")
+                        or self._cycle_superseded(conn, state.candidate) or not state.pending or state.pending.kind != "review"
+                        or prior.get("review_id") != state.pending.request.review_id):
+                    return None
             self._open_decision_in_conn(
-                conn, node.run_id, "general", prior["milestone_id"], prior["task_id"],
-                state.candidate.candidate_sha, prompt=prior["prompt"], reason="auth_expired", details=prior)
-            return prior["prompt"]
+                conn, run_id, "general", milestone_id, task_id, prior["candidate_sha"],
+                prompt=opening["message"], reason=reason, details=prior)
+            return opening["message"]
 
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
