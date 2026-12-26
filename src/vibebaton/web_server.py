@@ -6289,7 +6289,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_runs(self, workspace: _RunReadWorkspace) -> None:
         store = workspace.store
         raw_runs = store.list_runs(limit=20)
-        progress = store.get_run_progress_counts([str(run["id"]) for run in raw_runs])
+        run_ids = [str(run["id"]) for run in raw_runs]
+        progress = store.get_run_progress_counts(run_ids)
+        decision_states = store.get_decision_states(run_ids)
         items: list[dict[str, Any]] = []
         for run in raw_runs:
             rid = str(run["id"])
@@ -6313,7 +6315,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "total_tasks": counts["tasks_total"],
                     "passed_milestones": counts["milestones_passed"],
                     "total_milestones": counts["milestones_total"],
-                    **_run_approval_state(store, store.get_decision_state(rid)),
+                    **_run_approval_state(store, decision_states.get(rid)),
                 }
             )
         self._send_json(200, {"runs": items})
@@ -6374,8 +6376,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         store = workspace.store
         run = _require_run(store, run_id)
         recorded = re.fullmatch(r"[A-Za-z0-9._-]+", log_key) is not None and any(
-            event.get("kind") == "gate_started" and _json_object(event.get("payload_json")).get("log_key") == log_key
-            for event in store.get_events(run_id, limit=-1)
+            _json_object(event.get("payload_json")).get("log_key") == log_key
+            for event in store.get_events_by_kinds(run_id, ("gate_started",))
         )
         if not recorded:
             self._send_json(404, {"error": f"Run {run_id!r} recorded no gate log {log_key!r}"})
@@ -6402,7 +6404,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("offset must be a non-negative integer")
         offset = int(offsets[0])
 
-        calls = evidence._invocations(workspace.store.get_events(run_id, limit=-1))
+        calls = evidence._invocations(workspace.store.get_events_by_kinds(run_id, ("role_invoked", "role_completed")))
         if call_ids:
             call = next((item for item in calls if item["event_id"] == int(call_ids[0])), None)
             if call is None:
@@ -6775,22 +6777,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     @classmethod
     def _stream_changed(cls, store: StateStore, previous: _RunSnapshot, signature: tuple[Any, ...]) -> bool:
-        """Poll the append-only event tail and live state without holding SQLite open between frames."""
-        run = store.get_latest_run()
+        """Poll the append-only event tail and live state in one SQLite connection."""
+        prev_run_id = (previous["run"] or {}).get("id")
+        events = previous["events"]
+        prev_last_id = events[-1]["id"] if events else None
+        probe = store.get_stream_probe(prev_run_id, prev_last_id)
+        run = probe["run"]
         if run is None:
             return previous["run"] is not None
-        run_id = run["id"]
-        if run_id != (previous["run"] or {}).get("id"):
-            return True
-        with store._connect() as conn:
-            last_id = conn.execute("SELECT MAX(id) FROM events WHERE run_id = ?", (run_id,)).fetchone()[0]
-        events = previous["events"]
-        if last_id != (events[-1]["id"] if events else None):
+        if run["id"] != prev_run_id or probe["last_event_id"] != prev_last_id:
             return True
         # A task may advance without a new event. Quotas can expire without any database write.
         return cls._sse_snapshot_signature({
-            **previous, "run": run, "milestones": store.get_milestones(run_id),
-            "tasks": store.get_tasks(run_id), "quotas": store.get_all_quotas(),
+            **previous, "run": run, "milestones": probe["milestones"],
+            "tasks": probe["tasks"], "quotas": probe["quotas"],
         }) != signature
 
     def _get_run_stream(self, expected: tuple[str, int] | None) -> None:
