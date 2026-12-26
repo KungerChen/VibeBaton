@@ -117,13 +117,22 @@ def post_run_diagnosis(
         except DiagnosisError as exc:
             code = exc.code.upper() if exc.code in ("diagnosis_in_progress", "diagnosis_stale") else "RUN_NOT_FAILED"
             raise _LineageError(code, str(exc)) from exc
-    if dispatch:
-        dispatch(start)
-    else:
-        threading.Thread(
-            target=_finish_in_background, args=(store, config, repo, start, credentials_path),
-            name=f"diagnosis-{run_id}", daemon=True,
-        ).start()
+    try:
+        if dispatch:
+            dispatch(start)
+        else:
+            threading.Thread(
+                target=_finish_in_background, args=(store, config, repo, start, credentials_path),
+                name=f"diagnosis-{run_id}", daemon=True,
+            ).start()
+    except (RuntimeError, OSError):
+        # No worker took ownership of the start event, including on the recovery route.
+        store.log_event(
+            run_id, diagnosis.FAILED, actor="human",
+            message=f"Failure diagnosis {start.diagnosis_id} failed: interrupted",
+            payload={"diagnosis_id": start.diagnosis_id, "reason": "interrupted"},
+        )
+        raise
     return 202, {
         "run_id": run_id, "diagnosis_id": start.diagnosis_id, "status": "running",
         "target": start.target["spec"], "heterogeneous": start.target["heterogeneous"],

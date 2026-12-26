@@ -37,6 +37,27 @@ class _RecoveryCase(_RunServerCase):
 
 
 class RecoveryTests(_RecoveryCase):
+    def test_worker_start_failure_does_not_block_the_next_diagnosis(self):
+        start = threading.Thread.start
+
+        def refuse_worker(thread):
+            if thread.name.startswith(("diagnosis-", "recovery-")):
+                raise RuntimeError("can't start new thread")
+            return start(thread)
+
+        plan = self.plan()
+        with patch.object(threading.Thread, "start", refuse_worker):
+            self.assertEqual(self.submit(plan)[0], 500)
+            self.assertEqual(self.request("POST", self.path, {"locale": "zh"})[0], 500)
+        self.assertEqual(self.run.kinds().count("recovery_accepted"), 1)
+        self.assertEqual(self.run.kinds().count("failure_diagnosis_failed"), 2)
+        self.assertEqual(self.fake.calls, [])
+        self.spawn.assert_not_called()
+        self.assertEqual(self.request("POST", self.path, {"locale": "zh"})[0], 202)
+        entries = self.wait("diagnosis_3")["diagnoses"]
+        self.assertEqual([(e["status"], e["reason"]) for e in entries],
+                         [("failed", "interrupted")] * 2 + [("completed", None)])
+
     def test_skipped_diagnosis_does_not_accept_a_recovery(self):
         plan = self.plan()
         self.assertEqual(plan["action"], "diagnose")
