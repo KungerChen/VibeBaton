@@ -450,6 +450,7 @@ class RetriedTasks(list[str]):
         super().__init__(task_ids)
         self.applied = applied
         self.replayed = replayed
+        self.resume_event_id: int | None = None
 
 
 class DecisionConflictError(ValueError):
@@ -3146,6 +3147,14 @@ class StateStore:
             payload["reopened_milestone_ids"] = [mid for mid in milestones if mid in parents]
         return payload
 
+    def _retry_result(self, conn: sqlite3.Connection, run_id: str, task_ids: Sequence[str],
+                      applied: dict[str, Any] | None, resume_message: str | None, actor: str = "human") -> RetriedTasks:
+        result = RetriedTasks(task_ids, applied=applied)
+        if resume_message is not None:
+            result.resume_event_id = self._log_event_in_conn(
+                conn, run_id, "run_resumed", actor=actor, message=resume_message)
+        return result
+
     def retry_failed_run(
         self,
         run_id: str,
@@ -3330,9 +3339,7 @@ class StateStore:
             if selection is not None and selection["remaining_task_ids"]:
                 message += f"; still failed: {', '.join(selection['remaining_task_ids'])}"
             insert("failure_retried", message, payload)
-            if resume_message is not None:
-                self._log_event_in_conn(conn, run_id, "run_resumed", actor=actor, message=resume_message)
-        return RetriedTasks(task_ids, applied=applied)
+            return self._retry_result(conn, run_id, task_ids, applied, resume_message, actor)
 
     def interrupt_retry_for_takeover(self, run_id: str, reason: str) -> bool:
         """Restore failure targets when takeover cleanup blocks execution before dispatch."""
@@ -3527,9 +3534,7 @@ class StateStore:
                     "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
                 },
             )
-            if resume_message is not None:
-                self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
-        return RetriedTasks(all_task_ids, applied=applied)
+            return self._retry_result(conn, run_id, all_task_ids, applied, resume_message)
 
     def _return_handoff_v1(
         self, conn: sqlite3.Connection, run_id: str, *, milestone_id: str, branch_name: str, baseline_sha: str,
@@ -3647,9 +3652,7 @@ class StateStore:
                 "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
             },
         )
-        if resume_message is not None:
-            self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
-        return RetriedTasks(targets, applied=applied)
+        return self._retry_result(conn, run_id, targets, applied, resume_message)
 
     def complete_handoff_verification(
         self, run_id: str, task_id: str, *, handoff_sha: str, verify_cmd: str, duration_sec: float,

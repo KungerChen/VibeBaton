@@ -77,6 +77,7 @@ from .db import (
     DecisionConflictError,
     DecisionKind,
     DecisionState,
+    RetriedTasks,
     RunDecision,
     RunNotFailedError,
     RunTerminalError,
@@ -6803,8 +6804,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self.server._note_stream_disconnected()
             self.close_connection = True
 
-    def _spawn_run_daemon(self, run_id: str, failure_status: RunStatus) -> int | None:
-        status, body = _spawn_run_daemon(self.server, run_id, failure_status)
+    def _spawn_run_daemon(self, run_id: str, failure_status: RunStatus, *, resume_event_id: int | None = None) -> int | None:
+        status, body = _spawn_run_daemon(self.server, run_id, failure_status, resume_event_id=resume_event_id)
         if status != 200:
             self._send_json(status, body)
             return None
@@ -7479,7 +7480,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if retried.replayed:
             self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
             return
-        self._send_retried(run_id, list(retried), milestone_id=info["milestone_id"],
+        self._send_retried(run_id, retried, milestone_id=info["milestone_id"],
                            handoff_sha=info["head_sha"], applied=retried.applied)
 
     def _return_handoff(self, store: StateStore, run_id: str, key: str | None,
@@ -7511,11 +7512,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             readiness_fn=lambda repo, cfg: self._readiness(repo, cfg, force_refresh=True),
         )
 
-    def _send_retried(self, run_id: str, task_ids: list[str], **extra: Any) -> None:
-        pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
+    def _send_retried(self, run_id: str, task_ids: RetriedTasks, **extra: Any) -> None:
+        if task_ids.resume_event_id is None:
+            raise ActiveRunError(f"Run {run_id} has no retry to dispatch")
+        pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED, resume_event_id=task_ids.resume_event_id)
         if pid is None:
             return
-        self.server.store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
         self._send_json(200, dict(run_id=run_id, status=RunStatus.RUNNING.value,
                                   retried_tasks=task_ids, daemon_pid=pid, **extra))
 

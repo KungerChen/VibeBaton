@@ -28,6 +28,7 @@ from tests.readiness_fixtures import make_readiness_snapshot
 from tests.test_failure_diagnosis import FailedRun
 from tests.test_failure_diagnosis_web import CONFIG_TOML, _ServerCase
 from vibebaton import cli_registry, diagnosis, web_server
+from vibebaton.db import StateStore
 from vibebaton.schemas import RunStatus, TaskStatus
 
 MODEL = "agy_sub:gemini-4-carbon@medium"
@@ -548,6 +549,33 @@ api_key_env = "DEEPSEEK_API_KEY"
         self.assertEqual(json.loads(event["payload_json"])["retry_model"], MODEL)
         self.assertEqual(self.git("rev-parse", f"refs/heads/{self.failed.branch}"), sha)
         self.spawner.assert_called_once()
+
+    def _interrupt_dispatch(self, method: str, *, resume: bool = False) -> None:
+        original = getattr(self.store, method)
+        other = StateStore(self.store.db_path)
+
+        def interrupt(*args, **kwargs):
+            result = original(*args, **kwargs)
+            other.pause_run(self.run_id, manual_request="Pause after retry")
+            if resume:
+                other.resume_run(self.run_id, manual_request="New request")
+            return result
+
+        self.enterContext(patch.object(self.store, method, interrupt))
+
+    def test_retry_cannot_start_after_another_client_pauses(self) -> None:
+        self._interrupt_dispatch("retry_failed_run")
+        self.assert_conflict(self.request("POST", self.path + "/retry"), "RUN_BUSY")
+        self.assertEqual(self.store.get_run(self.run_id)["status"], "PAUSED")
+        self.assertEqual(self.events()[-1]["kind"], "run_paused")
+
+    def test_handoff_cannot_start_on_behalf_of_a_later_resume(self) -> None:
+        self.commit(Path(self.prepare()["worktree_path"]))
+        self._interrupt_dispatch("return_handoff_run", resume=True)
+        self.assert_conflict(self.post_return(idempotency_key="keep-return"), "RUN_BUSY")
+        self.assertTrue(self.post_return(idempotency_key="keep-return")[1]["replayed"])
+        self.spawner.assert_not_called()
+        self.assertEqual(self.events()[-1]["message"], "New request")
 
     def test_legacy_retry_and_diagnosis_keep_their_contracts(self) -> None:
         status, body = self.request("GET", self.path + "/diagnosis")
