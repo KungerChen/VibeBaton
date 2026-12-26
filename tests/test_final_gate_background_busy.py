@@ -487,3 +487,44 @@ while not sentinel.exists():
         self.assertLess(time.monotonic() - started, 10)
         approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
         self.assertEqual(approved["state"], "succeeded", approved)
+
+    def test_background_approval_blocks_disconnect_auto_exit_and_studio_restart(self) -> None:
+        run_id, _ = self.start_blocked_approval()
+        self.server.exit_on_disconnect_sec = 0.0
+        self.server._note_stream_connected()
+        self.server._note_stream_disconnected()
+        spawned: list[tuple[Path, int]] = []
+        self.server.restart_spawner = lambda repo, port: spawned.append((repo, port))
+
+        self.assertFalse(self.server._should_auto_exit_on_disconnect())
+        status, body = self._post("/api/studio/restart", {})
+        self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+        self.assertEqual(spawned, [])
+        self.assertFalse(self.server._restart_requested)
+
+        self.sentinel.touch()
+        approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(approved["state"], "succeeded", approved)
+        self.server.join_background_approvals(timeout=30)
+
+        self.assertTrue(self.server._should_auto_exit_on_disconnect())
+        status, body = self._post("/api/studio/restart", {})
+        self.assertEqual(status, 202, body)
+        self.assertTrue(body.get("restarting"))
+        self.assertEqual(len(spawned), 1)
+        self.assertTrue(self.server.shutdown_event.wait(timeout=2.0))
+
+    def test_web_server_shutdown_waits_for_background_approval_cleanup(self) -> None:
+        run_id, _ = self.start_blocked_approval()
+        release_timer = threading.Timer(0.25, self.sentinel.touch)
+        release_timer.daemon = True
+        release_timer.start()
+        try:
+            wrapper = web_server.VibeBatonWebServer.__new__(web_server.VibeBatonWebServer)
+            wrapper.server = self.server
+            wrapper.shutdown()
+        finally:
+            release_timer.cancel()
+        self.assertEqual(self.server._background_approvals, {})
+        self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.COMPLETED.value)

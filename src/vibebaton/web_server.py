@@ -3875,9 +3875,13 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
             if self._active_stream_clients == 0:
                 self._last_client_disconnected_at = monotonic()
 
+    def _has_background_approvals(self) -> bool:
+        with self._background_approvals_lock:
+            return bool(self._background_approvals)
+
     def _should_auto_exit_on_disconnect(self) -> bool:
         grace = self.exit_on_disconnect_sec
-        if grace is None:
+        if grace is None or self._has_background_approvals():
             return False
         with self._client_lifecycle_lock:
             return (
@@ -5236,6 +5240,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_studio_restart(self) -> None:
         self._read_json_body(optional=True)
+        if self.server._has_background_approvals():
+            raise ActiveRunError("A final approval is running in the background")
         with self.server._client_lifecycle_lock:
             self.server._restart_requested = True
         port = int(self.server.server_address[1])
@@ -8821,4 +8827,7 @@ class VibeBatonWebServer:
         try:
             self.server.shutdown()
         finally:
-            self.server.server_close()
+            try:
+                self.server.join_background_approvals(timeout=30.0)
+            finally:
+                self.server.server_close()
