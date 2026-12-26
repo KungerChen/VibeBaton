@@ -1058,6 +1058,8 @@ describe('GuidedWorkbench live interactions', () => {
     const stop = find(node => node.type === 'button' && node.props.children === label);
     await act(async () => { (stop.props.onClick as () => void)(); });
     expect(marked()).toBe(true);
+    const notice = find(node => node.props['data-confirm-open'] === 'true');
+    expect(renderToStaticMarkup(notice)).toContain('uncommitted changes in the takeover worktree');
   });
 
   test('a workspace switch during Resume does not follow the old workspace run', async () => {

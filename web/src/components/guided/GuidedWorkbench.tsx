@@ -2259,7 +2259,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   const stopConfirmation = !viewingOther && confirmingStop && !stale && !stopBusy ? (
     <div className={shownStep === 'live' ? 'guided-workbench__notice' : undefined} role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-      <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
+      <span>{locale === 'zh'
+        ? '停止运行并返回蓝图？蓝图会显示运行摘要和失败任务。接手目录中未提交的改动会丢失，请先提交要保留的内容。'
+        : 'Return to the blueprint with the run summary and failed tasks? Stopping discards uncommitted changes in the takeover worktree. Commit any work you want to keep first.'}</span>
       <button type="button" className={cn('guided-workbench__button', shownStep === 'live' && 'guided-workbench__button--primary')}
         data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
         {copy.m3.failed.replan}
