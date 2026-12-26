@@ -34,7 +34,7 @@ from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget,
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
 from .scene_mode import target_options
-from .schemas import RunStatus, is_worktree_id
+from .schemas import RunStatus, TaskStatus, is_worktree_id
 
 
 def _package_root() -> Path:
@@ -449,6 +449,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     loader, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id)
+    deferred_id = (store.latest_launch_event_id(args.run_id)
+                   if run and run["status"] == RunStatus.RUNNING and args.resume and args.decision == "approve" else None)
     separation = args.decision in review_separation.OPTIONS
     waiting = list(_open_decisions(store, args.run_id))
     # Approving a run without an eligible model would only bring the same decision back.
@@ -464,6 +466,21 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             "The model that wrote this code will also review it, this once. Type yes to allow: "):
         print("[error] Only a person at a terminal can allow a one-time waiver. Nothing was recorded.", file=sys.stderr)
         return 1
+
+    def launch(key: str | None = None, decision_id: str | None = None, *,
+               event_id: int | None = None, deferred: bool = False) -> int:
+        pid, status, error = store.launch_after_resolution(
+            args.run_id, lambda: _spawn_detached_daemon(repo, cfg_path, args.run_id),
+            idempotency_key=key, decision_id=decision_id, event_id=event_id, deferred=deferred,
+        )
+        if error or (deferred and pid is None):
+            message = error or f"No pending approval to resume ({status})."
+            print(f"[error] {message}", file=sys.stderr)
+            return 1
+        if pid is not None:
+            print(f"[ok] Resumed detached daemon (pid={pid})")
+        return 0
+
     if args.decision_id is not None or separation or stuck:
         # Purpose-bound decisions, including exact path requests, are settled by ID only.
         readiness = None
@@ -491,21 +508,25 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             return 1
         settled = args.decision_id or waiting[0][0]["decision_id"]
         print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
-        if result["should_start_daemon"] and args.resume:
-            pid, _, error = store.launch_after_resolution(
-                args.run_id, lambda: _spawn_detached_daemon(repo, cfg_path, args.run_id),
-                idempotency_key=args.idempotency_key,
-            )
-            if error is not None:
-                print(f"[error] {error}", file=sys.stderr)
-                return 1
-            print(f"[ok] Resumed detached daemon (pid={pid})")
-        return 0
+        return launch(args.idempotency_key, settled) if result["should_start_daemon"] and args.resume else 0
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
         return 1
+    if (args.resume and args.decision == "approve" and run and not waiting
+            and run["status"] in (RunStatus.RUNNING, RunStatus.PAUSED)
+            and not any(t["status"] == TaskStatus.WAITING_HUMAN for t in store.get_tasks(args.run_id))):
+        if run["status"] == RunStatus.RUNNING:
+            return launch(event_id=deferred_id, deferred=True)
+        _await_executor_exit(store, args.run_id)
+        try:
+            event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI")
+        except ActiveRunError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
+        return launch(event_id=event_id)
     try:
-        result = store.record_human_decision(args.run_id, args.decision, args.note, require_single=True)
+        result = store.record_human_decision(args.run_id, args.decision, args.note, preserve_pause=True,
+                                             require_single=True)
     except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
@@ -514,9 +535,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         if store.unattended_snapshot(args.run_id) and result["run_status"] != RunStatus.RUNNING:
             print(f"Run remains {result['run_status']}. Check pending decisions and phase limits.", file=sys.stderr)
             return 1
-        with store.daemon_launch(args.run_id, RunStatus.PAUSED):
-            pid = _spawn_detached_daemon(repo, cfg_path, args.run_id)
-        print(f"[ok] Resumed detached daemon (pid={pid})")
+        if result["should_start_daemon"]:
+            return launch(event_id=result["launch_event_id"])
     return 0
 
 

@@ -160,6 +160,8 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         spawn.assert_not_called()
         self.server.store = self.store
         self.approve()
+        # A prior approval started its own daemon before that attempt failed.
+        self.assertEqual(self.store.launch_after_resolution("run", lambda: 4241, idempotency_key="modify").pid, 4241)
         self.store.log_event("run", "milestone_fix_round", milestone_id="M1",
                              payload=dict(round=1, call_id="prior-attempt"))
         self.fail_milestone(self.store)

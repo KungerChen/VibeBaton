@@ -58,6 +58,17 @@ class DecisionTransactionsTests(unittest.TestCase):
         fx.legacy_sample(self.store, self.run_id)
         self._check_same_kind_approval(legacy=True)
 
+    def test_one_card_cannot_also_approve_a_legacy_sibling(self) -> None:
+        self.open("general")
+        self.store.update_task(self.run_id, _TASKS[1], status=TaskStatus.WAITING_HUMAN)
+        result = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertFalse(result["should_start_daemon"])
+        self.assertEqual(result["run_status"], RunStatus.WAITING_HUMAN)
+        self.assertEqual(self.task_statuses()[:2], [TaskStatus.PENDING, TaskStatus.WAITING_HUMAN])
+        remaining = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertTrue(remaining["should_start_daemon"])
+        self.assertEqual(self.task_statuses()[1], TaskStatus.PENDING)
+
     def _check_same_kind_approval(self, *, legacy: bool) -> None:
         chosen = self.open("task_scope_amendment")
         conflict = self.open("merge_conflict", _TASKS[1], sha="b" * 40)

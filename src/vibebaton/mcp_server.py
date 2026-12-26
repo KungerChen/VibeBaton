@@ -522,6 +522,7 @@ class VibeBatonMCPServer:
                     store, rid, repo, cfg, None if named is None else str(named))
                 if issue is not None:
                     raise ValueError(workflow_recommend.format_provider_readiness_hint(issue))
+            key = None
             if args.get("decision_id") is not None:
                 # Purpose-bound decisions, including exact path requests, are settled by ID only.
                 key = args.get("idempotency_key")
@@ -530,20 +531,17 @@ class VibeBatonMCPServer:
                     expected_policy_version=args.get("expected_policy_version"), idempotency_key=key,
                     repair_paths_digest=args.get("repair_paths_digest"),
                 )
-                pid = None
-                if result["should_start_daemon"]:
-                    pid, _, error = store.launch_after_resolution(
-                        rid, lambda: _spawn_detached_daemon(repo, cfg_path, rid), idempotency_key=key)
-                    if error is not None:
-                        raise ValueError(error)
-                return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
-            if args.get("repair_paths_digest") is not None:
-                raise ValueError("repair_paths_digest requires decision_id")
-            result = store.record_human_decision(rid, decision, note, require_single=True)
+            else:
+                if args.get("repair_paths_digest") is not None:
+                    raise ValueError("repair_paths_digest requires decision_id")
+                result = store.record_human_decision(rid, decision, note, preserve_pause=True, require_single=True)
             pid = None
-            if decision == "approve" and (not store.unattended_snapshot(rid) or result["run_status"] == RunStatus.RUNNING):
-                with store.daemon_launch(rid, RunStatus.PAUSED):
-                    pid = _spawn_detached_daemon(repo, cfg_path, rid)
+            if result["should_start_daemon"]:
+                pid, _, error = store.launch_after_resolution(
+                    rid, lambda: _spawn_detached_daemon(repo, cfg_path, rid),
+                    idempotency_key=key, decision_id=args.get("decision_id"), event_id=result.get("launch_event_id"))
+                if error is not None:
+                    raise ValueError(error)
             return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
 
         if name == "baton_control":

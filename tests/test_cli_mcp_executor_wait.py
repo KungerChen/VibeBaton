@@ -41,9 +41,145 @@ class TestCliMcpExecutorWait(unittest.TestCase):
     def _status(self) -> str:
         return self.store.get_run(self.run_id)["status"]
 
-    def _cli_resolve(self) -> int:
+    def _cli_resolve(self, *extra: str, resume: bool = True) -> int:
         return cli.main(["resolve", "--repo", str(self.repo), "--run-id", self.run_id,
-                         "--decision", "approve", "--resume"])
+                         "--decision", "approve", *(["--resume"] if resume else []), *extra])
+
+    def _open(self) -> str:
+        return self.store.open_decision(self.run_id, "general", None, None, None, prompt="Review")
+
+    def _event_count(self, kind: str) -> int:
+        return sum(e["kind"] == kind for e in self.store.get_events(self.run_id, limit=-1))
+
+    def _allow_launch(self) -> None:
+        self.store.release_run_execution(self.run_id, self.token)
+        for source in (cli, mcp_server):
+            self.enterContext(patch.object(source, "_spawn_detached_daemon", side_effect=self._spawn))
+
+    def _mcp_approve(self, **options: str):
+        return self.mcp.dispatch_tool("baton_resolve", {"run_id": self.run_id, "decision": "approve", **options})
+
+    def test_cli_deferred_approval_starts_once_without_another_answer(self) -> None:
+        self._allow_launch()
+        for i, named in enumerate((False, True), start=1):
+            key = self._open()
+            options = ["--decision-id", key] if named else []
+            self.assertEqual(self._cli_resolve(*options, resume=False), 0)
+            self.assertEqual(len(self.seen), i - 1)
+            self.store.log_event(self.run_id, "limit_warning")
+            self.assertEqual(self._cli_resolve(), 0)
+            self.assertEqual(self._cli_resolve(), 1)
+            self.assertEqual(len(self.seen), i)
+            self.assertEqual(self._event_count("human_decision"), i)
+
+    def test_cli_explicit_resume_of_a_pause_is_not_an_approval(self) -> None:
+        self._allow_launch()
+        self.store.pause_run(self.run_id, manual_request="Pause")
+        self.assertEqual(self._cli_resolve(), 0)
+        self.assertEqual(self._cli_resolve(), 1)
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 0)
+        self.assertEqual(self._event_count("run_resumed"), 1)
+
+    def test_delayed_continuation_leaves_the_next_approval_for_its_caller(self) -> None:
+        self._allow_launch()
+        self._open()
+        self.assertEqual(self._cli_resolve(resume=False), 0)
+        launch = StateStore.launch_after_resolution
+
+        def answer_next(store, *args, **kwargs):
+            self._advance_run("approval")
+            return launch(store, *args, **kwargs)
+
+        with patch.object(StateStore, "launch_after_resolution", answer_next):
+            self.assertEqual(self._cli_resolve(), 1)
+        self.assertFalse(self.seen)
+        self.assertEqual(self._cli_resolve(), 0)
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 2)
+
+    def test_mcp_approval_replay_does_not_spawn_twice(self) -> None:
+        self._allow_launch()
+        self._open()
+        self.assertEqual(self._mcp_approve()["resumed_daemon_pid"], 4242)
+        with self.assertRaises(ValueError):
+            self._mcp_approve()
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 1)
+
+    def test_cli_continuation_between_mcp_approval_and_keyed_launch_starts_once(self) -> None:
+        self._allow_launch()
+        args = dict(decision_id=self._open(), idempotency_key="continue-once")
+        approve = StateStore.resolve_decision
+
+        def answer_then_continue(store, *a, **kw):
+            result = approve(store, *a, **kw)
+            self.assertEqual(self._cli_resolve(), 0)
+            return result
+
+        with patch.object(StateStore, "resolve_decision", answer_then_continue):
+            first = self._mcp_approve(**args)
+        self.assertEqual(self._mcp_approve(**args), first)
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 1)
+        self.assertEqual(self._event_count("daemon_spawned"), 1)
+
+    def _advance_run(self, action: str) -> None:
+        if action == "approval":
+            self.assertEqual(self._cli_resolve("--decision-id", self._open(), resume=False), 0)
+        else:
+            self.store.pause_run(self.run_id, manual_request="Pause")
+            if action == "resume":
+                self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
+
+    def test_old_key_cannot_take_a_later_approval_or_manual_resume(self) -> None:
+        self._allow_launch()
+        for action in ("resume", "approval"):
+            with self.subTest(action=action):
+                key = self._open()
+                self.assertEqual(self._cli_resolve("--decision-id", key, "--idempotency-key", action,
+                                                   resume=False), 0)
+                self.assertEqual(self._cli_resolve(), 0)
+                self._advance_run(action)
+                before = len(self.seen)
+                self._mcp_approve(decision_id=key, idempotency_key=action)
+                self.assertEqual(len(self.seen), before)
+                if action == "approval":
+                    self.assertEqual(self._cli_resolve(), 0)
+                    self.assertEqual(len(self.seen), before + 1)
+
+    def test_legacy_approval_never_overrides_a_pause_before_launch(self) -> None:
+        self._allow_launch()
+        answer = StateStore.record_human_decision
+
+        def advance_after_answer(store, *args, **kwargs):
+            result = answer(store, *args, **kwargs)
+            self._advance_run(action)
+            return result
+
+        for source in ("cli", "mcp"):
+            for action in ("already-paused", "pause", "resume", "approval"):
+                with self.subTest(source=source, action=action):
+                    self._open()
+                    early = action == "already-paused"
+                    if early:
+                        self.store.pause_run(self.run_id, manual_request="Pause before approval")
+                    before = len(self.seen)
+                    count = self._event_count("human_decision")
+                    with patch.object(StateStore, "record_human_decision", answer if early else advance_after_answer):
+                        if source == "cli":
+                            self.assertEqual(self._cli_resolve(), 0)
+                        else:
+                            self.assertIsNone(self._mcp_approve()["resumed_daemon_pid"])
+                    self.assertFalse(self.store.list_open_decisions(self.run_id))
+                    self.assertEqual(self._event_count("human_decision"), count + 1 + (action == "approval"))
+                    self.assertEqual(len(self.seen), before + (action == "resume"))
+                    if action in ("already-paused", "pause"):
+                        self.assertEqual(self._status(), "PAUSED")
+                        self.store.resume_run(self.run_id)
+                    elif action == "approval":
+                        self.assertEqual(self._cli_resolve(), 0)
+                        self.assertEqual(len(self.seen), before + 1)
 
     def test_mcp_resume_waits_for_the_pausing_executor_to_leave(self) -> None:
         self.store.update_run_status(self.run_id, RunStatus.PAUSED)

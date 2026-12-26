@@ -3294,11 +3294,13 @@ def _spawn_run_daemon(server: _CanvasHTTPServer, run_id: str, failure_status: Ru
 
 
 def _launch_resolved(server: _CanvasHTTPServer, run_id: str, key: str | None = None,
-                     *, workspace: _RunReadWorkspace | None = None):
+                     *, workspace: _RunReadWorkspace | None = None, decision_id: str | None = None,
+                     event_id: int | None = None):
     spawner = server.daemon_spawner or _spawn_detached_daemon
     workspace = workspace or _RunReadWorkspace(server.store, server.repo_path, server.loader)
     return workspace.store.launch_after_resolution(
         run_id, lambda: spawner(workspace.repo, workspace.loader.path, run_id), idempotency_key=key,
+        decision_id=decision_id, event_id=event_id,
     )
 
 
@@ -3472,7 +3474,7 @@ def _resolve_decision_locked(
         return 400, {"error": str(exc)}
     pid, run_status = None, result["run_status"]
     if result["should_start_daemon"]:
-        pid, run_status, error = _launch_resolved(server, run_id, idempotency_key)
+        pid, run_status, error = _launch_resolved(server, run_id, idempotency_key, decision_id=decision_id)
         if error is not None:
             return 500, {"run_id": run_id, "error": error}
     return 200, {"run_id": run_id, "decision_id": decision_id, "decision": decision, "status": run_status, "daemon_pid": pid}
@@ -7616,7 +7618,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _LineageError("RUN_STATE_CONFLICT", str(exc)) from exc
         pid, run_status = None, result["run_status"]
         if result["should_start_daemon"]:
-            pid, run_status, error = _launch_resolved(self.server, run_id, idempotency_key)
+            pid, run_status, error = _launch_resolved(
+                self.server, run_id, idempotency_key, decision_id=decision_id, event_id=result.get("launch_event_id"))
             if error is not None:
                 self._send_json(500, {"run_id": run_id, "error": error})
                 return

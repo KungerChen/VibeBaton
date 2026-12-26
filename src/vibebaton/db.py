@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
+from typing import Any, Callable, Iterator, Literal, NamedTuple, NotRequired, TypedDict, cast, get_args
 
 from .approval_policy import (
     ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates, validate_idempotency_key,
@@ -102,6 +102,7 @@ class ResolveDecisionResult(TypedDict):
     run_status: str
     remaining_open_decisions: int
     should_start_daemon: bool
+    launch_event_id: NotRequired[int]
 
 
 class ResolveDaemonResult(NamedTuple):
@@ -3064,19 +3065,21 @@ class StateStore:
         if conflict:
             raise ActiveRunError(f"Repository already has active run {conflict}")
 
-    def resume_run(self, run_id: str, *, manual_request: str | None = None) -> None:
+    def resume_run(self, run_id: str, *, manual_request: str | None = None) -> int | None:
         """Manual controls consume one pause. Engine recovery may also resume interrupted runs."""
         with self._write_transaction() as conn:
             row = self._require_decision_run(conn, run_id)
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
             self._ensure_resume_admission(conn, row)
+            event_id = None
             if manual_request is not None:
                 if row["status"] != RunStatus.PAUSED:
                     raise ActiveRunError(f"Run {run_id} is not paused")
-                self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=manual_request)
+                event_id = self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=manual_request)
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
+            return event_id
 
     def auto_retry_hold(self, run_id: str, events: list[dict[str, Any]]) -> str | None:
         """Preview the refusal reason. Only retry_failed_run can admit a retry."""
@@ -4321,9 +4324,10 @@ class StateStore:
             )
 
     @staticmethod
-    def _has_waiting_tasks(conn: sqlite3.Connection, run_id: str) -> bool:
+    def _has_waiting_tasks(conn: sqlite3.Connection, run_id: str, task_id: str | None = None) -> bool:
         return conn.execute(
-            "SELECT 1 FROM tasks WHERE run_id = ? AND status = ? LIMIT 1", (run_id, TaskStatus.WAITING_HUMAN.value),
+            "SELECT 1 FROM tasks WHERE run_id=? AND status=? AND (? IS NULL OR id=?) LIMIT 1",
+            (run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
         ).fetchone() is not None
 
     @staticmethod
@@ -4590,8 +4594,22 @@ class StateStore:
                                 message=f"{target} review model set to {spec}",
                                 payload={"node_kind": kind, "target_id": target, **models})
 
+    @staticmethod
+    def _launch_event(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind IN "
+            "('human_decision','auto_approved','run_resumed','daemon_spawned',"
+            "'recovery_accepted','milestone_recovery_accepted') ORDER BY id DESC LIMIT 1",
+            (run_id,)).fetchone()
+
+    def latest_launch_event_id(self, run_id: str) -> int | None:
+        with self._connect() as conn:
+            event = self._launch_event(conn, run_id)
+            return event["id"] if event else None
+
     def launch_after_resolution(
         self, run_id: str, spawn: Callable[[], int], *, idempotency_key: str | None,
+        decision_id: str | None = None, event_id: int | None = None, deferred: bool = False,
     ) -> ResolveDaemonResult:
         """Serialize the detached spawn against pause, stop, executor claims, and keyed retries."""
         with self._write_transaction() as conn:
@@ -4602,12 +4620,22 @@ class StateStore:
             self._reap_stale_locks_in_conn(conn)
             run = self._require_decision_run(conn, run_id)
             result = ResolveDaemonResult(None, run["status"])
+            # A CLI continuation can reach the launch transaction before the
+            # original caller. Only the first may dispatch this approval.
+            latest = self._launch_event(conn, run_id)
             if (
                 run["status"] == RunStatus.RUNNING.value
+                and (not latest or latest["kind"] != "daemon_spawned")
+                and (event_id is None or latest and latest["id"] == event_id)
+                and (decision_id is None or (
+                    latest and latest["kind"] in ("human_decision", "auto_approved")
+                    and json.loads(run["human_decision"] or "{}").get("decision_id") == decision_id))
                 and not self._executor_or_stop_pending(conn, run_id)
                 and not self._list_open_decisions_in_conn(conn, run_id)
                 and not self._has_waiting_tasks(conn, run_id)
             ):
+                if deferred and (event_id is None or not self._deferred_approval(conn, run_id, latest)):
+                    return result
                 try:
                     # The detached process acquires its own executor lock after this transaction.
                     pid = spawn()
@@ -4623,6 +4651,24 @@ class StateStore:
                 conn.execute("UPDATE run_resolve_idempotency SET response_json = ? WHERE run_id = ? AND idempotency_key = ?",
                              (json.dumps(cached, ensure_ascii=False), run_id, idempotency_key))
             return result
+
+    @staticmethod
+    def _deferred_approval(conn: sqlite3.Connection, run_id: str, latest: sqlite3.Row | None) -> bool:
+        """An explicit CLI --resume can follow a recorded approval without repeating it."""
+        if not latest or latest["kind"] != "human_decision":
+            return False
+        answer = json.loads(latest["payload_json"])
+        if answer.get("decision") != "approve":
+            return False
+        for kind, payload in conn.execute("SELECT kind,payload_json FROM events WHERE run_id=? AND id>?",
+                                          (run_id, latest["id"])):
+            if kind in ("limit_warning", "role_completed", "milestone_fix_round_voided"):
+                continue
+            if (kind not in ("milestone_signoff_recorded", "review_separation_resolved", "failure_retried")
+                    or kind != "milestone_signoff_recorded" and not answer.get("decision_id")
+                    or json.loads(payload).get("decision_id") != answer.get("decision_id")):
+                return False
+        return True
 
     def _consume_decision_in_conn(
         self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
@@ -4870,6 +4916,12 @@ class StateStore:
             ):
                 raise ValueError("Milestone signoff requires a run-level decision")
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
+            if (require_single and decision == "approve" and not selected and not signoff
+                    and (task_id is not None or current["status"] != RunStatus.WAITING_HUMAN)
+                    and not self._has_waiting_tasks(conn, run_id, task_id)):
+                raise DecisionConflictError(
+                    f"Run {run_id} has no matching pending approval",
+                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             if require_single and len(selected) > 1:
                 asked = self._waiting_payloads_in_conn(conn, run_id)
                 listed = "; ".join(
@@ -4882,14 +4934,16 @@ class StateStore:
             for item in selected:
                 self._consume_decision_in_conn(conn, item, decision, note, source="human", now=now)
             remaining = len(open_decisions) - len(selected)
-            if decision == "approve":
-                # Older runs can have waiting tasks without any decision records.
+            if decision == "approve" and (not selected or not require_single):
+                # An explicit decision only releases its own task. Older runs can
+                # also have tasks waiting without any decision record.
                 conn.execute(
                     "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status = ? "
                     "AND (? IS NULL OR id = ?) AND NOT EXISTS (SELECT 1 FROM run_decisions "
                     "WHERE run_id = tasks.run_id AND task_id = tasks.id AND status = 'open')",
                     (TaskStatus.PENDING.value, now, run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
                 )
+            if decision == "approve":
                 if current["status"] == RunStatus.PAUSED.value and (
                     preserve_pause or self._phase_state(conn, run_id).get("limit_pause")
                 ):
@@ -4913,10 +4967,15 @@ class StateStore:
                     conn, run_id, "milestone_signoff_recorded", actor="human", milestone_id=milestone_id,
                     message=f"Human signed off milestone {milestone_id}", payload=json.loads(signoff["payload_json"]),
                 )
-            return ResolveDecisionResult(
+            result = ResolveDecisionResult(
                 run_status=next_status.value, remaining_open_decisions=remaining,
                 should_start_daemon=next_status == RunStatus.RUNNING and current["status"] == RunStatus.WAITING_HUMAN.value,
             )
+            if require_single and result["should_start_daemon"]:
+                # A legacy command has no decision ID. Bind its launch to the
+                # answer just written, before another client can take over.
+                result["launch_event_id"] = self._launch_event(conn, run_id)["id"]
+            return result
 
     @staticmethod
     def _pending_milestone_signoff(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
