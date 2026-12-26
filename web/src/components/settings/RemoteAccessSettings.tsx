@@ -1,5 +1,5 @@
 import './RemoteAccessSettings.css';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ApiError, type BatonApiClient, type RemoteAccessConfigResponse, type RemotePairingResult } from '../../api/client';
 import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
@@ -32,7 +32,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const [busy, setBusy] = useState(false);
   const [pairing, setPairing] = useState<RemotePairingResult | null>(null);
   const [customUrl, setCustomUrl] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
+  const copyRequest = useRef(0);
   const enableId = useId();
   const lanId = useId();
   const finalizeId = useId();
@@ -83,7 +84,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   async function generatePairing() {
     if (typeof client.createRemotePairing !== 'function') return;
     setBusy(true);
-    setCopied(false);
+    copyRequest.current++;
+    setCopyStatus(undefined);
     try {
       const result = await client.createRemotePairing(customUrl.trim() || undefined);
       setPairing(result);
@@ -114,12 +116,14 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   }
 
   async function copyPairingLink() {
-    if (!pairing) return;
+    if (!pairing || busy) return;
+    const request = ++copyRequest.current;
+    setCopyStatus(undefined);
     try {
-      await navigator.clipboard?.writeText(pairing.pair_url);
-      setCopied(true);
+      await navigator.clipboard.writeText(pairing.pair_url);
+      if (request === copyRequest.current) setCopyStatus('copied');
     } catch {
-      // Clipboard may be unavailable in headless or test environments.
+      if (request === copyRequest.current) setCopyStatus('failed');
     }
   }
 
@@ -247,10 +251,11 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                   <code className="remote-access__code" data-term-skip="true" data-field="pairing-code">
                     {pairing.pairing_code}
                   </code>
-                  <Button size="sm" variant="ghost" onClick={() => void copyPairingLink()}>
-                    {copied ? copy.copiedLink : copy.copyLink}
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void copyPairingLink()}>
+                    {copyStatus === 'copied' ? copy.copiedLink : copy.copyLink}
                   </Button>
                 </div>
+                {copyStatus === 'failed' && <span role="alert">{copy.copyLinkFailed}</span>}
                 <span className="remote-access__expiry" data-field="pairing-expiry">
                   {remainingPairingSec > 0
                     ? copy.qrExpires(formatDurationSec(remainingPairingSec, locale, true))

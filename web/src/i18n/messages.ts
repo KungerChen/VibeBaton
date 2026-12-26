@@ -3629,6 +3629,7 @@ function messages(locale: Locale) {
         manualCodeLabel: text('One-time code', '一次性配对码'),
         copyLink: text('Copy pairing link', '复制配对链接'),
         copiedLink: text('Copied', '已复制'),
+        copyLinkFailed: text('Could not copy the link. Scan the QR code or enter the code manually.', '链接复制失败，请扫描二维码或手动输入配对码。'),
         devicesTitle: (count: number) =>
           locale === 'en' ? `Paired devices (${count})` : `已配对设备（${count} 台）`,
         noDevices: text('No paired mobile sessions.', '暂无已配对的远程设备。'),

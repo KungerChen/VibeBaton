@@ -6,7 +6,7 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
 import { RemoteLoginView, consumePairingCodeFromUrl } from '../guided/RemoteLoginView';
-import { RemoteAccessSettings } from './RemoteAccessSettings';
+import { RemoteAccessSettings, type RemoteAccessSettingsProps } from './RemoteAccessSettings';
 
 let root: Root | undefined;
 
@@ -46,11 +46,22 @@ function baseConfig(overrides: Partial<RemoteAccessConfigResponse> = {}): Remote
   };
 }
 
+function setupSettings() {
+  const { container } = setupDom();
+  vi.stubGlobal('window', new EventTarget());
+  const client = new BatonApiClient();
+  root = createRoot(container as unknown as HTMLElement);
+  let visit = 0;
+  const render = (locale: 'en' | 'zh' = 'en', onToast?: RemoteAccessSettingsProps['onToast']) => act(async () => {
+    root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale, onToast, key: ++visit })));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  return { client, container, render };
+}
+
 describe('RemoteAccessSettings', () => {
   test('toggles remote auth, plaintext LAN warning, generates QR SVG, and revokes devices', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
       enabled: true,
@@ -71,11 +82,7 @@ describe('RemoteAccessSettings', () => {
     });
     const revokeSpy = vi.spyOn(client, 'revokeRemoteSessions').mockResolvedValue(baseConfig({ enabled: true, sessions: [] }));
 
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render();
 
     expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.plaintextLanWarning);
     expect(container.textContent).toContain('Pixel 9');
@@ -98,6 +105,29 @@ describe('RemoteAccessSettings', () => {
     expect(imgs).toHaveLength(1);
     expect(propsOf(imgs[0]).src).toContain('data:image/svg+xml');
 
+    const labels = MESSAGES.en.guided.remoteAccess;
+    const copyButton = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === labels.copyLink)[0];
+    const copyLink = () => act(async () => { (propsOf(copyButton).onClick as () => void)(); });
+    vi.stubGlobal('navigator', {});
+    await copyLink();
+    expect(copyButton.textContent).toBe(labels.copyLink);
+    expect(container.textContent).toContain(labels.copyLinkFailed);
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await copyLink();
+    expect(copyButton.textContent).toBe(labels.copiedLink);
+    expect(container.textContent).not.toContain(labels.copyLinkFailed);
+    await copyLink();
+    expect(copyButton.textContent).toBe(labels.copyLink);
+    expect(container.textContent).toContain(labels.copyLinkFailed);
+
+    let finish!: () => void;
+    writeText.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await copyLink();
+    await act(async () => { (propsOf(qrBtn).onClick as () => void)(); });
+    await act(async () => finish());
+    expect(copyButton.textContent).toBe(labels.copyLink);
+
     const revokeBtn = collectElements(container, (el) => el.hasAttribute('data-remote-revoke-all'))[0];
     await act(async () => { await (propsOf(revokeBtn).onClick as () => void)(); });
     expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.revokeAllConfirm(1));
@@ -108,15 +138,9 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('offers a retry instead of an empty card when the settings cannot be read', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     const read = vi.spyOn(client, 'getRemoteAccessConfig').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(baseConfig());
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render();
     expect(container.textContent).toContain(MESSAGES.en.settings.layout.loadFailed);
     const retry = collectElements(container, (el) => el.hasAttribute('data-settings-retry'))[0];
     await act(async () => { (propsOf(retry).onClick as () => void)(); });
@@ -125,24 +149,16 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('renders LOCAL_DESKTOP_ONLY message in ZH when accessed remotely', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     vi.spyOn(client, 'getRemoteAccessConfig').mockRejectedValue(
       new ApiError(403, 'Desktop only', { code: 'LOCAL_DESKTOP_ONLY' }),
     );
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render('zh');
     expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.desktopOnlyNote);
   });
 
   test('tags desktop and current sessions and hides revoke for the current session', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
       enabled: true,
@@ -153,11 +169,7 @@ describe('RemoteAccessSettings', () => {
       ],
     }));
 
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render('zh');
 
     const copy = MESSAGES.zh.guided.remoteAccess;
     const items = collectElements(container, (el) => el.hasAttribute('data-session-id'));
@@ -180,20 +192,14 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('explains phone-only revoke-all and appends the desktop enable hint', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
       enabled: true,
       sessions: [{ session_id: 'rem-abc123', label: 'Pixel 9', created_at: 1000, last_seen_at: 1001, expires_at: 999999 }],
     }));
 
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render('zh');
 
     const copy = MESSAGES.zh.guided.remoteAccess;
     const revokeHint = collectElements(container, (el) => el.getAttribute('data-field') === 'revoke-all-hint')[0];
@@ -205,21 +211,12 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('counts and revokes only phone sessions while still listing desktop ones', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     const desktop = { session_id: 'desk-1', label: 'This computer', created_at: 1000, last_seen_at: 1001, expires_at: 999999, kind: 'desktop' as const };
     const phone = { session_id: 'phone-1', label: 'Pixel 9', created_at: 1000, last_seen_at: 1002, expires_at: 999999, kind: 'remote' as const };
     const configSpy = vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({ enabled: true, sessions: [desktop] }));
     const copy = MESSAGES.en.guided.remoteAccess;
-    const render = async () => {
-      root ??= createRoot(container as unknown as HTMLElement);
-      await act(async () => {
-        root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en', key: configSpy.mock.calls.length })));
-        await new Promise((r) => setTimeout(r, 0));
-      });
-    };
 
     await render();
     expect(container.textContent).toContain(copy.devicesTitle(0));
@@ -240,9 +237,7 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('names a desktop session by its tag alone unless it carries its own label', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     const base = { created_at: 1000, last_seen_at: 1001, expires_at: 999999, kind: 'desktop' as const };
     vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
@@ -253,11 +248,7 @@ describe('RemoteAccessSettings', () => {
       ],
     }));
     const copy = MESSAGES.zh.guided.remoteAccess;
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render('zh');
 
     const item = (id: string) => collectElements(container, (el) => el.getAttribute('data-session-id') === id)[0];
     // The backend's default label is English; the translated tag already says the same thing.
@@ -268,9 +259,7 @@ describe('RemoteAccessSettings', () => {
   });
 
   test('explains a refused revoke of the current session in the UI language and reloads the list', async () => {
-    const { container } = setupDom();
-    vi.stubGlobal('window', new EventTarget());
-    const client = new BatonApiClient();
+    const { client, container, render } = setupSettings();
     client.mode = 'local';
     const configSpy = vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
       enabled: true,
@@ -280,11 +269,7 @@ describe('RemoteAccessSettings', () => {
       new ApiError(409, 'Cannot revoke the session making this request.', { code: 'CANNOT_REVOKE_CURRENT_SESSION' }),
     );
     const onToast = vi.fn();
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh', onToast })));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await render('zh', onToast);
     expect(configSpy).toHaveBeenCalledTimes(1);
 
     const item = collectElements(container, (el) => el.getAttribute('data-session-id') === 'desk-other')[0];
