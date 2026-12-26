@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from vibebaton import mcp_server
 from vibebaton.db import StateStore
+from vibebaton.interventions import count_human_interventions
 from vibebaton.mcp_server import VibeBatonMCPServer
 
 
@@ -42,10 +43,15 @@ class HumanInterventionRecordingTests(unittest.TestCase):
         with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=spawn):
             self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
         self.assertEqual(self.store.get_run(self.run_id)["status"], "RUNNING")
-        resumed = self._latest_event()
+        events = self.store.get_events(self.run_id)
+        resumed, started = events[events.index(paused) + 1:]
         self.assertEqual((resumed["kind"], resumed["actor"], resumed["message"]),
                          ("run_resumed", "human", "Run resume requested via MCP"))
         self.assertEqual(spawned, [True])
+        self.assertEqual((started["kind"], started["actor"]), ("daemon_spawned", "engine"))
+        self.assertIn("pid=4242", started["message"])
+        summary = count_human_interventions(events)
+        self.assertEqual((summary["by_category"]["run_control"], summary["total"]), (2, 2))
 
     def test_complete_run_stop_records_human_actor(self) -> None:
         self.store.request_run_stop(self.run_id)
