@@ -3,6 +3,7 @@ import { afterAll, afterEach, expect, test, vi } from 'vitest';
 import { BatonApiClient, type ApiMode, type GuidedSession, type RfcCheckHintsResult } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { collectElements, mount as mountDom, propsOf, TestElement, unmountAll } from '../../testSupport/reactDom';
 import { RFC_TEMPLATE } from '../inspector/wizard/rfcDraftTools';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -75,7 +76,9 @@ async function mount({
   const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('Unexpected request'));
   const client = new BatonApiClient('', fetch);
   client.mode = apiMode;
-  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone(session));
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  let workspace = { path: '/repo', generation: 1 };
+  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone({ ...session, workspace }));
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async ({ brainstorm }) => {
     session = { ...session, brainstorm: { ...session.brainstorm, ...brainstorm } };
     return structuredClone(session);
@@ -131,7 +134,14 @@ async function mount({
     expect(fetch).not.toHaveBeenCalled();
   };
 
-  return { find, value, button, click, settle, writeText, check, loadHints, recommend,
+  const reopen = () => update(() => {
+    workspace = { ...workspace, generation: workspace.generation + 1 };
+    dispatchWorkspaceChanged(workspace);
+  });
+  const edit = (text: string, name = 'guided-brainstorm__input') => update(() => {
+    (propsOf(find(name)!).onChange as (e: unknown) => void)({ target: { value: text }, currentTarget: { value: text } });
+  });
+  return { client, reopen, edit, find, value, button, click, settle, writeText, check, loadHints, recommend,
     expectLocalActions, saved: () => session.brainstorm };
 }
 
@@ -200,6 +210,42 @@ test.each([false, true])('keeps hints idle while checking a restored draft (chec
   expect(workbench.check).toHaveBeenCalledExactlyOnceWith(readyDraft);
   expect(workbench.button(actions.copyFormattingPrompt)).toBeUndefined();
   expect(workbench.loadHints).not.toHaveBeenCalled();
+});
+
+test.each(['queued', 'failed', 'added notes', 'replaced', 'cleared', 'restarted'])('carry applies once per conversation (%s)', async mode => {
+  const page = await mount({ entry: 'paste' });
+  const copy = MESSAGES.en.guided;
+  const input = () => page.value('guided-brainstorm__input');
+  await page.settle();
+  await page.click(actions.carryDraftIntoChat);
+  let expected = `${unsent}\n\n${draft}`;
+  expect(input()).toBe(expected);
+  if (mode === 'failed') vi.mocked(page.client.saveGuidedSession).mockRejectedValueOnce(new Error('offline'));
+  if (mode === 'restarted') {
+    await page.settle();
+    expected = draft;
+    vi.spyOn(page.client, 'resetGuidedSession').mockImplementation(async () => page.client.saveGuidedSession({
+      brainstorm: { messages: [], guided_entry: 'chat', guided_input: '', guided_pasted_rfc: '', guided_carried_draft_token: null },
+    }));
+    await page.click(copy.brainstorm.restart);
+    await page.click(copy.brainstorm.restartConfirmAction);
+    expect(input()).toBe('');
+  } else {
+    if (mode === 'added notes' || mode === 'replaced' || mode === 'cleared') {
+      expected = mode === 'added notes' ? expected + 'Extra notes' : mode === 'replaced' ? 'Other notes' : '';
+      await page.edit(expected);
+    }
+    if (mode === 'failed') await page.settle();
+    await page.reopen();
+    await page.click(copy.m3.session.restoreDraft);
+    expect(input()).toBe(expected);
+  }
+  if (mode === 'restarted') await page.edit(draft, 'rfc-step__markdown');
+  else await page.click(paste.switchToPaste);
+  await page.settle();
+  await page.click(actions.carryDraftIntoChat);
+  expect(input()).toBe(expected);
+  page.expectLocalActions();
 });
 
 test('carry switches to chat and appends the draft once across two round trips', async () => {

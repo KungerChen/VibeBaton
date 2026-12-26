@@ -929,7 +929,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const { session, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession } = guidedSession;
   const recoveredDraft = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
   const recoveredFields = Object.entries(recoveredDraft ?? {}) as [keyof BlueprintDraft, string | null][];
-  const unsaved = session ? recoveredFields.filter(([key, value]) =>
+  // A carry marker travels with the unsent input. It cannot prompt for recovery on its own.
+  const unsaved = session ? recoveredFields.filter(([key, value]) => key !== 'guided_carried_draft_token' &&
     session.brainstorm[key] !== (key === 'guided_entry' && value === 'saved-editor' ? 'paste' : value)) : [];
   const restoreModel = unsaved.some(([key]) => key === 'selected_l0_model');
   const restoreText = unsaved.some(([key]) => key !== 'selected_l0_model');
@@ -981,6 +982,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       const kept = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
       if (kept && patch.brainstorm) {
         for (const field of Object.keys(blueprintEdits(patch, source)) as (keyof BlueprintDraft)[]) delete kept[field];
+        if (kept.guided_input === undefined) delete kept.guided_carried_draft_token;
       }
       return;
     }
@@ -2560,6 +2562,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
               const changes = Object.fromEntries(unsaved);
+              if (changes.guided_input !== undefined && recoveredDraft?.guided_carried_draft_token !== undefined) {
+                changes.guided_carried_draft_token = recoveredDraft.guided_carried_draft_token;
+              }
               if (session && changes.guided_entry === 'paste' && recoveredDraft?.guided_pasted_rfc === undefined) {
                 openRfcEditor(saveBlueprint, session.brainstorm, session.brainstorm.latest_rfc_draft, changes);
               } else if (changes.guided_entry === 'saved-editor') {

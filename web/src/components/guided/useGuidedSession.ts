@@ -6,6 +6,7 @@ export type GuidedSessionApi = Pick<BatonApiClient, 'getGuidedSession' | 'saveGu
 
 export type BlueprintDraft = {
   guided_input?: string;
+  guided_carried_draft_token?: string;
   guided_pasted_rfc?: string;
   guided_entry?: 'chat' | 'paste' | 'saved-editor';
   selected_l0_model?: string | null;
@@ -33,7 +34,10 @@ type SaveSource = 'rfc-seed';
 export function blueprintEdits(patch: GuidedSessionPatch, source?: SaveSource): BlueprintDraft {
   const draft: BlueprintDraft = {};
   const edit = patch.brainstorm;
-  if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
+  if (typeof edit?.guided_input === 'string') {
+    draft.guided_input = edit.guided_input;
+    if (typeof edit.guided_carried_draft_token === 'string') draft.guided_carried_draft_token = edit.guided_carried_draft_token;
+  }
   if (source !== 'rfc-seed' && !hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string') {
     draft.guided_pasted_rfc = edit.guided_pasted_rfc;
   }

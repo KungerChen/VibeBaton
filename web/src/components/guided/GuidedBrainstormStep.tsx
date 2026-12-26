@@ -1625,6 +1625,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setPasted(null);
     setRequestedPasteReview(null);
     setRecommendError(null);
+    appliedCarriedDraftTokenRef.current = null;
     lastLocalCarry.current = null;
     setShowRfc(false);
   }
