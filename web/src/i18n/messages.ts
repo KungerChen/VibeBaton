@@ -937,7 +937,10 @@ function guidedM3Messages(locale: Locale) {
       saveFailed: text('Could not save the session. Retry before continuing.', '无法保存会话，请重试后再继续。'),
       retrySave: text('Retry saving', '重试保存'),
       unsavedDraft: text('This tab has unsaved blueprint edits for this project.', '此标签页保留了该项目尚未保存的蓝图编辑。'),
+      unsavedModel: (model: string) => text(`Unsaved model selection (${model}).`, `尚未保存的模型选择（${model}）。`),
       restoreDraft: text('Restore blueprint draft', '恢复蓝图草稿'),
+      restoreModel: text('Restore model selection', '恢复模型选择'),
+      restoreDraftAndModel: text('Restore blueprint draft and model selection', '恢复蓝图草稿和模型选择'),
       keptDraft: text('Your other plan is kept. Start a new session to go on with it.', '另一份计划已保留，开始新会话即可继续。'),
       reset: text('Start a new session', '开始新会话'),
       resetConfirm: text(

@@ -344,6 +344,43 @@ describe('Phase 31 workbench', () => {
     expect(container.textContent).not.toContain(MESSAGES.en.guided.m3.session.restoreDraft);
   });
 
+  test.each(['model', 'automatic', 'unavailable', 'both', 'new model', 'new text'])(
+    'manual recovery names the unsaved Blueprint fields and restores only those fields (%s)', async mode => {
+      const { api, container, resize } = await mountApp(modelList);
+      const input = () => propsOf(collectElements(container, el => el.className === 'guided-brainstorm__input')[0]);
+      const edit = (value: string) => act(async () => {
+        (input().onChange as (event: unknown) => void)({ target: { value } });
+      });
+      if (mode === 'automatic') await chooseModel(container, firstL0.spec);
+      const original = await api.getGuidedSession();
+      const hasText = ['both', 'new model', 'new text'].includes(mode);
+      const choice = mode === 'automatic' ? null : secondL0.spec;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        api.saveGuidedSession.mockRejectedValueOnce(new Error('offline'));
+        if (hasText) await edit('Unsent notes');
+        await chooseModel(container, choice);
+        await resize(390);
+      } finally { vi.useRealTimers(); }
+      await act(async () => { await vi.dynamicImportSettled(); });
+      if (mode === 'unavailable') api.getL0Models.mockResolvedValue({ ...modelList, models: [firstL0] });
+      await resize(1280);
+      expect((await api.getGuidedSession()).brainstorm).toEqual(original.brainstorm);
+      if (mode === 'new model') await chooseModel(container, firstL0.spec);
+      if (mode === 'new text') await edit('Updated notes');
+      const label = mode === 'new model' ? 'Restore blueprint draft'
+        : mode === 'both' ? 'Restore blueprint draft and model selection' : 'Restore model selection';
+      api.saveGuidedSession.mockClear();
+      await click(container, label);
+      const { brainstorm } = await api.getGuidedSession();
+      expect(brainstorm.selected_l0_model).toBe(mode === 'new model' ? firstL0.spec : choice);
+      expect(input().value).toBe(mode === 'new text' ? 'Updated notes' : hasText ? 'Unsent notes' : '');
+      if (mode === 'new model') expect(api.saveGuidedSession.mock.calls[0][0].brainstorm).not.toHaveProperty('selected_l0_model');
+      if (mode === 'unavailable') expect(picker(container).textContent).toContain(secondL0.spec);
+      if (mode === 'automatic') expect(propsOf(picker(container))['data-empty']).toBe('true');
+      expect(container.textContent).not.toContain(label);
+    });
+
   test.each(['before chat', 'return first', 'reply first', 'next edit'])('keeps a pending chat across mobile layout changes (%s)', async order => {
     const { api, container, resize } = await mountApp();
     const firstSave = deferred<void>();

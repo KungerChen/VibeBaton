@@ -76,7 +76,7 @@ import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeMode
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
-import { useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
+import { pendingBlueprintDraft, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 import { MarkdownInline } from '../ui/MarkdownView';
 
@@ -928,9 +928,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const guidedSession = useGuidedSession(sessionApi, undefined, preserveDraft);
   const { session, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession } = guidedSession;
   const recoveredDraft = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
-  const recoveredFields = Object.entries(recoveredDraft ?? {}) as [keyof BlueprintDraft, string][];
-  const canRestoreDraft = recoveredDraft && session
-    && recoveredFields.some(([key, value]) => session.brainstorm[key] !== value);
+  const recoveredFields = Object.entries(recoveredDraft ?? {}) as [keyof BlueprintDraft, string | null][];
+  const unsaved = session ? recoveredFields.filter(([key, value]) => session.brainstorm[key] !== value) : [];
+  const restoreModel = unsaved.some(([key]) => key === 'selected_l0_model');
+  const restoreText = unsaved.some(([key]) => key !== 'selected_l0_model');
+  const canRestoreDraft = restoreModel || restoreText;
   useEffect(() => {
     if (loadedWorkspace && recoveredDraft && session && !canRestoreDraft) draftRecovery?.delete(loadedWorkspace.path);
   }, [canRestoreDraft, draftRecovery, loadedWorkspace, recoveredDraft, session]);
@@ -960,7 +962,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
       if (draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
         for (const [key, value] of recoveredFields) {
-          if (recoveredDraft[key] === value) delete recoveredDraft[key];
+          if (key !== 'selected_l0_model' && recoveredDraft[key] === value) delete recoveredDraft[key];
         }
       }
       return fresh;
@@ -976,9 +978,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       // A newer edit, including an explicit clear, supersedes only that part of the recovery draft.
       const kept = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
       if (kept && patch.brainstorm) {
-        for (const field of Object.keys(kept) as (keyof BlueprintDraft)[]) {
-          if (typeof patch.brainstorm[field] === 'string') delete kept[field];
-        }
+        for (const field of Object.keys(pendingBlueprintDraft([patch])) as (keyof BlueprintDraft)[]) delete kept[field];
       }
       return;
     }
@@ -2550,16 +2550,18 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </button>
         </div> : null}
         {canRestoreDraft && loadedWorkspace ? <div className="guided-workbench__notice" role="status">
-          <span>{copy.m3.session.unsavedDraft}</span>{' '}
+          {restoreText && <span>{copy.m3.session.unsavedDraft}</span>}
+          {restoreModel && <span>{copy.m3.session.unsavedModel(recoveredDraft?.selected_l0_model ?? copy.m3.l0Model.auto)}</span>}
           <button type="button" className="guided-workbench__button" disabled={workspaceSwitchPending || resetBusy || childBusy}
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
-              saveSession({ brainstorm: recoveredDraft });
+              saveBlueprint({ brainstorm: Object.fromEntries(unsaved) });
               draftRecovery?.delete(loadedWorkspace.path);
               setRestoredDraftVersion((value) => value + 1);
               void flushSession().catch(() => {});
             }}>
-            {copy.m3.session.restoreDraft}
+            {!restoreModel ? copy.m3.session.restoreDraft
+              : restoreText ? copy.m3.session.restoreDraftAndModel : copy.m3.session.restoreModel}
           </button>
         </div> : null}
         {apiMode !== null && apiMode !== 'demo' && !guidedSession.loading && !session && guidedSession.error ? (

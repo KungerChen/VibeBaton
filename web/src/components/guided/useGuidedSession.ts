@@ -8,15 +8,20 @@ export type BlueprintDraft = {
   guided_input?: string;
   guided_pasted_rfc?: string;
   guided_entry?: 'chat' | 'paste';
+  selected_l0_model?: string | null;
 };
 
-function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
+export function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
   const draft: BlueprintDraft = {};
   for (const patch of patches) {
     const edit = patch?.brainstorm;
     if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
     if (typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
     if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
+    // Reply metadata echoes the displayed selection even when the user never changed it.
+    if (edit?.selected_l0_model !== undefined && edit.guided_turn_snapshot === undefined) {
+      draft.selected_l0_model = edit.selected_l0_model;
+    }
   }
   return draft;
 }
