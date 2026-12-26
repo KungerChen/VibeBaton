@@ -126,7 +126,7 @@ def checklist(store, run, events, decisions, telemetry) -> dict:
         scopes, active, models = {}, {}, {}
         for event in history:
             kind, p = event["kind"], web._json_object(event["payload_json"])
-            node = event["task_id"] or event["milestone_id"]
+            node = ("task", event["task_id"]) if event["task_id"] else ("milestone", event["milestone_id"])
             if current and (kind == "final_gate_approved" or kind == "unattended_integration"
                             and (not row["start_sha"] or p["source"] == row["result_sha"])):
                 result["merge_sha"] = p["merged_commit"]
@@ -137,15 +137,16 @@ def checklist(store, run, events, decisions, telemetry) -> dict:
             elif kind == "failure_retried":
                 applied = p.get("applied") or {}
                 scope = scopes.get(applied.get("scope_extension_event_id"), {})
-                for target in p.get("task_ids", []) + p.get("milestone_ids", []):
-                    active.pop(target, None)
+                targets = [(k, t) for k in ("task", "milestone") for t in p.get(f"{k}_ids", [])]
+                for key in targets:
+                    active.pop(key, None)
                     if p.get("source") == "auto_apply":
-                        paths = scope.get("added_paths", []) if scope.get("task_id") == target else []
+                        paths = scope.get("added_paths", []) if key == ("task", scope.get("task_id")) else []
                         action = "retry_with_gate_timeout" if applied.get("gate_timeout_event_id") else "retry"
-                        active[target] = _action(row["id"], target, "retry_with_scope" if paths else action, p, paths)
-                        result["actions"].append(active[target])
+                        active[key] = _action(row["id"], key[1], "retry_with_scope" if paths else action, p, paths)
+                        result["actions"].append(active[key])
             elif kind == "auto_approved" and p.get("decision_kind") == "milestone_amendment":
-                result["actions"].append(_action(row["id"], node, "milestone_amendment", p, []))
+                result["actions"].append(_action(row["id"], node[1], "milestone_amendment", p, []))
             elif kind == "auto_retry_audit" and node in active:
                 action = active[node]
                 action["added_paths"] = list(dict.fromkeys(action["added_paths"] + p["added_paths"]))
@@ -157,7 +158,7 @@ def checklist(store, run, events, decisions, telemetry) -> dict:
                 if p["plan_commands_changed"] and not any(f["kind"] == "verify_cmd" for f in action["flags"]):
                     action["flags"].append(dict(sha=p["after_sha"], path="verify_cmd", kind="verify_cmd"))
             elif kind in ("role_invoked", "role_completed"):
-                node = p.get("target_id") or node
+                node = (p.get("node_kind") or node[0], p.get("target_id") or node[1])
                 role, provider, model = _parse_role_event_meta(event)
                 spec = f"{provider}:{model}"
                 prior = models.get((node, role), spec)

@@ -295,6 +295,10 @@ class StudioTests(GuidedApiTestCase):
              applied={"scope_extension_event_id": scope})
         emit("role_invoked", role="writer", provider="p", model="b")
         emit("role_completed", cost_usd=0.75)
+        # A milestone may share its ID with a task. Its work and retries are independent.
+        self.store.log_event(rid, "role_invoked", milestone_id="T", payload=dict(role="writer", provider="p", model="c"))
+        self.store.log_event(rid, "role_completed", milestone_id="T", payload=dict(cost_usd=1.25))
+        emit("failure_retried", source="human", milestone_ids=["T"])
         emit("auto_retry_audit", after_sha="end", added_paths=["tests/a.py"], plan_commands_changed=True,
              changes=[dict(commit_sha="intermediate", path="tests/a.py", reasons=["test_modified"],
                            tags=["assertion_removed", "skip_added"]),
