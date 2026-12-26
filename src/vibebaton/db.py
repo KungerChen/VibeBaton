@@ -2212,6 +2212,29 @@ class StateStore:
         with self._connect() as conn:
             return self._unanswered(conn, self._repair_state(conn, node))
 
+    def reopen_review_login(self, node: NodeKey) -> str | None:
+        """A refused login still belongs to the same review call when the user resumes."""
+        with self._write_transaction() as conn:
+            state = self._repair_state(conn, node)
+            auth = state and state.approval
+            if (not auth or auth.purpose != ApprovalPurpose.REVIEW_AUTH or auth.revision != state.revision
+                    or auth.candidate != state.candidate or self._cycle_superseded(conn, state.candidate)
+                    or not state.pending or state.pending.kind != "review"):
+                return None
+            if not conn.execute(
+                "SELECT 1 FROM events WHERE run_id=? AND kind='human_decision' AND "
+                "json_extract(payload_json,'$.decision_id')=? AND "
+                "json_extract(payload_json,'$.decision') IN ('reject','revise')",
+                (node.run_id, auth.decision_id)).fetchone():
+                return None
+            prior = self._waiting_payloads_in_conn(conn, node.run_id).get(auth.decision_id)
+            if not prior or prior.get("review_id") != state.pending.request.review_id:
+                return None
+            self._open_decision_in_conn(
+                conn, node.run_id, "general", prior["milestone_id"], prior["task_id"],
+                state.candidate.candidate_sha, prompt=prior["prompt"], reason="auth_expired", details=prior)
+            return prior["prompt"]
+
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._write_transaction() as conn:

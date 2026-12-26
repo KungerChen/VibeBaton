@@ -1024,6 +1024,10 @@ class ReviewMixin:
                   or (_engine.rr.recovery_point(state) == _engine.rr.RecoveryPoint.CANDIDATE_SEALED and state.rounds[-1].issue_ids)):
                 recovered = self._recovered_review(state, spec, workdir)
                 if not recovered:
+                    if question := self.store.reopen_review_login(node):
+                        await self._emit_attention(run_id, "waiting_human", "warning", "Human decision required", question,
+                                                   "Review and resolve the blocker in Studio.", milestone_id=spec.id)
+                        return False
                     raise _engine.RepairStopped("milestone_review_unconfirmed")
                 sample, gates = recovered
             elif pending or (state.unresolved and (state.current_rounds or state.current_reviews or not state.cycle)

@@ -155,6 +155,22 @@ class TaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await fx.scheduled(["PASS"] if go_on else [mishap, "PASS"])
                 fx.assert_merged_once()
 
+    async def test_rejected_login_reopens_for_the_same_task_review(self):
+        fx = self.task(command=False)
+        state = await fx.scheduled([fx.loop.right, lambda *_: CLIResult("auth_failed", 1, "", "login", 0, [])], False)
+        answer(fx.store, "reject")
+        fx.store.resume_run("run")
+        await fx.scheduled([], False)
+        old, new = fx.case.events("waiting_human_decision")
+        self.assertNotEqual(old["decision_id"], new["decision_id"])
+        for key in ("reason", "provider", "model", "candidate_sha", "review_id", "call_id"):
+            self.assertEqual(new.get(key), old[key], key)
+        answer(fx.store)
+        done = await fx.scheduled(["PASS"])
+        self.assertEqual(done.reviews[-1].review.request, state.pending.request)
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+        fx.assert_merged_once()
+
     async def test_a_scope_question_comes_back_until_it_is_answered(self):
         def amend(file, state):
             return CLIResult("ok", 0, json.dumps(dict(target_id="T1", candidate_id=state.candidate.candidate_id,
@@ -317,6 +333,20 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, success, [e["message"] for e in self.store.get_events("run", limit=-1)
                                            if e["kind"] == "milestone_blocked"])
         return self.store.get_repair_state(self.loop.node)
+
+    async def test_rejected_login_reopens_for_the_same_milestone_review(self):
+        loop = self.milestone()
+        loop.case.cli.side_effect = [CLIResult("auth_failed", 1, "", "login", 0, [])]
+        state = await self.finish(False)
+        question = answer(self.store, "reject")
+        self.store.resume_run("run")
+        self.store.update_milestone("run", "M1", TaskStatus.RUNNING)
+        await self.finish(False)
+        self.assertEqual(answer(self.store), question)
+        loop.case.cli.side_effect = loop.pass_remaining
+        done = await self.finish()
+        self.assertEqual(done.reviews[-1].review.request, state.pending.request)
+        self.assertEqual(loop.case.cli.call_count, 2)
 
     def writer(self, act):
         """Let ``act`` answer the next writer. Every other call keeps its scripted reply."""

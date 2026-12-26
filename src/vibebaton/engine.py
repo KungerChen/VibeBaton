@@ -3540,7 +3540,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         if task and task["status"] == TaskStatus.WAITING_HUMAN:
                             self.effective_approval_policy(run_id)
                             # Ask for the same request again. The approval of a plain question does not settle it.
-                            request = self.store.unanswered_request(NodeKey(run_id, "task", tid))
+                            node = NodeKey(run_id, "task", tid)
+                            if self.store.reopen_review_login(node):
+                                continue
+                            request = self.store.unanswered_request(node)
                             asked = self.store.waiting_decision_payloads(run_id).get(request.decision_id, {}) if request else {}
                             self.store.open_decision(
                                 run_id, "task_scope_amendment" if request and request.kind == "amendment" else "general",
