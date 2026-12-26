@@ -519,7 +519,9 @@ class VibeBatonMCPServer:
             decision = str(args["decision"])
             note = str(args.get("note", ""))
             named = args.get("decision_id")
-            run = store.get_run(rid)
+            key = args.get("idempotency_key")
+            receipt = store._resolution_receipt(rid, key)
+            run = None if receipt else store.get_run(rid)
             if decision == "approve" and run:
                 if run["status"] == RunStatus.WAITING_HUMAN.value:
                     _await_executor_exit(store, rid)
@@ -527,20 +529,18 @@ class VibeBatonMCPServer:
                     store, rid, repo, cfg, None if named is None else str(named))
                 if issue is not None:
                     raise ValueError(workflow_recommend.format_provider_readiness_hint(issue))
-            key = None
-            if named is not None:
-                # Purpose-bound decisions, including exact path requests, are settled by ID only.
-                key = args.get("idempotency_key")
+            if named is None and args.get("repair_paths_digest") is not None:
+                raise ValueError("repair_paths_digest requires decision_id")
+            if named is not None or (key is not None and (receipt or store.list_open_decisions(rid))):
                 result = store.resolve_decision(
-                    rid, decision, note, decision_id=str(args["decision_id"]),
+                    rid, decision, note, decision_id=None if named is None else str(named),
                     expected_policy_version=args.get("expected_policy_version"), idempotency_key=key,
-                    repair_paths_digest=args.get("repair_paths_digest"),
+                    repair_paths_digest=args.get("repair_paths_digest"), observed_event_id=observed,
+                    require_idle_executor=named is None,
                 )
             else:
-                if args.get("repair_paths_digest") is not None:
-                    raise ValueError("repair_paths_digest requires decision_id")
                 result = store.record_human_decision(rid, decision, note, preserve_pause=True,
-                                                     require_single=True, observed_event_id=observed)
+                                                     require_single=True, observed_event_id=observed, idempotency_key=key)
             pid = None
             if result["should_start_daemon"]:
                 pid, _, error = store.launch_after_resolution(

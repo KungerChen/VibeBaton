@@ -140,11 +140,14 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertEqual(redo(resume=False), 0)
         later = self._open()
 
-        def approve_later(store, run):
-            store.resolve_decision(run, "approve", decision_id=later)
+        answer = StateStore.resolve_decision
+
+        def approve_later(store, run, *args, **kwargs):
+            answer(store, run, "approve", decision_id=later)
+            return answer(store, run, *args, **kwargs)
 
         with (patch("sys.stdout", new_callable=io.StringIO) as shown,
-              patch.object(cli, "_await_executor_exit", approve_later)):
+              patch.object(StateStore, "resolve_decision", approve_later)):
             self.assertEqual(redo(), 0)
         self.assertFalse(self.seen)
         self.assertIn(original, shown.getvalue())
@@ -163,6 +166,20 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertIsNone(self._mcp_approve(**args)["resumed_daemon_pid"])
         self.assertFalse(self.seen)
         self.assertEqual(self._cli_resolve(), 0)
+        self.assertEqual(self.seen, [False])
+        self.assertEqual(self._event_count("human_decision"), 1)
+
+    def test_keyed_legacy_wait_replays_a_card_settled_during_handoff(self) -> None:
+        self._allow_launch()
+        self.store.update_run_status(self.run_id, RunStatus.WAITING_HUMAN)
+        answer = StateStore.record_human_decision
+
+        def settle_card(store, *args, **kwargs):
+            self._mcp_approve(decision_id=self._open(), idempotency_key="same")
+            return answer(store, *args, **kwargs)
+
+        with patch.object(StateStore, "record_human_decision", settle_card):
+            self.assertEqual(self._cli_resolve("--idempotency-key", "same"), 0)
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._event_count("human_decision"), 1)
 

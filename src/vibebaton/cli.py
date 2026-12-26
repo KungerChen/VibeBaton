@@ -453,9 +453,15 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     loader, store = _resolve_store(repo, cfg_path, request=request)
     manual = args.resume and args.decision == "approve" and args.decision_id is None
     observed = request.event_id if request else None
-    run = store.get_run(args.run_id)
+    key = args.idempotency_key
+    try:
+        receipt = store._resolution_receipt(args.run_id, key)
+    except ValueError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
+    run = None if receipt else store.get_run(args.run_id)
     separation = args.decision in review_separation.OPTIONS
-    waiting = list(_open_decisions(store, args.run_id))
+    waiting = [] if receipt else list(_open_decisions(store, args.run_id))
     # Approving a run without an eligible model would only bring the same decision back.
     stuck = args.decision == "approve" and len(waiting) == 1 and waiting[0][2]
     if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
@@ -465,7 +471,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         if issue is not None:
             print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
             return 1
-    if args.decision == "waive_once" and not _typed_yes(
+    if not receipt and args.decision == "waive_once" and not _typed_yes(
             "The model that wrote this code will also review it, this once. Type yes to allow: "):
         print("[error] Only a person at a terminal can allow a one-time waiver. Nothing was recorded.", file=sys.stderr)
         return 1
@@ -484,11 +490,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             print(f"[ok] Resumed detached daemon (pid={pid})")
         return 0
 
-    if args.decision_id is not None or separation or stuck:
+    if args.decision_id is not None or separation or stuck or (key is not None and (receipt or waiting)):
         # Purpose-bound decisions, including exact path requests, are settled by ID only.
         readiness = None
         try:
-            if args.decision == "reassign_reviewer":
+            if not receipt and args.decision == "reassign_reviewer":
                 credentials_path = default_credentials_path()
                 readiness = workflow_recommend.build_readiness_snapshot(
                     repo, loader.current, credentials_path, models=model_catalog.get_model_catalog()["models"],
@@ -497,9 +503,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                     review_separation.check_new_reviewer(store, args.run_id, args.review_model, loader.current, readiness)
             result = store.resolve_decision(
                 args.run_id, args.decision, args.note, decision_id=args.decision_id,
-                expected_policy_version=args.expected_policy_version, idempotency_key=args.idempotency_key,
+                expected_policy_version=args.expected_policy_version, idempotency_key=key,
                 repair_paths_digest=args.repair_paths_digest, review_model=args.review_model, source="human",
-                observed_event_id=observed,
+                observed_event_id=observed, require_idle_executor=key is not None and args.decision_id is None,
             )
         except ValueError as exc:
             print(f"[error] {exc}", file=sys.stderr)
@@ -510,15 +516,16 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                         store, args.run_id, loader.current, target_options(readiness))
                     if option["model"].lower() not in blocked) or "none"), file=sys.stderr)
             return 1
-        if args.idempotency_key is not None:
-            settled = store.recorded_decision_id(args.run_id, args.idempotency_key)
+        if key is not None:
+            receipt = receipt or store._resolution_receipt(args.run_id, key)
+            settled = receipt.get("decision_id") if receipt else None
             target = f"decision {settled} of " if settled else ""
             print(f"[ok] Recorded response for {target}run {args.run_id} ({result['run_status']})")
         else:
             settled = args.decision_id or waiting[0][0]["decision_id"]
             print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
         if result["should_start_daemon"] and args.resume:
-            return launch(args.idempotency_key, args.decision_id or settled)
+            return launch(key, args.decision_id or settled, event_id=result.get("launch_event_id"))
         return 0
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
@@ -542,7 +549,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         return launch(event_id=event_id)
     try:
         result = store.record_human_decision(args.run_id, args.decision, args.note, preserve_pause=True,
-                                             require_single=True, observed_event_id=observed)
+                                             require_single=True, observed_event_id=observed, idempotency_key=key)
     except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
@@ -555,7 +562,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             print(f"Run remains {result['run_status']}. Check pending decisions and phase limits.", file=sys.stderr)
             return 1
         if result["should_start_daemon"]:
-            return launch(event_id=result["launch_event_id"])
+            # A concurrent keyed caller can already have answered a card by ID.
+            return launch(key, event_id=result.get("launch_event_id"))
     return 0
 
 

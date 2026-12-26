@@ -4417,13 +4417,24 @@ class StateStore:
                 (run_id, key, json.dumps(response, ensure_ascii=False)),
             )
 
-    def recorded_decision_id(self, run_id: str, key: str) -> str | None:
-        """The CLI can replay a choice after its original card has gone away."""
+    def _resolution_receipt(self, run_id: str, key: str | None) -> dict[str, Any] | None:
+        """Skip probes for an already answered request. The write transaction checks the key again."""
+        if key is None:
+            return None
         with self._connect() as conn:
             if self._find_run_row(conn, run_id):
-                receipt = self._read_idempotent_response(conn, run_id, key, "run_status")
-                return receipt.get("decision_id") if receipt else None
+                return self._read_idempotent_response(conn, run_id, key, "run_status")
         return None
+
+    def _replay_resolution(
+        self, conn: sqlite3.Connection, run_id: str, key: str | None,
+    ) -> ResolveDecisionResult | None:
+        self._require_decision_run(conn, run_id)
+        replay = self._read_idempotent_response(conn, run_id, key, "run_status")
+        if replay is not None:
+            replay.pop("daemon_launch", None)
+            replay.pop("decision_id", None)
+        return cast(ResolveDecisionResult | None, replay)
 
     def _refresh_policy_binding(self, conn: sqlite3.Connection, waiting: RunDecision, version: int) -> bool:
         """Rebind an unchanged wait or live ordinary approval. Return eligibility for same-kind approval."""
@@ -4504,12 +4515,9 @@ class StateStore:
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key)
         with self._write_transaction() as conn:
-            self._require_decision_run(conn, run_id)
-            replay = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
+            replay = self._replay_resolution(conn, run_id, idempotency_key)
             if replay is not None:
-                replay.pop("daemon_launch", None)
-                replay.pop("decision_id", None)
-                return cast(ResolveDecisionResult, replay)
+                return replay
 
             self._reap_stale_locks_in_conn(conn)
             current = self._require_decision_run(conn, run_id)
@@ -4682,11 +4690,12 @@ class StateStore:
             if cached is not None:
                 if "daemon_launch" in cached:
                     return ResolveDaemonResult(*cached["daemon_launch"])
-                # Old receipts have no target. Never launch a later card on their behalf.
-                original = cached.get("decision_id")
-                if not original or decision_id is not None and decision_id != original:
+                # Legacy waits without a card use the exact answer event instead.
+                original, event = cached.get("decision_id"), cached.get("launch_event_id")
+                if (not (original or event) or decision_id is not None and decision_id != original
+                        or event_id is not None and event_id != event):
                     return ResolveDaemonResult(None, cached["run_status"])
-                decision_id = original
+                decision_id, event_id = original, event
 
             self._reap_stale_locks_in_conn(conn)
             run = self._require_decision_run(conn, run_id)
@@ -4960,7 +4969,7 @@ class StateStore:
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
-        require_single: bool = False, observed_event_id: int | None = None,
+        require_single: bool = False, observed_event_id: int | None = None, idempotency_key: str | None = None,
     ) -> ResolveDecisionResult:
         """Resolve through the legacy run or task selector.
 
@@ -4972,7 +4981,12 @@ class StateStore:
         now = time.time()
         payload = json.dumps({"decision": decision, "note": note, "at": now, "task_id": task_id}, ensure_ascii=False)
         next_status = RunStatus.RUNNING if decision == "approve" else RunStatus.PAUSED
-        with self._write_transaction(reap=True) as conn:
+        with self._write_transaction() as conn:
+            if idempotency_key is not None:
+                replay = self._replay_resolution(conn, run_id, idempotency_key)
+                if replay is not None:
+                    return replay
+            self._reap_stale_locks_in_conn(conn)
             current = self._require_decision_run(conn, run_id)
             if current["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, current["status"])
@@ -5057,6 +5071,7 @@ class StateStore:
                 # A legacy command has no decision ID. Bind its launch to the
                 # answer just written, before another client can take over.
                 result["launch_event_id"] = self._launch_event(conn, run_id)["id"]
+            self._save_idempotent_response(conn, run_id, idempotency_key, result)
             return result
 
     @staticmethod

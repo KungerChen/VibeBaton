@@ -610,17 +610,21 @@ class AuthResumeRescanTests(WebServerTestCase):
         status, _, payload = self.send_json(f"/api/runs/{run_id}/resolve", {"decision": "approve", **body})
         return status, payload
 
-    def _cli_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[int, str]:
+    def _cli_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None,
+                     idempotency_key: str | None = None) -> tuple[int, str]:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
             status = cli.main(["resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", decision,
-                               "--resume", *(["--decision-id", decision_id] if decision_id else [])])
+                               "--resume", *(["--decision-id", decision_id] if decision_id else []),
+                               *(["--idempotency-key", idempotency_key] if idempotency_key else [])])
         return status, stderr.getvalue()
 
-    def _mcp_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[bool, str]:
+    def _mcp_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None,
+                     idempotency_key: str | None = None) -> tuple[bool, str]:
         reply = mcp_server.VibeBatonMCPServer(self.repo).handle_request({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": "baton_resolve", "arguments": {
                     "run_id": run_id, "decision": decision, **({"decision_id": decision_id} if decision_id else {}),
+                    **({"idempotency_key": idempotency_key} if idempotency_key else {}),
                 },
             },
         })
@@ -790,19 +794,41 @@ class AuthResumeRescanTests(WebServerTestCase):
         self._assert_resumed(run_id)
 
     def test_web_replay_without_an_id_does_not_check_a_new_decision(self) -> None:
-        run_id = self._run()
-        self._open_auth(run_id, _PRIMARY)
-        self.authenticated.add("codex")
-        request = {"idempotency_key": "implicit-codex"}
-        approved = self._web_resolve(run_id, **request)
-        self.assertEqual(approved[0], 200)
-        self._assert_driver_scopes("codex")
+        entries = ((self._web_resolve, 200), (self._cli_resolve, 0), (self._mcp_resolve, False))
+        for origin, ok in entries:
+            modes = (False,) if origin == self._web_resolve else (False, True)
+            for legacy in modes:
+                with self.subTest(origin=origin.__name__, legacy=legacy):
+                    run_id = self._run()
+                    self.rescan.reset_mock()
+                    self.spawn_calls.clear()
+                    self.authenticated = {"codex"}
+                    if legacy:
+                        self.store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
+                        expected = ()
+                    else:
+                        self._open_auth(run_id, _PRIMARY)
+                        expected = ("codex",)
+                    approved = origin(run_id, idempotency_key="implicit-codex")
+                    self.assertEqual(approved[0], ok)
+                    self._assert_driver_scopes(*expected)
 
-        sibling = self._open_auth(run_id, "claude_sub")
-        self.assertEqual(self._web_resolve(run_id, **request), approved)
-        self._assert_driver_scopes()
-        self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run_id)], [sibling])
-        self.assertEqual(len(self.spawn_calls), 1)
+                    sibling = self._open_auth(run_id, "claude_sub")
+                    for replay, success in entries:
+                        first = replay(run_id, idempotency_key="implicit-codex")
+                        self.assertEqual(first[0], success)
+                        self.assertEqual(replay(run_id, idempotency_key="implicit-codex"), first)
+                        if replay == origin:
+                            self.assertEqual(first, approved)
+                    self._assert_driver_scopes()
+                    self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run_id)], [sibling])
+                    self.assertEqual(len(_events(self.store, run_id, "human_decision")), 1)
+                    self.assertEqual(len(self.spawn_calls), 1)
+                    self.authenticated.add("claude")
+                    self.assertEqual(origin(run_id, idempotency_key="next")[0], ok)
+                    self._assert_driver_scopes("claude")
+                    self.assertFalse(self.store.list_open_decisions(run_id))
+                    self.assertEqual(len(self.spawn_calls), 2)
 
     def test_cli_and_mcp_must_name_one_of_several_open_decisions(self) -> None:
         for resolve, ok, rejected in ((self._cli_resolve, 0, 1), (self._mcp_resolve, False, True)):
