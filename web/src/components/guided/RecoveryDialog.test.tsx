@@ -18,7 +18,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountDialog(remote = false, response = Response.json(plan), locale: 'en' | 'zh' = remote ? 'en' : 'zh') {
+async function mountDialog(remote = false, response = Response.json(plan), locale: 'en' | 'zh' = remote ? 'en' : 'zh', diagnosis = false) {
   let trigger!: TestElement;
   let root!: Awaited<ReturnType<typeof mount>>['root'];
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
@@ -28,6 +28,7 @@ async function mountDialog(remote = false, response = Response.json(plan), local
   const close = () => root.render(null);
   const element = () => (
     <RecoveryDialog runId={plan.run_id} locale={locale} busy={false} client={client}
+      diagnosis={diagnosis ? { client, refreshKey: 1, onRetried: vi.fn() } : undefined}
       detail="raw" onRetry={vi.fn()} onLater={close} />
   );
   const { doc, container: host, root: mountedRoot, render } = await mount(element(), {
@@ -119,6 +120,43 @@ test('an older service exposes explicit controls only after expanding, with just
   expect(collectElements(host, el => el.getAttribute('data-primary') === 'true')).toHaveLength(1);
   expect(collectElements(host, el => el.getAttribute('data-action') === 'retry')).toHaveLength(1);
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+async function openModelRetry() {
+  const view = await mountDialog(false, Response.json(plan), 'en', true);
+  const { host, send } = view;
+  const toggle = (open: boolean) => act(async () => {
+    const advanced = collectElements(host, el => el.tagName === 'DETAILS')[1];
+    advanced.open = open;
+    advanced.dispatchEvent(new Event('toggle'));
+  });
+  const action = (name: string) => collectElements(host, el => el.getAttribute('data-action') === name)[0];
+  const note = () => collectElements(host, el => el.tagName === 'TEXTAREA' && el.className.includes('run-decision__note'))[0];
+  expect(send).toHaveBeenCalledTimes(1);
+  send.mockImplementation(async input => String(input).includes('/handoff?') ? Response.json({
+    run_id: plan.run_id, handoff: null, failed_models: [],
+    retry_models: [{ provider: 'codex_sub', model: 'second', label: 'Second', family: 'GPT', efforts: ['medium'], default_effort: 'medium' }],
+  }) : Response.json({}, { status: 404 }));
+  await toggle(true);
+  await act(async () => { (propsOf(action('open_retry_with_model')).onClick as () => void)(); });
+  await act(async () => { (propsOf(note()).onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep this instruction' } }); });
+  return { ...view, toggle, action, note };
+}
+
+test('folding advanced options preserves the retry draft until the dialog closes', async () => {
+  const { send, toggle, note, click, open, action } = await openModelRetry();
+  await toggle(false);
+  await toggle(true);
+  expect(note() && propsOf(note()).value).toBe('Keep this instruction');
+  expect(send).toHaveBeenCalledTimes(3);
+  await act(async () => click('Later'));
+  send.mockResolvedValueOnce(Response.json(plan));
+  await open();
+  expect(note()).toBeUndefined();
+  expect(action('open_retry_with_model')).toBeUndefined();
+  await toggle(true);
+  expect(action('open_retry_with_model')).toBeDefined();
+  expect(note()).toBeUndefined();
 });
 
 test('remote recovery is read-only and links to the desktop failure', async () => {

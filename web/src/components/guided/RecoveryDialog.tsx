@@ -21,7 +21,8 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   const [notice, setNotice] = useState<'workspace' | 'changed' | 'legacy' | 'unavailable'>();
   const [attempt, setAttempt] = useState(0);
   const [sending, setSending] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
+  // Load on first expansion. A folded panel still owns its retry and handoff drafts.
+  const [advanced, setAdvanced] = useState<boolean>();
   const pending = useRef(false);
   const sequence = useRef(0);
   const later = useRef<HTMLButtonElement>(null);
@@ -112,7 +113,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
         {!remote && client && !children && !panel.disabled && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
           <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
             <summary>{manual ? copy.choose : copy.advanced}</summary>
-            {advanced && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced />}
+            {advanced !== undefined && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced />}
           </details>}
       </section>
     </Modal>
