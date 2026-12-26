@@ -8733,3 +8733,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`ef3fc3d9`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,425/4,425 用例通过。
   - Python 双平台独立全量（`ef3fc3d9`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（346 模块：342 WSL2 + 17 Windows，5,160 passed / 0 failed / 7 skipped，回执 `ef3fc3d91a65-ed114da8cd26`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-184900-opt-wave16-preset-sec-storage-catalog-guided
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@9174c68d`，代码提交 `b5c45e97`..`7d6ad98a`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **工作树预设隔离逃逸修复（`b5c45e97`）**：`git_ops.py:restore_modified_preset_files` 将父目录链符号链接/联接检查移至删除 `dst` 之前并遇链接即中止，防止经父目录链接误删工作树外部文件；新增 `test_worktree_presets.py` 攻防回归。
+  - **设置与存储并发安全及缓存（`f1ac44e9`）**：`studio_settings.py` 新增 `RLock` 保护的 `update_settings_document()` 与失败时 `.tmp` 清理；`studio_storage.py` 为 `data_dir()` 增加 stat 缓存、`expand()` 单次取值，`move_data_dir()` 改用 `os.path.lexists` 与唯一临时文件；新增 `tests/test_studio_settings.py`。
+  - **模型目录 OpenCode 缓存（`1170d82a`）**：`opencode_api.py` 新增单次解析双桶的 `load_cached_models_pair()`，`model_catalog.py` 将 OpenCode 合并结果纳入有界 stat 键缓存并保留测试 monkeypatch 兼容与返回副本隔离。
+  - **向导核心性能与稳定性（`050880e0`、`30450cf0`、`7d6ad98a`）**：`GuidedSetupStep.tsx` 通过 ref 持有初始阵容/语言避免完成配置或切换中英文时重跑 7 接口加载与 CLI 扫描；`GuidedWorkbench.tsx` 为 `stopAndReplan` 与 `onLaunched` 补齐 `mounted.current` 卸载守卫；`GuidedSignOffPanel.tsx` 改用并发操作计数防止多运行重叠时提前解除 busy 锁；`GuidedBrainstormStep.tsx` 补齐 `keyCode === 229` 输入法保护。
+- **验证**：
+  - 前端全量（`7d6ad98a`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,429/4,429 用例通过。
+  - Python 双平台独立全量（`7d6ad98a`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,166 passed / 0 failed / 7 skipped，回执 `7d6ad98a19a5-551d626e5e86`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

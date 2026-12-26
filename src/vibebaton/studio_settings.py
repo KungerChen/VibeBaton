@@ -7,7 +7,8 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,6 +23,7 @@ MIN_PTY_QUOTA_PROBE_INTERVAL_MIN = 1
 MAX_PTY_QUOTA_PROBE_INTERVAL_MIN = 1440
 DEFAULT_PTY_QUOTA_PROBE_INTERVAL_MIN = 15
 _UNSET = object()
+_SETTINGS_LOCK = threading.RLock()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
 ANTHROPIC_WORKSPACE_HEADER = "anthropic-workspace-id"
@@ -57,10 +59,45 @@ def _document(credentials_path: Path) -> dict[str, object]:
 def _write(credentials_path: Path, document: dict[str, object]) -> None:
     path = settings_path(credentials_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
-        json.dump(document, handle)
-        temporary = Path(handle.name)
-    os.replace(temporary, path)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp"
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(document, handle)
+        os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def update_settings_document(
+    credentials_path: Path,
+    mutator: Callable[[dict[str, object]], None],
+    *,
+    strict: bool = False,
+) -> dict[str, object]:
+    """Atomically read, mutate, and write studio_settings.json under _SETTINGS_LOCK."""
+    with _SETTINGS_LOCK:
+        if strict:
+            try:
+                raw = json.loads(settings_path(credentials_path).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                document: dict[str, object] = {}
+            else:
+                if not isinstance(raw, dict):
+                    raise ValueError("Studio settings must be a JSON object")
+                document = raw
+        else:
+            document = _document(credentials_path)
+        mutator(document)
+        _write(credentials_path, document)
+        return document
 
 
 def load_show_console_on_launch(credentials_path: Path) -> bool:
@@ -82,8 +119,12 @@ def save_regression_settings(credentials_path: Path, enabled: object) -> dict[st
         raise ValueError("Native parallel regression is always enabled on this platform")
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
-    _write(credentials_path, {**_document(credentials_path), "regression_acceleration": enabled})
-    return regression_settings(credentials_path)
+
+    def _apply(document: dict[str, object]) -> None:
+        document["regression_acceleration"] = enabled
+
+    update_settings_document(credentials_path, _apply)
+    return {"platform": "windows", "enabled": enabled, "can_disable": True}
 
 
 def load_motion_preference(credentials_path: Path) -> str:
@@ -95,7 +136,11 @@ def save_motion_preference(credentials_path: Path, value: object) -> str:
     """Validate and atomically store the motion preference while keeping other settings."""
     if not isinstance(value, str) or value not in VALID_MOTION_PREFERENCES:
         raise ValueError(f"motion_preference must be one of {VALID_MOTION_PREFERENCES}")
-    _write(credentials_path, {**_document(credentials_path), "motion_preference": value})
+
+    def _apply(document: dict[str, object]) -> None:
+        document["motion_preference"] = value
+
+    update_settings_document(credentials_path, _apply)
     return value
 
 
@@ -137,8 +182,11 @@ def save(
             raise ValueError(f"motion_preference must be one of {VALID_MOTION_PREFERENCES}")
         updates["motion_preference"] = motion_preference
     # Keep the other settings stored in the same file.
-    _write(credentials_path, {**_document(credentials_path), **updates})
-    return load(credentials_path)
+    doc = update_settings_document(credentials_path, lambda document: document.update(updates))
+    return {
+        "cli_scan_cache_minutes": _minutes(doc.get("cli_scan_cache_minutes")),
+        "show_console_on_launch": _show_console(doc.get("show_console_on_launch")),
+    }
 
 
 def load_anthropic_workspace_id(credentials_path: Path) -> str:
@@ -154,12 +202,13 @@ def save_anthropic_workspace_id(credentials_path: Path, workspace_id: object) ->
     value = workspace_id.strip()
     if value and not _WORKSPACE_ID.fullmatch(value):
         raise ValueError("workspace_id must look like wrkspc_ followed by letters and digits")
-    document = _document(credentials_path)
-    if value:
-        document["anthropic_workspace_id"] = value
-    else:
-        document.pop("anthropic_workspace_id", None)
-    _write(credentials_path, document)
+    def _apply(document: dict[str, object]) -> None:
+        if value:
+            document["anthropic_workspace_id"] = value
+        else:
+            document.pop("anthropic_workspace_id", None)
+
+    update_settings_document(credentials_path, _apply)
     return value
 
 
@@ -216,7 +265,11 @@ def save_scene_mode(credentials_path: Path, state: object, table: object = None)
         raise ValueError("state must be 'on' or 'off'")
     validated = validate_scene_table(table) if table is not None else None
     saved: dict[str, object] = {"state": state, "table": validated}
-    _write(credentials_path, {**_document(credentials_path), "scene_mode": saved})
+
+    def _apply(document: dict[str, object]) -> None:
+        document["scene_mode"] = saved
+
+    update_settings_document(credentials_path, _apply)
     return saved
 
 
@@ -242,23 +295,22 @@ def dismiss_model_upgrade(credentials_path: Path, fingerprint: object) -> list[s
 
 def dismiss_model_upgrades(credentials_path: Path, selected: Sequence[object]) -> list[str]:
     """Merge a whole request before replacing the settings file once."""
-    try:
-        document = json.loads(settings_path(credentials_path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        document = {}
-    if not isinstance(document, dict):
-        raise ValueError("Studio settings must be a JSON object")
-    fingerprints = _dismissed_fingerprints(document.get("dismissed_model_upgrades"))
-    for fingerprint in selected:
-        if not isinstance(fingerprint, str) or not fingerprint:
-            raise ValueError("fingerprint must be a non-empty string")
-        if fingerprint in fingerprints:
-            fingerprints.remove(fingerprint)
-        fingerprints.append(fingerprint)
-    fingerprints = fingerprints[-MAX_DISMISSED_MODEL_UPGRADES:]
-    document["dismissed_model_upgrades"] = fingerprints
-    _write(credentials_path, document)
-    return fingerprints
+    result: list[str] = []
+
+    def _apply(document: dict[str, object]) -> None:
+        fingerprints = _dismissed_fingerprints(document.get("dismissed_model_upgrades"))
+        for fingerprint in selected:
+            if not isinstance(fingerprint, str) or not fingerprint:
+                raise ValueError("fingerprint must be a non-empty string")
+            if fingerprint in fingerprints:
+                fingerprints.remove(fingerprint)
+            fingerprints.append(fingerprint)
+        fingerprints = fingerprints[-MAX_DISMISSED_MODEL_UPGRADES:]
+        document["dismissed_model_upgrades"] = fingerprints
+        result[:] = fingerprints
+
+    update_settings_document(credentials_path, _apply, strict=True)
+    return result
 
 
 def load_opencode_use_go(credentials_path: Path) -> bool:
@@ -271,7 +323,11 @@ def save_opencode_use_go(credentials_path: Path, value: object) -> bool:
     """Validate and atomically store whether OpenCode API uses the Go subscription endpoint."""
     if not isinstance(value, bool):
         raise ValueError("opencode_use_go must be a boolean")
-    _write(credentials_path, {**_document(credentials_path), "opencode_use_go": value})
+
+    def _apply(document: dict[str, object]) -> None:
+        document["opencode_use_go"] = value
+
+    update_settings_document(credentials_path, _apply)
     return value
 
 
@@ -329,5 +385,9 @@ def save_pty_quota_probe_settings(
                 f"{MIN_PTY_QUOTA_PROBE_INTERVAL_MIN} to {MAX_PTY_QUOTA_PROBE_INTERVAL_MIN}"
             )
         updates["experimental_pty_quota_interval_min"] = interval_minutes
-    _write(credentials_path, {**_document(credentials_path), **updates})
-    return pty_quota_probe_settings(credentials_path)
+    document = update_settings_document(credentials_path, lambda doc: doc.update(updates))
+    return {
+        "enabled": _pty_quota_bool(document.get("experimental_pty_quota_probe")),
+        "auto_probe": _pty_quota_bool(document.get("experimental_pty_quota_auto")),
+        "interval_minutes": _pty_quota_interval_minutes(document.get("experimental_pty_quota_interval_min")),
+    }

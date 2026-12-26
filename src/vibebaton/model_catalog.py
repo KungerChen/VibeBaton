@@ -16,13 +16,18 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
 from .model_speed import SPEED_SEPARATOR, with_speed
-from .studio_settings import DEFAULT_CLI_SCAN_CACHE_MINUTES
+from .studio_settings import (
+    DEFAULT_CLI_SCAN_CACHE_MINUTES,
+    load_opencode_use_go as _DEFAULT_LOAD_OPENCODE_USE_GO,
+    settings_path as _DEFAULT_STUDIO_SETTINGS_PATH,
+)
 
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -43,6 +48,8 @@ HOURLY_CHECK_INTERVAL_SEC = 3_600.0
 FUTURE_TIMESTAMP_TOLERANCE_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
+_OPENCODE_MERGE_CACHE_MAXSIZE = 8
+_OPENCODE_MERGE_CACHE: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], list[ModelCatalogEntry]]] = OrderedDict()
 _MAX_FEED_BYTES = 32 * 1024 * 1024
 _STDLIB_URLOPEN = urllib.request.urlopen
 
@@ -1587,6 +1594,45 @@ def _catalog_snapshot(
     return snapshot, cached["fetched_at"], cached["last_error"]
 
 
+def _stat_revision(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _opencode_hooks_unpatched(opencode_api: Any, studio_settings: Any) -> bool:
+    return (
+        studio_settings.load_opencode_use_go is _DEFAULT_LOAD_OPENCODE_USE_GO
+        and studio_settings.settings_path is _DEFAULT_STUDIO_SETTINGS_PATH
+        and opencode_api.load_cached_models is opencode_api._DEFAULT_LOAD_CACHED_MODELS
+        and opencode_api.load_cached_models_pair is opencode_api._DEFAULT_LOAD_CACHED_MODELS_PAIR
+        and opencode_api.cache_path is opencode_api._DEFAULT_CACHE_PATH
+    )
+
+
+def _clone_catalog_models(models: Sequence[ModelCatalogEntry]) -> list[ModelCatalogEntry]:
+    cloned: list[ModelCatalogEntry] = []
+    for entry in models:
+        copied: dict[str, Any] = {
+            **entry,
+            "providers": list(entry["providers"]),
+            "provider_listed": list(entry.get("provider_listed", [])),
+            "efforts": list(entry["efforts"]),
+            "provider_efforts": {k: list(v) for k, v in entry.get("provider_efforts", {}).items()},
+            "effort_sources": dict(entry.get("effort_sources", {})),
+        }
+        if "provider_defaults" in entry:
+            copied["provider_defaults"] = dict(entry["provider_defaults"])
+        if "provider_speeds" in entry:
+            copied["provider_speeds"] = {k: list(v) for k, v in entry["provider_speeds"].items()}
+        if "provider_context_windows" in entry:
+            copied["provider_context_windows"] = dict(entry["provider_context_windows"])
+        cloned.append(copied)  # type: ignore[arg-type]
+    return cloned
+
+
 def get_model_catalog(
     *,
     cache_path: str | Path | None = None,
@@ -1598,28 +1644,39 @@ def get_model_catalog(
     resolved_cache = requested_path.resolve()
     resolved_codex = _effective_codex_cache_path(resolved_cache, codex_cache_path)
     # Local cache, Codex cache, and local DSH profiles can all update between syncs.
-    from . import dsh_profiles
+    from . import dsh_profiles, opencode_api, studio_settings
 
     dsh_home = dsh_profiles.resolve_dsh_home()
     dsh_revision = dsh_profiles.dsh_profiles_revision(dsh_home)
     dsh_home_key = str(dsh_home) if dsh_home is not None else ""
+    creds_path = resolved_cache.parent / "credentials.json"
+    cache_opencode = _opencode_hooks_unpatched(opencode_api, studio_settings)
 
     with _CACHE_LOCK:
-        try:
-            stat = resolved_cache.stat()
-            revision = (stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            revision = None
-        codex_revision: tuple[int, int] | None = None
-        if resolved_codex is not None:
-            try:
-                cstat = resolved_codex.stat()
-                codex_revision = (cstat.st_mtime_ns, cstat.st_size)
-            except OSError:
-                codex_revision = None
+        revision = _stat_revision(resolved_cache)
+        codex_revision = _stat_revision(resolved_codex) if resolved_codex is not None else None
         snapshot, fetched_at, last_error = _catalog_snapshot(
             resolved_cache, revision, resolved_codex, codex_revision, dsh_home_key, dsh_revision,
         )
+        if cache_opencode:
+            oc_cache_file = opencode_api.cache_path(creds_path)
+            settings_file = studio_settings.settings_path(creds_path)
+            merge_key = (
+                resolved_cache, revision, resolved_codex, codex_revision, dsh_home_key, dsh_revision,
+                oc_cache_file, _stat_revision(oc_cache_file),
+                settings_file, _stat_revision(settings_file),
+            )
+            cached_entry = _OPENCODE_MERGE_CACHE.get(merge_key)
+            if cached_entry is not None and cached_entry[0] is snapshot:
+                _OPENCODE_MERGE_CACHE.move_to_end(merge_key)
+                merged_models = cached_entry[1]
+            else:
+                merged_models = _merge_opencode_catalog_models(snapshot["models"], resolved_cache)
+                if len(_OPENCODE_MERGE_CACHE) >= _OPENCODE_MERGE_CACHE_MAXSIZE:
+                    _OPENCODE_MERGE_CACHE.popitem(last=False)
+                _OPENCODE_MERGE_CACHE[merge_key] = (snapshot, merged_models)
+        else:
+            merged_models = _merge_opencode_catalog_models(snapshot["models"], resolved_cache)
         # Sample before a writer can replace this revision and finish. Otherwise
         # the UI could receive old models with refreshing=false and stop polling.
         refreshing = is_catalog_refreshing()
@@ -1628,7 +1685,7 @@ def get_model_catalog(
     age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
     return {
         **snapshot,
-        "models": _merge_opencode_catalog_models(snapshot["models"], resolved_cache),
+        "models": _clone_catalog_models(merged_models) if cache_opencode else merged_models,
         "cache": {
             **snapshot["cache"],
             "path": str(requested_path),
@@ -1703,25 +1760,18 @@ def _merge_opencode_catalog_models(
 
     creds_path = resolved_cache_path.parent / "credentials.json"
     use_go = studio_settings.load_opencode_use_go(creds_path)
-    go_models = opencode_api.load_cached_models(use_go=True, credentials_path=creds_path)
-    std_models = opencode_api.load_cached_models(use_go=False, credentials_path=creds_path)
+    if (
+        opencode_api.load_cached_models is opencode_api._DEFAULT_LOAD_CACHED_MODELS
+        and opencode_api.load_cached_models_pair is opencode_api._DEFAULT_LOAD_CACHED_MODELS_PAIR
+    ):
+        go_models, std_models = opencode_api.load_cached_models_pair(credentials_path=creds_path)
+    else:
+        go_models = opencode_api.load_cached_models(use_go=True, credentials_path=creds_path)
+        std_models = opencode_api.load_cached_models(use_go=False, credentials_path=creds_path)
     oc_models = go_models if use_go else std_models
 
-    merged: list[ModelCatalogEntry] = []
-    by_id: dict[str, int] = {}
-    for entry in base_models:
-        copied = {
-            **entry,
-            "providers": list(entry["providers"]),
-            "provider_listed": list(entry.get("provider_listed", [])),
-            "efforts": list(entry["efforts"]),
-            "provider_efforts": {k: list(v) for k, v in entry.get("provider_efforts", {}).items()},
-            "effort_sources": dict(entry.get("effort_sources", {})),
-        }
-        if "provider_context_windows" in entry:
-            copied["provider_context_windows"] = dict(entry["provider_context_windows"])
-        by_id[copied["id"]] = len(merged)
-        merged.append(copied)  # type: ignore[arg-type]
+    merged = _clone_catalog_models(base_models)
+    by_id: dict[str, int] = {entry["id"]: idx for idx, entry in enumerate(merged)}
 
     for oc in oc_models:
         idx = by_id.get(oc.id)
@@ -1749,7 +1799,7 @@ def _merge_opencode_catalog_models(
                 "rank": 50,
                 "efforts": efforts,
                 "default_effort": default_effort,
-                "provider_efforts": {"opencode_http": efforts},
+                "provider_efforts": {"opencode_http": list(efforts)},
                 "effort_sources": {"opencode_http": "opencode_api"},
             }
             if type(oc.context_window) is int and oc.context_window > 0:

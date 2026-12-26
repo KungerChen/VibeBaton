@@ -1625,6 +1625,46 @@ describe('inline battle report', () => {
     });
     expect(onBusyChange).not.toHaveBeenCalled();
   });
+
+  test('keeps onBusyChange(true) until both overlapping operations settle even when the later run finishes first', async () => {
+    const opRunA = deferred<FinalizeResult>();
+    const opRunB = deferred<FinalizeResult>();
+    const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>()
+      .mockImplementationOnce(() => opRunA.promise)
+      .mockImplementationOnce(() => opRunB.promise);
+    const onBusyChange = vi.fn<(busy: boolean) => void>();
+
+    const rerender = await mount({
+      runId: 'run-A',
+      finalizer,
+      onBusyChange,
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
+    });
+
+    await click(approveMain);
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+
+    // Switch to run-B while run-A's approve is still in flight, then start run-B's approve.
+    await rerender({
+      runId: 'run-B',
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
+    });
+    await click(approveMain);
+    expect(finalizer).toHaveBeenCalledTimes(2);
+
+    // Finishing run-B first must NOT emit onBusyChange(false) while run-A is still in flight.
+    onBusyChange.mockClear();
+    await act(async () => {
+      opRunB.resolve({ ...approval(), run_id: 'run-B' });
+    });
+    expect(onBusyChange).not.toHaveBeenCalledWith(false);
+
+    // Once run-A also finishes, onBusyChange(false) is emitted once.
+    await act(async () => {
+      opRunA.resolve({ ...approval(), run_id: 'run-A' });
+    });
+    expect(onBusyChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
 });
 
 test.each([[27, 0], [0, 30], [27, 15], [1, 0], [1, 1], [5, 5]])('previews four per group and toggles %i completed / %i pending', async (done, pending) => {

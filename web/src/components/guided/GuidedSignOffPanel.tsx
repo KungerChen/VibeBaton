@@ -524,7 +524,7 @@ export function useGuidedSignOffView({
     });
   }
   const opSeq = useRef(0);
-  const activeOp = useRef(0);
+  const activeOpsRef = useRef(0);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
   const landingState = useRef<SignOffLandingState>({
@@ -781,8 +781,8 @@ export function useGuidedSignOffView({
   }, [runId]);
 
   useEffect(() => () => {
-    if (activeOp.current !== 0) {
-      activeOp.current = 0;
+    if (activeOpsRef.current > 0) {
+      activeOpsRef.current = 0;
       inFlight.current.clear();
       onBusyChangeRef.current?.(false);
     }
@@ -1061,8 +1061,8 @@ export function useGuidedSignOffView({
 
   /** Keeps this run busy while `work` runs; a failure is reported only while the run is still on screen. */
   async function operate(work: () => Promise<void>, onFailure: (failure: unknown) => void | Promise<void> = showFailure) {
-    const opId = ++opSeq.current;
-    activeOp.current = opId;
+    opSeq.current += 1;
+    activeOpsRef.current += 1;
     inFlight.current.add(runId);
     onBusyChangeRef.current?.(true);
     setRunBusy(runId, true);
@@ -1073,9 +1073,11 @@ export function useGuidedSignOffView({
       if (currentRun.current === runId) await onFailure(failure);
     } finally {
       inFlight.current.delete(runId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
+      if (activeOpsRef.current > 0) {
+        activeOpsRef.current -= 1;
+        if (activeOpsRef.current === 0) {
+          onBusyChangeRef.current?.(false);
+        }
       }
       setRunBusy(runId, false);
     }

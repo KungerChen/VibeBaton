@@ -349,15 +349,7 @@ def _write_disk_cache(path: Path, doc: Mapping[str, object]) -> None:
     os.replace(tmp, path)
 
 
-def load_cached_models(
-    *,
-    use_go: bool,
-    credentials_path: Path | None = None,
-) -> list[OpenCodeModel]:
-    """Load cached OpenCode chat models for ``use_go`` without performing network I/O."""
-    bucket = "opencode-go" if use_go else "opencode"
-    path = cache_path(credentials_path)
-    doc = _read_disk_cache(path)
+def _parse_cached_bucket(doc: Mapping[str, object], bucket: str) -> list[OpenCodeModel]:
     section = doc.get(bucket)
     if not isinstance(section, Mapping):
         return []
@@ -371,6 +363,30 @@ def load_cached_models(
             if parsed.id:
                 models.append(parsed)
     return models
+
+
+def load_cached_models(
+    *,
+    use_go: bool,
+    credentials_path: Path | None = None,
+) -> list[OpenCodeModel]:
+    """Load cached OpenCode chat models for ``use_go`` without performing network I/O."""
+    bucket = "opencode-go" if use_go else "opencode"
+    return _parse_cached_bucket(_read_disk_cache(cache_path(credentials_path)), bucket)
+
+
+def load_cached_models_pair(
+    *,
+    credentials_path: Path | None = None,
+) -> tuple[list[OpenCodeModel], list[OpenCodeModel]]:
+    """Load both ``(go_models, std_models)`` from ``opencode_models_cache.json`` in a single read."""
+    doc = _read_disk_cache(cache_path(credentials_path))
+    return _parse_cached_bucket(doc, "opencode-go"), _parse_cached_bucket(doc, "opencode")
+
+
+_DEFAULT_CACHE_PATH = cache_path
+_DEFAULT_LOAD_CACHED_MODELS = load_cached_models
+_DEFAULT_LOAD_CACHED_MODELS_PAIR = load_cached_models_pair
 
 
 def load_cache_timestamp(*, use_go: bool, credentials_path: Path | None = None) -> float | None:

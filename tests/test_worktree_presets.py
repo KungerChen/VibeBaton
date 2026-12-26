@@ -187,6 +187,50 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
             )
             self.assertFalse(wt.exists())
 
+    def test_restore_modified_preset_files_does_not_delete_through_parent_link_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            _init_repo(repo, {"src/app.py": "x = 1\n"})
+            (repo / "config").mkdir()
+            (repo / "config" / "local.test.json").write_text('{"mode": "seeded"}\n', encoding="utf-8")
+
+            outside_dir = root / "outside_dir"
+            outside_dir.mkdir()
+            sentinel = outside_dir / "local.test.json"
+            sentinel.write_text('{"secret": "do-not-delete"}\n', encoding="utf-8")
+
+            settings = config.WorktreeSettings(
+                shared_dirs=[],
+                copy_files=["config/local.test.json"],
+                explicit=True,
+            )
+            wt = root / "wt-parent-escape"
+            git_ops.create_worktree(repo, wt, "feat/parent-escape", "main", worktree_settings=settings)
+            try:
+                # Replace wt/config with a symlink/junction pointing outside the worktree.
+                shutil.rmtree(wt / "config")
+                self.assertTrue(git_ops._create_dir_link(outside_dir, wt / "config"))
+                self.assertTrue(git_ops._is_link_or_reparse(wt / "config"))
+
+                restored = git_ops.restore_modified_preset_files(wt)
+                self.assertEqual(restored, ["config/local.test.json"])
+
+                # External sentinel file must remain intact and unmodified.
+                self.assertTrue(sentinel.is_file())
+                self.assertEqual(sentinel.read_text(encoding="utf-8"), '{"secret": "do-not-delete"}\n')
+
+                # Preset parent dir and file must be restored as real entries inside the worktree.
+                self.assertFalse(git_ops._is_link_or_reparse(wt / "config"))
+                self.assertTrue((wt / "config").is_dir())
+                self.assertFalse(git_ops._is_link_or_reparse(wt / "config" / "local.test.json"))
+                self.assertEqual(
+                    (wt / "config" / "local.test.json").read_text(encoding="utf-8"),
+                    '{"mode": "seeded"}\n',
+                )
+            finally:
+                git_ops.remove_worktree(repo, wt, branch_name="feat/parent-escape", force=True, worktree_settings=settings)
+
     def test_detect_worktree_preset_candidates_skips_tracked_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"

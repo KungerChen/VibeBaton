@@ -980,6 +980,121 @@ class CorruptCatalogCacheTests(unittest.TestCase):
             self.assertEqual(fallback["retired_ids"], [])
             self.assertEqual(fallback["cli_models"], {})
 
+    def test_opencode_merge_cached_until_files_change_and_isolated(self) -> None:
+        from vibebaton import opencode_api, studio_settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_path = root / "model_catalog_cache.json"
+            creds_path = root / "credentials.json"
+            oc_cache = root / "opencode_models_cache.json"
+            settings_file = root / "studio_settings.json"
+
+            oc_cache.write_text(json.dumps({
+                "opencode-go": {
+                    "cached_at": 1700000000.0,
+                    "models": [
+                        {
+                            "id": "go-only-model",
+                            "name": "Go Only Model",
+                            "provider_bucket": "opencode-go",
+                            "efforts": ["low", "high"],
+                            "context_window": 256_000,
+                        },
+                    ],
+                },
+                "opencode": {
+                    "cached_at": 1700000000.0,
+                    "models": [
+                        {
+                            "id": "std-only-model",
+                            "name": "Std Only Model",
+                            "provider_bucket": "opencode",
+                            "efforts": ["medium"],
+                            "context_window": 128_000,
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+            studio_settings.save_opencode_use_go(creds_path, True)
+
+            with (
+                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc,
+                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings,
+            ):
+                first = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                second = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                third = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+
+            # Single read of opencode_models_cache.json (covering both buckets) and single read of studio_settings.json.
+            self.assertEqual(read_oc.call_count, 1)
+            self.assertEqual(read_settings.call_count, 1)
+
+            first_by_id = {m["id"]: m for m in first["models"]}
+            self.assertIn("go-only-model", first_by_id)
+            self.assertNotIn("std-only-model", first_by_id)
+            self.assertIn("opencode-go/go-only-model", first_by_id)
+            self.assertIn("opencode/std-only-model", first_by_id)
+
+            # Mutating returned entries must not corrupt cached snapshot.
+            first_by_id["go-only-model"]["providers"].append("mutated_provider")
+            first_by_id["go-only-model"]["provider_context_windows"].clear()
+            first["models"].clear()
+
+            second_by_id = {m["id"]: m for m in second["models"]}
+            self.assertEqual(second_by_id["go-only-model"]["providers"], ["opencode_http"])
+            self.assertEqual(second_by_id["go-only-model"]["provider_context_windows"], {"opencode_http": 256_000})
+            self.assertEqual(
+                {m["id"] for m in third["models"]},
+                {m["id"] for m in second["models"]},
+            )
+
+            # Updating studio_settings.json immediately reflects on next call.
+            studio_settings.save_opencode_use_go(creds_path, False)
+            with (
+                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_2,
+                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_2,
+            ):
+                switched = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                switched_again = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+
+            self.assertEqual(read_oc_2.call_count, 1)
+            self.assertEqual(read_settings_2.call_count, 1)
+            switched_by_id = {m["id"]: m for m in switched["models"]}
+            self.assertIn("std-only-model", switched_by_id)
+            self.assertNotIn("go-only-model", switched_by_id)
+            self.assertIn("std-only-model", {m["id"] for m in switched_again["models"]})
+
+            # Updating opencode_models_cache.json immediately reflects on next call.
+            oc_cache.write_text(json.dumps({
+                "opencode": {
+                    "cached_at": 1700000100.0,
+                    "models": [
+                        {
+                            "id": "fresh-std-model",
+                            "name": "Fresh Std Model",
+                            "provider_bucket": "opencode",
+                            "efforts": ["high"],
+                            "context_window": 512_000,
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+            with (
+                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_3,
+                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_3,
+            ):
+                updated = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                _ = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+
+            self.assertEqual(read_oc_3.call_count, 1)
+            self.assertEqual(read_settings_3.call_count, 1)
+            updated_by_id = {m["id"]: m for m in updated["models"]}
+            self.assertIn("fresh-std-model", updated_by_id)
+            self.assertNotIn("std-only-model", updated_by_id)
+            self.assertEqual(updated_by_id["fresh-std-model"]["provider_context_windows"], {"opencode_http": 512_000})
+            self.assertTrue(settings_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
