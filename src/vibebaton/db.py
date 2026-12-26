@@ -5343,6 +5343,8 @@ class StateStore:
             run = self._find_run_row(conn, run_id)
             if run is None:
                 return "not_found"
+            if run["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             if run["status"] in (RunStatus.COMPLETED, RunStatus.SUPERSEDED):
                 raise RunTerminalError(run_id, run["status"])
             if node_kind == "task":

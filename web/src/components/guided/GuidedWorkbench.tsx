@@ -1439,7 +1439,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       () => { if (active) setNodeModels(null); },
     );
     return () => { active = false; };
-  }, [runClient, shownRunId, shownStep, hasSnapshot, lastNodeModelEventId, runStatus, nodeModelsAttempt]);
+  }, [runClient, shownRunId, shownStep, hasSnapshot, lastNodeModelEventId, runStatus, isArchived, nodeModelsAttempt]);
 
   const previewSequence = useRef(0);
   const [nodePreview, setNodePreview] = useState<{ key: string; data: ReviewSeparationPreview }>();
@@ -1465,9 +1465,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (!shownNodeModels || !row || !shownRunId) return null;
     // A dispatch moves neither the run status nor the events, so the server's answer can be stale: the live status decides too.
     const live = (kind === 'task' ? snapshot?.tasks : snapshot?.milestones)?.find((item) => item.id === id)?.status;
-    const liveEditable = kind === 'task'
+    const liveEditable = !isArchived && (kind === 'task'
       ? (live === 'PENDING' || live === 'COOLDOWN')
-      : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live);
+      : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live));
     const runId = shownRunId;
     const key = JSON.stringify([runId, kind, id, recoveryWorkspace]);
     return (

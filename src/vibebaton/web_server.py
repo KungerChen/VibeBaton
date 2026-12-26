@@ -3586,7 +3586,7 @@ def _node_models_body(
     """Each node's current choice and whether it may still change, read without side effects."""
     run_id = run["id"]
     events = store.get_events(run_id, limit=-1)
-    editable = run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
+    editable = run.get("archived_at") is None and run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
     settled = (TaskStatus.PASSED.value, TaskStatus.FAILED.value, TaskStatus.SKIPPED.value)
 
     def chosen(node_kind: str, target_id: str) -> dict[str, str | None]:

@@ -2037,6 +2037,28 @@ describe('GuidedWorkbench live interactions', () => {
     expect(card('live-ms-M1')?.model).toBeUndefined();
   });
 
+  test.each(['live-task-T2', 'live-ms-M1'])('archive immediately locks %s models and restore reloads them', async id => {
+    const paused = (archived_at: number | null) => plannedSnapshot('PENDING', { id: 'r1', status: 'PAUSED', archived_at });
+    setup(paused(null));
+    const read = vi.fn(async () => nodeModelsOf());
+    api.getNodeModels = read;
+    const rerender = await mount();
+    await select({ kind: 'node', id });
+    expect(modelEditor()?.props.editable).toBe(true);
+    const archived = deferred<NodeModelsResponse>();
+    read.mockReturnValueOnce(archived.promise);
+    current = paused(42);
+    await rerender();
+    expect(modelEditor()?.props.editable).toBe(false);
+    await act(async () => { archived.resolve(nodeModelsOf({ editable: false })); });
+    await rerender();
+    expect(read).toHaveBeenCalledTimes(2);
+    current = paused(null);
+    await rerender();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(modelEditor()?.props.editable).toBe(true);
+  });
+
   test('a node_model_updated event and a status change read the choices again', async () => {
     setup(plannedSnapshot());
     const read = vi.fn(async (_runId: string) => nodeModelsOf());

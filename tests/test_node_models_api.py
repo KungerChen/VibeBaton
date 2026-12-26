@@ -237,6 +237,22 @@ class NodeModelsWriteTests(NodeModelsApiCase):
                 self.assertFalse(any(node["editable"] for node in body["tasks"] + body["milestones"]))
         self.assertEqual(len(self.node_events()), written)
 
+    def test_archive_keeps_choices_visible_and_blocks_edits_until_restore(self) -> None:
+        self.store.update_run_status(self.run_id, RunStatus.PAUSED)
+        self.assertEqual(self.put_task(execute=CODEX)[0], 200)
+        self.store.archive_run(self.run_id)
+        before = self.tables()
+        status, body = self.request("GET", self.path)
+        self.assertEqual((status, body["tasks"][0]["execute_model"]), (200, CODEX))
+        self.assertFalse(body["editable"])
+        self.assertFalse(any(node["editable"] for node in body["tasks"] + body["milestones"]))
+        self.assert_rejected(self.put_task(), 409, "RUN_STALE")
+        self.assert_rejected(self.put_milestone(review=AGY), 409, "RUN_STALE")
+        self.assertEqual(self.tables(), before)
+        self.store.unarchive_run(self.run_id)
+        self.assertEqual(self.put_task()[0], 200)
+        self.assertEqual(self.put_milestone(review=AGY)[0], 200)
+
     def test_model_checks_and_their_codes(self) -> None:
         cases = [
             ({"execute": "codex_sub"}, 400, "invalid_model"),
