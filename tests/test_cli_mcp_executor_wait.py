@@ -6,10 +6,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.readiness_fixtures import all_ready_host
-from vibebaton import cli, mcp_server
+from vibebaton import cli, mcp_server, web_server
 from vibebaton.db import ActiveRunError, StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
 from vibebaton.schemas import RunStatus
@@ -59,6 +60,12 @@ class TestCliMcpExecutorWait(unittest.TestCase):
 
     def _mcp_resume(self):
         return self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
+
+    def _web_resume(self):
+        server = SimpleNamespace(store=self.store, repo_path=self.repo, daemon_spawner=self._spawn,
+                                 loader=SimpleNamespace(path=self.repo / "baton.toml"),
+                                 _ensure_no_local_background_approval=lambda run: None)
+        return web_server._post_run_control_locked(server, self.run_id, {"action": "resume"})[1]
 
     def test_cli_deferred_approval_starts_once_without_another_answer(self) -> None:
         self._allow_launch()
@@ -191,6 +198,61 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertEqual(result["status"], "RESUMED")
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._status(), "RUNNING")
+
+    def test_mcp_manual_resume_only_launches_its_own_request(self) -> None:
+        self._check_manual_resume(self._mcp_resume)
+
+    def test_web_manual_resume_only_launches_its_own_request(self) -> None:
+        self._check_manual_resume(self._web_resume)
+
+    def _check_manual_resume(self, resume) -> None:
+        self._allow_launch()
+        self._advance_run("approval")
+        original = StateStore.resume_run
+
+        def advance(store, *args, **kwargs):
+            event = original(store, *args, **kwargs)
+            if action == "stop":
+                self.store.request_run_stop(self.run_id)
+            elif action == "decision":
+                self._open()
+            else:
+                self._advance_run(action)
+            return event
+
+        for action in ("pause", "approval", "decision", "stop"):
+            with self.subTest(action=action):
+                self.store.pause_run(self.run_id, manual_request="Pause")
+                before = len(self.seen)
+                try:
+                    with patch.object(StateStore, "resume_run", advance), self.assertRaises(ActiveRunError):
+                        resume()
+                finally:
+                    if action == "decision":
+                        self.assertEqual(self._status(), "WAITING_HUMAN")
+                        self.assertEqual(self._cli_resolve(resume=False), 0)
+                self.assertEqual(len(self.seen), before)
+                self.assertEqual(self._event_count("daemon_spawn_failed"), 0)
+                if action == "approval":
+                    self.assertEqual(self._cli_resolve(), 0)
+                    self.assertEqual(len(self.seen), before + 1)
+                elif action in ("pause", "stop"):
+                    self.assertEqual(self._status(), "PAUSED")
+                    self.assertEqual(self.store.is_stop_requested(self.run_id), action == "stop")
+
+    def test_manual_resume_can_reopen_legacy_waits_without_approving_them(self) -> None:
+        from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec, TaskStatus
+
+        self._allow_launch()
+        self.store.register_plan(self.run_id, PlanDAG("v1", "M", [
+            MilestoneSpec("M", "Milestone", tasks=[TaskSpec("T", "Legacy")])]))
+        self.store.update_task(self.run_id, "T", status=TaskStatus.WAITING_HUMAN)
+        for resume in (self._mcp_resume, self._web_resume):
+            self.store.pause_run(self.run_id)
+            self.assertEqual(resume()["daemon_pid"], 4242)
+            self.assertEqual(self.store.get_task(self.run_id, "T")["status"], "WAITING_HUMAN")
+            self.assertEqual(self._event_count("human_decision"), 0)
+        self.assertEqual(self.seen, [False, False])
 
     def test_failed_daemon_launch_does_not_leave_an_unowned_running_or_pending_run(self) -> None:
         self._allow_launch()

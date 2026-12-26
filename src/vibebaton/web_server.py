@@ -3282,11 +3282,17 @@ def _validate_run_branch(repo: Path, run: dict[str, Any]) -> str | None:
         raise _LineageError("RUN_STALE", f"Run branch or recorded result is unavailable: {exc}") from exc
 
 
-def _spawn_run_daemon(server: _CanvasHTTPServer, run_id: str, failure_status: RunStatus) -> _JsonResponse:
+def _spawn_run_daemon(server: _CanvasHTTPServer, run_id: str, failure_status: RunStatus,
+                      *, resume_event_id: int | None = None) -> _JsonResponse:
     spawner = server.daemon_spawner or _spawn_detached_daemon
     try:
-        with server.store.daemon_launch(run_id, failure_status):
-            pid = spawner(server.repo_path, server.loader.path, run_id)
+        if resume_event_id is not None:
+            pid = server.store.launch_after_resolution(
+                run_id, lambda: spawner(server.repo_path, server.loader.path, run_id),
+                idempotency_key=None, event_id=resume_event_id, manual_resume=True).pid
+        else:
+            with server.store.daemon_launch(run_id, failure_status):
+                pid = spawner(server.repo_path, server.loader.path, run_id)
     except OSError as exc:
         message = f"Detached daemon failed to start ({exc})"
         return 500, {"run_id": run_id, "error": message}
@@ -3513,13 +3519,11 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
         _await_executor_exit(store, run_id)
     if run["start_sha"]:
         _validate_run_branch(server.repo_path, run)
-    store.resume_run(run_id, manual_request="Run resume requested from the canvas")
-    spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED)
+    event_id = store.resume_run(run_id, manual_request="Run resume requested from the canvas")
+    spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED, resume_event_id=event_id)
     if spawn_status != 200:
         return spawn_status, spawn_body
-    pid = spawn_body["daemon_pid"]
-    store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-    return 200, {"run_id": run_id, "status": RunStatus.RUNNING.value, "daemon_pid": pid}
+    return 200, {"run_id": run_id, "status": RunStatus.RUNNING.value, "daemon_pid": spawn_body["daemon_pid"]}
 
 
 def _post_run_approval_policy_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:

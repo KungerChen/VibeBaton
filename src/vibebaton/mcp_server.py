@@ -554,10 +554,11 @@ class VibeBatonMCPServer:
                 run = store.get_run(rid)
                 if run and run["status"] == RunStatus.PAUSED.value:
                     _await_executor_exit(store, rid)
-                store.resume_run(rid, manual_request="Run resume requested via MCP")
-                with store.daemon_launch(rid, RunStatus.PAUSED):
-                    pid = _spawn_detached_daemon(repo, cfg_path, rid)
-                return {"run_id": rid, "status": "RESUMED", "daemon_pid": pid}
+                event_id = store.resume_run(rid, manual_request="Run resume requested via MCP")
+                launch = store.launch_after_resolution(
+                    rid, lambda: _spawn_detached_daemon(repo, cfg_path, rid),
+                    idempotency_key=None, event_id=event_id, manual_resume=True)
+                return {"run_id": rid, "status": "RESUMED", "daemon_pid": launch.pid}
             if action == "escalate_task":
                 tid = str(args.get("task_id", ""))
                 target_role = store.escalate_task(rid, tid)

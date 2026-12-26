@@ -4610,8 +4610,10 @@ class StateStore:
     def launch_after_resolution(
         self, run_id: str, spawn: Callable[[], int], *, idempotency_key: str | None,
         decision_id: str | None = None, event_id: int | None = None, deferred: bool = False,
+        manual_resume: bool = False,
     ) -> ResolveDaemonResult:
         """Serialize the detached spawn against pause, stop, executor claims, and keyed retries."""
+        launch_error = None
         with self._write_transaction() as conn:
             cached = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
             if cached is not None and "daemon_launch" in cached:
@@ -4632,7 +4634,10 @@ class StateStore:
                     and json.loads(run["human_decision"] or "{}").get("decision_id") == decision_id))
                 and not self._executor_or_stop_pending(conn, run_id)
                 and not self._list_open_decisions_in_conn(conn, run_id)
-                and not self._has_waiting_tasks(conn, run_id)
+                # Only the exact manual resume can restart the engine to
+                # re-open a legacy task that has no decision row.
+                and (not manual_resume or event_id is not None and latest["kind"] == "run_resumed")
+                and (manual_resume or not self._has_waiting_tasks(conn, run_id))
             ):
                 if deferred and (event_id is None or not self._deferred_approval(conn, run_id, latest)):
                     return result
@@ -4640,6 +4645,7 @@ class StateStore:
                     # The detached process acquires its own executor lock after this transaction.
                     pid = spawn()
                 except Exception as exc:
+                    launch_error = exc
                     message = self._record_daemon_spawn_failure(conn, run_id, RunStatus.PAUSED, exc)
                     result = ResolveDaemonResult(None, RunStatus.PAUSED.value, message)
                 else:
@@ -4650,7 +4656,11 @@ class StateStore:
                 cached["daemon_launch"] = result
                 conn.execute("UPDATE run_resolve_idempotency SET response_json = ? WHERE run_id = ? AND idempotency_key = ?",
                              (json.dumps(cached, ensure_ascii=False), run_id, idempotency_key))
-            return result
+        if manual_resume and result.pid is None:
+            if launch_error is not None:
+                raise launch_error  # Commit the failure receipt before propagating the original error.
+            raise ActiveRunError(f"Run {run_id} changed before resumption")
+        return result
 
     @staticmethod
     def _deferred_approval(conn: sqlite3.Connection, run_id: str, latest: sqlite3.Row | None) -> bool:
