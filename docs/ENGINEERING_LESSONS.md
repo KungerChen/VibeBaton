@@ -48,6 +48,11 @@
 <!-- lesson: HTTP-008 | 工具循环与实际请求次数 | 账单 重复请求 tool loop | src/vibebaton/assistant.py -->
 - **Tool Loop 计次认知**：助手单次提问若触发 $N$ 轮工具调用，账单与用量日志会出现 $N+1$ 次 API 请求，属于标准的多轮回传机制而非异常重复。
 
+<!-- lesson: HTTP-009 | 取消与超时期间的已交付用量 | 计量 回执 费用 超时 取消 asyncio timeout | src/vibebaton/http_provider.py, src/vibebaton/cli_runner.py, tests/test_unattended_dispatch.py | HTTP-008 -->
+- HTTP 响应已交付、等待协程还没恢复时，外部取消或请求超时都可能让计量遗漏已上报的费用。
+- 对已启用整期计量的运行，沿用协议解析器读取已到达的响应。区分明确的零值和未知费用，保留原取消或超时结果，不等待迟到响应，也不补发请求。
+- 用本地传输替身控制交付与唤醒顺序，分别核对费用、调用次数和终态。见[计量复测](../LOG.md#20261226-092929-audit-http-delivery)。
+
 ---
 
 ## 二、多模型编排引擎与自举施工
@@ -75,6 +80,16 @@
 - **门禁上限已改为 1800 秒，M3-T5 仍连续三次在 600 秒超时（`exit=124`）。**
   守护进程仍在运行旧代码。重启 Studio 后点“重试失败任务”，从 `daemon_spawned` 找到新进程，确认它加载了 1800 秒的上限。
   M3-T5 第五次尝试通过，随后 M4、M5 通过。见 [失败与重试](../LOG.md#20261204-081900-failed-run-retry-decision)和[续跑结果](../LOG.md#20261204-163500-plain-criteria-explanations)。
+
+<!-- lesson: ENG-012 | 原审批和后续发车绑定同一张卡 | 幂等 重放 续跑 CLI MCP daemon_launch | src/vibebaton/db.py, src/vibebaton/cli.py, tests/test_cli_mcp_executor_wait.py | ENG-005 -->
+- 旧指令重发时，待办列表可能已经为空，或第一项已经是另一个问题。按当前列表补全原审批会报错或替下一张卡发车。
+- 新式待办把原决策号保存在内部幂等回执中。启动事务再次核对该决策，已发车只回放结果，缺少原始身份的旧回执不能用于发起新的执行。
+- 分别模拟重放前移除或更换待办、原调用尚未发车、已返回进程号，核对人工作答次数和启动次数。见[审批重放](../LOG.md#20261226-093800-audit-replay-queue)。
+
+<!-- lesson: ENG-013 | 排队的诊断和追问必须对应同一次失败 | 失败轮次 重试 追问 诊断 受理 failure_epoch | src/vibebaton/diagnosis.py, src/vibebaton/web_diagnosis.py, tests/test_failure_diagnosis.py, tests/test_unattended_diagnosis.py | ENG-005 -->
+- 等待选择模型、取得写锁或等待上一轮追问期间，原任务可能重试又失败。前后都显示 FAILED 也可能是两个故障。
+- 受理前绑定失败轮次，在登记开始事件的事务内复核并分配诊断号。追问拿到最新事实后再比对状态和轮次，旧报告不能与新故障一起发给模型。
+- 用排队时重试、重试又失败及未改变运行三种顺序，核对派发、提示词、结算和对话轮数。见[诊断受理](../LOG.md#20261226-092913-audit-diagnosis-turn)和[追问复测](../LOG.md#20261226-093800-audit-replay-queue)。
 
 ### 3. 计划期体检（Plan Lint）与任务白名单护栏
 <!-- lesson: ENG-007 | 任务白名单与门禁范围 | PlanLint allowed_paths 叶子任务 | src/vibebaton/plan_lint.py -->

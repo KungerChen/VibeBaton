@@ -8407,3 +8407,22 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 09:29 UTC。72c63a90 修复极大费率或整数溢出时在 JSON 写入无穷值或抛错。6d73bca7 与 2eaf3e26 覆盖带计量标记的 HTTP 传输已返回、等待协程尚未读取时发生外部取消或本身超时，复用协议解析器，仅带回有效数字，保留取消或超时结论。不等待迟到结果、不发第二次请求、普通运行维持原路径。
 - WSL2 计量/定价/诊断 9 模块 281 项通过，6d73bca73475-0fbf99c97aff。后补超时竞争 6 处先红，7336c6cd137a-0b4f85797b32 11 项通过。scheduler/price_edge_green.log、provider_overflow_green.log、cancel_http_*、timeout_delivered_green.log、timeout_error_controls.log 均采用本地替身，覆盖已报零、未知、未送达、三类协议、JSON 严格序列化。可依次撤销 2eaf3e26、6d73bca7、72c63a90。
 - 已自测，待用户验收。快照 18ae3b03 在独立验证树启动 --standalone，证据目录 18ae3b03a2fe-2d9e4f5f6faa，结果待补。体量 44-size-18ae3b03 仍超限，较 05f3d6cf 合计 +5,021，生产 +1,162、测试 +3,859，未调整预算。
+
+## 20261226-093741-audit-viewport
+
+- 2026-12-26 09:37 UTC。独立树 codex/audit-1226-ui。18ae3b03 的 --standalone 在 325.629 秒内跑完 341 个模块。WSL2 主跑 337 个，Windows 专项和补验 16 个。合并 5,021 通过、7 跳过，两个平台均无失败、波动或漏跑。跳过涉及隔离树没有真实运行库、模型目录数据及未启用 Docker。回执 18ae3b03a2fe-2d9e4f5f6faa/report.json，SHA256 b66841fcbd7ddcf0f6a62fc45c273679e618dc15823e47887b2ff7705509b048。独立全量不签收里程碑，也不含后续提交。
+- 3ea19518 沿用蓝图编辑器生命周期，将整理中的请求、预览和已采用前原稿留到用户返回宽屏。隐藏时暂停新检查，同一草稿的推荐只发一次，显式重试或更换来源可重发。保留编辑器不会占用发车忙状态，无新增存储字段。
+- 临时 Chrome 实测 1280→470→1280。修前丢失恢复入口，修后三种时序均恢复原文并写回临时会话，每次恰好一次替身整理，见 browser/resize-format-44-{red,adopt,preview,during}。前端 7 文件 422 项通过，typecheck 和 build 通过，有原有分包体积提示。首批 4 文件 279 项，其余按实际 .test.ts 文件名补验 143 项，见 44-target*、44-build*、44-typecheck*。
+- 已自测，待用户验收。仅隔离构建与临时服务，可撤销 3ea19518。
+
+## 20261226-093800-audit-replay-queue
+
+- 2026-12-26 09:38 UTC。018ecc20 让新式待办的幂等回执在内部保存原决策号，CLI 重发 redo/abort 时不再读取已经为空或已被替换的第一张卡。启动事务只接受原卡，缺身份的旧回执只能重放已有结果。外部响应形状不变。三项先红，WSL2 子树 21 项通过。见 scheduler/keyed_redo_green.log、keyed_replay_controls.log。普通无编号批准与旧库无卡仍在复核。
+- 9844801e 修复包含 18 条门禁回执的 225,154 字节合法诊断被预览上限截断而不能追问。仅完整读取结果文件时使用 2 MiB，拒绝截断和有明确归属冲突的结果，保留仅有匹配 target 的旧记录。timeline/saved-diagnosis-*、diagnosis-result-* 覆盖上限和超出一字节等场景。两项合并后 WSL2 8 模块 196 项通过，9844801e8d16-6fb02736734a。
+- 7180d16c 在追问等待前一轮结束后，核对新取事实的运行状态、失败轮次和报告归属。Windows 双线程临时仓库实测，运行重试后正在执行或再次失败，修前第二问均调用模型替身，修后均以 diagnosis_stale 返回。第一问正常结算，未重试时两问按序保存。见 44-queued-chat-{red,green}.txt。WSL2 单例 ee88440a0c58-15763a69f06d 先红，修后 3 模块 134 项通过，e83089c21e9e-c0cb03a2e235。
+- 已自测，待用户验收。未发送真实审批、运行或模型请求。可按 7180d16c、9844801e、018ecc20 逆序撤销。
+
+## 20261226-093922-audit-lessons
+
+- 2026-12-26 09:39 UTC。先检索 HTTP-008、ENG-005、ENG-011、DATA-005、UI-013，已有条目未覆盖已交付费用和异步中断的交错、原审批身份绑定或重试前后两次 FAILED。按对应复现记录新增 HTTP-009、ENG-012、ENG-013。
+- docs/ENGINEERING_LESSONS.md 为正文。依次执行 python scripts/search_lessons.py --build、--check，自动生成并核对 97 条，按 ID 回读三条，失败轮次检索首条命中 ENG-013。WSL2 test_search_lessons 9 项通过，5da74a1cb827-55529c049450。已自测，待用户验收。若撤销正文需重建索引。

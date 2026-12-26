@@ -646,3 +646,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-092846-audit-effort-options | 2026-12-26 | 合法速度档可随思考强度保留，目录未到不提交旧档位 | [LOG.md](LOG.md#20261226-092846-audit-effort-options) | 8d1d3c6b / 9d64fb45，已自测，待用户验收
 20261226-092913-audit-diagnosis-turn | 2026-12-26 | 同文追问按轮保留，诊断编号与失败轮次一并复核 | [LOG.md](LOG.md#20261226-092913-audit-diagnosis-turn) | 8e88867d / 8f063cc1 / 58d8a12d / 4cdaf25f / 18ae3b03，已自测，待用户验收
 20261226-092929-audit-http-delivery | 2026-12-26 | 已送达的模型用量在取消和超时后仍计一次，拒绝非有限费用 | [LOG.md](LOG.md#20261226-092929-audit-http-delivery) | 72c63a90 / 6d73bca7 / 2eaf3e26，已自测，待用户验收
+20261226-093741-audit-viewport | 2026-12-26 | 窄屏保留整理预览与原稿，核实独立全量回执 | [LOG.md](LOG.md#20261226-093741-audit-viewport) | 3ea19518，已自测，待用户验收
+20261226-093800-audit-replay-queue | 2026-12-26 | 审批重放锁定原卡，追问校验完整结果与最新失败 | [LOG.md](LOG.md#20261226-093800-audit-replay-queue) | 7180d16c，已自测，待用户验收
+20261226-093922-audit-lessons | 2026-12-26 | 补充计量、审批重放和诊断排队的工程经验 | [LOG.md](LOG.md#20261226-093922-audit-lessons) | 已自测，待用户验收
