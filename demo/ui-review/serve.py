@@ -130,7 +130,11 @@ def write(ws, files):
     for p, text in files.items():
         (ws / p).parent.mkdir(parents=True, exist_ok=True); (ws / p).write_text(text, encoding="utf-8", newline="\n")
 
+EXTRA = ["python -m unittest -q tests.test_tax_rules", "python -m unittest -q tests.test_statement_footer", "npm --prefix web run lint", "npm --prefix web run test -- --run src/export", "python -m unittest -q tests.integration.test_pdf_font_fallback", "ruff check src tests", "mypy src/invoice", "python scripts/check_links.py docs"]
+
 def finish(store, ws, r):
+    # 验收条件没有点名的检查，列在「运行级回执」里；最后一条没通过
+    for n, cmd in enumerate(EXTRA): gate(store, ws, r, "M3-T1", "M3", cmd, int(n == len(EXTRA) - 1), 20 + n)
     git(ws, "checkout", "-qB", f"baton/runs/{r}")
     for t in [t for m in PLAN.milestones for t in m.tasks]:
         write(ws, TASK_FILES[t.id])
