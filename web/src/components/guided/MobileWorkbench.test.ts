@@ -147,7 +147,7 @@ describe('MobileWorkbench decisions', () => {
   test('each card shows its own question and note, and answers only its decision', async () => {
     const client = localClient();
     const resolve = vi.spyOn(client, 'resolveRun').mockResolvedValue({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: null });
-    const { query, press, container } = await renderMobile(client, { snapshot: twoDecisionSnapshot() });
+    const { query, press, container, render } = await renderMobile(client, { snapshot: twoDecisionSnapshot() });
     const [scope, signoff] = query('data-decision-id');
     expect(scope.textContent).toContain('任务 T2 · 任务范围修订');
     expect(scope.textContent).toContain('May T2 edit fonts.py?');
@@ -157,6 +157,8 @@ describe('MobileWorkbench decisions', () => {
 
     const [scopeNote, signoffNote] = collectElements(container, (el) => el.tagName === 'INPUT');
     act(() => (propsOf(signoffNote).onChange as (e: unknown) => void)({ target: { value: 'Looks good' } }));
+    await render({ snapshot: twoDecisionSnapshot() });
+    expect(query('data-decision-id')[1]).toBe(signoff);
     expect([propsOf(scopeNote).value, propsOf(signoffNote).value]).toEqual(['', 'Looks good']);
 
     await press(collectElements(signoff, (el) => el.getAttribute('data-mobile-decision') === 'approve')[0]);
@@ -165,6 +167,34 @@ describe('MobileWorkbench decisions', () => {
       idempotency_key: expect.any(String), auto_approve_same_kind: false,
     });
     expect(query('data-decision-id').map((el) => el.getAttribute('data-decision-id'))).toEqual(['dec-scope']);
+    await render({ snapshot: twoDecisionSnapshot() });
+    expect(query('data-decision-id')).toHaveLength(1);
+    await render({ client: localClient(), snapshot: twoDecisionSnapshot() });
+    expect(query('data-decision-id')).toHaveLength(2);
+  });
+
+  test.each(['project', 'run', 'updated list'])('a late answer stays with its decision after switching %s', async target => {
+    const client = localClient();
+    let finish!: () => void;
+    vi.spyOn(client, 'resolveRun').mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: 1 });
+    }));
+    const { container, render, query, press } = await renderMobile(client, { snapshot: twoDecisionSnapshot() });
+    const note = () => collectElements(container, el => el.tagName === 'INPUT')[0];
+    act(() => (propsOf(note()).onChange as (e: unknown) => void)({ target: { value: 'Previous note' } }));
+    await press(query('data-mobile-decision')[0]);
+    const snapshot = { ...twoDecisionSnapshot(), open_decisions: TWO_DECISIONS };
+    if (target === 'run') snapshot.run = { ...snapshot.run, id: 'run-mobile-02' };
+    if (target === 'updated list') snapshot.open_decisions = [TWO_DECISIONS[1]];
+    await render({ client: target === 'project' ? localClient() : client, snapshot });
+    await act(async () => finish());
+    expect(query('data-decision-id').map(el => el.getAttribute('data-decision-id')))
+      .toEqual(target === 'updated list' ? ['dec-signoff'] : ['dec-scope', 'dec-signoff']);
+    expect(propsOf(note()).value).toBe('');
+    if (target === 'updated list') {
+      await render({ snapshot: twoDecisionSnapshot() });
+      expect(query('data-decision-id')).toHaveLength(2);
+    }
   });
 
   test('a review without an eligible model is handed over by choosing the new reviewer', async () => {
@@ -176,7 +206,7 @@ describe('MobileWorkbench decisions', () => {
       ...TWO_DECISIONS[1], decision_kind: 'general', reason: 'review_separation_unsatisfiable',
       options: ['reassign_reviewer', 'abort'], blocked_reviewers: ['claude-opus-5-6'],
     };
-    const { container, query } = await renderMobile(client, { snapshot: { ...makeSnapshot(), open_decisions: [blocked] } as LiveRunSnapshot });
+    const { container, query, render } = await renderMobile(client, { snapshot: { ...makeSnapshot(), open_decisions: [blocked] } as LiveRunSnapshot });
     const act1 = (el: TestElement, handler: string, event: unknown = {}) => act(async () => {
       (propsOf(el)[handler] as (e: unknown) => void)(event);
       await new Promise((r) => setTimeout(r, 0));
@@ -192,6 +222,9 @@ describe('MobileWorkbench decisions', () => {
     await act1(form(), 'onSubmit', { preventDefault() {} });
     expect(resolve.mock.calls[0][1]).toMatchObject({ decision: 'reassign_reviewer', review_model: 'codex_sub:gpt-6.3-astra' });
     expect(query('data-decision-id')).toHaveLength(0);
+    await render({ snapshot: null });
+    await render({ client: localClient() });
+    expect(query('data-decision-id')).toHaveLength(1);
   });
 
   test('a decision older than the recent events still shows its own question', async () => {

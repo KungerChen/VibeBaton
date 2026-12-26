@@ -264,8 +264,10 @@ export function MobileWorkbench({
   const inspector = messages.inspector;
 
   const runId = typeof snapshot?.run?.id === 'string' ? snapshot.run.id : '';
-  const shown = useRef({ runId, client, run: snapshot?.run });
-  shown.current = { runId, client, run: snapshot?.run };
+  const owner = { runId, client };
+  const view = { ...owner, run: snapshot?.run, decisions: readOpenDecisions(snapshot) };
+  const shown = useRef(view);
+  shown.current = view;
   const stillShown = () => shown.current.runId === runId && shown.current.client === client;
   const status = typeof snapshot?.run?.status === 'string' ? snapshot.run.status : '';
   const [receipt, setReceipt] = useState<{ run: typeof shown.current.run; status: string; failed: boolean }>();
@@ -279,13 +281,17 @@ export function MobileWorkbench({
   const doneCount = snapshot?.tasks.filter((t) => t.status === 'PASSED').length ?? 0;
   const totalCount = snapshot?.tasks.length ?? 0;
 
-  // An answered card goes away at once; the snapshot that drops the decision arrives a moment later.
-  const [answered, setAnswered] = useState<readonly string[]>([]);
-  const openDecisions = readOpenDecisions(snapshot).filter((decision) => !answered.includes(decision.decision_id));
+  // Unmount the old cards on a project or run switch, even when a project copy has the same IDs.
+  const [answered, setAnswered] = useState({ ...owner, ids: [] as string[] });
+  const openDecisions = answered.client === client && answered.runId === runId
+    ? view.decisions.filter(decision => !answered.ids.includes(decision.decision_id)) : [];
+  function markAnswered(id: string) {
+    if (!stillShown() || !shown.current.decisions.some(decision => decision.decision_id === id)) return;
+    setAnswered(previous => ({ ...previous, ids: [...previous.ids, id] }));
+  }
   const [retryModel, setRetryModel] = useState('');
   const [retryNote, setRetryNote] = useState('');
   const [reviseNote, setReviseNote] = useState('');
-  const owner = { runId, client };
   const [actions, setActions] = useState<Array<typeof owner>>([]);
   const busyAction = actions.some(item => item.runId === runId && item.client === client);
   function setBusyAction(busy: boolean) {
@@ -306,6 +312,7 @@ export function MobileWorkbench({
   const [loadedFileDiff, setLoadedFileDiff] = useState<Record<string, RunDiffFile>>({});
 
   useEffect(() => {
+    setAnswered({ runId, client, ids: [] });
     setExpandedFile(null);
     setDiff(null);
     setDiffUnavailable(false);
@@ -481,7 +488,7 @@ export function MobileWorkbench({
         expectedPolicyVersion: policy?.version ?? 0,
         ...(choice === 'approve' && decision.purpose === 'repair_paths' ? { repairPathsDigest: decision.repair_paths_digest } : {}),
       })));
-      setAnswered((ids) => [...ids, decision.decision_id]);
+      markAnswered(decision.decision_id);
     } catch (err) {
       if (!stillShown()) return;
       const changed = err instanceof ApiError && err.code === 'RUN_STATE_CONFLICT';
@@ -667,7 +674,7 @@ export function MobileWorkbench({
 
       {snapshot ? openDecisions.map((decision) => (
         <DecisionCard key={decision.decision_id} snapshot={snapshot} decision={decision} locale={locale} busy={busyAction || isArchived}
-          client={client} onAnswered={() => setAnswered((ids) => [...ids, decision.decision_id])}
+          client={client} onAnswered={() => markAnswered(decision.decision_id)}
           onDecide={(choice, note) => void submitDecision(decision, choice, note)} />
       )) : null}
 
