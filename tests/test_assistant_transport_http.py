@@ -466,6 +466,55 @@ class TestChatCompletionsHTTP(unittest.TestCase):
         self.assertNotIn(secret, str(raised.exception))
         self.assertNotIn(endpoint, str(raised.exception))
 
+    def test_anthropic_exceed_context_limit_is_typed_and_plain_400_is_not(self) -> None:
+        secret = "sk-ant-context-secret"
+        exceed_limit = MockResponse(
+            status=400,
+            body=json.dumps({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": (
+                        "input length and `max_tokens` exceed context limit: "
+                        f"175000 + 32000 > 200000, decrease input length or `max_tokens` and try again ({secret})"
+                    ),
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        plain_400 = MockResponse(
+            status=400,
+            body=json.dumps({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": f"max_tokens: Field required ({secret})",
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with MockChatCompletionsServer([exceed_limit, plain_400]) as server:
+            with self.assertRaises(ContextTooLongError) as raised:
+                chat_completions(
+                    base_url=server.base_url,
+                    api_key=secret,
+                    model="claude-sonnet-4-6",
+                    messages=[ChatMessage(role="user", content="Hi")],
+                )
+            self.assertEqual(raised.exception.reason, "The conversation exceeded the model's context window")
+            self.assertNotIn(secret, str(raised.exception))
+
+            with self.assertRaises(TransportError) as plain:
+                chat_completions(
+                    base_url=server.base_url,
+                    api_key=secret,
+                    model="claude-sonnet-4-6",
+                    messages=[ChatMessage(role="user", content="Hi")],
+                )
+            self.assertNotIsInstance(plain.exception, ContextTooLongError)
+            self.assertIn("400", str(plain.exception))
+            self.assertNotIn(secret, str(plain.exception))
+
 
 class _FakeHTTPSResponse:
     def __init__(self, *, status: int = 200, body: bytes = b"") -> None:

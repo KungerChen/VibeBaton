@@ -138,8 +138,12 @@ _CONTEXT_MARKERS = (
     "context length exceeded",
     "exceeds the context length",
     "maximum context length",
+    "context_window_exceeded",
     "context window exceeded",
     "exceeds the context window",
+    "exceed context limit",
+    "exceeds context limit",
+    "exceeds the context limit",
     "prompt is too long",
     "input is too long",
 )
