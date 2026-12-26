@@ -188,7 +188,7 @@ const inventory: InventoryItem[] = [
     to: 'Blueprint launch card (GuidedBrainstormStep with GuidedLaunchBar); no new control',
     keys: ['startRealRun'],
     check: () => {
-      expect(workbenchSource).toMatch(/\(shownStep === 'brainstorm' \|\| keepBusyBlueprint\) && lineup[\s\S]*hidden=\{shownStep !== 'brainstorm'\}[\s\S]*<GuidedBrainstormStep/);
+      expect(workbenchSource).toMatch(/\(shownStep === 'brainstorm' \|\| keepBlueprintInHistory\) && lineup[\s\S]*hidden=\{shownStep !== 'brainstorm'\}[\s\S]*<GuidedBrainstormStep/);
       expect(brainstormSource).toContain('<GuidedLaunchBar');
     },
   },
