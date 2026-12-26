@@ -156,6 +156,94 @@ describe('loading the matrix', () => {
     expect(container.textContent).not.toContain('Gate receipt: passed');
   });
 
+  test('switching evidence loader for the same run clears stale data while pending, ignores late responses, and never falls back on failure', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const fromSource = (name: string) => evidence({
+      run_id: 'run-42',
+      criteria: [criterion(1, `${name} criterion`, { state: 'files_only', files: [`${name}.ts`] })],
+      file_tasks: { [`${name}.ts`]: ['T1'] },
+    });
+
+    const loaderA = vi.fn(async () => fromSource('Alpha'));
+    const pendingB = deferred<RunEvidenceResponse>();
+    const loaderB = vi.fn(() => pendingB.promise);
+    const matrix = (loader: (runId: string) => Promise<RunEvidenceResponse>) =>
+      createElement(EvidenceMatrix, { runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', locale: 'en', loader });
+
+    const { container, render } = await mount(matrix(loaderA));
+    expect(container.textContent).toContain('Alpha.ts');
+
+    // Pending switch to a new source with the same runId must not retain old files or criteria.
+    await render(matrix(loaderB));
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.loading);
+    expect(container.textContent).not.toContain('Alpha.ts');
+    expect(container.textContent).not.toContain('Alpha criterion');
+
+    // Failure on the new source must show the error state and never fall back to the old source.
+    await act(async () => { pendingB.reject(new Error('offline')); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.failed);
+    expect(container.textContent).not.toContain('Alpha.ts');
+
+    // Late resolve and late reject from an earlier source cannot overwrite the current source.
+    const lateResolve = deferred<RunEvidenceResponse>();
+    const lateReject = deferred<RunEvidenceResponse>();
+    const current = deferred<RunEvidenceResponse>();
+    await render(matrix(vi.fn(() => lateResolve.promise)));
+    await render(matrix(vi.fn(() => lateReject.promise)));
+    await render(matrix(vi.fn(() => current.promise)));
+    await act(async () => { lateResolve.resolve(fromSource('Alpha')); });
+    await act(async () => { lateReject.reject(new Error('stale failure')); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.loading);
+    expect(container.textContent).not.toContain('Alpha.ts');
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.evidence.failed);
+
+    await act(async () => { current.resolve(fromSource('Beta')); });
+    expect(container.textContent).toContain('Beta.ts');
+    expect(container.textContent).not.toContain('Alpha.ts');
+  });
+
+  test('same-source refresh via binding confirmation keeps current evidence visible until updated', async () => {
+    let resolveRefresh!: (value: RunEvidenceResponse) => void;
+    const initial = evidence({
+      run_id: 'run-42',
+      criteria: [criterion(1, 'The import works.', {
+        state: 'files_only',
+        files: ['keep.ts'],
+        proposal: { gate_commands: [CHECK], source: 'model_proposed' },
+      })],
+    });
+    const loader = vi.fn<() => Promise<RunEvidenceResponse>>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    const onConfirmBinding = vi.fn(async () => {});
+    const view = await mountMatrix(createElement(EvidenceMatrix, {
+      runId: 'run-42', locale: 'en', loader, onConfirmBinding,
+    }));
+    expect(view.container.textContent).toContain('keep.ts');
+
+    await view.click(copy.confirmBinding);
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).toContain('keep.ts');
+
+    await act(async () => {
+      resolveRefresh(evidence({
+        run_id: 'run-42',
+        criteria: [criterion(1, 'The import works.', {
+          state: 'bound_not_run',
+          files: ['updated.ts'],
+          binding: { gate_commands: [CHECK], source: 'human_confirmed', confirmed: true, via: 'launch' },
+          missing_commands: [CHECK],
+        })],
+      }));
+    });
+    expect(view.container.textContent).toContain('updated.ts');
+  });
+
   test('Sign-Off shows the matrix through the evidence endpoint of the shown run', () => {
     expect(signOffSource).toContain('const receiptStatus = completedResult?.status ?? runStatus;');
     expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={receiptStatus} locale={locale} loader={evidenceLoader}');

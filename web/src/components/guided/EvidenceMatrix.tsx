@@ -349,8 +349,8 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
 }
 
 type LoadState =
-  | { runId: string; phase: 'ready'; evidence: RunEvidenceResponse }
-  | { runId: string; phase: 'error' };
+  | { runId: string; loader: EvidenceLoader; phase: 'ready'; evidence: RunEvidenceResponse }
+  | { runId: string; loader: EvidenceLoader; phase: 'error' };
 
 /**
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
@@ -375,25 +375,25 @@ export function EvidenceMatrix({ runId, runStatus, receiptRevision, locale, load
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  useLayoutEffect(() => { setState(null); }, [runId, runStatus, receiptRevision]);
+  useLayoutEffect(() => { setState(null); }, [loader, runId, runStatus, receiptRevision]);
   useEffect(() => {
     let active = true;
     loader(runId).then(
       (evidence) => {
         if (!active) return;
-        setState({ runId, phase: 'ready', evidence });
+        setState({ runId, loader, phase: 'ready', evidence });
         onEvidenceLoaded?.(evidence);
       },
       () => {
         if (!active) return;
-        setState({ runId, phase: 'error' });
+        setState({ runId, loader, phase: 'error' });
         onEvidenceError?.();
       },
     );
     return () => { active = false; };
   }, [loader, runId, runStatus, receiptRevision, attempt, onEvidenceLoaded, onEvidenceError]);
 
-  const current = state?.runId === runId ? state : null;
+  const current = state?.runId === runId && state.loader === loader ? state : null;
   return (
     <section className="evidence-matrix" id={id} aria-label={copy.title}>
       <h3 className="evidence-matrix__title">{copy.title}</h3>

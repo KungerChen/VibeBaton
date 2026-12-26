@@ -2038,6 +2038,49 @@ describe('code changes and line notes', () => {
     expect(html()).toContain(en.m3.signOff.outcome.fileCount(1));
   });
 
+  test.each(['pending', 'failure', 'success', 'late-resolve', 'late-reject'] as const)(
+    'switching evidence source for the same run does not leak previous source files (%s)', async (scenario) => {
+      const fromSource = (name: string): RunEvidenceResponse => ({
+        run_id: 'run-42',
+        rfc_available: true,
+        criteria: [{ index: 1, text: `${name} criterion`, state: 'files_only', result: null, receipts: [], files: [`${name}.ts`] }],
+        run_level_receipts: [],
+        file_tasks: { [`${name}.ts`]: ['T1'] },
+        summary: { criteria: 1, passed: 0, failed: 0, files_only: 1, not_linked: 0, receipts: 0 },
+      });
+      const first = deferred<RunEvidenceResponse>();
+      const second = deferred<RunEvidenceResponse>();
+      const loaderA = vi.fn(async () => (scenario === 'late-resolve' || scenario === 'late-reject' ? first.promise : fromSource('Alpha')));
+      const loaderB = vi.fn(async () => second.promise);
+      const show = (name: string, loader: () => Promise<RunEvidenceResponse>) => createElement(
+        GuidedSignOffPanel,
+        defaultProps({
+          evidenceLoader: loader,
+          summary: { ...summary, workspacePath: name, changedFiles: [`${name}-latest.ts`] },
+        }),
+      );
+
+      const { container, render } = await mountDom(show('Alpha', loaderA));
+      await render(show('Beta', loaderB));
+      if (scenario === 'failure') await act(async () => { second.reject(new Error('offline')); });
+      if (scenario === 'success' || scenario === 'late-resolve' || scenario === 'late-reject') {
+        await act(async () => { second.resolve(fromSource('Beta')); });
+      }
+      if (scenario === 'late-resolve') await act(async () => { first.resolve(fromSource('Alpha')); });
+      if (scenario === 'late-reject') await act(async () => { first.reject(new Error('stale')); });
+
+      const files = container.querySelectorAll('.guided-sign-off__files')[0]?.textContent ?? '';
+      expect(loaderA).toHaveBeenCalledTimes(1);
+      expect(loaderB).toHaveBeenCalledTimes(1);
+      expect(files).not.toContain('Alpha.ts');
+      expect(files).toContain('Beta-latest.ts');
+      expect(container.textContent).not.toContain('Alpha.ts');
+      expect(container.textContent).not.toContain('Alpha criterion');
+      if (scenario === 'success' || scenario === 'late-resolve' || scenario === 'late-reject') {
+        expect(container.textContent).toContain('Beta.ts');
+      }
+    });
+
   test('without a diff loader the files section is the plain list and no draft is read', async () => {
     const storage = draftStorage(TWO_NOTES);
     await mountWith({}, storage);
