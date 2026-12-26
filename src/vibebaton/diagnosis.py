@@ -1928,7 +1928,7 @@ def _last_outputs(
     for task in facts["failed_tasks"]:
         keys = [call["artifact_key"] for call in task["executions"] if _execution_call(call)]
         if keys and is_worktree_id(keys[-1]):
-            blob = _read_bounded(run_dir / "out" / f"{keys[-1]}.json")
+            blob = _read_bounded(run_dir / "out" / f"{keys[-1]}.json", tail=True)
             if blob and blob["text"].strip():
                 text = blob["text"].strip()[-limit:]
                 outputs[task["task_id"]] = scrubber(text) if scrubber is not None else text

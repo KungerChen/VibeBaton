@@ -47,6 +47,30 @@ class InterruptedInvocationTests(unittest.TestCase):
                   call(3, "M2", "other"), call(4, "M1"), call(5, "M2")]
         self.assertEqual([c["artifact_key"] for c in diagnosis._model_calls(events)], ["retry", "other"])
 
+    def test_last_outputs_reads_tail_of_oversized_failed_task_artifact(self) -> None:
+        run = FailedRun(self)
+        facts = failure_facts(run.store, run.run_id)
+        prefix = "PREFIX_START_MARKER\n"
+        middle = "\nMIDDLE_198KB_MARKER\n"
+        tail = "\nFINAL_TASK_FAILURE_MARKER"
+        payload = (
+            prefix
+            + ("P" * (ARTIFACT_MAX_BYTES - 2000))
+            + middle
+            + ("M" * 40_000)
+            + tail
+        )
+        self.assertGreater(len(payload.encode("utf-8")), ARTIFACT_MAX_BYTES)
+        (run.run_dir / "out" / "T1_exec_3.json").write_bytes(payload.encode("utf-8"))
+
+        outputs = diagnosis._last_outputs(run.run_dir, facts)
+
+        self.assertEqual(set(outputs), {"T1"})
+        self.assertIn("FINAL_TASK_FAILURE_MARKER", outputs["T1"])
+        self.assertNotIn("MIDDLE_198KB_MARKER", outputs["T1"])
+        self.assertNotIn("PREFIX_START_MARKER", outputs["T1"])
+        self.assertEqual(outputs["T1"], payload.strip()[-3000:])
+
 
 VERIFY = "python -m unittest tests.test_api"
 EXECUTOR = "critical_executor:gpt-6.2-sol@max"

@@ -8808,3 +8808,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`3c9bd817`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,198 passed / 0 failed / 7 skipped，耗时 **284.0s**，回执 `3c9bd817ebc6-b998feae357c`）。
   - 体量检查：单文件红线全部通过（`web_server.py` 净减 -2、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-195400-opt-wave21-diagnosis-unattended-sweep-closeout
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@acebf9fd`，代码提交 `90a56efc`..`92cd8238`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **失败任务诊断尾读修复（`90a56efc`）**：`diagnosis.py:_last_outputs` 读取失败任务输出文件时补齐 `tail=True`，修复 >200 KB 任务日志误读中段而非末尾失败输出的问题；补充 `tests/test_failure_diagnosis.py` 回归。
+  - **无人值守历史查询去 N+1（`92cd8238`）**：`unattended.py:project_history` 将写事务内的逐运行事件查询替换为单次 `JOIN`（经 `EXPLAIN QUERY PLAN` 验证命中 `idx_runs_repo_created` + `idx_events_run_kind`），将 `1 + N` 查询降至 `2` 次。
+  - **第 22 波全仓剩余模块收尾审计**：独立只读审计覆盖全部剩余 `src/vibebaton/*.py` 及 `web/src/components/inspector/`、`SignoffDiffViewer.tsx`，确认 0 项高/中危缺陷、安全隔离或性能瓶颈，遵循「不为制造成果而强行认定问题」原则自然收口。
+- **验证**：
+  - Python 双平台独立全量（`92cd8238`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，**5,200 passed / 0 failed / 7 skipped**，耗时 285.2s，回执 `92cd82383893-4dbe7a941990`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

@@ -126,21 +126,47 @@ def launch_snapshot(
     )
 
 
-def project_history(conn: sqlite3.Connection, repo: Path, exclude: str = "") -> dict[str, Run]:
+_HISTORY_EVENT_KINDS_SQL = (
+    "('run_created','failure_retried','role_invoked','role_completed','panel_member_completed',"
+    "'panel_synthesized','repair_round_voided','repair_heal_voided','milestone_fix_round_voided',"
+    "'unattended_abnormal')"
+)
+
+
+def project_history(conn: sqlite3.Connection, repo: Path, exclude: str | None = "") -> dict[str, Run]:
     """按运行读取项目历史，保留已归档和被取代的父运行。"""
-    runs = {}
-    for rid, parent, status, finished in conn.execute(
-        "SELECT id,parent_run_id,status,finished_at FROM runs WHERE repo_path=? AND id!=?",
-        (str(repo.resolve()), exclude),
+    repo_str = str(repo.resolve())
+    if exclude:
+        run_where, params = "repo_path=? AND id!=?", (repo_str, exclude)
+        join_where = "r.repo_path=? AND r.id!=?"
+    else:
+        run_where, params = "repo_path=?", (repo_str,)
+        join_where = "r.repo_path=?"
+    run_rows = conn.execute(
+        f"SELECT id,parent_run_id,status,finished_at FROM runs WHERE {run_where}",
+        params,
+    ).fetchall()
+    if not run_rows:
+        return {}
+    events_by_run: dict[str, list[dict[str, Any]]] = {}
+    for run_id, event_id, kind, payload_json in conn.execute(
+        "SELECT e.run_id,e.id,e.kind,e.payload_json FROM runs r "
+        "JOIN events e ON e.run_id=r.id "
+        f"WHERE {join_where} AND e.kind IN {_HISTORY_EVENT_KINDS_SQL} "
+        "ORDER BY e.run_id, e.id",
+        params,
     ):
-        events = [dict(row) for row in conn.execute(
-            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind IN "
-            "('run_created','failure_retried','role_invoked','role_completed','panel_member_completed',"
-            "'panel_synthesized','repair_round_voided','repair_heal_voided','milestone_fix_round_voided',"
-            "'unattended_abnormal') ORDER BY id", (rid,)
-        )]
-        abnormal = next((json.loads(e["payload_json"])["abnormal"] for e in reversed(events)
-                         if e["kind"] == "unattended_abnormal"), False)
+        events_by_run.setdefault(run_id, []).append(
+            {"id": event_id, "kind": kind, "payload_json": payload_json}
+        )
+    runs: dict[str, Run] = {}
+    for rid, parent, status, finished in run_rows:
+        events = events_by_run.get(rid, [])
+        abnormal = next(
+            (json.loads(e["payload_json"])["abnormal"] for e in reversed(events)
+             if e["kind"] == "unattended_abnormal"),
+            False,
+        )
         runs[rid] = Run(events, parent, status, finished, abnormal)
     return runs
 
