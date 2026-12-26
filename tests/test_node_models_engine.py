@@ -488,6 +488,46 @@ class CooldownHotSwitchTests(NodeModelEngineCase):
             ("bulk_worker", "codex_sub:gpt-5@high"),
         ])
 
+    async def test_wait_provider_cooldown_checks_wake_once_before_and_once_per_sleep(self) -> None:
+        self.use_plan()
+        events: list[str] = []
+        cooldowns = iter([0.5, 0.5, 0.0])
+
+        def wake_check() -> bool:
+            events.append("wake")
+            return False
+
+        async def fake_sleep(sec: float) -> None:
+            events.append("sleep")
+
+        with (
+            patch("vibebaton.engine.asyncio.sleep", side_effect=fake_sleep),
+            patch.object(self.store, "get_provider_cooldown", side_effect=lambda _p: next(cooldowns)),
+            patch.object(self.engine, "_check_dispatch_pause"),
+        ):
+            woke = await self.engine._wait_provider_cooldown(self.run_id, "claude_sub", 1.5, wake_check=wake_check)
+
+        self.assertFalse(woke)
+        self.assertEqual(events, ["wake", "sleep", "wake", "sleep", "wake", "sleep", "wake"])
+
+        # Immediate wake before first sleep does not sleep.
+        events.clear()
+        with patch("vibebaton.engine.asyncio.sleep", side_effect=fake_sleep):
+            woke_now = await self.engine._wait_provider_cooldown(
+                self.run_id, "claude_sub", 1.5, wake_check=lambda: events.append("wake") or True,
+            )
+        self.assertTrue(woke_now)
+        self.assertEqual(events, ["wake"])
+
+        # Non-positive remaining does not call wake_check or sleep.
+        events.clear()
+        with patch("vibebaton.engine.asyncio.sleep", side_effect=fake_sleep):
+            woke_zero = await self.engine._wait_provider_cooldown(
+                self.run_id, "claude_sub", 0.0, wake_check=lambda: events.append("wake") or True,
+            )
+        self.assertFalse(woke_zero)
+        self.assertEqual(events, [])
+
 
 if __name__ == "__main__":
     unittest.main()

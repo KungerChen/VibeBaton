@@ -510,8 +510,7 @@ class TestCliMcpExecutorWait(unittest.TestCase):
             self.store.update_run_status(self.run_id, RunStatus.WAITING_HUMAN, human_prompt="Decide")
             with self.assertRaises(ActiveRunError):
                 self._mcp_approve()
-            with self.assertRaises(ActiveRunError):
-                self._cli_resolve()
+            self.assertEqual(self._cli_resolve(), 1)
             self.assertEqual(self._status(), "WAITING_HUMAN")
         self.assertEqual(self.seen, [])
 

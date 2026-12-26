@@ -1,7 +1,7 @@
 import { formatRoute } from '../../lib/hashRoute';
 import { recoveryCopy, recoveryRoute } from './recoveryCopy';
 import './MobileWorkbench.css';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   isFinalizeAccepted, type BatonApiClient, type GateReceipt, type InboxItem, type MergeTargetInfo,
@@ -572,15 +572,18 @@ export function MobileWorkbench({
     }
   }
 
-  const outputTailLines = liveText
-    ? liveText.trimEnd().split(/\r?\n/).slice(-60).join('\n')
-    : '';
+  const outputTailLines = useMemo(
+    () => (liveText ? liveText.trimEnd().split(/\r?\n/).slice(-60).join('\n') : ''),
+    [liveText],
+  );
   // An event without a message or a known kind only reads "Event recorded"; it tells the reader nothing.
-  const emptySummary = formatLiveEventMessage('', '', locale).summary;
-  const recentEvents = (snapshot?.events ?? []).map((ev) => ({
-    id: ev.id,
-    summary: formatLiveEventMessage(String(ev.kind ?? ''), String(ev.message ?? ''), locale, ev.payload ?? ev.payload_json).summary,
-  })).filter(({ summary }) => summary !== emptySummary).slice(-8).reverse();
+  const recentEvents = useMemo(() => {
+    const emptySummary = formatLiveEventMessage('', '', locale).summary;
+    return (snapshot?.events ?? []).map((ev) => ({
+      id: ev.id,
+      summary: formatLiveEventMessage(String(ev.kind ?? ''), String(ev.message ?? ''), locale, ev.payload ?? ev.payload_json).summary,
+    })).filter(({ summary }) => summary !== emptySummary).slice(-8).reverse();
+  }, [snapshot?.events, locale]);
   const gates = receiptHistory(collectEvidenceGates(evidence === 'error' ? null : evidence), locale);
   const diffFiles = diff?.files ?? [];
   const titles = planTitles(diff?.milestones ?? []);

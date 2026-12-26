@@ -17,6 +17,7 @@ interface Layer {
   closing?: boolean;
 }
 const layers: Layer[] = [];
+let registerSeq = 0;
 let disconnect: (() => void) | undefined;
 let pressed: EventTarget | null = null;
 const press = (event: Event) => { pressed = event.target; };
@@ -42,8 +43,9 @@ function remove(layer: Layer) {
   if (!layers.length) disconnect?.();
   if (index !== layers.length || !layer.trigger) return;
   const { trigger, region } = layer;
+  const seq = registerSeq;
   queueMicrotask(() => {
-    if (layers.length > index) return;
+    if (registerSeq !== seq || layers.length > index) return;
     if (trigger.isConnected && !trigger.closest?.('[hidden],dialog:not([open]),[inert]')) {
       trigger.focus?.({ preventScroll: true });
     } else if (region?.isConnected) {
@@ -138,6 +140,7 @@ function register(id: string, kind: Kind, close: Close, trigger?: HTMLElement | 
   const above = layers.findIndex(item => kind === 'background' ? item.kind !== 'background'
     : exclusive && item.kind === 'assistant');
   layers.splice(above < 0 ? layers.length : above, 0, layer);
+  registerSeq += 1;
   if (!disconnect && typeof doc?.addEventListener === 'function') listen(doc);
   return layer;
 }

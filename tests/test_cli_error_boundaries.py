@@ -85,6 +85,19 @@ class TestCliErrorBoundaries(unittest.TestCase):
         self.assertIn("[error]", err)
         self.assertIn("Run is locked", err)
 
+    def test_resolve_waiting_human_approve_with_active_executor_returns_error_exit_1(self) -> None:
+        run_id = self._create_run(RunStatus.WAITING_HUMAN)
+        token = self.store.claim_run_execution(run_id)
+        self.addCleanup(self.store.release_run_execution, run_id, token)
+
+        with patch.object(mcp_server, "_EXECUTOR_EXIT_WAIT_SEC", 0.05):
+            code, out, err = self._run_cli(
+                "resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", "approve",
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error]", err)
+
     def test_status_missing_explicit_run_id_returns_error_exit_1(self) -> None:
         for extra in ((), ("--json",)):
             with self.subTest(extra=extra):

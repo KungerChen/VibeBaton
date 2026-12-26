@@ -394,3 +394,28 @@ sys.stderr.flush()
             self.assertIn("TAIL_FAILURE_SUMMARY", log_text)
             self.assertIn("HEAD_STDERR", log_text)
             self.assertIn(f"VB-REGRESSION {digest}", log_text)
+
+    def test_read_gate_live_log_strips_leading_utf8_continuation_bytes(self) -> None:
+        max_bytes = 100
+        raw = b"a" * (max_bytes - 1) + "测试输出\n".encode("utf-8") * 20
+        self.assertGreater(len(raw), max_bytes)
+        self.assertTrue(0x80 <= raw[len(raw) - max_bytes] <= 0xBF)
+        orig_decode = gates._decode_process_output
+
+        def win_gbk_decode(data: bytes) -> str:
+            with (
+                patch.object(gates.sys, "platform", "win32"),
+                patch.object(gates.locale, "getencoding", return_value="gbk"),
+            ):
+                return orig_decode(data)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "live.log"
+            log.write_bytes(raw)
+            with patch.object(gates, "_decode_process_output", side_effect=win_gbk_decode):
+                result = gates.read_gate_live_log(log, max_bytes=max_bytes)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["size"], len(raw))
+        self.assertIn("测试输出\n", result["text"])
+        self.assertTrue(result["text"].endswith("测试输出\n"))
+        self.assertNotIn("\ufffd", result["text"])

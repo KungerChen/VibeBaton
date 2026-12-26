@@ -522,6 +522,49 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     expect(noCursor.findAttr('data-briefing-mark-all', 'true')).toHaveLength(0);
   });
 
+  test('openDecisionInbox("briefing") from closed state focuses and scrolls briefing section instead of first item', async () => {
+    const scrollIntoView = vi.fn();
+    const mounted = await mountInbox(createElement(DecisionInbox, {
+      items: FIVE_ITEMS.slice(0, 2),
+      locale: 'en',
+      onOpen: vi.fn(),
+      briefing: {
+        attention: true,
+        data: { window: 20, cursor: { event_id: 1, at: 1764460800 }, has_attention: true, runs: [] },
+      },
+    }));
+    const origCreateElement = mounted.doc.createElement.bind(mounted.doc);
+    mounted.doc.createElement = ((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag.toLowerCase() === 'section') {
+        Object.assign(el, { scrollIntoView });
+      }
+      return el;
+    }) as typeof mounted.doc.createElement;
+    const rows = () => mounted.body.querySelectorAll('[data-inbox-run]');
+    Object.assign(mounted.doc, { getElementById: (id: string) => {
+      const panel = mounted.body.find('DIV', (node) => node.getAttribute('id') === id);
+      return panel ? Object.assign(panel, { querySelector: () => rows()[0] ?? null }) : null;
+    } });
+
+    await act(async () => { openDecisionInbox('briefing'); });
+
+    const briefingSection = mounted.body.find('SECTION', (node) => node.getAttribute('data-briefing-section') === 'true');
+    assert(briefingSection, 'Expected briefing section to be mounted');
+    expect(mounted.doc.activeElement).toBe(briefingSection);
+    expect(mounted.doc.activeElement).not.toBe(rows()[0]);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+
+    // Calling openDecisionInbox('briefing') while already open also scrolls and focuses the briefing section directly.
+    rows()[0].focus();
+    expect(mounted.doc.activeElement).toBe(rows()[0]);
+    scrollIntoView.mockClear();
+
+    await act(async () => { openDecisionInbox('briefing'); });
+    expect(mounted.doc.activeElement).toBe(briefingSection);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
   test('source-scan guard: DecisionInbox and BriefingRunBlock stay free of run mutations and Term imports', () => {
     for (const src of [decisionInboxSource, briefingRunBlockSource]) {
       expect(src).not.toMatch(/finalizeRun|rollbackRun|startRun|pauseRun|resumeRun|fetch\(/);

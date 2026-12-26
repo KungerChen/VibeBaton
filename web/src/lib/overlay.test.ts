@@ -218,3 +218,27 @@ test('路由切换关闭子层与互斥层，查询参数变化不关闭', () =>
   expect(report).toHaveBeenCalledOnce();
   expect(hasActiveOverlay()).toBe(false);
 });
+
+test('新互斥浮层替换带子层的互斥浮层时，被关闭的子层不回焦原触发器', async () => {
+  const { doc } = setup();
+  const childTrigger = doc.createElement('button');
+  doc.body.appendChild(childTrigger);
+  childTrigger.focus();
+  const focusSpy = vi.spyOn(childTrigger, 'focus');
+
+  const firstExclusive = vi.fn();
+  const child = vi.fn();
+  const nextExclusive = vi.fn();
+
+  openExclusiveOverlay('first', firstExclusive);
+  openChildOverlay('child', child);
+  doc.body.focus();
+
+  expect(openExclusiveOverlay('next', nextExclusive)).toBe(true);
+  expect(child).toHaveBeenCalledOnce();
+  expect(firstExclusive).toHaveBeenCalledOnce();
+
+  await Promise.resolve();
+  expect(focusSpy).not.toHaveBeenCalled();
+  expect(doc.activeElement).toBe(doc.body);
+});

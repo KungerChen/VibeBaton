@@ -488,7 +488,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     # Resolving a review-separation wait with a generic decision would bypass the explicit choice.
     stuck = len(waiting) == 1 and waiting[0][2]
     if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
-        _await_executor_exit(store, args.run_id)
+        try:
+            _await_executor_exit(store, args.run_id)
+        except ActiveRunError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
     if args.decision == "approve" and run:
         issue = workflow_recommend.rescan_open_auth_decision(store, args.run_id, repo, loader.current, args.decision_id)
         if issue is not None:

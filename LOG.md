@@ -8748,3 +8748,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`7d6ad98a`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,429/4,429 用例通过。
   - Python 双平台独立全量（`7d6ad98a`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,166 passed / 0 failed / 7 skipped，回执 `7d6ad98a19a5-551d626e5e86`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-190900-opt-wave17-gates-cli-eng-context-overlay-perf
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@83764816`，代码提交 `d11f804a`..`ae7de89a`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **门禁日志、CLI 与引擎冷却优化（`d11f804a`、`ae7de89a`）**：`gates.py:read_gate_live_log` 截断尾部时剥离最多 3 字节前导 UTF-8 续字节，避免 Windows 回退 GBK 导致整段乱码；`cli.py:cmd_resolve` 捕获 `_await_executor_exit` 的 `ActiveRunError` 优雅返回退出码 1（保留精确路径审批的 `ValueError` 契约）；`engine.py:_wait_provider_cooldown` 将首次 `wake_check()` 移出循环外消除背靠背双倍事件扫描（`engine.py` 净增 0 行）。
+  - **`ContextDrawer` 跨运行竞态修复（`e195facb`）**：`usePolicyApply` 与 `useDrawerApprovalPolicy` 按 `runId` 隔离 `busy`/`savingRunId` 与 `await` 后状态写回，防止切换运行后旧保存回包覆盖新草稿或抢焦。
+  - **晨报聚焦与浮层栈焦点修复（`5dcc5749`）**：`DecisionInbox.tsx` 用 `pendingSectionRef` 延迟到弹窗挂载后滚动聚焦晨报；`overlay.ts` 引入单调 `registerSeq` 防止被替换的独占浮层子层在微任务中误抢回焦点。
+  - **前端渲染与定时器优化（`d06ebe87`、`4804b306`）**：`CommandPalette.tsx` 记忆化 `paletteMatches` 避免方向键/悬停重跑双语术语全文检索；`Toaster.tsx` 卸载清理 `rest` 定时器并跳过无吐司时的全局 `pointermove` 查询与 `mouseout` 派发；`MobileWorkbench.tsx` 记忆化 60 行日志尾部切分与近期事件格式化。
+- **验证**：
+  - 前端全量（`4804b306`，后续 `ae7de89a` 仅改 `cli.py`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,437/4,437 用例通过。
+  - Python 双平台独立全量（`ae7de89a`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，5,169 passed / 0 failed / 7 skipped，回执 `ae7de89a6519-81699711527f`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

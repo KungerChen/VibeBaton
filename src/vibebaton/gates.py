@@ -337,6 +337,12 @@ def read_gate_live_log(
     footer = _LIVE_LOG_FOOTER.search(tail)
     if footer:
         tail = tail[: footer.start()]
+    if size > max_bytes:
+        drop = 0
+        while drop < 3 and drop < len(tail) and 0x80 <= tail[drop] <= 0xBF:
+            drop += 1
+        if drop:
+            tail = tail[drop:]
     return {
         "text": _decode_process_output(tail),
         "size": size,

@@ -104,27 +104,49 @@ export default function Toaster({ toasts, onDismiss }: ToastHostProps) {
       setFocused(false);
     };
     let rest: ReturnType<typeof setTimeout> | undefined;
+    let wasInside = false;
+    let wasOnNode = false;
     const point = (event: PointerEvent) => {
+      const items = node.querySelectorAll('li');
+      if (!items.length) {
+        if (!wasInside) return;
+        wasInside = false;
+        wasOnNode = false;
+        clearTimeout(rest);
+        setHovered(false);
+        if (!node.contains(event.target as Node)) {
+          node.querySelector('ol')?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+        }
+        return;
+      }
       // 成功提示不接鼠标，免得挡住下面的控件，所以按位置判断是不是指着它们。
-      const boxes = [...node.querySelectorAll('li')].map((item) => item.getBoundingClientRect());
+      const boxes = [...items].map((item) => item.getBoundingClientRect());
       const within = (at: number, from: 'left' | 'top', to: 'right' | 'bottom') =>
         at >= Math.min(...boxes.map((box) => box[from])) && at <= Math.max(...boxes.map((box) => box[to]));
       const inside = within(event.clientX, 'left', 'right') && within(event.clientY, 'top', 'bottom');
+      const onNode = node.contains(event.target as Node);
+      const prevInside = wasInside;
+      const prevOnNode = wasOnNode;
+      wasInside = inside || onNode;
+      wasOnNode = onNode;
       if (inside && event.type === 'pointerdown') pressedAbove();
       clearTimeout(rest);
       if (!inside || event.pointerType !== 'mouse') setHovered(false);
       // 后面有接鼠标的提示时，sonner 一碰就展开，要马上跟上，不然来回闪。
-      else if (node.contains(event.target as Node)) setHovered(true);
+      else if (onNode) setHovered(true);
       // 停稳才展开。路过，或者停在被盖住的控件上正要点它，都不算。
       else if (!(event.target as Element).closest('a, button, input, select, textarea, label, summary, [role=option]')) rest = setTimeout(setHovered, 80, true);
       // 指着的那条被移走时没有 mouseleave，sonner 会一直当作悬停。指针落到别处时补一次。
-      if (node.contains(event.target as Node)) return;
-      node.querySelector('ol')?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+      if (!onNode && ((prevInside && !inside) || prevOnNode)) {
+        node.querySelector('ol')?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+      }
     };
     // 从提示上直接移出窗口时，后面没有别的移动。
     const exit = (event: PointerEvent) => {
       if (event.relatedTarget) return;
       clearTimeout(rest);
+      wasInside = false;
+      wasOnNode = false;
       setHovered(false);
     };
     node.addEventListener('focusin', enter);
@@ -133,6 +155,7 @@ export default function Toaster({ toasts, onDismiss }: ToastHostProps) {
     document.addEventListener('pointerdown', point);
     document.addEventListener('pointerout', exit);
     return () => {
+      clearTimeout(rest);
       node.removeEventListener('focusin', enter);
       node.removeEventListener('focusout', leave);
       document.removeEventListener('pointermove', point);
