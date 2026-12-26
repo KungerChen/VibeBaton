@@ -159,13 +159,55 @@ def _extract_output(data: Mapping[str, object]) -> tuple[str, str, list[dict[str
     return "".join(text_parts), "\n\n".join(thinking_parts), calls
 
 
+def _error_detail(error: object) -> str:
+    if isinstance(error, Mapping):
+        return " ".join(value for value in error.values() if isinstance(value, str))
+    if isinstance(error, str):
+        return error
+    return ""
+
+
+def _raise_if_response_failed(data: Mapping[str, object], *, force: bool = False) -> None:
+    from .assistant_transport import _raise_model_error
+
+    error = data.get("error")
+    status = data.get("status")
+    if not force and not error and status != "failed":
+        return
+    _raise_model_error(_error_detail(error), "The model returned an error")
+
+
+def _responses_finish_reason(
+    data: Mapping[str, object] | None,
+    *,
+    has_tool_calls: bool,
+    incomplete: bool = False,
+) -> str | None:
+    if has_tool_calls:
+        return "tool_calls"
+    status = data.get("status") if isinstance(data, Mapping) else None
+    if incomplete or status == "incomplete":
+        details = data.get("incomplete_details") if isinstance(data, Mapping) else None
+        reason = details.get("reason") if isinstance(details, Mapping) else None
+        if reason == "max_output_tokens":
+            return "length"
+        if isinstance(reason, str) and reason:
+            return reason
+        return "incomplete"
+    if status == "completed":
+        return "stop"
+    return None
+
+
 def parse_responses_completion_for_http(body: bytes, *, review: bool = False) -> tuple[str, int, int, int, bool]:
     """Decode a Responses API JSON body for ``http_provider``."""
     data = json.loads(body)
     if not isinstance(data, Mapping):
         raise ValueError("Responses API response must be a JSON object.")
+    if data.get("error") or data.get("status") == "failed":
+        raise ValueError("Responses API did not complete successfully.")
     if review:
-        if data.get("error") or data.get("status") not in (None, "completed"):
+        if data.get("status") not in (None, "completed"):
             raise ValueError("Responses API did not complete successfully.")
         items = data.get("output", [])
         if not isinstance(items, list) or any(
@@ -212,10 +254,11 @@ def read_responses_completion(response: object, cancel_token: CancelToken | None
     if len(raw) > _MAX_RESPONSE_BYTES:
         raise TransportError("Responses API response exceeded the size limit")
     data = _decode_response(raw)
+    _raise_if_response_failed(data)
     text, thinking, raw_calls = _extract_output(data)
     tool_calls = [ToolCall(id=c["id"], name=c["name"], arguments=c["arguments"]) for c in raw_calls]
     usage = _assistant_usage(data.get("usage"))
-    finish_reason = "tool_calls" if tool_calls else ("stop" if data.get("status") == "completed" else None)
+    finish_reason = _responses_finish_reason(data, has_tool_calls=bool(tool_calls))
     return TransportResult(
         text=text,
         thinking=thinking,
@@ -247,6 +290,7 @@ def read_responses_stream(
         ToolCall,
         TransportResult,
         _decode_response,
+        _raise_model_error,
     )
 
     parts: list[str] = []
@@ -310,9 +354,18 @@ def read_responses_stream(
             args = chunk.get("arguments")
             if item_id and isinstance(args, str) and item_id in calls_by_id and not calls_by_id[item_id].arguments:
                 calls_by_id[item_id].arguments.append(args)
+        elif event_type == "error":
+            _raise_model_error(_error_detail(chunk), "The model returned an error")
+        elif event_type == "response.failed":
+            resp_obj = chunk.get("response")
+            if isinstance(resp_obj, Mapping):
+                _raise_if_response_failed(resp_obj, force=True)
+            else:
+                _raise_model_error(_error_detail(chunk), "The model returned an error")
         elif event_type in ("response.completed", "response.incomplete"):
             resp_obj = chunk.get("response")
             if isinstance(resp_obj, Mapping):
+                _raise_if_response_failed(resp_obj)
                 usage = _assistant_usage(resp_obj.get("usage"))
                 billed_cost = _billed_cost(resp_obj.get("usage"))
                 if not parts or not calls_by_id:
@@ -330,7 +383,11 @@ def read_responses_stream(
                             calls_by_id[rc["id"]] = _ResponsesCallFragments(
                                 id=rc["id"], name=rc["name"], arguments=[rc["arguments"]],
                             )
-                finish_reason = "tool_calls" if calls_by_id else "stop"
+                finish_reason = _responses_finish_reason(
+                    resp_obj, has_tool_calls=bool(calls_by_id), incomplete=(event_type == "response.incomplete"),
+                )
+            elif event_type == "response.incomplete":
+                finish_reason = "tool_calls" if calls_by_id else "incomplete"
             break
 
     cancelled = cancel_token is not None and cancel_token.cancelled
