@@ -197,6 +197,13 @@ export function RfcStep({
     dispatchFormat({ type: 'editorChanged', text: rfc.markdown });
   }, [formatWorkspaceId, rfc.markdown]);
 
+  // A late clipboard denial must not reveal another draft or a prompt with stale commands.
+  const promptHints = JSON.stringify(hints ?? []);
+  useLayoutEffect(() => {
+    copyRequest.current += 1;
+    setClipboardFallback(null);
+  }, [formatWorkspaceId, rfc.markdown, locale, promptHints]);
+
   // A delayed file read belongs only to the editable draft it was dropped on.
   useLayoutEffect(() => () => { dropRequest.current += 1; }, [formatWorkspaceId, rfc.markdown, readOnly, entryMode, hidden]);
 
@@ -289,8 +296,6 @@ export function RfcStep({
     setDropProblem(null);
     setDropSkipped(false);
     setActionNote(null);
-    copyRequest.current += 1;
-    setClipboardFallback(null);
     onChange(next);
   }
 

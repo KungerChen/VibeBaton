@@ -449,6 +449,33 @@ describe('draft actions while editing', () => {
     expect(Boolean(findTextarea(container, 'rfc-step__fallback-text'))).toBe(false);
   });
 
+  test.each(['draft', 'workspace', 'language', 'hints', 'same hints'])('a rejected copy follows its original prompt (%s)', async mode => {
+    const deny: (() => void)[] = [];
+    const writeText = vi.fn(() => new Promise<void>((_, reject) => { deny.push(() => reject(new Error('denied'))); }));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const hints = [{ command: 'npm test', source: 'package.json' }];
+    const initial = { initial: PARTIAL_DRAFT, readiness: readiness(false), workspaceId: 'one', hints };
+    const { container, rerender } = await mountStep(initial);
+    const copy = () => click(findButton(container, ACTIONS.copyFormattingPrompt));
+    const fallback = () => findTextarea(container, 'rfc-step__fallback-text');
+    const next: HarnessProps = { ...initial, hints: structuredClone(hints) };
+    if (mode === 'draft') next.initial = 'A new RFC';
+    if (mode === 'workspace') next.workspaceId = 'two';
+    if (mode === 'language') next.locale = 'zh';
+    if (mode === 'hints') next.hints = null;
+    await copy();
+    await act(async () => deny[0]());
+    expect(fallback()).toBeDefined();
+    await rerender(next);
+    expect(Boolean(fallback())).toBe(mode === 'same hints');
+    await rerender(initial);
+    await copy();
+    await rerender(next);
+    await act(async () => deny[1]());
+    expect(Boolean(fallback())).toBe(mode === 'same hints');
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
   test('no draft action performs a network or model call', async () => {
     const fetch = vi.fn();
     const writeText = vi.fn(async (_text: string) => {});
