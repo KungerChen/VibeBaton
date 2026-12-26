@@ -767,6 +767,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const rfcId = useId();
   const hintId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputEdits = useRef(0);
   const transcriptRef = useRef<HTMLOListElement>(null);
   const [messages, setMessages] = useState<BrainstormMessage[]>([]);
   const [respondingModels, setRespondingModels] = useState<(string | null)[]>([]);
@@ -1518,7 +1519,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   async function sendText(text: string) {
     if (!text || busy || pendingLaunch || !sessionReady || modelsLoading) return;
     setTyping(null);
-    setInput('');
+    // A retry or suggested answer may send something other than the current draft.
+    const edits = inputEdits.current;
+    if (input.trim() === text) setInput('');
     setFailedText(null);
     setPendingText(text);
     const ok = await run('send', async () => {
@@ -1527,8 +1530,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     });
     setPendingText(null);
     if (!ok) {
-      // Keep what they wrote: back into the box (unless they started typing again) and retryable.
-      setInput((current) => (current.trim() ? current : text));
+      // Clearing the box while waiting is an edit too.
+      if (edits === inputEdits.current) setInput((current) => current || input || text);
       setFailedText(text);
     }
   }
@@ -1882,6 +1885,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 onChange={(event) => {
                   if (workspaceSwitchPending) return;
                   const value = event.target.value;
+                  inputEdits.current++;
                   setInput(value);
                   if (sessionReady) guidedSession.save({ brainstorm: { guided_input: value } });
                 }}

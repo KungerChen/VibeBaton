@@ -619,6 +619,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each(['retry', 'option'])('%s sends only its own text and keeps the latest draft', async (action) => {
+  const api = fakeApi([turnResult('First reply', false)]);
+  if (action === 'retry') api.brainstormChat.mockRejectedValueOnce(new Error('offline'));
+  const lane = await mount(blankSession(), { api });
+  const edit = (value: string) => lane.call('guided-brainstorm__input', 'onChange', { target: { value } });
+  const input = () => reactProps(lane.byClass('guided-brainstorm__input')).value;
+  await lane.say('Build it');
+  await edit('My next message');
+  let finish!: () => void;
+  api.brainstormChat.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => action === 'retry' ? resolve(turnResult('Done', false)) : reject(new Error('offline'));
+  }));
+  await lane.call('guided-brainstorm__' + action, 'onClick');
+  expect(input()).toBe('My next message');
+  const messages = [{ role: 'user', content: 'Build it' }];
+  if (action === 'option') messages.push({ role: 'assistant', content: 'First reply' }, { role: 'user', content: 'Me' });
+  expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({ messages }));
+  const latest = action === 'retry' ? 'Revised draft' : '';
+  await edit(latest);
+  await act(async () => finish());
+  await lane.settle();
+  expect(input()).toBe(latest);
+  await lane.remount();
+  expect(input()).toBe(latest);
+});
+
 test('mounted step preserves, restores, launches once, and replans with failure context', async () => {
   const recommendation = { mode: 'overnight' as const, preset: null, size: 'medium' as const,
     lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' as const }, reason_code: 'medium_relay',
