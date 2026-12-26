@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
@@ -140,9 +141,14 @@ class UnattendedLaunchTests(unittest.TestCase):
             self.assertTrue(store.has_run_executor(rid))
             self.assertEqual(store.get_run(rid)["status"], "PAUSED")
 
+            worker = self.enterContext(ThreadPoolExecutor(max_workers=1))
+            claims = []
+
             def takeover(path: Path, config: Path, run_id: str) -> int:
                 self.assertEqual(run_id, rid)
-                store.release_run_execution(rid, store.claim_run_execution(rid))
+                self.assertFalse(store.has_run_executor(rid))
+                # Popen returns the PID without waiting for the child's write transaction.
+                claims.append(worker.submit(store.claim_run_execution, rid))
                 return 43
 
             spawn.side_effect = takeover
@@ -150,4 +156,11 @@ class UnattendedLaunchTests(unittest.TestCase):
                 clock.sleep.side_effect = lambda _: store.release_run_execution(rid, owner)
                 result = server.dispatch_tool("baton_control", resume)
             self.assertEqual(result, {"run_id": rid, "status": "RESUMED", "daemon_pid": 43})
+            claim, = claims
+            next_owner = claim.result(timeout=10)
+            try:
+                self.assertNotEqual(next_owner, owner)
+                self.assertTrue(store.has_run_executor(rid))
+            finally:
+                store.release_run_execution(rid, next_owner)
             self.assertFalse(store.has_run_executor(rid))
