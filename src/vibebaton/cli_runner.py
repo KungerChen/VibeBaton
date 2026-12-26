@@ -27,8 +27,9 @@ from vibebaton import RESOURCE_ROOT
 from . import live_output, pricing, quota_parser
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .cli_output import (  # output parsing moved out; names re-exported for existing importers
-    ParsedCLIOutput, _DSH_USAGE_KEYS, _encode_stdin_prompt, _event_error_excerpt, _json_object, _plain_diagnostics,
-    _parse_opencode_output, _rate_limit_haystack, parse_cli_output_and_usage, unique_transport_object,
+    ParsedCLIOutput, _DSH_USAGE_KEYS, _cli_failure_diagnostics, _encode_stdin_prompt, _event_error_excerpt,
+    _json_object, _plain_diagnostics, _parse_opencode_output, _rate_limit_haystack,
+    parse_cli_output_and_usage, unique_transport_object,
 )
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
@@ -1008,6 +1009,7 @@ async def run_provider_cli(
     quota_summary = ""
     reliable_reset = False
     plain = ""
+    auth_text = None
     classify_failure = exit_code != 0 or ((review_startup or meter_cli) and bool(parsed.error))
     if timed_out:
         status = "timeout"
@@ -1020,7 +1022,10 @@ async def run_provider_cli(
             haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
             quota_text = "\n".join(filter(None, (stderr_text, parsed.error, quota_text)))
         else:
-            haystack = _rate_limit_haystack(stdout_text, stderr_text, meter_cli=meter_cli)
+            haystack, service_errors = _cli_failure_diagnostics(stdout_text, stderr_text, meter_cli=meter_cli)
+            if meter_cli:
+                # Capture only the real stderr tail before copying the raw parsed error into it for display.
+                auth_text = "\n".join(filter(None, (stderr_text[-4096:], service_errors)))
             # Parsing the raw stream a second time could turn a tool echo into a billing block.
             quota_text = haystack if meter_cli else stdout_text
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
@@ -1056,9 +1061,7 @@ async def run_provider_cli(
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
     if classify_failure and status == "error" and provider.auth_error_regex:
-        if meter_cli and not review_startup:
-            auth_text = haystack
-        else:
+        if auth_text is None:
             auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:])))
         if re.search(provider.auth_error_regex, auth_text, flags):
             status = "auth_failed"

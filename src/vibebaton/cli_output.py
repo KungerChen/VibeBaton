@@ -966,13 +966,14 @@ def _metered_error_excerpt(event: _JSONEvent) -> str:
     return "\n".join(dict.fromkeys(filter(None, (excerpt, *details))))
 
 
-def _rate_limit_haystack(stdout_text: str, stderr_text: str, *, meter_cli: bool = False) -> str:
-    """Filter benign JSONL stream events from rate-limit matching while preserving errors and plain text."""
+def _cli_failure_diagnostics(stdout_text: str, stderr_text: str, *, meter_cli: bool) -> tuple[str, str]:
+    """Quota detection accepts plain text. Only explicit failure records can signal a login error on stdout."""
     pieces: list[str] = []
+    errors: list[str] = []
     if stderr_text:
         pieces.append(stderr_text)
     if not stdout_text:
-        return "\n".join(pieces)
+        return stderr_text, ""
 
     doc = _json_object(stdout_text)
     lines = [stdout_text] if doc is not None else stdout_text.splitlines()
@@ -993,6 +994,12 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str, *, meter_cli: bool 
         err = _metered_error_excerpt(event) if meter_cli else _event_error_excerpt(event)
         if err:
             pieces.append(err)
+            body = event.get("result") if event.get("event") == "result" else event
+            if meter_cli and (event.get("type") or isinstance(body, dict) and (
+                body.get("error") or body.get("errors") or body.get("is_error") is True
+                or str(body.get("status", "")).casefold() in ("failed", "error", "401")
+            )):
+                errors.append(err)
         elif (
             not meter_cli and event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
             and event.get("event") not in _KNOWN_AGY_EVENTS
@@ -1000,4 +1007,8 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str, *, meter_cli: bool 
                 k in event for k in ("response", "error", "denied_actions"))))
         ):
             pieces.append(line)
-    return "\n".join(pieces)
+    return "\n".join(pieces), "\n".join(errors)
+
+
+def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
+    return _cli_failure_diagnostics(stdout_text, stderr_text, meter_cli=False)[0]

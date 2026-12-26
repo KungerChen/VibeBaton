@@ -45,6 +45,7 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
         stderr: str = "",
         exit_code: int = 1,
         provider: ProviderConfig | None = None,
+        meter_cli: bool = False,
     ) -> CLIResult:
         script = (
             "import sys\n"
@@ -59,6 +60,7 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
             workdir=self.root,
             prompt_file=self.root / "prompt.md",
             output_file=self.root / "result.json",
+            meter_cli=meter_cli,
         )
 
     async def test_authentication_messages_on_stderr(self) -> None:
@@ -83,10 +85,15 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
         for stdout in (
             "Error: 401 Unauthorized",
             json.dumps({"status": "ERROR", "response": "401 Unauthorized", "error": "Review failed"}),
+            json.dumps({"message": "401 Unauthorized"}),
+            json.dumps({"error": None, "is_error": False, "message": "401 Unauthorized"}),
+            json.dumps({"event": "result", "result": {"status": "IN_PROGRESS", "message": "401 Unauthorized"}}),
+            '401 Unauthorized\n{"type":"error","error":"Review failed"}',
         ):
-            with self.subTest(stdout=stdout):
-                result = await self._run_cli(stdout=stdout, stderr="Review command failed")
-                self.assertEqual((result.status, result.exit_code), ("error", 1))
+            for meter_cli in (False, True):
+                with self.subTest(stdout=stdout, meter_cli=meter_cli):
+                    result = await self._run_cli(stdout=stdout, stderr="Review command failed", meter_cli=meter_cli)
+                    self.assertEqual((result.status, result.exit_code), ("error", 1))
 
     async def test_successful_exit_with_authentication_text_stays_ok(self) -> None:
         result = await self._run_cli(stdout="Review complete", stderr="Not logged in", exit_code=0)
@@ -97,6 +104,12 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
         result = await self._run_cli(stdout=stdout, exit_code=0)
         self.assertEqual((result.status, result.exit_code), ("error", 0))
 
+    async def test_metered_login_does_not_rescan_displayed_error_metadata(self) -> None:
+        stdout = json.dumps({"status": "ERROR", "error": {"message": "Bad request", "request_id": "req-401"}})
+        result = await self._run_cli(stdout=stdout, exit_code=0, meter_cli=True)
+        self.assertEqual((result.status, result.exit_code), ("error", 0))
+        self.assertIn("req-401", result.stderr)
+
     async def test_rate_limit_takes_priority_over_authentication_failure(self) -> None:
         result = await self._run_cli(stderr="Not logged in\nRate limit reached. Retry after 3 seconds.")
         self.assertEqual((result.status, result.retry_after_sec), ("rate_limited", 3.0))
@@ -104,9 +117,11 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_stderr_tail_counts_decoded_characters_before_adding_parsed_error(self) -> None:
         at_boundary = "Not logged in\né".ljust(4096, "x")
         stdout = json.dumps({"status": "ERROR", "error": "Review failed"})
-        inside = await self._run_cli(stdout=stdout, stderr=at_boundary)
-        outside = await self._run_cli(stdout=stdout, stderr=at_boundary + "x")
-        self.assertEqual((inside.status, outside.status), ("auth_failed", "error"))
+        for meter_cli in (False, True):
+            with self.subTest(meter_cli=meter_cli):
+                inside = await self._run_cli(stdout=stdout, stderr=at_boundary, meter_cli=meter_cli)
+                outside = await self._run_cli(stdout=stdout, stderr=at_boundary + "x", meter_cli=meter_cli)
+                self.assertEqual((inside.status, outside.status), ("auth_failed", "error"))
 
     async def test_loads_a_case_insensitive_override_only_for_its_provider(self) -> None:
         providers = self._load_providers("""
