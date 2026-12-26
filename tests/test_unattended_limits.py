@@ -17,7 +17,7 @@ from vibebaton.config import ProviderConfig, parse_config_dict
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_limit_state
 from vibebaton.schemas import RunStatus
-from vibebaton.unattended import launch_snapshot
+from vibebaton.unattended import launch_snapshot, project_history
 from vibebaton.unattended_limits import (
     Coverage, Limit, Run, Sample, Usage, chain_usage, is_first_run, lineage_usage, recommend, recommend_limit,
 )
@@ -499,3 +499,84 @@ class RecommendationTests(unittest.TestCase):
         samples = [Sample(1, f"r{i:02}", value) for i, value in enumerate(values)]
         for order in (samples, samples[::-1], samples[::2] + samples[1::2]):
             self.assertEqual(recommend_limit(order, 80), Limit(108, 180))
+
+
+class ProjectHistoryTests(unittest.TestCase):
+    def test_project_history_uses_join_query_and_preserves_exclude_and_order(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        other_repo = root / "other_repo"
+        empty_repo = root / "empty_repo"
+        for d in (repo, other_repo, empty_repo):
+            d.mkdir()
+        rfc = root / "rfc.md"
+        rfc.write_text("# Test", encoding="utf-8")
+        store = StateStore(root / "state.sqlite")
+
+        run_ids = [f"run-{i:02d}" for i in range(12)]
+        for i, rid in enumerate(run_ids):
+            store.create_run(repo, rfc, run_id=rid)
+            if i > 0:
+                store.log_event(rid, "role_invoked", payload={"call_id": f"c{i}", "seq": 1})
+                store.log_event(rid, "quota_rate_limited", payload={"ignored": True})
+                store.log_event(rid, "role_completed", payload={"call_id": f"c{i}", "seq": 2, "status": "ok"})
+            if i == 3:
+                store.log_event(rid, "unattended_abnormal", payload={"abnormal": True})
+            elif i == 4:
+                store.log_event(rid, "unattended_abnormal", payload={"abnormal": True})
+                store.log_event(rid, "unattended_abnormal", payload={"abnormal": False})
+            if i % 2 == 0:
+                store.update_run_status(rid, RunStatus.COMPLETED)
+        # Other repo runs must not leak into repo history.
+        for j in range(2):
+            other_id = f"other-{j}"
+            store.create_run(other_repo, rfc, run_id=other_id)
+            store.log_event(other_id, "role_invoked", payload={"call_id": f"o{j}"})
+
+        with store._connect() as conn:
+            queries: list[str] = []
+            conn.set_trace_callback(queries.append)
+
+            all_default = project_history(conn, repo)
+            self.assertEqual(len(queries), 2, f"Expected 2 SQL queries, got {len(queries)}: {queries}")
+
+            queries.clear()
+            all_none = project_history(conn, repo, exclude=None)
+            self.assertEqual(len(queries), 2)
+            self.assertEqual(all_none, all_default)
+
+            queries.clear()
+            excluded = project_history(conn, repo, exclude="run-05")
+            self.assertEqual(len(queries), 2)
+
+            queries.clear()
+            empty = project_history(conn, empty_repo)
+            self.assertEqual(empty, {})
+            self.assertEqual(len(queries), 1)
+            conn.set_trace_callback(None)
+
+        self.assertEqual(list(all_default.keys()), run_ids)
+        self.assertEqual(list(excluded.keys()), [rid for rid in run_ids if rid != "run-05"])
+        for rid, rec in excluded.items():
+            self.assertEqual(rec, all_default[rid])
+
+        self.assertTrue(all_default["run-03"].abnormal)
+        self.assertFalse(all_default["run-04"].abnormal)
+        self.assertFalse(all_default["run-00"].abnormal)
+        for i, rid in enumerate(run_ids):
+            events = all_default[rid].events
+            self.assertEqual([e["id"] for e in events], sorted(e["id"] for e in events))
+            self.assertTrue(all(set(e.keys()) == {"id", "kind", "payload_json"} for e in events))
+            kinds = [e["kind"] for e in events]
+            self.assertNotIn("quota_rate_limited", kinds)
+            if i == 0:
+                self.assertEqual(kinds, ["run_created"])
+            elif i == 3:
+                self.assertEqual(kinds, ["run_created", "role_invoked", "role_completed", "unattended_abnormal"])
+            elif i == 4:
+                self.assertEqual(
+                    kinds,
+                    ["run_created", "role_invoked", "role_completed", "unattended_abnormal", "unattended_abnormal"],
+                )
+            else:
+                self.assertEqual(kinds, ["run_created", "role_invoked", "role_completed"])
