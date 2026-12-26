@@ -37,6 +37,11 @@ class TestReportTelemetry(unittest.TestCase):
         )
         self.store.register_plan(self.run_id, plan)
 
+    def _start_sample_milestone(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+
     def _log_timed_event(self, created_at: float, kind: str, **fields: Any) -> None:
         with patch("vibebaton.db.time.time", return_value=created_at):
             self.store.log_event(self.run_id, kind, **fields)
@@ -66,9 +71,7 @@ class TestReportTelemetry(unittest.TestCase):
             message="Completed tactical_planner (claude_sub/fable@high) in 12.5s (ok)",
             payload={"role": "tactical_planner", "provider": "claude_sub", "model": "fable@high", "duration_sec": 12.5},
         )
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=40.0)
         self.store.update_task(self.run_id, "M1-T2", status=TaskStatus.PASSED, duration_sec=25.0)
         self.store.log_event(
@@ -265,9 +268,7 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(milestone["wall_sec"], 9.9)
 
     def test_stage_uses_the_tasks_milestone_only_for_events_without_an_explicit_one(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self._log_timed_event(100, "node_model_updated", task_id="M1-T1")
         self._log_timed_event(101, "task_started", task_id="unknown")
         self._log_timed_event(102, "task_started", task_id="M1-T1", milestone_id="M2")
@@ -277,9 +278,7 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual((stage["started_at"], stage["wall_sec"]), (105, 15))
 
     def test_running_milestone_clock_follows_run_pause_resume_and_finish(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         start = time.time()
         self._log_timed_event(start, "milestone_started", milestone_id="M1")
         for offset, transition, expected in (
@@ -384,9 +383,7 @@ class TestReportTelemetry(unittest.TestCase):
         })
 
     def test_finished_run_clears_stale_stage_model_and_task_anchors(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.COOLDOWN, duration_sec=7.5)
         self._log_timed_event(
             115.0, "role_invoked", actor="critical_executor:gpt", task_id="M1-T1", milestone_id="M1"
@@ -415,9 +412,7 @@ class TestReportTelemetry(unittest.TestCase):
         })
 
     def test_battle_report_uses_the_same_tasks_for_summary_and_stage_progress(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.GATE_CHECKING, duration_sec=10)
         before = self.store.get_tasks(self.run_id)
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=20)
@@ -446,9 +441,7 @@ class TestReportTelemetry(unittest.TestCase):
         return telemetry
 
     def test_preloaded_rows_match_store_queries_without_requerying(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.RUNNING, duration_sec=7.5)
         self._log_timed_event(
             115.0, "role_invoked", actor="critical_executor:gpt", task_id="M1-T1", milestone_id="M1"

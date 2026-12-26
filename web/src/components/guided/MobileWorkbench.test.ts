@@ -46,6 +46,12 @@ function makeSnapshot(status = 'WAITING_HUMAN', runId = 'run-mobile-01'): LiveRu
   };
 }
 
+const interact = (el: TestElement, handler = 'onClick', event?: unknown) => act(async () => {
+  await (propsOf(el)[handler] as (value?: unknown) => void)(event);
+  await new Promise(resolve => setTimeout(resolve, 0));
+});
+const typeNote = (el: TestElement, value: string) => interact(el, 'onChange', { target: { value } });
+
 async function renderMobile(client: BatonApiClient, props: Partial<MobileWorkbenchProps> = {}) {
   const onToast = vi.fn();
   const element = (next: Partial<MobileWorkbenchProps> = {}) => createElement(MobileWorkbench, {
@@ -57,11 +63,7 @@ async function renderMobile(client: BatonApiClient, props: Partial<MobileWorkben
   await flush();
   const render = async (next: Partial<MobileWorkbenchProps> = {}) => { await renderElement(element(next)); await flush(); };
   const query = (attribute: string) => collectElements(container, (el) => el.hasAttribute(attribute));
-  const press = (el: ReturnType<typeof query>[number]) => act(async () => {
-    await (propsOf(el).onClick as () => void)();
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  return { container, onToast, render, query, press };
+  return { container, onToast, render, query, press: interact };
 }
 
 function localClient() {
@@ -90,24 +92,10 @@ function twoDecisionSnapshot() {
   } as unknown as LiveRunSnapshot;
 }
 
-function mobileProps(client: BatonApiClient, overrides: Partial<Parameters<typeof MobileWorkbench>[0]> = {}) {
-  return {
-    client, locale: 'en' as const, snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), recentRuns: [], inboxItems: [],
-    liveNowSec: 1_800_000_000, controlsBusy: false, isRemoteSession: true, allowRemoteFinalize: true,
-    onChangeLocale: vi.fn(), onSelectRun: vi.fn(), onChangeRun: vi.fn().mockResolvedValue(true),
-    onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast: vi.fn(), ...overrides,
-  };
-}
-
 async function renderSignOff(client: BatonApiClient, locale: Locale = 'en', allowRemoteFinalize = true) {
-  const onToast = vi.fn();
-  const element = (runId?: string) => createElement(MobileWorkbench, mobileProps(client, {
-    locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE', runId), allowRemoteFinalize, onToast,
-  }));
-  const { container, render } = await mount(element(), { innerWidth: 390 });
-  await flush();
-  const switchRun = async (runId: string) => { await render(element(runId)); await flush(); };
-  return { container, onToast, switchRun };
+  const ready = (runId?: string) => makeSnapshot('READY_FOR_FINAL_GATE', runId);
+  const page = await renderMobile(client, { locale, snapshot: ready(), isRemoteSession: true, allowRemoteFinalize });
+  return { ...page, switchRun: (runId: string) => page.render({ snapshot: ready(runId) }) };
 }
 
 /** Every run lists the same deferred files; each on-demand request stays pending until the test settles it. */
@@ -140,7 +128,7 @@ async function toggleFile(container: TestElement, path: string) {
 
 async function confirmMerge(container: TestElement) {
   const confirm = collectElements(container, (el) => el.hasAttribute('data-mobile-confirm-merge'))[0];
-  await act(async () => { (propsOf(confirm).onClick as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
+  await interact(confirm);
 }
 
 describe('MobileWorkbench decisions', () => {
@@ -156,7 +144,7 @@ describe('MobileWorkbench decisions', () => {
     expect(signoff.textContent).toContain('Is M1 ready?');
 
     const [scopeNote, signoffNote] = collectElements(container, (el) => el.tagName === 'INPUT');
-    act(() => (propsOf(signoffNote).onChange as (e: unknown) => void)({ target: { value: 'Looks good' } }));
+    await typeNote(signoffNote, 'Looks good');
     await render({ snapshot: twoDecisionSnapshot() });
     expect(query('data-decision-id')[1]).toBe(signoff);
     expect([propsOf(scopeNote).value, propsOf(signoffNote).value]).toEqual(['', 'Looks good']);
@@ -181,7 +169,7 @@ describe('MobileWorkbench decisions', () => {
     }));
     const { container, render, query, press } = await renderMobile(client, { snapshot: twoDecisionSnapshot() });
     const note = () => collectElements(container, el => el.tagName === 'INPUT')[0];
-    act(() => (propsOf(note()).onChange as (e: unknown) => void)({ target: { value: 'Previous note' } }));
+    await typeNote(note(), 'Previous note');
     await press(query('data-mobile-decision')[0]);
     const snapshot = { ...twoDecisionSnapshot(), open_decisions: TWO_DECISIONS };
     if (target === 'run') snapshot.run = { ...snapshot.run, id: 'run-mobile-02' };
@@ -207,19 +195,15 @@ describe('MobileWorkbench decisions', () => {
       options: ['reassign_reviewer', 'abort'], blocked_reviewers: ['claude-opus-5-6'],
     };
     const { container, query, render } = await renderMobile(client, { snapshot: { ...makeSnapshot(), open_decisions: [blocked] } as LiveRunSnapshot });
-    const act1 = (el: TestElement, handler: string, event: unknown = {}) => act(async () => {
-      (propsOf(el)[handler] as (e: unknown) => void)(event);
-      await new Promise((r) => setTimeout(r, 0));
-    });
     const find = (match: (el: TestElement) => boolean) => collectElements(container.ownerDocument.body, match)[0];
     expect(query('data-mobile-decision')).toHaveLength(0);
-    await act1(find((el) => propsOf(el)?.value === 'reassign_reviewer'), 'onChange');
+    await interact(find((el) => propsOf(el)?.value === 'reassign_reviewer'), 'onChange');
     const form = () => find((el) => el.tagName === 'FORM');
-    await act1(form(), 'onSubmit', { preventDefault() {} });
+    await interact(form(), 'onSubmit', { preventDefault() {} });
     expect(resolve).not.toHaveBeenCalled();
-    await act1(find((el) => el.getAttribute('aria-haspopup') === 'listbox'), 'onClick');
-    await act1(find((el) => el.getAttribute('data-model-picker-option') === 'codex_sub:gpt-6.3-astra'), 'onClick');
-    await act1(form(), 'onSubmit', { preventDefault() {} });
+    await interact(find((el) => el.getAttribute('aria-haspopup') === 'listbox'), 'onClick');
+    await interact(find((el) => el.getAttribute('data-model-picker-option') === 'codex_sub:gpt-6.3-astra'), 'onClick');
+    await interact(form(), 'onSubmit', { preventDefault() {} });
     expect(resolve.mock.calls[0][1]).toMatchObject({ decision: 'reassign_reviewer', review_model: 'codex_sub:gpt-6.3-astra' });
     expect(query('data-decision-id')).toHaveLength(0);
     await render({ snapshot: null });
@@ -239,7 +223,7 @@ describe('MobileWorkbench decisions', () => {
   test('notes typed for one run do not follow to another', async () => {
     const { container, render } = await renderMobile(localClient(), { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
     const note = () => collectElements(container, (el) => ['INPUT', 'TEXTAREA'].includes(el.tagName)).at(-1)!;
-    await act(async () => { (propsOf(note()).onChange as (e: unknown) => void)({ target: { value: 'Rename it' } }); });
+    await typeNote(note(), 'Rename it');
     expect(propsOf(note()).value).toBe('Rename it');
     await render({ snapshot: makeSnapshot('READY_FOR_FINAL_GATE', 'run-mobile-02') });
     expect(propsOf(note()).value).toBe('');
@@ -309,32 +293,40 @@ describe('MobileWorkbench merge', () => {
   const sha = 'abcdef12'.repeat(5);
   const copy = MESSAGES.zh.guided.remoteAccess;
 
+  const run_id = 'run-mobile-01';
+  const running = { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' } as const;
+
   function mergeClient() {
     const client = localClient();
-    vi.spyOn(client, 'getMergeTarget').mockResolvedValue({ project: 'repo', run_id: 'run-mobile-01', base_ref: 'main', merge_sha: sha });
+    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id, approval: null });
+    vi.spyOn(client, 'getMergeTarget').mockResolvedValue({ project: 'repo', run_id, base_ref: 'main', merge_sha: sha });
     vi.spyOn(client, 'getRunEvidence').mockRejectedValue(new Error('none'));
     vi.spyOn(client, 'getRunDiff').mockRejectedValue(new Error('none'));
     return client;
   }
 
+  async function openMerge(client: BatonApiClient, snapshot = makeSnapshot('READY_FOR_FINAL_GATE')) {
+    const page = await renderMobile(client, { snapshot });
+    await page.press(page.query('data-mobile-approve-merge')[0]);
+    return page;
+  }
+
   test.each(['COMPLETED', 'PAUSED', 'SUPERSEDED', 'running', 'target'])('a %s update invalidates an open merge confirmation', async mode => {
     const client = mergeClient();
-    const run_id = 'run-mobile-01';
     let settle!: () => void;
-    vi.spyOn(client, 'getRunApproval').mockReturnValueOnce(new Promise(resolve => {
+    vi.mocked(client.getRunApproval).mockReturnValueOnce(new Promise(resolve => {
       settle = () => resolve({ run_id, approval: mode === 'running'
-        ? { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' }
+        ? running
         : { approval_id: 'a1', state: 'failed', code: 'BASE_MOVED', error: 'Target changed' } });
     }));
-    const { container, query, press, render } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container, query, render } = await openMerge(client);
     expect(query('data-mobile-confirm-merge')).toHaveLength(1);
     if (mode === 'running' || mode === 'target') {
       vi.mocked(client.getMergeTarget).mockResolvedValue({ project: 'repo', run_id, base_ref: 'next', merge_sha: 'b'.repeat(40) });
       await act(async () => settle());
       if (mode === 'running') {
         const field = collectElements(container, el => el.tagName === 'TEXTAREA')[0];
-        await act(async () => { (propsOf(field).onChange as (event: unknown) => void)({ target: { value: 'Later' } }); });
+        await typeNote(field, 'Later');
         expect(propsOf(query('data-mobile-revise')[0]).disabled).toBe(true);
       } else expect(container.textContent).toContain('next');
     } else await render({ snapshot: makeSnapshot(mode) });
@@ -343,20 +335,19 @@ describe('MobileWorkbench merge', () => {
 
   test.each(['revise', 'approve', 'background'])('refreshes the shown run after %s finishes', async mode => {
     const client = mergeClient();
-    const run_id = 'run-mobile-01';
     const action = mode === 'revise' ? 'revise' : 'approve';
     const result = { ok: true, run_id, action, status: action === 'revise' ? 'PAUSED' : 'COMPLETED',
       backup_tag: null, base_branch: 'main', base_head: sha, merged_commit: sha } as const;
     const accepted = { ok: true, run_id, action: 'approve', status: 'READY_FOR_FINAL_GATE',
-      approval: { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' } } as const;
-    const approval = vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id, approval: null });
+      approval: running } as const;
+    const approval = vi.mocked(client.getRunApproval);
     const finalize = vi.spyOn(client, 'finalizeRun').mockResolvedValue(mode === 'background' ? accepted : result);
     const onRunUpdated = vi.fn().mockResolvedValue(true);
     const timer = vi.spyOn(globalThis, 'setInterval');
     const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), onRunUpdated });
     if (mode === 'revise') {
       const field = collectElements(container, el => el.tagName === 'TEXTAREA')[0];
-      await act(async () => { (propsOf(field).onChange as (event: unknown) => void)({ target: { value: 'Edit' } }); });
+      await typeNote(field, 'Edit');
       await press(query('data-mobile-revise')[0]);
     } else {
       await press(query('data-mobile-approve-merge')[0]);
@@ -374,10 +365,8 @@ describe('MobileWorkbench merge', () => {
 
   test('archiving while confirming a merge keeps the review visible and discards the pending confirmation', async () => {
     const client = mergeClient();
-    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     const snapshot = makeSnapshot('READY_FOR_FINAL_GATE');
-    const { container, query, press, render } = await renderMobile(client, { snapshot });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container, query, render } = await openMerge(client, snapshot);
     expect(query('data-mobile-confirm-merge')).toHaveLength(1);
     await render({ snapshot: { ...snapshot, run: { ...snapshot.run, archived_at: 123 } } });
     expect(query('data-mobile-confirm-merge')).toHaveLength(0);
@@ -397,10 +386,8 @@ describe('MobileWorkbench merge', () => {
     ['BASE_CHECKED_OUT', {}, [copy.mobileMergeFailed, MESSAGES.zh.guided.m3.errors.BASE_CHECKED_OUT, 'server detail']],
   ])('%s is explained as itself, not as a changed target', async (code, details, shown) => {
     const client = mergeClient();
-    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     vi.spyOn(client, 'finalizeRun').mockRejectedValue(new ApiError(409, 'server detail', { ...details, code }));
-    const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container } = await openMerge(client);
     await confirmMerge(container);
     for (const text of shown) expect(container.textContent).toContain(text);
     expect(container.textContent).not.toContain(copy.mobileMergeDrifted);
@@ -409,14 +396,11 @@ describe('MobileWorkbench merge', () => {
 
   test('a refusal that arrives after another run was picked is not shown on that run', async () => {
     const client = mergeClient();
-    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     let refuse!: (cause: Error) => void;
     vi.spyOn(client, 'finalizeRun').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
-    const { container, query, press, render, onToast } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container, render, onToast } = await openMerge(client);
     await confirmMerge(container);
-    const other = makeSnapshot('READY_FOR_FINAL_GATE');
-    await render({ snapshot: { ...other, run: { ...other.run, id: 'run-mobile-02' } } as LiveRunSnapshot });
+    await render({ snapshot: makeSnapshot('READY_FOR_FINAL_GATE', 'run-mobile-02') });
     await act(async () => { refuse(new ApiError(409, 'server detail', { code: 'INTEGRATION_CONFLICT' })); });
     expect(container.textContent).not.toContain(copy.mobileMergeFailed);
     expect(onToast).not.toHaveBeenCalled();
@@ -424,32 +408,29 @@ describe('MobileWorkbench merge', () => {
 
   test('an accepted merge is followed from its answer, so losing the next request cannot hide its failure', async () => {
     const client = mergeClient();
-    const approval = vi.spyOn(client, 'getRunApproval').mockResolvedValueOnce({ run_id: 'run-mobile-01', approval: null })
+    const approval = vi.mocked(client.getRunApproval).mockResolvedValueOnce({ run_id, approval: null })
       .mockRejectedValueOnce(new Error('offline'));
-    vi.spyOn(client, 'finalizeRun').mockResolvedValue({ ok: true, run_id: 'run-mobile-01', action: 'approve', status: 'READY_FOR_FINAL_GATE',
-      approval: { approval_id: 'a2', state: 'running', phase: 'integrating', started_at: 1, result_sha: sha } });
+    vi.spyOn(client, 'finalizeRun').mockResolvedValue({ ok: true, run_id, action: 'approve', status: 'READY_FOR_FINAL_GATE',
+      approval: { ...running, approval_id: 'a2' } });
     const poll = vi.spyOn(globalThis, 'setInterval');
-    const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container, query } = await openMerge(client);
     await confirmMerge(container);
     const tick = () => act(async () => { (poll.mock.calls.at(-1)![0] as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
     await tick();
     expect(propsOf(query('data-mobile-approve-merge')[0]).disabled).toBe(true);
     // A late answer about an older attempt changes nothing; the current one's failure is shown.
-    approval.mockResolvedValueOnce({ run_id: 'run-mobile-01', approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'old' } });
+    approval.mockResolvedValueOnce({ run_id, approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'old' } });
     await tick();
     expect(container.textContent).not.toContain(copy.mobileMergeFailed);
-    approval.mockResolvedValue({ run_id: 'run-mobile-01', approval: { approval_id: 'a2', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
+    approval.mockResolvedValue({ run_id, approval: { approval_id: 'a2', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
     await tick();
     expect(container.textContent).toContain(copy.mobileMergeFailed);
   });
 
   test('cancelling the confirmation merges nothing', async () => {
     const client = mergeClient();
-    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     const finalize = vi.spyOn(client, 'finalizeRun');
-    const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
-    await press(query('data-mobile-approve-merge')[0]);
+    const { container, query, press } = await openMerge(client);
     const dialog = query('data-field').find((el) => el.getAttribute('data-field') === 'mobile-merge-confirm')!;
     expect(dialog.textContent).toContain('main');
     expect(dialog.textContent).toContain(sha.slice(0, 8));
@@ -461,9 +442,9 @@ describe('MobileWorkbench merge', () => {
 
   test('a merge that fails in the background is reported once polling sees it', async () => {
     const client = mergeClient();
-    vi.spyOn(client, 'getRunApproval')
-      .mockResolvedValueOnce({ run_id: 'run-mobile-01', approval: { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' } })
-      .mockResolvedValue({ run_id: 'run-mobile-01', approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
+    vi.mocked(client.getRunApproval)
+      .mockResolvedValueOnce({ run_id, approval: running })
+      .mockResolvedValue({ run_id, approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
     const poll = vi.spyOn(globalThis, 'setInterval');
     const { container, query } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
     expect(container.textContent).toContain(MESSAGES.zh.guided.m3.signOff.background.integrating);
@@ -491,17 +472,16 @@ describe('MobileWorkbench', () => {
     const onRunUpdated = vi.fn().mockResolvedValue(true);
     const snapshot = makeSnapshot('FAILED');
     const { container, press, query, render } = await renderMobile(client, { snapshot, onRunUpdated });
-    const field = () => propsOf(collectElements(container, el => el.tagName === 'INPUT')[0]);
-    const edit = (value: string) => act(async () => { (field().onChange as (event: unknown) => void)({ target: { value } }); });
-    await edit('Old note');
+    const field = () => collectElements(container, el => el.tagName === 'INPUT')[0];
+    await typeNote(field(), 'Old note');
     await press(query('data-mobile-retry-btn')[0]);
     if (target === 'another workspace') await render({ client: retryClient(), snapshot: makeSnapshot('FAILED') });
     else await render({ snapshot: makeSnapshot('FAILED', 'other') });
     if (target === 'same run again') await render({ snapshot });
     expect(propsOf(query('data-mobile-retry-btn')[0]).disabled).toBe(target === 'same run again');
-    await edit('New note');
+    await typeNote(field(), 'New note');
     await act(async () => finish());
-    expect(field().value).toBe('New note');
+    expect(propsOf(field()).value).toBe('New note');
     expect(client.retryRun).toHaveBeenCalledExactlyOnceWith(run_id, { note: 'Old note' });
     expect(onRunUpdated).toHaveBeenCalledTimes(target === 'same run again' ? 1 : 0);
   });
@@ -557,7 +537,7 @@ describe('MobileWorkbench', () => {
     const client = localClient();
     const call = { id: 7, artifact_key: 'k', role: 'executor', model: 'm', task_id: 'T1', milestone_id: 'M1', started_at: 1 };
     const parts = ['first window\n', 'second window\n', 'newest line\n'];
-    const read = vi.spyOn(client, 'getRunLiveOutput').mockImplementation(async (_run, { offset }) => ({
+    const read = vi.mocked(client.getRunLiveOutput).mockImplementation(async (_run, { offset }) => ({
       call, running: true, available: true, offset: Math.min(offset + 1, 3), text: parts[offset] ?? '', eof: offset >= 2, reset: false, capped: false,
     }));
     const { container, render } = await renderMobile(client, { snapshot: makeSnapshot('RUNNING') });
@@ -571,19 +551,17 @@ describe('MobileWorkbench', () => {
   });
 
   test('renders Status + Quotas, Decision Inbox with blocked scope, and Live Output tail in ZH and resolves decision', async () => {
-    const client = new BatonApiClient();
-    client.mode = 'local';
-    vi.spyOn(client, 'getRunLiveOutput').mockResolvedValue({
+    const client = localClient();
+    vi.mocked(client.getRunLiveOutput).mockResolvedValue({
       call: { id: 7, artifact_key: 'k', role: 'executor', model: 'm', task_id: 'T1', milestone_id: 'M1', started_at: 1 },
       running: false, available: true, offset: 24, text: 'Line 1\nApplying patch...', eof: true, reset: false, capped: false,
     });
     const resolveSpy = vi.spyOn(client, 'resolveRun').mockResolvedValue({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: null });
 
-    const { container } = await mount(createElement(MobileWorkbench, mobileProps(client, {
-      locale: 'zh', snapshot: makeSnapshot('WAITING_HUMAN'), allowRemoteFinalize: false,
+    const { container } = await renderMobile(client, {
+      isRemoteSession: true, allowRemoteFinalize: false,
       recentRuns: [{ id: 'run-mobile-01', status: 'RUNNING', created_at: 100, updated_at: 200 } as never],
-    })), { innerWidth: 390 });
-    await flush();
+    });
 
     expect(container.textContent).toContain('Claude Code');
     expect(container.textContent).toContain('run-mobile-01 (等待人工审批)');
@@ -591,7 +569,7 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).toContain('Applying patch...');
 
     const approveBtn = collectElements(container, (el) => el.getAttribute('data-mobile-decision') === 'approve')[0];
-    await act(async () => { await (propsOf(approveBtn).onClick as () => void)(); });
+    await interact(approveBtn);
     expect(resolveSpy).toHaveBeenCalledWith('run-mobile-01', {
       decision: 'approve', note: '', decision_id: 'dec-1', expected_policy_version: 0,
       idempotency_key: expect.stringMatching(/^decision-/), auto_approve_same_kind: false,
@@ -599,9 +577,8 @@ describe('MobileWorkbench', () => {
   });
 
   test('renders FAILED model-switch retry and READY_FOR_FINAL_GATE diff + remote finalize guard in EN', async () => {
-    const client = new BatonApiClient();
-    client.mode = 'local';
-    vi.spyOn(client, 'getRunLiveOutput').mockResolvedValue({
+    const client = localClient();
+    vi.mocked(client.getRunLiveOutput).mockResolvedValue({
       call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
     });
     vi.spyOn(client, 'getRunEvidence').mockResolvedValue({
@@ -626,8 +603,7 @@ describe('MobileWorkbench', () => {
     });
     const finalizeSpy = vi.spyOn(client, 'finalizeRun').mockResolvedValue({ accepted: true } as never);
 
-    const { container, render } = await mount(createElement(MobileWorkbench, mobileProps(client, { allowRemoteFinalize: false })), { innerWidth: 390 });
-    await flush();
+    const { container, render, query } = await renderSignOff(client, 'en', false);
 
     expect(container.textContent).toContain('pytest -q');
     expect(container.textContent).toContain('src/app.py');
@@ -637,7 +613,7 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).not.toContain(mergeSha);
 
     // Approve merge button stays disabled until allowRemoteFinalize=true and names the target branch.
-    const approveMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    const approveMergeBtn = query('data-mobile-approve-merge')[0];
     expect(propsOf(approveMergeBtn).disabled).toBe(true);
     expect(approveMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
 
@@ -646,37 +622,36 @@ describe('MobileWorkbench', () => {
       container,
       (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.remoteAccess.mobileShowDiff,
     )[0];
-    await act(async () => { await (propsOf(showDiffBtn).onClick as () => void)(); });
+    await interact(showDiffBtn);
     expect(container.textContent).toContain('new_line()');
 
     // Enabling allowRemoteFinalize lets mobile approve background merge.
-    await render(createElement(MobileWorkbench, mobileProps(client, { allowRemoteFinalize: true })));
-    const enabledMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    await render({ allowRemoteFinalize: true });
+    const enabledMergeBtn = query('data-mobile-approve-merge')[0];
     expect(propsOf(enabledMergeBtn).disabled).toBe(false);
     expect(enabledMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
-    await act(async () => { (propsOf(enabledMergeBtn).onClick as () => void)(); });
+    await interact(enabledMergeBtn);
     expect(finalizeSpy).not.toHaveBeenCalled();
     await confirmMerge(container);
     expect(finalizeSpy).toHaveBeenCalledWith('run-mobile-01', { action: 'approve', note: '', background: true, reviewed_merge_sha: mergeSha });
   });
 
   test('shows a custom target and refreshes it after a 409 target drift without auto retry', async () => {
-    const client = new BatonApiClient();
-    client.mode = 'local';
+    const client = localClient();
     const firstSha = 'a1b2c3d4'.repeat(5), nextSha = 'f9e8d7c6'.repeat(5);
     const targetSpy = vi.spyOn(client, 'getMergeTarget')
       .mockResolvedValueOnce({ project: 'custom-repo', run_id: 'run-mobile-01', base_ref: 'release/next', merge_sha: firstSha })
       .mockResolvedValueOnce({ project: 'custom-repo', run_id: 'run-mobile-01', base_ref: 'hotfix/next', merge_sha: nextSha });
     const finalizeSpy = vi.spyOn(client, 'finalizeRun')
       .mockRejectedValueOnce(new ApiError(409, 'target moved', { code: 'UNATTENDED_CHECKLIST_CHANGED' }));
-    const { container, onToast } = await renderSignOff(client, 'zh');
+    const { container, onToast, query } = await renderSignOff(client, 'zh');
     const copy = MESSAGES.zh.guided.remoteAccess;
-    const approveBtn = () => collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    const approveBtn = () => query('data-mobile-approve-merge')[0];
     for (const text of ['custom-repo', 'release/next', firstSha.slice(0, 8)]) expect(container.textContent).toContain(text);
     expect(approveBtn().textContent).toBe(copy.mobileApproveMergeInto('release/next'));
     expect(propsOf(approveBtn()).disabled).toBe(false);
 
-    await act(async () => { (propsOf(approveBtn()).onClick as () => void)(); });
+    await interact(approveBtn());
     await confirmMerge(container);
     expect(finalizeSpy).toHaveBeenCalledExactlyOnceWith('run-mobile-01', { action: 'approve', note: '', background: true, reviewed_merge_sha: firstSha });
     expect(targetSpy).toHaveBeenCalledTimes(2);
@@ -688,20 +663,18 @@ describe('MobileWorkbench', () => {
   });
 
   test('disables approval on target load failure or missing target and retries the fetch', async () => {
-    const client = new BatonApiClient();
-    client.mode = 'local';
+    const client = localClient();
     const targetSpy = vi.spyOn(client, 'getMergeTarget')
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ project: 'legacy-repo', run_id: 'run-mobile-01', base_ref: null, merge_sha: null });
-    const { container } = await renderSignOff(client);
+    const { container, query } = await renderSignOff(client);
     const copy = MESSAGES.en.guided.remoteAccess;
-    const approveBtn = () => collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    const approveBtn = () => query('data-mobile-approve-merge')[0];
     expect(container.textContent).toContain(copy.mobileMergeLoadFailed);
     expect(container.textContent).not.toContain(copy.mobileMergeUnknown);
     expect(propsOf(approveBtn()).disabled).toBe(true);
 
-    const retryBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-target-retry'))[0];
-    await act(async () => { await (propsOf(retryBtn).onClick as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
+    await interact(query('data-mobile-target-retry')[0]);
     expect(targetSpy).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain(copy.mobileMergeUnknown);
     expect(container.textContent).toContain('legacy-repo');
