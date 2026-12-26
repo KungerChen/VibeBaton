@@ -1050,22 +1050,55 @@ def _read_cli_models(raw: Any) -> CliModels:
 _CACHE_REQUIRED_KEYS = ("cli_models", "cli_declared", "feed_efforts", "cli_speeds")
 
 
+def _coerce_catalog_rank(raw: Any, default: int = 50) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) and raw.is_integer() else default
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return default
+    return default
+
+
 def _read_catalog_entries(raw: Any) -> list[ModelCatalogEntry]:
     entries: list[ModelCatalogEntry] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+        if not isinstance(item, dict):
             continue
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        raw_label = item.get("label")
+        raw_family = item.get("family")
+        raw_providers = item.get("providers")
+        providers = (
+            [p for p in raw_providers if isinstance(p, str) and p]
+            if isinstance(raw_providers, (list, tuple))
+            else []
+        )
+        raw_cost_tier = item.get("cost_tier")
+        cost_tier: ModelCostTier = (
+            raw_cost_tier
+            if isinstance(raw_cost_tier, str) and raw_cost_tier in ("flagship", "standard", "eco")
+            else "standard"
+        )
+        raw_default_effort = item.get("default_effort")
         entries.append({
-            "id": item["id"],
-            "label": str(item.get("label") or item["id"]),
-            "family": str(item.get("family") or "other"),
-            "providers": [str(p) for p in item.get("providers", []) if isinstance(p, str)],
+            "id": model_id,
+            "label": raw_label if isinstance(raw_label, str) and raw_label else model_id,
+            "family": raw_family if isinstance(raw_family, str) and raw_family else "other",
+            "providers": providers,
             "status": "synced",
             "provider_listed": [],
-            "cost_tier": item.get("cost_tier") if item.get("cost_tier") in ("flagship", "standard", "eco") else "standard",
-            "rank": int(item.get("rank", 50)),
+            "cost_tier": cost_tier,
+            "rank": _coerce_catalog_rank(item.get("rank", 50)),
             "efforts": list(DEFAULT_EFFORTS),
-            "default_effort": str(item.get("default_effort") or "high"),
+            "default_effort": raw_default_effort if isinstance(raw_default_effort, str) and raw_default_effort else "high",
             "provider_efforts": {},
         })
     return entries
@@ -1080,30 +1113,37 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
         return empty
     if not isinstance(payload, dict):
         return empty
-    fetched_at = payload.get("fetched_at")
-    fetched = float(fetched_at) if isinstance(fetched_at, (int, float)) and math.isfinite(fetched_at) else None
-    local = payload.get("local_refreshed_at")
-    raw_retired = payload.get("retired_ids")
-    if not isinstance(raw_retired, list) or any(key not in payload for key in _CACHE_REQUIRED_KEYS):
-        # Written by an older sync (unfiltered, without CLI lists, or without effort sources): keep its
-        # models readable but treat it as due, so the next start-up or background sync re-fetches at once.
-        fetched = None
-    if not isinstance(raw_retired, list):
-        raw_retired = []
-    retired = [item for item in raw_retired if isinstance(item, str)]
-    last_error = payload.get("last_error")
-    return {
-        "fetched_at": fetched,
-        "local_refreshed_at": float(local) if type(local) in (int, float) and math.isfinite(local) else None,
-        "models": _read_catalog_entries(payload.get("models")),
-        "retired_ids": retired,
-        "cli_models": _read_cli_models(payload.get("cli_models")),
-        "last_error": last_error if isinstance(last_error, str) else None,
-        "cli_declared": _read_effort_map(payload.get("cli_declared")),
-        "feed_efforts": _read_effort_map(payload.get("feed_efforts")),
-        "cli_speeds": _read_cli_models(payload.get("cli_speeds")),
-        "vendor_models": _read_catalog_entries(payload.get("vendor_models")),
-    }
+    try:
+        fetched_at = payload.get("fetched_at")
+        fetched = (
+            float(fetched_at)
+            if type(fetched_at) in (int, float) and math.isfinite(fetched_at)
+            else None
+        )
+        local = payload.get("local_refreshed_at")
+        raw_retired = payload.get("retired_ids")
+        if not isinstance(raw_retired, list) or any(key not in payload for key in _CACHE_REQUIRED_KEYS):
+            # Written by an older sync (unfiltered, without CLI lists, or without effort sources): keep its
+            # models readable but treat it as due, so the next start-up or background sync re-fetches at once.
+            fetched = None
+        if not isinstance(raw_retired, list):
+            raw_retired = []
+        retired = [item for item in raw_retired if isinstance(item, str)]
+        last_error = payload.get("last_error")
+        return {
+            "fetched_at": fetched,
+            "local_refreshed_at": float(local) if type(local) in (int, float) and math.isfinite(local) else None,
+            "models": _read_catalog_entries(payload.get("models")),
+            "retired_ids": retired,
+            "cli_models": _read_cli_models(payload.get("cli_models")),
+            "last_error": last_error if isinstance(last_error, str) else None,
+            "cli_declared": _read_effort_map(payload.get("cli_declared")),
+            "feed_efforts": _read_effort_map(payload.get("feed_efforts")),
+            "cli_speeds": _read_cli_models(payload.get("cli_speeds")),
+            "vendor_models": _read_catalog_entries(payload.get("vendor_models")),
+        }
+    except Exception:
+        return empty
 
 
 def _read_effort_map(raw: Any) -> dict[str, list[str]]:
