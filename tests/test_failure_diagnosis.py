@@ -1044,5 +1044,124 @@ class AutoDiagnosisHookTests(unittest.TestCase):
         self.assertEqual(self.store().get_run(run_id)["status"], "FAILED")
 
 
+class SubscriptionOnlyDiagnosisTests(unittest.TestCase):
+    @staticmethod
+    def _config(*, subscription_only: bool, diagnosis_model: str | None = None) -> dict[str, Any]:
+        cfg: dict[str, Any] = {
+            "daemon": {"prevent_sleep_windows": False},
+            "policies": {"subscription_only": subscription_only},
+            "providers": {
+                "openai_http": {
+                    "type": "http", "base_url": "https://example.invalid/v1", "api_key_env": "OPENAI_API_KEY",
+                },
+                "claude_sub": {"command": ["claude", "-p", "{prompt}", "--model", "{model_name}"]},
+            },
+            "roles": {
+                "brainstorm_and_final_gate": {"provider": "openai_http", "model": "gpt-4o"},
+                "milestone_reviewer": {"provider": "claude_sub", "model": "claude-sonnet-4-6"},
+                "critical_executor": {"provider": "claude_sub", "model": "claude-opus-4-6"},
+            },
+        }
+        if diagnosis_model is not None:
+            cfg["diagnosis"] = {"model": diagnosis_model}
+        return cfg
+
+    def test_subscription_only_skips_metered_http_without_attribute_error(self) -> None:
+        repo = Path(self.enterContext(LineageFixture()).repo)
+        cfg = parse_config_dict(self._config(subscription_only=True))
+
+        target = pick_diagnosis_target(cfg, repo, None, provider_ready=lambda _: True)
+
+        self.assertIsNotNone(target)
+        assert target is not None
+        self.assertEqual(target["provider"], "claude_sub")
+        self.assertEqual(target["spec"], "claude_sub:claude-sonnet-4-6")
+
+        cfg_configured = parse_config_dict(
+            self._config(subscription_only=True, diagnosis_model="openai_http:gpt-4o"),
+        )
+        fallback_target = pick_diagnosis_target(cfg_configured, repo, None, provider_ready=lambda _: True)
+        self.assertIsNotNone(fallback_target)
+        assert fallback_target is not None
+        self.assertEqual(fallback_target["provider"], "claude_sub")
+
+    def test_subscription_only_rejects_explicit_requested_metered_http(self) -> None:
+        repo = Path(self.enterContext(LineageFixture()).repo)
+        cfg = parse_config_dict(self._config(subscription_only=True))
+
+        with self.assertRaises(DiagnosisError) as caught:
+            pick_diagnosis_target(cfg, repo, None, requested="openai_http:gpt-4o", provider_ready=always_ready)
+
+        self.assertEqual(caught.exception.code, "subscription_only")
+
+    def test_run_level_subscription_only_lock_enforced_by_start_and_web(self) -> None:
+        from vibebaton import web_diagnosis
+        from vibebaton.web_server import _BadRequest
+
+        run = FailedRun(self, config=self._config(subscription_only=False))
+        run.store.log_event(
+            run.run_id, "guided_launch_selection", payload={"subscription_only": True},
+        )
+
+        # 1) Explicit metered HTTP model in post_run_diagnosis must be rejected.
+        with self.assertRaises(_BadRequest):
+            web_diagnosis.post_run_diagnosis(
+                run.store, run.cfg, run.run_id, {"locale": "en", "model": "openai_http:gpt-4o"},
+                credentials_path=run.repo / ".baton" / "creds.yaml", provider_ready=always_ready,
+                dispatch=lambda _start: None,
+            )
+
+        # 2) Auto target selection in post_run_diagnosis must skip openai_http and pick claude_sub.
+        dispatched: list[diagnosis.DiagnosisStart] = []
+        status, body = web_diagnosis.post_run_diagnosis(
+            run.store, run.cfg, run.run_id, {"locale": "en", "model": None},
+            credentials_path=run.repo / ".baton" / "creds.yaml", provider_ready=always_ready,
+            dispatch=dispatched.append,
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(body["target"], "claude_sub:claude-sonnet-4-6")
+        self.assertEqual(dispatched[0].target["provider"], "claude_sub")
+
+        # 3) Direct start_failure_diagnosis on a fresh run also respects run-level lock.
+        run2 = FailedRun(self, config=self._config(subscription_only=False))
+        run2.store.log_event(
+            run2.run_id, "guided_launch_selection", payload={"subscription_only": True},
+        )
+        start = diagnosis.start_failure_diagnosis(
+            run2.store, run2.cfg, run2.repo, run2.run_id,
+            trigger="auto", target=None, locale="en", provider_ready=always_ready,
+        )
+        self.assertEqual(start.target["provider"], "claude_sub")
+        self.assertEqual(start.target["spec"], "claude_sub:claude-sonnet-4-6")
+
+    def test_controls_allow_http_when_unlocked_and_subscription_cli_when_locked(self) -> None:
+        repo = Path(self.enterContext(LineageFixture()).repo)
+        cfg_unlocked = parse_config_dict(self._config(subscription_only=False))
+
+        auto_http = pick_diagnosis_target(cfg_unlocked, repo, None, provider_ready=always_ready)
+        self.assertIsNotNone(auto_http)
+        assert auto_http is not None
+        self.assertEqual(auto_http["spec"], "openai_http:gpt-4o")
+
+        explicit_http = pick_diagnosis_target(
+            cfg_unlocked, repo, None, requested="openai_http:gpt-4o", provider_ready=always_ready,
+        )
+        self.assertEqual(explicit_http["spec"], "openai_http:gpt-4o")
+
+        cfg_locked = parse_config_dict(self._config(subscription_only=True))
+        explicit_sub = pick_diagnosis_target(
+            cfg_locked, repo, None, requested="claude_sub:claude-sonnet-4-6", provider_ready=always_ready,
+        )
+        self.assertEqual(explicit_sub["spec"], "claude_sub:claude-sonnet-4-6")
+
+        run = FailedRun(self, config=self._config(subscription_only=True))
+        fake = FakeDiagnostician()
+        result = run.diagnose(fake)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result["category"], "deterministic")
+        self.assertEqual(run.payloads("failure_diagnosis_started")[-1]["target"], "claude_sub:claude-sonnet-4-6")
+
+
 if __name__ == "__main__":
     unittest.main()

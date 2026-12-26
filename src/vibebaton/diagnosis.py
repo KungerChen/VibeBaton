@@ -638,6 +638,15 @@ def _selected_l0_model(repo: Path) -> str | None:
     return selected if isinstance(selected, str) and selected.strip() else None
 
 
+def run_subscription_only(events: Iterable[Mapping[str, Any]], cfg: BatonConfig) -> bool:
+    """Resolve the effective subscription_only lock for a run from its latest launch selection."""
+    for event in reversed(list(events)):
+        if event.get("kind") == "guided_launch_selection":
+            override = _payload(event).get("subscription_only")
+            return bool(override) if override is not None else cfg.policies.subscription_only
+    return cfg.policies.subscription_only
+
+
 def pick_diagnosis_target(
     cfg: BatonConfig,
     repo: Path,
@@ -647,6 +656,7 @@ def pick_diagnosis_target(
     provider_ready: Callable[[str], bool] | None = None,
     credentials_path: Path | None = None,
     run_specs: Iterable[str] = (),
+    subscription_only: bool | None = None,
 ) -> dict[str, Any] | None:
     """Choose a read-only model that differs from the failed executor.
 
@@ -656,6 +666,9 @@ def pick_diagnosis_target(
     with: a new project may run a team its config does not name. When only the failed model is left it is used with
     ``heterogeneous: False``; ``None`` means no read-only target is available.
     """
+    from .dispatch_policy import is_confirmed_subscription_provider
+
+    effective_subscription_only = cfg.policies.subscription_only if subscription_only is None else bool(subscription_only)
     models = [failed_model] if isinstance(failed_model, str) else list(failed_model or ())
     failed = {_base_spec(model) for model in models}
 
@@ -667,8 +680,14 @@ def pick_diagnosis_target(
         provider_name, separator, model = requested.strip().partition(":") if isinstance(requested, str) else ("", "", "")
         if not separator or provider_name not in cfg.providers or not model.strip():
             raise DiagnosisError("invalid_model", "model must name a configured provider and model")
-        if not read_only_capable(cfg.providers[provider_name]):
+        provider = cfg.providers[provider_name]
+        if not read_only_capable(provider):
             raise DiagnosisError("not_read_only", f"{provider_name} has no read-only mode for a diagnosis")
+        if effective_subscription_only and not is_confirmed_subscription_provider(provider_name, provider):
+            raise DiagnosisError(
+                "subscription_only",
+                f"{provider_name} is billed by use and blocked by subscription_only policy",
+            )
         return target(provider_name, model.strip())
 
     if provider_ready is None:
@@ -684,8 +703,6 @@ def pick_diagnosis_target(
             readiness[name] = provider_ready(name)
         return readiness[name]
 
-    from .dispatch_policy import is_confirmed_subscription_provider
-
     configured = cfg.diagnosis.model
     if isinstance(configured, str) and configured.strip():
         provider_name, separator, model = configured.strip().partition(":")
@@ -694,7 +711,7 @@ def pick_diagnosis_target(
             provider is not None
             and model.strip()
             and read_only_capable(provider)
-            and (not cfg.policies.subscription_only or is_confirmed_subscription_provider(provider_name, provider))
+            and (not effective_subscription_only or is_confirmed_subscription_provider(provider_name, provider))
             and is_ready(provider_name)
         ):
             return target(provider_name, model.strip())
@@ -715,7 +732,7 @@ def pick_diagnosis_target(
         provider = cfg.providers.get(provider_name)
         if provider is None or not model.strip() or not read_only_capable(provider):
             continue
-        if cfg.policies.subscription_only and not is_confirmed_subscription_provider(provider_name, provider):
+        if effective_subscription_only and not is_confirmed_subscription_provider(provider_name, provider):
             continue
         if not is_ready(provider_name):
             continue
@@ -1791,6 +1808,7 @@ def start_failure_diagnosis(
         target = pick_diagnosis_target(
             cfg, repo, failed_models(facts), provider_ready=provider_ready, credentials_path=credentials_path,
             run_specs=json.loads(run["model_overrides_json"] or "{}").values(),
+            subscription_only=run_subscription_only(events, cfg),
         )
         if target is None:
             _log_skipped(store, run_id, "no_read_only_target", trigger, epoch)

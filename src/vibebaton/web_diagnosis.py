@@ -97,7 +97,10 @@ def post_run_diagnosis(
     if model is not None:
         failed = diagnosis.failed_models(diagnosis.failure_facts(store, run_id))
         try:
-            target = diagnosis.pick_diagnosis_target(config, repo, failed, model)
+            target = diagnosis.pick_diagnosis_target(
+                config, repo, failed, model,
+                subscription_only=diagnosis.run_subscription_only(events, config),
+            )
         except DiagnosisError as exc:
             raise _BadRequest(str(exc)) from exc
 

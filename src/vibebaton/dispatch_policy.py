@@ -15,10 +15,15 @@ ProvidersConfig = Mapping[str, Mapping[str, Any]]
 
 
 def is_confirmed_subscription_provider(
-    provider_name: str, provider_cfg: Mapping[str, Any] | None = None,
+    provider_name: str, provider_cfg: Mapping[str, Any] | Any | None = None,
 ) -> bool:
     """显式计费类型优先，未知渠道默认按量处理。"""
-    kind = provider_cfg.get("billing_kind") if provider_cfg is not None else None
+    if provider_cfg is None:
+        kind = None
+    elif isinstance(provider_cfg, Mapping):
+        kind = provider_cfg.get("billing_kind")
+    else:
+        kind = getattr(provider_cfg, "billing_kind", None)
     if kind in ("subscription", "metered"):
         return kind == "subscription"
     if provider_name.endswith("_http") or provider_name in METERED_PROVIDERS:

@@ -30,6 +30,22 @@ class DispatchPolicyTests(unittest.TestCase):
         self.assertFalse(allowed("codex_sub", "c"))
         self.assertTrue(allowed("agy_sub", "d"))
 
+    def test_provider_config_dataclass_compatibility(self):
+        cfg = parse_config_dict({
+            "providers": {
+                "openai_http": {"type": "http", "base_url": "https://example.invalid/v1"},
+                "custom_http": {
+                    "type": "http", "base_url": "https://example.invalid/v1", "billing_kind": "subscription",
+                },
+                "claude_sub": {"command": ["claude", "-p", "{prompt}"]},
+                "codex_sub": {"command": ["codex", "exec", "-"], "billing_kind": "metered"},
+            },
+        })
+        self.assertFalse(is_confirmed_subscription_provider("openai_http", cfg.providers["openai_http"]))
+        self.assertTrue(is_confirmed_subscription_provider("custom_http", cfg.providers["custom_http"]))
+        self.assertTrue(is_confirmed_subscription_provider("claude_sub", cfg.providers["claude_sub"]))
+        self.assertFalse(is_confirmed_subscription_provider("codex_sub", cfg.providers["codex_sub"]))
+
     def test_lock_before_predicate_and_event_attribution(self):
         candidates = [
             ("codex_sub", "a"), ("custom_http", "b"), ("agy_sub", "c"),
