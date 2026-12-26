@@ -416,6 +416,57 @@ class TestRepositoryTools(unittest.TestCase):
         self.assertEqual(result.data["tool"], "list_repo_files")
         self.assertIn("Unknown argument", result.data["reason"])
 
+    def test_read_repo_file_rejects_oversized_text_file_without_reading(self) -> None:
+        oversized = self.write("huge.txt", "x" * 100)
+        real_read_text = Path.read_text
+
+        def guarded_read_text(path_self: Path, *args: object, **kwargs: object) -> str:
+            if path_self.resolve() == oversized.resolve():
+                raise AssertionError("oversized file should not be read")
+            return real_read_text(path_self, *args, **kwargs)
+
+        with (
+            patch.object(assistant_tools_repo, "_MAX_REPO_TEXT_BYTES", 64),
+            patch.object(Path, "read_text", autospec=True, side_effect=guarded_read_text),
+        ):
+            result = call_tool("read_repo_file", self.context, {"path": "huge.txt"})
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.data["tool"], "read_repo_file")
+        self.assertIn("limit", result.data["reason"].lower())
+        self.assertIn("64", result.data["reason"])
+
+    def test_search_repo_code_skips_oversized_files_and_reports_direct_target(self) -> None:
+        oversized = self.write("huge.txt", "needle " + "x" * 100)
+        self.write("small.txt", "needle\n")
+        real_read_text = Path.read_text
+
+        def guarded_read_text(path_self: Path, *args: object, **kwargs: object) -> str:
+            if path_self.resolve() == oversized.resolve():
+                raise AssertionError("oversized file should not be read")
+            return real_read_text(path_self, *args, **kwargs)
+
+        with (
+            patch.object(assistant_tools_repo, "_MAX_REPO_TEXT_BYTES", 64),
+            patch.object(Path, "read_text", autospec=True, side_effect=guarded_read_text),
+        ):
+            directory_result = call_tool("search_repo_code", self.context, {"query": "needle"})
+            direct_result = call_tool("search_repo_code", self.context, {
+                "query": "needle",
+                "path": "huge.txt",
+            })
+
+        self.assertTrue(directory_result.ok)
+        self.assertEqual(directory_result.data["total"], 1)
+        self.assertEqual([hit["path"] for hit in directory_result.data["hits"]], ["small.txt"])
+
+        self.assertTrue(direct_result.ok)
+        self.assertEqual(direct_result.data["total"], 0)
+        self.assertEqual(direct_result.data["hits"], [])
+        self.assertIsNone(direct_result.data["next_page"])
+        self.assertIn("limit", direct_result.data["message"].lower())
+        self.assertIn("64", direct_result.data["message"])
+
 
 @unittest.skipUnless(shutil.which("git"), "Git is required")
 class TestGitSummary(unittest.TestCase):

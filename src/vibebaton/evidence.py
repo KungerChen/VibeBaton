@@ -458,13 +458,16 @@ def _read_bounded(
             size = os.fstat(handle.fileno()).st_size
     except (OSError, RuntimeError, ValueError):
         return None
+    truncated = offset > 0 or len(data) > limit
+    if strict and truncated:
+        return {"text": "", "truncated": True, "bytes": size}
     try:
         text = data[:limit].decode("utf-8", errors="strict" if strict else "replace")
     except UnicodeError:
         return None
     return {
         "text": text,
-        "truncated": offset > 0 or len(data) > limit,
+        "truncated": truncated,
         "bytes": size,
     }
 
