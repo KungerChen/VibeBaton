@@ -5260,6 +5260,7 @@ class StateStore:
         quota_kind: str = "window_cooldown",
         rate_limit_summary: str = "",
         reset_buffer_sec: float = 15.0,
+        observed_billing_hits: int | None = None,
     ) -> float:
         """Record a subscription rate-limit event and return applied wait seconds."""
         normalized_kind = quota_kind if quota_kind in ("window_cooldown", "billing_exhausted") else "window_cooldown"
@@ -5268,7 +5269,7 @@ class StateStore:
             conn.execute("BEGIN IMMEDIATE")
             now = time.time()
             row = conn.execute(
-                "SELECT backoff_step, cooldown_hits, cooldown_until, reset_at FROM provider_quotas WHERE provider = ?",
+                "SELECT backoff_step, cooldown_hits, cooldown_until, reset_at, quota_kind FROM provider_quotas WHERE provider = ?",
                 (provider,),
             ).fetchone()
             step = int(row["backoff_step"]) if row else 0
@@ -5293,6 +5294,12 @@ class StateStore:
                     """,
                     (provider, step + 1, hits + 1, reason[:300], now, summary_text),
                 )
+                return 0.0
+
+            if row and row["quota_kind"] == "billing_exhausted" and hits != observed_billing_hits:
+                # A concurrent window limit is another hit, but it cannot put an expiry on a hard stop.
+                conn.execute("UPDATE provider_quotas SET cooldown_hits=?, updated_at=? WHERE provider=?",
+                             (hits + 1, now, provider))
                 return 0.0
 
             effective_reset_at = (
@@ -5335,7 +5342,8 @@ class StateStore:
             )
         return wait_sec
 
-    def reset_provider_backoff(self, provider: str, *, only_if_expired: bool = False) -> None:
+    def reset_provider_backoff(self, provider: str, *, only_if_expired: bool = False,
+                               observed_billing_hits: int | None = None) -> None:
         now = time.time()
         with self._connect() as conn:
             conn.execute(
@@ -5352,9 +5360,10 @@ class StateStore:
                     reset_at = 0.0,
                     quota_kind = '',
                     rate_limit_summary = ''
-                WHERE ? = 0 OR provider_quotas.cooldown_until <= excluded.updated_at
+                WHERE ? = 0 OR (provider_quotas.cooldown_until <= excluded.updated_at
+                    AND (provider_quotas.quota_kind != 'billing_exhausted' OR provider_quotas.cooldown_hits = ?))
                 """,
-                (provider, now, only_if_expired),
+                (provider, now, only_if_expired, observed_billing_hits),
             )
 
     # ------------------------------------------------------------------

@@ -1254,21 +1254,26 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         row = getter(provider)
         return row if isinstance(row, Mapping) else None
 
-    def _provider_is_billing_exhausted(self, provider: str) -> bool:
+    def _billing_hits(self, provider: str) -> int | None:
         row = self._provider_quota_row(provider)
-        return bool(row and row.get("quota_kind") == "billing_exhausted")
+        return row.get("cooldown_hits", 0) if row and row.get("quota_kind") == "billing_exhausted" else None
+
+    def _provider_is_billing_exhausted(self, provider: str) -> bool:
+        return self._billing_hits(provider) is not None
 
     def _provider_ready(self, provider: str, within: float = 0) -> bool:
         return self.store.get_provider_cooldown(provider) <= within and not self._provider_is_billing_exhausted(provider)
 
     def _record_cooldown(self, run_id: str, limited: ProviderConfig, model: str, result: CLIResult,
-                         task_id: str | None = None, milestone_id: str | None = None) -> float:
+                         task_id: str | None = None, milestone_id: str | None = None,
+                         *, observed_billing_hits: int | None = None) -> float:
         if result.failure_kind == "billing_skipped":
             return 0.0  # Another call already recorded the exhausted balance.
         wait_sec = self.store.trigger_provider_cooldown(
             limited.name, backoff_schedule=limited.cooldown_backoff_sec, reason=result.failure_excerpt(240),
             explicit_wait_sec=result.retry_after_sec, reset_at=result.reset_at if result.reliable_reset else None,
             quota_kind=result.quota_kind or "window_cooldown", rate_limit_summary=result.quota_summary,
+            observed_billing_hits=observed_billing_hits,
         )
         payload: dict[str, Any] = {"wait_sec": wait_sec, "model": model}
         message = f"{limited.name} hit rate limit; cooldown {wait_sec:.1f}s"
@@ -2217,9 +2222,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 rate_limit_attempts = retries.get((active_provider.name, active_model), 0)
             switch = False
             recheck_after_slot = False
+            # A legacy role can retry a known exhausted provider. Its reply cannot clear a newer hit.
+            billing_hits = self._billing_hits(active_provider.name)
             if remaining_fallbacks:
                 cooldown = self.store.get_provider_cooldown(active_provider.name)
-                exhausted = self._provider_is_billing_exhausted(active_provider.name)
+                exhausted = billing_hits is not None
                 recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
@@ -2323,12 +2330,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             elif not review_call or res.failure_kind not in ("template_error", "billing_skipped"):
                 last_non_auth = res, actor
             if res.status == "ok":
-                self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
+                self.store.reset_provider_backoff(active_provider.name, only_if_expired=True,
+                                                  observed_billing_hits=billing_hits)
                 return res, actor
 
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
-                is_billing = res.quota_kind == "billing_exhausted"
-                wait_sec = self._record_cooldown(run_id, active_provider, active_model, res, task_id, milestone_id)
+                wait_sec = self._record_cooldown(run_id, active_provider, active_model, res, task_id, milestone_id,
+                                                 observed_billing_hits=billing_hits)
+                is_billing = res.quota_kind == "billing_exhausted" or (
+                    wait_sec == 0 and self._provider_is_billing_exhausted(active_provider.name))
                 if milestone_targets is not None and not _ready_fallback_available() and not self._unchanged(
                         lambda: git_ops.check_sealed_candidate(workdir, self.store.get_repair_state(
                             NodeKey(run_id, "milestone", milestone_id)).candidate)):

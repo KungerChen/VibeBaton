@@ -177,6 +177,25 @@ class TestConfigAndSchemas(unittest.TestCase):
 
 
 class TestDBAndQuotas(unittest.TestCase):
+    def test_late_success_and_window_limit_do_not_clear_billing_exhaustion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite")
+            store.trigger_provider_cooldown("p", [60], "balance", quota_kind="billing_exhausted")
+            store.reset_provider_backoff("p", only_if_expired=True)
+            self.assertEqual(store.get_provider_quota("p")["quota_kind"], "billing_exhausted")
+            self.assertEqual(store.trigger_provider_cooldown("p", [30], "window"), 0)
+            row = store.get_provider_quota("p")
+            self.assertEqual((row["quota_kind"], row["rate_limit_summary"], row["cooldown_hits"]),
+                             ("billing_exhausted", "balance", 2))
+            store.reset_provider_backoff("p")
+            self.assertEqual(store.trigger_provider_cooldown("p", [30], "window"), 30)
+            store.trigger_provider_cooldown("p", [60], "new balance", quota_kind="billing_exhausted")
+            store.reset_provider_backoff("p", only_if_expired=True, observed_billing_hits=row["cooldown_hits"])
+            self.assertEqual(store.get_provider_quota("p")["rate_limit_summary"], "new balance")
+            current = store.get_provider_quota("p")["cooldown_hits"]
+            store.reset_provider_backoff("p", only_if_expired=True, observed_billing_hits=current)
+            self.assertEqual(store.get_provider_quota("p")["quota_kind"], "")
+
     def test_later_short_retry_does_not_shorten_an_active_provider_cooldown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp) / "state.sqlite")
