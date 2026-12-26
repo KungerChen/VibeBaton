@@ -8330,3 +8330,32 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 08:35 UTC。分支与证据根目录同 20261226-082801-audit-mobile-evidence。下列前端为隔离组件和工作台挂载，证据在 timeline 子目录。各本地提交可分别回退。
 - 17f4bf67。验收成功但详情晚到、门禁失败仍停在 READY_FOR_FINAL_GATE 时会显示旧检查。完成后按成功状态或新增失败门禁刷新，单独重试读取会保留勾选。A→B→A 清旧完成卡，跨项目同编号不混用。回归证据 desktop-gates-tests-red、desktop-late-tests-red-2、desktop-aba-tests-red、desktop-scope-final、desktop-aba-tsc，237 项组件通过。叠加宿主页面 9 项，真实工作台模拟同编号项目切换 2 项通过。战报摘要另有缓存问题，approval-report-host-red.log 的 5 项待修。
 - 663c2e38。归档运行显示只读仍可确认验收依据，临时库普通、归档、恢复各写一条。移除归档页写入回调，服务端在写事务重查归档和被替换状态，保留查看命令与方案。desktop-archive-endpoint-red-paused、green 验证新增数变为 1/0/1。desktop-archive-api-red、green 的 guest 日志覆盖读计划期间另一实例归档，WSL2 6 项通过，拒绝时 409 RUN_STALE。desktop-archive-panel-green 237 项与类型检查通过，PAUSED 和待验收两状态挂载 4 组通过。已自测，待用户验收。
+
+## 20261226-084919-audit-action-handoff
+
+- 2026-12-26 08:49 UTC。持续审查分支 codex/audit-1226-ui。证据 D:\Projects\VibeBaton-audit-evidence-1226，下列各本地提交可单独查看，关联改动逆序回退。仅临时 Git、SQLite、离线模拟和项目测试。
+- 0c101648。三入口等待旧执行者返回时，新的人为暂停可能被旧请求覆盖。02b823721aef-8459510f8e2b 三处复现，记录请求起点，在同一写事务核实新的主动暂停。cd773c0de0f3-a2403b896694 18 项通过，scheduler/engine_draining_matrix.log 27 组真实执行与交锁，包括旧库无事件、同时间戳和仅有角色结算。旧请求被拒后新请求可继续。
+- 663c2e38 独立全量失败，39-precheck-663c2e38.txt、39-standalone-663c2e38.txt。341 模块，WSL2 337、Windows 16，4988 通过、7 跳过、1 失败，329.043 秒。公共 Git 目录 vibebaton-regression/wsl-runs/663c2e3876f2-53927eec3f60/report.json，SHA256 a2a82ff9cc64b4dac5a62bfb75f3508c1199f39285fe443a7382ef3cfa001cd2。MCP 已在人工继续后写入引擎启动回执，旧测试只读取最后一条。2c2d680e 保留启动前的人工记录与内容断言，增加严格顺序、PID、引擎来源和干预总数。40-receipts-scope.txt 8 个 WSL2 模块 91 项通过，dbc2e7498af5-e01bc9545399。
+- 7b324769。旧 /retry 与交还接口同样会在其他窗口已暂停或接管后启动。40-legacy-overlap-red-b.txt 18 组有 12 组失败，c42397e975e8-295e58944df3 两个回归均返回 200。首版外部夹具少 finally，补好后再取上述结果。RetriedTasks 暂存原事务中的 run_resumed 编号，交还、普通重试和新契约的重试共用登记和启动核验，保留已有载荷与回放。40-legacy-overlap-green.txt 18 组通过，含插入新待办、其他进程先启动、新执行锁、启动异常和重复交还。40-legacy-scope.txt 9 模块 182 项通过，90dcb2c2508d-16c4fcd648ea。
+- 8d75219e。旧请求未带编号，等待时改问新问题可误答。067dab0404f2-753fb9dd6693 7 项失败。CLI、MCP 选定运行库后，Studio 收完请求体排队前保存位置，写入时检查当前目标内新问题、回答及自动批准，编号明确或已有幂等结果仍走原路径。95f2a905597e-fef3d056fea5 定向 32 项，scheduler/approval_target_race_green_v2.log、web_queue_race_green.log、queue_edges.log 分别 40、16、14 组通过。跨项目、路径相同但代次变化和其他任务的对照也已核实。41-precheck-8d75219e.txt 确认干净快照后已开始第二次独立全量，待汇总。以上已自测，待用户验收。
+
+## 20261226-085004-audit-report-evidence
+
+- 2026-12-26 08:50 UTC。证据和回退见 20261226-084919-audit-action-handoff。3aa7b9eb 修复移动端证据不可读时没有反馈。39-mobile-error-red.txt 与 browser/gates-39-error-red 复现。读取失败显示提示，只重读证据。39-mobile-scope.txt 5 文件 178 项和 39-build-mobile.txt 构建通过。browser/gates-39-recover-zh 和 en 实际点击各增加一次读取，未多发合并、审批或差异请求。gates-39-slow、normal 均将旧记录标为历史。
+- ba712c40 修复验收成功或外部完成后慢读期间仍显示旧门禁结论。绘制前按运行、状态和本次检查清旧结果，保留勾选。timeline/receipt-slow-component-red、green 为 4 项失败至 239 项通过，receipt-slow-host-report-green.log 为 6 组模拟，含 A→B→A。类型检查通过。
+- fd44682b。验收页中战报只在切换运行或语言时获取。旧构建 browser/gates-40-report-red 显示审批和证据各读两次，战报只读一次。gates-40-stale-zh 截图同时显示改动已合并和战报等待验收。39-report-approval-red.txt 3 项失败。改为跟随已核验的状态或新增失败检查更新，忽略旧读。40-report-approval-green.txt 6 文件 391 项、40-report-tsc.txt、40-report-approval-build.txt 均通过。timeline/report-captured-host-green.log 5 组通过。
+- 临时库写入实际门禁记录，模拟审批完成，读取项目实际生成的中英文战报。browser/gates-40-zh、fail-en、late-zh、offline-en 均为审批、证据、战报各两次，分别看到已完成、待验收、慢回应未覆盖、503 后旧文不可打开。没有真实项目合并。3759b5f1 独立验证树前端整套 251 文件 4287 项通过，40-frontend-3759b5f1.txt。后续 b8294955 未在该次前端整套内。已自测，待用户验收。
+
+## 20261226-085011-audit-draft-reset
+
+- 2026-12-26 08:50 UTC。证据与回退同 20261226-084919-audit-action-handoff。草稿组补验在 drafts 子目录，只操作模拟页面与临时会话。
+- 9e055c8c、57625722。手动修改、清空、父运行快照和新回复可能在保存队列中互相覆盖。按原编辑来源保留可恢复字段，普通直接编辑与恢复时共用取稿规则，沿用原服务端补丁。初测两组各 6、5 个失败，前者 7 个新增回归，后者 6 个。依次验证阶段性保存、显式空值、缺失字段和最新正文，seedAll.config.mjs 完整 App 组合 42 项、类型检查通过。
+- 69dc0126。用户确认新建会话后，在等待旧保存或重置响应期间切成手机布局，会多出旧的恢复候选，甚至未发出重置。fullResize.config.mjs 10 项有 4 项失败。点击即保留发起页面至结果确认，按字段、工作区和原候选清理，保留后来改动。fullResize2、fullRestartGuard、fullResetSave2 共 10、8、9 项通过，resetBusyOnly 反向对照仍复现等待旧保存的问题。无实际后台业务请求。
+- b8294955。恢复时只重新打开已保存的编辑器，不改另一窗口刚写入的正文。先试把空值作为候选会覆盖新稿，已弃用。replanBlankProtected2、replanBlankRetry2、seedAll 共 13、9、42 项通过，定向 52 项与类型检查通过。equalAmbiguous.py 以真实保存和加载确认，旧版的回复后自动带入和新版手动清空可留下相同数据。若只剩磁盘记录，无法还原用户当时的选择，保留既有读取规则。本次只在本地仍有明确编辑意图时区分。已自测，待用户验收。
+
+## 20261226-085035-audit-archive-protection
+
+- 2026-12-26 08:50 UTC。证据和回退同 20261226-084919-audit-action-handoff。归档只读保留原状态与待办，恢复后的操作仍需用户主动发起。证据在 timeline 子目录。
+- 882661e0。PAUSED 状态带归档标记时仍显示任务和里程碑模型可编辑，也接收修改。读取和组件按归档状态刷新，写入事务再次核对。archive-model-store-red、green 的普通、归档、恢复新增事件从 2/2/2 变为 2/0/2。archive-model-api-green-guest 定向 6 项、组件 233、类型检查和 model-scope-second 同编号跨项目测试通过。
+- 3759b5f1。已归档失败运行的恢复按钮仍能在解除归档后自动打开窗口。恢复入口服从已有禁用状态，归档清理打开意图。recovery-archive-red、reopen-red、green 的 3 组与组件 246 项、类型检查通过。保留失败详情和稍后操作。
+- c5b1ecb5。旧签收页可将已归档运行写为异常样本，影响整条修订链。outlier 在已有写事务中拒绝为归档目标新增标记，保留读取已存在的回执。archive-outlier-api-red-guest、chain-red-guest 复现，首次检查发现解除归档仍是原暂停状态，已显式核实并另行继续。archive-outlier-api-green-2-guest 定向 2 项通过，根运行与修订子运行均不新增事件。已自测，待用户验收。

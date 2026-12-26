@@ -634,3 +634,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-082815-audit-approval-launch | 2026-12-26 | 防止旧批准重放抢先启动，保留后续有效的里程碑恢复操作 | [LOG.md](LOG.md#20261226-082815-audit-approval-launch) | 62a14ac6 / 9dd38b71，已自测，待用户验收
 20261226-083350-audit-recovery-overlap | 2026-12-26 | 恢复操作与发起事件对应，处理额度暂停及归档后旧答复 | [LOG.md](LOG.md#20261226-083350-audit-recovery-overlap) | a8a1e64c / 05b1a74d / 100ab39e / 0a96139d，已自测，待用户验收
 20261226-083505-audit-desktop-evidence | 2026-12-26 | 桌面验收更新证据，归档后禁止确认新的检查绑定 | [LOG.md](LOG.md#20261226-083505-audit-desktop-evidence) | 17f4bf67 / 663c2e38，已自测，待用户验收
+20261226-084919-audit-action-handoff | 2026-12-26 | 排队与交接期间保留后来暂停和新待办，重试与交还只启动本次操作 | [LOG.md](LOG.md#20261226-084919-audit-action-handoff) | 0c101648 / 2c2d680e / 7b324769 / 8d75219e，已自测，待用户验收
+20261226-085004-audit-report-evidence | 2026-12-26 | 验收后重读战报与证据，移动端读取失败可以单独重试 | [LOG.md](LOG.md#20261226-085004-audit-report-evidence) | 3aa7b9eb / ba712c40 / fd44682b，已自测，待用户验收
+20261226-085011-audit-draft-reset | 2026-12-26 | 返修正文与自动带入分开保存，重置期间切换屏幕保留操作结果 | [LOG.md](LOG.md#20261226-085011-audit-draft-reset) | 9e055c8c / 57625722 / 69dc0126 / b8294955，已自测，待用户验收
+20261226-085035-audit-archive-protection | 2026-12-26 | 归档后禁改节点模型与样本标记，清除未完成的恢复意图 | [LOG.md](LOG.md#20261226-085035-audit-archive-protection) | 882661e0 / 3759b5f1 / c5b1ecb5，已自测，待用户验收
