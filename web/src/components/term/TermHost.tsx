@@ -16,8 +16,10 @@ class TermRegistry {
   private listeners = new Set<() => void>();
   private winners: ReadonlySet<string> = new Set();
   private scheduled = false;
+  private dirty = false;
+  private lastStageTerms: readonly string[] | null = null;
 
-  constructor(private stageTerms: readonly string[] = []) {}
+  constructor(private stageTerms: readonly string[] = [], private coalesceViaProvider = false) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -27,6 +29,11 @@ class TermRegistry {
   approved(key: string) { return this.winners.has(key); }
 
   private scheduleRefresh() {
+    this.dirty = true;
+    if (!this.coalesceViaProvider) {
+      this.refresh();
+      return;
+    }
     if (this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => {
@@ -45,9 +52,16 @@ class TermRegistry {
     };
   }
 
+  flushIfNeeded(stageTerms: readonly string[]) {
+    if (!this.dirty && this.lastStageTerms === stageTerms) return;
+    this.refresh(stageTerms);
+  }
+
   refresh(stageTerms = this.stageTerms) {
     this.scheduled = false;
+    this.dirty = false;
     this.stageTerms = stageTerms;
+    this.lastStageTerms = stageTerms;
     const visible = [...this.entries.values()].filter((entry) => !isHiddenElement(entry.element));
     const ordered = visible.sort((a, b) => {
       const position = a.element.compareDocumentPosition?.(b.element) ?? 0;
@@ -71,13 +85,19 @@ export function useTermRegistry() { return useContext(HostContext); }
 type HostProps = { stageTerms?: readonly string[]; children?: ReactNode };
 
 export function TermHostProvider({ stageTerms, children }: HostProps) {
-  const [registry] = useState(() => new TermRegistry(stageTerms));
+  const [registry] = useState(() => new TermRegistry(stageTerms, true));
   const stageTermsKey = stageTerms?.join('\0') ?? '';
   const stableStageTerms = useMemo(
     () => (stageTermsKey ? stageTermsKey.split('\0') : EMPTY_STAGE_TERMS),
     [stageTermsKey],
   );
-  useLayoutEffect(() => { registry.refresh(stableStageTerms); }, [registry, stableStageTerms]);
+  useLayoutEffect(() => {
+    if (typeof MutationObserver === 'undefined') {
+      registry.refresh(stableStageTerms);
+    } else {
+      registry.flushIfNeeded(stableStageTerms);
+    }
+  });
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.documentElement) return;
     const observer = new MutationObserver(() => registry.refresh());
