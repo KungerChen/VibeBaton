@@ -1,9 +1,11 @@
 import { receiptCases } from './gateReceipt.testSupport';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
+import { stubTestDom } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { GateActivity, gateNowSec, LiveGateView, pollGateLog, runningGate, runningGates, testSummary } from './GateActivity';
 
@@ -242,6 +244,78 @@ describe('GateActivity', () => {
     expect(html).toContain(fallback);
     expect(html).toContain('Windows · 2 modules · targeted');
     expect(html).not.toContain('Ran 5 tests in 1.0s · OK');
+  });
+
+  test('advancing nowSec ticks preserves output and skips redundant JSON.parse, ReceiptRow, and summary regex work', async () => {
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as ReturnType<typeof createRoot>;
+    const run = { id: 'r', status: 'RUNNING' };
+    const events = [started(2, 'milestone', 'M1')];
+    let receiptOutputReads = 0;
+    const baseReceipt = receipt(1, 'M1', 0, 'Ran 12 tests in 1.5s\n\nOK');
+    const trackedReceipt: GateReceipt = { ...baseReceipt };
+    Object.defineProperty(trackedReceipt, 'output_tail', {
+      enumerable: true,
+      get() {
+        receiptOutputReads += 1;
+        return baseReceipt.output_tail;
+      },
+    });
+    const receipts: GateReceipt[] = [trackedReceipt];
+    const log: GateLiveLog = {
+      run_id: 'r',
+      log_key: 'milestone-M1-k-1',
+      text: '....\nRan 8 tests in 0.8s\n\nOK',
+      size: 28,
+      truncated: false,
+      finished: true,
+      exit_code: 0,
+    };
+    const loadLog = vi.fn(async () => log);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const matchAllSpy = vi.spyOn(String.prototype, 'matchAll');
+
+    try {
+      await act(async () => {
+        root.render(createElement(GateActivity, {
+          runId: 'r', run, scope: 'milestone', targetId: 'M1', events, receipts, active: true, locale: 'en', nowSec: 1100, loadLog,
+        }));
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).toContain('Elapsed 1m 40s');
+      expect(container.textContent).toContain('Ran 8 tests in 0.8s · OK');
+      expect(container.textContent).toContain('Ran 12 tests in 1.5s · OK');
+      expect(container.textContent).toContain('gate-1');
+
+      const parseCallsAfterMount = parseSpy.mock.calls.length;
+      const matchAllCallsAfterMount = matchAllSpy.mock.calls.length;
+      const receiptReadsAfterMount = receiptOutputReads;
+      expect(parseCallsAfterMount).toBeGreaterThan(0);
+      expect(matchAllCallsAfterMount).toBeGreaterThan(0);
+      expect(receiptReadsAfterMount).toBeGreaterThan(0);
+
+      for (const nextNowSec of [1101, 1102, 1103]) {
+        await act(async () => {
+          root.render(createElement(GateActivity, {
+            runId: 'r', run, scope: 'milestone', targetId: 'M1', events, receipts, active: true, locale: 'en', nowSec: nextNowSec, loadLog,
+          }));
+        });
+      }
+
+      expect(container.textContent).toContain('Elapsed 1m 43s');
+      expect(container.textContent).toContain('Ran 8 tests in 0.8s · OK');
+      expect(container.textContent).toContain('Ran 12 tests in 1.5s · OK');
+      expect(container.textContent).toContain('gate-1');
+      expect(parseSpy).toHaveBeenCalledTimes(parseCallsAfterMount);
+      expect(matchAllSpy).toHaveBeenCalledTimes(matchAllCallsAfterMount);
+      expect(receiptOutputReads).toBe(receiptReadsAfterMount);
+    } finally {
+      parseSpy.mockRestore();
+      matchAllSpy.mockRestore();
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });
 
