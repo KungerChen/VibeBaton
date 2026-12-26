@@ -428,16 +428,94 @@ class LegacyPendingApprovalTests(_DiagnosisCase):
 class DelayedDiagnosisTests(_DiagnosisCase):
     """Exercise retry and archive races between the initial failure check and the actual reservation."""
 
-    def test_archive_during_auto_selection_prevents_start(self):
-        rid = self.engine.create_run(self.repo / "README.md")
+    @contextmanager
+    def _during_selection(self, intervene):
+        self.run_id = rid = self.engine.create_run(self.repo / "README.md")
         self.store.update_run_status(rid, RunStatus.FAILED)
         other, pick = self.fixture.open_db(), diagnosis.pick_diagnosis_target
 
         def delayed(*args, **kwargs):
-            other.archive_run(rid)
-            return pick(*args, **kwargs)
+            target = pick(*args, **kwargs)
+            intervene(other, rid, target)
+            return target
 
         with patch.object(diagnosis, "pick_diagnosis_target", delayed):
+            yield rid
+
+    def _post_diagnosis(self, queued):
+        return web_diagnosis.post_run_diagnosis(
+            self.store, self.cfg, self.run_id, {"locale": "en"}, credentials_path=self.repo / "missing",
+            provider_ready=lambda _: True, dispatch=queued.append,
+        )
+
+    def _start_auto(self, store, rid, target):
+        return diagnosis.start_failure_diagnosis(store, self.cfg, self.repo, rid, trigger="auto",
+                                                 target=target, locale="en")
+
+    def test_manual_refused_if_auto_started_during_selection(self):
+        queued = []
+        with self._during_selection(self._start_auto), self.assertRaises(_LineageError) as caught:
+            self._post_diagnosis(queued)
+        self.assertEqual(caught.exception.code, "DIAGNOSIS_IN_PROGRESS")
+        self.assertFalse(queued)
+        self.assertEqual([e["trigger"] for e in self.payloads(diagnosis.STARTED)], ["auto"])
+
+    def test_manual_gets_fresh_id_if_auto_finished_during_selection(self):
+        def complete(store, rid, target):
+            start = self._start_auto(store, rid, target)
+            self.assertIsNotNone(asyncio.run(diagnosis.finish_failure_diagnosis(store, self.cfg, self.repo, start)))
+
+        queued = []
+        with self._during_selection(complete) as rid:
+            self.assertEqual(self._post_diagnosis(queued)[0], 202)
+        self.assertEqual((queued[0].diagnosis_id, queued[0].number), ("diagnosis_2", 2))
+        self.assertEqual([d["status"] for d in diagnosis.list_diagnoses(self.store, rid)], ["completed", "running"])
+
+    def test_auto_losing_to_manual_does_not_consume_the_automatic_attempt(self):
+        manual = []
+
+        def start(store, rid, target):
+            manual.append(diagnosis.start_failure_diagnosis(store, self.cfg, self.repo, rid, trigger="manual",
+                                                             target=target, locale="en"))
+
+        def auto():
+            return asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, self.run_id))
+
+        with self._during_selection(start):
+            self.assertIsNone(auto())
+        self.cli.assert_not_awaited()
+        self.assertFalse(self.payloads(diagnosis.SKIPPED))
+        self.assertIsNotNone(asyncio.run(diagnosis.finish_failure_diagnosis(self.store, self.cfg, self.repo, manual[0])))
+        self.assertEqual(auto()["diagnosis_id"], "diagnosis_2")
+        self.assertIsNone(auto())
+        self.assertEqual(self.cli.await_count, 2)
+
+    def test_concurrent_auto_already_finished_is_not_repeated(self):
+        def finish(store, rid, target):
+            first = self._start_auto(store, rid, target)
+            store.log_event(rid, diagnosis.FAILED, payload={"diagnosis_id": first.diagnosis_id, "reason": "provider_error"})
+
+        with self._during_selection(finish) as rid:
+            self.assertIsNone(asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, rid)))
+        self.cli.assert_not_awaited()
+        self.assertEqual(len(self.payloads(diagnosis.STARTED)), 1)
+
+    def test_manual_does_not_use_facts_from_a_previous_failure(self):
+        with self._during_selection(lambda *_: self._finish_retry(RunStatus.FAILED)):
+            with self.assertRaises(_LineageError) as caught:
+                self._post_diagnosis([])
+        self.assertEqual(caught.exception.code, "DIAGNOSIS_STALE")
+        self.assertFalse(self.payloads(diagnosis.STARTED))
+
+    def test_manual_rechecks_failed_status_after_selection(self):
+        with self._during_selection(lambda store, rid, _: store.update_run_status(rid, RunStatus.PAUSED)):
+            with self.assertRaises(_LineageError) as caught:
+                self._post_diagnosis([])
+        self.assertEqual(caught.exception.code, "RUN_NOT_FAILED")
+        self.assertFalse(self.payloads(diagnosis.STARTED))
+
+    def test_archive_during_auto_selection_prevents_start(self):
+        with self._during_selection(lambda store, rid, _: store.archive_run(rid)) as rid:
             asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, rid))
         self.assertEqual(self.store.get_events(rid, limit=-1)[-1]["kind"], "run_archived")
         self.cli.assert_not_awaited()

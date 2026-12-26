@@ -5615,21 +5615,35 @@ class StateStore:
             raise RunLimitPause()
 
     def record_diagnosis_request(
-        self, run_id: str, kind: str, *, actor: str, message: str, payload: dict[str, Any],
+        self, run_id: str, kind: str, *, actor: str, payload: dict[str, Any], message: str = "",
         save_prompt: Callable[[], None] | None = None,
-    ) -> None:
-        """仅诊断受理和预占与归档互斥，已派发调用的结算及结果仍用 log_event。"""
-        from .diagnosis import SKIPPED, STARTED
+    ) -> tuple[int, str] | None:
+        """受理时原子分配诊断序号和 ID，预占前复核归档。已派发调用的结算及结果仍用 log_event。"""
+        from .diagnosis import COMPLETED, FAILED, SKIPPED, STARTED, next_diagnosis_id
 
         if kind not in (STARTED, SKIPPED, "role_invoked"):
             raise ValueError(f"Unexpected diagnosis request: {kind}")
         with self._write_transaction() as conn:
             row = self._require_decision_run(conn, run_id)
+            identity = None
             if kind == "role_invoked":
                 self._check_reservation(conn, run_id, kind, payload, row)
                 if save_prompt is not None:
                     save_prompt()
+            elif kind == STARTED or payload["trigger"] != "chat":
+                events = [dict(event) for event in conn.execute(
+                    "SELECT kind,created_at,payload_json FROM events WHERE run_id=? "
+                    "AND kind IN (?,?,?,?,'failure_retried') ORDER BY id", (run_id, STARTED, COMPLETED, FAILED, SKIPPED),
+                )]
+                identity = next_diagnosis_id(run_id, row["status"], events, payload["trigger"], payload["failure_epoch"])
+                if identity is None:
+                    return None
+                if kind == STARTED:
+                    _, diagnosis_id = identity
+                    payload = {**payload, "diagnosis_id": diagnosis_id}
+                    message = f"Failure diagnosis {diagnosis_id} started with {payload['target']}"
             self._log_event_in_conn(conn, run_id, kind, actor=actor, message=message, payload=payload)
+            return identity if kind == STARTED else None
 
     def log_event(
         self,

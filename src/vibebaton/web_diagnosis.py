@@ -112,7 +112,8 @@ def post_run_diagnosis(
                 raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits") from exc
             raise _LineageError("NO_READ_ONLY_TARGET", "No ready model can run a read-only diagnosis") from exc
         except DiagnosisError as exc:
-            raise _LineageError("RUN_NOT_FAILED", str(exc)) from exc
+            code = exc.code.upper() if exc.code in ("diagnosis_in_progress", "diagnosis_stale") else "RUN_NOT_FAILED"
+            raise _LineageError(code, str(exc)) from exc
     if dispatch:
         dispatch(start)
     else:

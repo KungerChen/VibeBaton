@@ -120,7 +120,7 @@ class DiagnosisError(ValueError):
 
 
 class DiagnosisSkipped(Exception):
-    """No model was called; a ``failure_diagnosis_skipped`` event records why."""
+    """No model was called. A competing start leaves the winning request's events untouched."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -1697,6 +1697,39 @@ def _limit_reached(events: list[dict[str, Any]]) -> bool:
     return compute_run_limit_state(events)["reached"] is not None
 
 
+def _auto_attempted(events: list[dict[str, Any]], epoch: int) -> bool:
+    return any(
+        event.get("kind") in (STARTED, SKIPPED) and _payload(event).get("trigger") == "auto"
+        and _payload(event).get("failure_epoch") == epoch
+        for event in events
+    )
+
+
+def next_diagnosis_id(
+    run_id: str, status: str, events: list[dict[str, Any]], trigger: str, epoch: int,
+) -> tuple[int, str] | None:
+    """Recheck after model selection under the same writer lock that will append the start."""
+    automatic = trigger == "auto"
+    if status != RunStatus.FAILED.value or failure_epoch(events) != epoch:
+        if automatic:
+            return None
+        if status != RunStatus.FAILED.value:
+            raise DiagnosisError("run_not_failed", f"Run {run_id} is not FAILED")
+        raise DiagnosisError("diagnosis_stale", f"The failure of run {run_id} has changed")
+    if automatic and _auto_attempted(events, epoch):
+        return None
+    entries = diagnosis_entries(events, True)
+    if any(e["status"] == "running" and (not automatic or not e["superseded"]) for e in entries):
+        if automatic:
+            return None
+        raise DiagnosisError("diagnosis_in_progress", f"Run {run_id} already has a diagnosis in progress")
+    number = 1 + sum(e["kind"] == STARTED for e in events)
+    occupied = {entry["diagnosis_id"] for entry in entries}
+    while f"diagnosis_{number}" in occupied:
+        number += 1
+    return number, f"diagnosis_{number}"
+
+
 def phase_limit_paused(store: StateStore, run_id: str) -> bool:
     """带标记的运行在诊断或追问中触顶后停在 PAUSED，入口按触顶拒绝，而不是报「未失败」。"""
     run = store.get_run(run_id)
@@ -1759,13 +1792,13 @@ def start_failure_diagnosis(
         if target is None:
             _log_skipped(store, run_id, "no_read_only_target", trigger, epoch)
             raise DiagnosisSkipped("no_read_only_target")
-    number = 1 + sum(1 for event in events if event.get("kind") == STARTED)
-    diagnosis_id = f"diagnosis_{number}"
-    store.record_diagnosis_request(
+    identity = store.record_diagnosis_request(
         run_id, STARTED, actor="engine" if trigger == "auto" else "human",
-        message=f"Failure diagnosis {diagnosis_id} started with {target['spec']}",
-        payload={"diagnosis_id": diagnosis_id, "trigger": trigger, "target": target["spec"], "failure_epoch": epoch},
+        payload={"trigger": trigger, "target": target["spec"], "failure_epoch": epoch},
     )
+    if identity is None:
+        raise DiagnosisSkipped("concurrent_request")
+    number, diagnosis_id = identity
     return DiagnosisStart(
         run_id=run_id, diagnosis_id=diagnosis_id, number=number, trigger=trigger, target=dict(target),
         failure_epoch=epoch, locale=locale, expression_style=dict(expression_style or DEFAULT_EXPRESSION_STYLE),
@@ -2095,11 +2128,7 @@ async def auto_diagnose_failed_run(
         return None
     events = store.get_events(run_id, limit=-1)
     epoch = failure_epoch(events)
-    if any(
-        event.get("kind") in (STARTED, SKIPPED) and _payload(event).get("trigger") == "auto"
-        and _payload(event).get("failure_epoch") == epoch
-        for event in events
-    ):
+    if _auto_attempted(events, epoch):
         return None
     if not cfg.diagnosis.auto_on_failure:
         try:
