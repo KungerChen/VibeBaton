@@ -9,16 +9,19 @@ import unittest
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 from unittest.mock import patch
 
 from tests import repair_fixtures as fx
+from vibebaton import evidence, web_unattended
 from vibebaton.approval_policy import ApprovalPolicy
 from vibebaton.db import StateStore, _ACTIVE_RUN_STATUSES
 from vibebaton.report import compute_run_telemetry, run_elapsed_sec
 from vibebaton.review_repair import NodeKey
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus
-from vibebaton.web_server import _CanvasRequestHandler, _latest_run_snapshot
+from vibebaton.unattended import SNAPSHOT_EVENT, WIRE
+from vibebaton.web_server import _CanvasRequestHandler, _latest_run_snapshot, _run_snapshot
 
 
 def _explain_details(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> list[str]:
@@ -471,6 +474,258 @@ class TestDbCompositeIndexes(unittest.TestCase):
             self.assertNotIn("SCAN events", plan_single)
             self.assertIn("idx_events_run_kind", plan_multi)
             self.assertNotIn("SCAN events", plan_multi)
+
+    def test_get_last_activity_timestamps_batched_matches_single_in_one_connection(self) -> None:
+        store = StateStore(self.db_path)
+        repo_a = str(self.repo_a.resolve())
+        rfc_a = str((self.repo_a / "RFC.md").resolve())
+
+        counts, _, orig = self._trace_store(store)
+        try:
+            self.assertEqual(store.get_last_activity_timestamps([]), {})
+            self.assertEqual(counts[0], 0)
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        with store._connect() as conn, conn:
+            conn.executemany(
+                "INSERT INTO runs (id, repo_path, rfc_path, status, created_at, updated_at, archived_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("run-b-events", repo_a, rfc_a, RunStatus.PAUSED.value, 100.0, 140.0, None),
+                    ("run-b-zero", repo_a, rfc_a, RunStatus.PAUSED.value, 200.0, 235.0, None),
+                    ("run-b-vis-chain", repo_a, rfc_a, RunStatus.PAUSED.value, 300.0, 390.0, None),
+                    ("run-b-vis-legacy", repo_a, rfc_a, RunStatus.PAUSED.value, 400.0, 480.0, 480.0),
+                    ("run-b-mid-vis", repo_a, rfc_a, RunStatus.PAUSED.value, 500.0, 560.0, None),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO events (run_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)",
+                [
+                    ("run-b-events", "run_created", "{}", 100.0),
+                    ("run-b-events", "task_passed", "{}", 155.0),
+                    ("run-b-events", "run_archived", json.dumps({"previous_updated_at": 140.0}), 180.0),
+                    ("run-b-vis-chain", "run_archived", json.dumps({"previous_updated_at": 325.0}), 360.0),
+                    ("run-b-vis-chain", "run_unarchived", json.dumps({"previous_updated_at": 360.0}), 390.0),
+                    ("run-b-vis-legacy", "run_archived", "{}", 480.0),
+                    # Non-trailing archive whose created_at equals a later previous_updated_at must NOT be unwound.
+                    ("run-b-mid-vis", "run_archived", json.dumps({"previous_updated_at": 510.0}), 530.0),
+                    ("run-b-mid-vis", "task_passed", "{}", 520.0),
+                    ("run-b-mid-vis", "run_unarchived", json.dumps({"previous_updated_at": 530.0}), 560.0),
+                ],
+            )
+
+        rids = ("run-b-events", "run-b-zero", "run-b-vis-chain", "run-b-vis-legacy", "run-b-mid-vis")
+        runs = [r for rid in rids if (r := store.get_run(rid)) is not None]
+        counts, _, orig = self._trace_store(store)
+        try:
+            batched = store.get_last_activity_timestamps([*runs, runs[0]])
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        self.assertEqual(counts[0], 1)
+        self.assertEqual(set(batched.keys()), set(rids))
+        for run in runs:
+            rid = run["id"]
+            single = store.get_last_activity_ts(run)
+            self.assertEqual(batched[rid], single, msg=f"Mismatch for {rid}")
+            self.assertEqual(
+                run_elapsed_sec(store, run, last_activity_ts=batched[rid]),
+                run_elapsed_sec(store, run),
+            )
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            plan = " | ".join(
+                _explain_details(
+                    conn,
+                    "SELECT run_id, id, created_at, payload_json FROM events "
+                    "WHERE run_id IN (?, ?) AND kind IN ('run_archived', 'run_unarchived') "
+                    "ORDER BY run_id, id DESC",
+                    ("run-b-events", "run-b-vis-chain"),
+                )
+            )
+            self.assertIn("idx_events_run_kind", plan)
+            self.assertNotIn("SCAN events", plan)
+
+        # _get_runs uses batched activity timestamps without per-run get_last_activity_ts or get_events.
+        captured: list[tuple[int, dict[str, object]]] = []
+        handler = _CanvasRequestHandler.__new__(_CanvasRequestHandler)
+        handler._send_json = lambda code, body: captured.append((code, body))  # type: ignore[method-assign]
+        ws = SimpleNamespace(store=store, repo=self.repo_a, loader=None)
+        with (
+            patch.object(store, "get_last_activity_ts", side_effect=AssertionError("should batch")),
+            patch.object(store, "get_events", side_effect=AssertionError("get_events should not be called")),
+        ):
+            handler._get_runs(ws)  # type: ignore[arg-type]
+        self.assertEqual(captured[0][0], 200)
+        by_id = {item["id"]: item["elapsed_sec"] for item in captured[0][1]["runs"]}  # type: ignore[index]
+        for run in runs:
+            self.assertEqual(by_id[run["id"]], run_elapsed_sec(store, run))
+
+    def test_get_run_snapshot_data_single_connection_matches_individual_calls(self) -> None:
+        store = StateStore(self.db_path, workspace=self.repo_a)
+        other = StateStore(self.db_path, workspace=self.repo_b)
+
+        policy = ApprovalPolicy(gates=("milestone_signoff", "final_merge"), preset="custom", version=2, scope="run", source="explicit")
+        run_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-snap-1", approval_policy=policy)
+        other_id = other.create_run(self.repo_b, self.repo_b / "RFC.md", run_id="run-snap-other")
+        store.register_plan(
+            run_id,
+            PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                MilestoneSpec(id="M1", title="M1", tasks=[
+                    TaskSpec(id="M1-T1", title="T1"),
+                    TaskSpec(id="M1-T2", title="T2"),
+                ]),
+            ]),
+        )
+        store.update_run_status(run_id, RunStatus.RUNNING)
+        store.wait_for_plan_signoff(run_id, "Approve plan?")
+        store.trigger_provider_cooldown("claude", [60], "429", explicit_wait_sec=60.0)
+
+        fixed_now = 1_700_000_000.0
+        with patch("vibebaton.db.time.time", return_value=fixed_now):
+            counts, _, orig = self._trace_store(store)
+            try:
+                snap_data = store.get_run_snapshot_data(run_id)
+                missing_data = store.get_run_snapshot_data("run-does-not-exist")
+                other_data = store.get_run_snapshot_data(other_id)
+            finally:
+                store._connect = orig  # type: ignore[method-assign]
+
+            self.assertEqual(counts[0], 3)
+            self.assertIsNotNone(snap_data)
+            self.assertIsNone(missing_data)
+            self.assertIsNone(other_data)
+            assert snap_data is not None
+
+            self.assertEqual(snap_data["run"], store.get_run(run_id))
+            self.assertEqual(snap_data["events"], store.get_events(run_id, limit=-1))
+            self.assertEqual(snap_data["milestones"], store.get_milestones(run_id))
+            self.assertEqual(snap_data["tasks"], store.get_tasks(run_id))
+            self.assertEqual(snap_data["decision_state"], store.get_decision_state(run_id))
+            self.assertEqual(snap_data["quotas"], store.get_all_quotas())
+
+        # _run_snapshot uses 1 connection for a plain run without open decisions.
+        plain_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-snap-plain")
+        counts, _, orig = self._trace_store(store)
+        try:
+            plain_snap = _run_snapshot(store, plain_id)
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+        self.assertEqual(counts[0], 1)
+        self.assertEqual(plain_snap["run"]["id"], plain_id)  # type: ignore[index]
+
+        snap = _run_snapshot(store, run_id)
+        self.assertEqual(snap["run"]["id"], run_id)  # type: ignore[index]
+        self.assertEqual(len(snap["open_decisions"]), 1)
+
+    def test_narrow_routes_and_unattended_checklist_avoid_full_get_events(self) -> None:
+        store = StateStore(self.db_path, workspace=self.repo_a)
+        parent_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-narrow-parent")
+        child_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-narrow-child")
+        store.set_run_lineage(child_id, parent_run_id=parent_id, base_ref="main", start_sha="aaa111")
+        store.set_run_result_sha(child_id, "bbb222")
+
+        # Populate parent with unattended checklist-relevant events + unrelated noise.
+        store.log_event(parent_id, "custom_noise", message="noise")
+        scope_evt = store.log_event(
+            parent_id, "task_scope_extended", task_id="M1-T1", milestone_id="M1",
+            payload={"task_id": "M1-T1", "added_paths": ["src/extra.py"]},
+        )
+        store.log_event(
+            parent_id, "failure_retried", task_id="M1-T1", milestone_id="M1",
+            payload={"source": "auto_apply", "task_ids": ["M1-T1"], "milestone_ids": [],
+                     "reason": "scope fix", "applied": {"scope_extension_event_id": scope_evt}},
+        )
+        store.log_event(
+            parent_id, "role_invoked", actor="worker:m1", task_id="M1-T1", milestone_id="M1",
+            payload={"call_id": "pc1", "provider": "codex_sub", "model": "m1", "node_kind": "task", "target_id": "M1-T1"},
+        )
+        store.log_event(
+            parent_id, "role_completed", actor="worker:m1", task_id="M1-T1", milestone_id="M1",
+            payload={"call_id": "pc1", "provider": "codex_sub", "model": "m1", "status": "ok",
+                     "node_kind": "task", "target_id": "M1-T1", "cost_usd": 0.25},
+        )
+        store.log_event(
+            parent_id, "auto_retry_audit", task_id="M1-T1", milestone_id="M1",
+            payload={"added_paths": ["src/extra2.py"], "plan_commands_changed": False, "after_sha": "abc", "changes": []},
+        )
+        store.log_event(
+            parent_id, "auto_approved", milestone_id="M1",
+            payload={"decision_kind": "milestone_amendment", "reason": "auto"},
+        )
+        store.log_event(
+            parent_id, "unattended_abnormal", payload={"abnormal": True, "outlier": {"before": {}, "after": {}}},
+        )
+
+        # Populate child with relay/artifact calls, panel trace events + files, and unattended snapshot marker.
+        store.log_event(child_id, "custom_noise", message="ignore")
+        store.log_event(
+            child_id, "role_invoked", actor="worker:gpt-5", task_id="M1-T1", milestone_id="M1",
+            payload={"call_id": "c1", "artifact_key": "art-1"},
+        )
+        store.log_event(
+            child_id, "role_completed", actor="worker:gpt-5", task_id="M1-T1", milestone_id="M1",
+            payload={"call_id": "c1", "status": "ok", "duration_sec": 3.5},
+        )
+        store.log_event(child_id, "panel_started", payload={"members": ["m1"]})
+        store.log_event(child_id, "panel_member_completed", payload={"member_id": "m1", "ok": True})
+        store.log_event(child_id, "panel_synthesized", payload={})
+        with store._connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO events (run_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)",
+                (child_id, SNAPSHOT_EVENT, "{}", 100.0),
+            )
+
+        run_dir = self.repo_a / ".baton" / "runs" / child_id
+        (run_dir / "prompts").mkdir(parents=True, exist_ok=True)
+        (run_dir / "out").mkdir(parents=True, exist_ok=True)
+        (run_dir / "panel").mkdir(parents=True, exist_ok=True)
+        (run_dir / "prompts" / "art-1.md").write_text("prompt text", encoding="utf-8")
+        (run_dir / "out" / "art-1.json").write_text('{"ok": true}', encoding="utf-8")
+        (run_dir / "panel" / "trace.json").write_text(
+            json.dumps({"version": 1, "members": [{"member_id": "m1", "ok": True}],
+                        "decisions": [], "decisions_status": "valid"}),
+            encoding="utf-8",
+        )
+        (run_dir / "panel" / "m1.md").write_text("member report", encoding="utf-8")
+
+        child_run = store.get_run(child_id)
+        assert child_run is not None
+        full_child_events = store.get_events(child_id, limit=-1)
+        expected_relay = evidence.derive_relay_timeline(full_child_events, run_id=child_id)
+        expected_artifact = {"run_id": child_id, **(evidence.read_artifact(run_dir, full_child_events, "art-1") or {})}
+        expected_panel = {"run_id": child_id, **evidence.read_panel_trace(run_dir, full_child_events)}
+        telemetry_stub = {
+            "limit_state": {
+                "limits": {f"max_{m}": 10 for m in WIRE.values()},
+                "warning": {f"max_{m}": 8 for m in WIRE.values()},
+                "usage": {},
+            }
+        }
+
+        # Compute expected checklist with full ancestor events via get_events.
+        with patch.object(store, "get_events_by_kinds", side_effect=lambda rid, _kinds: store.get_events(rid, limit=-1)):
+            expected_checklist = web_unattended.checklist(store, child_run, full_child_events, [], telemetry_stub)
+
+        # Now forbid get_events and verify all 4 paths return identical payloads.
+        captured: list[tuple[int, dict[str, object]]] = []
+        handler = _CanvasRequestHandler.__new__(_CanvasRequestHandler)
+        handler._send_json = lambda code, body: captured.append((code, body))  # type: ignore[method-assign]
+        ws = SimpleNamespace(store=store, repo=self.repo_a, loader=None)
+
+        with patch.object(store, "get_events", side_effect=AssertionError("get_events should not be called")):
+            handler._get_run_relay_timeline(ws, child_id)  # type: ignore[arg-type]
+            handler._get_run_artifact(ws, child_id, "art-1")  # type: ignore[arg-type]
+            handler._get_run_panel_trace(ws, child_id)  # type: ignore[arg-type]
+            actual_checklist = web_unattended.checklist(store, child_run, full_child_events, [], telemetry_stub)
+
+        self.assertEqual(captured[0], (200, expected_relay))
+        self.assertEqual(captured[1], (200, expected_artifact))
+        self.assertEqual(captured[2], (200, expected_panel))
+        self.assertEqual(actual_checklist, expected_checklist)
+        self.assertEqual(len(actual_checklist["unattended"]["actions"]), 2)
+        self.assertIn("outlier", actual_checklist["unattended"])
 
 
 if __name__ == "__main__":

@@ -1095,6 +1095,52 @@ class CorruptCatalogCacheTests(unittest.TestCase):
             self.assertEqual(updated_by_id["fresh-std-model"]["provider_context_windows"], {"opencode_http": 512_000})
             self.assertTrue(settings_file.exists())
 
+    def test_custom_dsh_credentials_env_invalidates_catalog_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_path = root / "model_catalog_cache.json"
+            dsh_dir = root / "dsh_custom"
+            dsh_dir.mkdir()
+            cred_a = dsh_dir / "custom_creds.yaml"
+            cred_b = dsh_dir / "custom_creds_alt.yaml"
+
+            with_account = "records:\n  deepseek-account-platform/default: {}\n"
+            without_account = "records:\n  other-account-platform/default:    {}\n"
+            self.assertEqual(len(with_account), len(without_account))
+
+            def _has_dsh_account() -> bool:
+                catalog = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                return any("dsh_account" in m["providers"] for m in catalog["models"])
+
+            with patch.dict(os.environ, {"VIBEBATON_DSH_CREDENTIALS": str(cred_a)}, clear=False):
+                os.environ.pop("VIBEBATON_DSH_HOME", None)
+
+                # Missing custom credentials file -> no dsh_account.
+                self.assertFalse(_has_dsh_account())
+
+                # Creating custom_creds.yaml with account record immediately invalidates cache.
+                cred_a.write_text(with_account, encoding="utf-8")
+                self.assertTrue(_has_dsh_account())
+
+                # Modifying custom_creds.yaml in-place (removing record) immediately invalidates cache.
+                cred_a.write_text("records:\n  other/default: {}\n", encoding="utf-8")
+                self.assertFalse(_has_dsh_account())
+
+                # Switching VIBEBATON_DSH_CREDENTIALS to another filename in the same directory
+                # invalidates cache even when size and mtime_ns match.
+                cred_a.write_text(without_account, encoding="utf-8")
+                cred_b.write_text(with_account, encoding="utf-8")
+                st_a = cred_a.stat()
+                os.utime(cred_b, ns=(st_a.st_atime_ns, st_a.st_mtime_ns))
+                self.assertFalse(_has_dsh_account())
+
+                os.environ["VIBEBATON_DSH_CREDENTIALS"] = str(cred_b)
+                self.assertTrue(_has_dsh_account())
+
+                # Deleting the custom credentials file immediately invalidates cache.
+                cred_b.unlink()
+                self.assertFalse(_has_dsh_account())
+
 
 if __name__ == "__main__":
     unittest.main()

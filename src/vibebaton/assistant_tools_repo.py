@@ -39,6 +39,7 @@ _LIST_PAGE_SIZE = 200
 _SEARCH_PAGE_SIZE = 100
 _DIFF_PAGE_LINES = 200
 _MAX_LINE_BYTES = 2000
+_MAX_REPO_TEXT_BYTES = 4 * 1024 * 1024
 _GIT_TIMEOUT_SEC = 10
 _GIT = ("git", "--no-optional-locks")
 _COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/~^@-]+$")
@@ -193,6 +194,21 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
         sources = list(_walk_text_files(root, path, {path}))
     for source in sources:
         try:
+            if source.stat().st_size > _MAX_REPO_TEXT_BYTES:
+                if path.is_file():
+                    return ToolResult(ok=True, data={
+                        "query": query,
+                        "page": page,
+                        "page_size": _SEARCH_PAGE_SIZE,
+                        "total": 0,
+                        "next_page": None,
+                        "hits": [],
+                        "message": (
+                            f"The selected file exceeds the {_MAX_REPO_TEXT_BYTES}-byte text search limit; "
+                            "no content was searched."
+                        ),
+                    })
+                continue
             text = source.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
@@ -245,6 +261,15 @@ def read_text_file_page(
     """Read one paginated text slice of a resolved repository or worktree file."""
     if path.is_dir():
         return reject(tool_name, dir_error)
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise RepoPathError("Repository path is missing or unreadable.") from exc
+    if size > _MAX_REPO_TEXT_BYTES:
+        return reject(
+            tool_name,
+            f"File exceeds the {_MAX_REPO_TEXT_BYTES}-byte text read limit ({size} bytes).",
+        )
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:

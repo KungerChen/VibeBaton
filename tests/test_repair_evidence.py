@@ -100,13 +100,17 @@ class ReviewArtifacts(EngineHarness):
             (self.out / (key + ".json")).write_text(fake)
         self.rank()
         self.store.update_task("v1", self.node.target_id, status=TaskStatus.FAILED)
-        for status, content in (("mismatch", fake), ("truncated", fake + " " * evidence.ARTIFACT_MAX_BYTES),
-                                ("missing", None)):
-            with self.subTest(status=status):
+        for status, content in (
+            ("mismatch", fake),
+            ("truncated", fake + " " * evidence.ARTIFACT_MAX_BYTES),
+            ("truncated", "中" * (evidence.ARTIFACT_MAX_BYTES // 3 + 1)),
+            ("missing", None),
+        ):
+            with self.subTest(status=status, utf8=bool(content and "中" in content)):
                 if content is None:
                     self.path.unlink()
                 else:
-                    self.path.write_text(content)
+                    self.path.write_text(content, encoding="utf-8")
                 latest = failure_facts(self.store, "v1")["failed_tasks"][0]["latest_review"]
                 self.assertEqual(latest["evidence"][0]["status"], status)
                 report = generate_battle_report(self.store, "v1")

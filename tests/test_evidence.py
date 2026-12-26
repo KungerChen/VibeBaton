@@ -329,6 +329,16 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual((len(prompt["text"]), prompt["truncated"], prompt["bytes"]),
                          (evidence.ARTIFACT_MAX_BYTES, True, evidence.ARTIFACT_MAX_BYTES + 10))
 
+    def test_strict_read_bounded_reports_truncated_when_limit_splits_multibyte_utf8(self) -> None:
+        raw = ("中" * 40).encode("utf-8")
+        limit = 32  # 32 % 3 == 2, splitting a 3-byte UTF-8 sequence mid-codepoint.
+        with self.assertRaises(UnicodeDecodeError):
+            raw[:limit].decode("utf-8", errors="strict")
+        target = self.run_dir / "out" / "T1_exec_1.json"
+        target.write_bytes(raw)
+        blob = evidence._read_bounded(target, limit=limit, strict=True)
+        self.assertEqual(blob, {"text": "", "truncated": True, "bytes": len(raw)})
+
     def test_task_deliverable_summaries_prefer_task_passed_payload_and_fall_back_to_executor_output(self) -> None:
         (self.run_dir / "out" / "T1_exec_1.json").write_text("Added health endpoint and CLI check.\n\nAll tests pass.", encoding="utf-8")
         (self.run_dir / "out" / "T1_review_1.json").write_text('{"summary": "Reviewer note"}', encoding="utf-8")

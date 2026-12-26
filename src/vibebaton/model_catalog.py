@@ -1647,8 +1647,9 @@ def get_model_catalog(
     from . import dsh_profiles, opencode_api, studio_settings
 
     dsh_home = dsh_profiles.resolve_dsh_home()
-    dsh_revision = dsh_profiles.dsh_profiles_revision(dsh_home)
-    dsh_home_key = str(dsh_home) if dsh_home is not None else ""
+    dsh_cred = dsh_profiles._credentials_file_path()
+    dsh_revision = dsh_profiles.dsh_profiles_revision()
+    dsh_home_key = f"{dsh_home or ''}\0{dsh_cred or ''}"
     creds_path = resolved_cache.parent / "credentials.json"
     cache_opencode = _opencode_hooks_unpatched(opencode_api, studio_settings)
 

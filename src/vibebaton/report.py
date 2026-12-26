@@ -813,6 +813,7 @@ def run_elapsed_sec(
     run: dict[str, Any],
     *,
     now_ts: float | None = None,
+    last_activity_ts: float | None = None,
 ) -> float:
     """Compute a run's elapsed seconds, skipping event queries for finished or active runs."""
     created_at = float(run["created_at"])
@@ -823,7 +824,7 @@ def run_elapsed_sec(
         now = time.time() if now_ts is None else float(now_ts)
         end_ts = max(now, float(run.get("updated_at") or created_at))
     else:
-        end_ts = store.get_last_activity_ts(run)
+        end_ts = store.get_last_activity_ts(run) if last_activity_ts is None else float(last_activity_ts)
     return round(max(0.0, end_ts - created_at), 1)
 
 
