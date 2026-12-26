@@ -205,6 +205,39 @@ class TestCliMcpExecutorWait(unittest.TestCase):
     def test_web_manual_resume_only_launches_its_own_request(self) -> None:
         self._check_manual_resume(self._web_resume)
 
+    def test_resume_wait_honors_a_new_user_pause_but_not_an_exit_receipt(self) -> None:
+        self._allow_launch()
+        active = StateStore.has_run_executor
+
+        def release(store, run):
+            locked = active(store, run)
+            if locked:
+                if pause_again:
+                    self.store.pause_run(run, manual_request="Keep paused")
+                else:
+                    self.store.log_event(run, "limit_warning")
+                self.store.release_run_execution(run, token)
+            return locked
+
+        for resume in (self._cli_resolve, self._mcp_resume, self._web_resume):
+            for pause_again in (False, True):
+                with self.subTest(source=resume.__name__, pause_again=pause_again):
+                    self.store.pause_run(self.run_id)
+                    token = self.store.claim_run_execution(self.run_id)
+                    before = len(self.seen)
+                    with patch.object(StateStore, "has_run_executor", release):
+                        if pause_again and resume != self._cli_resolve:
+                            with self.assertRaises(ActiveRunError):
+                                resume()
+                        elif resume == self._cli_resolve:
+                            self.assertEqual(resume(), 1 if pause_again else 0)
+                        else:
+                            self.assertEqual(resume()["daemon_pid"], 4242)
+                    self.assertFalse(self.store.has_run_executor(self.run_id))
+                    self.assertEqual(self._status(), "PAUSED" if pause_again else "RUNNING")
+                    self.assertEqual(len(self.seen), before if pause_again else before + 1)
+                    self.assertEqual(self._event_count("run_resumed"), len(self.seen))
+
     def _check_manual_resume(self, resume) -> None:
         self._allow_launch()
         self._advance_run("approval")

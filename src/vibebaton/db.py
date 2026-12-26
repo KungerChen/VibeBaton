@@ -3065,7 +3065,13 @@ class StateStore:
         if conflict:
             raise ActiveRunError(f"Repository already has active run {conflict}")
 
-    def resume_run(self, run_id: str, *, manual_request: str | None = None) -> int | None:
+    def latest_event_id(self, run_id: str) -> int:
+        """Capture the request boundary before waiting for an executor to leave."""
+        with self._connect() as conn:
+            return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
+
+    def resume_run(self, run_id: str, *, manual_request: str | None = None,
+                   observed_event_id: int | None = None) -> int | None:
         """Manual controls consume one pause. Engine recovery may also resume interrupted runs."""
         with self._write_transaction() as conn:
             row = self._require_decision_run(conn, run_id)
@@ -3076,6 +3082,11 @@ class StateStore:
             if manual_request is not None:
                 if row["status"] != RunStatus.PAUSED:
                     raise ActiveRunError(f"Run {run_id} is not paused")
+                if observed_event_id is not None and conn.execute(
+                    "SELECT 1 FROM events WHERE run_id=? AND id>? AND kind='run_paused' AND actor='human' LIMIT 1",
+                    (run_id, observed_event_id),
+                ).fetchone():
+                    raise ActiveRunError(f"Run {run_id} was paused again while waiting to resume")
                 event_id = self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=manual_request)
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))

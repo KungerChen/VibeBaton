@@ -3497,10 +3497,11 @@ def _execute_recovery_locked(
 
 def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:
     store = server.store
+    action = body.get("action")
+    observed = store.latest_event_id(run_id) if action == "resume" else None
     run = store.get_run(run_id)
     if run is None:
         return _run_not_found(run_id)
-    action = body.get("action")
     if action not in ("pause", "resume"):
         raise _BadRequest("action must be pause or resume")
     server._ensure_no_local_background_approval(run_id)
@@ -3519,7 +3520,8 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
         _await_executor_exit(store, run_id)
     if run["start_sha"]:
         _validate_run_branch(server.repo_path, run)
-    event_id = store.resume_run(run_id, manual_request="Run resume requested from the canvas")
+    event_id = store.resume_run(run_id, manual_request="Run resume requested from the canvas",
+                                observed_event_id=observed)
     spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED, resume_event_id=event_id)
     if spawn_status != 200:
         return spawn_status, spawn_body

@@ -448,9 +448,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     loader, store = _resolve_store(repo, cfg_path)
+    manual = args.resume and args.decision == "approve" and args.decision_id is None
+    observed = store.latest_event_id(args.run_id) if manual else None
     run = store.get_run(args.run_id)
-    deferred_id = (store.latest_launch_event_id(args.run_id)
-                   if run and run["status"] == RunStatus.RUNNING and args.resume and args.decision == "approve" else None)
+    deferred_id = store.latest_launch_event_id(args.run_id) if manual and run and run["status"] == RunStatus.RUNNING else None
     separation = args.decision in review_separation.OPTIONS
     waiting = list(_open_decisions(store, args.run_id))
     # Approving a run without an eligible model would only bring the same decision back.
@@ -512,14 +513,15 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
         return 1
-    if (args.resume and args.decision == "approve" and run and not waiting
+    if (manual and run and not waiting
             and run["status"] in (RunStatus.RUNNING, RunStatus.PAUSED)
             and not any(t["status"] == TaskStatus.WAITING_HUMAN for t in store.get_tasks(args.run_id))):
         if run["status"] == RunStatus.RUNNING:
             return launch(event_id=deferred_id, deferred=True)
         _await_executor_exit(store, args.run_id)
         try:
-            event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI")
+            event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI",
+                                        observed_event_id=observed)
         except ActiveRunError as exc:
             print(f"[error] {exc}", file=sys.stderr)
             return 1
