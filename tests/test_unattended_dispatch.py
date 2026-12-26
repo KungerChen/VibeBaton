@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 import unittest
 from dataclasses import replace
 from functools import partial
@@ -1339,6 +1340,80 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         return await self.engine._dispatch_provider(
             rid, self.engine.cfg, "tactical_planner", provider, model, "plan", self.repo, "planning", record_role=True,
         )
+
+    async def test_cancelled_http_keeps_only_already_delivered_metered_usage(self):
+        from tests.test_unattended_diagnosis import http_transport
+        from vibebaton import http_provider
+
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(0, 0, 7, 0))
+        provider = self.engine.cfg.providers["fake"]
+        loop = asyncio.get_running_loop()
+        submit = loop.run_in_executor
+
+        def cancel_on_delivery(*args):
+            reply = submit(*args)
+            reply.add_done_callback(lambda done: request.cancel("after body"))
+            return reply
+
+        chat = "chat/completions"
+        cases = [(chat, "zero", 0), (chat, "absent", None), (chat, "ambiguous", None),
+                 (chat, "truncated", None), (chat, "unpriced", None), (chat, "text", 2.5),
+                 ("messages", "refusal", 2.5), ("responses", "refusal", 2.5)]
+        for count, (protocol, mode, cost) in enumerate(cases, 1):
+            scenario = "text" if mode in ("truncated", "unpriced") else mode
+            with self.subTest(mode=mode, protocol=protocol), http_transport(self, provider, scenario, protocol) as model:
+                if mode == "truncated":
+                    send = http_provider._post_chat_completions_with_headers
+                    send.return_value = (200, {}, send.return_value[2][:-1])
+                if mode == "unpriced":
+                    model = "offline-model-without-pricing"
+                with patch.object(loop, "run_in_executor", cancel_on_delivery):
+                    request = asyncio.create_task(self._http_planner(rid, provider, model))
+                    with self.assertRaisesRegex(asyncio.CancelledError, "after body"):
+                        await request
+                receipts = self.events(rid, "role_completed")
+                self.assertEqual(len(receipts), count)
+                receipt = receipts[-1]
+                self.assertEqual(receipt["call_id"], self.events(rid, "role_invoked")[-1]["call_id"])
+                self.assertEqual(receipt["failure_kind"], "interrupted")
+                tokens = (400000, 50000) if cost or mode == "unpriced" else (0, 0)
+                self.assertEqual((receipt.get("prompt_tokens", 0), receipt.get("completion_tokens", 0)), tokens)
+                self.assertEqual(receipt.get("cost_usd"), cost)
+        state = self.state(rid)
+        self.assertEqual((state["pending"], state["usage"]["invocations"]), (0, len(cases)))
+        self.assertEqual(state["usage"]["reported_cost_usd"], 7.5)
+        self.assertEqual(state["hits"], ["max_reported_cost_usd"])
+
+    async def test_cancelled_http_does_not_wait_for_or_count_a_later_response(self):
+        from tests.test_unattended_diagnosis import http_transport
+        from vibebaton import http_provider
+
+        rid, provider, _ = self._http_planning_run(True)
+        loop = asyncio.get_running_loop()
+        release, returned = threading.Event(), asyncio.Event()
+
+        def late(*args):
+            loop.call_soon_threadsafe(request.cancel, "before body")
+            self.assertTrue(release.wait(5))
+            loop.call_soon_threadsafe(returned.set)
+            return send.return_value
+
+        with http_transport(self, provider, "text", "chat/completions") as model:
+            send = http_provider._post_chat_completions_with_headers
+            send.side_effect = late
+            request = asyncio.create_task(self._http_planner(rid, provider, model))
+            try:
+                with self.assertRaisesRegex(asyncio.CancelledError, "before body"):
+                    await request
+                self.assertEqual(self.state(rid)["pending"], 0)
+            finally:
+                release.set()
+            await asyncio.wait_for(returned.wait(), 5)
+        receipt, = self.events(rid, "role_completed")
+        self.assertNotIn("cost_usd", receipt)
+        self.assertNotIn("prompt_tokens", receipt)
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
     async def test_http_preflight_planning_and_panel_reuse_only_slot(self):
         from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, http_transport, rejected_http

@@ -12,12 +12,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from contextlib import suppress
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
 from . import anthropic_messages, openai_responses, opencode_api, pricing, quota_parser, studio_settings
-from .cli_runner import CLIResult, parse_retry_after_seconds, unique_transport_object
+from .cli_runner import CLIResult, _attach_interrupted_usage, parse_retry_after_seconds, unique_transport_object
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
     _read_local_credentials,
@@ -278,7 +280,7 @@ async def run_http_provider(
     review: bool = False,
     metered: bool = False,
 ) -> CLIResult:
-    """Run blocking urllib transport via asyncio.to_thread and return a CLIResult."""
+    """Run the blocking urllib transport in a worker thread and return a CLIResult."""
     started = time.monotonic()
     api_key = resolve_http_api_key(provider, credentials_path)
     command: list[str] = []
@@ -364,11 +366,33 @@ async def run_http_provider(
     if timeout_sec is None:
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
 
+    parse_usage = (openai_responses._parse_usage if use_responses else
+                   anthropic_messages._parse_messages_usage if anthropic else _chat_usage)
+    send = (_post_chat_completions_with_headers, url, payload, headers, timeout_sec)
+    response = None
     try:
-        http_status, rate_headers, raw = await asyncio.wait_for(
-            asyncio.to_thread(_post_chat_completions_with_headers, url, payload, headers, timeout_sec),
-            timeout=timeout_sec,
-        )
+        if metered and timeout_sec > 0:
+            # Keep the worker's future: a response can be delivered just before this task is cancelled.
+            async with asyncio.timeout(timeout_sec):
+                response = asyncio.get_running_loop().run_in_executor(None, copy_context().run, *send)
+                http_status, rate_headers, raw = await response
+        else:
+            http_status, rate_headers, raw = await asyncio.wait_for(asyncio.to_thread(*send), timeout=timeout_sec)
+    except asyncio.CancelledError as exc:
+        if response is not None and response.done() and not response.cancelled():
+            # Never await a late response or replace cancellation with a parsing or pricing error.
+            with suppress(Exception):
+                doc = json.loads(response.result()[2], object_pairs_hook=unique_transport_object)
+                prompt_tokens, completion_tokens, cached_tokens, reported = parse_usage(doc.get("usage"))
+                if reported and cached_tokens <= prompt_tokens:
+                    usage: dict[str, int | float] = dict(
+                        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, cached_tokens=cached_tokens,
+                    )
+                    amount = cost(prompt_tokens, completion_tokens, cached_tokens, reported)
+                    if amount is not None:
+                        usage["cost_usd"] = amount
+                    _attach_interrupted_usage(exc, usage)
+        raise
     except (OSError, ValueError, http.client.HTTPException) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         detail = str(reason)
@@ -404,14 +428,7 @@ async def run_http_provider(
                 fields = ("error", "errors", "message", "detail", "code", "type", "reason", "status",
                           "spend_control_reached", "retry_after", "reset_at")
                 diagnostics.extend(quota_parser.service_diagnostics({key: doc[key] for key in fields if key in doc}))
-            if use_responses:
-                error_usage = openai_responses._parse_usage(doc.get("usage"))
-            elif anthropic:
-                error_usage = anthropic_messages._parse_messages_usage(doc.get("usage"))
-                if review and (doc.get("role", "assistant") != "assistant"
-                               or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
-                    error_detail = error_detail or "Messages generation incomplete"
-            else:
+            if not use_responses and not anthropic:
                 choices = doc.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
@@ -429,7 +446,10 @@ async def run_http_provider(
                                 or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
                                                                  or content.get("refusal"))):
                             error_detail = error_detail or "Chat completion did not finish"
-                error_usage = _chat_usage(doc.get("usage"))
+            error_usage = parse_usage(doc.get("usage"))
+            if anthropic and review and (doc.get("role", "assistant") != "assistant"
+                                         or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
+                error_detail = error_detail or "Messages generation incomplete"
             if review and incomplete and not error_detail:
                 error_detail = "Provider did not complete the review"
             if error_usage[2] > error_usage[0]:

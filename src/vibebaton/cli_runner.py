@@ -718,8 +718,12 @@ def _usage_fields(parsed: ParsedCLIOutput, provider: ProviderConfig, model: str,
     return fields
 
 
+def _attach_interrupted_usage(exc: BaseException, fields: dict[str, int | float]) -> None:
+    """Pass only numeric provider usage to the caller that settles this interruption."""
+    exc._vibebaton_cli_usage = fields
+
+
 def interrupted_cli_usage(exc: BaseException | None) -> dict[str, int | float]:
-    """Only carry usage from the interrupted CLI itself, never reply text or command arguments."""
     return getattr(exc, "_vibebaton_cli_usage", {})
 
 
@@ -945,7 +949,7 @@ async def run_provider_cli(
                     stdout_chunks.decode(), "", None, review=True, truncated=stdout_chunks.truncated,
                     provider_type=provider.type, command=cmd, provider_name=provider.name,
                 )
-                exc._vibebaton_cli_usage = _usage_fields(parsed, provider, model, pricing_settings)
+                _attach_interrupted_usage(exc, _usage_fields(parsed, provider, model, pricing_settings))
 
     try:
         while not finished.done():
