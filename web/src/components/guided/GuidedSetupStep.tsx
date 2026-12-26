@@ -1715,6 +1715,7 @@ function GuidedSetupBody({
               setPathInput(event.target.value);
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
               if (event.key === 'Enter' && !isBusy && !sessionUnavailable && pathInput.trim() !== '') {
                 event.preventDefault();
                 void selectFolder();

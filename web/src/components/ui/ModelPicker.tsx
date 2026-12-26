@@ -150,6 +150,7 @@ export function ModelPicker({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
     const last = rows.length - 1;
     const moves: Record<string, number> = {
       ArrowDown: activeIndex >= last ? 0 : activeIndex + 1,

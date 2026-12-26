@@ -223,3 +223,27 @@ test('outside pointerdown closes picker and opening a second picker closes the f
     await act(async () => { secondRoot.unmount(); });
   }
 });
+
+test('ignores Enter and navigation keys in the search input during IME composition', async () => {
+  const ui = await mount();
+  await ui.open();
+  const onKeyDown = propsOf(ui.search()).onKeyDown as (e: unknown) => void;
+  const preventDefault = vi.fn();
+
+  await act(async () => {
+    onKeyDown({ key: 'ArrowDown', nativeEvent: { isComposing: true }, preventDefault });
+    onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault });
+    onKeyDown({ key: 'ArrowDown', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault });
+    onKeyDown({ key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault });
+  });
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(ui.onChange).not.toHaveBeenCalled();
+  expect(ui.active()?.getAttribute('data-model-picker-option')).toBe('claude_sub:opus');
+  expect(ui.trigger.getAttribute('aria-expanded')).toBe('true');
+
+  await act(async () => {
+    onKeyDown({ key: 'Enter', keyCode: 13, nativeEvent: { isComposing: false }, preventDefault });
+  });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(ui.onChange).toHaveBeenCalledWith('claude_sub:opus', OPTIONS[0]);
+});

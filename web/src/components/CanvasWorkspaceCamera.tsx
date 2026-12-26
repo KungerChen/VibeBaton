@@ -78,7 +78,11 @@ export function CanvasCamera({ focus, held }: { focus: CanvasFocus; held: RefObj
   // 从列表或链接选中的节点可能在画面外；在画布上点选的本来就看得见，不动。画布变窄把它挤出去时也移过去。
   const checked = useRef('');
   useLayoutEffect(() => {
-    if (!ready || !selectedKey) return;
+    if (!selectedKey) {
+      checked.current = '';
+      return;
+    }
+    if (!ready) return;
     const resizedOnly = checked.current === selectedKey;
     checked.current = selectedKey;
     if (resizedOnly && held.current) return;

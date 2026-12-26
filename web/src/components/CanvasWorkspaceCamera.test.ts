@@ -127,4 +127,15 @@ describe('CanvasCamera', () => {
     show({});
     expect(setViewport).toHaveBeenLastCalledWith(at('a'), { duration: 300 });
   });
+
+  test('re-selecting a node after deselecting and panning it off-screen brings it back into view', () => {
+    show({ selectedIds: ['a'] });
+    show({ selectedIds: [] });
+    held.current = true;
+    viewport = { x: -5000, y: 0, zoom: 1 };
+    setViewport.mockClear();
+
+    show({ selectedIds: ['a'] });
+    expect(setViewport).toHaveBeenLastCalledWith(at('a'), { duration: 300 });
+  });
 });

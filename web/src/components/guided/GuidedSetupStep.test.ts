@@ -1738,4 +1738,28 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       .toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
     await screen.unmount();
   });
+
+  test('ignores Enter on the workspace path input during IME composition', async () => {
+    const api = setupApi(['missing', 'ready']);
+    const screen = await mountSetup(api);
+    await typePath(screen, '/next');
+    const onKeyDown = propsOf(pathField(screen)).onKeyDown as (event: object) => void;
+    const preventDefault = vi.fn();
+
+    await act(async () => {
+      onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault });
+      onKeyDown({ key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault });
+    });
+    expect(api.selectWorkspace).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    api.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' });
+    await act(async () => {
+      onKeyDown({ key: 'Enter', keyCode: 13, nativeEvent: { isComposing: false }, preventDefault });
+      await Promise.resolve();
+    });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
+    await screen.unmount();
+  });
 });
