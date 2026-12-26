@@ -658,7 +658,7 @@ async function openToastApp(hash: string, answer: (path: string, init?: RequestI
   };
 }
 
-test('runs archived one after another each come back from their own toast', async () => {
+test.each([false, true])('each archive toast keeps its source project (switched: %s)', async (switched) => {
   assistantStore.setCurrentWorkspace({ ...inboxWorkspace, workspace_key: 'wk-a' });
   const posts: string[] = [];
   const workspaces: (string | null)[] = [];
@@ -669,18 +669,24 @@ test('runs archived one after another each come back from their own toast', asyn
     if (!url.pathname.endsWith('archive')) return undefined;
     posts.push(url.pathname);
     workspaces.push(url.searchParams.get('expected_workspace'));
+    if (broken && switched) return Response.json({ code: 'WORKSPACE_CHANGED', error: 'expired' }, { status: 409 });
     return broken ? Response.json({ error: 'disk full' }, { status: 500 }) : Response.json({ ok: true });
   });
   try {
     const { onArchive } = (vi.mocked(HeaderBar).mock.lastCall![0].inbox as ReactElement<{ onArchive(item: { run_id: string }): Promise<void> }>).props;
     for (const run_id of ['run-20261225-aaa111', 'run-20261225-bbb222']) await act(async () => onArchive({ run_id }));
     expect(texts()).toEqual(['Archivedaaa111Undo', 'Archivedbbb222Undo']);
-    await act(async () => { assistantStore.setCurrentWorkspace({ path: '/project-b', generation: 2 }); });
     await press(0, 'Undo');
     expect(posts.at(-1)).toBe('/api/runs/run-20261225-aaa111/unarchive');
     expect(texts()).toEqual(['Archivedbbb222Undo', 'Unarchivedaaa111']);
     broken = true;
+    if (switched) await act(async () => { assistantStore.setCurrentWorkspace({ path: '/project-b', generation: 2 }); });
     await press(0, 'Undo');
+    if (switched) {
+      expect(texts()).toEqual(['Unarchivedaaa111', MESSAGES.en.guided.inbox.projectChanged + 'bbb222']);
+      expect(workspaces).toEqual(Array(4).fill(JSON.stringify(inboxWorkspace)));
+      return;
+    }
     expect(texts()).toEqual(['Unarchivedaaa111', 'disk fullbbb222Retry']);
     broken = false;
     await press(1, 'Retry');

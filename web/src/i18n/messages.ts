@@ -1913,6 +1913,7 @@ function inboxMessages(locale: Locale) {
     archived,
     archivedToast: archived,
     unarchivedToast: text('Unarchived', '已取消归档'),
+    projectChanged: text('The workspace changed. Check the archive status in the original project.', '工作区已切换，请回到原项目查看归档状态。'),
     archiveAria: (runId: string) => text(`Archive run ${runId}`, `归档运行 ${runId}`),
   };
 }

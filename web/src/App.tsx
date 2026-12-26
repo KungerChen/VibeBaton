@@ -568,10 +568,10 @@ function AppContent() {
         action: undo ? undefined : { label: messages.settings.layout.undo, run: () => void archiveInboxItem(item, true) },
       });
     } catch (error) {
-      push(errorMessage(error), 'err', {
+      const changed = error instanceof ApiError && error.code === 'WORKSPACE_CHANGED';
+      push(changed ? inbox.projectChanged : errorMessage(error), 'err', {
         detail: shortRunId(item.run_id),
-        // The run has left the inbox, and so has the toast that offered Undo.
-        action: undo ? { label: messages.settings.layout.retry, run: () => void archiveInboxItem(item, true) } : undefined,
+        action: undo && !changed ? { label: messages.settings.layout.retry, run: () => void archiveInboxItem(item, true) } : undefined,
       });
     }
   }
