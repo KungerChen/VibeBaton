@@ -16,7 +16,7 @@ from tests.test_failure_diagnosis import LINEUP, ready_probe, verdict
 from vibebaton import diagnosis, web_diagnosis
 from vibebaton.cli_runner import CLIResult, run_provider_cli
 from vibebaton.config import HotReloadConfig
-from vibebaton.db import ActiveRunError, StateStore
+from vibebaton.db import ActiveRunError, RunTerminalError, StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.notifier import AttentionNotifier, NotificationResult, should_notify
 from vibebaton.report import compute_run_limit_state
@@ -426,7 +426,75 @@ class LegacyPendingApprovalTests(_DiagnosisCase):
 
 
 class DelayedDiagnosisTests(_DiagnosisCase):
-    """Let a human retry win between the initial failure check and the actual reservation."""
+    """Exercise retry and archive races between the initial failure check and the actual reservation."""
+
+    def test_archive_during_auto_selection_prevents_start(self):
+        rid = self.engine.create_run(self.repo / "README.md")
+        self.store.update_run_status(rid, RunStatus.FAILED)
+        other, pick = self.fixture.open_db(), diagnosis.pick_diagnosis_target
+
+        def delayed(*args, **kwargs):
+            other.archive_run(rid)
+            return pick(*args, **kwargs)
+
+        with patch.object(diagnosis, "pick_diagnosis_target", delayed):
+            asyncio.run(diagnosis.auto_diagnose_failed_run(self.store, self.cfg, self.repo, rid))
+        self.assertEqual(self.store.get_events(rid, limit=-1)[-1]["kind"], "run_archived")
+        self.cli.assert_not_awaited()
+
+    def _legacy_diagnosis(self):
+        self.run_id = rid = self.store.create_run(self.repo, self.repo / "README.md")
+        self.store.update_run_status(rid, RunStatus.FAILED)
+        self.assertIsNotNone(self.manual())
+        return rid
+
+    def test_archive_before_legacy_diagnosis_and_chat_reservation(self):
+        rid = self._legacy_diagnosis()
+        other, reserve = self.fixture.open_db(), diagnosis._reserve
+        prompt = diagnosis.run_directory(self.repo, rid) / "prompts" / "diagnosis_1_chat_1.md"
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        prompt.write_text("Prior failed turn", encoding="utf-8")
+
+        def delayed(*args, **kwargs):
+            other.archive_run(rid)
+            return reserve(*args, **kwargs)
+
+        with patch.object(diagnosis, "_reserve", delayed):
+            self.assertIsNone(self.manual())
+            self.assertEqual(self.payloads(diagnosis.FAILED)[-1]["reason"], "diagnosis_stale")
+            other.unarchive_run(rid)
+            with self.assertRaisesRegex(RunTerminalError, "ARCHIVED"):
+                self.chat()
+        self.cli.assert_awaited_once()
+        self.assertEqual(len(self.payloads("role_invoked")), 1)
+        self.assertFalse(diagnosis.read_chat(self.repo, rid, "diagnosis_1"))
+        self.assertEqual(prompt.read_text(encoding="utf-8"), "Prior failed turn")
+
+    def test_chat_prompt_write_error_consumes_no_call(self):
+        rid = self._legacy_diagnosis()
+        events = self.store.get_events(rid, limit=-1)
+        with patch.object(Path, "write_text", side_effect=PermissionError("local refusal")):
+            with self.assertRaisesRegex(PermissionError, "local refusal"):
+                self.chat()
+        self.cli.assert_awaited_once()
+        self.assertEqual(self.store.get_events(rid, limit=-1), events)
+
+    def test_phase_reservations_still_block_archive_until_both_receipts_settle(self):
+        other = self.fixture.open_db()
+
+        def respond(*args, **kwargs):
+            with self.assertRaises(ActiveRunError):
+                other.archive_run(self.run_id)
+            return replace(self.cli.return_value, cost_usd=0.25)
+
+        self.cli.side_effect = respond
+        self.diagnose()
+        self.assertEqual(self.chat()[0], 200)
+        other.archive_run(self.run_id)
+        self.assertIsNone(self.manual())
+        self.assertEqual(self.usage()["reported_cost_usd"], 0.5)
+        self.assertEqual(self.cli.await_count, 2)
+        self.assertEqual(self.store.get_events(self.run_id, limit=-1)[-1]["kind"], "run_archived")
 
     def test_auto_after_new_failure(self):
         self._late_call("auto", RunStatus.FAILED)

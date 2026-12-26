@@ -25,7 +25,7 @@ from typing import Any, Literal, TypedDict
 from .approval_policy import ApprovalPolicy, validate_idempotency_key
 from .cli_runner import CLIResult, format_command_template, interrupted_cli_usage, invoke_provider
 from .config import BatonConfig, ProviderConfig
-from .db import StateStore, run_directory
+from .db import RunTerminalError, StateStore, run_directory
 from .evidence import ReviewEvidence, _payload, _read_bounded, gate_receipts, read_rfc_snapshot
 from .git_ops import GitError, _git_paths, _matches_any_glob, resolve_ref_sha
 from .guided_session import load_session
@@ -1686,7 +1686,7 @@ def _diagnosis_dir(run_dir: Path, diagnosis_id: str) -> Path:
 
 
 def _log_skipped(store: StateStore, run_id: str, reason: str, trigger: str, epoch: int, **extra: Any) -> None:
-    store.log_event(
+    store.record_diagnosis_request(
         run_id, SKIPPED, actor="engine" if trigger == "auto" else "human",
         message=f"Failure diagnosis skipped: {reason}",
         payload={"reason": reason, "failure_epoch": epoch, "trigger": trigger, **extra},
@@ -1705,7 +1705,7 @@ def phase_limit_paused(store: StateStore, run_id: str) -> bool:
 
 
 def _reserve(store: StateStore, run_id: str, provider: str, model: str, artifact_key: str, purpose: str,
-             epoch: int = 0) -> dict:
+             epoch: int = 0, *, save_prompt: Callable[[], None] | None = None) -> dict:
     """写入 role_invoked。带标记的运行由同一事务预占，触顶时抛出 RunLimitPause。
 
     返回调用身份，结算回执须原样带上；不带标记的运行保持旧载荷并返回空字典。
@@ -1714,9 +1714,9 @@ def _reserve(store: StateStore, run_id: str, provider: str, model: str, artifact
     if store.unattended_snapshot(run_id) is not None:
         identity = dict(call_id=uuid.uuid4().hex, purpose=purpose, role=ROLE, provider=provider, model=model,
                         artifact_key=artifact_key, failure_epoch=epoch)
-    store.log_event(
+    store.record_diagnosis_request(
         run_id, "role_invoked", actor=f"{ROLE}:{model}", message=f"Invoking {ROLE} ({provider}/{model})",
-        payload=identity or {"artifact_key": artifact_key},
+        payload=identity or {"artifact_key": artifact_key}, save_prompt=save_prompt,
     )
     return identity
 
@@ -1736,9 +1736,11 @@ def start_failure_diagnosis(
 ) -> DiagnosisStart:
     """Check the run and its limits, pick a target and write ``failure_diagnosis_started``.
 
-    Raises ``DiagnosisError("run_not_failed")`` or ``DiagnosisSkipped`` (after logging it).
+    Raises ``RunTerminalError`` for an archive, ``DiagnosisError("run_not_failed")`` or ``DiagnosisSkipped``.
     """
     run = store.get_run(run_id)
+    if run and run["archived_at"] is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     if run is None or run["status"] != RunStatus.FAILED.value:
         if phase_limit_paused(store, run_id):
             raise DiagnosisSkipped("limit_reached")
@@ -1759,7 +1761,7 @@ def start_failure_diagnosis(
             raise DiagnosisSkipped("no_read_only_target")
     number = 1 + sum(1 for event in events if event.get("kind") == STARTED)
     diagnosis_id = f"diagnosis_{number}"
-    store.log_event(
+    store.record_diagnosis_request(
         run_id, STARTED, actor="engine" if trigger == "auto" else "human",
         message=f"Failure diagnosis {diagnosis_id} started with {target['spec']}",
         payload={"diagnosis_id": diagnosis_id, "trigger": trigger, "target": target["spec"], "failure_epoch": epoch},
@@ -1956,6 +1958,9 @@ async def _finish(
     if provider is None or run is None:
         fail("provider_error", "The target provider is no longer configured")
         return None
+    if run["archived_at"] is not None:
+        fail("diagnosis_stale")
+        return None
     signals = failure_signals(start.facts)
     snapshot = read_rfc_snapshot(run, run_dir)
     worktree_paths = _task_worktree_paths(store, run_id)
@@ -1993,6 +1998,8 @@ async def _finish(
         raise
     except RunLimitPause:
         reason = "limit_reached"
+    except RunTerminalError:
+        reason = "diagnosis_stale"
     except DiagnosisError as exc:
         reason = exc.code
     except IsolationError as exc:
@@ -2065,7 +2072,7 @@ async def run_failure_diagnosis(
             store, cfg, repo, run_id, trigger=trigger, target=target, locale=locale,
             expression_style=expression_style, credentials_path=credentials_path, provider_ready=provider_ready,
         )
-    except DiagnosisSkipped:
+    except (DiagnosisSkipped, RunTerminalError):
         return None
     return await finish_failure_diagnosis(
         store, cfg, repo, start, credentials_path=credentials_path, cli_executor=cli_executor,
@@ -2084,7 +2091,7 @@ async def auto_diagnose_failed_run(
 ) -> dict[str, Any] | None:
     """The engine's diagnosis after a run turned FAILED: at most once per failure epoch."""
     run = store.get_run(run_id)
-    if run is None or run["status"] != RunStatus.FAILED.value:
+    if run is None or run["status"] != RunStatus.FAILED.value or run["archived_at"] is not None:
         return None
     events = store.get_events(run_id, limit=-1)
     epoch = failure_epoch(events)
@@ -2095,7 +2102,10 @@ async def auto_diagnose_failed_run(
     ):
         return None
     if not cfg.diagnosis.auto_on_failure:
-        _log_skipped(store, run_id, "disabled", "auto", epoch)
+        try:
+            _log_skipped(store, run_id, "disabled", "auto", epoch)
+        except RunTerminalError:
+            pass  # Archived while checking this failure epoch.
         return None
     return await run_failure_diagnosis(
         store, cfg, repo, run_id, trigger="auto", target=None,
@@ -2302,10 +2312,14 @@ def run_diagnosis_chat(
         )
         run_dir = run_directory(repo, run_id)
         prompt_file = run_dir / "prompts" / f"{artifact_key}.md"
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        prompt_file.write_text(prompt, encoding="utf-8")
+
+        def save_prompt() -> None:
+            prompt_file.parent.mkdir(parents=True, exist_ok=True)
+            prompt_file.write_text(prompt, encoding="utf-8")
+
         try:
-            identity = _reserve(store, run_id, provider_name, model, artifact_key, "diagnosis_chat", entry["failure_epoch"])
+            identity = _reserve(store, run_id, provider_name, model, artifact_key, "diagnosis_chat",
+                                entry["failure_epoch"], save_prompt=save_prompt)
         except RunLimitPause as exc:
             _log_skipped(store, run_id, "limit_reached", "chat", failure_epoch(events), diagnosis_id=diagnosis_id)
             raise DiagnosisSkipped("limit_reached") from exc

@@ -5585,6 +5585,44 @@ class StateStore:
     # Telemetry & Audit Events
     # ------------------------------------------------------------------
 
+    def _check_reservation(
+        self, conn: sqlite3.Connection, run_id: str, kind: str, payload: dict[str, Any] | None,
+        row: sqlite3.Row | None = None,
+    ) -> None:
+        state = self._phase_state(conn, run_id)
+        if not state:
+            return
+        if kind == "limits_in_force":
+            raise ValueError("无人值守运行只使用整期上限")
+        row = row or self._require_decision_run(conn, run_id)
+        if payload and "failure_epoch" in payload:
+            from .diagnosis import DiagnosisError
+            retries = conn.execute("SELECT count(*) FROM events WHERE run_id=? AND kind='failure_retried'",
+                                   (run_id,)).fetchone()[0]
+            if row["status"] != RunStatus.FAILED or retries != payload["failure_epoch"]:
+                raise DiagnosisError("diagnosis_stale", "本次失败已失效，未派发诊断")
+        if (row["status"] in (RunStatus.PAUSED, RunStatus.SUPERSEDED, RunStatus.COMPLETED)
+                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (run_id,)).fetchone()
+                or state["hits"] or state["limit_pause"]):
+            raise RunLimitPause()
+
+    def record_diagnosis_request(
+        self, run_id: str, kind: str, *, actor: str, message: str, payload: dict[str, Any],
+        save_prompt: Callable[[], None] | None = None,
+    ) -> None:
+        """仅诊断受理和预占与归档互斥，已派发调用的结算及结果仍用 log_event。"""
+        from .diagnosis import SKIPPED, STARTED
+
+        if kind not in (STARTED, SKIPPED, "role_invoked"):
+            raise ValueError(f"Unexpected diagnosis request: {kind}")
+        with self._write_transaction() as conn:
+            row = self._require_decision_run(conn, run_id)
+            if kind == "role_invoked":
+                self._check_reservation(conn, run_id, kind, payload, row)
+                if save_prompt is not None:
+                    save_prompt()
+            self._log_event_in_conn(conn, run_id, kind, actor=actor, message=message, payload=payload)
+
     def log_event(
         self,
         run_id: str,
@@ -5617,21 +5655,7 @@ class StateStore:
                 if kind in ("role_invoked", "limits_in_force"):
                     conn.execute("BEGIN IMMEDIATE")
                     self._publish_receipts(conn)
-                    state = self._phase_state(conn, run_id)
-                    if state:
-                        if kind == "limits_in_force":
-                            raise ValueError("无人值守运行只使用整期上限")
-                        row = self._require_decision_run(conn, run_id)
-                        if payload and "failure_epoch" in payload:
-                            from .diagnosis import DiagnosisError
-                            retries = conn.execute("SELECT count(*) FROM events WHERE run_id=? AND kind='failure_retried'",
-                                                   (run_id,)).fetchone()[0]
-                            if row["status"] != RunStatus.FAILED or retries != payload["failure_epoch"]:
-                                raise DiagnosisError("diagnosis_stale", "本次失败已失效，未派发诊断")
-                        if (row["status"] in (RunStatus.PAUSED, RunStatus.SUPERSEDED, RunStatus.COMPLETED)
-                                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (run_id,)).fetchone()
-                                or state["hits"] or state["limit_pause"]):
-                            raise RunLimitPause()
+                    self._check_reservation(conn, run_id, kind, payload)
                 self._log_event_in_conn(conn, run_id, kind, **fields)
                 if allocation:
                     update, event = allocation

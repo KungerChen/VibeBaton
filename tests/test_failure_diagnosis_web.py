@@ -307,6 +307,32 @@ class DiagnosisApiTests(_RunServerCase):
         self.assertIsNone(body["report_markdown"])
         self.assertFalse((self.run.run_dir / "out" / "diagnosis_1.json").exists())
 
+    def test_archive_preserves_inflight_diagnosis_and_chat_but_refuses_new_calls(self) -> None:
+        store, rid = self.run.store, self.run.run_id
+        other = self.run.fixture.open_db()
+        self.fake.write = lambda _: other.archive_run(rid)
+        report = self.diagnose()
+        self.assertEqual(report["diagnoses"][0]["status"], "completed")
+        self.assertTrue(report["report_markdown"])
+        events = store.get_events(rid, limit=-1)
+        self.assertEqual([e["kind"] for e in events[-3:]], ["run_archived", "role_completed", diagnosis.COMPLETED])
+        self.assertEqual(json.loads(events[-2]["payload_json"])["cost_usd"], 0.02)
+        chat = {"diagnosis_id": "diagnosis_1", "message": "Why?", "locale": "en"}
+        self.fake.reply = agy_reply("Pinned test")
+        for route, payload in (("/chat", chat), ("", {"locale": "en"})):
+            status, body = self.request("POST", self.path + route, payload)
+            self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+        self.assertEqual(store.get_events(rid, limit=-1), events)
+        self.assertFalse((self.run.run_dir / "prompts" / "diagnosis_1_chat_1.md").exists())
+        self.assertEqual(len(self.fake.calls), 1)
+
+        other.unarchive_run(rid)
+        self.assertEqual(self.request("POST", self.path + "/chat", chat)[0], 200)
+        self.assertIsNotNone(store.get_run(rid)["archived_at"])
+        self.assertEqual(self.request("GET", self.path)[1]["chat"][-1]["content"], "Pinned test")
+        self.assertEqual([e["kind"] for e in store.get_events(rid, limit=-1)[-3:]],
+                         ["run_archived", "role_completed", diagnosis.CHAT_TURN])
+
     def test_chat_turns_and_staleness(self) -> None:
         self.diagnose()
         self.fake.reply = agy_reply("The pinned test needs the new key.")

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import diagnosis, model_catalog
 from .config import BatonConfig, DiagnosisSettings
-from .db import RetriedTasks, StateStore
+from .db import RetriedTasks, RunTerminalError, StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
 
@@ -84,6 +84,8 @@ def post_run_diagnosis(
     run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
+    if run["archived_at"] is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     if run["status"] != RunStatus.FAILED.value:
         if diagnosis.phase_limit_paused(store, run_id):
             raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits")
@@ -141,6 +143,8 @@ def post_diagnosis_chat(
     run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
+    if run["archived_at"] is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     try:
         reply = diagnosis.run_diagnosis_chat(
             store, config, Path(run["repo_path"]), run_id, diagnosis_id, message, locale=locale,
