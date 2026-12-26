@@ -1000,6 +1000,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     guidedSession.save({ brainstorm: { guided_input: composer } });
   });
   const inputDisabled = busyAction === 'reset' || !!pendingLaunch || !sessionReady;
+  const controlsDisabled = busy || inputDisabled;
+  const sendDisabled = controlsDisabled || modelsLoading;
   const carryInWorkspace = active && !inputDisabled && sessionRestored ? guidedSession.workspace : undefined;
   useEffect(() => carryInWorkspace && subscribeBlueprintCarryIn(carryInWorkspace, receiveCarryIn), [carryInWorkspace]);
 
@@ -1502,7 +1504,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function changeModel(next: string | null) {
-    if (busy || pendingLaunch || !sessionReady) return;
+    if (controlsDisabled) return;
     setModelChoice(next);
     if (session) {
       guidedSession.save({ brainstorm: { selected_l0_model: next } });
@@ -1534,7 +1536,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   async function sendText(text: string) {
-    if (!text || busy || pendingLaunch || !sessionReady || modelsLoading) return;
+    if (!text || sendDisabled) return;
     setTyping(null);
     // A retry or suggested answer may send something other than the current draft.
     const edits = inputEdits.current;
@@ -1554,7 +1556,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function retry() {
-    if (busy || pendingLaunch || !sessionReady || modelsLoading) return;
+    if (sendDisabled) return;
     if (failedText) {
       void sendText(failedText);
       return;
@@ -1580,21 +1582,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function pickExample(item: BrainstormScenario) {
+    if (inputDisabled) return;
     const example = zh ? item.prompt_zh : item.prompt_en;
     const next = applyExample(input, example);
     // Only an example that actually lands in the box sets the scenario.
     if (next === example) {
       setScenario(item.id);
       setInput(next);
-      if (sessionReady) guidedSession.save({ brainstorm: { guided_scenario: item.id, guided_input: next } });
+      guidedSession.save({ brainstorm: { guided_scenario: item.id, guided_input: next } });
     }
     inputRef.current?.focus();
   }
 
   function editItem(id: ChecklistId) {
+    if (controlsDisabled) return;
     const next = editPrefill(input, labels.editPrefill(labels.items[id]), editPrefixes);
     setInput(next);
-    if (sessionReady) guidedSession.save({ brainstorm: { guided_input: next } });
+    guidedSession.save({ brainstorm: { guided_input: next } });
     const box = inputRef.current;
     if (box) {
       box.focus();
@@ -1603,7 +1607,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   async function restart() {
-    if (busy || pendingLaunch || !sessionReady || !session) return;
+    if (controlsDisabled || !session) return;
     const ok = await run('reset', async () => {
       await guidedSession.flush();
       await guidedSession.reset(session);
@@ -1759,6 +1763,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       key={item.id}
       type="button"
       className="guided-brainstorm__scenario"
+      disabled={inputDisabled}
       aria-pressed={scenario === item.id}
       onClick={() => pickExample(item)}
     >
@@ -1789,13 +1794,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         {!pasting ? (
           <>
             <div className="guided-brainstorm__toolbar">
-              <fieldset className="guided-brainstorm__model-controls" disabled={busy || !!pendingLaunch || !sessionReady}>
+              <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
                   onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
               {started ? (
-                <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={busy || !!pendingLaunch}>
+                <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={controlsDisabled}>
                   {labels.restart}
                 </button>
               ) : null}
@@ -1842,13 +1847,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             {question ? (
               <div className="guided-brainstorm__options" role="group" aria-label={question}>
                 {(turn?.guide.options ?? []).map((option) => (
-                  <button key={option} type="button" className="guided-brainstorm__option" onClick={() => void sendText(option)}>
+                  <button key={option} type="button" className="guided-brainstorm__option" disabled={sendDisabled}
+                    onClick={() => void sendText(option)}>
                     <MarkdownInline text={option} locale={locale} disableLinks />
                   </button>
                 ))}
                 <button
                   type="button"
                   className="guided-brainstorm__option guided-brainstorm__option--unsure"
+                  disabled={sendDisabled}
                   onClick={() => void sendText(labels.notSure)}
                 >
                   {labels.notSure}
@@ -1861,13 +1868,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             {!typing && retryError && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
                 <p>{m3.brainstorm.offlineGuard} {retryError}</p>
-                <button type="button" className="guided-brainstorm__retry" onClick={retry}>{m3.brainstorm.retry}</button>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{m3.brainstorm.retry}</button>
               </div>
             ) : null}
             {!typing && !retryError && turn?.error && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
                 <p>{labels.liveFailed(turn.error)}</p>
-                <button type="button" className="guided-brainstorm__retry" onClick={retry}>{labels.retry}</button>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
               </div>
             ) : null}
           </>
@@ -1876,7 +1883,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           <div className="guided-brainstorm__failure" role="alert">
             <p>{error}</p>
             {failedText && !pasting ? (
-              <button type="button" className="guided-brainstorm__retry" onClick={retry}>{labels.retry}</button>
+              <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
             ) : null}
           </div>
         ) : null}
@@ -1912,7 +1919,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 onKeyDown={onKeyDown}
               />
               <button type="submit" className="guided-brainstorm__send" data-primary={composerPrimary ? 'true' : undefined}
-                disabled={busy || !!pendingLaunch || !sessionReady || modelsLoading || !input.trim()}>
+                disabled={sendDisabled || !input.trim()}>
                 {labels.send}
               </button>
             </form>
@@ -2082,7 +2089,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                   <button
                     type="button"
                     className="guided-brainstorm__item-edit"
-                    disabled={busy}
+                    disabled={controlsDisabled}
                     onClick={() => editItem(item.id)}
                   >
                     {labels.editItem}

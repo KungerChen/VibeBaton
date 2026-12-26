@@ -649,6 +649,7 @@ test.each(['retry', 'option'])('%s sends only its own text and keeps the latest 
   api.brainstormChat.mockImplementationOnce(() => new Promise((resolve, reject) => {
     finish = () => action === 'retry' ? resolve(turnResult('Done', false)) : reject(new Error('offline'));
   }));
+  expect(reactProps(lane.byClass('guided-brainstorm__' + action)).disabled).not.toBe(true);
   await lane.call('guided-brainstorm__' + action, 'onClick');
   expect(input()).toBe('My next message');
   const messages = [{ role: 'user', content: 'Build it' }];
@@ -1414,11 +1415,40 @@ describe('paste RFC fast lane', () => {
     const saved = pendingSession(pending);
     saved.brainstorm.guided_entry = entry;
     saved.brainstorm.guided_input = 'Mine';
+    if (entry === 'chat') {
+      const turn = turnResult('Draft', true, { rfc_markdown: RFC, recommendation: small });
+      Object.assign(saved.brainstorm, { messages: [{ role: 'user', content: 'Idea' }, { role: 'assistant', content: turn.reply }],
+        latest_rfc_draft: RFC, guided_turn_snapshot: JSON.stringify(turn), guided_retry_error: 'Offline' });
+    }
     const lane = await mount({ ...saved, workspace } as GuidedSession);
     await lane.settle();
     await act(async () => { expect(dispatchBlueprintCarryIn('New', workspace)).toBe(false); });
+    if (entry === 'chat') {
+      for (const name of ['item-edit', 'option', 'option--unsure', 'retry']) {
+        const control = 'guided-brainstorm__' + name;
+        expect(reactProps(lane.byClass(control)).disabled).toBe(true);
+        await lane.call(control, 'onClick');
+      }
+      expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe('Mine');
+      expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    }
     await lane.settle();
     expect(lane.state.session.brainstorm.guided_input).toBe('Mine');
+  });
+
+  test('opening examples cannot fill a locked input and work again when the lock clears', async () => {
+    const lane = await mount(blankSession(), { workspaceSwitchPending: true });
+    const fill = async (locked: boolean) => {
+      expect(reactProps(lane.byClass('guided-brainstorm__scenario')).disabled).toBe(locked);
+      await lane.call('guided-brainstorm__scenario', 'onClick');
+      await lane.settle();
+      return reactProps(lane.byClass('guided-brainstorm__input')).value;
+    };
+    expect(await fill(true)).toBe('');
+    await lane.rerender({ workspaceSwitchPending: false });
+    const example = await fill(false);
+    expect(example).toBeTruthy();
+    expect(lane.state.session.brainstorm.guided_input).toBe(example);
   });
 
   test.each(['send', 'restart'])('assistant carry-ins follow editor availability while %s waits for a save', async action => {
