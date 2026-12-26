@@ -8685,3 +8685,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 已验证：用真实助手面板做的示例，在浏览器里核对了 9 种状态的中英文、点击填入、深色和 375 宽。
   - 未验证：没有在真实运行上逐个状态走一遍。没有改 Python 代码，没有跑 Python 测试。
 - **体量**：生产 `+54`、测试 `-7`、合计 `+47`，超出净增 0 的预算，用户合入时已知。
+
+
+## 20261226-180800-opt-wave13-perf-chunks-db-api-ux
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@41e67f3e`，代码提交 `b12352d6`..`870a2c64`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **工程经验库（`b12352d6`）**：向 `docs/ENGINEERING_LESSONS.md` 补充 6 条经查重脱敏的审查经验（`DATA-006`、`SAFE-003`、`WIN-018`、`ENG-014`、`DATA-007`、`UI-019`），重建 `docs/ENGINEERING_LESSONS_INDEX.json`（97 → 103 条）。
+  - **签收页交互（`2362ba10`）**：修复 `GuidedSignOffPanel.tsx` 修改意见输入框在中文输入法组合态按 `Escape` 误关闭，并把 `discardEpoch` 透传至 `SignoffDiffViewer.tsx` 使弃稿同步关闭未提交批注框。
+  - **前端主包拆包（`5477a75a`）**：在 `web/vite.config.ts` 中通过无环分层 `manualChunks` 将主入口 `index-*.js` 从 1,575.29 kB（gzip 513.15 kB）降至 **433.08 kB（gzip 139.56 kB，-72.5%）**，消除所有 `> 500 kB` 构建告警，保持懒加载 vendor 不进 `modulepreload`。
+  - **轮询与列表 API 性能（`b2b8d5f4`）**：`report.py` 新增 `run_elapsed_sec` 并在 `derive_inbox` 中单次预取 `(milestones, tasks, events)`、`derive_briefing` 接受预计算 `inbox`；`web_server.py`（净增 0 行）复用预计算结果，`GET /api/runs` 对终态与运行中任务 `get_events` 降为 0 次，`GET /api/inbox-briefing` 消除二次 `derive_inbox`。
+  - **SQLite 复合索引与查询计划（`870a2c64`）**：`db.py` 幂等新增 `idx_events_run_kind(run_id, kind, id)` 与 `idx_runs_repo_created(repo_path, created_at)`，并将 `list_runs`/`get_active_run`/`get_events_after` 按 `self.workspace is None` 分支拆写，消除 `SCAN runs` 与 `USE TEMP B-TREE`；新增 `tests/test_db_indexes.py`。
+- **验证**：
+  - `python scripts/search_lessons.py --check`：103 条全部通过。
+  - 前端全量：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,412/4,412 用例通过。
+  - Python 双平台独立全量（`870a2c64`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（345 模块：341 WSL2 + 17 Windows，5,138 passed / 0 failed / 7 skipped，回执 `870a2c64ac02-d9b43cd4b7e6`）。
+  - 体量检查：生产代码净增 +70 行（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件），新增回归测试 +395 行。
