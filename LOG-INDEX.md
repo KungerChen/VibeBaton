@@ -628,3 +628,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-074830-audit-mobile-retry | 2026-12-26 | 移动重试反馈、独立读取失败恢复与清空草稿确认 | [LOG.md](LOG.md#20261226-074830-audit-mobile-retry) | 92c0b5d9 / 13db7a4b，已自测，待用户验收
 20261226-075611-audit-model-finalize | 2026-12-26 | 连续选择模型的保存与恢复、移动后台验收互斥 | [LOG.md](LOG.md#20261226-075611-audit-model-finalize) | 7fecb62d / 6f09b33e / d50d1c11，已自测，待用户验收
 20261226-075622-audit-wait-reap | 2026-12-26 | 撤销旧签收的后续影响及最后一项批准后异常退出的恢复 | [LOG.md](LOG.md#20261226-075622-audit-wait-reap) | fbf0cf4f / 457b4ab3，已自测，待用户验收
+20261226-080943-audit-project-answer | 2026-12-26 | 隔离移动端的跨项目回执、区分显式模型选择和回复 | [LOG.md](LOG.md#20261226-080943-audit-project-answer) | 1ecc404f / 5a3e775b / ec442818 / 483c8e6a，已自测，待用户验收
+20261226-081002-audit-report-language | 2026-12-26 | 切换语言时旧战报仍可复制、战报链接语言和工作区不一致 | [LOG.md](LOG.md#20261226-081002-audit-report-language) | 83f4888a / 6da86990，已自测，待用户验收

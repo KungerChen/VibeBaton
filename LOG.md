@@ -8287,3 +8287,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - fbf0cf4f。在临时库拒绝 M1 签收，调整审批策略，批准 M2 的任务可能误签 M1 或被已拒的 M1 挡住。仅当同一运行、里程碑和具名签收卡有完整的已消费记录时忽略旧等待。WSL2 7cc399b1dcd3-87d82b46c07d 复现，dc59994a19fe-42323d525bd0 通过。36-stale_signoff_effects_assertions-457b4ab3.txt 的任务级和运行级入口均无误签，旧格式和真实待签仍被保护，恢复面板提示手动继续。
 - 457b4ab3。最后一个答复到达后，原执行者退出且未释放锁，运行仍显示等待人工却没有卡片。回收死锁持有进程的记录时，核实曾有答复并且没有待办、待答任务、里程碑、签收、停止或限额暂停，再转可手动继续的 PAUSED。未自动发车。红例 92018660cea6-7dc079c19112、cff6070cec88-ac5ecdc0a134，绿例 c8d5ad26ac0f-9472bc848c2e。36-dead_owner_native_green-457b4ab3.txt 实测 8 组 Windows 临时子进程，含晚到回执、时间相同、拒绝、暂停、遗留待答和重复继续。另见 scheduler/dead_owner_meter_green.log 及 dead_owner_old_signoff_green.log。手写 WAITING_HUMAN 但只留历史答复、完全没有等待依据的库遵循普通释放语义。
 - WSL2 9 模块 108 项通过，36-wait-457b4ab3.txt，回执 457b4ab3219a-7b50c206ac98/report.json。git diff --check 通过。未操作生产库。已自测，待用户验收。
+
+## 20261226-080943-audit-project-answer
+
+- 2026-12-26 08:09 UTC，codex/audit-1226-ui，证据 D:\Projects\VibeBaton-audit-evidence-1226，各本地提交可分别回退。
+- 1ecc404f。带有相同运行记录的项目副本切换时，旧项目已答复的卡片或迟到回执会隐藏另一个项目的同编号待办。切换运行或客户端时移除旧卡片，核对当前列表后再暂隐，同运行刷新保留备注。timeline/mobile-decision-tests-red.log 的 4 项失败已修复，mobile-decision-tests-green-final.log 的 162 项通过。mobile-decision-app-red-2、green 是真实组件、离线双项目模拟，另有卡片 14 组、备注和选择 6 组。
+- 5a3e775b。回复元数据请求失败后再改模型，合并补丁会把显式修改误判成回显。仅分开这两类写入，保留普通连续编辑的合并。drafts/mergedModel 与 mergedModelSuite 模拟显式选择、改回自动、正常写入顺序和无编辑对照。3 个回归由红转绿，hook 定向 10 项，独立应用挂载 8 组。
+- ec442818、483c8e6a 复用已修改文件内的编辑、保存、切工作区、流事件、移动验收、门禁和里程碑测试准备，合计净减 143 行。重复变量名在首次定向测试发现，已更正。timeline/timeline-compact-compare.log 检查前后 130 个同名用例和 367 处断言，移动竞态等独立补验通过。另两个文件承接 28、23 和 1 项定向测试。合入后 WSL2 战报相关 4 模块共 44 项通过，37-report-483c8e6a.txt，回执 483c8e6a242c-f82dd4639a61。前端整套结果见后续战报记录。已自测，待用户验收。
+
+## 20261226-081002-audit-report-language
+
+- 2026-12-26 08:10 UTC。授权、证据位置和回退同 20261226-080943-audit-project-answer。仅处理显示、复制反馈及战报读取，不更改报告数据。
+- 83f4888a。验收页和概览弹窗换语言后，加载中和失败后都还能复制旧文。37-report-red.txt 的 3 项失败在 37-report-green.txt 的 283 项中通过。采用当前运行和语言的正文，复用 useTextCopy，旧回执失效，读取失败后不再提供旧内容。browser/language-37-{detail,modal}-red 使用隔离剪贴板各收到两次旧文。green 组无写入，概览可重开。success 组各写入一次新文，guided-copy、modal-copy 另验拒绝、缺失和延迟回执。
+- 6da86990。中文页面直达战报缺 lang，服务端默认返回英文。browser/language-37-link-red 读取旧链接和中文对照命中。37-link-red.txt 的 3 个失败中首改只通过 1 个，原因是工作台仍使用默认客户端。改用验收页已绑定项目的客户端，内嵌读取和直达链接项目与语言一致，验收清单关联的父运行按新语言生成链接。保留原有自定义地址与英语默认。37-link-green-b.txt 14 文件 846 项，类型检查和构建通过。最新构建 browser/language-37-scoped-zh、en 均向临时服务读取对应工作区和语言。
+- 6da86990 独立验证树前端全套 251 文件 4245 项全通过，37-frontend-6da86990.txt，原有 BatonEdge 动画标签大小写提示仍在。git diff --check 通过。37-size-6da86990.txt 对比 05f3d6cf，主包 gzip 505018 字节，生产 +651、测试 +2463、总计 +3114 超出零净增预算，未改限制。浏览器仅验证离线组件和临时库，未触及真实剪贴板、生产任务或外部服务。已自测，待用户验收。
