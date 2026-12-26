@@ -210,6 +210,45 @@ class GateSuiteTests(unittest.TestCase):
             index_gate_suite(empty, events, workdir=self.repo, require_receipts=True)
         self.assertEqual(events, self.events())
 
+    def test_final_receipts_supersede_an_earlier_suite_and_a_new_round_needs_all_receipts(self):
+        self.start(1)
+        self.start(2)
+        self.finish(OK, OK)
+        for count, (receipt, expected) in enumerate((
+            (replace(OK, passed=False, exit_code=1), "failed"),
+            (replace(OK, passed=False, exit_code=127, environment_error="host"), "environment_error"),
+            (OK, "passed"),
+        ), 3):
+            with self.subTest(expected=expected):
+                record_gate_receipts(self.store, "run", "final", "run", [receipt])
+                table = derive_evidence(RFC, self.events())
+                self.assertEqual(table["criteria"][0]["result"], expected)
+                self.assertEqual(table["summary"][expected], 1)
+                self.assertEqual(len(table["criteria"][0]["receipts"]), count)
+        retry = replace(self.round, gate_suite_id="S2")
+        self.start(1, retry)
+        self.start(2, retry)
+        self.finish(OK, OK, validation=retry)
+        events = self.events()
+        for length in (-2, -1):
+            self.assertEqual(derive_evidence(RFC, events[:length])["criteria"][0]["state"], "bound_not_run")
+        self.assertEqual(derive_evidence(RFC, events)["summary"]["passed"], 1)
+
+    def test_overlapping_suites_for_one_command_follow_the_latest_receipt(self):
+        def task(name):
+            candidate = replace(self.candidate, node=NodeKey("run", "task", name))
+            return ValidationRound(candidate, "suite-" + name, ("test",))
+
+        first, second = task("A"), task("B")
+        self.start(1, first)
+        self.start(1, second)
+        self.finish(replace(OK, passed=False, exit_code=1), validation=second)
+        self.assertEqual(derive_evidence(RFC, self.events())["summary"]["failed"], 1)
+        self.finish(OK, validation=first)
+        row = derive_evidence(RFC, self.events())["criteria"][0]
+        self.assertEqual([r["target_id"] for r in row["receipts"]], ["B", "A"])
+        self.assertEqual(row["result"], "passed")
+
     def test_dirty_before_after_and_reuse(self):
         self.start(1)
         self.start(2)

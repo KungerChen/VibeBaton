@@ -1099,8 +1099,10 @@ def _confirmed_bindings(events: list[dict[str, Any]]) -> dict[tuple[int, str], d
 
 def _latest_gate_results(events: list[dict[str, Any]], receipts: list[dict[str, Any]]) -> dict[str, str]:
     """Historical display only. A newer incomplete round supersedes earlier green commands."""
-    latest = {r["command"]: "environment_error" if "environment_error" in r else
-              "passed" if r["passed"] else "failed" for r in receipts}
+    latest: dict[str, tuple[int, str]] = {}
+    for receipt in receipts:
+        result = "environment_error" if "environment_error" in receipt else "passed" if receipt["passed"] else "failed"
+        latest[receipt["command"]] = receipt["event_id"], result
     rounds: dict[str, list[dict[str, Any]]] = {}
     for event in events:
         if event.get("kind") not in ("gate_started", "gate_receipt"):
@@ -1114,7 +1116,16 @@ def _latest_gate_results(events: list[dict[str, Any]], receipts: list[dict[str, 
         commands = first.get("commands")
         if not isinstance(commands, list) or not all(isinstance(c, str) for c in commands):
             commands = []
-        recorded = [_payload(row) for row in rows if row["kind"] == "gate_receipt"]
+        # A suite initially covers its entire manifest. Later events advance only their own command
+        # because another target or the final checks can run the same command in between.
+        observed = dict.fromkeys(commands, rows[0]["id"])
+        recorded = []
+        for row in rows:
+            payload = _payload(row)
+            if row["kind"] == "gate_receipt":
+                recorded.append(payload)
+            if isinstance(command := payload.get("command"), str):
+                observed[command] = row["id"]
         try:
             raw = dict(first["candidate"])
             candidate = Candidate(node=NodeKey(**raw.pop("node")), **raw)
@@ -1127,10 +1138,10 @@ def _latest_gate_results(events: list[dict[str, Any]], receipts: list[dict[str, 
                 result = "environment_error"
             elif any(not _successful(r) for r in recorded):
                 result = "failed"
-        for command in [*commands, *(r.get("command") for r in recorded)]:
-            if isinstance(command, str):
-                latest[command] = result
-    return latest
+        for command, event_id in observed.items():
+            if command not in latest or latest[command][0] <= event_id:
+                latest[command] = event_id, result
+    return {command: result for command, (_, result) in latest.items()}
 
 
 def derive_evidence(
