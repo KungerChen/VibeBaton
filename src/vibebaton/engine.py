@@ -1359,9 +1359,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         wake_check: Callable[[], bool] | None = None,
     ) -> bool:
         # Interrupt long waits without logging the same cooldown on each poll.
+        if remaining > 0 and wake_check is not None and wake_check():
+            return True
         while remaining > 0:
-            if wake_check is not None and wake_check():
-                return True
             await asyncio.sleep(min(remaining, 0.5))
             self._check_dispatch_pause(run_id)
             if wake_check is not None and wake_check():

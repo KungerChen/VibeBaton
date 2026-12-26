@@ -30,7 +30,7 @@ from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import (
-    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore,
+    ActiveRunError, RunTerminalError, StateStore,
     _RunRequest, _validate_policy_version, resolve_plan_file,
 )
 from .engine import OrchestrationEngine, record_model_upgrades
@@ -488,7 +488,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     # Resolving a review-separation wait with a generic decision would bypass the explicit choice.
     stuck = len(waiting) == 1 and waiting[0][2]
     if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
-        _await_executor_exit(store, args.run_id)
+        try:
+            _await_executor_exit(store, args.run_id)
+        except ActiveRunError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
     if args.decision == "approve" and run:
         issue = workflow_recommend.rescan_open_auth_decision(store, args.run_id, repo, loader.current, args.decision_id)
         if issue is not None:
@@ -575,7 +579,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
             observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
         )
-    except (DecisionConflictError, RunTerminalError, ActiveRunError) as exc:
+    except ValueError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
