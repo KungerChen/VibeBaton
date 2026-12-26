@@ -299,6 +299,9 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
               setNeedsLaunchCheck(false);
               throw preparing ? new PendingLaunchConflict() : reason;
             }
+            if (preparing && reason instanceof ApiError && reason.status === 403) {
+              throw reason;
+            }
             queue.current.unshift(write);
             // startRun has not been called. The server may still have saved the frozen request.
             if (preparing && !write.checkLaunch) {
