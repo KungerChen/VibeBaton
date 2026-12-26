@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from tests import test_repair_milestones as milestones, test_repair_restart as restarts
 from tests.test_repair_scope import FILE
+from tests.test_review_separation_engine import freeze
 from vibebaton import git_ops, handoff
 from vibebaton.cli_runner import CLIResult
 from vibebaton.quota_parser import parse_quota_signal
@@ -346,6 +347,33 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         loop.case.cli.side_effect = loop.pass_remaining
         done = await self.finish()
         self.assertEqual(done.reviews[-1].review.request, state.pending.request)
+        self.assertEqual(loop.case.cli.call_count, 2)
+
+    async def test_retry_reopens_an_aborted_milestone_review_without_resetting_its_budget(self):
+        loop = self.milestone("bad")
+        freeze(self.store, "run")
+        writer = loop.case.engine.cfg.roles["critical_executor"]
+        self.store.log_event("run", "node_model_updated", milestone_id="M1", payload=dict(
+            node_kind="milestone", target_id="M1", review_model=f"{writer.provider}:{writer.model}"))
+        with self.assertRaises(RunLimitPause):
+            await loop.execute()
+        state = self.store.get_repair_state(loop.node)
+        gates = loop.case.events("gate_receipt")
+        answer(self.store, "abort")
+        self.store.retry_failed_run("run", resume_message="go")
+        self.store.update_milestone("run", "M1", TaskStatus.RUNNING)
+        resumed = await self.finish(False)
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.WAITING_HUMAN)
+        self.assertEqual(resumed.pending.request, state.pending.request)
+        self.assertNotEqual(resumed.pending.decision_id, state.pending.decision_id)
+        opening = self.store.waiting_decision_payloads("run")[resumed.pending.decision_id]
+        self.assertEqual(opening["previous_decision_id"], state.pending.decision_id)
+        self.assertEqual((resumed.repairs_used, resumed.cycle), (1, state.cycle))
+        self.assertEqual(loop.case.events("gate_receipt"), gates)
+        self.assertEqual(loop.case.cli.call_count, 1)
+        self.store.resolve_decision("run", "waive_once", decision_id=resumed.pending.decision_id, source="human")
+        done = await self.finish()
+        self.assertEqual((done.candidate, done.repairs_used), (state.candidate, 1))
         self.assertEqual(loop.case.cli.call_count, 2)
 
     def writer(self, act):

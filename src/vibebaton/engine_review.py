@@ -277,6 +277,7 @@ class ReviewMixin:
 
     def _recovered_review(
         self, state: _engine.rr.NodeState, spec: _engine.TaskSpec | _engine.MilestoneSpec, workdir: Path,
+        *, unavailable: str = "",
     ) -> tuple[_engine.evidence.ReviewSample, _engine.evidence.GateEvidence] | None:
         """Rebuild only an unclaimed review. The sealed input, receipts and evidence must all agree."""
         node, candidate = state.node, state.candidate
@@ -289,6 +290,8 @@ class ReviewMixin:
                          if c.get("login_approved") or c.get("status") in ("error", "timeout", "stalled", "rate_limited")}
             if any(e["kind"] == "role_invoked" and (p := _engine.evidence._payload(e)).get("review_id") == request.review_id
                    and p.get("correction", 0) == request.correction and p.get("call_id") not in completed for e in events):
+                if unavailable:
+                    raise _engine.RepairStopped(unavailable)
                 return None
         milestone = isinstance(spec, _engine.MilestoneSpec)
         commands = tuple(spec.gate_commands if milestone else [spec.verify_cmd] if spec.verify_cmd else [])
@@ -981,10 +984,7 @@ class ReviewMixin:
             amendment = bool(pending and pending.kind == "amendment")
             feedback = ""
             if self._accepted_pass(state):
-                recovered = self._recovered_review(state, spec, workdir)
-                if not recovered:
-                    raise _engine.RepairStopped("unverified_milestone_pass")
-                sample, gates = recovered
+                sample, _ = self._recovered_review(state, spec, workdir, unavailable="unverified_milestone_pass")
                 candidate = state.candidate
                 verdict = _engine.ReviewVerdict.from_dict(_engine.compatibility_projection(state))
                 break
@@ -1022,12 +1022,12 @@ class ReviewMixin:
                 state = self.store.get_repair_state(node)
             elif ((pending and pending.kind == "review")
                   or (_engine.rr.recovery_point(state) == _engine.rr.RecoveryPoint.CANDIDATE_SEALED and state.rounds[-1].issue_ids)):
-                recovered = self._recovered_review(state, spec, workdir)
-                if not recovered:
-                    raise _engine.RepairStopped("milestone_review_unconfirmed")
-                sample, gates = recovered
+                sample, _ = self._recovered_review(state, spec, workdir, unavailable="milestone_review_unconfirmed")
             elif pending or (state.unresolved and (state.current_rounds or state.current_reviews or not state.cycle)
                              and _engine.rr.recovery_point(state) != _engine.rr.RecoveryPoint.CANDIDATE_SEALED):
+                if question := self.store.reopen_declined_wait(run_id, spec.id, verified_review=state):
+                    await self._notify_decision(run_id, spec.id, question)
+                    return False
                 raise _engine.RepairStopped("pending_milestone_review")
             else:
                 try:

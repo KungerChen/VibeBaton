@@ -2212,8 +2212,9 @@ class StateStore:
         with self._connect() as conn:
             return self._unanswered(conn, self._repair_state(conn, node))
 
-    def reopen_declined_wait(self, run_id: str, milestone_id: str, task_id: str | None = None) -> str | None:
-        """Re-ask only the last declined retry or review login in this node's current cycle."""
+    def reopen_declined_wait(self, run_id: str, milestone_id: str, task_id: str | None = None, *,
+                             verified_review: NodeState | None = None) -> str | None:
+        """Re-ask only the last declined decision in this node's current cycle."""
         with self._write_transaction() as conn:
             opening = conn.execute(
                 "SELECT id,message,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS ? "
@@ -2222,19 +2223,30 @@ class StateStore:
                 return None
             prior = json.loads(opening["payload_json"])
             reason = prior.get("reason")
-            if (prior.get("decision_kind") != "general" or not prior.get("decision_id")
-                    or reason not in ("auth_expired", "budget_exhausted", "unfinished_write")
+            if prior.get("decision_kind") != "general" or not prior.get("decision_id"):
+                return None
+            if verified_review is not None:
+                if task_id or reason != rs.ERROR_UNSATISFIABLE:
+                    return None
+            elif (reason not in ("auth_expired", "budget_exhausted", "unfinished_write")
                     or (reason == "budget_exhausted" and not read_snapshot(conn, run_id))):
                 return None
             node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            answer_kind = "review_separation_resolved" if verified_review else "human_decision"
             since = [dict(row) for row in conn.execute(
                 "SELECT id,kind,payload_json FROM events WHERE run_id=? AND id>? "
-                "AND kind IN ('human_decision','failure_retried') ORDER BY id", (run_id, opening["id"]))]
-            answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == "human_decision")
-            if node_cycle(since, node) or not any(
-                    answer.get("decision_id") == prior["decision_id"] and answer.get("decision") in ("reject", "revise")
-                    for answer in answers):
+                "AND kind IN (?, 'failure_retried') ORDER BY id", (run_id, opening["id"], answer_kind))]
+            answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == answer_kind)
+            answer = next((a for a in answers if a.get("decision_id") == prior["decision_id"]), None)
+            if node_cycle(since, node) or not answer or answer.get("decision") not in ("reject", "revise"):
                 return None
+            if verified_review is not None:
+                # Abort ended the run but left this review pending. A normal retry must not spend another round.
+                if (answer.get("separation_action") != "abort" or answer.get("candidate_sha") != prior["candidate_sha"]
+                        or not any(row["kind"] == "failure_retried" for row in since)
+                        or self._repair_state(conn, node) != verified_review
+                        or not self._matches_review_wait(conn, verified_review, answer)):
+                    return None
             if reason == "auth_expired":
                 state = self._repair_state(conn, node)
                 auth = state and state.approval
@@ -4116,6 +4128,8 @@ class StateStore:
                         # Publish the pending request together with its decision.
                         if not current.pending:
                             raise SchemaValidationError("Missing review request")
+                        if current.pending.kind == "review_wait":
+                            payload["previous_decision_id"] = current.pending.decision_id
                         current = replace(current, pending=Pending("review_wait", current.pending.request,
                                                                    binding.decision_id))
                     updated = replace(current, approval=binding, revision=binding.revision)
@@ -4293,6 +4307,14 @@ class StateStore:
         # A file request remains open. Only its owning node can authorize that exact digest.
         return binding.purpose != ApprovalPurpose.PATHS
 
+    def _matches_review_wait(self, conn: sqlite3.Connection, state: NodeState | None, item: Mapping[str, Any]) -> bool:
+        pending = self._unanswered(conn, state)
+        if (not state or not pending or pending.kind != "review_wait" or pending.decision_id != item["decision_id"]
+                or pending.request.candidate != state.candidate or state.candidate.candidate_sha != item["candidate_sha"]):
+            return False
+        return state.approval == ApprovalBinding(item["decision_id"], state.candidate, "general",
+                                                 ApprovalPurpose.REVIEW_RETRY, item["policy_version"], state.revision)
+
     def _can_reopen_task_review(self, conn: sqlite3.Connection, item: RunDecision, milestone_id: str | None) -> bool:
         """The scheduler reopens unanswered task reviews from the same candidate on retry."""
         run_id, tid = item["run_id"], item["task_id"]
@@ -4300,13 +4322,7 @@ class StateStore:
                 or self._opening_reason(conn, item) not in (rs.ERROR_UNSATISFIABLE, "review_only")):
             return False
         state = self._repair_state(conn, NodeKey(run_id, "task", tid))
-        pending = self._unanswered(conn, state)
-        if (not state or not pending or pending.kind != "review_wait" or pending.decision_id != item["decision_id"]
-                or pending.request.candidate != state.candidate or state.candidate.candidate_sha != item["candidate_sha"]):
-            return False
-        binding = ApprovalBinding(item["decision_id"], state.candidate, "general", ApprovalPurpose.REVIEW_RETRY,
-                                  item["policy_version"], state.revision)
-        return state.approval == binding and conn.execute(
+        return self._matches_review_wait(conn, state, item) and conn.execute(
             "SELECT 1 FROM tasks WHERE run_id=? AND id=? AND milestone_id=? AND status='WAITING_HUMAN'",
             (run_id, tid, milestone_id)).fetchone() is not None
 
