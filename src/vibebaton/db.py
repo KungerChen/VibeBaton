@@ -2322,6 +2322,44 @@ class StateStore:
                 conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                              (RunStatus.PAUSED.value, time.time(), run_id))
 
+    def _has_unverified_stop_tasks(self, conn: sqlite3.Connection, run_id: str) -> bool:
+        """Without an executor, only a proven, still queued re-review is safe to park."""
+        busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
+        tasks = conn.execute(f"SELECT id, status FROM tasks WHERE run_id=? AND status IN ({busy})",
+                             (run_id, *_BUSY_TASK_STATUSES))
+        for tid, status in tasks:
+            if status != TaskStatus.REVIEWING:
+                return True
+            # Approval writes review_requested and the answer together. Any later
+            # dispatch for this task invalidates that evidence, even before settlement.
+            pair = conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? AND kind IN "
+                "('role_invoked','review_requested','human_decision','auto_approved') ORDER BY id DESC LIMIT 2",
+                (run_id, tid)).fetchall()
+            if (len(pair) != 2 or pair[0]["kind"] not in ("human_decision", "auto_approved")
+                    or pair[1]["kind"] != "review_requested"):
+                return True
+            try:
+                answer, queued = (json.loads(row["payload_json"]) for row in pair)
+                state = self._repair_state(conn, NodeKey(run_id, "task", tid))
+                if (not state or not state.pending or state.pending.kind != "review"
+                        or not state.approval or state.approval.candidate != state.candidate
+                        or state.approval.purpose not in (ApprovalPurpose.REVIEW_RETRY, ApprovalPurpose.SCOPE)
+                        or self._repair_contract(conn, run_id) != Contract.V1
+                        or self._cycle_superseded(conn, state.candidate)):
+                    return True
+            except (KeyError, TypeError, ValueError):
+                return True
+            key = dict(candidate_id=state.candidate.candidate_id, decision_id=state.approval.decision_id)
+            request = state.pending.request
+            requested = dict(key, review_id=request.review_id, review_kind=request.review_kind)
+            approved = dict(key, decision="approve", purpose=state.approval.purpose, cycle=state.cycle,
+                            candidate_sha=state.candidate.candidate_sha)
+            if (not isinstance(queued, dict) or not requested.items() <= queued.items()
+                    or not isinstance(answer, dict) or not approved.items() <= answer.items()):
+                return True
+        return False
+
     def run_stop_settled(self, run_id: str) -> bool:
         with self._connect() as conn:
             self._reap_stale_locks_in_conn(conn)
@@ -2340,10 +2378,7 @@ class StateStore:
                     return False
                 conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (run_id,))
                 return True
-            busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
-            task = conn.execute(f"SELECT 1 FROM tasks WHERE run_id = ? AND status IN ({busy}) LIMIT 1",
-                                (run_id, *(s.value for s in _BUSY_TASK_STATUSES))).fetchone()
-            return not task or bool(had_exec)
+            return bool(had_exec) or not self._has_unverified_stop_tasks(conn, run_id)
 
     def complete_run_stop(self, run_id: str, sha: str) -> None:
         with self._write_transaction(reap=True) as conn:
@@ -2361,17 +2396,19 @@ class StateStore:
                 if not _untracked_grace_expired(had_exec):
                     raise ActiveRunError(f"Run {run_id} has an unverified executor")
                 had_exec = 1
-            busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
-            if not had_exec and conn.execute(
-                f"SELECT 1 FROM tasks WHERE run_id = ? AND status IN ({busy}) LIMIT 1",
-                (run_id, *(s.value for s in _BUSY_TASK_STATUSES)),
-            ).fetchone():
-                raise ActiveRunError(f"Run {run_id} has unverified in-flight tasks")
             now = time.time()
-            conn.execute(f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
-                         f"WHERE run_id = ? AND status IN ({busy})",
-                         (TaskStatus.FAILED.value, "Stopped for replan", now, run_id,
-                          *(s.value for s in _BUSY_TASK_STATUSES)))
+            if not had_exec:
+                if self._has_unverified_stop_tasks(conn, run_id):
+                    raise ActiveRunError(f"Run {run_id} has unverified in-flight tasks")
+                # An unstarted review did not cause a sibling's failure.
+                conn.execute("UPDATE tasks SET status=?, updated_at=? WHERE run_id=? AND status=?",
+                             (TaskStatus.PENDING, now, run_id, TaskStatus.REVIEWING))
+            else:
+                busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
+                conn.execute(f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
+                             f"WHERE run_id = ? AND status IN ({busy})",
+                             (TaskStatus.FAILED.value, "Stopped for replan", now, run_id,
+                              *(s.value for s in _BUSY_TASK_STATUSES)))
             conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
                          (TaskStatus.FAILED.value, now, run_id, TaskStatus.RUNNING.value))
             conn.execute("UPDATE runs SET status = ?, result_sha = ?, summary = ?, updated_at = ?, finished_at = ? WHERE id = ?",

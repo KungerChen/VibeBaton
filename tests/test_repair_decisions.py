@@ -226,6 +226,75 @@ class PurposeMatrixTests(DecisionMatrixFixture):
         ("milestone unbound general", "milestone", 0, "general", None, None, None),
     )
 
+    def _approve_review(self, *, after_rejection=False):
+        run = self.new_run("queue")
+        node, state = self.fresh_node_state(run, "task")
+        key = self.open_for(run, node, state, "general", reason="review_only")
+        if after_rejection:
+            self.store.resolve_decision(run, "reject", decision_id=key)
+            key = self.store.list_open_decisions(run)[0]["decision_id"]
+        self.store.resolve_decision(run, "approve", decision_id=key)
+        self.assertEqual(self.store.get_task(run, node.target_id)["status"], TaskStatus.REVIEWING)
+        return run, node
+
+    def test_replan_stop_recognizes_an_approved_queued_review_after_pause(self) -> None:
+        run, node = self._approve_review(after_rejection=True)
+        other = StateStore(self.db_path)
+        self.assertEqual(self.store.get_run(run)["status"], RunStatus.PAUSED)
+        other.request_run_stop(run)
+        with self.assertRaises(ActiveRunError):
+            self.store.claim_run_execution(run)
+        self.assertFalse(self.store.try_dispatch_task(run, node.target_id, resume_existing=True))
+        self.assertTrue(other.run_stop_settled(run))
+        self.assertEqual(self.store.get_task(run, node.target_id)["status"], TaskStatus.REVIEWING)
+        for status in (TaskStatus.RUNNING, TaskStatus.REVIEWING):
+            self.store.update_task(run, "B", status=status)
+            self.assertFalse(other.run_stop_settled(run))
+            with self.assertRaises(ActiveRunError):
+                other.complete_run_stop(run, self.repo.base)
+        self.store.update_task(run, "B", status=TaskStatus.PENDING)
+        self.assertTrue(other.run_stop_settled(run))
+        other.complete_run_stop(run, self.repo.base)
+        self.assertEqual(self.store.get_run(run)["status"], RunStatus.SUPERSEDED)
+        self.assertEqual(self.store.get_task(run, node.target_id)["status"], TaskStatus.PENDING)
+        self.assertFalse(self.events(run, "role_invoked"))
+
+    def test_failed_run_stop_preserves_the_actual_failure_without_failing_queued_reviews(self) -> None:
+        run, node = self._approve_review()
+        self.store.update_task(run, "C", status=TaskStatus.FAILED, last_error="real failure")
+        self.store.update_run_status(run, RunStatus.FAILED, summary="C failed")
+        self.store.request_run_stop(run)
+        self.store.complete_run_stop(run, self.repo.base)
+        self.assertEqual(self.store.get_run(run)["summary"], "C failed")
+        self.assertEqual(self.store.get_task(run, node.target_id)["status"], TaskStatus.PENDING)
+        failed = {t["id"]: t["last_error"] for t in self.store.get_tasks(run) if t["status"] == TaskStatus.FAILED}
+        self.assertEqual(failed, {"C": "real failure"})
+
+    def test_replan_stop_does_not_release_an_already_dispatched_review(self) -> None:
+        run, node = self._approve_review()
+        request = self.store.get_repair_state(node).pending.request
+        payload = dict(call_id="started", purpose="task_review", role="task_reviewer", provider="p", model="m",
+                       context_hash="a" * 64, template_sha256="b" * 64, lineup=["p:m"], artifact_key="review")
+        with self.store.review_dispatch(request, actor="task_reviewer", message="review", task_id=node.target_id,
+                                        milestone_id=MILESTONE, payload=payload, expected_attempts=0) as attempt:
+            self.assertEqual(attempt, 1)
+        self.store.pause_run(run)
+        self.store.request_run_stop(run)
+        self.assertFalse(self.store.run_stop_settled(run))
+        with self.assertRaises(ActiveRunError):
+            self.store.complete_run_stop(run, self.repo.base)
+
+    def test_replan_stop_rejects_queue_evidence_superseded_by_a_retry_of_this_task(self) -> None:
+        run, node = self._approve_review()
+        self.store.pause_run(run)
+        self.retry(run, tasks=["B"], reopened=[MILESTONE])
+        self.store.request_run_stop(run)
+        self.assertTrue(self.store.run_stop_settled(run))
+        self.retry(run, tasks=[node.target_id], reopened=[MILESTONE])
+        self.assertFalse(self.store.run_stop_settled(run))
+        with self.assertRaises(ActiveRunError):
+            self.store.complete_run_stop(run, self.repo.base)
+
     def test_each_decision_binds_one_purpose_and_only_scope_reads_back(self) -> None:
         for number, (label, kind, cycle, decision_kind, reason, details, purpose) in enumerate(self.CASES):
             with self.subTest(case=label):
