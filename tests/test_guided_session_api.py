@@ -1003,6 +1003,12 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((status, replay["run_id"]), (200, failed["run_id"]))
         self.assertEqual(self.get_session()["active_run_id"], failed["run_id"])
         self.assertEqual(len(self.spawn_calls), 1)
+        self.store.update_run_status(failed["run_id"], RunStatus.COMPLETED)
+        self._post("/api/guided/session/reset", {})
+        self.put_session({"active_stage": "blueprint", "workflow": {"launch_request_id": "next"}})
+        current = self.get_session()
+        status, replay = self._post("/api/runs/start", {"launch_request_id": "recover-session"})
+        self.assertEqual((status, replay["run_id"], self.get_session()), (200, failed["run_id"], current))
 
     def test_words_that_an_older_version_left_out_of_the_editor_still_count(self) -> None:
         """v1.4.0 退回时没把意见写进编辑器。升级后直接启动，原样的规范要带上这句意见。"""
@@ -1183,6 +1189,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             ("chat", {"latest_rfc_draft": plan, "has_online_draft": True, "messages": self.MESSAGE}, True),
             ("editor", {"guided_entry": "paste", "guided_pasted_rfc": plan}, False),
             ("not sent yet", {"guided_input": "Next, a payment page."}, True),
+            ("same title", {"guided_input": "Health endpoint"}, True),
+            ("same plan", {"latest_rfc_draft": self.RFC, "guided_input": "New requirement"}, False),
         ):
             with self.subTest(name):
                 first = self.launch(name)

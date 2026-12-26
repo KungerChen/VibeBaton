@@ -1008,7 +1008,7 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         # A repeated call must not undo what was written at the blueprint stage since.
         if stage == "blueprint" and recovered_rfc and (session["active_stage"] != stage or not held):
             revision = _json_object(draft.get("guided_revision"))
-            if never_started(draft):  # a plan for something else; the next new session goes on with it
+            if session.pop("displaced_draft", False) or never_started(draft):
                 session["kept_draft"] = draft
                 draft = session["brainstorm"] = {**guided_session.default_session()["brainstorm"],
                                                  "selected_l0_model": draft["selected_l0_model"]}
@@ -5643,7 +5643,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self._guided_session_write(payload, operation="reset") as repo:
             old, session = guided_session.load_session(repo), guided_session.default_session()
             # A plan the page could not show while a run revised from the phone took its place.
-            hidden = old["active_stage"] in ("build", "signoff") and self._never_started(old["brainstorm"])
+            hidden = old["active_stage"] in ("build", "signoff") and (
+                old.get("displaced_draft") or self._never_started(old["brainstorm"]))
             session["brainstorm"] = old["brainstorm"] if hidden else old.get("kept_draft", session["brainstorm"])
             _save_guided_session(repo, session)
             key = repo.resolve()
@@ -6943,13 +6944,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo = self.server.repo_path
         with _session_lock(repo):
             session = _load_guided_session(repo)
-            if only_if_current and session["active_run_id"] is not None:
-                return
             if only_if_current:
+                if (session["active_run_id"] is not None
+                        or session["workflow"]["launch_request_id"] not in (None, run["launch_request_id"])):
+                    return
                 if run["status"] in ("READY_FOR_FINAL_GATE", "COMPLETED", "PAUSED"):
                     stage = "signoff"
                 elif run["status"] == "SUPERSEDED":
                     stage = "blueprint"
+            # A revision from another device can hide a new plan even if the two RFCs are identical.
+            fields = ("messages", "latest_rfc_draft", "guided_pasted_rfc", "guided_input")
+            if (run.get("parent_run_id") and session["active_run_id"] != run["parent_run_id"]
+                    and session["active_stage"] in ("setup", "blueprint")
+                    and any(session["brainstorm"].get(k) for k in fields)):
+                session["displaced_draft"] = True
             session["workspace_path"] = str(repo)
             session["active_stage"] = stage
             session["active_run_id"] = run["id"]
