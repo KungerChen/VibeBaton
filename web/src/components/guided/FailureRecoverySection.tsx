@@ -6,6 +6,7 @@ import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { cooldownProviderSet } from '../../lib/providerQuota';
+import { useTextCopy } from '../../lib/useTextCopy';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import type { QuotaRowInput } from './QuotaStatus';
@@ -313,7 +314,10 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
   const [submitting, setSubmitting] = useState<RecoveryAction | null>(null);
   const [retryError, setRetryError] = useState<RecoveryError>();
   const [handoffError, setHandoffError] = useState<RecoveryError>();
-  const [copied, setCopied] = useState<Partial<Record<CopyField, string>>>({});
+  const visible = snapshot?.data.run_id === runId ? snapshot : null;
+  const tree = visible?.data.handoff;
+  const pathCopy = useTextCopy(tree?.worktree_exists ? tree.worktree_path : null, runId);
+  const branchCopy = useTextCopy(tree?.worktree_exists ? tree.branch_name : null, runId);
   const latestRead = useRef(0);
   const submitPending = useRef(false);
   const [returnRequest] = useState(createRetryConfirmation);
@@ -344,7 +348,6 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
   }, [enabled, refresh]);
 
   if (!diagnosis || !enabled || repair === null) return null;
-  const visible = snapshot?.data.run_id === runId ? snapshot : null;
   const stale = !visible || visible.refreshKey !== refreshKey;
   // Silent focus checks can fail while the last result is still current.
   const readNotice = readFailed && stale ? (
@@ -457,26 +460,18 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
     });
   }
 
-  async function copyField(field: CopyField, value: string) {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied((previous) => ({ ...previous, [field]: value }));
-    } catch {
-      // Keep the selectable text and the copy button available.
-    }
-  }
-
   function worktreeField(field: CopyField, label: string, value: string) {
+    const { status, write } = field === 'handoff-path' ? pathCopy : branchCopy;
     return (
       <div className="failure-recovery__worktree-field">
         <span>{label}</span>
         <div className="failure-recovery__actions">
           <code data-field={field}>{value}</code>
-          <button type="button" className="context-drawer__button" onClick={() => void copyField(field, value)}>
-            {copied[field] === value ? copy.copied : copy.copy}
+          <button type="button" className="context-drawer__button" onClick={() => void write()}>
+            {status === 'copied' ? copy.copied : copy.copy}
           </button>
         </div>
+        {status === 'failed' && <p role="alert">{MESSAGES[locale].guided.pasteRfc.draftActions.clipboardUnavailable}</p>}
       </div>
     );
   }

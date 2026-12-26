@@ -1441,6 +1441,23 @@ describe('page structure and detail panel', () => {
     await press(dialogs()[0].find('button', (el) => el.textContent === en.signOff.copyReport)!);
     expect(writeText).toHaveBeenCalledExactlyOnceWith('Report of run-42');
     expect(dialogs()[0].textContent).toContain(en.signOff.copiedReport);
+    writeText.mockRejectedValueOnce(new Error('Denied'));
+    await press(dialogs()[0].find('button', (el) => el.textContent === en.signOff.copiedReport)!);
+    expect(dialogs()[0].textContent).not.toContain(en.signOff.copiedReport);
+    expect(dialogs()[0].textContent).toContain(en.pasteRfc.draftActions.clipboardUnavailable);
+  });
+
+  test('an earlier clipboard write cannot confirm a later run’s report', async () => {
+    const pending = deferred<void>();
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => pending.promise } });
+    const { press, open, dialogs, render } = await mountPage();
+    await open('report');
+    await press(dialogs()[0].find('button', (el) => el.textContent === en.signOff.copyReport)!);
+    await render(createElement(GuidedSignOffPanel, defaultProps({ ...full, runId: 'run-90' })));
+    await open('report');
+    await act(async () => pending.resolve());
+    expect(dialogs()[0].textContent).toContain('Report of run-90');
+    expect(dialogs()[0].textContent).not.toContain(en.signOff.copiedReport);
   });
 });
 
@@ -1577,6 +1594,9 @@ test('on 409 DIRTY_WORKTREE shows dirty files, copyable command, and one-click s
   expect(markup).toContain(dirtyCopy.untrackedTag);
   expect(markup).toContain(dirtyCopy.batonConfigTag);
   expect(markup).toContain('git stash push -u');
+  vi.stubGlobal('navigator', {});
+  await click(dirtyCopy.copyCommand);
+  expect(html()).toContain(en.pasteRfc.draftActions.clipboardUnavailable);
 
   await click(dirtyCopy.stashAndMerge);
   expect(finalizer).toHaveBeenNthCalledWith(2, 'run-42', { action: 'approve', stash_dirty: true });

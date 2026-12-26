@@ -237,6 +237,24 @@ describe('failed run recovery', () => {
     expect(view.action('handoff_return').props.disabled).toBe(true);
   });
 
+  test('a denied path copy replaces a previous success and ignores a late success', async () => {
+    let finish!: () => void;
+    const writeText = vi.fn().mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error('Denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const view = await mountRecovery();
+    const path = view.buttons(EN.copy)[0];
+    await view.call(path, 'onClick');
+    expect(view.buttons(EN.copied)).toHaveLength(1);
+    await view.call(path, 'onClick');
+    await view.call(path, 'onClick');
+    await act(async () => finish());
+    expect(view.buttons(EN.copied)).toHaveLength(0);
+    expect(view.html()).toContain(MESSAGES.en.guided.pasteRfc.draftActions.clipboardUnavailable);
+    expect(view.buttons(EN.copy)).toHaveLength(2);
+  });
+
   test('copies the path and branch independently and hands back with the review note', async () => {
     const client = fakeClient(response(worktree({ ahead_commits: 2, can_return: true })));
     const writeText = vi.fn(async (_text: string) => {});

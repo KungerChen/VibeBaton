@@ -30,6 +30,7 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
+import { useTextCopy } from '../../lib/useTextCopy';
 import {
   highlightElement,
   notifyLandingData,
@@ -403,24 +404,6 @@ interface TranslatedTexts {
   map: ReadonlyMap<string, string>;
 }
 
-/** Copies text and names the copied item for two seconds; a new `scope` clears it. */
-function useCopied(scope: string) {
-  const [copied, setCopied] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    setCopied(null);
-    return () => clearTimeout(timer.current);
-  }, [scope]);
-  async function copyText(item: string, text: string) {
-    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-    try { await navigator.clipboard.writeText(text); } catch { return; /* The browser can deny access. */ }
-    setCopied(item);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(null), 2000);
-  }
-  return { copied, copyText };
-}
-
 /**
  * Guided Mode step 4: show the verification result, changed files and Battle Report, then let the
  * user approve, request revisions or (after an inline confirmation) restore the pre-run snapshot.
@@ -507,7 +490,6 @@ export function useGuidedSignOffView({
   const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
     ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
   const opener = useOpenPath(onOpenPath);
-  const { copied, copyText } = useCopied(runId);
   // Kept with its run, so another run's report never shows while this one loads.
   const [report, setReport] = useState({ runId, markdown: initialReportMarkdown });
   const reportMarkdown = report.runId === runId ? report.markdown : null;
@@ -1234,6 +1216,11 @@ export function useGuidedSignOffView({
   const hiddenDirtyCount = dirtyEntries.length - shownDirtyEntries.length;
   const revertGuidance = currentGuidance?.text ?? context?.guidance;
   const revertCommand = currentGuidance?.command ?? context?.revertCommand;
+  const reportCopy = useTextCopy(shownDetail?.id === 'report' ? reportMarkdown : null, report, 2000);
+  const commandCopy = useTextCopy(revertCommand, runId, 2000);
+  const stashCommand = 'git stash push -u';
+  const stashCopy = useTextCopy(stashCommand, currentOutcome, 2000);
+  const manualCopy = MESSAGES[locale].guided.pasteRfc.draftActions.clipboardUnavailable;
 
   return (
     <section className="guided-sign-off" aria-label={copy.title} aria-busy={busyRuns.has(runId) || undefined}>
@@ -1389,10 +1376,11 @@ export function useGuidedSignOffView({
       {shownDetail && (
         <InspectorPanel modal title={shownDetail.title} onClose={() => setOpenDetail(null)}
           actions={shownDetail.id === 'report' && reportMarkdown && typeof navigator !== 'undefined' && navigator.clipboard ? (
-            <Button variant="ghost" size="xs" onClick={() => void copyText('report', reportMarkdown)}>
-              {copied === 'report' ? copy.copiedReport : copy.copyReport}
+            <Button variant="ghost" size="xs" onClick={() => void reportCopy.write()}>
+              {reportCopy.status === 'copied' ? copy.copiedReport : copy.copyReport}
             </Button>
           ) : null}>
+          {shownDetail.id === 'report' && reportCopy.status === 'failed' && <p role="alert">{manualCopy}</p>}
           {shownDetail.content}
         </InspectorPanel>
       )}
@@ -1414,11 +1402,12 @@ export function useGuidedSignOffView({
             {revertCommand ? (
               <div className="guided-sign-off__command">
                 <code>{revertCommand}</code>
-                <Button variant="secondary" size="xs" onClick={() => void copyText('revert', revertCommand)}>
-                  {copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
+                <Button variant="secondary" size="xs" onClick={() => void commandCopy.write()}>
+                  {commandCopy.status === 'copied' ? (locale === 'zh' ? '已复制' : 'Copied')
                     : revertCommand.includes('<') ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
                       : (locale === 'zh' ? '复制命令' : 'Copy command')}
                 </Button>
+                {commandCopy.status === 'failed' && <span role="alert">{manualCopy}</span>}
               </div>
             ) : null}
           </div>
@@ -1512,15 +1501,12 @@ export function useGuidedSignOffView({
                       <p className="guided-sign-off__dirty-hint">{m3.signOff.dirtyWorktree.stashHint}</p>
                       <div className="guided-sign-off__command">
                         <span>{m3.signOff.dirtyWorktree.manualCommandLabel}</span>
-                        <code data-term-skip="true">git stash push -u</code>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => void copyText('stash', 'git stash push -u')}
-                        >
-                          {copied === 'stash' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
+                        <code data-term-skip="true">{stashCommand}</code>
+                        <Button variant="ghost" size="xs" onClick={() => void stashCopy.write()}>
+                          {stashCopy.status === 'copied' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
                         </Button>
                       </div>
+                      {stashCopy.status === 'failed' && <p role="alert">{manualCopy}</p>}
                     </div>
                   </>
                 ) : currentOutcome.kind === 'conflict' ? (
