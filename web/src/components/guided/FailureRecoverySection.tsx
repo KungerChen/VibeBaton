@@ -385,6 +385,8 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
 
   async function submit(action: RecoveryAction, perform: () => Promise<void>) {
     if (blocked || submitPending.current) return;
+    const finish = diagnosis?.beginRunChange?.();
+    if (finish === null) return;
     submitPending.current = true;
     setSubmitting(action);
     const setError = action === 'retry' ? setRetryError : setHandoffError;
@@ -396,6 +398,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
       setError(error);
       if (action === 'return' && RETURN_REFRESH_ERRORS.has(error)) await refresh();
     } finally {
+      finish?.();
       submitPending.current = false;
       setSubmitting(null);
     }

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
-import type { RunDiagnosisResponse } from '../../api/diagnosis';
+import type { RetryRunRequest, RunDiagnosisResponse } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -26,6 +26,8 @@ export interface FailureDiagnosisBinding {
   refreshKey: unknown;
   /** Reads the shown run again after a confirmed retry. */
   onRetried(): void;
+  /** Reserve this dialog's run controls until released, or return null if another action owns them. */
+  beginRunChange?(): (() => void) | null;
 }
 
 type LoadState = { runId: string; data: RunDiagnosisResponse | null; load: 'loading' | 'ready' | 'error' };
@@ -185,13 +187,15 @@ export function FailureDiagnosisSummary({
     }
   }
 
-  async function confirmRetry() {
-    if (!binding || !usable || !confirmOpen || !confirmRequest || submitting || blocked) return;
+  async function retry(request?: RetryRunRequest) {
+    if (!binding || submitting || blocked) return;
+    const finish = binding.beginRunChange?.();
+    if (finish === null) return;
     setSubmitting(true);
     setActionError(null);
     try {
       // A replayed key answers 200 with the run's current status: the retry already happened, so it reads the same.
-      await binding.client.retryRun(runId, confirmRequest);
+      await binding.client.retryRun(runId, request);
       setConfirming(null);
       binding.onRetried();
     } catch (failure) {
@@ -199,18 +203,15 @@ export function FailureDiagnosisSummary({
       // The diagnosis belongs to an earlier failure: read it again so the panel offers what fits the run now.
       if (errorCode(failure) === 'DIAGNOSIS_STALE') diagnosis.reload();
     } finally {
+      finish?.();
       setSubmitting(false);
     }
   }
 
   function run(id: FailureActionId) {
     setActionError(null);
-    if (id === 'retry' && advanced && binding) {
-      if (submitting || blocked) return;
-      setSubmitting(true);
-      void binding.client.retryRun(runId).then(binding.onRetried, failure => setActionError(errorText(failure, locale)))
-        .finally(() => setSubmitting(false));
-    } else if (id === 'retry') onRetry();
+    if (id === 'retry' && advanced && binding) void retry();
+    else if (id === 'retry') onRetry();
     else if (id === 'replan') onStopAndReplan?.();
     else if (id === 'later') onLater();
     else if (id === 'diagnose') void startDiagnosis(null);
@@ -338,7 +339,7 @@ export function FailureDiagnosisSummary({
           <div className="context-drawer__actions">
             <button type="button" className="context-drawer__button" data-primary={primary ? 'true' : undefined}
               disabled={blocked || submitting || !confirmRequest}
-              onClick={() => void confirmRetry()}>
+              onClick={() => { if (confirmRequest) void retry(confirmRequest); }}>
               {submitting ? confirmCopy.working : confirmCopy.submit}
             </button>
             <button type="button" className="context-drawer__button" disabled={submitting}

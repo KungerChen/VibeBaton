@@ -20,7 +20,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   const [plan, setPlan] = useState<RecoveryPlan>();
   const [notice, setNotice] = useState<'workspace' | 'changed' | 'legacy' | 'unavailable'>();
   const [attempt, setAttempt] = useState(0);
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState<'plan' | 'manual'>();
   // Load on first expansion. A folded panel still owns its retry and handoff drafts.
   const [advanced, setAdvanced] = useState<boolean>();
   const pending = useRef(false);
@@ -28,7 +28,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   const later = useRef<HTMLButtonElement>(null);
   const refresh = () => setAttempt(n => n + 1);
   const remote = client?.remoteAuthInfo?.is_remote;
-  const busy = panel.busy || panel.disabled || sending;
+  const busy = panel.busy || panel.disabled || !!sending;
   const executable = !children && !!client && !busy && !remote && plan?.state === 'ready'
     && plan.can_execute === true && plan.action !== 'manual' && !!plan.plan_id.trim();
 
@@ -46,13 +46,20 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
 
   useEffect(() => { later.current?.focus(); }, []);
 
+  function beginRunChange(source: 'plan' | 'manual' = 'manual') {
+    if (pending.current) return null;
+    pending.current = true;
+    setSending(source);
+    return () => {
+      pending.current = false;
+      setSending(undefined);
+    };
+  }
+
   async function request(id?: string) {
     if (!client || pending.current) return;
     const token = ++sequence.current;
-    if (id) {
-      pending.current = true;
-      setSending(true);
-    }
+    const finish = id ? beginRunChange('plan') : undefined;
     try {
       const next = await (id ? client.executeRecovery(runId, id, locale) : client.getRecovery(runId));
       if (token !== sequence.current) return;
@@ -74,10 +81,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
         refresh();
       } else setNotice(!id && error instanceof ApiError && error.status === 404 ? 'legacy' : 'unavailable');
     } finally {
-      if (id) {
-        pending.current = false;
-        setSending(false);
-      }
+      finish?.();
     }
   }
 
@@ -91,7 +95,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   return (
     <Modal open title={copy.title + ' · ' + shortRunId(runId)} onClose={onLater}>
       <section className="recovery-dialog" data-run={runId}>
-        <p role="status">{!client ? copy.workspace : sending ? copy.sending : plan ? copy[plan.state] : notice ? copy[notice] : copy.loading}</p>
+        <p role="status">{!client ? copy.workspace : sending === 'plan' ? copy.sending : plan ? copy[plan.state] : notice ? copy[notice] : copy.loading}</p>
         {plan && notice === 'changed' && <p role="alert">{copy.changed}</p>}
         {plan && <dl>{(['problem', 'preserved', 'next_step', 'authorization'] as const).map(field =>
           <div key={field}>
@@ -113,7 +117,8 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
         {!remote && client && !children && !panel.disabled && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
           <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
             <summary>{manual ? copy.choose : copy.advanced}</summary>
-            {advanced !== undefined && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced />}
+            {advanced !== undefined && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced
+              diagnosis={diagnosis && { ...diagnosis, beginRunChange }} />}
           </details>}
       </section>
     </Modal>

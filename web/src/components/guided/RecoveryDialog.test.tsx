@@ -159,6 +159,26 @@ test('folding advanced options preserves the retry draft until the dialog closes
   expect(note()).toBeUndefined();
 });
 
+test.each(['submit_retry_with_model', 'retry', 'recovery'])('only %s submits while a recovery action is pending', async (first) => {
+  const { send, action, find, note } = await openModelRetry();
+  let finish!: (response: Response) => void;
+  send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const button = (id: string) => id === 'recovery' ? find('Repair and continue') : action(id);
+  const options = ['submit_retry_with_model', 'retry', 'recovery'];
+  const controls = [first, ...options.filter(id => id !== first)].map(id => propsOf(button(id)).onClick as () => void);
+  const writes = () => send.mock.calls.filter(([, init]) => init?.method === 'POST');
+  await act(async () => { controls.forEach(click => click()); });
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0][0]).toContain(first === 'recovery' ? '/recovery' : '/retry');
+  for (const id of options) expect(button(id).hasAttribute('disabled')).toBe(true);
+  await act(async () => { finish(first === 'recovery' ? Response.json(plan) : Response.json({}, { status: 503 })); });
+  for (const id of options) expect(button(id).hasAttribute('disabled')).toBe(false);
+  expect(propsOf(note()).value).toBe('Keep this instruction');
+  await act(async () => { (propsOf(button('submit_retry_with_model')).onClick as () => void)(); });
+  expect(writes()).toHaveLength(2);
+  expect(JSON.parse(String(writes()[1][1]!.body))).toMatchObject({ note: 'Keep this instruction', retry_model: 'codex_sub:second@medium' });
+});
+
 test('remote recovery is read-only and links to the desktop failure', async () => {
   const { host, find } = await mountDialog(true);
   expect(find('Repair and continue')).toBeUndefined();
