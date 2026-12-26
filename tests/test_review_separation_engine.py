@@ -1,4 +1,5 @@
 """使用离线 CLI、真实候选和 SQLite 验证职责分离。"""
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -175,6 +176,35 @@ class DispatchTests(nodes.NodeModelEngineCase):
         ledger = self.store.writer_ledger(self.run_id)
         self.assertTrue(any(r.source == "execute" and r.integrated for r in ledger.records))
         self.assertEqual(ledger.last_integrated_writer("M1"), "fixer")
+
+
+class ParallelReviewTests(recovery.RecoveryFixture):
+    def test_abort_defers_only_the_other_reviews_without_answering_them(self):
+        run = self.create("run")
+        freeze(self.store, run)
+        pending = {}
+        for tid in recovery.TASKS:
+            state = self.start(recovery.NodeKey(run, "task", tid))
+            self.store.open_decision(run, "general", "M1", tid, state.candidate.candidate_sha,
+                                     reason="review_only" if tid == "C" else rs.ERROR_UNSATISFIABLE)
+            pending[tid] = self.store.get_repair_state(state.node)
+        first, second, third = [s.pending.decision_id for s in pending.values()]
+        options = dict(decision_id=first, idempotency_key="stop")
+        result = self.store.resolve_decision(run, "abort", **options)
+        self.assertEqual(result, dict(run_status="FAILED", remaining_open_decisions=0, should_start_daemon=False))
+        event, = self.events(run, "review_separation_resolved")
+        self.assertEqual(json.loads(event["payload_json"])["deferred_review_decision_ids"], [second, third])
+        answered, = self.events(run, "human_decision")
+        self.assertEqual(json.loads(answered["payload_json"])["decision_id"], first)
+        self.assertFalse(self.events(run, "review_separation_waived"))
+        self.store.retry_failed_run(run, resume_message="go")
+        for state in pending.values():
+            self.assertEqual(self.store.unanswered_request(state.node), state.pending)
+            self.assertIsNone(self.store.read_approval(state.approval))
+        before = self.events(run)
+        self.assertEqual(self.store.resolve_decision(run, "abort", **options), result)
+        self.assertEqual(self.events(run), before)
+        self.assertEqual(self.store.get_run(run)["status"], RunStatus.RUNNING)
 
 
 class CandidateTests(unittest.IsolatedAsyncioTestCase):

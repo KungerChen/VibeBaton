@@ -4293,6 +4293,23 @@ class StateStore:
         # A file request remains open. Only its owning node can authorize that exact digest.
         return binding.purpose != ApprovalPurpose.PATHS
 
+    def _can_reopen_task_review(self, conn: sqlite3.Connection, item: RunDecision, milestone_id: str | None) -> bool:
+        """The scheduler reopens unanswered task reviews from the same candidate on retry."""
+        run_id, tid = item["run_id"], item["task_id"]
+        if (not tid or item["milestone_id"] != milestone_id or item["decision_kind"] != "general"
+                or self._opening_reason(conn, item) not in (rs.ERROR_UNSATISFIABLE, "review_only")):
+            return False
+        state = self._repair_state(conn, NodeKey(run_id, "task", tid))
+        pending = self._unanswered(conn, state)
+        if (not state or not pending or pending.kind != "review_wait" or pending.decision_id != item["decision_id"]
+                or pending.request.candidate != state.candidate or state.candidate.candidate_sha != item["candidate_sha"]):
+            return False
+        binding = ApprovalBinding(item["decision_id"], state.candidate, "general", ApprovalPurpose.REVIEW_RETRY,
+                                  item["policy_version"], state.revision)
+        return state.approval == binding and conn.execute(
+            "SELECT 1 FROM tasks WHERE run_id=? AND id=? AND milestone_id=? AND status='WAITING_HUMAN'",
+            (run_id, tid, milestone_id)).fetchone() is not None
+
     def resolve_decision(
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
@@ -4351,7 +4368,8 @@ class StateStore:
                     self, target, self._waiting_payloads_in_conn(conn, run_id)[target["decision_id"]])
                 if source != "human" or decision not in options:
                     raise ValueError(f"No model meets the review separation rule. A person has to choose: {', '.join(options)}")
-                if decision == "abort" and len(open_decisions) > 1:
+                if decision == "abort" and len(open_decisions) > 1 and not all(
+                        self._can_reopen_task_review(conn, item, target["milestone_id"]) for item in open_decisions):
                     raise ValueError("请先处理其他待办，再中止运行。")
                 if decision == "reassign_reviewer":
                     self._reassign_reviewer(conn, target, review_model, blocked)
@@ -4411,6 +4429,12 @@ class StateStore:
                             conn, sibling, "approve", "", source="policy", now=now, policy_event_id=policy_event_id,
                         )
 
+            if separation_action == "abort" and len(open_decisions) > 1:
+                # Withdraw the cards only. No decision or permission is recorded for another task.
+                deferred = [d["decision_id"] for d in open_decisions if d["decision_id"] != decision_id]
+                conn.executemany("UPDATE run_decisions SET status='consumed', consumed_at=? WHERE decision_id=?",
+                                 [(now, other) for other in deferred])
+                payload["deferred_review_decision_ids"] = deferred
             remaining = len(self._list_open_decisions_in_conn(conn, run_id))
             should_start = False
             if separation_action:
