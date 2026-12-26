@@ -3,7 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from tests.readiness_fixtures import all_ready_host
 from tests.test_failure_actions import PinnedKeysCase, pinned_plan, verdict
@@ -26,6 +26,16 @@ class UnattendedRepairTests(PinnedKeysCase):
         ok = command in self.passed and command != "repeat"
         self.passed.add(command)
         return GateCommandResult(command, ok, 0 if ok else 124, "", "", 1.0)
+
+    def pause_after_retry(self, engine):
+        retry = engine.store.retry_failed_run
+
+        def pause(run_id, **kwargs):
+            result = retry(run_id, **kwargs)
+            self.store.pause_run(run_id, manual_request="Pause before retry dispatch")
+            return result
+
+        return patch.object(engine.store, "retry_failed_run", pause)
 
     def execute(self, batches, *, parent=None, marked=True, pause_on_retry=False):
         plan = pinned_plan()
@@ -53,7 +63,7 @@ class UnattendedRepairTests(PinnedKeysCase):
 
         self.enterContext(patch.object(engine, "_execute_task", worker))
         if pause_on_retry:
-            self.enterContext(patch.object(engine, "resume_run", AsyncMock(return_value=RunStatus.PAUSED)))
+            self.enterContext(self.pause_after_retry(engine))
         rid = engine.create_run(self.repo / ".baton/00_RFC.md", plan_path=self.plan_path, parent_run_id=parent)
         self.assertEqual(engine.store.unattended_snapshot(rid) is not None, marked)
         self.passed.clear()
@@ -82,6 +92,7 @@ class UnattendedRepairTests(PinnedKeysCase):
     def test_revision_batch_over_budget_does_not_extend_timeout(self):
         parent, status = self.execute([["T1", "T2"]], pause_on_retry=True)
         self.assertEqual(status, RunStatus.PAUSED)
+        self.assertEqual(len(self.cli.prompts), 2)
         [first] = self.payloads(parent, "failure_retried")
         self.assertEqual(first["task_ids"], ["T1", "T2"])
         self.store.resume_run(parent)
@@ -121,6 +132,14 @@ class UnattendedRepairTests(PinnedKeysCase):
         self.assertEqual(status, RunStatus.FAILED)
         self.assertEqual(self.payloads(rid, diagnosis.AUTO_APPLY_SKIPPED)[0]["reason"], "auto_apply_chain_limit")
         self.assertIn("untrusted advice", self.cli.prompts[1])
+
+    def test_unmarked_retry_respects_a_new_manual_pause(self):
+        rid, status = self.execute([["repeat"]], marked=False, pause_on_retry=True)
+        self.assertEqual(status, RunStatus.PAUSED)
+        self.assertEqual(self.store.get_task(rid, "repeat")["status"], TaskStatus.PENDING)
+        self.assertEqual(len(self.cli.prompts), 1)
+        self.assertEqual(len(self.events(rid, "failure_retried")), 1)
+        self.assertFalse(self.store.has_run_executor(rid))
 
     def test_reopened_parent_keeps_its_own_retry(self):
         async def fail_gate(engine, *, run_id, milestone, **kwargs):
@@ -169,9 +188,7 @@ class UnattendedRepairTests(PinnedKeysCase):
             return await self.cli(provider, **kwargs)
 
         rid = engine.create_run(self.repo / ".baton/00_RFC.md", plan_path=self.plan_path, parent_run_id=parent)
-        with patch("vibebaton.engine.run_provider_cli", offline), patch.object(
-            engine, "resume_run", AsyncMock(return_value=RunStatus.PAUSED)
-        ):
+        with patch("vibebaton.engine.run_provider_cli", offline), self.pause_after_retry(engine):
             status = asyncio.run(engine.execute_run(rid))
         self.assertTrue(self.events(rid, "role_fallback"))
         self.assertTrue(self.events(rid, "task_escalated"))

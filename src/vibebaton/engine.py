@@ -854,12 +854,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         )
         return created_run_id
 
-    async def resume_run(self, run_id: str) -> RunStatus:
+    async def resume_run(self, run_id: str, *, retry_event_id: int | None = None) -> RunStatus:
         """Resume a nonterminal run after the prior executor has settled."""
         run = self.store.get_run(run_id)
         if not run or Path(run["repo_path"]).resolve() != self.repo_path:
             raise ValueError(f"Run '{run_id}' not found in this repository")
-        self.store.resume_run(run_id)
+        resumed = self.store.resume_run(run_id, observed_event_id=retry_event_id)
+        if retry_event_id is not None and resumed is None:
+            return RunStatus(self.store.get_run(run_id)["status"])
         return await self.execute_run(run_id)
 
     def finalize_run(self, run_id: str) -> dict[str, Any]:
@@ -2768,11 +2770,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if pending:
             pending.recovered = True
         if self.store.unattended_snapshot(run_id):
-            return await self.resume_run(run_id)
+            return await self.resume_run(run_id, retry_event_id=retried.retry_event_id)
         # Legacy runs allow only one continuation.
         self._auto_applying.add(run_id)
         try:
-            return await self.resume_run(run_id)
+            return await self.resume_run(run_id, retry_event_id=retried.retry_event_id)
         finally:
             self._auto_applying.discard(run_id)
 

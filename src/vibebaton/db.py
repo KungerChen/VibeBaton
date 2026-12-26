@@ -459,6 +459,7 @@ class RetriedTasks(list[str]):
         self.applied = applied
         self.replayed = replayed
         self.resume_event_id: int | None = None
+        self.retry_event_id: int | None = None
 
 
 class DecisionConflictError(ValueError):
@@ -3127,24 +3128,30 @@ class StateStore:
 
     def resume_run(self, run_id: str, *, manual_request: str | None = None,
                    observed_event_id: int | None = None) -> int | None:
-        """Manual controls consume one pause. Engine recovery may also resume interrupted runs."""
+        """Manual controls consume one pause. An auto retry gets its event ID back only if still current."""
+        retry = manual_request is None and observed_event_id is not None
         with self._write_transaction() as conn:
             row = self._require_decision_run(conn, run_id)
+            if retry and row["status"] != RunStatus.PAUSED:
+                return None
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
             self._ensure_resume_admission(conn, row)
-            event_id = None
+            if manual_request is not None and row["status"] != RunStatus.PAUSED:
+                raise ActiveRunError(f"Run {run_id} is not paused")
+            # Reject and revise pause the run through the answer itself, without a run_paused event.
+            if observed_event_id is not None and conn.execute(
+                "SELECT 1 FROM events WHERE run_id=? AND id>? AND "
+                "((? AND kind IN ('failure_retried','executor_recovered')) OR "
+                "(actor='human' AND (kind IN ('run_paused','run_resumed') OR "
+                "(kind='human_decision' AND json_extract(payload_json,'$.decision') IN ('reject','revise'))))) LIMIT 1",
+                (run_id, observed_event_id, retry),
+            ).fetchone():
+                if retry:
+                    return None
+                raise ActiveRunError(f"Run {run_id} was paused again while waiting to resume")
+            event_id = observed_event_id
             if manual_request is not None:
-                if row["status"] != RunStatus.PAUSED:
-                    raise ActiveRunError(f"Run {run_id} is not paused")
-                # Reject and revise pause the run through the answer itself, without a run_paused event.
-                if observed_event_id is not None and conn.execute(
-                    "SELECT 1 FROM events WHERE run_id=? AND id>? AND actor='human' AND "
-                    "(kind IN ('run_paused','run_resumed') OR (kind='human_decision' AND "
-                    "json_extract(payload_json,'$.decision') IN ('reject','revise'))) LIMIT 1",
-                    (run_id, observed_event_id),
-                ).fetchone():
-                    raise ActiveRunError(f"Run {run_id} was paused again while waiting to resume")
                 event_id = self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=manual_request)
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
@@ -3395,8 +3402,10 @@ class StateStore:
             message = f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})"
             if selection is not None and selection["remaining_task_ids"]:
                 message += f"; still failed: {', '.join(selection['remaining_task_ids'])}"
-            insert("failure_retried", message, payload)
-            return self._retry_result(conn, run_id, task_ids, applied, resume_message, actor)
+            retry_id = insert("failure_retried", message, payload)
+            result = self._retry_result(conn, run_id, task_ids, applied, resume_message, actor)
+            result.retry_event_id = retry_id
+            return result
 
     def interrupt_retry_for_takeover(self, run_id: str, reason: str) -> bool:
         """Restore failure targets when takeover cleanup blocks execution before dispatch."""
