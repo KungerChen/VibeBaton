@@ -50,6 +50,7 @@ function launchMessages(locale: Locale) {
     confirm: text('Confirm and start', '确认并启动'),
     blocked: text('Complete the blueprint and select a ready team before starting.', '请先完成蓝图并选择已就绪的阵容。'),
     uncertain: text('The start result is unknown. Retry with the same request to check.', '启动状态未确认，请重试同一请求。'),
+    notSent: text('The start request was not sent. Check the blueprint before retrying.', '启动请求尚未发送。请核对蓝图后重试。'),
     preflightFailed: text(
       'Launch checks failed. Review the team and settings before confirming again.',
       '施工前检查未通过，请核对阵容和设置后重新确认。',
@@ -936,6 +937,9 @@ function guidedM3Messages(locale: Locale) {
       loadFailed: text('Could not load the session.', '无法加载会话。'),
       saveFailed: text('Could not save the session. Retry before continuing.', '无法保存会话，请重试后再继续。'),
       retrySave: text('Retry saving', '重试保存'),
+      checkLaunch: text('Could not verify the saved start request. Recheck the session or refresh the page if it changed.',
+        '无法确认已保存的启动请求。请重新核对会话，如会话已变化，请刷新页面。'),
+      recheck: text('Recheck session', '重新核对会话'),
       unsavedDraft: text('This tab has unsaved blueprint edits for this project.', '此标签页保留了该项目尚未保存的蓝图编辑。'),
       unsavedModel: (model: string) => text(`Unsaved model selection (${model}).`, `尚未保存的模型选择（${model}）。`),
       restoreDraft: text('Restore blueprint draft', '恢复蓝图草稿'),

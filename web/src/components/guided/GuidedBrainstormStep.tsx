@@ -808,7 +808,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [panelError, setPanelError] = useState<string | null>(null);
   const [revisionPending, setRevisionPending] = useState(false);
   const revisionPrior = useRef('');
-  const [pendingLaunch, setPendingLaunch] = useState<LaunchPayload | null>(null);
+  const [launchAttempt, setPendingLaunch] = useState<LaunchPayload | 'recheck' | null>(null);
+  const pendingLaunch = launchAttempt === 'recheck' ? null : launchAttempt;
   /** The panel's specialists as the user changed them for this run; kept only while this page stays open. */
   // Undefined allows automatic reuse. Null is the user's choice to use the recommendation.
   const [customPanelists, setCustomPanelists] = useState<PanelSpecialist[] | null>();
@@ -995,7 +996,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     flushSync(() => setInput(composer));
     guidedSession.save({ brainstorm: { guided_input: composer } });
   });
-  const inputDisabled = busyAction === 'reset' || !!pendingLaunch || !sessionReady;
+  // Only a failed preparation can recover a new pending record in this already open editor.
+  useEffect(() => {
+    if (launchAttempt === 'recheck' && sessionReady) setPendingLaunch(savedLaunch(session?.workflow.guided_pending_launch));
+  }, [launchAttempt, sessionReady, session?.workflow.guided_pending_launch]);
+
+  const inputDisabled = busyAction === 'reset' || !!launchAttempt || !sessionReady;
   const controlsDisabled = busy || inputDisabled;
   const sendDisabled = controlsDisabled || modelsLoading;
   const carryInWorkspace = active && !inputDisabled && sessionRestored ? guidedSession.workspace : undefined;
@@ -1184,6 +1190,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     && (!refreshFor || editedHere(selectedLineup))
     && !firstUseBlocked
     && !(request.panelists && panelistsShareOneModel(request.panelists));
+  const canConfirm = sessionReady && launchAttempt !== 'recheck' && (launchable || !!pendingLaunch);
   // Refresh older chat recommendations so the launch card can show the actual flow.
   const recommendFor = refreshFor ?? (pasting ? pastedRfc
     : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? chatRfc : null);
@@ -1438,7 +1445,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function openConfirmation() {
-    if (!launchable && !pendingLaunch) return;
+    if (!canConfirm) return;
     setRepairAllow(false);
     setRepairChanged(false);
     setConfirmationState({ rfc: markdown, open: true });
@@ -1640,7 +1647,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function launch() {
-    if ((!launchable && !pendingLaunch) || !session || !sessionReady || repairBlocked) return;
+    if (!canConfirm || !session || repairBlocked) return;
     if (policyBlocked) return;
     void launchFlight.current(async () => {
       onBusyChange?.(true);
@@ -1648,6 +1655,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setError(null);
       setLaunchNotReady([]);
       let warnings: readonly RoleFallbackWarning[] = [];
+      let dispatched = !!pendingLaunch;
       try {
         // A new launch checks the workspace and tools again first; a saved pending request is only replayed.
         // The server's own check before starting still follows.
@@ -1665,7 +1673,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
         }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, onPrepared: setPendingLaunch,
+          pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; setPendingLaunch(payload); },
           request: { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) },
           onWarnings: (next) => { warnings = next; } });
         // The lean switch is a choice for this run only.
@@ -1696,7 +1704,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         else onLaunched(runId);
         return runId;
       } catch (failure) {
-        if (failure instanceof ApiError && failure.status === 400 && failure.data?.blocked_providers?.length) {
+        if (!dispatched) {
+          setPendingLaunch('recheck');
+          closeConfirmation();
+          setError(`${m3.launch.notSent} ${localizeGuidedError(failure, locale)}`);
+        } else if (failure instanceof ApiError && failure.status === 400 && failure.data?.blocked_providers?.length) {
           setPendingLaunch(null);
           guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
           void guidedSession.flush().catch(() => {});
@@ -1884,12 +1896,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ) : null}
         {!session && guidedSession.loading ? <p role="status">{m3.session.loading}</p> : null}
         {!session && guidedSession.error ? <p role="alert">{m3.session.loadFailed} {localizeGuidedError(guidedSession.error, locale)}</p> : null}
-        {session && !sessionMatches && busyAction !== 'reset' ? <p role="alert">{m3.brainstorm.stale}</p> : null}
+        {session && !sessionMatches && !guidedSession.needsLaunchCheck && busyAction !== 'reset' ? <p role="alert">{m3.brainstorm.stale}</p> : null}
         {session && guidedSession.error ? (
           <div className="guided-brainstorm__failure" role="alert">
-            <p>{m3.session.saveFailed} {localizeGuidedError(guidedSession.error, locale)}</p>
+            <p>{guidedSession.needsLaunchCheck ? m3.session.checkLaunch
+              : `${m3.session.saveFailed} ${localizeGuidedError(guidedSession.error, locale)}`}</p>
             <button type="button" className="guided-brainstorm__retry" disabled={guidedSession.saving}
-              onClick={() => { void guidedSession.flush().catch(() => {}); }}>{m3.session.retrySave}</button>
+              onClick={() => { void guidedSession.flush().catch(() => {}); }}>
+              {guidedSession.needsLaunchCheck ? m3.session.recheck : m3.session.retrySave}
+            </button>
           </div>
         ) : null}
         {!pasting ? (
@@ -1937,7 +1952,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           {showPasteEditor && <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>}
           <RfcStep key={`${session?.active_run_id ?? ''}:${editorVersion}`} hidden={!showPasteEditor || !active}
             onFormatRetentionChange={formatRetention?.onChange}
-            rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
+            rfc={rfc} onChange={editPasted} readOnly={!!launchAttempt || !sessionReady}
             entryMode={active && !confirming ? entry : undefined}
             placeholder={paste.hint} {...pasteDraftActions} />
           {pasting ? (
@@ -2008,7 +2023,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             savedPanelists={restorablePanelists}
             onRestoreSavedPanelists={restorablePanelists ? () => setCustomPanelists(restorablePanelists) : undefined}
             providers={readyProviders} catalog={catalog} profiles={profiles}
-            pending={busyAction === 'launch'} disabled={(!launchable && !pendingLaunch) || repairBlocked}
+            pending={busyAction === 'launch'} disabled={!canConfirm || repairBlocked}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}
             onLineupChange={changeLineup} onModeChange={changeMode}
             onSwitch={() => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 
 export type GuidedSessionApi = Pick<BatonApiClient, 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'>;
 
@@ -28,7 +28,7 @@ function mixesDraftSources(metadata: GuidedSessionPatch['brainstorm'], edit: Gui
 }
 
 // Preserve the user's edits separately from the values copied into a server patch.
-type QueuedSave = { patch: GuidedSessionPatch; edits: BlueprintDraft };
+type QueuedSave = { patch: GuidedSessionPatch; edits: BlueprintDraft; checkLaunch?: GuidedSession };
 type SaveSource = 'rfc-seed';
 
 export function blueprintEdits(patch: GuidedSessionPatch, source?: SaveSource): BlueprintDraft {
@@ -65,6 +65,8 @@ export interface GuidedSessionState {
   saving: boolean;
   error: unknown | null;
   canSave?: boolean;
+  /** A lost launch preparation receipt must be checked by reading, never by resending the write. */
+  needsLaunchCheck?: boolean;
   /** Queue a partial server merge and update the local view immediately. */
   save(patch: GuidedSessionPatch, source?: SaveSource): void;
   /** Wait for all queued writes; call before a workspace switch or launch. */
@@ -117,11 +119,24 @@ function enqueue(queue: QueuedSave[], patch: GuidedSessionPatch, edits: Blueprin
     && after[index] !== undefined && Object.keys(after[index]!).length > 0);
   const prior = previous?.patch.brainstorm;
   const mixed = mixesDraftSources(prior, patch.brainstorm) || mixesDraftSources(patch.brainstorm, prior);
-  if (!previous || needsSeparateWrite || mixed) queue.push({ patch: structuredClone(patch), edits });
+  if (!previous || previous.checkLaunch || needsSeparateWrite || mixed) queue.push({ patch: structuredClone(patch), edits });
   else {
     previous.patch = mergeObjects(previous.patch, patch, '', true) as GuidedSessionPatch;
     Object.assign(previous.edits, edits);
   }
+}
+
+async function checkLaunchSave(api: GuidedSessionApi, expected: GuidedSession, workspace?: WorkspaceIdentity) {
+  const { workspace: source, ...saved } = await api.getGuidedSession();
+  const pending = saved.workflow.guided_pending_launch;
+  if (!sameWorkspace(workspace ?? null, source ?? null) || saved.workspace_path !== expected.workspace_path
+    || saved.active_stage !== expected.active_stage || saved.active_run_id !== expected.active_run_id
+    || saved.workflow.launch_request_id !== expected.workflow.launch_request_id
+    || (pending != null && pending !== expected.workflow.guided_pending_launch)
+    || JSON.stringify(saved.brainstorm) !== JSON.stringify(expected.brainstorm)) {
+    throw new Error('The session changed before the launch was confirmed');
+  }
+  return saved;
 }
 
 export function createLaunchRequestId(): string {
@@ -142,6 +157,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [needsLaunchCheck, setNeedsLaunchCheck] = useState(false);
   const [error, setError] = useState<unknown | null>(null);
   const sessionRef = useRef<GuidedSession | null>(null);
   const workspaceRef = useRef<WorkspaceIdentity | undefined>(undefined);
@@ -165,6 +181,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     setLoading(true);
     setSaving(false);
     setIsResetting(false);
+    setNeedsLaunchCheck(false);
     setError(null);
     void api.getGuidedSession().then(({ workspace, ...loaded }) => {
       if (!current) return;
@@ -217,27 +234,42 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     if (!queue.current.length) return sessionRef.current;
     const workspace = workspaceRef.current;
     if (mounted.current) setSaving(true);
+    let preparationFailure: { reason: unknown } | undefined;
     const operation = (async () => {
       while (queue.current.length) {
         const write = queue.current.shift()!;
         inFlightWrite.current = write;
         const { patch } = write;
+        const preparing = typeof patch.workflow?.guided_pending_launch === 'string' ? sessionRef.current : null;
         let saved: GuidedSession;
         try {
-          saved = await (workspace ? api.saveGuidedSession(patch, workspace) : api.saveGuidedSession(patch));
+          saved = write.checkLaunch ? await checkLaunchSave(api, write.checkLaunch, workspace)
+            : await (workspace ? api.saveGuidedSession(patch, workspace) : api.saveGuidedSession(patch));
         } catch (reason) {
-          if (generation.current === currentGeneration) queue.current.unshift(write);
+          if (generation.current === currentGeneration) {
+            queue.current.unshift(write);
+            // startRun has not been called. The server may still have saved the frozen request.
+            if (preparing && !write.checkLaunch) {
+              write.checkLaunch = preparing;
+              preparationFailure = { reason };
+              continue;
+            }
+            if (write.checkLaunch) setNeedsLaunchCheck(true);
+          }
           throw reason;
         } finally {
           if (generation.current === currentGeneration) inFlightWrite.current = null;
         }
         if (generation.current !== currentGeneration) throw new Error('Session changed during save');
+        if (write.checkLaunch) setNeedsLaunchCheck(false);
         const view = queue.current.reduce<GuidedSession>(
           (current, queued) => mergeObjects(current, queued.patch) as GuidedSession, saved,
         );
         sessionRef.current = view;
         if (mounted.current) setSession(view);
       }
+      // Reading back the receipt must never turn a failed preparation into an automatic launch.
+      if (preparationFailure) throw preparationFailure.reason;
       return sessionRef.current!;
     })();
     inFlight.current = operation;
@@ -246,7 +278,9 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (mounted.current && generation.current === currentGeneration) setError(null);
       return saved;
     } catch (reason) {
-      if (mounted.current && generation.current === currentGeneration) setError(reason);
+      if (mounted.current && generation.current === currentGeneration) {
+        setError(preparationFailure && !queue.current.length ? null : reason);
+      }
       throw reason;
     } finally {
       if (inFlight.current === operation) inFlight.current = null;
@@ -306,7 +340,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         : workspace ? api.resetGuidedSession(workspace) : api.resetGuidedSession());
       if (generation.current !== currentGeneration) throw new Error('Session changed during reset');
       sessionRef.current = fresh;
-      if (mounted.current) { setSession(fresh); setError(null); }
+      if (mounted.current) { setSession(fresh); setError(null); setNeedsLaunchCheck(false); }
       return fresh;
     } catch (reason) {
       if (generation.current === currentGeneration) {
@@ -334,5 +368,6 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     }
   }, [api]);
 
-  return { session, workspace, loading, saving, error, canSave: Boolean(session && !isResetting), save, flush, ensureLaunchRequestId, reset };
+  return { session, workspace, loading, saving, error, needsLaunchCheck, canSave: Boolean(session && !isResetting && !needsLaunchCheck),
+    save, flush, ensureLaunchRequestId, reset };
 }

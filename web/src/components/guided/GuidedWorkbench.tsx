@@ -2555,9 +2555,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </div>
         ) : <p className="guided-workbench__notice" role="status">{copy.relay.loadingRun(shortRunId(viewedRunId))}</p>) : null}
         {session && guidedSession.error ? <div className="guided-workbench__notice" role="alert">
-          <span className="guided-workbench__error">{localizeGuidedError(guidedSession.error, locale)}</span>{' '}
-          <button type="button" className="guided-workbench__button" onClick={() => void flushSession().catch(() => {})}>
-            {copy.m3.session.retrySave}
+          <span className="guided-workbench__error">{guidedSession.needsLaunchCheck ? copy.m3.session.checkLaunch
+            : localizeGuidedError(guidedSession.error, locale)}</span>{' '}
+          <button type="button" className="guided-workbench__button" disabled={guidedSession.saving}
+            onClick={() => void flushSession().catch(() => {})}>
+            {guidedSession.needsLaunchCheck ? copy.m3.session.recheck : copy.m3.session.retrySave}
           </button>
         </div> : null}
         {canRestoreDraft && loadedWorkspace ? <div className="guided-workbench__notice" role="status">

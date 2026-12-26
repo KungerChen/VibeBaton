@@ -1341,6 +1341,55 @@ describe('paste RFC fast lane', () => {
     expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(pending);
   });
 
+  test.each(['not saved', 'saved', 'read failed', 'other draft', 'other launch'])(
+    'a failed launch preparation checks the saved intent without submitting it again (%s)', async outcome => {
+      const lane = await mount({ ...blankSession(), workspace: { path: '/repo', generation: 1 } });
+      await lane.paste();
+      const save = lane.services.saveGuidedSession.getMockImplementation()!;
+      const other = JSON.stringify({ launch_request_id: 'other-key', rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup });
+      lane.services.saveGuidedSession.mockImplementation(async patch => {
+        if (!(patch.workflow as GuidedSession['workflow'] | undefined)?.guided_pending_launch) return save(patch);
+        lane.services.saveGuidedSession.mockImplementation(save);
+        if (outcome === 'saved') await save(patch);
+        if (outcome === 'other draft') lane.state.session.brainstorm.guided_pasted_rfc = '# Someone else';
+        if (outcome === 'other launch') lane.state.session.workflow.guided_pending_launch = other;
+        if (outcome === 'read failed') lane.services.getGuidedSession.mockRejectedValueOnce(new Error('offline'));
+        throw new Error('save failed');
+      });
+      await lane.launch();
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+      expect(lane.container.textContent).toContain(launchCopy.notSent);
+      expect(lane.container.textContent).not.toContain(launchCopy.uncertain);
+      const editor = () => reactProps(lane.byClass('rfc-step__markdown'));
+      lane.services.saveGuidedSession.mockClear();
+      if (outcome === 'read failed' || outcome.startsWith('other')) {
+        expect(editor().readOnly).toBe(true);
+        expect(lane.byClass('guided-brainstorm__retry').textContent).toBe(MESSAGES.en.guided.m3.session.recheck);
+        await lane.call('guided-brainstorm__retry', 'onClick');
+        expect(lane.services.saveGuidedSession).not.toHaveBeenCalled();
+        expect(lane.api.startRun).not.toHaveBeenCalled();
+        if (outcome.startsWith('other')) {
+          expect(editor().readOnly).toBe(true);
+          expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+          if (outcome === 'other draft') expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe('# Someone else');
+          else expect(lane.state.session.workflow.guided_pending_launch).toBe(other);
+          return;
+        }
+      }
+      const stored = outcome === 'saved';
+      expect(editor().readOnly).toBe(stored);
+      const current = stored ? RFC : RFC.replace('Health endpoint', 'New plan');
+      if (!stored) await lane.type(current);
+      await lane.settle(2);
+      await lane.remount();
+      await lane.settle(2);
+      expect(editor()).toMatchObject({ readOnly: stored, value: current });
+      await lane.launch();
+      expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        launch_request_id: 'paste-key', rfc_markdown: current,
+      }));
+    });
+
   test('restores and edits the original RFC directly while revising a stopped run', async () => {
     const revising = stoppedSession(RFC, { run_summary: 'Failed', failed_tasks: [], last_errors: {} });
     const lane = await mount(revising, { allowReplanLaunch: true });
