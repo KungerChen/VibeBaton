@@ -1328,7 +1328,7 @@ export function useGuidedSignOffView({
           receiptRevision={receiptRevision}
           id="signoff-evidence" translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
-          onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
+          onConfirmBinding={isStale || archived || busy ? undefined : onConfirmBinding} canRevise={canRevise}
           onRequestChanges={(rows) => {
             if (!canRevise || !rows.length) return;
             const addition = criteriaChangeNote(rows, MESSAGES[locale].guided.evidence.changeNoteHeader);

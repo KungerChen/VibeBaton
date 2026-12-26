@@ -971,9 +971,12 @@ describe('the bar at the bottom of the page', () => {
   });
 
   test('says why approval is not available for an archived run and for a run in another state', async () => {
-    const rerender = await mount({ archived: true });
+    const onConfirmBinding = vi.fn();
+    const rerender = await mountWithEvidence([manual], [], { archived: true, onConfirmBinding });
     expect(barHtml()).toContain(bar.archived);
+    expect(matrix().props.onConfirmBinding).toBeUndefined();
     await rerender({ archived: false, runStatus: 'PAUSED' });
+    expect(matrix().props.onConfirmBinding).toBe(onConfirmBinding);
     expect(barHtml()).toContain(bar.notReady(MESSAGES.en.inspector.runStatuses.PAUSED).replaceAll('"', '&quot;'));
   });
 

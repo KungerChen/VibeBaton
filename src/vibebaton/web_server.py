@@ -6637,8 +6637,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         commands = list(dict.fromkeys(commands))
         source = "human_confirmed" if proposal and (set(proposal.gate_commands) & allowed) == set(commands) else "human_edited"
         saved = CriterionBinding(f"AC-{index}", index, text, commands, source, confirmed=True).to_dict()
-        store.log_event(run_id, "criterion_binding_confirmed", actor="human",
-                        message=f"Criterion {index} bound to {len(commands)} gate command(s)", payload=saved)
+        # Another process can archive or supersede the run while we read its RFC and plan.
+        with store._write_transaction() as conn:
+            current = store._require_decision_run(conn, run_id)
+            if current["status"] == RunStatus.SUPERSEDED.value:
+                raise RunTerminalError(run_id, current["status"])
+            store._log_event_in_conn(conn, run_id, "criterion_binding_confirmed", actor="human",
+                                     message=f"Criterion {index} bound to {len(commands)} gate command(s)", payload=saved)
         self._send_json(200, {"ok": True, "run_id": run_id, "binding": saved})
 
     def _get_run_case_export(self, run_id: str) -> None:
