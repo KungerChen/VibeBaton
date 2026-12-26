@@ -20,7 +20,7 @@ from .git_ops import _file_sha256
 from .report import compute_repair_usage, compute_run_limit_state
 
 _ACCEPTED = "recovery_accepted"
-_ADMISSIONS = {_ACCEPTED, milestone_recovery.ACCEPTED}
+_ADMISSIONS = {_ACCEPTED, milestone_recovery.ACCEPTED, "run_resumed"}
 _PROGRESS = {"role_invoked", "gate_started", "task_allocated", "plan_registered", "milestone_passed"}
 _INTERRUPTED = {"executor_recovered", "daemon_spawn_failed"}
 
@@ -110,7 +110,7 @@ def _plan(workspace: _Workspace, rid: str) -> _Plan:
     }), None)
     interrupted = False
     if status in ("RUNNING", "PLANNING", "PENDING") and not dead:
-        admitted = next((e for e in reversed(events) if e["kind"] in _ADMISSIONS or e["kind"] == "run_resumed"), None)
+        admitted = next((e for e in reversed(events) if e["kind"] in _ADMISSIONS), None)
         if admitted and any(e["id"] > admitted["id"] and e["kind"] in _PROGRESS
                and not (e["actor"] or "").startswith(diagnosis.ROLE) for e in events):
             return show("已重新派发，请查看运行进度。", "resume", "resumed")

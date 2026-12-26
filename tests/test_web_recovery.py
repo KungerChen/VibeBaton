@@ -122,6 +122,19 @@ class RecoveryTests(_RecoveryCase):
         self.run.store.log_event(self.run.run_id, "run_paused", actor="human")
         self.assertFalse(self.plan()["can_execute"])
 
+    def test_retry_interrupted_between_commit_and_spawn_is_resumable_after_grace(self):
+        rid, store = self.run.run_id, self.run.store
+        store.retry_failed_run(rid, resume_message="Retry committed")
+        self.assertEqual(self.plan()["state"], "waiting")
+        with store._connect() as conn:
+            conn.execute("UPDATE events SET created_at=created_at-31 WHERE run_id=? AND kind='run_resumed'", (rid,))
+        plan = self.plan()
+        self.assertEqual((plan["state"], plan["action"]), ("ready", "resume"))
+        self.assertEqual(self.submit(plan)[0], 200)
+        self.assertEqual(self.submit(plan)[0], 409)
+        self.assertEqual(self.run.kinds().count("failure_retried"), 1)
+        self.spawn.assert_called_once()
+
     def test_dead_executor_is_only_reaped_on_submit(self):
         rid, store = self.run.run_id, self.run.store
         store.retry_failed_run(rid, resume_message="模拟执行者已接管的重试")
