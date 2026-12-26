@@ -708,10 +708,11 @@ export function RunOverviewPanel({
   const telemetry = snapshot.telemetry ?? null;
   const serverNow = telemetry?.server_now;
   // The telemetry already counts up to server_now, so the clock adds only the time since then.
-  const isActive = isRunStatusActive(status) && liveNowSec !== undefined && Number.isFinite(serverNow);
-  const now = liveNowSec ?? 0;
-  const fallbackNow = useLiveClock(liveNowSec === undefined && activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0, serverNow);
-  const quotaNowSec = liveNowSec ?? fallbackNow;
+  const isActive = isRunStatusActive(status) && Number.isFinite(serverNow);
+  const hasActiveQuotas = activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0;
+  const fallbackNow = useLiveClock(liveNowSec === undefined && (isActive || hasActiveQuotas), serverNow);
+  const now = liveNowSec ?? fallbackNow;
+  const quotaNowSec = now;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);
   const elapsedLabel = formatDurationSec(elapsed, locale, isActive);
   const billing = telemetry?.billing && (telemetry.billing.has_exact_billing === true || (telemetry.billing.total_calls ?? 0) > 0)

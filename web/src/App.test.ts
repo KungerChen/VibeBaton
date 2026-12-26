@@ -724,3 +724,80 @@ test('unauthenticated settings landing does not time out or strip query params a
   expect(location.hash).toBe('#/settings/workflow');
   expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
 });
+
+test('remote login fetches server-dismissed attention fingerprints after authRequired becomes false', async () => {
+  let signedIn = false;
+  let dismissedFetches = 0;
+  const location = { hash: '#/blueprint' };
+
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/health') {
+      return signedIn
+        ? Response.json({ status: 'ok' })
+        : Response.json({ auth_required: true }, { status: 401 });
+    }
+    if (path === '/api/attention/dismissed') {
+      dismissedFetches += 1;
+      return Response.json({ fingerprints: ['run_1:failed:1'] });
+    }
+    return fetchLandingApp(path);
+  });
+
+  await mountApp({ location }, { locale: 'en' });
+  await act(async () => { await Promise.resolve(); });
+  expect(dismissedFetches).toBe(0);
+
+  signedIn = true;
+  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
+  await act(async () => { await Promise.resolve(); });
+  expect(dismissedFetches).toBe(1);
+});
+
+test('identical 5s inbox-briefing polls skip redundant AppContent re-renders while changed payloads update state', async () => {
+  vi.useFakeTimers();
+  assistantStore.setCurrentWorkspace({ ...inboxWorkspace, workspace_key: 'wk-a' });
+  let pollCount = 0;
+  let items: Array<Record<string, unknown>> = [];
+  const location = { hash: '#/blueprint' };
+
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/inbox-briefing') {
+      pollCount += 1;
+      return Response.json({
+        workspace: inboxWorkspace,
+        workspace_key: 'wk-a',
+        inbox: { window: 20, items },
+        briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+      });
+    }
+    return fetchLandingApp(path);
+  });
+
+  await mountApp({ location }, { locale: 'en' });
+  await act(async () => { await Promise.resolve(); });
+
+  const initialPolls = pollCount;
+  expect(initialPolls).toBeGreaterThanOrEqual(1);
+  const rendersAfterInitial = vi.mocked(GuidedWorkbench).mock.calls.length;
+
+  // Identical poll response after 5s must not re-render AppContent / GuidedWorkbench.
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(pollCount).toBe(initialPolls + 1);
+  expect(vi.mocked(GuidedWorkbench).mock.calls.length).toBe(rendersAfterInitial);
+
+  // Changed poll response after another 5s must update state and re-render.
+  items = [{
+    run_id: 'run_changed',
+    kind: 'waiting_human',
+    status: 'WAITING_HUMAN',
+    updated_at: 100,
+    target: { stage: 'build' },
+  }];
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(pollCount).toBe(initialPolls + 2);
+  expect(vi.mocked(GuidedWorkbench).mock.calls.length).toBeGreaterThan(rendersAfterInitial);
+  const lastInbox = vi.mocked(HeaderBar).mock.lastCall?.[0]?.inbox as ReactElement<{ items: Array<{ run_id: string }> }> | undefined;
+  expect(lastInbox?.props.items.map((item) => item.run_id)).toEqual(['run_changed']);
+});

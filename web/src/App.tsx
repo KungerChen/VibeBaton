@@ -40,7 +40,6 @@ import {
   recordDismissedFingerprint,
   shouldAnnounceAttentionEpisode,
 } from './engine/attentionAlerts';
-import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
 import type { Locale } from './i18n/messages';
 import { formatRoute, parseHash, useHashRoute, type Route, type RunRoute, type SettingsSection } from './lib/hashRoute';
@@ -163,6 +162,7 @@ function AppContent() {
   const inboxWorkspaceKey = inboxSnapshot?.workspace_key;
   const briefing = inboxSnapshot?.briefing ?? null;
   const inboxRequests = useRef({ sent: 0, applied: 0 });
+  const lastInboxSerializedRef = useRef<string | null>(null);
   const [briefingFailed, setBriefingFailed] = useState(false);
   const refreshRequested = useRef(false);
   useEffect(() => {
@@ -424,8 +424,6 @@ function AppContent() {
     : null;
   const visibleAttentionAlert = visibleFingerprint ? attentionAlert : null;
   const baseTitle = messages.docTitle;
-  const isSelectedRunActive = isRunStatusActive(liveSnapshot?.run?.status);
-  const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
   const liveRunStatus = run?.status;
 
   const refreshInboxBriefing = useEffectEvent(async () => {
@@ -437,7 +435,11 @@ function AppContent() {
       const activeKey = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
       if (activeKey && response.workspace_key && response.workspace_key !== activeKey) return;
       requests.applied = requestId;
-      setInboxSnapshot(response);
+      const serialized = JSON.stringify(response);
+      if (serialized !== lastInboxSerializedRef.current) {
+        lastInboxSerializedRef.current = serialized;
+        setInboxSnapshot(response);
+      }
       setBriefingFailed(false);
     } catch {
       if (requestId > requests.applied) setBriefingFailed(true);
@@ -693,7 +695,7 @@ function AppContent() {
       if (active) setDismissedReady(true);
     });
     return () => { active = false; };
-  }, [client, mode, hasOpenedGuided]);
+  }, [client, mode, authRequired, hasOpenedGuided]);
 
   useEffect(() => {
     let active = true;
@@ -736,6 +738,7 @@ function AppContent() {
     clearProjectCache(client);
     setLabLineup(null);
     inboxRequests.current.applied = inboxRequests.current.sent;
+    lastInboxSerializedRef.current = null;
     setInboxSnapshot(undefined);
     setRunWorkspace(undefined);
     pendingRun.current = null;
@@ -864,7 +867,6 @@ function AppContent() {
             onRetryLoad={() => { if (!runClient) setRunWorkspace(undefined); else if (mobileRunId) showRun(mobileRunId); }}
             recentRuns={recentRuns}
             inboxItems={inboxState.items}
-            liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
             reconnecting={liveReconnecting}
             isRemoteSession={isRemote}
@@ -936,7 +938,6 @@ function AppContent() {
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}
-            liveNowSec={isSelectedRunActive ? liveNowSec : undefined}
             controlsBusy={controlsBusy}
             onSelectRun={showRun}
             onSelectedTaskChange={handleSelectedTaskChange}

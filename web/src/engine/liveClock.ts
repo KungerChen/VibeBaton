@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import type { Locale } from '../i18n/messages';
 
 // The backend counts PLANNING and RUNNING runs. The Studio RFC also accepts stage-level statuses.
@@ -70,32 +70,72 @@ export function formatDurationSec(sec: number, locale: Locale, live = false): st
   return locale === 'en' ? `${hours}h ${minutes}m` : `${hours}时${minutes}分`;
 }
 
+const TICK_INTERVAL_MS = 1000;
+
+type ClockListener = () => void;
+
+const clockListeners = new Set<ClockListener>();
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+let sharedNowSec = Date.now() / 1000;
+
+function readClientNowSec(): number {
+  return Date.now() / 1000;
+}
+
+function tickSharedClock() {
+  const next = readClientNowSec();
+  if (next !== sharedNowSec) {
+    sharedNowSec = next;
+    clockListeners.forEach((listener) => listener());
+  }
+}
+
+function subscribeLiveClock(listener: ClockListener): () => void {
+  if (clockListeners.size === 0) {
+    sharedNowSec = readClientNowSec();
+    clockTimer = setInterval(tickSharedClock, TICK_INTERVAL_MS);
+  }
+  clockListeners.add(listener);
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0 && clockTimer !== null) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  };
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
+}
+
 function sampleClock(serverNow: number | null | undefined) {
-  const clientNowSec = Date.now() / 1000;
-  return { clientNowSec, skewSec: computeClockSkewSec(serverNow, clientNowSec) };
+  const clientNowSec = readClientNowSec();
+  return { serverNow, clientNowSec, skewSec: computeClockSkewSec(serverNow, clientNowSec) };
 }
 
 export function useLiveClock(active: boolean, serverNow?: number | null): number {
-  const [clock, setClock] = useState(() => sampleClock(serverNow));
+  const anchorRef = useRef<ReturnType<typeof sampleClock> | null>(null);
+  if (anchorRef.current === null || !Object.is(anchorRef.current.serverNow, serverNow)) {
+    anchorRef.current = sampleClock(serverNow);
+  }
 
-  useEffect(() => {
-    setClock(sampleClock(serverNow));
-  }, [serverNow]);
+  const getSnapshot = () => {
+    if (active !== true) return anchorRef.current!.clientNowSec;
+    return clockListeners.size > 0
+      ? Math.max(sharedNowSec, anchorRef.current!.clientNowSec)
+      : anchorRef.current!.clientNowSec;
+  };
 
-  useEffect(() => {
-    if (active !== true) return;
+  const clientNowSec = useSyncExternalStore(
+    active === true ? subscribeLiveClock : subscribeNoop,
+    getSnapshot,
+    getSnapshot,
+  );
 
-    function tick() {
-      const clientNowSec = Date.now() / 1000;
-      setClock((previous) => (
-        previous.clientNowSec === clientNowSec ? previous : { ...previous, clientNowSec }
-      ));
-    }
+  if (active === true) {
+    anchorRef.current.clientNowSec = clientNowSec;
+  }
 
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, [active]);
-
-  return clock.clientNowSec + clock.skewSec;
+  return clientNowSec + anchorRef.current.skewSec;
 }
