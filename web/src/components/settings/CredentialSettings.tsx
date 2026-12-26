@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
@@ -70,17 +70,35 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
   const blocked = busy || disabled;
   const [checking, setChecking] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, CredentialVerifyResult>>({});
+  const mountedRef = useRef(true);
+  const checkEpochRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  function bumpCheckEpoch(key: string): number {
+    const next = (checkEpochRef.current[key] ?? 0) + 1;
+    checkEpochRef.current[key] = next;
+    return next;
+  }
 
   async function check(key: string) {
     if (!client.verifyCredential) return;
+    const epoch = bumpCheckEpoch(key);
     setChecking(key);
     try {
       const result = await client.verifyCredential(key);
+      if (!mountedRef.current || checkEpochRef.current[key] !== epoch) return;
       setResults((current) => ({ ...current, [key]: result }));
     } catch (error) {
+      if (!mountedRef.current || checkEpochRef.current[key] !== epoch) return;
       onToast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
-      setChecking(null);
+      if (mountedRef.current && checkEpochRef.current[key] === epoch) {
+        setChecking((current) => (current === key ? null : current));
+      }
     }
   }
 
@@ -95,6 +113,8 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
 
   async function write(key: string, next: string): Promise<boolean> {
     if (blocked) return false;
+    bumpCheckEpoch(key);
+    setChecking((current) => (current === key ? null : current));
     setBusy(true);
     onWriteStateChange?.(true);
     // A new or cleared key makes the last check stale.

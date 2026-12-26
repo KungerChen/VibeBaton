@@ -7,6 +7,7 @@ import type { AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, A
 import { AssistantSettings, type AssistantSettingsClient } from './AssistantSettings';
 import { DateFields, rangeSeconds, type DayRangePickerProps } from './AssistantUsageGroup';
 import { SETTINGS_COPY } from './copy';
+import { SettingsDraftsProvider, SettingsSaveBar, useSettingsDrafts } from './settingsDrafts';
 
 // The calendar itself needs a real page. This one offers the two days the tests choose.
 const DAYS = { from: new Date(2026, 11, 8), to: new Date(2026, 11, 17) };
@@ -258,4 +259,102 @@ test('changed limits are counted next to the folded title and can go back to the
   await press(get('data-advanced-reset'));
   expect(propsOf(field()).value).toBe('50');
   expect(container.textContent).toContain(copy.advancedDefault);
+});
+
+test('saving advanced settings during a probe keeps the probe locked and preserves both results', async () => {
+  const probes: { resolve(res: ProbeResponse): void; reject(err: Error): void }[] = [];
+  const client = makeClient({
+    probe: vi.fn(() => new Promise<ProbeResponse>((resolve, reject) => { probes.push({ resolve, reject }); })),
+  });
+  function Harness() {
+    const state = useSettingsDrafts('assistant');
+    return createElement(SettingsDraftsProvider, { value: state.drafts },
+      createElement(AssistantSettings, { client }),
+      createElement(SettingsSaveBar, { state }),
+    );
+  }
+  const { container } = await mount(createElement(I18nProvider, null, createElement(Harness)));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);
+  const get = (name: string) => { const [el] = all((node) => node.hasAttribute(name)); assert(el, `Missing ${name}`); return el; };
+  const trigger = () => { const [el] = all((node) => node.getAttribute('aria-haspopup') === 'listbox'); assert(el, 'Missing the model picker'); return el; };
+  const press = (el: TestElement) => act(async () => {
+    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const rows = () => collectElements(container.ownerDocument.body, (el) => el.getAttribute('role') === 'option');
+
+  // Edit an advanced field so the shared SettingsSaveBar appears.
+  const cap = all((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap')[0];
+  await act(async () => { (propsOf(cap).onChange as (event: object) => void)({ currentTarget: { value: '42' } }); });
+  expect(all((el) => el.hasAttribute('data-settings-save'))).toHaveLength(1);
+
+  // Pick HTTP model A -> triggers updateConfig and starts an in-flight probe.
+  await press(trigger());
+  const teamRow = rows().find((el) => el.textContent.includes('Team model'));
+  assert(teamRow, 'Missing Team model option');
+  await press(teamRow);
+  expect(probes).toHaveLength(1);
+  expect(get('data-assistant-status').textContent).toBe(copy.checking);
+  expect(propsOf(trigger()).disabled).toBe(true);
+
+  // Save advanced settings via the shared save bar while probe(A) is still pending.
+  await press(get('data-settings-save'));
+  // write({ advanced }) completed, but probe(A) is still running: controls must remain locked and status checking.
+  expect(get('data-assistant-status').textContent).toBe(copy.checking);
+  expect(propsOf(trigger()).disabled).toBe(true);
+
+  // Once probe(A) finishes, status becomes ready, picker unlocks, and the saved advanced value stays intact.
+  await act(async () => { probes[0].resolve(structuredClone(PROBE)); });
+  expect(get('data-assistant-status').textContent).toBe(copy.readyTools);
+  expect(propsOf(trigger()).disabled).toBe(false);
+  expect(propsOf(all((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap')[0]).value).toBe('42');
+});
+
+test('concurrent writes ignore out-of-order stale responses', async () => {
+  const pendingWrites: { update: AssistantConfigUpdate; resolve(cfg: AssistantConfig): void }[] = [];
+  let latestConfig = structuredClone(CONFIG);
+  const client = makeClient({
+    updateConfig: vi.fn((update: AssistantConfigUpdate) => new Promise<AssistantConfig>((resolve) => {
+      latestConfig = {
+        ...latestConfig, ...update,
+        cli: { ...latestConfig.cli, ...update.cli },
+        api: { ...latestConfig.api, ...update.api },
+        advanced: { ...latestConfig.advanced, ...update.advanced },
+      } as AssistantConfig;
+      pendingWrites.push({ update, resolve });
+    })),
+  });
+  function Harness() {
+    const state = useSettingsDrafts('assistant');
+    return createElement(SettingsDraftsProvider, { value: state.drafts },
+      createElement(AssistantSettings, { client }),
+      createElement(SettingsSaveBar, { state }),
+    );
+  }
+  const { container } = await mount(createElement(I18nProvider, null, createElement(Harness)));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);
+  const get = (name: string) => { const [el] = all((node) => node.hasAttribute(name)); assert(el, `Missing ${name}`); return el; };
+  const press = (el: TestElement) => act(async () => {
+    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  // Make advanced dirty, then start write #1 (show_thinking) and write #2 (advanced) before #1 resolves.
+  const cap = all((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap')[0];
+  await act(async () => { (propsOf(cap).onChange as (event: object) => void)({ currentTarget: { value: '42' } }); });
+
+  const staleSnapshot = { ...structuredClone(CONFIG), show_thinking: true };
+  const freshSnapshot = { ...structuredClone(CONFIG), show_thinking: true, advanced: { ...CONFIG.advanced, tool_call_cap: 42 } };
+
+  await press(get('data-assistant-show-thinking'));
+  await press(get('data-settings-save'));
+  expect(pendingWrites).toHaveLength(2);
+
+  // Newer write #2 resolves first, older write #1 resolves second with stale tool_call_cap=50.
+  await act(async () => { pendingWrites[1].resolve(freshSnapshot); });
+  await act(async () => { pendingWrites[0].resolve(staleSnapshot); });
+
+  expect(propsOf(all((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap')[0]).value).toBe('42');
 });

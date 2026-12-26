@@ -1,5 +1,5 @@
 import './AssistantSettings.css';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -85,10 +85,20 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
   const [billed, setBilled] = useState(0);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
+  const [savingCount, setSavingCount] = useState(0);
+  const [probing, setProbing] = useState(false);
   const [probeFailed, setProbeFailed] = useState('');
   const [edits, setEdits] = useState<Partial<Record<AdvancedName, string>>>({});
-  useKeepFocus(busy !== null);
+  const mountedRef = useRef(true);
+  const writeSeqRef = useRef(0);
+  const probeSeqRef = useRef(0);
+  const saving = savingCount > 0;
+  const busy = saving || probing;
+  useKeepFocus(busy);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const cooldowns = Object.values(useAssistantStore().quotas).flatMap((entry) => entry?.quota ? [{
     provider: entry.quota.provider, cooldown_until: entry.quota.cooldown_until ?? 0, consecutive_429s: 0,
     reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
@@ -108,39 +118,51 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
   useEffect(() => { notifyLandingData(); }, [config, failed]);
 
   async function write(update: AssistantConfigUpdate): Promise<AssistantConfig | null> {
-    setBusy('save');
+    const seq = ++writeSeqRef.current;
+    setSavingCount((count) => count + 1);
     try {
       const saved = await client.updateConfig(update);
-      setConfig(saved);
+      if (mountedRef.current && writeSeqRef.current === seq) setConfig(saved);
       return saved;
     } catch (cause) {
-      onToast?.(cause instanceof Error ? cause.message : String(cause), 'err');
+      if (mountedRef.current && writeSeqRef.current === seq) {
+        onToast?.(cause instanceof Error ? cause.message : String(cause), 'err');
+      }
       return null;
-    } finally { setBusy(null); }
+    } finally {
+      if (mountedRef.current) setSavingCount((count) => Math.max(0, count - 1));
+    }
   }
 
   async function probe(saved: AssistantConfig) {
-    setBusy('probe');
+    const seq = ++probeSeqRef.current;
+    setProbing(true);
     setProbeFailed('');
     try {
       const result = await client.probe({ ...saved.api });
+      if (!mountedRef.current || probeSeqRef.current !== seq) return;
       setConfig((current) => current && { ...current, probes: { ...current.probes,
         [result.base_url]: { ...current.probes[result.base_url], [result.model]: result.probe } } });
       if (!result.probe.plain) setProbeFailed(result.probe.reason || copy.failed);
       setBilled((count) => count + 1);
     } catch (cause) {
+      if (!mountedRef.current || probeSeqRef.current !== seq) return;
       setProbeFailed(cause instanceof Error ? cause.message : String(cause));
-    } finally { setBusy(null); }
+    } finally {
+      if (mountedRef.current && probeSeqRef.current === seq) setProbing(false);
+    }
   }
 
   async function choose(value: string, effort: string | null = null) {
     const picked = choices.find(({ key }) => key === value);
     const selection = picked && { model: picked.option.id, effort: effort && picked.option.efforts.includes(effort) ? effort : null };
+    const seq = ++probeSeqRef.current;
+    setProbing(false);
     setProbeFailed('');
     const saved = await write(!picked ? { mode: 'default' }
       : picked.channel === 'cli' ? { mode: 'cli', cli: { provider: picked.provider, ...selection } }
         : { mode: 'api', api: { source: picked.provider, ...selection } });
-    if (!saved) return;
+    if (!saved || !mountedRef.current || probeSeqRef.current !== seq) return;
     onToast?.(copy.saved, 'ok');
     // An HTTP model has to answer once before the assistant can use it.
     if (picked?.channel === 'api' && !saved.probes[picked.destination]?.[picked.option.id]?.plain) await probe(saved);
@@ -185,7 +207,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
     ...(saved && models && !selected ? [{ id: 'gone', label: saved.model || EMPTY, provider: '', model: saved.model, badge: copy.unavailable }] : []),
   ];
   const tier = connection && tierFromDecision(connection.tierDecision);
-  const state = busy === 'probe' || !models ? copy.checking
+  const state = probing || !models ? copy.checking
     : probeFailed || (config?.mode === 'api' && !connection) ? copy.failed
       : !connection ? copy.unavailable : tier === 'query_on_demand' ? copy.readyTools : copy.readyPage;
 
@@ -205,10 +227,10 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
           <SettingsRow label={copy.label} description={copy.help} htmlFor={`${id}-model`}>
             <ModelPicker ariaLabel={copy.label} value={config.mode === 'default' ? '' : selected?.key ?? 'gone'} options={options} id={`${id}-model`}
               sortContext={{ cooldownProviders: cooling(nowSec), nowSec }} allowAuto autoLabel={`${copy.auto} · ${connection && config.mode === 'default' ? connection.model : copy.autoDetail}`}
-              disabled={busy !== null || !models} onChange={(value) => void choose(value, saved?.effort)} />
+              disabled={busy || !models} onChange={(value) => void choose(value, saved?.effort)} />
           </SettingsRow>
           {selected && selected.option.efforts.length > 0 && <SettingsRow label={copy.effort} htmlFor={`${id}-effort`}>
-            <Select id={`${id}-effort`} data-assistant-effort="true" value={saved?.effort ?? ''} disabled={busy !== null}
+            <Select id={`${id}-effort`} data-assistant-effort="true" value={saved?.effort ?? ''} disabled={busy}
               onChange={(event) => void choose(selected.key, event.currentTarget.value || null)}>
               <option value="">{copy.effortDefault}</option>
               {selected.option.efforts.map((effort) => <option key={effort} value={effort}>{effortNames[effort] ?? effort}</option>)}
@@ -219,7 +241,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
             {probeFailed && <span className="settings-field-error"> {probeFailed}</span>}
             {connection && !probeFailed && <> · <span data-assistant-destination>{copy.destination.replace('{name}', connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? '')}</span></>}
             {running && config.mode === 'cli' && <> · {settings.sharedQuota}</>}</>}>
-            {config.mode === 'api' && <Button size="sm" variant="outline" title={copy.checkHelp} data-assistant-probe disabled={busy !== null}
+            {config.mode === 'api' && <Button size="sm" variant="outline" title={copy.checkHelp} data-assistant-probe disabled={busy}
               onClick={() => void probe(config)}>{copy.check}</Button>}
           </SettingsRow>
         </>}
@@ -230,7 +252,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
     <SettingsGroup title={copy.behavior}>
       <SettingsRow label={settings.showThinking} description={settings.showThinkingHint}>
         <Switch aria-label={settings.showThinking} data-assistant-show-thinking="true" checked={config.show_thinking === true}
-          disabled={busy !== null} onCheckedChange={(checked) => void write({ show_thinking: checked })} />
+          disabled={busy} onCheckedChange={(checked) => void write({ show_thinking: checked })} />
       </SettingsRow>
       <details className="settings-item settings-details" data-assistant-advanced="true">
         <summary>
