@@ -218,3 +218,65 @@ test('what the mouse rests on opens and stands still, though a success takes no 
   await pointer('wheel', {}, region);
   expect(region.hasAttribute('data-hovered')).toBe(false);
 });
+
+test('pointermove with 0 toasts bails out without synthetic mouseout, and only dispatches mouseout on inside-to-outside transitions', async () => {
+  vi.stubGlobal('MouseEvent', Event);
+  await withSonner();
+  const region = collectElements(body, (el) => el.className === 'toast-host')[0];
+  const mouseout = vi.fn();
+  const ol = { dispatchEvent: mouseout };
+  const tops: number[] = [];
+  const getRect = vi.fn((top: number) => ({ left: 0, right: 300, top, bottom: top + 60 }));
+  Object.assign(region, {
+    querySelector: (sel: string) => (sel === 'ol' ? ol : null),
+    querySelectorAll: () => tops.map((top) => ({ getBoundingClientRect: () => getRect(top) })),
+  });
+  const page = region.parentNode!.appendChild(region.ownerDocument.createElement('div')) as TestElement;
+  const move = (clientX: number, clientY: number, target = page) => act(async () => {
+    target.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { pointerType: 'mouse', clientX, clientY }));
+  });
+
+  // With 0 toasts, pointermove across the page should not dispatch mouseout or read rects
+  await move(50, 50);
+  await move(120, 120);
+  expect(getRect).not.toHaveBeenCalled();
+  expect(mouseout).not.toHaveBeenCalled();
+
+  // With a toast present, moving outside never dispatches synthetic mouseout
+  tops.push(100);
+  await move(50, 50);
+  await move(60, 60);
+  expect(mouseout).not.toHaveBeenCalled();
+
+  // Entering the toast region and then leaving dispatches mouseout exactly once
+  await move(20, 120);
+  expect(mouseout).not.toHaveBeenCalled();
+  await move(20, 200);
+  expect(mouseout).toHaveBeenCalledTimes(1);
+
+  // Subsequent moves outside do not re-dispatch mouseout
+  await move(20, 250);
+  await move(30, 300);
+  expect(mouseout).toHaveBeenCalledTimes(1);
+});
+
+test('unmounting Toaster cancels any pending hover rest timer cleanly', async () => {
+  await withSonner();
+  const region = collectElements(body, (el) => el.className === 'toast-host')[0];
+  Object.assign(region, {
+    querySelector: () => null,
+    querySelectorAll: () => [{ getBoundingClientRect: () => ({ left: 0, right: 300, top: 100, bottom: 160 }) }],
+  });
+  const page = region.parentNode!.appendChild(region.ownerDocument.createElement('div')) as TestElement;
+
+  await show('Saved');
+  await act(async () => {
+    page.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { pointerType: 'mouse', clientX: 20, clientY: 120 }));
+  });
+  // 80ms hover rest timer is now pending
+  expect(vi.getTimerCount()).toBe(1);
+
+  // Unmounting before 80ms must clear the pending timer
+  await act(async () => root.unmount());
+  expect(vi.getTimerCount()).toBe(0);
+});

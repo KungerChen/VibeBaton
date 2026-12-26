@@ -1903,4 +1903,64 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const trigger = env.find('button[data-palette-trigger="true"]');
     expect(env.doc.activeElement).toBe(trigger);
   });
+
+  test('ArrowDown/ArrowUp and pointer hover selection updates do not re-run paletteMatches when query and inputs are unchanged', async () => {
+    const env = setupDomEnv();
+    root = env.root;
+    const cmds = buildPaletteCommands(makeContext({ serverConnected: true }), makeHandlers());
+    const onOpenTerm = vi.fn();
+    const onClose = vi.fn();
+    const spy = vi.spyOn(launcherModule, 'paletteMatches');
+
+    try {
+      await act(async () => {
+        root!.render(
+          createElement(CommandPalette, {
+            open: true,
+            commands: cmds,
+            locale: 'en',
+            onOpenTerm,
+            onClose,
+          }),
+        );
+      });
+
+      const dialog = collectElements(env.container, (el) => el.getAttribute('data-command-palette') === 'true')[0];
+      assert(dialog, 'palette dialog missing');
+      const input = collectElements(dialog, (el) => el.getAttribute('data-palette-input') === 'true')[0];
+      assert(input, 'palette input missing');
+
+      const afterMountCalls = spy.mock.calls.length;
+      expect(afterMountCalls).toBeGreaterThan(0);
+
+      // Keyboard navigation should update aria-activedescendant without recomputing matches
+      const firstActive = input.getAttribute('aria-activedescendant');
+      await act(async () => { dispatchKey(dialog, 'ArrowDown'); });
+      const secondActive = input.getAttribute('aria-activedescendant');
+      expect(secondActive).not.toBe(firstActive);
+      await act(async () => { dispatchKey(dialog, 'ArrowUp'); });
+      expect(input.getAttribute('aria-activedescendant')).toBe(firstActive);
+      expect(spy.mock.calls.length).toBe(afterMountCalls);
+
+      // Pointer hover selection should also reuse memoized matches
+      const options = collectElements(dialog, (el) => el.hasAttribute('data-palette-option'));
+      expect(options.length).toBeGreaterThan(2);
+      await act(async () => {
+        (propsOf(options[2]).onMouseMove as (e: { movementX: number; movementY: number }) => void)({ movementX: 1, movementY: 0 });
+      });
+      expect(input.getAttribute('aria-activedescendant')).toBe(options[2].getAttribute('id'));
+      expect(spy.mock.calls.length).toBe(afterMountCalls);
+
+      // Changing the query should re-run paletteMatches
+      await act(async () => {
+        (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+          target: { value: 'rfc' },
+          currentTarget: { value: 'rfc' },
+        });
+      });
+      expect(spy.mock.calls.length).toBe(afterMountCalls + 1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
