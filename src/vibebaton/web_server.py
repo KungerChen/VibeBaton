@@ -5242,22 +5242,31 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._read_json_body(optional=True)
         if self.server._has_background_approvals():
             raise ActiveRunError("A final approval is running in the background")
-        with self.server._client_lifecycle_lock:
-            self.server._restart_requested = True
         port = int(self.server.server_address[1])
+        with self.server._client_lifecycle_lock:
+            already_restarting = self.server._restart_requested
+            self.server._restart_requested = True
+        if already_restarting:
+            self._send_json(202, {"ok": True, "restarting": True, "port": port})
+            return
         repo_path = self.server.repo_path
-        if self.server.restart_spawner is not None:
-            self.server.restart_spawner(repo_path, port)
-        else:
-            from . import studio_launcher
+        try:
+            if self.server.restart_spawner is not None:
+                self.server.restart_spawner(repo_path, port)
+            else:
+                from . import studio_launcher
 
-            studio_launcher.spawn_restart_launcher(
-                repo_path=repo_path,
-                port=port,
-                wait_pid=os.getpid(),
-                credentials_path=self.server.credentials_path,
-                exit_on_disconnect=self.server.exit_on_disconnect_sec is not None,
-            )
+                studio_launcher.spawn_restart_launcher(
+                    repo_path=repo_path,
+                    port=port,
+                    wait_pid=os.getpid(),
+                    credentials_path=self.server.credentials_path,
+                    exit_on_disconnect=self.server.exit_on_disconnect_sec is not None,
+                )
+        except BaseException:
+            with self.server._client_lifecycle_lock:
+                self.server._restart_requested = False
+            raise
         self._send_json(202, {"ok": True, "restarting": True, "port": port})
 
         def _trigger_shutdown() -> None:

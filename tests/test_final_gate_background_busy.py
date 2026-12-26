@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
+from tests.test_web_server import WebServerTestCase
 from vibebaton import web_server
 from vibebaton.db import ActiveRunError
 from vibebaton.evidence import gate_receipts
@@ -528,3 +529,67 @@ while not sentinel.exists():
         self.assertEqual(self.server._background_approvals, {})
         self.assertFalse(self.store.has_run_executor(run_id))
         self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.COMPLETED.value)
+
+
+class TestStudioRestartGuard(WebServerTestCase):
+    def test_single_studio_restart_returns_202_and_invokes_spawner_once(self) -> None:
+        spawned: list[tuple[Path, int]] = []
+        self.server.restart_spawner = lambda repo, port: spawned.append((repo, port))
+
+        status, _, body = self.send_json("/api/studio/restart", {})
+
+        self.assertEqual(status, 202, body)
+        self.assertEqual(body["ok"], True)
+        self.assertEqual(body["restarting"], True)
+        self.assertEqual(len(spawned), 1)
+        self.assertTrue(self.server.shutdown_event.wait(timeout=2.0))
+
+    def test_concurrent_studio_restart_invokes_spawner_once(self) -> None:
+        spawned: list[tuple[Path, int]] = []
+        entered = threading.Event()
+        release = threading.Event()
+        spawn_lock = threading.Lock()
+
+        def _spawner(repo: Path, port: int) -> None:
+            with spawn_lock:
+                spawned.append((repo, port))
+                first = len(spawned) == 1
+            if first:
+                entered.set()
+                release.wait(timeout=2.0)
+
+        self.server.restart_spawner = _spawner
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first_call = pool.submit(self.send_json, "/api/studio/restart", {})
+            self.assertTrue(entered.wait(timeout=2.0))
+            try:
+                second_status, _, second_body = self.send_json("/api/studio/restart", {})
+            finally:
+                release.set()
+            first_status, _, first_body = first_call.result(timeout=5.0)
+
+        self.assertEqual(first_status, 202, first_body)
+        self.assertEqual(second_status, 202, second_body)
+        self.assertTrue(first_body.get("restarting"))
+        self.assertTrue(second_body.get("restarting"))
+        self.assertEqual(len(spawned), 1)
+        self.assertTrue(self.server.shutdown_event.wait(timeout=2.0))
+
+    def test_studio_restart_spawn_failure_rolls_back_flag_for_auto_exit(self) -> None:
+        self.server.exit_on_disconnect_sec = 0.0
+        self.server._note_stream_connected()
+        self.server._note_stream_disconnected()
+        self.assertTrue(self.server._should_auto_exit_on_disconnect())
+
+        def _failing_spawner(_repo: Path, _port: int) -> None:
+            raise OSError("spawn failed")
+
+        self.server.restart_spawner = _failing_spawner
+
+        status, _, _body = self.send_json("/api/studio/restart", {})
+
+        self.assertEqual(status, 500)
+        self.assertFalse(self.server._restart_requested)
+        self.assertTrue(self.server._should_auto_exit_on_disconnect())
+        self.assertFalse(self.server.shutdown_event.is_set())
+
