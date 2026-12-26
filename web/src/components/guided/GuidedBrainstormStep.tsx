@@ -1,5 +1,5 @@
 import { Term } from '../term/Term';
-import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
+import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
@@ -344,16 +344,6 @@ export function clearBrainstorm(storage: KeyValueStore | null, projectPath: stri
   }
 }
 
-function prefersReducedMotion(): boolean {
-  try {
-    if (deviceReducesMotion()) return true;
-    if (deviceForcesFullMotion()) return false;
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  } catch {
-    return false;
-  }
-}
-
 // ---- Component --------------------------------------------------------------------------------
 
 let sharedClient: BatonApiClient | null = null;
@@ -628,28 +618,39 @@ function savedLaunch(value: unknown): LaunchPayload | null {
   } catch { return null; }
 }
 
-function replanFailure(session: GuidedSession | null): string {
-  if (!session?.active_run_id) return '';
+function savedRevision(draft: GuidedSession['brainstorm']) {
+  if (typeof draft.guided_revision !== 'string') return null;
   try {
-    const revision = typeof session.brainstorm.guided_revision === 'string'
-      ? JSON.parse(session.brainstorm.guided_revision) : null;
-    if (revision?.run_id === session.active_run_id) return '';
-  } catch { /* Invalid optional revision metadata is ignored. */ }
+    return JSON.parse(draft.guided_revision) as { run_id?: string; prior_rfc?: string; requested_changes?: string } | null;
+  } catch { return null; }
+}
+
+/** Drafts can restore partial details. Only the workbench includes the source commit. */
+export function formatReplanDetails(
+  data: { run_summary?: unknown; failed_tasks?: unknown; last_errors?: unknown; current_sha?: unknown },
+  source: 'draft' | 'workbench',
+): string {
+  const tasks = Array.isArray(data.failed_tasks) ? data.failed_tasks.map((task) => {
+    if (!task || typeof task !== 'object') return '';
+    const item = task as { id?: unknown; title?: unknown };
+    const labels = [item.id, item.title].filter((part) => typeof part === 'string');
+    return (source === 'workbench' ? labels.filter(Boolean) : labels).join(' — ');
+  }) : [];
+  const errors = data.last_errors && typeof data.last_errors === 'object'
+    ? Object.entries(data.last_errors).map(([key, error]) => `${key}: ${String(error)}`) : [];
+  const commit = source === 'workbench' && data.current_sha ? `SHA: ${data.current_sha}` : '';
+  return [typeof data.run_summary === 'string' ? data.run_summary : '', ...tasks, ...errors, commit]
+    .filter(Boolean).join('\n');
+}
+
+function replanFailure(session: GuidedSession | null): string {
+  if (!session?.active_run_id || savedRevision(session.brainstorm)?.run_id === session.active_run_id) return '';
   const contexts = session.brainstorm.replan_contexts;
   if (!contexts || typeof contexts !== 'object') return '';
   const entry = (contexts as Record<string, unknown>)[session.active_run_id];
   try {
     const value = typeof entry === 'string' ? JSON.parse(entry) : entry;
-    if (!value || typeof value !== 'object') return '';
-    const data = value as { run_summary?: unknown; failed_tasks?: unknown; last_errors?: unknown };
-    const tasks = Array.isArray(data.failed_tasks) ? data.failed_tasks.map((task) => {
-      if (!task || typeof task !== 'object') return '';
-      const item = task as { id?: unknown; title?: unknown };
-      return [item.id, item.title].filter((part) => typeof part === 'string').join(' — ');
-    }) : [];
-    const errors = data.last_errors && typeof data.last_errors === 'object'
-      ? Object.entries(data.last_errors).map(([key, error]) => `${key}: ${String(error)}`) : [];
-    return [typeof data.run_summary === 'string' ? data.run_summary : '', ...tasks, ...errors].filter(Boolean).join('\n');
+    return value && typeof value === 'object' ? formatReplanDetails(value, 'draft') : '';
   } catch { return ''; }
 }
 
@@ -927,11 +928,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setRespondingModels(Array.isArray(draft.guided_responding_models)
       ? draft.guided_responding_models.map((value: unknown) => typeof value === 'string' ? value : null) : []);
     setRetryError(typeof draft.guided_retry_error === 'string' ? draft.guided_retry_error : null);
-    let revision: { run_id?: string; prior_rfc?: string; requested_changes?: string } | null = null;
-    try {
-      const raw = draft.guided_revision;
-      revision = typeof raw === 'string' ? JSON.parse(raw) : null;
-    } catch { /* A malformed optional UI field is ignored. */ }
+    const revision = savedRevision(draft);
     const needsRevision = !!session.active_run_id && draft.guided_draft_parent_run_id !== session.active_run_id;
     revisionPrior.current = needsRevision && revision?.run_id === session.active_run_id && revision.prior_rfc
       ? revision.prior_rfc : needsRevision ? draft.latest_rfc_draft : '';
@@ -1314,7 +1311,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     }
     if (selected.retryError) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(isTypewriterOn() && !prefersReducedMotion() && frames.length > 1
+    setTyping(isTypewriterOn() && !deviceReducesMotion() && frames.length > 1
       ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
       : null);
   }

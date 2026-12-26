@@ -3,7 +3,7 @@ import { Modal } from '../ui/Modal';
 import { readinessReasonTexts } from './ReadinessCapsule';
 import { formatQuotaPillText } from './QuotaStatus';
 import { Term } from '../term/Term';
-import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
+import { deviceReducesMotion } from '../../lib/motion';
 import type { LaunchReadinessResult } from './launchReadiness';
 import { type ReactNode, createContext, isValidElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
@@ -393,16 +393,6 @@ export function launchConfirmation(
 export function panelToggleState(panelFailure: string | null | undefined, locked: boolean):
   { disabled: boolean; reason: string | null } {
   return { disabled: locked || !!panelFailure, reason: panelFailure || null };
-}
-
-function prefersReducedMotion(): boolean {
-  try {
-    if (deviceReducesMotion()) return true;
-    if (deviceForcesFullMotion()) return false;
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  } catch {
-    return false;
-  }
 }
 
 /** Commit together after project and custom scene writes succeed. Preserve customized. */
@@ -1329,7 +1319,7 @@ export function GuidedLaunchBar({
 
   // The card appears once the blueprint is first ready; bring it into view.
   useEffect(() => {
-    cardRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    cardRef.current?.scrollIntoView?.({ behavior: deviceReducesMotion() ? 'auto' : 'smooth', block: 'nearest' });
   }, []);
 
   return (

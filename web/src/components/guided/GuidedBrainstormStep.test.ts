@@ -260,13 +260,13 @@ describe('protected online blueprint and keyed launch', () => {
   });
 
   test('revision requests carry the previous draft, failure details, lineup and automatic model', () => {
-    const session = stoppedSession('# prior', { run_summary: 'Build failed',
-      failed_tasks: [{ id: 'T1', title: 'Tests' }], last_errors: { T1: 'pytest failed' } });
+    const session = stoppedSession('# prior', { run_summary: 'Build failed', current_sha: 'abc',
+      failed_tasks: [{ id: 'T1', title: 'Tests' }, { id: 'T2', title: '' }], last_errors: { T1: 'pytest failed' } });
     session.workflow.lineup = { roles: LINEUP.roles, model_overrides: {}, size: 'medium' };
     expect(brainstormRequestContext(session, '# prior', 'Fix the tests', null, 'codex:strong@high')).toEqual({
       requested_l0_model: 'codex:strong@high',
       revision_context: { prior_rfc: '# prior', requested_changes: 'Fix the tests' },
-      failure_context: 'Build failed\nT1 — Tests\nT1: pytest failed', previous_lineup: session.workflow.lineup,
+      failure_context: 'Build failed\nT1 — Tests\nT2 — \nT1: pytest failed', previous_lineup: session.workflow.lineup,
     });
     expect(brainstormRequestContext(null, '', 'Idea', 'chosen:model', 'auto:model')).toEqual({ requested_l0_model: 'chosen:model' });
   });

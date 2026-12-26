@@ -764,7 +764,8 @@ describe('GuidedWorkbench live interactions', () => {
     const stop = deferred<StopAndReplanResult>();
     const reading = deferred<LiveRunSnapshot>();
     const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
-      failed_tasks: [{ id: 'T1', title: 'Check' }], last_errors: { T1: 'Tests failed' }, current_sha: 'abc', run_summary: 'Build failed' };
+      failed_tasks: [{ id: 'T1', title: 'Check' }, { id: 'T2', title: '' }],
+      last_errors: { T1: 'Tests failed\n  at line 4' }, current_sha: 'abc', run_summary: 'Build failed' };
     api.stopAndReplan = vi.fn(() => stop.promise);
     api.getRun = vi.fn(() => reading.promise);
     await mount();
@@ -783,13 +784,15 @@ describe('GuidedWorkbench live interactions', () => {
     expect(stored.active_stage).toBe('blueprint');
     expect(replanContextFromSession(stored)).toEqual(context);
     expect(find((node) => node.type === 'section' && node.props['data-step'] === 'brainstorm')).toBeTruthy();
+    const details = 'Build failed\nT1 — Check\nT2\nT1: Tests failed\n  at line 4\nSHA: abc';
+    expect(find((node) => node.type === 'pre').props.children).toBe(details);
     const brainstorm = find((node) => node.type === GuidedBrainstormStep);
     const chatApi = brainstorm.props.api as GuidedBrainstormApi;
     await act(async () => { await chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Fix the checks' }] }); });
     expect(api.brainstormChat).toHaveBeenCalledWith(expect.objectContaining({
       expected_workspace: source,
       revision_context: { prior_rfc: '# Original RFC', requested_changes: 'Fix the checks' },
-      failure_context: expect.stringContaining('Tests failed'),
+      failure_context: details,
     }));
     stored.brainstorm.latest_rfc_draft = '# Revised RFC';
     await act(async () => { await chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Add coverage' }] }); });

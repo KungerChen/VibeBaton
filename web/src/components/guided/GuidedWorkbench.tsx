@@ -37,7 +37,7 @@ import {
   ContextDrawer, DrawerPanel, FailedRunDecisionPanel, NodeHandoffs, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   TaskDecisionPolicyEditor, type DrawerOwner,
 } from './ContextDrawer';
-import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type GuidedBrainstormStepProps, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
+import { clearBrainstorm, formatReplanDetails, GuidedBrainstormStep, type GuidedBrainstormApi, type GuidedBrainstormStepProps, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { BlueprintReview } from './BlueprintReview';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import {
@@ -62,7 +62,7 @@ import { type LaunchShellSlots, fallbackWarningText, LaunchApprovalContext, type
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import type { SignOffDeliverable, SignOffSummary } from './GuidedSignOffPanel';
 import { useRepairSummary } from './FailureRecoverySection';
-import { isCompletedTask, loadSignOffLineage } from './signOffLineage';
+import { eventPayload as asRecord, isCompletedTask, loadSignOffLineage } from './signOffLineage';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
@@ -228,19 +228,6 @@ export function panelLandingFor(
     }
     default: return null;
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    try {
-      return asRecord(JSON.parse(value));
-    } catch {
-      return null;
-    }
-  }
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
 }
 
 function pendingCrossReview(session: GuidedSession | null) {
@@ -454,14 +441,6 @@ export function signOffSummaryFromSnapshot(snapshot: LiveRunSnapshot): SignOffSu
 const MECHANICAL_TASK_LOG = /^(?:Task\s+\S+\s+merged\s+into\s+|Invoking\s+|Completed\s+|\d+\s+file\(s\)\s+changed\b|Gate\s+`|Mechanical\s+(?:verification\s+)?gate\b)/i;
 const LEAN_TASK_DESC_PREFIX = /^Implement everything the Master RFC below asks for/i;
 
-function parseJsonObject(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    try { return parseJsonObject(JSON.parse(value)); } catch { return null; }
-  }
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
 function isLeanFlowRun(events: readonly Record<string, unknown>[]): boolean {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     if (events[i]?.kind !== 'plan_flow_selected') continue;
@@ -504,7 +483,7 @@ export function signOffDeliverablesFromSnapshot(snapshot: LiveRunSnapshot): Sign
   const milestoneReviewSummary = new Map<string, string>();
   for (const ms of snapshot.milestones) {
     const mid = typeof ms.id === 'string' ? ms.id : '';
-    const review = parseJsonObject(ms.review_json);
+    const review = asRecord(ms.review_json);
     const note = cleanDeliverableNote(review?.summary);
     if (mid && note) milestoneReviewSummary.set(mid, note);
   }
@@ -514,8 +493,8 @@ export function signOffDeliverablesFromSnapshot(snapshot: LiveRunSnapshot): Sign
     const title = typeof task.title === 'string' && task.title.trim() ? task.title.trim() : id;
     const status = typeof task.status === 'string' && task.status ? task.status : 'PENDING';
     const mid = typeof task.milestone_id === 'string' ? task.milestone_id : '';
-    const taskReview = parseJsonObject(task.last_review_json);
-    const spec = parseJsonObject(task.spec_json);
+    const taskReview = asRecord(task.last_review_json);
+    const spec = asRecord(task.spec_json);
     const rawDesc = typeof spec?.description === 'string' ? spec.description.trim() : '';
     const specDesc = rawDesc && !LEAN_TASK_DESC_PREFIX.test(rawDesc)
       ? cleanDeliverableNote(rawDesc.split(/\n\s*\n/)[0], 260) : null;
@@ -676,14 +655,7 @@ export function LaunchWarningsNotice({ warnings, locale }: {
 }
 
 export function formatReplanContext(context: StopAndReplanResult): string {
-  const tasks = context.failed_tasks.map((task) => {
-    const id = typeof task.id === 'string' ? task.id : '';
-    const title = typeof task.title === 'string' ? task.title : '';
-    return [id, title].filter(Boolean).join(' — ');
-  }).filter(Boolean);
-  const errors = Object.entries(context.last_errors).map(([id, error]) => `${id}: ${error}`);
-  return [context.run_summary, ...tasks, ...errors, context.current_sha ? `SHA: ${context.current_sha}` : '']
-    .filter(Boolean).join('\n');
+  return formatReplanDetails(context, 'workbench');
 }
 
 function lineupFromSession(session: GuidedSession): RecommendedLineup | null {
