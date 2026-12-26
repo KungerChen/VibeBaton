@@ -51,6 +51,124 @@ class QuotaParserTests(unittest.TestCase):
         self.assertIsNotNone(parse_iso_or_epoch_timestamp("2026-12-12T18:00:00Z"))
         self.assertIsNone(parse_iso_or_epoch_timestamp("2026-12-12T18:00:00"))
         self.assertIsNone(parse_iso_or_epoch_timestamp("4:12 PM"))
+        self.assertIsNone(parse_iso_or_epoch_timestamp("0001-01-01T00:00:00Z"))
+        self.assertIsNone(parse_iso_or_epoch_timestamp("1970-01-01T00:00:00Z"))
+        self.assertIsNone(parse_iso_or_epoch_timestamp("2001-09-09T01:46:39Z"))
+
+    def test_zero_past_timestamps_and_codex_secondary_exhausted_window(self) -> None:
+        now = 1797650000.0
+
+        # Go zero-value ISO timestamp must not yield reliable_reset=True or reset_at=0.0.
+        go_zero_event = json.dumps({
+            "type": "error",
+            "error": {
+                "code": "usage_limit_exceeded",
+                "retry_after_timestamp": "0001-01-01T00:00:00Z",
+                "message": "Usage limit reached",
+            },
+        })
+        go_zero_info = parse_quota_signal("codex_sub", stdout=go_zero_event, now=now)
+        self.assertIsNone(go_zero_info.reset_at)
+        self.assertFalse(go_zero_info.reliable_reset)
+
+        # Past retry_after_timestamp (both JSON and text fallback) must be rejected.
+        past_retry_event = json.dumps({
+            "type": "error",
+            "error": {
+                "code": "usage_limit_exceeded",
+                "retry_after_timestamp": "2026-12-18T00:00:00Z",
+                "message": "Usage limit reached",
+            },
+        })
+        past_retry_info = parse_quota_signal("codex_sub", stdout=past_retry_event, now=now)
+        self.assertIsNone(past_retry_info.reset_at)
+        self.assertFalse(past_retry_info.reliable_reset)
+
+        past_retry_text = parse_quota_signal(
+            "codex_sub", stderr='codex error: "retry_after_timestamp": "2026-12-18T00:00:00Z"', now=now,
+        )
+        self.assertIsNone(past_retry_text.reset_at)
+        self.assertFalse(past_retry_text.reliable_reset)
+
+        # Past Codex primary resets_at must be rejected.
+        past_codex_limit = json.dumps({
+            "type": "event_msg",
+            "payload": {"rate_limits": {"primary": {"used_percent": 100, "resets_at": int(now) - 60}}},
+        })
+        past_codex_info = parse_quota_signal("codex_sub", stdout=past_codex_limit, now=now)
+        self.assertIsNone(past_codex_info.reset_at)
+        self.assertFalse(past_codex_info.reliable_reset)
+
+        # Codex weekly (secondary) exhausted must not be masked by non-exhausted primary (5h).
+        primary_reset = int(now) + 1800
+        secondary_reset = int(now) + 4 * 86400
+        weekly_exhausted = json.dumps({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "primary": {"used_percent": 10, "window_minutes": 300, "resets_at": primary_reset},
+                    "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": secondary_reset},
+                },
+            },
+        })
+        weekly_info = parse_quota_signal("codex_sub", stdout=weekly_exhausted, now=now)
+        self.assertEqual(weekly_info.reset_at, float(secondary_reset))
+        self.assertTrue(weekly_info.reliable_reset)
+
+        # Both exhausted -> pick the latest future resets_at.
+        both_exhausted = json.dumps({
+            "type": "event_msg",
+            "payload": {
+                "rate_limits": {
+                    "primary": {"used_percent": 100, "window_minutes": 300, "resets_at": primary_reset},
+                    "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": secondary_reset},
+                },
+            },
+        })
+        both_info = parse_quota_signal("codex_sub", stdout=both_exhausted, now=now)
+        self.assertEqual(both_info.reset_at, float(secondary_reset))
+        self.assertTrue(both_info.reliable_reset)
+
+        # Secondary exhausted with past resets_at must not fall back to non-exhausted primary.
+        exhausted_past_secondary = json.dumps({
+            "type": "event_msg",
+            "payload": {
+                "rate_limits": {
+                    "primary": {"used_percent": 10, "window_minutes": 300, "resets_at": primary_reset},
+                    "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": int(now) - 60},
+                },
+            },
+        })
+        exhausted_past_info = parse_quota_signal("codex_sub", stdout=exhausted_past_secondary, now=now)
+        self.assertIsNone(exhausted_past_info.reset_at)
+        self.assertFalse(exhausted_past_info.reliable_reset)
+
+        # Legacy Codex primary without used_percent keeps backward compatibility for future resets_at.
+        legacy_primary = json.dumps({
+            "type": "event_msg",
+            "payload": {"rate_limits": {"primary": {"resets_at": primary_reset, "window_minutes": 300}}},
+        })
+        legacy_info = parse_quota_signal("codex_sub", stdout=legacy_primary, now=now)
+        self.assertEqual(legacy_info.reset_at, float(primary_reset))
+        self.assertTrue(legacy_info.reliable_reset)
+
+        # Claude rate_limit_event with past resetsAt must be rejected; future resetsAt accepted.
+        claude_past = json.dumps({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": int(now) - 120},
+        })
+        claude_past_info = parse_quota_signal("claude_sub", stdout=claude_past, now=now)
+        self.assertIsNone(claude_past_info.reset_at)
+        self.assertFalse(claude_past_info.reliable_reset)
+
+        claude_future = json.dumps({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": primary_reset},
+        })
+        claude_future_info = parse_quota_signal("claude_sub", stdout=claude_future, now=now)
+        self.assertEqual(claude_future_info.reset_at, float(primary_reset))
+        self.assertTrue(claude_future_info.reliable_reset)
 
     def test_claude_rate_limit_event_resets_at_and_wall_clock_rejection(self) -> None:
         now = 1797059400.0

@@ -136,7 +136,11 @@ def parse_iso_or_epoch_timestamp(raw: object) -> float | None:
         return None
     if dt.tzinfo is None:
         return None
-    return dt.timestamp()
+    try:
+        ts = dt.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+    return ts if math.isfinite(ts) and ts >= 1_000_000_000 else None
 
 
 def _parse_http_retry_after(raw: str, *, now: float) -> float | None:
@@ -425,7 +429,7 @@ def _extract_claude_signal(events: list[dict[str, object]], combined: str, *, no
             if status in ("allowed", "ok"):
                 continue
             parsed = parse_iso_or_epoch_timestamp(info.get("resetsAt"))
-            if parsed is not None:
+            if parsed is not None and parsed > now:
                 reset_at = parsed
                 rate_type = str(info.get("rateLimitType") or "").strip()
                 summary = f"{rate_type} limit" if rate_type else "claude rate limit"
@@ -446,30 +450,67 @@ def _extract_claude_signal(events: list[dict[str, object]], combined: str, *, no
     return reset_at, summary
 
 
+def _is_window_exhausted(raw: Mapping[str, object]) -> bool:
+    if (used := _finite_number(raw.get("used_percent"))) is not None:
+        return used >= 100.0
+    if (used := _finite_number(raw.get("used_fraction"))) is not None:
+        return used >= 1.0
+    if (rem := _finite_number(raw.get("remaining_percent"))) is not None:
+        return rem <= 0.0
+    if (rem := _finite_number(raw.get("remaining_fraction"))) is not None:
+        return rem <= 0.0
+    rem = _remaining_percent(raw)
+    return rem is not None and rem <= 0.0
+
+
 def _extract_codex_signal(
     events: list[dict[str, object]], combined: str, *, now: float,
 ) -> tuple[float | None, float | None, str]:
     reset_at: float | None = None
+    exhausted_reset: float | None = None
+    exhausted_summary = ""
+    fallback_reset: float | None = None
+    fallback_summary = ""
+    saw_exhausted_window = False
     retry_after: float | None = None
     summary = ""
     for event in reversed(events):
         for obj in _walk_dicts(event):
             if "retry_after_timestamp" in obj:
                 parsed = parse_iso_or_epoch_timestamp(obj.get("retry_after_timestamp"))
-                if parsed is not None:
-                    reset_at = max(reset_at or 0.0, parsed)
+                if parsed is not None and parsed > now:
+                    reset_at = parsed if reset_at is None else max(reset_at, parsed)
                     summary = str(obj.get("message") or summary or "codex usage limit").strip()
             rate_limits = obj.get("rate_limits")
             if isinstance(rate_limits, dict):
-                primary = rate_limits.get("primary")
-                if isinstance(primary, dict):
-                    parsed = parse_iso_or_epoch_timestamp(primary.get("resets_at"))
-                    if parsed is not None:
-                        reset_at = max(reset_at or 0.0, parsed)
-                        summary = summary or "codex primary rate limit"
+                for bucket_name in ("primary", "secondary"):
+                    bucket = rate_limits.get(bucket_name)
+                    if not isinstance(bucket, dict):
+                        continue
+                    exhausted = _is_window_exhausted(bucket)
+                    if exhausted:
+                        saw_exhausted_window = True
+                    raw_reset = bucket.get("resets_at") if bucket.get("resets_at") is not None else bucket.get("resetsAt")
+                    parsed = parse_iso_or_epoch_timestamp(raw_reset)
+                    if parsed is None or parsed <= now:
+                        continue
+                    if exhausted:
+                        if exhausted_reset is None or parsed > exhausted_reset:
+                            exhausted_reset = parsed
+                            exhausted_summary = f"codex {bucket_name} rate limit"
+                    elif fallback_reset is None or parsed > fallback_reset:
+                        fallback_reset = parsed
+                        fallback_summary = f"codex {bucket_name} rate limit"
+    selected_limit_reset = exhausted_reset if saw_exhausted_window else fallback_reset
+    selected_limit_summary = exhausted_summary if saw_exhausted_window else fallback_summary
+    if selected_limit_reset is not None:
+        reset_at = selected_limit_reset if reset_at is None else max(reset_at, selected_limit_reset)
+        summary = summary or selected_limit_summary
     if reset_at is None and (m := _RETRY_AFTER_TS_TEXT_RE.search(combined)):
-        reset_at = parse_iso_or_epoch_timestamp(m.group(1) or m.group(2))
-    if reset_at is None and (m := _RESETS_AT_TEXT_RE.search(combined)):
+        parsed = parse_iso_or_epoch_timestamp(m.group(1) or m.group(2))
+        if parsed is not None and parsed > now:
+            reset_at = parsed
+    if reset_at is None and not saw_exhausted_window and (m := _RESETS_AT_TEXT_RE.search(combined)):
         parsed = parse_iso_or_epoch_timestamp(m.group(1))
         if parsed is not None and parsed > now:
             reset_at = parsed
