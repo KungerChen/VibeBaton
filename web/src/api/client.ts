@@ -3049,6 +3049,7 @@ export class BatonApiClient {
 
   saveLineupProfile(payload: {
     id?: string;
+    updated_at?: number;
     name: string;
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
@@ -3070,9 +3071,10 @@ export class BatonApiClient {
     return this.requestJson('/api/lineup-profiles', { method: 'POST', body: payload });
   }
 
-  deleteLineupProfile(profileId: string): Promise<LineupProfilesResponse> {
+  deleteLineupProfile(profileId: string, updatedAt?: number): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson(`/api/lineup-profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+    const version = updatedAt === undefined ? '' : '?updated_at=' + encodeURIComponent(updatedAt);
+    return this.requestJson(`/api/lineup-profiles/${encodeURIComponent(profileId)}${version}`, { method: 'DELETE' });
   }
 
   saveLastUsedLineup(payload: {

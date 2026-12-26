@@ -1212,6 +1212,27 @@ class TestCredentialsApi(WebServerTestCase):
         updated = self.send_json(route, {**current, "panel_auto_team": False})[2]["last_used"]
         self.assertEqual((updated["roles"], updated["panel_auto_team"]), (current["roles"], False))
 
+    def test_profile_updates_and_deletes_require_the_displayed_version_when_supplied(self) -> None:
+        route = "/api/lineup-profiles"
+        with patch("vibebaton.web_server.time.time", return_value=1000.0):
+            old = self.send_json(route, dict(name="Alpha", roles={"l0": "codex_sub"}))[2]["profile"]
+            new = self.send_json(route, {**old, "roles": {"l0": "agy_sub"}})[2]["profile"]
+        url = f"{self.base}{route}/{old['id']}?updated_at="
+        def delete(stamp):
+            return self._request(Request(url + str(stamp), method="DELETE"))
+
+        for operation in ("save", "delete"):
+            with self.subTest(operation=operation):
+                status, _, error = self.send_json(route, old) if operation == "save" else delete(old["updated_at"])
+                self.assertEqual((status, error.get("code")), (409, "LINEUP_PROFILE_STALE"))
+                self.assertEqual(self.get(route)[2]["profiles"], [new])
+        self.assertGreater(new["updated_at"], old["updated_at"])
+        self.assertEqual(self.send_json(route, {**new, "updated_at": True})[0], 400)
+        for bad in ("", "NaN", "0&updated_at=1"):
+            self.assertEqual(delete(bad)[0], 400)
+        self.assertEqual(delete(new["updated_at"])[2]["profiles"], [])
+        self.assertEqual(delete(new["updated_at"])[0], 409)
+
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
         self.assertEqual(status, 200)

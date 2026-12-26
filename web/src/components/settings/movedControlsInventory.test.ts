@@ -580,9 +580,14 @@ describe('mounted Settings Centre', () => {
     await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'My team' } }); });
     const form = find((el) => el.tagName === 'FORM' && el.textContent.includes(MESSAGES.en.settings.saveCurrent));
     await act(async () => { (propsOf(form).onSubmit as Function)({ preventDefault() {} }); });
-    expect(save).toHaveBeenCalledWith({ name: 'My team', ...props.lineup });
-    await click(find((el) => el.tagName === 'BUTTON' && el.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('My team')));
-    expect(remove).toHaveBeenCalledWith('demo-profile');
+    expect(save).toHaveBeenCalledWith({ name: 'My team', ...props.lineup, create_only: true });
+    const first = (await save.mock.results[0].value).profile;
+    await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'MY TEAM' } }); });
+    await act(async () => { (propsOf(form).onSubmit as Function)({ preventDefault() {} }); });
+    expect(save).toHaveBeenLastCalledWith({ name: 'MY TEAM', ...props.lineup, id: first.id, updated_at: first.updated_at });
+    const latest = (await save.mock.results[1].value).profile;
+    await click(find((el) => el.tagName === 'BUTTON' && el.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('MY TEAM')));
+    expect(remove).toHaveBeenCalledWith('demo-profile', latest.updated_at);
     expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
 

@@ -62,10 +62,8 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
     onSaved?.();
   }
 
-  async function currentLineupSeed(): Promise<{ roles: Record<string, string>; model_overrides: Record<string, string> }> {
-    if (draft && Object.keys(draft.roles).length > 0) {
-      return { roles: draft.roles, model_overrides: draft.model_overrides ?? {} };
-    }
+  async function currentLineupSeed(): Promise<LineupDraft> {
+    if (draft && Object.keys(draft.roles).length > 0) return draft;
     const { roles } = await client.getRolesConfig();
     return {
       roles: Object.fromEntries(Object.entries(roles).map(([role, entry]) => [role, entry.provider])),
@@ -74,18 +72,13 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
     };
   }
 
-  async function save() {
-    if (draft && Object.keys(draft.roles).length > 0) return client.saveLineupProfile({ ...draft, name: name.trim() });
-    const seed = await currentLineupSeed();
-    return client.saveLineupProfile({ name: name.trim(), ...seed });
-  }
-  async function run(write: () => Promise<void>) {
+  async function run(write: () => Promise<void>, restoring = false) {
     setBusy(true);
     setFailed('');
     try { await write(); }
     catch (cause) {
       const code = cause instanceof ApiError ? cause.code : undefined;
-      const stale = code === 'LINEUP_PROFILE_STALE';
+      const stale = code === 'LINEUP_PROFILE_STALE' || (!restoring && code === 'LINEUP_NAME_TAKEN');
       const text = stale ? SETTINGS_COPY[locale].workflow.lineupChanged
         : code === 'LINEUP_NAME_TAKEN' ? settings.layout.lineupNameTaken : settings.failed;
       if (stale && mounted.current && writeProjectCache(client, project, 'lineupProfiles', undefined)) {
@@ -99,7 +92,10 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
   }
   function saveNew() {
     return run(async () => {
-      applyLineups(await save());
+      const label = name.trim();
+      const known = profiles?.find(p => p.name.toLowerCase() === label.toLowerCase());
+      const target = known ? { id: known.id, updated_at: known.updated_at } : { create_only: true };
+      applyLineups(await client.saveLineupProfile({ ...await currentLineupSeed(), name: label, ...target }));
       setName('');
       // A new lineup may reuse a deleted name, and undoing then would overwrite it.
       setDeleted([]);
@@ -107,7 +103,7 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
   }
   function remove(profile: SavedLineupProfile, index: number) {
     return run(async () => {
-      applyLineups(await client.deleteLineupProfile(profile.id));
+      applyLineups(await client.deleteLineupProfile(profile.id, profile.updated_at));
       const lastUsedAt = lastUsed?.profile_id === profile.id ? lastUsed.updated_at : undefined;
       setDeleted((current) => [...current, { profile, index, lastUsedAt }]);
     });
@@ -124,7 +120,7 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
       if (item.lastUsedAt !== undefined && saved.last_used?.updated_at === item.lastUsedAt && !saved.last_used.profile_id) {
         applyLineups(await client.saveLastUsedLineup({ ...saved.last_used, profile_id: saved.profile.id, profile_name: savedName }));
       }
-    });
+    }, true);
   }
   async function toggleAutoTeam(nextAuto: boolean) {
     if (!lastUsed || Object.keys(lastUsed.roles).length === 0) return;

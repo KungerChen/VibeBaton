@@ -611,6 +611,23 @@ def _write_lineup_store(path: Path, data: Mapping[str, Any]) -> None:
         temp_path.unlink(missing_ok=True)
 
 
+def _expected_lineup_time(payload: Mapping[str, Any]) -> float | None:
+    if "updated_at" in payload and type(payload["updated_at"]) not in (int, float):
+        raise _BadRequest("updated_at must be a timestamp")
+    return payload.get("updated_at")
+
+
+def _check_lineup_version(entry: dict[str, Any] | None, expected: float | None) -> None:
+    if expected is not None and (entry is None or entry.get("updated_at") != expected):
+        raise _LineageError("LINEUP_PROFILE_STALE", "The selected lineup has changed")
+
+
+def _next_lineup_time(entry: dict[str, Any] | None) -> float:
+    # Two saves in one clock tick must still have distinct versions.
+    now = time.time()
+    return max(now, math.nextafter(entry["updated_at"], math.inf)) if entry else now
+
+
 def _save_lineup_profile(
     path: Path,
     name: str,
@@ -618,13 +635,13 @@ def _save_lineup_profile(
     model_overrides: dict[str, str],
     profile_id: str | None = None,
     panelists: list[dict[str, str]] | None = None, *, create_only: bool = False,
+    expected_updated_at: float | None = None,
 ) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
         raise _BadRequest("Profile name must be a non-empty string")
     if not roles:
         raise _BadRequest("roles must be a non-empty mapping")
-    now = time.time()
     clean_panelists = _sanitize_panelists(panelists) if panelists is not None else None
     with _LINEUP_PROFILES_LOCK:
         store = _read_lineup_store(path)
@@ -641,12 +658,13 @@ def _save_lineup_profile(
                 raise _LineageError("LINEUP_PROFILE_STALE", "The selected lineup profile no longer exists")
             if named is not None and named["id"] != profile_id:
                 raise _LineageError("LINEUP_NAME_TAKEN", "Another lineup profile already uses this name")
+        _check_lineup_version(existing, expected_updated_at)
         entry: dict[str, Any] = {
             "id": existing["id"] if existing is not None else f"profile-{uuid.uuid4().hex[:8]}",
             "name": clean_name,
             "roles": dict(roles),
             "model_overrides": dict(model_overrides),
-            "updated_at": now,
+            "updated_at": _next_lineup_time(existing),
         }
         if clean_panelists is None and existing is not None:
             clean_panelists = existing.get("panelists")
@@ -658,13 +676,16 @@ def _save_lineup_profile(
     return {"profile": entry, **next_store}
 
 
-def _delete_lineup_profile(path: Path, profile_id: str) -> dict[str, Any] | None:
+def _delete_lineup_profile(path: Path, profile_id: str, expected_updated_at: float | None = None) -> dict[str, Any] | None:
     with _LINEUP_PROFILES_LOCK:
         store = _read_lineup_store(path)
-        remaining = [p for p in store["profiles"] if p["id"] != profile_id]
-        if len(remaining) == len(store["profiles"]):
+        profiles = store["profiles"]
+        target = next((p for p in profiles if p["id"] == profile_id), None)
+        _check_lineup_version(target, expected_updated_at)
+        if target is None:
             return None
-        next_store = _lineup_store(remaining, store["last_used"])
+        profiles.remove(target)
+        next_store = _lineup_store(profiles, store["last_used"])
         _write_lineup_store(path, next_store)
     return next_store
 
@@ -685,14 +706,13 @@ def _save_last_used_lineup(
     with _LINEUP_PROFILES_LOCK:
         store = _read_lineup_store(path)
         prev_last = store["last_used"] or {}
-        if expected_updated_at is not None and expected_updated_at != prev_last.get("updated_at"):
-            raise _LineageError("LINEUP_PROFILE_STALE", "The last-used lineup has changed")
+        _check_lineup_version(prev_last, expected_updated_at)
         last_used: dict[str, Any] = {
             "roles": dict(roles),
             "model_overrides": dict(model_overrides),
             "profile_id": profile_id.strip() if isinstance(profile_id, str) and profile_id.strip() else None,
             "profile_name": profile_name.strip() if isinstance(profile_name, str) and profile_name.strip() else None,
-            "updated_at": time.time(),
+            "updated_at": _next_lineup_time(prev_last),
         }
         kept_panelists = clean_panelists if clean_panelists is not None else _sanitize_panelists(prev_last.get("panelists"))
         if kept_panelists:
@@ -5396,7 +5416,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
             result = _save_lineup_profile(path, name, roles, model_overrides, profile_id, panelists=panelists,
-                                          create_only=_request_flag(payload, "create_only"))
+                                          create_only=_request_flag(payload, "create_only"),
+                                          expected_updated_at=_expected_lineup_time(payload))
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
@@ -5412,8 +5433,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         model_overrides = _sanitize_str_map(payload.get("model_overrides"))
         profile_id = _text_field(payload, "profile_id").strip() if payload.get("profile_id") is not None else None
         profile_name = payload.get("profile_name")
-        if "updated_at" in payload and type(payload["updated_at"]) not in (int, float):
-            raise _BadRequest("updated_at must be a timestamp")
+        expected_updated_at = _expected_lineup_time(payload)
         panelists = _sanitize_panelists(payload.get("panelists")) if "panelists" in payload else None
         panel_auto_team = payload.get("panel_auto_team") if isinstance(payload.get("panel_auto_team"), bool) else None
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5432,7 +5452,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         roles[role], model_overrides[role] = own.partition(":")[0], own
                 result = _save_last_used_lineup(
                     path, roles, model_overrides, profile_id, profile_name,
-                    panelists=panelists, panel_auto_team=panel_auto_team, expected_updated_at=payload.get("updated_at"),
+                    panelists=panelists, panel_auto_team=panel_auto_team, expected_updated_at=expected_updated_at,
                 )
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
@@ -5445,8 +5465,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _delete_lineup_profile(self, profile_id: str) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
+        values = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("updated_at")
         try:
-            result = _delete_lineup_profile(path, profile_id)
+            if values:
+                value, = values
+                expected = _parse_finite_float(value)
+            else:
+                expected = None
+        except ValueError as exc:
+            raise _BadRequest("updated_at must be a single timestamp") from exc
+        try:
+            result = _delete_lineup_profile(path, profile_id, expected)
         except OSError:
             self._send_json(500, {"error": "Lineup profile could not be deleted"})
             return

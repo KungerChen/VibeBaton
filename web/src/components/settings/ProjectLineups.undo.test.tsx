@@ -67,7 +67,7 @@ async function mount() {
 test('deleting a lineup leaves an undo in its place that restores everything, including the last-used link', async () => {
   const { client, container, click, button, store } = await mount();
   await click(copy.guided.setup.deleteProfileAria('Alpha'));
-  expect(client.deleteLineupProfile).toHaveBeenCalledExactlyOnceWith('p1');
+  expect(client.deleteLineupProfile).toHaveBeenCalledExactlyOnceWith('p1', alpha.updated_at);
   expect(container.textContent).toContain(copy.settings.layout.lineupDeleted('Alpha'));
   expect(container.textContent.indexOf('Alpha')).toBeLessThan(container.textContent.indexOf('Beta'));
 
