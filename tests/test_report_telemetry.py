@@ -260,6 +260,20 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(milestone["started_at"], 110.125)
         self.assertEqual(milestone["wall_sec"], 9.9)
 
+    def test_running_milestone_clock_follows_run_pause_resume_and_finish(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        start = time.time()
+        self._log_timed_event(start, "milestone_started", milestone_id="M1")
+        for offset, transition, expected in (
+            (10, self.store.pause_run, 10), (20, self.store.resume_run, 25), (30, self.store.mark_run_superseded, 30),
+        ):
+            with self.subTest(transition=transition.__name__), patch("vibebaton.db.time.time", return_value=start + offset):
+                transition(self.run_id)
+                stage = compute_run_telemetry(self.store, self.run_id, now_ts=start + offset + 5)["stages"][1]
+                self.assertEqual(stage["wall_sec"], expected)
+
     def test_model_anchor_uses_earliest_unpaired_invocation_still_running(self) -> None:
         self._register_sample_plan()
         self.store.update_run_status(self.run_id, RunStatus.RUNNING)

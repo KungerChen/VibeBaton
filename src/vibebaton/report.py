@@ -896,7 +896,7 @@ def compute_run_telemetry(
             if pass_ts is not None:
                 m_end = pass_ts
             elif m_status == "RUNNING":
-                m_end = max(now, m_start)
+                m_end = max(now if is_active else end_ts, m_start)
             else:
                 m_end = max(
                     m_start,
