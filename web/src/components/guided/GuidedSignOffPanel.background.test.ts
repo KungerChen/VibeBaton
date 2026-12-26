@@ -4,13 +4,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, type FinalizeAccepted, type FinalizeResult, type GateCommandResult, type RunApproval,
-  type RunApprovalResponse,
+  type RunApprovalResponse, type RunEvidenceResponse,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { Button } from '../ui/button';
 import {
-  useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffLineage, type SignOffSummary,
+  GuidedSignOffPanel, useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffLineage, type SignOffSummary,
 } from './GuidedSignOffPanel';
 
 const A = 'a'.repeat(40);
@@ -106,6 +106,72 @@ afterEach(() => {
 });
 
 describe('background approval on the sign-off page', () => {
+  const receipt = { ...passedGate, scope: 'final' as const, event_id: 1, target_id: 'run-42', output_tail: '', created_at: 1 };
+  const old: RunEvidenceResponse = { run_id: 'run-42', rfc_available: true, run_level_receipts: [receipt],
+    criteria: [{ index: 1, text: 'Inspect manually', state: 'not_linked', result: null, receipts: [], files: [] }],
+    summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 1 } };
+
+  test.each(['sync', 'background'])('a %s completion reads receipts before the run detail catches up, once', async mode => {
+    const evidenceLoader = vi.fn(async (run_id: string) => ({ ...old, run_id }));
+    const result = succeededResult();
+    const approvalLoader = vi.fn().mockResolvedValueOnce(response(null))
+      .mockResolvedValue(response({ approval_id: 'a1', state: 'succeeded', result }));
+    const props = defaultProps({ evidenceLoader, finalizer: vi.fn(async () => mode === 'background' ? accepted() : result),
+      approvalLoader: mode === 'background' ? approvalLoader : undefined });
+    const { container, render } = await mount(createElement(GuidedSignOffPanel, props));
+    const approve = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === approveMain)[0];
+    await act(async () => { (propsOf(approve).onClick as () => void)(); });
+    expect(props.onFinalized).toHaveBeenCalledExactlyOnceWith(result);
+    expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42']]);
+    await render(createElement(GuidedSignOffPanel, { ...props, runStatus: 'COMPLETED' }));
+    expect(evidenceLoader).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(en.m3.signOff.reintegrated);
+    await render(createElement(GuidedSignOffPanel, { ...props, runId: 'other' }));
+    expect(evidenceLoader).toHaveBeenLastCalledWith('other');
+    expect(container.textContent).toContain(approveMain);
+    // The original run was rolled back and resumed elsewhere while we viewed another run.
+    approvalLoader.mockResolvedValue(response(null));
+    await render(createElement(GuidedSignOffPanel, props));
+    expect(container.textContent).toContain(approveMain);
+    expect(container.textContent).not.toContain(en.m3.signOff.reintegrated);
+    expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42'], ['other'], ['run-42']]);
+  });
+
+  test.each(['sync', 'background', 'offline', 'empty', 'previous'])('checks new gate receipts without losing ticked criteria (%s)', async mode => {
+    const failed = { ...receipt, event_id: 2, passed: false, exit_code: 1 };
+    const evidenceLoader = vi.fn().mockResolvedValueOnce(old);
+    if (mode === 'offline') evidenceLoader.mockRejectedValueOnce(new Error('offline'));
+    evidenceLoader.mockResolvedValue({ ...old, run_level_receipts: [receipt, failed] });
+    const details = { gates: mode === 'empty' ? [] : [failed] };
+    const failure = response({ approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Failed', details });
+    const approvalLoader = vi.fn().mockResolvedValue(failure);
+    if (mode === 'background') approvalLoader.mockResolvedValueOnce(response(null));
+    const finalizer = vi.fn().mockResolvedValue(accepted());
+    if (mode !== 'background') finalizer.mockRejectedValue(new ApiError(409, 'Failed', { code: 'GATE_FAILED', ...details }));
+    const { container } = await mount(createElement(GuidedSignOffPanel, defaultProps({
+      priorRfc: '# Original', onRequestRevision: vi.fn(), evidenceLoader, finalizer,
+      approvalLoader: mode === 'background' || mode === 'previous' ? approvalLoader : undefined,
+    })));
+    const tick = () => collectElements(container, el => el.getAttribute('aria-label') === en.evidence.tickRow(1))[0];
+    const receipts = () => collectElements(container, el => el.getAttribute('data-field') === 'receipt').map(el => el.getAttribute('data-passed'));
+    const press = (label: string) => act(async () => {
+      const target = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === label)[0];
+      (propsOf(target).onClick as () => void)();
+    });
+    await act(async () => { (propsOf(tick()).onChange as (e: unknown) => void)({ currentTarget: { checked: true } }); });
+    if (mode !== 'previous') await press(approveMain);
+    if (mode === 'offline') {
+      expect(receipts()).toEqual([]);
+      expect(container.textContent).toContain(en.evidence.failed);
+      await press(en.evidence.retry);
+    }
+    const changed = mode !== 'empty' && mode !== 'previous';
+    expect(evidenceLoader).toHaveBeenCalledTimes(mode === 'offline' ? 3 : changed ? 2 : 1);
+    expect(receipts()).toEqual(changed ? ['true', 'false'] : ['true']);
+    expect(propsOf(tick()).checked).toBe(true);
+    expect(finalizer).toHaveBeenCalledTimes(mode === 'previous' ? 0 : 1);
+  });
+
   test('approves in the background, shows progress, then the integrated result from a poll', async () => {
     let rerenderStatus = async () => {};
     const approvalLoader = vi.fn<(runId: string) => Promise<RunApprovalResponse>>()

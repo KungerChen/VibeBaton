@@ -497,6 +497,7 @@ export function useGuidedSignOffView({
   const [reportError, setReportError] = useState(false);
   const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
   const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
+  const [receiptRevision, setReceiptRevision] = useState(0);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
     if (value.run_id === runId) setEvidenceState({ runId, value });
   }, [runId]);
@@ -740,6 +741,8 @@ export function useGuidedSignOffView({
 
   useEffect(() => {
     setConfirmation(null);
+    setCompleted(null);
+    setOutcome(null);
     setReviseOpen(false);
     setNote('');
     setError(null);
@@ -980,9 +983,14 @@ export function useGuidedSignOffView({
     } catch { /* A missing target keeps undo disabled until authoritative data is available. */ }
   }
 
-  function showApprovalFailure(operationRunId: string, failure: unknown) {
+  function showApprovalFailure(operationRunId: string, failure: unknown, initial = false) {
     if (failure instanceof ApiError && failure.data) {
       setStashed(approvalStash(operationRunId, failure.data.stashed, failure.data));
+      // A failed gate can add receipts without changing READY_FOR_FINAL_GATE.
+      if (!initial && failure.data.gates?.length) {
+        setEvidenceState(null);
+        setReceiptRevision(value => value + 1);
+      }
     }
     const failed = approvalFailure(failure);
     if (failed) setOutcome({ runId: operationRunId, result: failed });
@@ -1029,7 +1037,7 @@ export function useGuidedSignOffView({
     if (approval.state === 'failed') {
       if (initial) setLastApproval({ runId: operationRunId, kind: 'failed', startedAt: approval.started_at ?? null });
       if (initial && approval.code === 'UNATTENDED_CHECKLIST_CHANGED') setRejected({ runId: operationRunId });
-      else showApprovalFailure(operationRunId, approvalError(approval));
+      else showApprovalFailure(operationRunId, approvalError(approval), initial);
       return;
     }
     setLastApproval({ runId: operationRunId, kind: 'interrupted', startedAt: approval.started_at ?? null });
@@ -1316,7 +1324,8 @@ export function useGuidedSignOffView({
           </div>
         ) : null}
 
-        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
+        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={completedResult?.status ?? runStatus} locale={locale} loader={evidenceLoader}
+          receiptRevision={receiptRevision}
           id="signoff-evidence" translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
           onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}

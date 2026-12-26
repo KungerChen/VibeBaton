@@ -217,19 +217,21 @@ function BindingProposal({ row, commands, locale, onConfirmBinding }: {
 
 export function EvidenceTable({ evidence, locale, translations, plainTexts, plainLoading, canRevise, onRequestChanges,
   onConfirmBinding, onOpenTask }:
-  { evidence: RunEvidenceResponse; locale: Locale; translations?: Translations } & PlainTextProps & EvidenceActions) {
+  { evidence: RunEvidenceResponse | null; locale: Locale; translations?: Translations } & PlainTextProps & EvidenceActions) {
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  if (!evidence) return null;
   const copy = MESSAGES[locale].guided.evidence;
   const cells = evidence.criteria.map(evidenceCell);
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const rowKey = (row: EvidenceCriterion) => `${row.index}:${row.text}`;
   const selected = evidence.criteria.filter((row, index) => cells[index] !== 'receipt_passed' && ticked.has(rowKey(row)));
   const { passed, failed } = criteriaTally(evidence.criteria);
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
-  const taskNumbers = new Map([...new Set(Object.values(evidence.file_tasks ?? {}).flat())]
+  const fileTasks = evidence.file_tasks ?? {};
+  const taskNumbers = new Map([...new Set(Object.values(fileTasks).flat())]
     .map((id, index) => [id, String(index + 1)]));
   function fileList(files: string[]) {
     return <ul className="evidence-matrix__files">{files.map((file) => {
-      const tasks = evidence.file_tasks?.[file];
+      const tasks = fileTasks[file];
       return (
         <li key={file} data-term-skip="true"><code>{file}</code>
           {onOpenTask && Array.isArray(tasks) ? tasks.map((taskId) => (
@@ -354,13 +356,14 @@ type LoadState =
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
+export function EvidenceMatrix({ runId, runStatus, receiptRevision, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
   onEvidenceError, onConfirmBinding, id, ...actions }: {
   runId: string;
   /** Model translations of criterion text, keyed by the original. */
   translations?: Translations;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
+  receiptRevision?: number;
   locale: Locale;
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
@@ -372,6 +375,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  useEffect(() => { setState(null); }, [receiptRevision]);
   useEffect(() => {
     let active = true;
     loader(runId).then(
@@ -387,7 +391,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
       },
     );
     return () => { active = false; };
-  }, [loader, runId, runStatus, attempt, onEvidenceLoaded, onEvidenceError]);
+  }, [loader, runId, runStatus, receiptRevision, attempt, onEvidenceLoaded, onEvidenceError]);
 
   const current = state?.runId === runId ? state : null;
   return (
@@ -402,12 +406,14 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
             {copy.failed}{' '}
             <button type="button" className="evidence-matrix__retry" onClick={() => setAttempt((count) => count + 1)}>{copy.retry}</button>
           </p>
-        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} translations={translations}
-          plainTexts={plainTexts} plainLoading={plainLoading} {...actions}
-          onConfirmBinding={onConfirmBinding && (async (body) => {
-            await onConfirmBinding(body);
-            setAttempt((count) => count + 1);
-          })} />}
+        ) : null}
+      {/* Keep the user's checked rows across a failed read and retry, but never display stale verdicts. */}
+      <EvidenceTable key={runId} evidence={current?.phase === 'ready' ? current.evidence : null} locale={locale}
+        translations={translations} plainTexts={plainTexts} plainLoading={plainLoading} {...actions}
+        onConfirmBinding={onConfirmBinding && (async (body) => {
+          await onConfirmBinding(body);
+          setAttempt((count) => count + 1);
+        })} />
     </section>
   );
 }
