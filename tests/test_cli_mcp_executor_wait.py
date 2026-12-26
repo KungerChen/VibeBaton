@@ -50,6 +50,8 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self._release_later()
         with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self._spawn):
             result = self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
+            with self.assertRaises(ActiveRunError):
+                self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
         self.assertEqual(result["status"], "RESUMED")
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._status(), "RUNNING")

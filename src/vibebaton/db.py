@@ -2935,7 +2935,7 @@ class StateStore:
             if status == RunStatus.FAILED:
                 self._fail_running_milestones(conn)
 
-    def pause_run(self, run_id: str, summary: str | None = None) -> None:
+    def pause_run(self, run_id: str, summary: str | None = None, *, manual_request: str | None = None) -> None:
         """Pause a live run without reopening an approved, failed or superseded run."""
         with self._write_transaction() as conn:
             self._ensure_no_background_approval(conn, run_id)
@@ -2952,6 +2952,8 @@ class StateStore:
                 if row["archived_at"] is not None:
                     raise RunTerminalError(run_id, "ARCHIVED")
                 raise RunTerminalError(run_id, row["status"])
+            if manual_request is not None:
+                self._log_event_in_conn(conn, run_id, "run_paused", actor="human", message=manual_request)
 
     @contextmanager
     def daemon_launch(self, run_id: str, failure_status: RunStatus) -> Iterator[None]:
@@ -3000,13 +3002,17 @@ class StateStore:
         if conflict:
             raise ActiveRunError(f"Repository already has active run {conflict}")
 
-    def resume_run(self, run_id: str) -> None:
-        """Atomically resume a settled run after any pending milestone signoff."""
+    def resume_run(self, run_id: str, *, manual_request: str | None = None) -> None:
+        """Manual controls consume one pause. Engine recovery may also resume interrupted runs."""
         with self._write_transaction() as conn:
             row = self._require_decision_run(conn, run_id)
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
             self._ensure_resume_admission(conn, row)
+            if manual_request is not None:
+                if row["status"] != RunStatus.PAUSED:
+                    raise ActiveRunError(f"Run {run_id} is not paused")
+                self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=manual_request)
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
 

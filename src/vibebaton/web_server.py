@@ -3409,30 +3409,23 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
     if run["status"] == RunStatus.SUPERSEDED.value:
         raise RunTerminalError(run_id, run["status"])
     if action == "pause":
-        status, kind = RunStatus.PAUSED, "run_paused"
-    else:
-        status, kind = RunStatus.RUNNING, "run_resumed"
-    if action == "resume":
-        with store._connect() as conn:
-            store._ensure_no_background_approval(conn, run_id)
-        if run["status"] == RunStatus.PAUSED.value:
-            # A resume right after a pause arrives while the old executor is still leaving.
-            _await_executor_exit(store, run_id)
-        if run["start_sha"]:
-            _validate_run_branch(server.repo_path, run)
-        store.resume_run(run_id)
-    else:
-        store.pause_run(run_id)
-    store.log_event(run_id, kind, actor="human", message=f"Run {action} requested from the canvas")
-    response: dict[str, str | int] = {"run_id": run_id, "status": status.value}
-    if action == "resume":
-        spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED)
-        if spawn_status != 200:
-            return spawn_status, spawn_body
-        pid = spawn_body["daemon_pid"]
-        store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-        response["daemon_pid"] = pid
-    return 200, response
+        store.pause_run(run_id, manual_request="Run pause requested from the canvas")
+        return 200, {"run_id": run_id, "status": RunStatus.PAUSED.value}
+
+    with store._connect() as conn:
+        store._ensure_no_background_approval(conn, run_id)
+    if run["status"] == RunStatus.PAUSED.value:
+        # A resume right after a pause arrives while the old executor is still leaving.
+        _await_executor_exit(store, run_id)
+    if run["start_sha"]:
+        _validate_run_branch(server.repo_path, run)
+    store.resume_run(run_id, manual_request="Run resume requested from the canvas")
+    spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED)
+    if spawn_status != 200:
+        return spawn_status, spawn_body
+    pid = spawn_body["daemon_pid"]
+    store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
+    return 200, {"run_id": run_id, "status": RunStatus.RUNNING.value, "daemon_pid": pid}
 
 
 def _post_run_approval_policy_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:

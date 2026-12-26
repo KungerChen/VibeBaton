@@ -1551,6 +1551,13 @@ class TestRunApi(WebServerTestCase):
             ["run_resumed", "daemon_spawned"],
         )
 
+        # A second client can retry before the detached daemon claims the executor lock.
+        with patch.object(self.server, "daemon_spawner", side_effect=OSError("duplicate launch")) as duplicate:
+            status, _, error = self.send_json(path, {"action": "resume"})
+        self.assertEqual((status, error.get("code")), (409, "RUN_BUSY"))
+        duplicate.assert_not_called()
+        current = self.get(run_path)[2]
+        self.assertEqual((current["run"]["status"], current["events"]), ("RUNNING", snapshot["events"]))
         self.assertEqual(self.send_json(path, {"action": "bogus"})[0], 400)
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
