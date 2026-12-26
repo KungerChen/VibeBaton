@@ -778,7 +778,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(status, 400, invalid)
         status, cleared = self.request("POST", reset, {"expected_workspace": target["workspace"]})
         self.assertEqual(status, 200, cleared)
-        self.assertEqual(guided_session.load_session(self.repo_b), guided_session.default_session())
+        self.assertEqual(guided_session.load_session(self.repo_b), {**guided_session.default_session(), "revision": 1})
         self.assertEqual(guided_session.load_session(self.repo_a), drafts[self.repo_a])
 
     def test_guided_write_finishes_before_a_switch_can_reuse_the_same_path(self) -> None:

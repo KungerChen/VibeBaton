@@ -463,8 +463,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     run = None if receipt else store.get_run(args.run_id)
     separation = args.decision in review_separation.OPTIONS
     waiting = [] if receipt else list(_open_decisions(store, args.run_id))
-    # Approving a run without an eligible model would only bring the same decision back.
-    stuck = args.decision == "approve" and len(waiting) == 1 and waiting[0][2]
+    # Resolving a review-separation wait with a generic decision would bypass the explicit choice.
+    stuck = len(waiting) == 1 and waiting[0][2]
     if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
         _await_executor_exit(store, args.run_id)
     if args.decision == "approve" and run:
@@ -553,7 +553,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
             observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
         )
-    except (DecisionConflictError, ValueError) as exc:
+    except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:

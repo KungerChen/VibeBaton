@@ -1433,7 +1433,7 @@ class TestRunApi(WebServerTestCase):
             "/api/runs/start", {"rfc_markdown": self.RFC_MARKDOWN, **options}
         )
         self.assertEqual(status, 201)
-        self.assertEqual(set(result), {"run_id", "status", "daemon_pid"})
+        self.assertEqual(set(result), {"run_id", "status", "daemon_pid", "session_revision"})
         self.assertEqual((result["status"], result["daemon_pid"]), ("STARTED", 4242))
         return result["run_id"]
 

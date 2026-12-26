@@ -675,7 +675,7 @@ class TestBrainstormApi(GuidedApiTestCase):
         payload = {"messages": self.MESSAGES, "scenario": "new_feature", "offline": True}
         status, body = self._post("/api/brainstorm/chat", payload)
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), TURN_FIELDS)
+        self.assertEqual(set(body), TURN_FIELDS | {"session_revision"})
         self.assertIsNone(body["error"])
         self.assertEqual([item["id"] for item in body["guide"]["checklist"]], list(CHECKLIST_IDS))
         self.assertIs(body["offline"], True)
@@ -692,8 +692,11 @@ class TestBrainstormApi(GuidedApiTestCase):
         self.assertIsInstance(blueprint["ready_to_launch"], bool)
         self.assertIsNone(CONDESCENDING.search(json.dumps(body, ensure_ascii=False)))
         self.assertFalse((self.repo / ".baton" / "00_RFC.md").exists())
-        # Deterministic offline composer: same input, same output.
-        self.assertEqual(self._post("/api/brainstorm/chat", payload), (200, body))
+        # Deterministic offline composer: same input, same output (except monotonic session_revision).
+        self.assertEqual(
+            self._post("/api/brainstorm/chat", payload),
+            (200, {**body, "session_revision": body["session_revision"] + 1}),
+        )
 
     def test_chat_forwards_the_lineup_l0_model_choice(self) -> None:
         overrides = {"brainstorm_and_final_gate": "codex_sub:gpt-6.2-astra@xhigh"}

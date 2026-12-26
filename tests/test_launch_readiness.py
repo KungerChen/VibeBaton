@@ -467,7 +467,7 @@ class LaunchEntryPointTests(unittest.TestCase):
         status, second = self.studio_start(role_providers={"tactical_planner": "codex_sub"})
         self.assertEqual(status, 201, second)
         self.assertNotEqual(second["run_id"], first["run_id"])
-        self.assertEqual(set(second), {"run_id", "daemon_pid", "status"})
+        self.assertEqual(set(second), {"run_id", "daemon_pid", "status", "session_revision"})
         self.assertEqual(self.studio_spawn.call_count, 2)
         self.scan.assert_called_once()
 
