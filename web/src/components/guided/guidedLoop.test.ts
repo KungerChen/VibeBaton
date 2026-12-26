@@ -641,8 +641,9 @@ describe('mounted four-stage loop', () => {
       return answer(payload);
     });
     const history = snap({ id: 'earlier', status: 'RUNNING' });
-    const host = (other: boolean) => createElement(GuidedWorkbench, {
+    const host = (other: boolean, version = 1) => createElement(GuidedWorkbench, {
       locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: other ? history : null, onFollowRun: vi.fn(),
+      defaultsVersion: version, providersVersion: version,
       route: other ? { view: 'run', runId: 'earlier', stage: 'build' } : { view: 'blueprint' },
     });
     const dom = await mountDom(host(false));
@@ -653,8 +654,13 @@ describe('mounted four-stage loop', () => {
     await submitBlueprintMessage('First message');
     await edit('Next message');
     await dom.render(host(true));
+    const reads = server.calls.getL0Models.mock.calls.length;
+    const recommendations = server.calls.recommendBlueprint.mock.calls.length;
+    await dom.render(host(true, 2));
+    expect(server.calls.getL0Models).toHaveBeenCalledTimes(reads);
+    expect(server.calls.recommendBlueprint).toHaveBeenCalledTimes(recommendations);
     if (when === 'before') {
-      await dom.render(host(false));
+      await dom.render(host(false, 2));
       expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(true);
       expect(propsOf(byClass('guided-brainstorm__model-controls')).disabled).toBe(true);
       await edit('Edited after returning');
@@ -663,7 +669,8 @@ describe('mounted four-stage loop', () => {
     expect(server.calls.brainstormChat).toHaveBeenCalledOnce();
     const expected = when === 'before' ? 'Edited after returning' : 'Next message';
     expect(server.saved().brainstorm).toMatchObject({ guided_input: expected, selected_l0_model: 'codex:preferred@high' });
-    if (when === 'after') await dom.render(host(false));
+    if (when === 'after') await dom.render(host(false, 2));
+    expect(server.calls.getL0Models).toHaveBeenCalledTimes(reads + 1);
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(expected);
     expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(false);
   });

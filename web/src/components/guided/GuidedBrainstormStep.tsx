@@ -747,7 +747,8 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion: incomingDefaults, providersVersion: incomingProviders,
+  configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
   launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, fallbacks, billingKinds, quotas, onOpenSetup, onOpenProviders,
   onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
@@ -794,7 +795,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [modelsAttempt, setModelsAttempt] = useState(0);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
-  const lastModelVersions = useRef({ defaults: defaultsVersion ?? 0, providers: providersVersion ?? 0 });
+  const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
+  const lastModelVersions = useRef(currentVersions);
+  // While the hidden editor finishes a request, defer settings refreshes until the user returns.
+  const { defaultsVersion, providersVersion, modelLocale } =
+    !active && busyAction !== null ? lastModelVersions.current : currentVersions;
   const lastAutoModelRefresh = useRef(Date.now());
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
   const [selectedLineup, setSelectedLineup] = useState<RecommendedLineup>(lineup);
@@ -855,10 +860,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setModelsLoading(true);
     setModelError(null);
     void services.getL0Models().then((result) => { if (active) setModels(result); })
-      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, locale)); })
+      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, modelLocale)); })
       .finally(() => { if (active) setModelsLoading(false); });
     return () => { active = false; };
-  }, [services, locale, modelsAttempt]);
+  }, [services, modelLocale, modelsAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -869,14 +874,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }, [services, catalogAttempt]);
 
   useEffect(() => {
-    const nextDefaults = defaultsVersion ?? 0;
-    const nextProviders = providersVersion ?? 0;
-    if (nextDefaults === lastModelVersions.current.defaults && nextProviders === lastModelVersions.current.providers) return;
-    lastModelVersions.current = { defaults: nextDefaults, providers: nextProviders };
+    const previous = lastModelVersions.current;
+    lastModelVersions.current = { defaultsVersion, providersVersion, modelLocale };
+    if ((defaultsVersion ?? 0) === (previous.defaultsVersion ?? 0)
+      && (providersVersion ?? 0) === (previous.providersVersion ?? 0)) return;
     lastAutoModelRefresh.current = Date.now();
-    setModelsAttempt((n) => n + 1);
+    // The model list already reloads when its error language changes.
+    if (previous.modelLocale === modelLocale) setModelsAttempt((n) => n + 1);
     setCatalogAttempt((n) => n + 1);
-  }, [defaultsVersion, providersVersion]);
+  }, [defaultsVersion, providersVersion, modelLocale]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
