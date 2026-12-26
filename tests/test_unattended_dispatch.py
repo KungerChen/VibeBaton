@@ -350,6 +350,35 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
         self.assertEqual(self.calls, [f"panel_{member['member_id']}"] * 3)
 
+    async def _panel_failure_while_pausing(self, *, manual):
+        rid = self._limited_run(8 if manual else 3, mode="panel")
+        other = StateStore(self.store.db_path, workspace=self.repo)
+        update = self.store.update_run_status
+
+        def pause_before_write(run, status, **kwargs):
+            if manual and status == "FAILED":
+                other.pause_run(run, summary="Operator paused")
+            update(run, status, **kwargs)
+
+        failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
+        with (patch.object(self.store, "update_run_status", pause_before_write),
+              patch.object(self.engine, "_after_run_failed", return_value=None) as diagnose,
+              patch("vibebaton.engine.run_provider_cli", return_value=failed)):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        diagnose.assert_not_awaited()
+        self.assertEqual(other.get_run(rid)["status"], "PAUSED")
+        if manual:
+            self.assertEqual(other.get_run(rid)["summary"], "Operator paused")
+        self.assertEqual(len(self.events(rid, "run_exception")), 1)
+        self.assertEqual([p["category"] for p in self.events(rid, "human_attention_required")], ["paused"])
+        self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.30)
+
+    async def test_panel_failure_at_limit_sends_only_pause(self):
+        await self._panel_failure_while_pausing(manual=False)
+
+    async def test_panel_failure_cannot_override_a_concurrent_manual_pause(self):
+        await self._panel_failure_while_pausing(manual=True)
+
     async def test_panel_retry_does_not_reuse_failures_from_a_previous_limit_pause(self):
         rid = self._limited_run(1, mode="panel")
         failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)

@@ -2853,12 +2853,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             else:
                 rfc_path = Path(run["rfc_path"])
             if not rfc_path.exists():
-                summary = f"RFC file missing: {rfc_path}"
-                self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-                await self._emit_attention(
-                    run_id, "failed", "error", "RFC file missing", summary, "Restore the RFC file and rerun.",
+                return await self._fail_run(
+                    run_id, f"RFC file missing: {rfc_path}", title="RFC file missing",
+                    action_hint="Restore the RFC file and rerun.",
                 )
-                return RunStatus.FAILED
             rfc_text = rfc_path.read_text(encoding="utf-8")
             if run["plan_path"] and not Path(run["plan_path"]).is_file():
                 raise ValueError(f"Plan file missing or not a file: {run['plan_path']}")
@@ -2980,9 +2978,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                     "dev_branch": dev_branch,
                                 },
                             )
-                            return await self._fail_milestone(
-                                run_id, milestone.id,
-                                f"{chain_err}. Workspace preserved; use return_handoff_run or start a new run.",
+                            return await self._fail_run(
+                                run_id, f"{chain_err}. Workspace preserved; use return_handoff_run or start a new run.",
+                                milestone_id=milestone.id,
                                 title="Milestone delivery chain broken",
                                 action_hint="Run return_handoff_run to hand off the preserved branch, or start a new run.",
                             )
@@ -3011,8 +3009,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         summary = milestone_failure_summary(
                             self.store.get_events(run_id, limit=-1), milestone.id,
                         )
-                        return await self._fail_milestone(
-                            run_id, milestone.id, summary, title="Milestone failed",
+                        return await self._fail_run(
+                            run_id, summary, title="Milestone failed", milestone_id=milestone.id,
                             action_hint="Inspect the milestone and its tasks in Studio.",
                         )
 
@@ -3074,25 +3072,21 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             self.store.log_event(run_id, "run_exception", message=str(exc))
             if self.store.list_open_decisions(run_id):
                 return RunStatus(current["status"])  # a failed run takes no answer, and an open question no retry
-            summary = f"Unhandled error: {exc}"
-            self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-            current = self.store.get_run(run_id)
-            if current and current["status"] == RunStatus.PAUSED and self.store.is_stop_requested(run_id):
-                return RunStatus.PAUSED
-            await self._emit_attention(
-                run_id, "failed", "error", "Run failed", summary, "Inspect the run events in Studio.",
+            return await self._fail_run(
+                run_id, f"Unhandled error: {exc}", title="Run failed", action_hint="Inspect the run events in Studio.",
             )
-            return RunStatus.FAILED
 
-    async def _fail_milestone(
-        self, run_id: str, milestone_id: str, summary: str, *, title: str, action_hint: str,
+    async def _fail_run(
+        self, run_id: str, summary: str, *, title: str, action_hint: str, milestone_id: str | None = None,
     ) -> RunStatus:
-        self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-        status = RunStatus(self.store.get_run(run_id)["status"])
+        self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary, preserve_pause=True)
+        current = self.store.get_run(run_id)
+        status = RunStatus(current["status"])
         if status != RunStatus.FAILED:
-            return status  # A concurrent stop can leave the run PAUSED.
+            await self._stop_if_paused(current)
+            return status
         try:
-            if is_git_repository(self.repo_path):
+            if milestone_id is not None and is_git_repository(self.repo_path):
                 handoff.prepare_takeover_worktree(self.store, self.repo_path, self.cfg, run_id, actor="engine")
         except (GitError, OSError, handoff.HandoffConflictError) as exc:
             self.store.log_event(
@@ -3475,10 +3469,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
                 return None
 
-        summary = f"Planning failed: {last_err}"
-        self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-        await self._emit_attention(
-            run_id, "failed", "error", "Planning failed", summary, "Inspect the planner output and the RFC.",
+        await self._fail_run(
+            run_id, f"Planning failed: {last_err}", title="Planning failed",
+            action_hint="Inspect the planner output and the RFC.",
         )
         return None
 
@@ -3622,9 +3615,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                             payload={"task_ids": list(selected), "remaining_task_ids": remaining},
                         )
                         self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
-                        await self._fail_milestone(
-                            run_id, milestone.id,
-                            f"Milestone {milestone.id}: tasks still failed: {', '.join(remaining)}",
+                        await self._fail_run(
+                            run_id, f"Milestone {milestone.id}: tasks still failed: {', '.join(remaining)}",
+                            milestone_id=milestone.id,
                             title="Failed tasks remain", action_hint="Retry the remaining failed tasks in Studio.",
                         )
                         return False
@@ -3637,8 +3630,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     )
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                     summary = f"Milestone {milestone.id}: {message}"
-                    await self._fail_milestone(
-                        run_id, milestone.id, summary, title="Milestone DAG deadlock",
+                    await self._fail_run(
+                        run_id, summary, title="Milestone DAG deadlock", milestone_id=milestone.id,
                         action_hint="Inspect task dependencies in the plan.",
                     )
                     return False

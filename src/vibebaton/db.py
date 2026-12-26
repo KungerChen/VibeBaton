@@ -2862,6 +2862,8 @@ class StateStore:
         summary: str | None = None,
         human_prompt: str | None = None,
         plan_path: str | None = None,
+        *,
+        preserve_pause: bool = False,
     ) -> None:
         now = time.time()
         finished_at = now if status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.SUPERSEDED) else None
@@ -2881,7 +2883,7 @@ class StateStore:
                 if not conn.in_transaction:
                     conn.execute("BEGIN IMMEDIATE")
                 if (conn.execute("SELECT 1 FROM runs WHERE id=? AND status='PAUSED'", (run_id,)).fetchone()
-                        and self._phase_state(conn, run_id).get("limit_pause")):
+                        and (preserve_pause or self._phase_state(conn, run_id).get("limit_pause"))):
                     return
             if status == RunStatus.RUNNING:
                 current = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
