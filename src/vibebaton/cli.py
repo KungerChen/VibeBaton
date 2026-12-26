@@ -30,7 +30,7 @@ from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import (
-    ActiveRunError, RunTerminalError, StateStore,
+    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore,
     _RunRequest, _validate_policy_version, resolve_plan_file,
 )
 from .engine import OrchestrationEngine, record_model_upgrades
@@ -579,7 +579,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
             observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
         )
-    except ValueError as exc:
+    except (DecisionConflictError, RunTerminalError, ActiveRunError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
     if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
