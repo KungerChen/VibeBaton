@@ -621,3 +621,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-070100-audit-ui-compat | 2026-12-26 | 在隔离审查分支核对已批准的主线组件升级 | [LOG.md](LOG.md#20261226-070100-audit-ui-compat) | 86ee62cf + 05f3d6cf，进行中
 20261226-071455-audit-integration | 2026-12-26 | 合并新版界面后的独立回归、归档撤销和暂停计时 | [LOG.md](LOG.md#20261226-071455-audit-integration) | f0b5a64a / c910934e / eb0ed3ea，已自测，待用户验收
 20261226-071507-audit-drafts-signals | 2026-12-26 | 保留待存蓝图、隔离战报操作和服务额度诊断 | [LOG.md](LOG.md#20261226-071507-audit-drafts-signals) | 082b8527，已自测，待用户验收
+20261226-072742-audit-visible-archive | 2026-12-26 | 隔离归档操作、撤销停止确认、核对复审和命令状态 | [LOG.md](LOG.md#20261226-072742-audit-visible-archive) | 8992f797，已自测，待用户验收
+20261226-072802-audit-resize-copy | 2026-12-26 | 修复发送过程中切换布局的漏发与重复发送、纠正复制反馈 | [LOG.md](LOG.md#20261226-072802-audit-resize-copy) | 98a951bd / 4d1a46a8，已自测，待用户验收

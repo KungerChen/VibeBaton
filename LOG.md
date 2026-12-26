@@ -8237,3 +8237,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - d09a65ef、2bb1bf0f 按项目、运行和当前版本约束战报加载、切换语言与复制回执。缺少剪贴板时显示原文，取消旧加载后不再卡住。timeline/report-interactions、report-locale、report-copy、report-lang-races、report-race-tests 记录前后对照，末轮 265 项通过。82c93930 修复配对链接复制失败仍显示成功及上一条延迟回执污染新条目。28-clipboard-red 和 late-red 各失败 1 项，green 10 项通过，共享准备逻辑后 shared 81 项通过。使用模拟接口，不涉及实际配对。
 - 402fba59、082b8527 让按量 HTTP 和 CLI 仅使用服务诊断识别额度与恢复时间。复现普通输出、用量数值误触发限额或误切备用。WSL2 回执分别从 7f5ef5f1a893-b25f02a618b0 到 e7adc63ae3a4-d5f41a5d812d（14 通过），从 b236892b20dc-ed119dcb9490 到 9ba2c6942a4e-510f4421d1eb（18 通过）。scheduler/http_panel_false_quota_after、http_metered_signal_matrix、cli_secondary_* 使用本地合成输入与假进程，4,374 个旧策略对照一致。
 - 082b8527 上 29-cli 五模块 113 项通过，29-ui 六文件 144 项通过，29-ts 和 29-build 通过。29-size 对照 05f3d6cf，首包 gzip 503,792 字节，生产 +452、测试 +1,685，合计 +2,137 行，仍超预算。后续继续核对复用空间和相关问题。已自测，待用户验收，未推送或部署。
+
+## 20261226-072742-audit-visible-archive
+
+- 2026-12-26 07:27 UTC。codex/audit-1226-ui 持续查错。证据根目录 D:\Projects\VibeBaton-audit-evidence-1226。回退可按下列本地提交逐项处理，未变更用户工作区、生产实例和账户。
+- 8b3b7fbc 比较已采纳的运行快照，明确的 archived_at=null 优先于历史行，只有缺字段时回退。移动页归档后撤掉继续、重试、验收和确认，禁用决策，仍可读资料。timeline/archive-state-tests-red.log 10 项失败，archive-state-final-green.log 326 项通过。archive-store-* 核对真实临时库延迟快照与重复归档。browser/mob-30-red 复现时间线已归档却仍可点击恢复。mob-30-zh 和 mob-30-en-phone 各验证 375 像素两轮归档/撤销与刷新。mob-30-en 首次使用 640 像素，项目移动上限为 639，该次为桌面布局，未计入移动验证。30-web-arch-d096eae0.txt 通过 290 项。
+- 49572f66 让归档、换运行或切工作区后清掉停止确认，禁止继续提交。timeline/archive-stop-tests-red.log 4 项失败，green 224 通过。browser/stop-30-red 和 stop-30-red-640 显示归档后继续保留旧确认，撤销后仍在。stop-31-zh 和 stop-31-en 在 1,280 和 640 像素点击或触摸，归档后停止入口数为 0，撤销后须重新打开确认，临时运行保持暂停。仅使用测试桩模拟启动。
+- 85fbfcbe、8992f797 按工作区路径、代次与运行划分归档请求，复用 isShownRun，允许其他运行归档且防止切回来重复提交。旧操作的成功仍刷新待办，迟到消息不会出现在其他运行。timeline/archive-late-tests-red.log 4 项失败，final-green 242 项通过。
+- 4f497f88 修正按量 CLI 退出码零但有明确服务错误的分类。后续合成对照发现旧版误采纳普通输出和过早 stderr 的 6 个例子，321cc878 拆开使用信号来源，保留原有 stderr 尾部范围和明确服务错误。scheduler/cli_auth_*.py 合成输入对照，无外部调用。d096eae0 共用会审准备，87 个用例 ID 保留，另断言失败后累计耗时。首个 30-cli 错列不存在的 test_cli_runner 模块，未启动测试。更正为实际的 test_cli_runner_stream_json 和 test_unattended_dispatch，30-cli-selected-d096eae0.txt 记录 WSL2 96 通过。31-cli-321cc878.txt 三模块 57 通过。已自测，待用户验收。
+
+## 20261226-072802-audit-resize-copy
+
+- 2026-12-26 07:28 UTC。codex/audit-1226-ui。证据位置同 20261226-072742-audit-visible-archive。按下列本地提交可分别回退。
+- 98a951bd 让接手目录、分支名、验收战报和命令只展示相应内容最后一次复制的结果。失败时提示手动复制，旧报告的成功回执不能影响新报告。31-copy-red.txt 确认 3 项失败，首轮 31-copy-green.txt 通过 198 项，但遗漏暂存命令的旧调用，另有 2 项报错。改正并加缺少剪贴板断言后 31-copy-green2.txt 通过 215 项，31-copy-ts.txt 通过。临时浏览器夹具初次 esbuild 缺少 virtual:glossary-index，改用项目原 Vite 插件生成数据。browser/copy-30-zh-a、copy-30-en-a、copy-31a、copy-31-en 在 Chrome 实操示例战报、示例链接、接手路径与分支，核对拒绝、缺失、切换对象和延迟成功。未读写系统剪贴板或真实设备。
+- 4d1a46a8 保留从蓝图提交到回复写完期间的同一编辑器，切移动页时隐藏且停用桌面交互，推迟隐藏时的模型、推荐刷新。drafts/resizeDuplicate 和 pending* 的模拟覆盖双提交、语言、设置、历史和空闲对照。浏览器 resize-chat-30-wait、30-early 在请求到服务端前缩小，输入先清空却未发出聊天。30-sent-wait、30-sent-early 等请求发出后缩小，已发内容回填。resize-chat-32-slow 刻意延迟首个草稿保存 1.35 秒，另外五组 32-early、32-sent-early、32-sent-wait、32-next-early、32-next-wait 均走相同的 1280→470→1280 路径。六组均检查恰好一条聊天请求、两条会话消息、移动页焦点与刷新，四组已发内容保持空白，另两组完整保留补写的 35 字符。仅临时服务和模拟模型，发车数为 0。
+- 集成至 8992f797，32-ui-archive-resize 共 7 文件 412 项通过，32-build-archive-resize、32-typecheck-8992f797、相对 05f3d6cf 的 git diff --check 通过。32-size-8992f797 为首包 gzip 504,282 字节，生产 +524、测试 +1,974，净增 +2,498 行，零增长预算未通过。旧工作区归档迟到消息和已过期操作只在组件中测过，草稿提示出现后点建议、重试时消失的问题继续查。已自测，待用户验收，未合入主线、推送或部署。
