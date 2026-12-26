@@ -99,10 +99,13 @@ class CLIAuthClassificationTests(unittest.IsolatedAsyncioTestCase):
         result = await self._run_cli(stdout="Review complete", stderr="Not logged in", exit_code=0)
         self.assertEqual((result.status, result.exit_code), ("ok", 0))
 
-    async def test_structured_error_with_zero_exit_stays_error(self) -> None:
-        stdout = json.dumps({"status": "ERROR", "error": "Not logged in"})
-        result = await self._run_cli(stdout=stdout, exit_code=0)
-        self.assertEqual((result.status, result.exit_code), ("error", 0))
+    async def test_structured_error_with_zero_exit_classifies_auth_failure(self) -> None:
+        auth_stdout = json.dumps({"status": "ERROR", "error": "Not logged in"})
+        result = await self._run_cli(stdout=auth_stdout, exit_code=0)
+        self.assertEqual((result.status, result.exit_code), ("auth_failed", 0))
+        plain_stdout = json.dumps({"status": "ERROR", "error": "Review failed"})
+        plain_result = await self._run_cli(stdout=plain_stdout, exit_code=0)
+        self.assertEqual((plain_result.status, plain_result.exit_code), ("error", 0))
 
     async def test_metered_login_does_not_rescan_displayed_error_metadata(self) -> None:
         stdout = json.dumps({"status": "ERROR", "error": {"message": "Bad request", "request_id": "req-401"}})

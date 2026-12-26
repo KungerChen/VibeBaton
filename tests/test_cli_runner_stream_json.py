@@ -131,17 +131,45 @@ class StreamJsonRateLimitTests(unittest.IsolatedAsyncioTestCase):
                 "result": "429 rate_limit_error: Please try again in 15 seconds",
             },
         )
+        billing_stdout = _jsonl(
+            {"type": "system", "subtype": "init"},
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "result": "Credit balance is too low (insufficient_quota)",
+            },
+        )
         auth_stdout = _jsonl(
             {"type": "system", "subtype": "init"},
             {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Error: 401 Unauthorized"},
         )
-        for meter_cli, exit_code in ((False, 1), (True, 0)):
+        for meter_cli, exit_code in ((False, 1), (False, 0), (True, 0)):
             with self.subTest(meter_cli=meter_cli, exit_code=exit_code):
                 limited = await self._run(limited_stdout, exit_code=exit_code, meter_cli=meter_cli)
                 self.assertEqual(limited.status, "rate_limited")
                 self.assertEqual(limited.retry_after_sec, 15.0)
+                billing = await self._run(billing_stdout, exit_code=exit_code, meter_cli=meter_cli)
+                self.assertEqual((billing.status, billing.quota_kind), ("rate_limited", "billing_exhausted"))
                 auth_failed = await self._run(auth_stdout, exit_code=exit_code, meter_cli=meter_cli)
                 self.assertEqual(auth_failed.status, "auth_failed")
+
+    async def test_successful_stream_reply_with_error_keywords_stays_ok(self) -> None:
+        stdout = _jsonl(
+            {"type": "system", "subtype": "init"},
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "Explained HTTP 429 rate_limit_error, insufficient_quota, credit balance, and 401 Unauthorized.",
+            },
+        )
+        for meter_cli in (False, True):
+            with self.subTest(meter_cli=meter_cli):
+                res = await self._run(stdout, exit_code=0, meter_cli=meter_cli)
+                self.assertEqual(res.status, "ok")
+                self.assertEqual(res.quota_kind, "")
+                self.assertIsNone(res.retry_after_sec)
 
     async def test_metered_auth_uses_only_failed_service_diagnostics(self) -> None:
         auth = "401 Unauthorized"

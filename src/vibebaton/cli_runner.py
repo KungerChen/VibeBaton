@@ -1014,7 +1014,7 @@ async def run_provider_cli(
     reliable_reset = False
     plain = ""
     auth_text = None
-    classify_failure = exit_code != 0 or ((review_startup or meter_cli) and bool(parsed.error))
+    classify_failure = exit_code != 0 or bool(parsed.error)
     if timed_out:
         status = "timeout"
     elif stalled:
