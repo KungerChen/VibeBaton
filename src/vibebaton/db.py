@@ -3459,6 +3459,18 @@ class StateStore:
                 "UPDATE events SET kind = 'failure_retry_interrupted', message = ?, payload_json = ? WHERE id = ?",
                 (reason, json.dumps({**payload, "reason": reason}, ensure_ascii=False), retry["id"]),
             )
+            paired_resume = conn.execute(
+                "SELECT id, kind, payload_json FROM events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT 1",
+                (run_id, retry["id"]),
+            ).fetchone()
+            if paired_resume is not None and paired_resume["kind"] == "run_resumed":
+                resume_payload = json.loads(paired_resume["payload_json"] or "{}")
+                conn.execute(
+                    "UPDATE events SET kind = 'run_resume_interrupted', message = ?, payload_json = ? "
+                    "WHERE id = ? AND run_id = ? AND kind = 'run_resumed'",
+                    (reason, json.dumps({**resume_payload, "reason": reason}, ensure_ascii=False),
+                     paired_resume["id"], run_id),
+                )
             applied = payload.get("applied") or {}
             for key, kind in (
                 ("scope_extension_event_id", diagnosis.SCOPE_EXTENDED),
