@@ -24,6 +24,7 @@ from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
+from vibebaton.db import StateStore
 from vibebaton.evidence import gate_receipts
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
@@ -363,6 +364,43 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         self.assertEqual(_git(self.repo, "rev-parse", "main"), external)
         self.assertTrue((self.repo / "external.txt").is_file())
         self.assertFalse((self.repo / "feature.txt").exists())
+
+    def test_merged_undo_rejects_run_archived_before_write_transaction(self) -> None:
+        for idx, (path, payload) in enumerate((
+            ("/rollback", {"mode": "undo"}),
+            ("/finalize", {"action": "rollback"}),
+        ), start=1):
+            with self.subTest(path=path):
+                run_id = self.launch(key=f"archive-race-{idx}")
+                self.commit_run(run_id, f"feature-{run_id}.txt", "B\n")
+                status, approved = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+                self.assertEqual(status, 200, approved)
+                merged_head = _git(self.repo, "rev-parse", "main")
+
+                # Simulate another connection marking the run archived after the pre-check
+                # but before _rollback_lineage enters BEGIN IMMEDIATE.
+                other_store = StateStore(self.store.db_path)
+                original_check = self.server._ensure_no_local_background_approval
+                archived_once = False
+
+                def archive_before_tx(target_run_id: str) -> None:
+                    nonlocal archived_once
+                    original_check(target_run_id)
+                    if target_run_id == run_id and not archived_once:
+                        archived_once = True
+                        with other_store._connect() as conn:
+                            conn.execute("UPDATE runs SET archived_at = 1700000000.0 WHERE id = ?", (run_id,))
+                            conn.commit()
+
+                with patch.object(self.server, "_ensure_no_local_background_approval", side_effect=archive_before_tx):
+                    status, body = self._post(f"/api/runs/{run_id}{path}", payload)
+
+                self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+                self.assertIn("ARCHIVED", body.get("error", ""))
+                self.assertEqual(_git(self.repo, "rev-parse", "main"), merged_head)
+                row = self.store.get_run(run_id)
+                self.assertIsNotNone(row["archived_at"])
+                self.assertEqual(row["status"], "COMPLETED")
 
     def test_stop_and_replan_returns_failure_context(self) -> None:
         first = self.launch()

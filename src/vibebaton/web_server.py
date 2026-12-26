@@ -8446,7 +8446,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 store._ensure_no_background_approval(conn, run_id)
                 if run["status"] != RunStatus.COMPLETED.value:
                     raise _LineageError("RUN_STALE", "Only an approved run can be undone")
-                current = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+                current = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if current and current["archived_at"] is not None:
+                    raise RunTerminalError(run_id, "ARCHIVED")
                 event = conn.execute("SELECT kind, payload_json FROM events WHERE run_id = ? "
                                      "AND kind IN ('final_gate_approved', 'final_gate_rolled_back') "
                                      "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
@@ -8495,7 +8497,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     raise _LineageError("RUN_BUSY", "Run branch is checked out in a worktree")
                 with store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
+                    current = conn.execute("SELECT status, result_sha, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+                    if current and current["archived_at"] is not None:
+                        raise RunTerminalError(run_id, "ARCHIVED")
                     stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
                     owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
                     if (not current or current["status"] not in ("READY_FOR_FINAL_GATE", "PAUSED")
