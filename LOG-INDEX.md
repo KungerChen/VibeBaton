@@ -664,3 +664,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-102704-audit-stop | 2026-12-26 | 按用户要求完成在修项并停审，留存隔离分支、定向验证和待办 | [LOG.md](LOG.md#20261226-102704-audit-stop) | cedc7598，已自测，待用户验收
 20261226-111800-audit-round2-fixes-and-full-regression | 2026-12-26 | 接手第二轮多路对抗审查与修复（跨来源证据、双窗口乐观锁、跨入口/远端权限、Windows 预设大小写、前端测试夹具收口）并通过双平台全量回归 | [LOG.md](LOG.md#20261226-111800-audit-round2-fixes-and-full-regression) | 448b24a8，已自测（双全量通过），待用户验收
 20261226-114100-audit-wave4-5-fixes-and-full-regression | 2026-12-26 | 第四五波对抗审查修复（模型目录缓存自愈、MCP 图校验边界与符号链接防护、CLI 异常与 status 退出码）并通过 342 模块双平台全量回归 | [LOG.md](LOG.md#20261226-114100-audit-wave4-5-fixes-and-full-regression) | 9366c4ff，已自测（双全量通过），待用户验收
+20261226-115600-audit-wave6-responses-sse-and-full-regression | 2026-12-26 | 第六波对抗审查修复 OpenAI Responses SSE response.failed 吞错与非流式失败判定并通过 343 模块双平台全量回归 | [LOG.md](LOG.md#20261226-115600-audit-wave6-responses-sse-and-full-regression) | 8c517e7f，已自测（双全量通过），待用户验收

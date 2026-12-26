@@ -8535,3 +8535,11 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`9366c4ff`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：342 模块（338 WSL2 + 17 Windows），**5,063 passed, 0 failed, 7 skipped**（340.1s），回执 `9366c4ff9145-fb4b2300fb1f`，`report.json` SHA256 `f460f1f6899bfa0441630bcf418e5cc49b39a56622b65d34cc5706f0c593d89a`。
   - 前端全量自 `4f964457` 后无前端文件改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-115600-audit-wave6-responses-sse-and-full-regression
+
+- 2026-12-26 11:56 UTC。第六波只读对抗审查在配置/TOML 写回、`http_provider`、`cli_runner`、设置中心与工作流实验室未发现实锤缺陷，确认并修复 1 项协议级真实缺陷：
+  - `8c517e7f`：`openai_responses.py` 在 `read_responses_stream` 显式处理 `response.failed`（提取嵌套 `response.error`）与平铺 `error` 事件，抛出 `TransportError`/`ContextTooLongError`（避免吞错导致截断正文误判完成或阻塞助手自动压缩），并将 `response.incomplete` 的 `max_output_tokens` 映射为 `"length"`；同步在非流式 `read_responses_completion` 与 `parse_responses_completion_for_http` 补齐 `status == "failed"` 拒绝校验（7 模块 230 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`8c517e7f`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,073 passed, 0 failed, 7 skipped**（336.6s），回执 `8c517e7f430d-4a89ab5b98f1`，`report.json` SHA256 `f2e3ecc60b3fe58e25c2f2947dbce8011edeb6232d8ce5f25c6ed245b71e3a87`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
