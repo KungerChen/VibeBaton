@@ -1430,11 +1430,42 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.fail_run()
         self.prepare()
         head = self.commit_in_takeover()
+        draft = self.takeover_path() / "draft.txt"
+        draft.write_text("discard with this run")
         await self.engine.stop_run_for_replan(self.run_id)
         self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.SUPERSEDED.value)
         self.assertFalse(self.takeover_path().exists())
         self.assertNotIn("branch refs/heads/" + self.branches["M1"], self.git("worktree", "list", "--porcelain"))
         self.assertEqual(self.git("rev-parse", self.branches["M1"]).strip(), head)
+
+        # The same branch and path can now be in use by someone else.
+        self.git("worktree", "add", str(self.takeover_path()), self.branches["M1"])
+        draft.write_text("new checkout")
+        await self.engine.stop_run_for_replan(self.run_id)
+        self.assertTrue(draft.is_file())
+        self.assertEqual(draft.read_text(), "new checkout")
+        self.assertTrue(any(e["kind"] == "worktree_cleanup_warning" for e in self.events()))
+
+    async def test_stop_rechecks_the_takeover_branch_before_discarding_changes(self) -> None:
+        self.fail_run()
+        self.prepare()
+        wt = self.takeover_path()
+        draft = wt / "draft.txt"
+        draft.write_text("keep this")
+        remove = git_ops.remove_worktree
+
+        def switch_after_preflight(*args: Any, **kwargs: Any) -> None:
+            self.git("switch", "-c", "other-work", cwd=wt)
+            remove(*args, **kwargs)
+
+        with patch.object(git_ops, "remove_worktree", side_effect=switch_after_preflight):
+            await self.engine.stop_run_for_replan(self.run_id)
+        self.assertTrue(draft.is_file())
+        self.assertEqual(self.git("branch", "--show-current", cwd=wt).strip(), "other-work")
+        self.git("switch", "--detach", cwd=wt)
+        await self.engine.stop_run_for_replan(self.run_id)
+        self.assertEqual(draft.read_text(), "keep this")
+        self.assertEqual(sum(e["kind"] == "worktree_cleanup_warning" for e in self.events()), 2)
 
     async def test_unregistered_empty_and_occupied_directories_at_takeover_path(self) -> None:
         self.fail_run()

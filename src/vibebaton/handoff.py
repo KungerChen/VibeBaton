@@ -363,9 +363,10 @@ def _assert_clean(wt_path: Path) -> None:
         )
 
 
-def _registered_takeovers(
-    store: StateStore, repo: Path, cfg: BatonConfig, run_id: str,
-) -> list[tuple[Path, str | None, list[str]]]:
+def _removable_takeovers(
+    store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, *, refuse_dirty: bool = True,
+) -> list[tuple[Path, str | None]]:
+    """Preflight all checkouts and return the branches Git must still find when removing them."""
     run = _read_run(store, run_id)
     if run is None:
         return []
@@ -377,6 +378,7 @@ def _registered_takeovers(
     worktrees = _linked_worktrees(repo)
     events = store.get_events(run["id"], limit=-1)
     has_own_prepare = any(ev["kind"] == "handoff_worktree_prepared" for ev in events)
+    stopped = run["status"] == RunStatus.SUPERSEDED
     takeovers = []
     for milestone in milestones:
         path, fields, git_dir = _locate_takeover(repo, cfg, run["id"], milestone, events, worktrees)
@@ -396,7 +398,17 @@ def _registered_takeovers(
                 ).fetchone()
             if other_prepared is not None:
                 continue
-        takeovers.append((path, milestone["branch_name"], fields))
+        # Repeating a stop may find a new checkout at the old path, even on the same branch.
+        if stopped and git_dir and owner is None:
+            raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Cannot verify ownership of takeover '{path}'.")
+        if refuse_dirty and path.is_dir():
+            _assert_clean(path)
+        branch = milestone["branch_name"] if refuse_dirty or stopped else None
+        if (refuse_dirty or stopped) and (not branch or f"branch refs/heads/{branch}" not in fields):
+            raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Takeover worktree is not on branch {branch!r}.")
+        if _is_locked(fields):
+            raise git_ops.GitError(f"Worktree '{path}' is locked")
+        takeovers.append((path, branch))
     return takeovers
 
 
@@ -458,22 +470,6 @@ def release_takeover(repo: Path, wt_path: Path) -> None:
     (git_dir / _OWNER_MARKER).replace(git_dir / _RELEASED_MARKER)
 
 
-def _removable_takeovers(
-    store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, *, refuse_dirty: bool = True,
-) -> list[tuple[Path, str | None]]:
-    takeovers = _registered_takeovers(store, repo, cfg, run_id)
-    # Preflight the entire set before removing a checkout or pruning a registration.
-    for wt_path, branch_name, fields in takeovers:
-        exists = wt_path.is_dir()
-        if refuse_dirty and exists:
-            _assert_clean(wt_path)
-        if refuse_dirty and (not branch_name or f"branch refs/heads/{branch_name}" not in fields):
-            raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Takeover worktree is not on branch {branch_name!r}.")
-        if _is_locked(fields):
-            raise git_ops.GitError(f"Worktree '{wt_path}' is locked")
-    return [(path, branch_name) for path, branch_name, _ in takeovers]
-
-
 def cleanup_takeover_worktrees(
     store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, *, refuse_dirty: bool = True,
 ) -> None:
@@ -482,11 +478,12 @@ def cleanup_takeover_worktrees(
         if refuse_dirty and wt_path.is_dir():
             _assert_clean(wt_path)
         try:
-            preset_kwargs = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
+            options: dict[str, Any] = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
+            if branch_name and not refuse_dirty:
+                options["force"] = True  # Stop may discard changes only on the verified milestone branch.
             git_ops.remove_worktree(
-                repo, wt_path, branch_name=None, expected_branch=branch_name if refuse_dirty else None,
-                allow_detached=not refuse_dirty, discard_untracked_artifacts=refuse_dirty,
-                **preset_kwargs,
+                repo, wt_path, branch_name=None, expected_branch=branch_name,
+                allow_detached=branch_name is None, discard_untracked_artifacts=refuse_dirty, **options,
             )
         except git_ops.WorktreeDirtyError as exc:
             _assert_clean(wt_path)
@@ -494,6 +491,6 @@ def cleanup_takeover_worktrees(
                 "WORKTREE_DIRTY", "Git refused to remove a modified takeover worktree.", {"dirty_files": []},
             ) from exc
         except git_ops.GitError as exc:
-            if refuse_dirty and "is not on expected branch" in str(exc):
+            if branch_name and "is not on expected branch" in str(exc):
                 raise HandoffConflictError("INVALID_HANDOFF_BASE", str(exc)) from exc
             raise
