@@ -582,6 +582,39 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
         done = await self.finish()
         self.assertFalse(done.unresolved)
 
+    async def test_retry_after_git_integrated_a_repair_but_before_its_ledger_write(self):
+        for prior, action in (("initial", "retry"), ("retry", "handoff"), ("handoff", "retry"), ("initial", "drift")):
+            with self.subTest(prior=prior, action=action):
+                loop = self.milestone()
+                if prior == "handoff":
+                    hand_back(loop.case, loop.git, FILE, "bad owner edit\n")  # gate repair in the -h checkout
+                else:
+                    if prior == "retry":
+                        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                        fail_and_retry(self.store)
+                    loop.case.cli.side_effect = lambda *a, **kw: (
+                        loop.respond if not loop.calls else loop.pass_remaining)(*a, **kw)
+                with patch.object(self.store, "finish_internal_merge", side_effect=Crash()), self.assertRaises(Crash):
+                    await loop.execute()
+                original = loop.git("rev-parse", "ms")
+                calls, gates = len(loop.calls), len(loop.case.events("gate_receipt"))
+                self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                self.go_on(action != "retry")
+                if action == "drift":
+                    commit_on_milestone(loop.case, loop.git, FILE, "not handed back\n")
+                    await self.finish(False)
+                    self.assertFalse(loop.case.events("milestone_fix_applied"))
+                    self.assertEqual((len(loop.calls), loop.git("show", "ms:" + FILE)), (calls, "not handed back"))
+                    continue
+                head = loop.git("rev-parse", "ms")
+                done = await self.finish()
+                self.assertEqual(loop.calls[calls:], ["review"])
+                self.assertEqual(len(loop.case.events("gate_receipt")), gates + 2)
+                self.assertEqual([e["commit_sha"] for e in loop.case.events("milestone_fix_applied")], [original])
+                self.assertEqual(done.candidate.candidate_sha, head)
+                self.assertEqual((done.repairs_used, loop.case.engine._milestone_limit(done)), (0, 1))
+                self.assertFalse(done.unresolved)
+
     async def test_pause_integrates_a_finished_repair_and_stops_before_its_gates(self):
         for initial in ("broken", "bad"):
             with self.subTest(initial=initial):

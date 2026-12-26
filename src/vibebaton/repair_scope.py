@@ -607,11 +607,12 @@ def prepare_merge(state: NodeState, facts: ProgressFacts, intent: MergeIntent) -
 
 
 def require_completion(state: NodeState, facts: ProgressFacts, *, intent: MergeIntent,
-                       result_sha: str, target_sha: str, target_tree: str) -> None:
-    """result_sha must come from the recorded merge, independently of the current target ref."""
+                       result_sha: str, target_sha: str, target_tree: str, handoff_sha: str | None = None) -> None:
+    """A verified hand-back can follow an internal integration. Delivery still requires the exact result."""
     require_progress(state, intent.path, facts)
+    handed_back = intent.path == MergePath.INTERNAL and bool(handoff_sha) and target_sha == handoff_sha
     if (state.merge_intent != intent or state.candidate != intent.candidate or not result_sha
-            or result_sha != target_sha or target_tree != intent.expected_tree):
+            or (result_sha != target_sha and not handed_back) or target_tree != intent.expected_tree):
         raise SchemaValidationError("Merge result does not match intent")
 
 

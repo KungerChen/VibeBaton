@@ -716,13 +716,14 @@ class ReviewMixin:
         return not claimed or finished
 
     async def _recover_milestone_merge(
-        self, state: _engine.rr.NodeState, spec: _engine.MilestoneSpec, workdir: Path, source: str, branch: str, dev: str,
+        self, state: _engine.rr.NodeState, spec: _engine.MilestoneSpec, branch: str, dev: str,
     ) -> _engine.rr.NodeState | tuple[_engine.rr.Candidate, tuple[_engine.rr.RepairAttempt, ...], str, bool] | None:
         """Return the reconciled state, a verified heal to resume outside the lock, or None after delivery."""
         node = state.node
         rid = node.run_id
         intent = state.merge_intent
         events = self.store.get_events(rid, limit=-1)
+        workdir, source = self._milestone_checkout(rid, spec.id, state.cycle, events)
         ids = tuple(d["deferral_id"] for d in self.store.open_scope_deferrals(rid, spec.id))
         item = _engine.rr.registered_dispatch(state)
         applied = None
@@ -759,7 +760,8 @@ class ReviewMixin:
                 raise _engine.RepairStopped("changed_internal_receipt")
         self._check_repair_control(rid)
         _engine.git_ops.check_candidate_ref(self.repo_path, intent.candidate)
-        if not (proof := _engine.git_ops.read_merge_facts(self.repo_path, intent)):
+        proof, _ = self.store.read_recorded_merge(self.repo_path, intent)
+        if not proof:
             if not workdir.exists():
                 _engine.git_ops.restore_candidate_checkout(self.repo_path, workdir, source, intent.candidate, self.cfg.worktree)
             proof = _engine.git_ops.merge_branch_into(workdir, source, branch, f"fix({spec.id}): integrate repair",
@@ -816,8 +818,8 @@ class ReviewMixin:
             facts = _engine.rr.ProgressFacts(intent.candidate, (), None, (), ids, intent.candidate if scoped else None)
             state = self.store.finish_internal_merge(state, integrated, scoped=scoped, facts=facts,
                                                      preview=_engine.rr.prepare_merge(preview, facts, intent))
-        if not scoped:
-            return state
+        if not scoped or state.cycle != _engine.rr.node_cycle(events, node):
+            return self._settle_retried_repair(state) if scoped else state
         if applied:
             subsequent = [e for e in events if e["id"] > last["id"] and e["milestone_id"] == spec.id and not e["task_id"]]
             dispatches = [_engine.evidence._payload(e) for e in subsequent if e["kind"] == "role_invoked"]
@@ -926,7 +928,7 @@ class ReviewMixin:
             state = self._settle_retried_repair(self._drop_lost_merge(state, cycle))
             if state.merge_intent or _engine.rr.registered_dispatch(state):
                 async with self._merge_lock:
-                    restored = await self._recover_milestone_merge(state, spec, workdir, source, branch, dev)
+                    restored = await self._recover_milestone_merge(state, spec, branch, dev)
                 if restored is None:
                     return True
                 if isinstance(restored, tuple) and not state.rounds[-1].issue_ids:

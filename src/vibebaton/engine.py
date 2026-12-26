@@ -5193,6 +5193,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 extra={"decision_kind": "milestone_amendment"},
             )
 
+    def _milestone_checkout(self, run_id: str, mid: str, cycle: int, events: list[dict]) -> tuple[Path, str]:
+        """An interrupted merge still belongs to the checkout of the cycle that recorded it."""
+        suffix = ""
+        if cycle and self.store.repair_contract(run_id) == Contract.V1:
+            event = next((e for e in events if e["id"] == cycle), None)
+            if not event or not rr.RetryScope.from_event(event).retries(NodeKey(run_id, "milestone", mid)):
+                raise RepairStopped("unknown_milestone_cycle")
+            suffix = ("-h" if evidence._payload(event).get("mode") == "handoff" else "-r") + str(cycle)
+        name = mid.lower() + suffix
+        return self._worktree_root() / run_id[-6:] / ("_ms_" + name), f"baton/{run_id[-6:]}/ms-{name}"
+
     async def _run_milestone_gate_and_review(
         self,
         *,
@@ -5210,7 +5221,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         latest_retry: dict[str, Any] = {}
         latest_retry_id = 0
         scope_fix_started = scope_fix_finished = False
-        for event in self.store.get_events(run_id, limit=-1):
+        events = self.store.get_events(run_id, limit=-1)
+        for event in events:
             kind = event["kind"]
             if kind == "failure_retried" and milestone.id in (json.loads(event["payload_json"]).get("milestone_ids") or []):
                 # An explicit retry of this milestone starts a fresh budget. Reopening it so selected
@@ -5290,13 +5302,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     pending_fix_feedback = self._milestone_review_feedback(existing_rev, rfc_text)
                     amendment_remediation |= kind == VerdictKind.PLAN_AMENDMENT
 
-        # An explicit retry, like a handoff, owns a new checkout. A scheduling-only
-        # reopening of the parent does not change the milestone's cycle.
-        suffix = ""
-        if latest_retry_id and self.store.repair_contract(run_id) == Contract.V1:
-            suffix = ("-h" if returned_by_owner else "-r") + str(latest_retry_id)
-        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}" + suffix
-        review_wt = self._worktree_root() / run_id[-6:] / (f"_ms_{milestone.id.lower()}" + suffix)
+        review_wt, fix_branch = self._milestone_checkout(run_id, milestone.id, latest_retry_id, events)
         while True:
             if await self._stop_if_paused(self.store.get_run(run_id)):
                 return False

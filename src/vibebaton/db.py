@@ -3611,6 +3611,29 @@ class StateStore:
             self._require_review_call(conn, state, mid)
         return mid
 
+    def read_recorded_merge(self, repo: Path, intent: MergeIntent, conn: sqlite3.Connection | None = None):
+        """A later hand-back may advance an integrated repair. Verify it again in the completion transaction."""
+        from . import git_ops
+
+        handoff_sha = None
+        if intent.path == MergePath.INTERNAL:
+            node = intent.candidate.node
+            with (nullcontext(conn) if conn is not None else self._connect()) as db:
+                last = db.execute(
+                    "SELECT kind, payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+                    "AND kind IN ('merge_intent', 'manual_handoff_returned') AND id>? ORDER BY id DESC LIMIT 1",
+                    (node.run_id, node.target_id, intent.candidate.cycle)).fetchone()
+                if last and last["kind"] == "manual_handoff_returned":
+                    handoff = json.loads(last["payload_json"])
+                    if (intent.target_ref != "refs/heads/" + handoff["branch_name"]
+                            or not self._cycle_superseded(db, intent.candidate)):
+                        raise SchemaValidationError("Unexpected handoff after integration")
+                    handoff_sha = handoff["handoff_sha"]
+        proof = git_ops.read_merge_facts(repo, intent, allow_descendant=bool(handoff_sha))
+        if handoff_sha and (not proof or proof.target_sha != handoff_sha):
+            raise SchemaValidationError("Handed-back milestone branch moved")
+        return proof, handoff_sha
+
     def _verify_merge_result(self, conn: sqlite3.Connection, state: NodeState, facts: ProgressFacts,
                              mid: str, expected_sha: str | None = None) -> str:
         from . import git_ops
@@ -3621,13 +3644,13 @@ class StateStore:
         rid = state.node.run_id
         self._require_merge_destination(conn, rid, mid, intent)
         repo = Path(self._find_run_row(conn, rid)["repo_path"])
-        proof = git_ops.read_merge_facts(repo, intent)
+        proof, handoff_sha = self.read_recorded_merge(repo, intent, conn)
         source_sha = proof.result_sha if proof and intent.path == MergePath.INTERNAL else intent.source_sha
         if (not proof or (expected_sha is not None and proof.result_sha != expected_sha)
                 or git_ops.resolve_ref_sha(repo, intent.source_ref) != source_sha):
             raise SchemaValidationError("Missing or mismatched merge receipt")
         require_completion(state, facts, intent=intent, result_sha=proof.result_sha,
-                           target_sha=proof.target_sha, target_tree=proof.target_tree)
+                           target_sha=proof.target_sha, target_tree=proof.target_tree, handoff_sha=handoff_sha)
         return proof.result_sha
 
     def finish_internal_merge(self, active: NodeState, integrated: Candidate, *, scoped: bool,
