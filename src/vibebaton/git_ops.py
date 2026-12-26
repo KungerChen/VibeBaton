@@ -1027,17 +1027,20 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
             paths=rm_paths,
             check=False,
         )
-        dst = wt_root / rel
-        if os.path.lexists(dst):
-            _safe_remove_entry(dst)
-        # Re-establish safe parent dirs if a component was replaced with a symlink or file.
+        # Re-establish safe parent dirs before touching dst so we never traverse a symlink/junction.
         cur = wt_root
         for part in rel.split("/")[:-1]:
             cur = cur / part
-            if os.path.lexists(cur) and (_is_link_or_reparse(cur) or not cur.is_dir()):
+            if not os.path.lexists(cur):
+                break
+            if _is_link_or_reparse(cur) or not cur.is_dir():
                 _safe_remove_entry(cur)
+                break
         if _ensure_real_parent_dirs(wt_root, rel, created_dirs) is None:
             continue
+        dst = wt_root / rel
+        if os.path.lexists(dst):
+            _safe_remove_entry(dst)
         dst.write_bytes(blob.read_bytes())
         restored.append(rel)
     if restored:
