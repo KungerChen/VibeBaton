@@ -638,3 +638,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-085004-audit-report-evidence | 2026-12-26 | 验收后重读战报与证据，移动端读取失败可以单独重试 | [LOG.md](LOG.md#20261226-085004-audit-report-evidence) | 3aa7b9eb / ba712c40 / fd44682b，已自测，待用户验收
 20261226-085011-audit-draft-reset | 2026-12-26 | 返修正文与自动带入分开保存，重置期间切换屏幕保留操作结果 | [LOG.md](LOG.md#20261226-085011-audit-draft-reset) | 9e055c8c / 57625722 / 69dc0126 / b8294955，已自测，待用户验收
 20261226-085035-audit-archive-protection | 2026-12-26 | 归档后禁改节点模型与样本标记，清除未完成的恢复意图 | [LOG.md](LOG.md#20261226-085035-audit-archive-protection) | 882661e0 / 3759b5f1 / c5b1ecb5，已自测，待用户验收
+20261226-090014-audit-session-carry | 2026-12-26 | 重开对话允许带入同一草稿，切屏恢复后保留手动改写 | [LOG.md](LOG.md#20261226-090014-audit-session-carry) | c4a79806 / 2268b110，已自测，待用户验收
+20261226-090018-audit-db-open | 2026-12-26 | 通过第二轮双平台独立回归，修正命令开库等待后误答后来的问题 | [LOG.md](LOG.md#20261226-090018-audit-db-open) | 38ae45e5，已自测，待用户验收
