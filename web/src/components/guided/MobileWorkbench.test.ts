@@ -282,6 +282,49 @@ describe('MobileWorkbench decisions', () => {
     const list = query('data-field').find((el) => el.getAttribute('data-field') === 'mobile-events')!;
     expect(collectElements(list, (el) => el.tagName === 'LI').map((el) => el.textContent)).toEqual(['门禁回执 · 通过']);
   });
+
+  test('clock ticks reuse memoized live output tail and recent events until inputs change', async () => {
+    const client = localClient();
+    const lines = Array.from({ length: 65 }, (_, idx) => `log-line-${idx + 1}`).join('\n');
+    vi.mocked(client.getRunLiveOutput).mockResolvedValue({
+      call: { id: 7, artifact_key: 'k', role: 'executor', model: 'm', task_id: 'T1', milestone_id: 'M1', started_at: 1 },
+      running: false, available: true, offset: lines.length, text: lines, eof: true, reset: false, capped: false,
+    });
+    let eventKindReads = 0;
+    const snapshot = {
+      ...makeSnapshot('RUNNING'),
+      events: [{
+        id: 1,
+        get kind() { eventKindReads += 1; return 'gate_receipt'; },
+        message: '',
+        payload_json: '{"passed":true,"exit_code":0}',
+      }],
+    } as LiveRunSnapshot;
+
+    const { query, render } = await renderMobile(client, { snapshot, locale: 'zh', liveNowSec: 1_800_000_000 });
+    const output = () => query('data-field').find((el) => el.getAttribute('data-field') === 'mobile-live-output')!.textContent;
+    const events = () => collectElements(
+      query('data-field').find((el) => el.getAttribute('data-field') === 'mobile-events')!,
+      (el) => el.tagName === 'LI',
+    ).map((el) => el.textContent);
+
+    expect(output()).not.toContain('log-line-5\n');
+    expect(output()).toContain('log-line-6');
+    expect(output()).toContain('log-line-65');
+    expect(events()).toEqual(['门禁回执 · 通过']);
+    const readsAfterMount = eventKindReads;
+    expect(readsAfterMount).toBeGreaterThan(0);
+
+    // A 1-second clock tick should not re-format unchanged snapshot events.
+    await render({ snapshot, locale: 'zh', liveNowSec: 1_800_000_001 });
+    expect(eventKindReads).toBe(readsAfterMount);
+    expect(output()).toContain('log-line-65');
+
+    // Switching locale invalidates the memoized event summaries.
+    await render({ snapshot, locale: 'en', liveNowSec: 1_800_000_002 });
+    expect(eventKindReads).toBeGreaterThan(readsAfterMount);
+    expect(events()).toEqual(['Gate receipt · Passed']);
+  });
 });
 
 describe('MobileWorkbench merge', () => {
