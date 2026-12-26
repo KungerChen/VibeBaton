@@ -1,7 +1,7 @@
 import { receiptHistory, receiptDetail, receiptView, closesGate } from './gateReceipt';
 import './BottomDock.css';
 import {
-  memo, useEffect, useId, useRef, useState,
+  memo, useEffect, useId, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type PointerEvent,
 } from 'react';
 import {
@@ -177,6 +177,43 @@ function clock(at: unknown, locale: Locale): string {
     ? new Date(at * 1000).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
 }
 
+function describeEvent(event: Record<string, unknown>, locale: Locale) {
+  const kind = text(event.kind) || 'event';
+  return {
+    time: clock(event.created_at, locale),
+    kind: translateEventKind(kind, locale),
+    taskId: text(event.task_id),
+    ...formatLiveEventMessage(kind, text(event.message), locale, event.payload ?? event.payload_json),
+  };
+}
+
+// Each 1s clock tick or resize drag re-renders the dock; skip formatting and inline Markdown for unchanged rows.
+const TimelineRow = memo(function TimelineRow({
+  event,
+  locale,
+  originalNoteLabel,
+}: {
+  event: Record<string, unknown>;
+  locale: Locale;
+  originalNoteLabel: string;
+}) {
+  const item = describeEvent(event, locale);
+  return (
+    <li data-event-id={text(event.id)} className="bottom-dock__event">
+      {item.time ? <time className="bottom-dock__time">{item.time}</time> : null}
+      <strong className="bottom-dock__kind">{item.kind}</strong>
+      {item.taskId ? <code>{item.taskId}</code> : null}
+      <span><MarkdownInline text={item.summary} locale={locale} disableLinks /></span>
+      {item.rawDetail ? (
+        <details className="bottom-dock__raw">
+          <summary>{originalNoteLabel}</summary>
+          <pre className="bottom-dock__text">{item.rawDetail}</pre>
+        </details>
+      ) : null}
+    </li>
+  );
+});
+
 type ArtifactState =
   | { phase: 'loading' }
   | { phase: 'ready'; response: RunArtifactResponse }
@@ -292,13 +329,19 @@ export function BottomDock({
   const latest = events.at(-1);
   const latestId = latest?.id;
   const runStatus = snapshot.run?.status;
-  const calls = modelCalls(events);
-  const runningIds = runningCallIds(snapshot);
-  if (runningIds.size) {
-    calls.sort((a, b) => Number(runningIds.has(b.eventId)) - Number(runningIds.has(a.eventId)));
-  }
-  const activeGates = runningGates(snapshot, receipts);
-  const sortedReceipts = receipts ? [...receipts].sort((a, b) => b.event_id - a.event_id) : [];
+  const runningIds = useMemo(() => runningCallIds(snapshot), [snapshot]);
+  const calls = useMemo(() => {
+    const list = modelCalls(events);
+    if (runningIds.size) {
+      list.sort((a, b) => Number(runningIds.has(b.eventId)) - Number(runningIds.has(a.eventId)));
+    }
+    return list;
+  }, [events, runningIds]);
+  const activeGates = useMemo(() => runningGates(snapshot, receipts), [snapshot, receipts]);
+  const sortedReceipts = useMemo(
+    () => (receipts ? [...receipts].sort((a, b) => b.event_id - a.event_id) : []),
+    [receipts],
+  );
 
   useEffect(() => {
     listeners.add(setDock);
@@ -475,16 +518,6 @@ export function BottomDock({
     updateBodyHeight(next);
   }
 
-  function describe(event: Record<string, unknown>) {
-    const kind = text(event.kind) || 'event';
-    return {
-      time: clock(event.created_at, locale),
-      kind: translateEventKind(kind, locale),
-      taskId: text(event.task_id),
-      ...formatLiveEventMessage(kind, text(event.message), locale, event.payload ?? event.payload_json),
-    };
-  }
-
   function openCall(call: ModelCall) {
     setShownCall(call.eventId);
     const key = call.artifactKey;
@@ -575,23 +608,14 @@ export function BottomDock({
         {events.length ? (
           <ol ref={timeline} tabIndex={-1} className="bottom-dock__scroll bottom-dock__timeline"
             aria-label={messages.inspector.eventLogAria} onScroll={(event) => handleTimelineScroll(event.currentTarget)}>
-            {events.map((event, index) => {
-              const item = describe(event);
-              return (
-                <li key={text(event.id) || `event-${index}`} data-event-id={text(event.id)} className="bottom-dock__event">
-                  {item.time ? <time className="bottom-dock__time">{item.time}</time> : null}
-                  <strong className="bottom-dock__kind">{item.kind}</strong>
-                  {item.taskId ? <code>{item.taskId}</code> : null}
-                  <span><MarkdownInline text={item.summary} locale={locale} disableLinks /></span>
-                  {item.rawDetail ? (
-                    <details className="bottom-dock__raw">
-                      <summary>{messages.inspector.originalNote}</summary>
-                      <pre className="bottom-dock__text">{item.rawDetail}</pre>
-                    </details>
-                  ) : null}
-                </li>
-              );
-            })}
+            {events.map((event, index) => (
+              <TimelineRow
+                key={text(event.id) || `event-${index}`}
+                event={event}
+                locale={locale}
+                originalNoteLabel={messages.inspector.originalNote}
+              />
+            ))}
           </ol>
         ) : <p className="bottom-dock__muted">{copy.noEvents}</p>}
         {events.length && unread !== null ? (
@@ -745,7 +769,7 @@ export function BottomDock({
   const runningCount: Partial<Record<DockTab, number>> = { terminal: runningIds.size, gates: activeGates.length };
   const progress = [reconnecting && messages.inspector.reconnecting, syncStatus === 'loading' && messages.inspector.runSyncing];
 
-  const latestItem = latest ? describe(latest) : null;
+  const latestItem = latest ? describeEvent(latest, locale) : null;
   const latestSummary = !signOff && latest?.kind !== 'gate_receipt' && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
     ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
   const maxHeight = maxDockHeight(dockRef.current);

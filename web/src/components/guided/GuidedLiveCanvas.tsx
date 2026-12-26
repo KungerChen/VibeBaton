@@ -1,5 +1,4 @@
-import { useEffect, useMemo } from 'react';
-import { useNodesState } from '@xyflow/react';
+import { memo, useCallback, useMemo } from 'react';
 import type { RunHandoff } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
@@ -50,7 +49,7 @@ export interface GuidedLiveCanvasProps {
 }
 
 /** The read-only live relay graph of Build: clicking only selects; nothing here edits the graph. */
-export function GuidedLiveCanvas({
+function GuidedLiveCanvasInner({
   view,
   handoffs,
   selection,
@@ -60,21 +59,25 @@ export function GuidedLiveCanvas({
   onSelect,
 }: GuidedLiveCanvasProps) {
   const copy = MESSAGES[locale].guided.relay;
+  const waitingNodeIdSet = useMemo(() => new Set(waitingNodeIds), [waitingNodeIds]);
   const flow = useMemo(() => {
     const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
     const labels = new Map(nodes.map((node) => [node.id, node.data.label]));
-    const marked = nodes.map((node): BatonFlowNode => ({
-      ...node,
-      ariaRole: 'button',
-      ariaLabel: `${node.data.label} · ${waitingNodeIds?.includes(node.id) ? copy.waitingForYou : copy.node.states[node.data.state]}`,
-      domAttributes: { 'aria-roledescription': copy.nodeRole },
-      ...(waitingNodeIds?.includes(node.id) ? { className: 'guided-relay__node--waiting' } : {}),
-      data: {
-        ...node.data,
-        ...(waitingNodeIds?.includes(node.id) ? { waiting_for_user: true } : {}),
-        ...(manualModels?.[node.id] ? { manual_models: manualModels[node.id] } : {}),
-      },
-    }))
+    const marked = nodes.map((node): BatonFlowNode => {
+      const waiting = waitingNodeIdSet.has(node.id);
+      return {
+        ...node,
+        ariaRole: 'button',
+        ariaLabel: `${node.data.label} · ${waiting ? copy.waitingForYou : copy.node.states[node.data.state]}`,
+        domAttributes: { 'aria-roledescription': copy.nodeRole },
+        ...(waiting ? { className: 'guided-relay__node--waiting' } : {}),
+        data: {
+          ...node.data,
+          ...(waiting ? { waiting_for_user: true } : {}),
+          ...(manualModels?.[node.id] ? { manual_models: manualModels[node.id] } : {}),
+        },
+      };
+    })
       // React Flow renders in array order, so this is also the Tab order: column by column, top to bottom.
       .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
     const named = edges.map((edge) => ({
@@ -82,17 +85,23 @@ export function GuidedLiveCanvas({
       domAttributes: { 'aria-roledescription': undefined },
     }));
     return { nodes: marked, ...relayEdges(named, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds) };
-  }, [view, handoffs, manualModels, waitingNodeIds, copy]);
-  const [nodes, setNodes, onNodesChange] = useNodesState<BatonFlowNode>(flow.nodes);
+  }, [view, handoffs, manualModels, waitingNodeIdSet, copy]);
 
-  useEffect(() => {
-    setNodes(flow.nodes);
-  }, [setNodes, flow.nodes]);
-
-  const shownNodes = useMemo(() => nodes.map((node) => selection?.kind === 'node' && node.id === selection.id
-    ? { ...node, className: cn(node.className, 'guided-relay__node--selected') } : node), [nodes, selection]);
+  const shownNodes = useMemo(() => flow.nodes.map((node) => selection?.kind === 'node' && node.id === selection.id
+    ? { ...node, className: cn(node.className, 'guided-relay__node--selected') } : node), [flow.nodes, selection]);
   const shownEdges = useMemo(() => flow.edges.map((edge) => selection?.kind === 'edge' && edge.id === selection.id
     ? { ...edge, className: cn(edge.className, 'guided-relay__edge--selected') } : edge), [flow.edges, selection]);
+
+  const focus = useMemo(() => ({
+    nodeIds: canvasFocusIds(view, waitingNodeIds),
+    selectedIds: !selection ? [] : selection.kind === 'node' ? [selection.id]
+      : flow.edges.filter((edge) => edge.id === selection.id).flatMap((edge) => [edge.source, edge.target]),
+    locateLabel: copy.locate,
+  }), [view, waitingNodeIds, selection, flow.edges, copy.locate]);
+
+  const handleNodeClick = useCallback((id: string) => onSelect({ kind: 'node', id }), [onSelect]);
+  const handleEdgeClick = useCallback((id: string) => onSelect({ kind: 'edge', id }), [onSelect]);
+  const handlePaneClick = useCallback(() => onSelect(null), [onSelect]);
 
   return (
     <>
@@ -101,7 +110,7 @@ export function GuidedLiveCanvas({
         key={relayStructureKey(view)}
         nodes={shownNodes}
         edges={shownEdges}
-        onNodesChange={onNodesChange}
+        onNodesChange={noop}
         onEdgesChange={noop}
         onConnect={noop}
         onSelectionChange={noop}
@@ -110,16 +119,11 @@ export function GuidedLiveCanvas({
         runState={view.runState}
         failedEdgeIds={flow.failedEdgeIds}
         readOnly
-        focus={{
-          nodeIds: canvasFocusIds(view, waitingNodeIds),
-          selectedIds: !selection ? [] : selection.kind === 'node' ? [selection.id]
-            : flow.edges.filter((edge) => edge.id === selection.id).flatMap((edge) => [edge.source, edge.target]),
-          locateLabel: copy.locate,
-        }}
-        waitingNodeIds={new Set(waitingNodeIds)}
-        onNodeClick={(id) => onSelect({ kind: 'node', id })}
-        onEdgeClick={(id) => onSelect({ kind: 'edge', id })}
-        onPaneClick={() => onSelect(null)}
+        focus={focus}
+        waitingNodeIds={waitingNodeIdSet}
+        onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onPaneClick={handlePaneClick}
       />
       <div className="guided-relay__legend" role="note" aria-label={copy.legendAria}>
         <span className="guided-relay__legend-item">
@@ -132,3 +136,5 @@ export function GuidedLiveCanvas({
     </>
   );
 }
+
+export const GuidedLiveCanvas = memo(GuidedLiveCanvasInner) as unknown as typeof GuidedLiveCanvasInner;

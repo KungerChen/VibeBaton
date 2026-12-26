@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { allocateMarks, type Candidate } from './allocate';
 import { getKnownTermIds, isTermLensOn } from './termStore';
 
 type Registration = Omit<Candidate, 'order'> & { element: HTMLElement };
+const EMPTY_STAGE_TERMS: readonly string[] = [];
 
 function isHiddenElement(element: HTMLElement): boolean {
   if (element.closest?.('[hidden]')) return true;
@@ -14,6 +15,7 @@ class TermRegistry {
   private entries = new Map<string, Registration>();
   private listeners = new Set<() => void>();
   private winners: ReadonlySet<string> = new Set();
+  private scheduled = false;
 
   constructor(private stageTerms: readonly string[] = []) {}
 
@@ -24,16 +26,27 @@ class TermRegistry {
 
   approved(key: string) { return this.winners.has(key); }
 
+  private scheduleRefresh() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      if (!this.scheduled) return;
+      this.scheduled = false;
+      this.refresh();
+    });
+  }
+
   register(entry: Registration) {
     this.entries.set(entry.key, entry);
-    this.refresh();
+    this.scheduleRefresh();
     return () => {
       this.entries.delete(entry.key);
-      this.refresh();
+      this.scheduleRefresh();
     };
   }
 
   refresh(stageTerms = this.stageTerms) {
+    this.scheduled = false;
     this.stageTerms = stageTerms;
     const visible = [...this.entries.values()].filter((entry) => !isHiddenElement(entry.element));
     const ordered = visible.sort((a, b) => {
@@ -59,8 +72,12 @@ type HostProps = { stageTerms?: readonly string[]; children?: ReactNode };
 
 export function TermHostProvider({ stageTerms, children }: HostProps) {
   const [registry] = useState(() => new TermRegistry(stageTerms));
-  // A parent's commit can reorder existing anchors without remounting them.
-  useLayoutEffect(() => { registry.refresh(stageTerms ?? []); });
+  const stageTermsKey = stageTerms?.join('\0') ?? '';
+  const stableStageTerms = useMemo(
+    () => (stageTermsKey ? stageTermsKey.split('\0') : EMPTY_STAGE_TERMS),
+    [stageTermsKey],
+  );
+  useLayoutEffect(() => { registry.refresh(stableStageTerms); }, [registry, stableStageTerms]);
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.documentElement) return;
     const observer = new MutationObserver(() => registry.refresh());
