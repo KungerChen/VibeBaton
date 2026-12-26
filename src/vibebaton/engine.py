@@ -1323,6 +1323,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         run_id: str,
         cfg: BatonConfig,
         current_provider: str,
+        current_model: str = "",
         *,
         role_name: str,
         task_id: str | None,
@@ -1340,12 +1341,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if not spec:
             return None
         prov = spec.partition(":")[0]
-        if prov == current_provider or prov not in cfg.providers:
-            return None
-        if not self._provider_ready(prov):
+        if prov not in cfg.providers or not self._provider_ready(prov):
             return None
         new_role, new_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
         if new_provider is None:
+            return None
+        if new_provider.name == current_provider and (not current_model or new_role.model == current_model):
             return None
         return new_provider, new_role.model
 
@@ -1557,6 +1558,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         run_id,
                         cfg,
                         active_provider.name,
+                        active_model,
                         role_name=role_name,
                         reviewing=review_call is not None,
                         task_id=task_id,
@@ -1586,7 +1588,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         self._notified_episodes.discard(("long_cooldown", milestone_id or "", task_id or ""))
                     if task is not None:
                         self.store.update_task(run_id, task["id"], status=task["status"])
-                if woken_early and reassigned is not None:
+                if not woken_early and reassigned is None and not review_call and not milestone_wake:
+                    reassigned = self._reassigned_ready_node_model(
+                        run_id, cfg, active_provider.name, active_model,
+                        role_name=role_name, task_id=task_id, milestone_id=milestone_id,
+                    )
+                if reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
             if not marked and not review_call and run_id in self._limited_runs:

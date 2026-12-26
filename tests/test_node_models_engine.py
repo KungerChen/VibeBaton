@@ -397,5 +397,97 @@ class ReviewModelTests(NodeModelEngineCase):
         self.assertEqual(json.loads(started["payload_json"])["round"], 0)
 
 
+class CooldownHotSwitchTests(NodeModelEngineCase):
+    def configure_engine(self, *, max_review_rejects: int = 0) -> None:
+        roles = ("tactical_planner", "bulk_worker", "critical_executor", "milestone_reviewer", "micro_orchestrator")
+        self.config_path.write_text(json.dumps({
+            "daemon": {"worktree_root": self.cfg.daemon.worktree_root, "prevent_sleep_windows": False},
+            "notifications": {"enabled": False},
+            "diagnosis": {"auto_on_failure": False, "auto_apply": False},
+            "pricing": {"auto_sync": False},
+            "policies": {"max_review_rejects": max_review_rejects, "max_quota_sleep_sec": 60},
+            "providers": {name: {} for name in ("local", "scene", "selected", "manual", "claude_sub", "codex_sub")},
+            "roles": {role: {"provider": "local", "model": f"{role}-default"} for role in roles},
+        }), encoding="utf-8")
+
+    async def test_same_provider_hot_switch_during_cooldown_applies_after_wake(self) -> None:
+        self.use_plan()
+        self.set_models("task", "M1-T1", execute_model="claude_sub:opus@high")
+        self.replies["bulk_worker", "M1-T1"] = [
+            CLIResult("rate_limited", 1, "", "rate limited", 0, [], retry_after_sec=0.3, quota_kind="window_cooldown"),
+        ]
+        orig_wait = self.engine._wait_provider_cooldown
+        switched = False
+        cooldown_at_second_call: list[float] = []
+
+        async def wait_and_switch(run_id: str, provider: str, remaining: float, **kwargs: Any) -> bool:
+            nonlocal switched
+            if provider == "claude_sub" and not switched:
+                switched = True
+                self.set_models("task", "M1-T1", execute_model="claude_sub:sonnet@high")
+            return await orig_wait(run_id, provider, remaining, **kwargs)
+
+        def record_cooldown(call: handoff_tests.ProviderCall) -> None:
+            if call.task_id == "M1-T1" and switched:
+                cooldown_at_second_call.append(self.store.get_provider_cooldown("claude_sub"))
+
+        self.on_call = record_cooldown
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=wait_and_switch):
+            await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+
+        self.assertTrue(switched)
+        self.assertEqual(cooldown_at_second_call, [0.0])
+        self.assertEqual(self.targets("M1-T1"), [
+            ("bulk_worker", "claude_sub:opus@high"),
+            ("bulk_worker", "claude_sub:sonnet@high"),
+        ])
+
+    async def test_no_hot_switch_keeps_original_model_after_cooldown(self) -> None:
+        self.use_plan()
+        self.set_models("task", "M1-T1", execute_model="claude_sub:opus@high")
+        self.replies["bulk_worker", "M1-T1"] = [
+            CLIResult("rate_limited", 1, "", "rate limited", 0, [], retry_after_sec=0.15, quota_kind="window_cooldown"),
+        ]
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+
+        self.assertEqual(self.targets("M1-T1"), [
+            ("bulk_worker", "claude_sub:opus@high"),
+            ("bulk_worker", "claude_sub:opus@high"),
+        ])
+
+    async def test_cross_provider_hot_switch_wakes_immediately_from_cooldown(self) -> None:
+        self.use_plan()
+        self.set_models("task", "M1-T1", execute_model="claude_sub:opus@high")
+        self.replies["bulk_worker", "M1-T1"] = [
+            CLIResult("rate_limited", 1, "", "rate limited", 0, [], retry_after_sec=30.0, quota_kind="window_cooldown"),
+        ]
+        orig_wait = self.engine._wait_provider_cooldown
+        woke_early_results: list[bool] = []
+        cooldown_at_second_call: list[float] = []
+
+        async def wait_and_switch(run_id: str, provider: str, remaining: float, **kwargs: Any) -> bool:
+            if provider == "claude_sub":
+                self.set_models("task", "M1-T1", execute_model="codex_sub:gpt-5@high")
+            woke = await orig_wait(run_id, provider, remaining, **kwargs)
+            woke_early_results.append(woke)
+            return woke
+
+        def record_cooldown(call: handoff_tests.ProviderCall) -> None:
+            if call.task_id == "M1-T1" and call.target.startswith("codex_sub:"):
+                cooldown_at_second_call.append(self.store.get_provider_cooldown("claude_sub"))
+
+        self.on_call = record_cooldown
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=wait_and_switch):
+            await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+
+        self.assertEqual(woke_early_results, [True])
+        self.assertEqual(len(cooldown_at_second_call), 1)
+        self.assertGreater(cooldown_at_second_call[0], 10.0)
+        self.assertEqual(self.targets("M1-T1"), [
+            ("bulk_worker", "claude_sub:opus@high"),
+            ("bulk_worker", "codex_sub:gpt-5@high"),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
