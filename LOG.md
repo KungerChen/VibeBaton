@@ -8543,3 +8543,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`8c517e7f`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,073 passed, 0 failed, 7 skipped**（336.6s），回执 `8c517e7f430d-4a89ab5b98f1`，`report.json` SHA256 `f2e3ecc60b3fe58e25c2f2947dbce8011edeb6232d8ce5f25c6ed245b71e3a87`。
   - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-121400-audit-wave7-panel-planlint-and-full-regression
+
+- 2026-12-26 12:14 UTC。第七波边缘模块只读对抗审查（`pricing`、`panel_ranking`、`panel_isolation`、`promote_seed`、`run_wsl_regression` 均未发现实锤缺陷），确认并修复 2 项真实缺陷：
+  - `141da949`：`plan_lint.py` 将 `_paths_overlap` 中的 `PureWindowsPath(...).as_posix()` 规范化提前至相等判断与 glob 匹配之前（生产代码 +7/-7 零净增），修复反斜杠、尾斜杠、`./` 前缀等等价路径及等价 glob 漏报 `parallel_overlap` 的问题（6 模块 43 项通过）。
+  - `195030a8`：`panel.py` 将按最新 `failure_retried` 截断 `current = events[retry + 1:]` 的逻辑提升到 `if tracked:` 之前（生产代码净减 -3 行），修复开启 `cross_review` 的会诊失败重试后永久重放旧 `ok=False` 记录导致 0 次调用死循环的问题，同时完整保留无重试同轮续跑的断点复用（14 模块 275 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`195030a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,078 passed, 0 failed, 7 skipped**（342.9s），回执 `195030a88007-4fdd74b716b4`，`report.json` SHA256 `49e4ecad4c3617da1d077b08433dd45af42fec96bccfd083669140249dc5072b`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
