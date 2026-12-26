@@ -8575,3 +8575,11 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`bfcc0126`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,106 passed, 0 failed, 7 skipped**（349.7s），回执 `bfcc01262a45-8d720c510144`，`report.json` SHA256 `1e7190d139159e3193a4a99d3df593aec43592b82ddc28fa64259180e5326dca`。
   - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过（`web_server.py` +147 ≤ 200，`engine.py` +112 ≤ 200）。已自测，待用户验收。
+
+## 20261226-131800-audit-wave10-report-gate-verdict-and-full-regression
+
+- 2026-12-26 13:18 UTC。第十波深角只读对抗审查（`signoff_diff`、`briefing_cursors`、`web_server` 请求体与静态资源、`evidence`、`diagnosis` 均未发现实锤缺陷），确认并修复 1 项逻辑一致性缺陷：
+  - `743f3cf2`：`evidence.py` 提取共享权威判定 `gate_receipt_passed(payload)`（含旧版无 `passed` 字段回执兼容），`report.py` 的 `derive_briefing` 与 `_scope_deferral_details` 改为调用该函数，不再把 `exit_code == 0` 但触发零测试、缺回归证明或带 `environment_error` 的失败门禁误判为通过或绑定为范围缺口销账凭证（11 模块 101 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`743f3cf2`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,108 passed, 0 failed, 7 skipped**（349.0s），回执 `743f3cf26f33-ba9551f4bb55`，`report.json` SHA256 `268887fc74ca0d0fc0e947dd347447dee64d81eb8b51fb500caa6e599e5cee46`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
