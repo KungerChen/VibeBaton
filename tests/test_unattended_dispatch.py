@@ -110,6 +110,48 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.store.resume_run(rid)
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
+    async def _panel_with_limited_primary(self, limited):
+        from dataclasses import replace
+        from vibebaton.config import FallbackTarget
+
+        rid = self.engine.create_run(self.rfc, mode="panel")
+        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        cfg = self.engine.cfg
+        cfg.providers["reserve"] = replace(cfg.providers["fake"], name="reserve")
+        cfg.policies.max_quota_sleep_sec = 60
+        ok = CLIResult("ok", 0, "report", "", 30, [], cost_usd=0.75)
+        with patch("vibebaton.engine.run_provider_cli", side_effect=[limited, ok, ok]):
+            for key in ("panel_first", "panel_second"):
+                result = await self.engine._invoke_panel_provider(
+                    rid, provider="fake", model="test", prompt="read", artifact_key=key,
+                    fallback=[FallbackTarget("reserve", "test")], cwd=self.repo)
+                self.assertEqual(result.status, "ok")
+                with self.subTest(key=key):
+                    quota = self.store.get_provider_quota("fake")
+                    self.assertEqual((quota["quota_kind"], quota["reset_at"], quota["cooldown_hits"]),
+                                     (limited.quota_kind, limited.reset_at or 0, 1))
+        self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve", "reserve"])
+        self.assertEqual(len(self.events(rid, "quota_rate_limited")), 1)
+        state = self.state(rid)
+        usage = state["usage"]
+        self.assertEqual((state["pending"], usage["reported_cost_usd"], usage["invocations"]), (0, 1.75, 3))
+        self.assertEqual(usage["model_duration_sec"], 61)
+
+    async def test_panel_skips_known_billing_exhaustion_without_charging_twice(self):
+        await self._panel_with_limited_primary(CLIResult(
+            "rate_limited", 402, "", "balance", 1, [], quota_kind="billing_exhausted", cost_usd=0.25))
+
+    async def test_panel_skips_short_cooldown_for_ready_backup(self):
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("ready backup")):
+            await self._panel_with_limited_primary(CLIResult(
+                "rate_limited", 429, "", "limited", 1, [], retry_after_sec=30, quota_kind="window_cooldown", cost_usd=0.25))
+
+    async def test_panel_tries_authorized_backup_when_reset_exceeds_wait_limit(self):
+        import time
+        await self._panel_with_limited_primary(CLIResult(
+            "rate_limited", 429, "", "limited", 1, [], quota_kind="window_cooldown", cost_usd=0.25,
+            reset_at=time.time() + 7200, reliable_reset=True))
+
     async def test_panel_reuses_settled_members_and_counts_synthesis_once(self):
         rid = self.engine.create_run(self.rfc, mode="panel")
         for n in range(1, 6):

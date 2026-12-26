@@ -243,13 +243,14 @@ class TestPanelReadOnlyLaunch(PanelEngineTestCase):
                 return CLIResult(status="rate_limited", exit_code=1, stdout="", stderr="", duration_sec=0.0, command=["x"])
             return _ok("report")
 
-        with patch.object(self.engine, "_dispatch_provider", side_effect=rate_limited_then_ok),                 patch.object(self.store, "trigger_provider_cooldown"):
+        with patch.object(self.engine, "_dispatch_provider", side_effect=rate_limited_then_ok):
             asyncio.run(self.engine._invoke_panel_provider(
                 run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
                 fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
                 read_only_flags=["--sandbox", "read-only"],
             ))
         self.assertEqual(launched[1], ["claude", "--permission-mode", "plan", "-p"])
+        self.assertEqual(self.store.get_provider_quota("codex_sub")["quota_kind"], "window_cooldown")
 
 
 class TestRecordedPanel(PanelEngineTestCase):

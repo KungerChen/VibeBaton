@@ -1258,6 +1258,24 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         row = self._provider_quota_row(provider)
         return bool(row and row.get("quota_kind") == "billing_exhausted")
 
+    def _record_cooldown(self, run_id: str, limited: ProviderConfig, model: str, result: CLIResult,
+                         task_id: str | None = None, milestone_id: str | None = None) -> float:
+        wait_sec = self.store.trigger_provider_cooldown(
+            limited.name, backoff_schedule=limited.cooldown_backoff_sec, reason=result.failure_excerpt(240),
+            explicit_wait_sec=result.retry_after_sec, reset_at=result.reset_at if result.reliable_reset else None,
+            quota_kind=result.quota_kind or "window_cooldown", rate_limit_summary=result.quota_summary,
+        )
+        payload: dict[str, Any] = {"wait_sec": wait_sec, "model": model}
+        message = f"{limited.name} hit rate limit; cooldown {wait_sec:.1f}s"
+        if result.quota_kind == "billing_exhausted":
+            payload["quota_kind"] = "billing_exhausted"
+            message = f"{limited.name} billing quota exhausted"
+        elif result.reliable_reset and result.reset_at is not None:
+            payload["reset_at"] = result.reset_at
+        self.store.log_event(run_id, "quota_rate_limited", actor=limited.name, task_id=task_id,
+                             milestone_id=milestone_id, message=message, payload=payload)
+        return wait_sec
+
     def _quota_stop(
         self, targets: Iterable[rr.RepairTarget], *, last: str = "", unfinished: bool = False,
     ) -> _RepairersLimited | None:
@@ -1374,7 +1392,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
+        skip_on_cooldown: bool = False, preserve_artifacts: bool = False, guard_billing: bool = False,
         recover_cli_startup_errors: bool = False,
         review_call: _ReviewCall | None = None,
         reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
@@ -1422,7 +1440,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider) as released:
             self._check_dispatch_pause(run_id)
-            guard_billing = review_call is not None or marked
+            guard_billing = guard_billing or review_call is not None or marked
             if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
@@ -2059,36 +2077,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 payload={"role": role_name, "target": target, "reason": reason},
             )
 
-        def record_cooldown(limited: ProviderConfig, model: str, result: CLIResult) -> float:
-            wait_sec = self.store.trigger_provider_cooldown(
-                limited.name,
-                backoff_schedule=limited.cooldown_backoff_sec,
-                reason=result.failure_excerpt(240),
-                explicit_wait_sec=result.retry_after_sec,
-                reset_at=result.reset_at if result.reliable_reset else None,
-                quota_kind=result.quota_kind or "window_cooldown",
-                rate_limit_summary=result.quota_summary,
-            )
-            q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": model}
-            if result.quota_kind == "billing_exhausted":
-                q_payload["quota_kind"] = "billing_exhausted"
-            elif result.reliable_reset and result.reset_at is not None:
-                q_payload["reset_at"] = result.reset_at
-            self.store.log_event(
-                run_id,
-                "quota_rate_limited",
-                actor=limited.name,
-                task_id=task_id,
-                milestone_id=milestone_id,
-                message=(
-                    f"{limited.name} billing quota exhausted"
-                    if result.quota_kind == "billing_exhausted"
-                    else f"{limited.name} hit rate limit; cooldown {wait_sec:.1f}s"
-                ),
-                payload=q_payload,
-            )
-            return wait_sec
-
         # 同一条静态链一次过滤，整链被拒时只写一条含全部原因的事件。
         scenes = {}
         for spec in preferred:
@@ -2148,7 +2136,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 self.store.reset_provider_backoff(target_provider.name, only_if_expired=True)
                 return preferred_result, target
             if preferred_result.status == "rate_limited":
-                record_cooldown(target_provider, target_role.model, preferred_result)
+                self._record_cooldown(run_id, target_provider, target_role.model, preferred_result, task_id, milestone_id)
             scene_fallback(
                 target,
                 "billing_exhausted" if preferred_result.quota_kind == "billing_exhausted" else preferred_result.status,
@@ -2351,7 +2339,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
-                wait_sec = record_cooldown(active_provider, active_model, res)
+                wait_sec = self._record_cooldown(run_id, active_provider, active_model, res, task_id, milestone_id)
                 if milestone_targets is not None and not _ready_fallback_available() and not self._unchanged(
                         lambda: git_ops.check_sealed_candidate(workdir, self.store.get_repair_state(
                             NodeKey(run_id, "milestone", milestone_id)).candidate)):
@@ -3187,26 +3175,33 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prompt = self._with_output_language(run_id, prompt)
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
-        for name, target_model in self._candidate_filter(run_id, cfg, artifact_key)(targets):
-            if name not in cfg.providers:
-                continue
+        allowed = self._candidate_filter(run_id, cfg, artifact_key)(targets)
+        configured = [(name, spec) for name, spec in allowed if name in cfg.providers]
+        for index, (name, target_model) in enumerate(configured):
             active = cfg.providers[name]
+            ready_backup = any(
+                self.store.get_provider_cooldown(other) <= 0 and not self._provider_is_billing_exhausted(other)
+                for other, _ in configured[index + 1:]
+            )
             if read_only_flags is not None:
                 # A fallback can be another CLI, so each target gets the flags of its own launcher.
                 flags = read_only_flags if name == provider else read_only_cli_flags(active)
                 active = _panel_read_only_provider(active, flags)
-            res = await self._dispatch_provider(
-                run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
-                record_role=panel_cfg is not None or run_id in self._limited_runs,
-            )
-            assert res is not None  # Panel calls wait for cooldowns.
-            if res.status == "rate_limited":
-                self.store.trigger_provider_cooldown(
-                    name,
-                    backoff_schedule=active.cooldown_backoff_sec,
-                    reason=res.failure_excerpt(240),
-                    explicit_wait_sec=res.retry_after_sec,
+            try:
+                res = await self._dispatch_provider(
+                    run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
+                    record_role=panel_cfg is not None or run_id in self._limited_runs, guard_billing=True,
+                    skip_on_cooldown=ready_backup,
                 )
+            except _ProviderQuotaExhausted as exc:
+                if type(exc) is not _ProviderQuotaExhausted or index + 1 == len(configured):
+                    raise
+                continue
+            if res is None:  # The primary entered cooldown before or while acquiring its provider slot.
+                continue
+            if res.status == "rate_limited":
+                if res.failure_kind != "billing_skipped":
+                    self._record_cooldown(run_id, active, target_model, res)
                 continue
             if res.status == "ok":
                 self.store.reset_provider_backoff(name, only_if_expired=True)
