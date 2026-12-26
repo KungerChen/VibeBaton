@@ -3433,6 +3433,7 @@ def _resolve_decision_locked(
     idempotency_key: str,
     task_id: str | None = None,
     reraise_conflicts: bool = False,
+    observed_event_id: int | None = None,
 ) -> _JsonResponse:
     """Resolve one open non-final-gate decision with server._launch_lock and config_lock already held."""
     store = server.store
@@ -3470,6 +3471,7 @@ def _resolve_decision_locked(
         result = store.resolve_decision(
             run_id, decision, note, decision_id=decision_id, expected_policy_version=expected_policy_version,
             idempotency_key=idempotency_key, task_id=task_id, require_idle_executor=auth_target is not None,
+            observed_event_id=observed_event_id,
         )
     except (DecisionConflictError, ActiveRunError, RunTerminalError) as exc:
         if reraise_conflicts:
@@ -3496,10 +3498,12 @@ def _execute_recovery_locked(
     return web_recovery.execute_recovery_locked(server, run_id, plan_id, locale=locale)
 
 
-def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:
+def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any], *,
+                             observed_event_id: int | None = None) -> _JsonResponse:
     store = server.store
     action = body.get("action")
-    observed = store.latest_event_id(run_id) if action == "resume" else None
+    if action == "resume" and observed_event_id is None:
+        observed_event_id = store.latest_event_id(run_id)
     run = store.get_run(run_id)
     if run is None:
         return _run_not_found(run_id)
@@ -3522,7 +3526,7 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
     if run["start_sha"]:
         _validate_run_branch(server.repo_path, run)
     event_id = store.resume_run(run_id, manual_request="Run resume requested from the canvas",
-                                observed_event_id=observed)
+                                observed_event_id=observed_event_id)
     spawn_status, spawn_body = _spawn_run_daemon(server, run_id, RunStatus.PAUSED, resume_event_id=event_id)
     if spawn_status != 200:
         return spawn_status, spawn_body
@@ -4324,6 +4328,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 handler = getattr(self, handler_name)
                 if handler_name == "_get_run_stream":
                     self._get_run_stream(expected)
+                elif handler_name == "_post_run_resolve":
+                    with self._queued_run_action(match.group(1)) as observed:
+                        handler(*match.groups(), observed_event_id=observed)
                 elif handler_name in _SELF_GUARDED_WORKSPACE_HANDLERS:
                     handler(*match.groups())
                 elif method == "GET" and run_route:
@@ -4333,7 +4340,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         workspace = _RunReadWorkspace(self.server.store, self.server.repo_path, self.server.loader)
                     handler(workspace, *match.groups())
                 elif expected is not None or handler_name in (
-                    "_post_run_retry", "_post_run_handoff", "_post_run_resolve", "_post_run_finalize",
+                    "_post_run_retry", "_post_run_handoff", "_post_run_finalize",
                     "_post_run_request_changes", "_put_run_node_models", "_preview_node_models",
                     "_post_run_rollback", "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
                     "_post_run_archive", "_post_run_unarchive",
@@ -7429,14 +7436,24 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 response["warnings"] = warnings
             self._send_json(201, response)
 
-    def _post_run_control(self, run_id: str) -> None:
+    @contextmanager
+    def _queued_run_action(self, run_id: str):
+        """Bind a completed request to the run before it queues behind another client."""
+        source = (str(self.server.repo_path), self.server.workspace_generation)
         self._receive_json_body()
+        observed = self.server.store.latest_event_id(run_id)
         with self.server._launch_lock:
-            self._check_run_workspace(getattr(self, "_run_expected", None))
+            self._check_run_workspace(self._run_expected)
+            self._check_run_workspace(source)
+            yield observed
+
+    def _post_run_control(self, run_id: str) -> None:
+        with self._queued_run_action(run_id) as observed:
             if self.server.store.get_run(run_id) is None:
                 result = _run_not_found(run_id)
             else:
-                result = _post_run_control_locked(self.server, run_id, self._read_json_body())
+                result = _post_run_control_locked(self.server, run_id, self._read_json_body(),
+                                                  observed_event_id=observed)
         self._send_json(*result)
 
     def _post_run_handoff(self, run_id: str) -> None:
@@ -7521,7 +7538,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, dict(run_id=run_id, status=RunStatus.RUNNING.value,
                                   retried_tasks=task_ids, daemon_pid=pid, **extra))
 
-    def _post_run_resolve(self, run_id: str) -> None:
+    def _post_run_resolve(self, run_id: str, *, observed_event_id: int | None = None) -> None:
         store = self.server.store
         run = _require_run(store, run_id)
         if run["status"] == RunStatus.SUPERSEDED.value:
@@ -7548,6 +7565,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         decision_id = payload.get("decision_id")
         if decision_id is not None and (not isinstance(decision_id, str) or not decision_id.strip()):
             raise _BadRequest("decision_id must be a non-empty string")
+        if decision_id is not None:
+            observed_event_id = None
+        elif observed_event_id is None:
+            observed_event_id = store.latest_event_id(run_id)
         version, idempotency_key = _approval_request_guards(payload)
         auto_approve = _request_flag(payload, "auto_approve_same_kind")
         source = payload.get("source", "human")
@@ -7598,7 +7619,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             status, body = _resolve_decision_locked(
                 self.server, run_id, decision, note=note, decision_id=decision_id,
                 expected_policy_version=version, idempotency_key=idempotency_key, task_id=task_id,
-                reraise_conflicts=True,
+                reraise_conflicts=True, observed_event_id=observed_event_id,
             )
             if status != 200:
                 self._send_json(status, body)
@@ -7615,7 +7636,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
                     require_idle_executor=separation_action or auth_target is not None, repair_paths_digest=paths_digest,
-                    review_model=review_model,
+                    review_model=review_model, observed_event_id=observed_event_id,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
@@ -7624,7 +7645,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         else:
             try:
                 result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True,
-                                                     require_single=True)
+                                                     require_single=True, observed_event_id=observed_event_id)
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
             except ValueError as exc:

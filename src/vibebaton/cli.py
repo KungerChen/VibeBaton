@@ -449,7 +449,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     loader, store = _resolve_store(repo, cfg_path)
     manual = args.resume and args.decision == "approve" and args.decision_id is None
-    observed = store.latest_event_id(args.run_id) if manual else None
+    observed = store.latest_event_id(args.run_id) if args.decision_id is None else None
     run = store.get_run(args.run_id)
     deferred_id = store.latest_launch_event_id(args.run_id) if manual and run and run["status"] == RunStatus.RUNNING else None
     separation = args.decision in review_separation.OPTIONS
@@ -497,6 +497,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                 args.run_id, args.decision, args.note, decision_id=args.decision_id,
                 expected_policy_version=args.expected_policy_version, idempotency_key=args.idempotency_key,
                 repair_paths_digest=args.repair_paths_digest, review_model=args.review_model, source="human",
+                observed_event_id=observed,
             )
         except ValueError as exc:
             print(f"[error] {exc}", file=sys.stderr)
@@ -528,7 +529,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         return launch(event_id=event_id)
     try:
         result = store.record_human_decision(args.run_id, args.decision, args.note, preserve_pause=True,
-                                             require_single=True)
+                                             require_single=True, observed_event_id=observed)
     except DecisionConflictError as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,86 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         request = {"gates": ["final_merge"], "expected_policy_version": 1, "idempotency_key": "baseline", **fields}
         status, _, body = self.send_json(f"/api/runs/{run_id}/approval-policy", request)
         return status, body
+
+    def _queued_post(self, path, body, while_queued):
+        lock = self.server._launch_lock
+        waiting = threading.Event()
+
+        @contextmanager
+        def guard():
+            waiting.set()
+            with lock:
+                yield
+
+        with ThreadPoolExecutor(1) as pool, patch.object(self.server, "_launch_lock", guard()):
+            with lock:
+                pending = pool.submit(self.send_json, path, body)
+                self.assertTrue(waiting.wait(5))
+                while_queued()
+            return pending.result(timeout=10)
+
+    def test_queued_answer_never_consumes_a_new_question(self) -> None:
+        run = self._seed_run()
+        for fields in ({"decision": "approve"}, {"choice": "reject", "task_id": _A},
+                       {"decision": "approve", "expected_policy_version": 1, "idempotency_key": "late"}):
+            with self.subTest(fields=fields):
+                old = self._open(run, _A)
+
+                def replace_question():
+                    self.store.resolve_decision(run, "approve", decision_id=old)
+                    self._open(run, _A)
+
+                status, _, body = self._queued_post(f"/api/runs/{run}/resolve", fields, replace_question)
+                self.assertEqual(status, 409, body)
+                current, = self.store.list_open_decisions(run)
+                self.assertNotEqual(current["decision_id"], old)
+                self.assertEqual(self.store.get_task(run, _A)["status"], "WAITING_HUMAN")
+                self.assertFalse(self.spawn_calls)
+                self.store.resolve_decision(run, "approve", decision_id=current["decision_id"])
+
+    def test_queued_task_answer_ignores_other_task_changes(self) -> None:
+        run = self._seed_run()
+        self._open(run, _A)
+        sibling = self._open(run, _B)
+
+        def replace_sibling():
+            self.store.resolve_decision(run, "approve", decision_id=sibling)
+            self._open(run, _B)
+
+        status, _, body = self._queued_post(
+            f"/api/runs/{run}/resolve", {"task_id": _A, "choice": "approve"}, replace_sibling)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([d["task_id"] for d in self.store.list_open_decisions(run)], [_B])
+        self.assertEqual(self.store.get_task(run, _A)["status"], "PENDING")
+        self.assertFalse(self.spawn_calls)
+
+    def test_queued_resume_cannot_clear_a_later_user_pause(self) -> None:
+        run = self._seed_run()
+        self.store.pause_run(run, manual_request="Original")
+        status, _, body = self._queued_post(
+            f"/api/runs/{run}/control", {"action": "resume"}, lambda: self.store.pause_run(run, manual_request="Later"))
+        self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"))
+        self.assertEqual(self.store.get_run(run)["status"], "PAUSED")
+        self.assertFalse(self.spawn_calls)
+
+    def test_queued_answer_expires_on_a_workspace_round_trip(self) -> None:
+        from vibebaton.web_server import _switch_workspace_locked
+
+        run = self._seed_run()
+        original = self._open(run, _A)
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (other / ".baton").mkdir()
+        (other / ".baton/baton.toml").write_bytes(self.config_path.read_bytes())
+
+        def switch_back():
+            with self.server.config_lock:
+                _switch_workspace_locked(self.server, other)
+                _switch_workspace_locked(self.server, self.repo)
+
+        status, _, body = self._queued_post(f"/api/runs/{run}/resolve", {"decision": "approve"}, switch_back)
+        self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+        self.assertEqual([d["decision_id"] for d in self.store.list_open_decisions(run)], [original])
+        self.assertFalse(self.spawn_calls)
 
     def test_same_kind_approval_leaves_a_real_merge_conflict_waiting(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

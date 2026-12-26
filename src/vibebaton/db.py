@@ -3067,7 +3067,7 @@ class StateStore:
             raise ActiveRunError(f"Repository already has active run {conflict}")
 
     def latest_event_id(self, run_id: str) -> int:
-        """Capture the request boundary before waiting for an executor to leave."""
+        """Capture a request boundary before it waits for another operation."""
         with self._connect() as conn:
             return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
 
@@ -4337,6 +4337,20 @@ class StateStore:
                 run, self._latest_approval_policy_in_conn(conn, run_id), self._list_open_decisions_in_conn(conn, run_id),
             )
 
+    def _check_implicit_answer(
+        self, conn: sqlite3.Connection, run: sqlite3.Row, task_id: str | None, observed_event_id: int | None,
+        decisions: list[RunDecision],
+    ) -> None:
+        """An answer without an ID must not follow a changing question while it waits."""
+        if observed_event_id is not None and conn.execute(
+            "SELECT 1 FROM events WHERE run_id=? AND id>? AND (? IS NULL OR task_id=?) "
+            "AND kind IN ('waiting_human_decision','human_decision','auto_approved') LIMIT 1",
+            (run["id"], observed_event_id, task_id, task_id),
+        ).fetchone():
+            raise DecisionConflictError(
+                "Pending decisions changed. Refresh and select a decision_id.",
+                self._decision_state(run, self._latest_approval_policy_in_conn(conn, run["id"]), decisions))
+
     @staticmethod
     def _has_waiting_tasks(conn: sqlite3.Connection, run_id: str, task_id: str | None = None) -> bool:
         return conn.execute(
@@ -4438,6 +4452,7 @@ class StateStore:
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
         auto_approve_same_kind: bool = False, source: DecisionSource | None = None, task_id: str | None = None,
         require_idle_executor: bool = False, repair_paths_digest: str | None = None, review_model: str | None = None,
+        observed_event_id: int | None = None,
     ) -> ResolveDecisionResult:
         """Settle a decision against the current policy and cache the transaction's response.
 
@@ -4467,6 +4482,7 @@ class StateStore:
             current = self._require_decision_run(conn, run_id)
             snapshot = self._latest_approval_policy_in_conn(conn, run_id)
             open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+            self._check_implicit_answer(conn, current, task_id, observed_event_id, open_decisions)
             state = self._decision_state(current, snapshot, open_decisions)
             version = state["policy_version"]
             if expected_policy_version is not None and expected_policy_version != version:
@@ -4905,7 +4921,7 @@ class StateStore:
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
-        require_single: bool = False,
+        require_single: bool = False, observed_event_id: int | None = None,
     ) -> ResolveDecisionResult:
         """Resolve through the legacy run or task selector.
 
@@ -4932,6 +4948,7 @@ class StateStore:
             if decision != "revise" and current["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
                 raise ValueError(f"Run {run_id} is {current['status']}; use finalize instead of resolve")
             open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+            self._check_implicit_answer(conn, current, task_id, observed_event_id, open_decisions)
             signoff = self._pending_milestone_signoff(conn, run_id)
             if task_id is not None and (
                 signoff is not None or any(item["decision_kind"] == "milestone_signoff" for item in open_decisions)

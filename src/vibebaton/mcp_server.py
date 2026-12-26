@@ -513,17 +513,18 @@ class VibeBatonMCPServer:
             rid = str(args["run_id"])
             decision = str(args["decision"])
             note = str(args.get("note", ""))
+            named = args.get("decision_id")
+            observed = store.latest_event_id(rid) if named is None else None
             run = store.get_run(rid)
             if decision == "approve" and run:
                 if run["status"] == RunStatus.WAITING_HUMAN.value:
                     _await_executor_exit(store, rid)
-                named = args.get("decision_id")
                 issue = workflow_recommend.rescan_open_auth_decision(
                     store, rid, repo, cfg, None if named is None else str(named))
                 if issue is not None:
                     raise ValueError(workflow_recommend.format_provider_readiness_hint(issue))
             key = None
-            if args.get("decision_id") is not None:
+            if named is not None:
                 # Purpose-bound decisions, including exact path requests, are settled by ID only.
                 key = args.get("idempotency_key")
                 result = store.resolve_decision(
@@ -534,12 +535,13 @@ class VibeBatonMCPServer:
             else:
                 if args.get("repair_paths_digest") is not None:
                     raise ValueError("repair_paths_digest requires decision_id")
-                result = store.record_human_decision(rid, decision, note, preserve_pause=True, require_single=True)
+                result = store.record_human_decision(rid, decision, note, preserve_pause=True,
+                                                     require_single=True, observed_event_id=observed)
             pid = None
             if result["should_start_daemon"]:
                 pid, _, error = store.launch_after_resolution(
                     rid, lambda: _spawn_detached_daemon(repo, cfg_path, rid),
-                    idempotency_key=key, decision_id=args.get("decision_id"), event_id=result.get("launch_event_id"))
+                    idempotency_key=key, decision_id=named, event_id=result.get("launch_event_id"))
                 if error is not None:
                     raise ValueError(error)
             return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}

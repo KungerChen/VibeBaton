@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, mcp_server, web_server
-from vibebaton.db import ActiveRunError, StateStore
+from vibebaton.db import ActiveRunError, DecisionConflictError, StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
 from vibebaton.schemas import RunStatus
 
@@ -114,6 +114,35 @@ class TestCliMcpExecutorWait(unittest.TestCase):
             self._mcp_approve()
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._event_count("human_decision"), 1)
+
+    def test_implicit_approval_cannot_follow_a_replaced_question_during_handoff(self) -> None:
+        self._allow_launch()
+        active = StateStore.has_run_executor
+
+        def replace_question(store, run):
+            locked = active(store, run)
+            if locked:
+                self.store.resolve_decision(run, "approve", decision_id=old)
+                self._open()
+                self.store.release_run_execution(run, token)
+            return locked
+
+        for source in ("cli", "mcp"):
+            with self.subTest(source=source):
+                old = self._open()
+                token = self.store.claim_run_execution(self.run_id)
+                count = self._event_count("human_decision")
+                with patch.object(StateStore, "has_run_executor", replace_question):
+                    if source == "cli":
+                        self.assertEqual(self._cli_resolve(), 1)
+                    else:
+                        with self.assertRaises(DecisionConflictError):
+                            self._mcp_approve()
+                self.assertEqual(self._event_count("human_decision"), count + 1)
+                self.assertFalse(self.seen)
+                current, = self.store.list_open_decisions(self.run_id)
+                self.assertNotEqual(current["decision_id"], old)
+                self.assertEqual(self._cli_resolve("--decision-id", current["decision_id"], resume=False), 0)
 
     def test_cli_continuation_between_mcp_approval_and_keyed_launch_starts_once(self) -> None:
         self._allow_launch()
