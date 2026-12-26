@@ -657,3 +657,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-101150-audit-locked-blueprint | 2026-12-26 | 蓝图只读状态覆盖编辑入口，清单跨语言修改保留原文缩进 | [LOG.md](LOG.md#20261226-101150-audit-locked-blueprint) | 4aadcb62，已自测，待用户验收
 20261226-101234-audit-receipt-order | 2026-12-26 | 签收摘要与证据表一致，保留后到失败、环境错误和零测试 | [LOG.md](LOG.md#20261226-101234-audit-receipt-order) | 29a39f80，已自测，待用户验收
 20261226-101235-audit-retry-pause | 2026-12-26 | 自动重试等待期间尊重新人工暂停，核对诊断及签收批次的独立全量 | [LOG.md](LOG.md#20261226-101235-audit-retry-pause) | db90d686，已自测，待用户验收
+20261226-102449-audit-late-approvals | 2026-12-26 | 拒绝过期无编号审批，保留被拒绝任务的原问题和原候选 | [LOG.md](LOG.md#20261226-102449-audit-late-approvals) | ab03b10c，已自测，待用户验收
+20261226-102450-audit-diagnosis-thread | 2026-12-26 | 后台线程启动失败立即结束诊断，允许接着手动重试 | [LOG.md](LOG.md#20261226-102450-audit-diagnosis-thread) | 27b9bd25，已自测，待用户验收
+20261226-102623-audit-signoff-refresh | 2026-12-26 | 签收页保留当前翻译和通俗说明，补齐长运行的早期文件 | [LOG.md](LOG.md#20261226-102623-audit-signoff-refresh) | c42e02c5，已自测，待用户验收
+20261226-102624-audit-start-receipts | 2026-12-26 | 启动准备失败只回读核对，两个窗口正文冲突保留现稿并阻止误发 | [LOG.md](LOG.md#20261226-102624-audit-start-receipts) | cedc7598，已自测，待用户验收
+20261226-102704-audit-stop | 2026-12-26 | 按用户要求完成在修项并停审，留存隔离分支、定向验证和待办 | [LOG.md](LOG.md#20261226-102704-audit-stop) | cedc7598，已自测，待用户验收
