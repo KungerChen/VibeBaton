@@ -110,8 +110,15 @@ function runEnded(run: LiveRunSnapshot['run']) {
 /** Suspended runs use the same activity cutoff as report.py. Final sign-off can run new checks. */
 export function gateNowSec(run: LiveRunSnapshot['run'], events: readonly Record<string, unknown>[], nowSec?: number) {
   if (run?.status !== 'PAUSED' && run?.status !== 'WAITING_HUMAN') return nowSec ?? Date.now() / 1000;
-  return events.reduce((latest, event) => Math.max(latest, Number(event.created_at) || 0),
-    Number(run.updated_at ?? run.created_at) || 0);
+  const visibility = (kind: unknown) => kind === 'run_archived' || kind === 'run_unarchived';
+  let updatedAt = Number(run.updated_at ?? run.created_at) || 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (!visibility(event.kind) || Number(event.created_at) !== updatedAt) break;
+    updatedAt = Number(eventPayload(event).previous_updated_at) || 0;
+  }
+  return events.reduce((latest, event) => visibility(event.kind)
+    ? latest : Math.max(latest, Number(event.created_at) || 0), updatedAt);
 }
 
 /** All gate commands currently running across active tasks, milestones, and final sign-off, newest first. */

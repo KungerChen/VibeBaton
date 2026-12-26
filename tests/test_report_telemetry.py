@@ -290,6 +290,29 @@ class TestReportTelemetry(unittest.TestCase):
                 stage = compute_run_telemetry(self.store, self.run_id, now_ts=start + offset + 5)["stages"][1]
                 self.assertEqual(stage["wall_sec"], expected)
 
+    def test_archiving_preserves_eventless_pauses_across_resume_and_repeated_archives(self) -> None:
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        start = self.store.get_run(self.run_id)["created_at"]
+        for offset, action, expected in (
+            (10, self.store.pause_run, 10), (20, self.store.archive_run, 10), (30, self.store.unarchive_run, 10),
+            (40, self.store.archive_run, 10), (50, self.store.unarchive_run, 10), (60, self.store.resume_run, 60),
+            (70, self.store.pause_run, 70), (80, self.store.archive_run, 70), (90, self.store.unarchive_run, 70),
+        ):
+            with self.subTest(offset=offset), patch("vibebaton.db.time.time", return_value=start + offset):
+                action(self.run_id)
+                self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], expected)
+
+    def test_old_archive_events_use_last_recorded_activity_until_the_next_run_update(self) -> None:
+        start = self.store.get_run(self.run_id)["created_at"]
+        with patch("vibebaton.db.time.time", return_value=start + 10):
+            self.store.pause_run(self.run_id, manual_request="Pause")
+        self._log_timed_event(start + 20, "run_archived")
+        self._log_timed_event(start + 30, "run_unarchived")
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], 10)
+        with patch("vibebaton.db.time.time", return_value=start + 40):
+            self.store.pause_run(self.run_id)
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], 40)
+
     def test_model_anchor_uses_earliest_unpaired_invocation_still_running(self) -> None:
         self._register_sample_plan()
         self.store.update_run_status(self.run_id, RunStatus.RUNNING)

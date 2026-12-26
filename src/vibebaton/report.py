@@ -780,8 +780,17 @@ def _estimate_invocation_timing(
 
 def _last_run_activity(run: dict[str, Any], events: list[dict[str, Any]]) -> float:
     created_at = float(run["created_at"])
-    latest_event_ts = max((float(e["created_at"]) for e in events), default=created_at)
-    return max(float(run.get("updated_at") or created_at), latest_event_ts)
+    updated_at = float(run.get("updated_at") or created_at)
+    visibility = ("run_archived", "run_unarchived")
+    # Only unwind a trailing visibility change that wrote this exact update time.
+    # Older archives lack the prior timestamp, so use the last recorded activity.
+    for event in reversed(events):
+        if event.get("kind") not in visibility or float(event["created_at"]) != updated_at:
+            break
+        previous = _parse_json_payload(event.get("payload_json")).get("previous_updated_at")
+        updated_at = _parse_duration_sec(previous) or created_at
+    latest = max((float(e["created_at"]) for e in events if e.get("kind") not in visibility), default=created_at)
+    return max(updated_at, latest)
 
 
 def _milestone_activity(

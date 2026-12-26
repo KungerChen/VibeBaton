@@ -2694,7 +2694,10 @@ class StateStore:
                 "UPDATE runs SET archived_at = ?, archive_reason = ?, updated_at = ? WHERE id = ?",
                 (now, clean_reason, now, run_id),
             )
-            payload = {"reason": clean_reason} if clean_reason else {}
+            # A pause can update the run without writing an event. Preserve its time before changing visibility.
+            payload = {"previous_updated_at": row["updated_at"]}
+            if clean_reason:
+                payload["reason"] = clean_reason
             self._log_event_in_conn(
                 conn, run_id, "run_archived", actor=actor,
                 message=clean_reason or "Run archived", payload=payload,
@@ -2755,7 +2758,8 @@ class StateStore:
                 (now, run_id),
             )
             self._log_event_in_conn(
-                conn, run_id, "run_unarchived", actor=actor, message="Run unarchived", payload={},
+                conn, run_id, "run_unarchived", actor=actor, message="Run unarchived",
+                payload={"previous_updated_at": row["updated_at"]},
             )
             # Older archives could receive a final diagnosis receipt without recording its limit pause.
             self._settle_phase(conn, run_id)

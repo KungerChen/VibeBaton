@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { GateActivity, LiveGateView, pollGateLog, runningGate, runningGates, testSummary } from './GateActivity';
+import { GateActivity, gateNowSec, LiveGateView, pollGateLog, runningGate, runningGates, testSummary } from './GateActivity';
 
 const started = (id: number, scope: string, target: string, index = 1, total = 1) => ({
   id, kind: 'gate_started', created_at: 1000,
@@ -122,6 +122,18 @@ describe('testSummary', () => {
 });
 
 describe('GateActivity', () => {
+  test('archiving and restoring visibility do not advance a paused gate clock', () => {
+    const run = { status: 'PAUSED', updated_at: 1200 };
+    const events = [
+      started(1, 'task', 'T1'),
+      { kind: 'run_archived', created_at: 1100, payload: { previous_updated_at: 1025 } },
+      { kind: 'run_unarchived', created_at: 1200, payload_json: '{"previous_updated_at":1100}' },
+    ];
+    expect(gateNowSec(run, events)).toBe(1025);
+    expect(gateNowSec({ ...run, updated_at: 1210 }, events)).toBe(1210);
+    expect(gateNowSec(run, [...events.slice(0, 1), { kind: 'run_archived', created_at: 1200 }])).toBe(1000);
+  });
+
   test.each([
     ['PAUSED', 1025, 1020, '25s'], ['WAITING_HUMAN', 1025, 1035, '35s'],
     ['RUNNING', 1025, 1035, '1m 40s'], ['READY_FOR_FINAL_GATE', 1025, 1035, '1m 40s'],
