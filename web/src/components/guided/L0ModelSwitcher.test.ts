@@ -182,6 +182,21 @@ describe('L0ModelSwitcher', () => {
     expect(picker.options[1].disabledReason).toBe('Sign in <required>');
   });
 
+  test.each(['missing', 'unready'])('keeps the effort on the chosen channel when it is %s', (status) => {
+    const model = { ...MODELS[0], provider: 'other', spec: 'other:gpt-test@high' };
+    const props = { selected: 'other:gpt-test@medium', catalog: BUILTIN_MODEL_CATALOG, onChange: vi.fn() };
+    renderSwitcher('en', { ...props, models: status === 'missing' ? MODELS : [...MODELS, { ...model, ready: false }] });
+    expect(Select).not.toHaveBeenCalled();
+    lastPicker().onChange(RECOMMENDED);
+    expect(props.onChange).toHaveBeenCalledWith(RECOMMENDED);
+
+    renderSwitcher('en', { ...props, models: [...MODELS, model] });
+    const effort = vi.mocked(Select).mock.lastCall![0];
+    expect(effort.value).toBe('medium');
+    effort.onChange?.({ currentTarget: { value: 'high' } } as never);
+    expect(props.onChange).toHaveBeenLastCalledWith(model.spec);
+  });
+
   test('does not make API calls', () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

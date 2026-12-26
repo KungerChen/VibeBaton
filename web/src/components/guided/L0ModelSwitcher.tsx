@@ -74,7 +74,8 @@ export function L0ModelSwitcher({
       : null
   );
   const automaticModel = models.find((model) => model.spec === autoSelected && model.ready !== false) ?? null;
-  const activeModel = (current && current.ready !== false ? current : null) ?? automaticModel;
+  // Changing effort must never switch an unavailable explicit choice to a different channel.
+  const activeModel = selectedSpec === null ? automaticModel : (current?.ready === false ? null : current);
   const catalogModel = activeModel && catalog
     ? modelsForProvider(catalog.models, activeModel.provider).find((model) => model.id === activeModel.model)
     : undefined;
