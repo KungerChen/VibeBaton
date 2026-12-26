@@ -8563,3 +8563,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`5e6798ea`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows，含 Windows `test_gates` 15 项与 `test_conflict_resolver_engine` 7 项），**5,089 passed, 0 failed, 7 skipped**（342.9s），回执 `5e6798ead8b2-e1afa10b8a34`，`report.json` SHA256 `6bc20df479bdc79813aee3d66b4646239f6d48bf4e901ef1eacc3330aa2968e6`。
   - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-130300-audit-wave9-assistant-shutdown-hotreload-cooldown-and-full-regression
+
+- 2026-12-26 13:03 UTC。第九波两路对抗审查确认并修复 5 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `949473a6`：`assistant_telemetry.py` 与 `web_assistant.py` 统一将账本读路径（`summarize_provider_usage`、`summarize_usage`）纳入 `_usage_lock`，并为 `UsageLedger.append()` 轮转 `replace` 增加 Windows `PermissionError(winerror 5/32)` 短退避重试与安全降级追加（WSL2 4 模块 35 项 + Windows 7 项全绿）。
+  - `c0dff3b3`：`assistant_memory.py` 与 `assistant_export.py` 隔离损坏的 `.jsonl` 单行/单文件，支持损坏 `memory.json` 下 `clear()` / `add_item()`（含 `save_memory` 卡片确认）一键自愈，`build_export` 按需读取并降级避免无关损坏阻断导出（12 模块 127 项全绿）。
+  - `f1ac6ab3`：`config.py` `HotReloadConfig.reload()` 捕获 `(KeyError, TypeError, AttributeError)`，运行中编辑产生缺键/类型错误的 `baton.toml` 时保留旧配置并按 `_failed_mtime_ns` 去重告警而非打崩引擎（`+1/-1` 零净增，6 模块 68 项全绿）。
+  - `ba4c5c9c`（`web_server.py` 仅净增 +9 行）：活跃后台终审批准期间阻止断开自动退出（`_should_auto_exit_on_disconnect`）与 Studio 重启（`_post_studio_restart` 返回 `409 RUN_BUSY`），并在 `VibeBatonWebServer.shutdown()` 调用 `join_background_approvals(timeout=30.0)` 防止强杀跳过 stash 恢复与锁清理（4 模块 148 项全绿）。
+  - `bfcc0126`（`engine.py` 仅净增 +7 行）：`_reassigned_ready_node_model` 与 `_dispatch_provider` 支持冷却睡眠期间热切换至同 provider 其他模型在冷却到期唤醒后立即生效，保留跨 provider 立即唤醒与 `review_call` 既有契约（6 模块 237 项全绿）。
+- 整体验证回执：
+  - Python 双平台独立全量（`bfcc0126`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,106 passed, 0 failed, 7 skipped**（349.7s），回执 `bfcc01262a45-8d720c510144`，`report.json` SHA256 `1e7190d139159e3193a4a99d3df593aec43592b82ddc28fa64259180e5326dca`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过（`web_server.py` +147 ≤ 200，`engine.py` +112 ≤ 200）。已自测，待用户验收。
