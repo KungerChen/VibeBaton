@@ -8301,3 +8301,32 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 83f4888a。验收页和概览弹窗换语言后，加载中和失败后都还能复制旧文。37-report-red.txt 的 3 项失败在 37-report-green.txt 的 283 项中通过。采用当前运行和语言的正文，复用 useTextCopy，旧回执失效，读取失败后不再提供旧内容。browser/language-37-{detail,modal}-red 使用隔离剪贴板各收到两次旧文。green 组无写入，概览可重开。success 组各写入一次新文，guided-copy、modal-copy 另验拒绝、缺失和延迟回执。
 - 6da86990。中文页面直达战报缺 lang，服务端默认返回英文。browser/language-37-link-red 读取旧链接和中文对照命中。37-link-red.txt 的 3 个失败中首改只通过 1 个，原因是工作台仍使用默认客户端。改用验收页已绑定项目的客户端，内嵌读取和直达链接项目与语言一致，验收清单关联的父运行按新语言生成链接。保留原有自定义地址与英语默认。37-link-green-b.txt 14 文件 846 项，类型检查和构建通过。最新构建 browser/language-37-scoped-zh、en 均向临时服务读取对应工作区和语言。
 - 6da86990 独立验证树前端全套 251 文件 4245 项全通过，37-frontend-6da86990.txt，原有 BatonEdge 动画标签大小写提示仍在。git diff --check 通过。37-size-6da86990.txt 对比 05f3d6cf，主包 gzip 505018 字节，生产 +651、测试 +2463、总计 +3114 超出零净增预算，未改限制。浏览器仅验证离线组件和临时库，未触及真实剪贴板、生产任务或外部服务。已自测，待用户验收。
+
+## 20261226-082801-audit-mobile-evidence
+
+- 2026-12-26 08:28 UTC，持续审查分支 codex/audit-1226-ui。证据均在 D:\Projects\VibeBaton-audit-evidence-1226，代码和测试按下列本地提交分别回退。
+- ef73dee2。移动审批结束后，若旧回执先到，验收区仍用上次门禁结果。时间线组的 mobile-gates-tests-red.log（timeline 目录）有 6 项失败。根据审批结束事件刷新一次，避免流式通知重复查询或慢请求覆盖。mobile-gates-tests-final.log 106 项通过，另验 2 条模拟操作和 7 组交错，类型检查和 38-gate-build-ef73dee2.txt 构建通过。
+- 浏览器夹具使用临时 SQLite 和实际 _record_final_gate_receipts，审批结果为模拟，没有合并项目。browser/gates-38-native-fail、success 均复现错误。native-green-fail 中文、native-green-success 英文各读取两次审批与两次证据，能分辨历史与最新结果。native-green-slow 慢读未覆盖新结果。native-green-offline 读失败能移除旧结果，仍缺少清晰提示和单独重试，留待下一轮。
+- 5ee1134e。复用现有 testSupport/reactDom，收拢 App 测试窗口、可见性事件与清理逻辑。38-app-before.json、after.json 各 19 项，38-app-compare.txt 校验名称和 91 个断言表达式及顺序一致，38-app-ts.txt 通过，净减 174 行。已自测，待用户验收。
+
+## 20261226-082815-audit-approval-launch
+
+- 2026-12-26 08:28 UTC。范围与证据目录见 20261226-082801-audit-mobile-evidence。WSL2 记录位于公共 Git 目录 vibebaton-regression 下。
+- 62a14ac6。CLI、MCP 和 Studio 的旧批准可重复启动，部分路径还会覆盖暂停，或把其他待办当成已批准。scheduler 下 resolve_legacy_combos_before、prelaunch_mix_before、cross_entry_replay_before 和回执 77d9a73e7388-8db845d4ee14 复现。修复后以同一写事务核实决策、执行锁及启动事件，保留 CLI 已答复后显式 --resume 的行为。子分支 bd391e17 的 27 项通过（04598abaeb60-484469b633e7）。
+- 宿主追加里程碑前一轮已启动的情形。原逻辑测试 17e7b69ef38f-f68fad2f6fdf 通过，仅套上述补丁后 d302deb7e217-4dc1ff069a89 实际启动 0 次。把普通恢复与里程碑恢复登记都纳入事件判断，旧决定不能替代新的恢复。13 模块 123 项通过，38-approval-scope.txt、58a625203482-039cdb1d0e2c/report.json，SHA256 8b4db21f340bd5a7553096e0d956202f1420ecec26397f61b57c212de95fca9f。Windows 38-admit-* 共 60 组临时库交错测试，有效启动仅一次。
+- 9dd38b71。共用离线启动和计划调用夹具，scheduler/approval_dedup_guard.log 校验用例名 102/102、断言 398→399，WSL2 定向 26 项通过（b28f211186b4-147c875cdb6c）。不使用真实模型或守护进程。已自测，待用户验收。
+
+## 20261226-083350-audit-recovery-overlap
+
+- 2026-12-26 08:33 UTC。分支与证据目录见 20261226-082801-audit-mobile-evidence。回退按下列本地提交逆序操作。运行与派发均为临时库和隔离测试。
+- a8a1e64c。旧恢复请求在另一进程暂停、继续后可能抢先启动，或在别人已经启动后误报自己受理成功。39-recovery-overlap-red-b.txt 5 组中 2 组失败，WSL2 e7cb52059085-5e2327a6c8cf 复现 200。web_recovery、milestone_recovery 从原写事务传回事件 ID，启动要匹配并取得 PID，再写派发记录。39-recovery-overlap-green.txt 正常与提醒照常启动，暂停、后来继续、他人先启动均返回 409，原请求不启动。未变更公开响应字段。
+- 05b1a74d。Studio 和 MCP 手动继续按本次登记的 run_resumed 事件执行。允许旧库未建决策的等待任务重新进入引擎，启动失败先落盘再保留原异常。b959ed7ac77d-78ad0e3697b6 8 个交错场景失败，608234170ae8-ac1cb93c038e 定向 25 项通过，scheduler/resume_launch_interleaved_green.log 有 27 组，legacy_manual_resume2.log 核对旧任务重建待办，manual_recovery_overlay.log 核对两类恢复事件不混用。
+- 组合检查 39-recovery-green.txt 实际失败。ce12646c0d5c-dc08915301a5 的 7 模块 145 通过、1 失败，自动复核三次均为 test_exhausted_daemon_and_approval_cannot_restart，额度已耗尽且无待办时旧 MCP 批准抛出冲突。另用 39-archive-answer-red.txt 查到无编号的归档答复 6 组改写状态，其中一组写完再报错。44611b37aaec-d9fe873ce555 的两条强化回归均失败。
+- 100ab39e。record_human_decision 同一事务拒绝归档写入，额度暂停且没有待办时保留暂停，不生成答复，CLI 显示当前状态。39-archive-answer-green.txt 8 组均保持归档状态，解除后原待办只批准一次。1b44f1d8c753-fae399f81f92 的额度、归档、重放和恢复四项通过。
+- 0a96139d。0441f62e6de2-15578e1dc9bd 中同步替身在返回 PID 前等另一连接获取写锁，造成自等待。改为后台 Future 领锁，校验旧锁已退出、新令牌确实获锁和归还，保留失败传播。cca7a81b1c16-d9de36e1cb10 通过，scheduler/manual_popen_handoff.log 用离线 Python 子进程补验三入口。未派发实际项目。663c2e38 独立全量已启动，结果后记。已自测，待用户验收。
+
+## 20261226-083505-audit-desktop-evidence
+
+- 2026-12-26 08:35 UTC。分支与证据根目录同 20261226-082801-audit-mobile-evidence。下列前端为隔离组件和工作台挂载，证据在 timeline 子目录。各本地提交可分别回退。
+- 17f4bf67。验收成功但详情晚到、门禁失败仍停在 READY_FOR_FINAL_GATE 时会显示旧检查。完成后按成功状态或新增失败门禁刷新，单独重试读取会保留勾选。A→B→A 清旧完成卡，跨项目同编号不混用。回归证据 desktop-gates-tests-red、desktop-late-tests-red-2、desktop-aba-tests-red、desktop-scope-final、desktop-aba-tsc，237 项组件通过。叠加宿主页面 9 项，真实工作台模拟同编号项目切换 2 项通过。战报摘要另有缓存问题，approval-report-host-red.log 的 5 项待修。
+- 663c2e38。归档运行显示只读仍可确认验收依据，临时库普通、归档、恢复各写一条。移除归档页写入回调，服务端在写事务重查归档和被替换状态，保留查看命令与方案。desktop-archive-endpoint-red-paused、green 验证新增数变为 1/0/1。desktop-archive-api-red、green 的 guest 日志覆盖读计划期间另一实例归档，WSL2 6 项通过，拒绝时 409 RUN_STALE。desktop-archive-panel-green 237 项与类型检查通过，PAUSED 和待验收两状态挂载 4 组通过。已自测，待用户验收。

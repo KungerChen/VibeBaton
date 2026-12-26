@@ -630,3 +630,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-075622-audit-wait-reap | 2026-12-26 | 撤销旧签收的后续影响及最后一项批准后异常退出的恢复 | [LOG.md](LOG.md#20261226-075622-audit-wait-reap) | fbf0cf4f / 457b4ab3，已自测，待用户验收
 20261226-080943-audit-project-answer | 2026-12-26 | 隔离移动端的跨项目回执、区分显式模型选择和回复 | [LOG.md](LOG.md#20261226-080943-audit-project-answer) | 1ecc404f / 5a3e775b / ec442818 / 483c8e6a，已自测，待用户验收
 20261226-081002-audit-report-language | 2026-12-26 | 切换语言时旧战报仍可复制、战报链接语言和工作区不一致 | [LOG.md](LOG.md#20261226-081002-audit-report-language) | 83f4888a / 6da86990，已自测，待用户验收
+20261226-082801-audit-mobile-evidence | 2026-12-26 | 移动验收更新本次门禁结果，复用 App 测试装配 | [LOG.md](LOG.md#20261226-082801-audit-mobile-evidence) | ef73dee2 / 5ee1134e，已自测，待用户验收
+20261226-082815-audit-approval-launch | 2026-12-26 | 防止旧批准重放抢先启动，保留后续有效的里程碑恢复操作 | [LOG.md](LOG.md#20261226-082815-audit-approval-launch) | 62a14ac6 / 9dd38b71，已自测，待用户验收
+20261226-083350-audit-recovery-overlap | 2026-12-26 | 恢复操作与发起事件对应，处理额度暂停及归档后旧答复 | [LOG.md](LOG.md#20261226-083350-audit-recovery-overlap) | a8a1e64c / 05b1a74d / 100ab39e / 0a96139d，已自测，待用户验收
+20261226-083505-audit-desktop-evidence | 2026-12-26 | 桌面验收更新证据，归档后禁止确认新的检查绑定 | [LOG.md](LOG.md#20261226-083505-audit-desktop-evidence) | 17f4bf67 / 663c2e38，已自测，待用户验收
