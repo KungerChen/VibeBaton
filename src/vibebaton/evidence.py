@@ -132,7 +132,8 @@ def zero_tests(output: str) -> bool:
 def _successful(payload: Mapping[str, Any]) -> bool:
     if payload.get("regression_required"):
         proof = payload.get("regression")
-        if (not isinstance(proof, dict) or proof.get("command") != payload["command"]
+        if (not isinstance(proof, dict) or not isinstance(payload.get("command"), str)
+                or proof.get("command") != payload["command"]
                 or not re.fullmatch("[a-f0-9]{64}", str(proof.get("sha256")))
                 or any(type(proof.get(k)) is not int or proof[k] < 1 for k in ("tests", "modules"))):
             return False
@@ -140,6 +141,18 @@ def _successful(payload: Mapping[str, Any]) -> bool:
     return (type(code) is int and code == 0 and payload.get("passed") is True
             and payload.get("environment_error") is None and not payload.get("zero_tests")
             and not zero_tests(str(payload.get("output_tail", ""))))
+
+
+def gate_receipt_passed(payload: Mapping[str, Any]) -> bool:
+    """Whether a recorded ``gate_receipt`` payload represents a passing gate."""
+    # Only older standalone receipts can omit a verdict. Keep zero-test and failure evidence authoritative.
+    if (
+        "passed" not in payload
+        and "gate_suite_id" not in payload
+        and not payload.get("regression_required")
+    ):
+        payload = dict(payload, passed=payload.get("exit_code") == 0)
+    return _successful(payload)
 
 
 def check_gate_candidate(candidate: Candidate, workdir: Path) -> str:
@@ -401,16 +414,13 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         payload = _payload(event)
         if not isinstance(payload.get("command"), str) or type(payload.get("exit_code")) is not int:
             continue
-        # Only older standalone receipts can omit a verdict. Keep zero-test and failure evidence authoritative.
-        if "passed" not in payload and "gate_suite_id" not in payload and not payload.get("regression_required"):
-            payload = dict(payload, passed=payload["exit_code"] == 0)
         receipt = {
             "event_id": event["id"],
             "scope": str(payload.get("scope") or ""),
             "target_id": str(payload.get("target_id") or ""),
             "command": payload["command"],
             "exit_code": payload["exit_code"],
-            "passed": _successful(payload),
+            "passed": gate_receipt_passed(payload),
             "duration_sec": float(payload.get("duration_sec") or 0.0),
             "output_tail": str(payload.get("output_tail") or ""),
             "created_at": event["created_at"],

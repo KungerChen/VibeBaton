@@ -15,7 +15,7 @@ from . import pricing
 from .blocking import blocked_scope
 from .cli_runner import EXECUTABLE_ERRNOS, EXECUTABLE_WINERRORS
 from .db import DECISION_DETAIL_KEYS, RunDecision, StateStore
-from .evidence import ReviewEvidence
+from .evidence import ReviewEvidence, gate_receipt_passed
 from .interventions import count_human_interventions
 from .review_repair import Contract, NodeKey, NodeState
 from .review_separation import excluded_specs
@@ -1303,7 +1303,7 @@ def _scope_deferral_details(events: list[dict[str, Any]]) -> list[ScopeDeferral]
             exit_code = payload.get("exit_code")
             if (payload.get("scope") == "milestone" and isinstance(target_id, str)
                     and isinstance(payload.get("command"), str) and type(exit_code) is int):
-                if exit_code == 0:
+                if gate_receipt_passed(payload):
                     milestone_receipts[target_id] = event_id
                 else:
                     milestone_receipts.pop(target_id, None)
@@ -1512,7 +1512,7 @@ def derive_briefing(
                 notable_type = "task_escalated"
             elif kind == "gate_receipt" and type(payload.get("exit_code")) is int:
                 exit_code = payload["exit_code"]
-                if exit_code == 0:
+                if gate_receipt_passed(payload):
                     counts["gate_passed"] += 1
                 else:
                     counts["gate_failed"] += 1

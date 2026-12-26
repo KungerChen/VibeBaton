@@ -28,7 +28,8 @@ from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
 from vibebaton.db import StateStore
-from vibebaton.report import derive_inbox
+from vibebaton.evidence import STUDIO_MILESTONE, record_gate_receipts
+from vibebaton.report import derive_inbox, list_scope_deferrals
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton.web_server import create_server
 
@@ -550,6 +551,229 @@ class TestDeriveBriefing(unittest.TestCase):
         self.assertEqual((failure["type"], failure["exit_code"]), ("gate_failed", 127))
         self.assertIn("FAIL (exit=127)", failure["message"])
         self.assertEqual(run_digest["counts"]["gate_failed"], 2)
+
+    def test_exit_code_zero_failed_gate_receipts_count_as_failed_and_keep_legacy_pass_compat(self) -> None:
+        failed_cases = (
+            (
+                "zero-tests",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 0 tests in 0.000s\n\nOK",
+                    "stderr": "",
+                },
+                None,
+            ),
+            (
+                "env-error",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 1 test in 0.010s\n\nOK",
+                    "stderr": "",
+                    "environment_error": "WSL runner unavailable",
+                },
+                "WSL runner unavailable",
+            ),
+            (
+                "missing-regression-proof",
+                {
+                    "command": STUDIO_MILESTONE,
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.05,
+                    "stdout": "Ran 10 tests in 0.050s\n\nOK",
+                    "stderr": "",
+                },
+                None,
+            ),
+        )
+        for label, result, expected_env_error in failed_cases:
+            with self.subTest(case=label):
+                store, repo = _create_isolated_store(self)
+                run_id = _create_run_with_plan(store, repo, f"run-{label}")
+                cursor_id = _max_event_id(store)
+                record_gate_receipts(store, run_id, "milestone", "M1", [result], milestone_id="M1")
+
+                digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+                self.assertEqual(digest["counts"]["gate_passed"], 0)
+                self.assertEqual(digest["counts"]["gate_failed"], 1)
+                self.assertTrue(digest["has_failure"])
+                notable, = digest["notable"]
+                self.assertEqual((notable["type"], notable["kind"], notable["exit_code"]), ("gate_failed", "gate_receipt", 0))
+                if expected_env_error is not None:
+                    self.assertEqual(notable.get("environment_error"), expected_env_error)
+
+        with self.subTest(case="normal-pass"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-normal-pass")
+            cursor_id = _max_event_id(store)
+            record_gate_receipts(
+                store,
+                run_id,
+                "milestone",
+                "M1",
+                [
+                    {
+                        "command": "python -m unittest",
+                        "exit_code": 0,
+                        "passed": True,
+                        "duration_sec": 0.01,
+                        "stdout": "Ran 3 tests in 0.010s\n\nOK",
+                        "stderr": "",
+                    }
+                ],
+                milestone_id="M1",
+            )
+            digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+            self.assertEqual(digest["counts"]["gate_passed"], 1)
+            self.assertEqual(digest["counts"]["gate_failed"], 0)
+            self.assertFalse(digest["has_failure"])
+
+        with self.subTest(case="legacy-pass-without-passed-field"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-legacy-pass")
+            cursor_id = _max_event_id(store)
+            store.log_event(
+                run_id,
+                "gate_receipt",
+                milestone_id="M1",
+                message="Gate `python -m unittest` -> PASS",
+                payload={
+                    "scope": "milestone",
+                    "target_id": "M1",
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                },
+            )
+            digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+            self.assertEqual(digest["counts"]["gate_passed"], 1)
+            self.assertEqual(digest["counts"]["gate_failed"], 0)
+            self.assertFalse(digest["has_failure"])
+
+    def test_scope_deferral_ignores_exit_code_zero_failed_gate_receipts_and_accepts_valid_or_legacy(self) -> None:
+        def _register_deferral(store: StateStore, run_id: str, deferral_id: str) -> None:
+            store.log_event(
+                run_id,
+                "scope_deferred",
+                milestone_id="M1",
+                task_id="T1",
+                payload={
+                    "deferral_id": deferral_id,
+                    "milestone_id": "M1",
+                    "source_task_id": "T1",
+                    "commit_sha": "a" * 40,
+                    "items": [{"criterion_ref": "1", "summary": "deferred check"}],
+                },
+            )
+
+        def _close_deferral(store: StateStore, run_id: str, deferral_id: str) -> None:
+            store.log_event(
+                run_id,
+                "scope_deferred_resolved",
+                milestone_id="M1",
+                payload={
+                    "deferral_ids": [deferral_id],
+                    "milestone_commit_sha": "b" * 40,
+                },
+            )
+
+        failed_cases = (
+            (
+                "zero-tests",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 0 tests in 0.000s\n\nOK",
+                    "stderr": "",
+                },
+            ),
+            (
+                "env-error",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 1 test in 0.010s\n\nOK",
+                    "stderr": "",
+                    "environment_error": "WSL runner unavailable",
+                },
+            ),
+            (
+                "missing-regression-proof",
+                {
+                    "command": STUDIO_MILESTONE,
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.05,
+                    "stdout": "Ran 10 tests in 0.050s\n\nOK",
+                    "stderr": "",
+                },
+            ),
+        )
+        for label, result in failed_cases:
+            with self.subTest(case=label):
+                store, repo = _create_isolated_store(self)
+                run_id = _create_run_with_plan(store, repo, f"run-def-{label}")
+                _register_deferral(store, run_id, f"def-{label}")
+                record_gate_receipts(store, run_id, "milestone", "M1", [result], milestone_id="M1")
+                _close_deferral(store, run_id, f"def-{label}")
+                deferral, = list_scope_deferrals(store, run_id)
+                self.assertIsNone(deferral["gate_receipt_event_id"])
+
+        with self.subTest(case="normal-pass"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-def-normal-pass")
+            _register_deferral(store, run_id, "def-normal-pass")
+            record_gate_receipts(
+                store,
+                run_id,
+                "milestone",
+                "M1",
+                [
+                    {
+                        "command": "python -m unittest",
+                        "exit_code": 0,
+                        "passed": True,
+                        "duration_sec": 0.01,
+                        "stdout": "Ran 3 tests in 0.010s\n\nOK",
+                        "stderr": "",
+                    }
+                ],
+                milestone_id="M1",
+            )
+            receipt_id = _max_event_id(store)
+            _close_deferral(store, run_id, "def-normal-pass")
+            deferral, = list_scope_deferrals(store, run_id)
+            self.assertEqual(deferral["gate_receipt_event_id"], receipt_id)
+
+        with self.subTest(case="legacy-pass-without-passed-field"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-def-legacy-pass")
+            _register_deferral(store, run_id, "def-legacy-pass")
+            store.log_event(
+                run_id,
+                "gate_receipt",
+                milestone_id="M1",
+                message="Gate `python -m unittest` -> PASS",
+                payload={
+                    "scope": "milestone",
+                    "target_id": "M1",
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                },
+            )
+            legacy_receipt_id = _max_event_id(store)
+            _close_deferral(store, run_id, "def-legacy-pass")
+            deferral, = list_scope_deferrals(store, run_id)
+            self.assertEqual(deferral["gate_receipt_event_id"], legacy_receipt_id)
 
     def test_window_limit_and_excludes_runs_without_new_events(self) -> None:
         store, repo = _create_isolated_store(self)
