@@ -130,3 +130,28 @@ test('does not register or render while open is false', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+test('a click outside asks to close and says where it was, a click on the trigger or inside does not', async () => {
+  const { doc, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  const anchor = doc.createElement('button');
+  const outside = doc.createElement('button');
+  doc.body.appendChild(anchor);
+  doc.body.appendChild(outside);
+  const onClose = vi.fn((_event?: Event) => false);
+  try {
+    await act(async () => root.render(createElement(Popover, {
+      open: true, anchorRef: { current: anchor as unknown as HTMLElement }, onClose, children: createElement('span', null, 'Body'),
+    })));
+    const inside = collectElements(doc.body, el => el.tagName === 'SPAN')[0];
+    const press = (target: typeof outside) => act(async () => { target.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+    await press(inside);
+    await press(anchor);
+    expect(onClose).not.toHaveBeenCalled();
+    await press(outside);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onClose.mock.calls[0][0]?.target).toBe(outside);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

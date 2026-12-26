@@ -19,7 +19,7 @@ export type RepairPreviewFetch = (body: RepairPreviewRequest, signal: AbortSigna
 
 export type RepairPreviewState =
   | { status: 'idle' }
-  | { status: 'loading'; key: string; seq: number }
+  | { status: 'loading'; key: string; seq: number; snapshot?: RepairSnapshot }
   | { status: 'ready'; key: string; seq: number; snapshot: RepairSnapshot }
   | { status: 'failed'; key: string; seq: number };
 
@@ -59,7 +59,9 @@ export function snapshotMatches(snapshot: RepairSnapshot | null | undefined, inp
 export function repairPreviewReducer(state: RepairPreviewState, action: RepairPreviewAction): RepairPreviewState {
   switch (action.type) {
     case 'reset': return state.status === 'idle' ? state : { status: 'idle' };
-    case 'request': return { status: 'loading', key: action.key, seq: action.seq };
+    // Asked again for the same input, as after a new fallback order, the path stays on the page until the answer.
+    case 'request': return { status: 'loading', key: action.key, seq: action.seq,
+      snapshot: 'snapshot' in state && state.key === action.key ? state.snapshot : undefined };
     case 'loaded':
     case 'failed': {
       if (state.status === 'idle' || action.seq < state.seq || action.key !== state.key) return state;

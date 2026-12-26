@@ -344,6 +344,14 @@ describe('AssistantApiClient', () => {
     ]);
   });
 
+  test('asks for usage of the last days or between two moments', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
+    const client = new AssistantApiClient(fetch);
+    await client.getUsage(30);
+    await client.getUsage({ since: '1796716800', until: '1797580800' });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/assistant/usage?days=30', '/api/assistant/usage?since=1796716800&until=1797580800']);
+  });
+
   test.each([true, false])('round-trips show_thinking=%s as a top-level boolean', async (show_thinking) => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
       Response.json({ ...config, show_thinking }));

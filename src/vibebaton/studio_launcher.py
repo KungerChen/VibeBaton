@@ -20,8 +20,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, build_opener
 
 from . import studio_settings, studio_storage, web_auth
-from .studio_build import needs_web_build, record_web_build, web_inputs
-from .studio_startup import LAUNCH_ENV, LAUNCH_HEADER, runtime_snapshot, startup_proof
+from .studio_build import needs_web_build, record_web_build, web_inputs, web_packages_match
+from .studio_startup import LAUNCH_ENV, LAUNCH_HEADER, runtime_snapshot, startup_proof, system_animates
 from .cli_runner import _which_without_curdir
 from .credentials import default_credentials_path
 from .desktop_app import launch_studio_window
@@ -792,9 +792,14 @@ def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) ->
         raise RuntimeError("Studio needs a fresh frontend build but npm is unavailable.")
     creationflags = 0 if show_console else getattr(subprocess, "CREATE_NO_WINDOW", 0)
     node_modules = web_dir / "node_modules"
+    try:
+        is_linked_modules = node_modules.is_symlink() or node_modules.resolve() != node_modules
+    except OSError:
+        is_linked_modules = False
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with log_file.open("a", encoding="utf-8") as handle:
-        if not node_modules.exists():
+        # An update may bring new packages. Through a link, npm would empty the folder of another checkout.
+        if not node_modules.exists() or not is_linked_modules and not web_packages_match(web_dir):
             subprocess.run(
                 [npm, "--prefix", str(web_dir), "ci"],
                 check=True,
@@ -803,10 +808,6 @@ def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) ->
                 creationflags=creationflags,
             )
         cmd = [npm, "--prefix", str(web_dir), "run", "build"]
-        try:
-            is_linked_modules = node_modules.is_symlink() or node_modules.resolve() != node_modules
-        except OSError:
-            is_linked_modules = False
         if is_linked_modules:
             cmd.extend(["--", "--configLoader", "runner"])
         res = subprocess.run(
@@ -1077,6 +1078,8 @@ def launch_studio(
     cred = default_credentials_path(credentials_path).resolve()
     show_console = bool(force_console or studio_settings.load_show_console_on_launch(cred))
     motion_pref = studio_settings.load_motion_preference(cred)
+    if motion_pref == "system" and system_animates():
+        motion_pref = "full"
     log_file = studio_log_path(cred)
 
     splash_state = _SplashState(log_file, motion_preference=motion_pref)

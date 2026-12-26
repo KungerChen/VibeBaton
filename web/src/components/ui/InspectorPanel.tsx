@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
-import { handleOverlayEscape, reconcileDialogClose, useOverlay } from '../../lib/overlay';
+import { clickedBackdrop, handleOverlayEscape, reconcileDialogClose, useOverlay } from '../../lib/overlay';
 import { SplitHandle } from '../SplitHandle';
 import { clampPaneWidth } from '../splitPane';
 import { TermHostProvider } from '../term/TermHost';
@@ -49,7 +49,7 @@ function ModalFrame({ onClose, children, ...aria }: {
     <TermHostProvider>
       <dialog ref={dialogRef} className="sheet" data-term-host="true" {...aria} onKeyDown={handleOverlayEscape}
         onClick={event => {
-          if (event.target === event.currentTarget) onClose();
+          if (clickedBackdrop(event)) onClose();
         }}>
         {children}
       </dialog>

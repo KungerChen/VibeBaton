@@ -167,6 +167,7 @@ export interface BlockRenderContext {
   copyStyle: 'text' | 'icon';
   copyFeedback: { path: string; code: string; ok: boolean } | null;
   onCopy: (path: string, code: string) => void;
+  streaming: boolean;
 }
 
 const RenderBlock = memo(function RenderBlock({
@@ -238,7 +239,7 @@ const RenderBlock = memo(function RenderBlock({
             </div>
           )}
           <pre data-command={isCommand || undefined}>
-            <code>{highlightCode(block.code, block.language)}</code>
+            <code>{highlightCode(block.code, block.language, ctx.streaming && block.open)}</code>
           </pre>
         </div>
       );

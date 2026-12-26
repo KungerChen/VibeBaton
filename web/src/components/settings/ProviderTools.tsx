@@ -17,7 +17,7 @@ import { Button } from '../ui/button';
 import { Popover } from '../ui/Popover';
 import { Segmented } from '../ui/Segmented';
 import { CredentialRows, useCredentialStatuses, type CredentialSettingsProps } from './CredentialSettings';
-import { SETTINGS_COPY } from './copy';
+import { PROVIDER_COPY } from './providerCopy';
 import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 type Doctor = BatonApiClient['doctorRole'];
@@ -217,7 +217,7 @@ function ProviderCard({
 }) {
   const settings = MESSAGES[locale].settings;
   const copy = settings.providerCards;
-  const own = SETTINGS_COPY[locale].providers;
+  const own = PROVIDER_COPY[locale];
   const [results, setResults] = useState<Record<string, DoctorState>>({});
   // A check started before a new scan or key says nothing about what is set up now.
   const round = useRef(0);
@@ -665,7 +665,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const remainingDoctorProviders = (doctorProviders ?? []).filter((provider) => !coveredDoctorProviders.has(provider));
 
   if (providersOnly) {
-    const own = SETTINGS_COPY[locale].providers;
+    const own = PROVIDER_COPY[locale];
     const cards = [...driverCards.filter((card) => !missing.has(card.key ?? '')), ...standaloneCards];
     const connected = cards.filter((card) => card.props.ready);
     const waiting = cards.filter((card) => !card.props.ready);

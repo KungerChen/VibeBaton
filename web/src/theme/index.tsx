@@ -20,7 +20,7 @@ import {
   type LiquidThemeController,
 } from '../liquid-theme';
 
-import { MOTION_STORAGE_KEY, deviceForcesFullMotion, deviceReducesMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
+import { MOTION_STORAGE_KEY, deviceReducesMotion, followedMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
 
 export type Theme = LiquidTheme;
 
@@ -40,11 +40,10 @@ export function readStoredTheme(): Theme {
   }
 }
 
-export function shouldRespectReducedMotion(): boolean {
+function shouldRespectReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
   try {
     if (deviceReducesMotion()) return true;
-    if (deviceForcesFullMotion()) return false;
     return new URLSearchParams(window.location.search).get('motion') !== 'full';
   } catch {
     return true;
@@ -137,12 +136,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setMotionPreference = useCallback((next: MotionPreference) => {
     setMotion(next);
     if (typeof document !== 'undefined') {
-      document.documentElement.dataset.motion = next;
+      document.documentElement.dataset.motion = followedMotion(next);
     }
     try { window.localStorage.setItem(MOTION_STORAGE_KEY, next); } catch { /* Storage may be unavailable. */ }
   }, []);
   useEffect(() => {
-    document.documentElement.dataset.motion = motionPreference;
+    document.documentElement.dataset.motion = followedMotion(motionPreference);
   }, [motionPreference]);
   const [theme, setThemeState] = useState<Theme>(() => readStoredTheme());
   const [isTransitioning, setIsTransitioning] = useState(false);

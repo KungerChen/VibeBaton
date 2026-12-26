@@ -8,6 +8,7 @@ import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
+import { intraline } from './intraline';
 import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 import {
   MAX_ANNOTATION_CHARS,
@@ -425,7 +426,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
                         <td className="signoff-diff__num">{side === 'new' ? lineCell : line.new}</td>
                         <td className="signoff-diff__code">
                           <span className="signoff-diff__sign">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
-                          {line.text}
+                          {intraline(hunk.lines, index)}
                           {line.clipped ? <span className="signoff-diff__clipped">{copy.lineClipped}</span> : null}
                         </td>
                       </tr>

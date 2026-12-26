@@ -333,9 +333,10 @@ export class AssistantApiClient {
     return this.json(`${ROOT}/models`);
   }
 
-  /** Of the last `days`, or of the whole kept history. */
-  getUsage(days?: number): Promise<AssistantUsage> {
-    return this.json(`${ROOT}/usage${days ? `?days=${days}` : ''}`);
+  /** Of the last days, from `since` until `until` in Unix seconds, or of the whole kept history. */
+  getUsage(period?: number | { since: string; until: string }): Promise<AssistantUsage> {
+    const query = typeof period === 'object' ? `?${new URLSearchParams(period)}` : period ? `?days=${period}` : '';
+    return this.json(`${ROOT}/usage${query}`);
   }
 
   /** Which workspace Studio has open. The identity-only read skips the git facts and returns at once. */

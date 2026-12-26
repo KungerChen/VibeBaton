@@ -164,7 +164,7 @@ describe('detectTransferInput', () => {
   test.each([
     ['plain text', 'unrecognized text', /Enter a recipe/],
     ['JSON null', 'null', /JSON object/],
-    ['a malformed fragment', '#recipe=invalid+encoding', /Malformed recipe encoding/],
+    ['a damaged link', '#recipe=invalid+encoding', /link is incomplete or damaged/],
     ['an incomplete case', JSON.stringify({ schema_version: 'baton-case/v1' }), /case_id/],
     ['a future case version', JSON.stringify({ ...goldenCase, schema_version: 'baton-case/v2' }), /schema_version/],
     ['an invalid recipe graph', JSON.stringify(graphWithDanglingEdge), /dangling target 'missing-node'/],

@@ -1,23 +1,26 @@
-import type { ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
-const KEYWORDS = 'abstract as async await break case catch class const continue def default del do elif else enum except export extends finally fn for from func function if impl import in interface is lambda let match new not or and pass private protected public raise return static struct super switch this throw try type var while with yield';
-const VALUES = 'true false null undefined None True False self nil';
-const kinds = new Map([...KEYWORDS.split(' ').map((word) => [word, 'keyword'] as const), ...VALUES.split(' ').map((word) => [word, 'number'] as const)]);
-const TOKEN = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:^|(?<=\s))#[^\n]*)|("""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\b(\d[\d_]*(?:\.\d+)?)\b|([A-Za-z_$][\w$]*)(?=(\s*\()?)/g;
 /** Plain text, diffs and terminal output have no syntax to color. */
 const PLAIN = /^(?:|text|txt|plain|plaintext|output|log|diff|markdown|md|csv)$/i;
+type Paint = typeof import('./highlighter').paint;
+let ready: Paint | undefined;
 
-/** Light coloring shared by common languages: comments, strings, numbers, keywords and calls. */
-export function highlightCode(code: string, language: string): ReactNode {
-  if (PLAIN.test(language) || code.length > 20_000) return code;
-  const parts: ReactNode[] = [];
-  let end = 0;
-  for (const match of code.matchAll(TOKEN)) {
-    const [text, comment, string, number, word, call] = match;
-    const kind = comment ? 'comment' : string ? 'string' : number ? 'number' : kinds.get(word) ?? (call ? 'call' : '');
-    if (!kind) continue;
-    parts.push(code.slice(end, match.index), <span key={match.index} data-code={kind}>{text}</span>);
-    end = match.index + text.length;
-  }
-  return end ? [...parts, code.slice(end)] : code;
+function Colored({ code, language, open }: { code: string; language: string; open?: boolean }) {
+  const [paint, setPaint] = useState<Paint | undefined>(() => ready);
+  useEffect(() => {
+    if (paint) return;
+    let active = true;
+    import('./highlighter').then((module) => { ready = module.paint; if (active) setPaint(() => ready); }, () => {});
+    return () => { active = false; };
+  }, [paint]);
+  // Coloring starts over each time, so a long block still being written gains color a thousand characters at a time.
+  const end = open && code.length > 4000 ? code.length - code.length % 1000 : code.length;
+  const done = code.slice(0, end);
+  const colored = useMemo(() => paint?.(done, language) ?? done, [paint, done, language]);
+  return <>{colored}{code.slice(end)}</>;
+}
+
+/** Colors come from a lazy chunk; until it arrives, and when it fails, the code stays plain. `open` means more is on its way. */
+export function highlightCode(code: string, language: string, open?: boolean): ReactNode {
+  return PLAIN.test(language) || code.length > 20_000 ? code : <Colored code={code} language={language} open={open} />;
 }

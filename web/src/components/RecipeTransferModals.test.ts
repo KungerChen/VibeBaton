@@ -33,6 +33,7 @@ function elements(node: ReactNode): ReactElement<{ children?: ReactNode }>[] {
 function createModalTestRoot() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, setTimeout, clearTimeout });
+  vi.stubGlobal('document', new EventTarget());
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   return createRoot(container as unknown as HTMLElement);
 }
@@ -259,14 +260,13 @@ test('ImportTransferModal rejects oversized dropped files before reading them in
       onLoadCase: vi.fn(),
     })));
 
-    const dropZone = elements(content()).find((element) => element.type === Button);
-    assert(dropZone, 'Expected drop zone button');
-    const onDrop = (dropZone.props as ButtonProps).onDrop;
+    const [body] = elements(content());
+    const { onDrop } = body.props as ComponentProps<'div'>;
     assert(onDrop, 'Expected onDrop handler');
 
     await act(async () => onDrop({
       preventDefault: vi.fn(),
-      dataTransfer: { files: [hugeFile] },
+      dataTransfer: { files: [hugeFile], types: ['Files'] },
     } as unknown as Parameters<typeof onDrop>[0]));
 
     expect(textSpy).not.toHaveBeenCalled();

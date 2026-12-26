@@ -29,13 +29,13 @@ describe('shareUrl', () => {
   });
 
   test('returns error object for malformed base64 or invalid workflow graphs', () => {
-    expect(decodeRecipeHash('#recipe=')).toEqual({ error: 'Empty recipe payload' });
-    expect(decodeRecipeHash('#recipe=not!valid')).toEqual({ error: 'Malformed recipe encoding' });
+    expect(decodeRecipeHash('#recipe=')).toEqual({ error: 'Empty recipe payload', broken: true });
+    expect(decodeRecipeHash('#recipe=not!valid')).toEqual({ error: 'Malformed recipe encoding', broken: true });
 
     const badBytes = btoa('{"id":"only_id"}').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const decodedBad = decodeRecipeHash(`#recipe=${badBytes}`);
     expect(decodedBad).not.toBeNull();
-    expect('error' in decodedBad!).toBe(true);
+    expect(decodedBad).toEqual({ error: expect.any(String) }); // readable, only no graph
   });
 
   test('buildShareUrl strips any existing hash before appending #recipe=', () => {

@@ -213,9 +213,9 @@ describe('PricingModal', () => {
     { column: 'input', value: '' },
     { column: 'cached', value: '-1' },
     { column: 'output', value: '1e309' },
-  ] as const)('rejects an invalid $column rate ($value) inline', async ({ column, value }) => {
+  ] as const)('rejects an invalid $column rate ($value) and explains it outside the fixed-height row', async ({ column, value }) => {
     const client = mockClient();
-    const { row } = await mountPricing(client);
+    const { dialog, row } = await mountPricing(client);
     const model = builtin.model;
     const label = `${copy.columns[column]} ${model}`;
     await click(button(row(model), copy.edit));
@@ -223,8 +223,12 @@ describe('PricingModal', () => {
     await click(button(row(model), copy.save));
 
     expect(client.saveCustomPricing).not.toHaveBeenCalled();
-    expect(input(row(model), label)['aria-invalid']).toBe(true);
-    expect(row(model).textContent).toContain(copy.invalidNumber);
+    const field = input(row(model), label);
+    expect(field['aria-invalid']).toBe(true);
+    const [note] = collectElements(dialog(), (el) => el.getAttribute('role') === 'alert');
+    expect(note.textContent).toContain(model);
+    expect(row(model).contains(note)).toBe(false);
+    expect(field['aria-describedby']?.split(' ')).toContain(note.getAttribute('id'));
   });
 
   test('saves decimal and zero rates and displays the returned custom price', async () => {
@@ -247,7 +251,8 @@ describe('PricingModal', () => {
     expect(rowElement.textContent).toContain(copy.sourceCustom);
     expect(rowElement.textContent).toContain(formatUnitPrice(rates.input_per_1m, 'en'));
     expect(numberInputs(rowElement)).toHaveLength(0);
-    expect(dialog().textContent).toContain(copy.saved);
+    // Beside the last sync: a line of its own would push the table down.
+    expect(dialog().querySelectorAll('.pricing-modal__sync')[0].textContent).toContain(copy.saved);
   });
 
   test('cancels edits without writing rates', async () => {
@@ -272,6 +277,8 @@ describe('PricingModal', () => {
     const { row } = await mountPricing(client);
     expect(row(official.model).textContent).not.toContain(copy.resetToOfficial);
     expect(row(builtin.model).textContent).not.toContain(copy.resetToOfficial);
+    // Edit is the last button of every row, below the heading.
+    for (const { model } of [custom, official, builtin]) expect(row(model).findAll('button', () => true).at(-1)!.textContent).toBe(copy.edit);
     await click(button(row(custom.model), copy.resetToOfficial));
 
     expect(client.saveCustomPricing).toHaveBeenCalledExactlyOnceWith({ [custom.model]: null });
@@ -311,7 +318,9 @@ describe('PricingModal', () => {
     await click(button(row(model), copy.save));
 
     expect(dialog().textContent).toContain(copy.saveFailed);
-    expect(collectElements(dialog(), (el) => propsOf(el).role === 'alert').length).toBeGreaterThan(0);
+    // Below the table, so that Save is still under the mouse for another try.
+    const [table, alert] = collectElements(dialog(), (el) => el.tagName === 'TABLE' || propsOf(el).role === 'alert');
+    expect([table.tagName, alert.textContent]).toEqual(['TABLE', copy.saveFailed]);
   });
 
   test('filters models by search query, shows count badge, clears search, and displays empty state', async () => {

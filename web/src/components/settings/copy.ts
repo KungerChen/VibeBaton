@@ -1,4 +1,5 @@
 import type { Locale } from '../../i18n/messages';
+import { PROVIDER_COPY } from './providerCopy';
 
 /** Text only the settings pages show. It loads with them, not with the first screen. */
 const en = {
@@ -82,13 +83,7 @@ const en = {
   memory: { title: 'Memory', use: 'Use memory', useHelp: 'The assistant refers to what is saved for this project.', manage: 'Saved memories', open: 'Manage', count: '{count} saved for this project', none: 'None saved for this project' },
   workflow: { automatic: 'Automatic assignment', budget: 'Automatic model choice', limits: 'Usage limits', approvals: 'Approvals' },
   experiments: { title: 'Experiments', note: 'May change or be removed later.' },
-  providers: {
-    connected: 'Configured providers', available: 'Providers to set up', noneConnected: 'None yet. Set one up below.', keysFailed: 'Could not read the saved keys.', manage: 'Manage', setUp: 'Set up',
-    custom: 'Custom provider', customHelp: 'Any OpenAI-compatible service, for the assistant only.', customFor: 'Assistant only', customMissing: 'Not set up',
-    baseUrl: 'Endpoint URL', key: 'API key', keyKeep: 'Saved. Type to replace it.', headers: 'Request headers', headersHint: 'One per line, for example X-Org-Id: demo',
-    models: 'Model IDs', modelsHint: 'Only needed when the service cannot list its models. One per line.', save: 'Save', remove: 'Remove', removeConfirm: 'Remove this provider and its key?', removed: 'Provider removed', saved: 'Provider saved', invalidUrl: 'Enter a full http or https address.',
-    listed: '{count} models', cancel: 'Cancel',
-  },
+  providers: PROVIDER_COPY.en,
   notify: {
     events: 'What to notify about', approval: 'Approval needed', approvalHelp: 'Decisions, out-of-scope requests and milestone sign-off',
     ready: 'Ready to merge', readyHelp: 'All milestones passed', failed: 'Run failed', failedHelp: 'Still failing after automatic retries', paused: 'Run paused', pausedHelp: 'Paused by hand or by a usage limit',
@@ -180,13 +175,7 @@ const zh: typeof en = {
   memory: { title: '记忆', use: '使用记忆', useHelp: '回答时参考当前项目保存的记忆。', manage: '已保存的记忆', open: '管理', count: '当前项目共 {count} 条', none: '当前项目暂无记忆' },
   workflow: { automatic: '自动分配', budget: '自动选模偏好', limits: '用量上限', approvals: '审批' },
   experiments: { title: '实验功能', note: '后续可能调整或移除。' },
-  providers: {
-    connected: '已配置的供应商', available: '待配置的供应商', noneConnected: '暂无，可在下方配置。', keysFailed: '读取已保存的密钥失败。', manage: '管理', setUp: '配置',
-    custom: '自定义供应商', customHelp: '兼容 OpenAI 接口的服务，仅供助手使用。', customFor: '仅供助手', customMissing: '未配置',
-    baseUrl: '接口地址', key: 'API 密钥', keyKeep: '已保存，输入新密钥可替换', headers: '请求头', headersHint: '每行一条，如 X-Org-Id: demo',
-    models: '模型 ID', modelsHint: '服务无法列出模型时填写，每行一个。', save: '保存', remove: '移除', removeConfirm: '移除该供应商及其密钥？', removed: '已移除供应商', saved: '已保存供应商', invalidUrl: '请输入完整的 http 或 https 地址。',
-    listed: '{count} 个模型', cancel: '取消',
-  },
+  providers: PROVIDER_COPY.zh,
   notify: {
     events: '通知事项', approval: '等待审批', approvalHelp: '待决事项、越界请求和里程碑验收',
     ready: '等待合并', readyHelp: '所有里程碑均已通过', failed: '运行失败', failedHelp: '自动重试后仍未通过', paused: '运行暂停', pausedHelp: '手动暂停或达到用量上限',

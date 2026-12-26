@@ -4,7 +4,7 @@ import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type Com
 import { Bell, Bot, Cpu, Palette, Plug, Search, Settings2, Smartphone, UserRound, Workflow, X, type LucideIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
-import { useOverlay, handleOverlayEscape } from '../../lib/overlay';
+import { useOverlay, clickedBackdrop, handleOverlayEscape } from '../../lib/overlay';
 import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { warmProjectCache } from './projectCache';
 import { SettingsScopeProvider } from './ScopeBadge';
@@ -73,7 +73,7 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onKeyDown={handleOverlayEscape}
-    onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    onClick={(event) => { if (clickedBackdrop(event)) close(); }}>
     <div className="settings-shell">
       <header className="settings-header"><h2 id={title}>{copy.title}</h2>
         <button type="button" data-settings-close aria-label={messages.glossary.close} onClick={close}><X size={16} /></button>

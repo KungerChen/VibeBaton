@@ -1208,16 +1208,19 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   } : repairInput ? {
     allow: repairAllow, changed: repairChanged,
     status: repair.state.status === 'ready' ? 'ready' : repair.state.status === 'failed' ? 'failed' : 'loading',
-    rows: repair.state.status === 'ready' ? repairSlotRows(repair.state.snapshot, catalog, locale) : [],
+    rows: 'snapshot' in repair.state && repair.state.snapshot ? repairSlotRows(repair.state.snapshot, catalog, locale) : [],
     onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
     onRetry: repair.retry,
   } : null;
   const readStart = confirming && !revisionLaunch ? api?.getLaunchBase : undefined;
   const [launchStart, setLaunchStart] = useState<LaunchStart>('loading');
   useEffect(() => {
-    if (!readStart) return;
+    if (!readStart) {
+      setLaunchStart('loading');
+      return;
+    }
     let active = true;
-    setLaunchStart('loading');
+    // Asked again while the card is open, as after a new fallback order, the last answer stays: its lines would come and go.
     readStart().then((base) => { if (active) setLaunchStart(base); }, () => { if (active) setLaunchStart('failed'); });
     return () => { active = false; };
   }, [readStart]);

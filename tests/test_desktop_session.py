@@ -595,6 +595,7 @@ class DesktopSessionServerTests(GuidedApiTestCase):
         self.assertTrue(remote["is_remote"])
         _, health = self._http("GET", "/api/health", headers=forwarded)
         self.assertTrue(health["remote_auth"]["is_remote"])
+        self.assertNotIn("system_animates", health)  # another device has its own setting
         for extra in ({"X-Forwarded-For": "192.168.1.44"}, {"Host": "studio.example.com"}):
             with self.subTest(extra=extra):
                 self._http(
@@ -638,6 +639,7 @@ class DesktopSessionServerTests(GuidedApiTestCase):
             "POST", self.LOGIN, body={"code": "wrong"}, status=429, error="AUTH_RATE_LIMITED"
         )
         self.assertEqual(result["retry_after_sec"], 1)
+        self.assertTrue(result["code_rejected"])
         self.assertEqual(headers["Retry-After"], "1")
 
     def test_unencodable_code_counts_as_wrong_and_keeps_the_valid_code(self) -> None:

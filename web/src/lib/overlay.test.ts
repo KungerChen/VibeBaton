@@ -1,7 +1,7 @@
 // 互斥槽保留原语义。子层按打开逆序关闭，返回 false 的层继续持有栈顶。
 import { afterEach, expect, test, vi } from 'vitest';
 import { TestDocument } from '../testSupport/reactDom';
-import { hasActiveOverlay, openChildOverlay, closeActiveOverlay, closeAllOverlays, openExclusiveOverlay } from './overlay';
+import { clickedBackdrop, hasActiveOverlay, pressedAbove, openChildOverlay, closeActiveOverlay, closeAllOverlays, openExclusiveOverlay } from './overlay';
 
 afterEach(closeAllOverlays);
 
@@ -41,6 +41,29 @@ function setup() {
   }
   return { doc, win, escape };
 }
+
+test('从弹窗里按下、拖到外面松手不算点了遮罩', () => {
+  const { doc } = setup();
+  openExclusiveOverlay('host', vi.fn());
+  const [dialog, text] = ['dialog', 'p'].map((tag) => doc.createElement(tag));
+  doc.body.appendChild(dialog);
+  dialog.appendChild(text);
+  const clicked = (target: EventTarget) => clickedBackdrop({ target, currentTarget: dialog });
+  for (const [pressed, closes] of [[text, false], [dialog, true]] as const) {
+    pressed.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect([clicked(dialog), clicked(text)]).toEqual([closes, false]);
+  }
+  // 提示浮在遮罩上、又不接鼠标时。
+  pressedAbove();
+  expect(clicked(dialog)).toBe(false);
+});
+
+test('点遮罩关闭的窗口都用 clickedBackdrop 判断', () => {
+  const sources = import.meta.glob<string>(['../**/*.tsx', '!../**/*.test.tsx'], { query: '?raw', import: 'default', eager: true });
+  const closing = Object.entries(sources).filter(([, source]) => /clickedBackdrop\(event\)|\.target === \w+\.currentTarget\) \w*[cC]lose\(/.test(source));
+  expect(closing).toHaveLength(8);
+  for (const [path, source] of closing) expect(source, path).toContain('clickedBackdrop(event)');
+});
 
 test('Escape 只关栈顶，忽略组合态、长按、控件消费与同次 cancel', async () => {
   const { doc, escape } = setup();

@@ -9,6 +9,7 @@ import {
 import { useI18n } from '../../i18n';
 import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } from '../../engine/attentionAlerts';
 import { assistantStore } from '../assistant/assistantStore';
+import type { ToastItem, ToastOptions } from '../types';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { SETTINGS_COPY } from './copy';
@@ -47,10 +48,13 @@ export function NotificationResults({ result }: { result: NotificationsTestRespo
   })}</ul>;
 }
 
+/** The toast of each setting, the last one in front. Kept here, since an error outlives this page. */
+const toastIds = new Map<string, string>();
+
 export function Notifications({ client, permission, requestPermission, local, onSaved, onToast }: {
   client: BatonApiClient; permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>; local: boolean; onSaved?(): void;
-  onToast?(message: string, kind?: 'ok' | 'err'): void;
+  onToast?(message: string, kind?: ToastItem['kind'], options?: ToastOptions): void;
 }) {
   const { locale, messages } = useI18n();
   const [result, setResult] = useState<NotificationsTestResponse | null>(null);
@@ -80,7 +84,8 @@ export function Notifications({ client, permission, requestPermission, local, on
       setLoadState('error');
     });
     return () => { loadSeq.current += 1; };
-  }, [client, reloadTick]);
+    // Until the server has answered, the client only has sample values.
+  }, [client, local, reloadTick]);
 
   // The groups below only exist once the settings arrive; retry a landing after that commit.
   useEffect(() => { notifyLandingData(); }, [loadState]);
@@ -110,9 +115,19 @@ export function Notifications({ client, permission, requestPermission, local, on
     setSaveNote('');
     setDraft((prev) => prev ? { ...prev, [key]: value } : prev);
   }
-  async function save(patch: Partial<NotificationSettings>): Promise<boolean> {
+  async function save(patch: Partial<NotificationSettings>, name: string): Promise<boolean> {
     if (!loaded || !editable) return false;
     setSaving(true); setSaveNote('');
+    // Each setting has its own toast, so switches flipped in a row stack up. Behind the toast of another one its text
+    // would change unseen; there it starts over in front.
+    const key = Object.keys(patch).join();
+    if (toastIds.has(key) && [...toastIds.keys()].at(-1) !== key) {
+      onToast?.('', 'busy', { id: toastIds.get(key) });
+      toastIds.delete(key);
+    }
+    if (!toastIds.has(key)) toastIds.set(key, `notification-${key}-${performance.now()}`);
+    const toast = { id: toastIds.get(key), detail: name };
+    onToast?.(locale === 'zh' ? '正在保存通知设置' : 'Saving notification settings', 'busy', toast);
     try {
       const saved = await client.putNotificationSettings(patch, loaded.workspace);
       setLoaded(saved);
@@ -122,7 +137,7 @@ export function Notifications({ client, permission, requestPermission, local, on
         if (prev) for (const key of FORM_KEYS) if (!(key in patch) && prev[key] !== loaded[key]) next[key] = prev[key];
         return next;
       });
-      onToast?.(settings.quietHoursSaved, 'ok');
+      onToast?.(settings.quietHoursSaved, 'ok', toast);
       onSaved?.();
       return true;
     } catch (err) {
@@ -135,8 +150,10 @@ export function Notifications({ client, permission, requestPermission, local, on
         message = settings.quietHoursLocalOnly;
       }
       // The note sits below the form; a switch may be flipped far above it, where only a toast is in view.
-      if (mounted.current && FORM_KEYS.some((key) => key in patch)) setSaveNote(message);
-      else onToast?.(message, 'err');
+      const inForm = mounted.current && FORM_KEYS.some((key) => key in patch);
+      if (inForm) setSaveNote(message);
+      // Empty text takes the saving toast away.
+      onToast?.(inForm ? '' : message, 'err', toast);
       return false;
     } finally { setSaving(false); }
   }
@@ -144,12 +161,12 @@ export function Notifications({ client, permission, requestPermission, local, on
     if (!loaded || !draft || !dirty) return true;
     const patch: Partial<NotificationSettings> = {};
     for (const key of FORM_KEYS) if (draft[key] !== loaded[key]) patch[key] = draft[key];
-    return save(patch);
+    return save(patch, copy.dnd);
   }
   useSettingsForm({ dirty, save: saveForm, discard: () => { setSaveNote(''); if (loaded) setDraft(pickForm(loaded)); } });
   const switchRow = (key: SwitchKey, label: string, description?: ReactNode) => <SettingsRow key={key} label={label} description={description}>
     <Switch aria-label={label} checked={loaded?.[key] === true} disabled={!editable} data-notif-pref={key}
-      onCheckedChange={(next) => void save({ [key]: next })} />
+      onCheckedChange={(next) => void save({ [key]: next }, label)} />
   </SettingsRow>;
   const time = (key: 'quiet_hours_start' | 'quiet_hours_end', label: string) => <TimePicker label={label} value={draft?.[key] ?? ''} disabled={!editable}
     data-quiet-hours={key} onChange={(value) => update(key, value)} />;

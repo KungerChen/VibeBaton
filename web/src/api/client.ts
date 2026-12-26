@@ -2596,10 +2596,23 @@ export class BatonApiClient {
     return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
   }
 
+  /**
+   * `fallback` is the whole new try order as `provider:model`; the server accepts only targets the role already has.
+   * `expected` is the primary this change was made from; the server refuses when the file has another one by now.
+   */
   async updateRole(
-    role: string, payload: { provider?: string; model: string }, expectedWorkspace?: WorkspaceIdentity,
+    role: string, { fallback, ...payload }: {
+      provider?: string; model?: string; fallback?: string[]; expected?: { provider: string; model: string };
+    }, expectedWorkspace?: WorkspaceIdentity,
   ): Promise<RoleConfig> {
-    const body = expectedWorkspace ? { ...payload, expected_workspace: expectedWorkspace } : payload;
+    const body = {
+      ...payload,
+      ...(fallback && { fallback: fallback.map((spec) => {
+        const [provider, ...model] = spec.split(':');
+        return { provider, model: model.join(':') };
+      }) }),
+      ...(expectedWorkspace && { expected_workspace: expectedWorkspace }),
+    };
     const { role: updated } = await this.requestJson<{ role: WireRoleConfig }>(
       `/api/config/roles/${encodeURIComponent(role)}`,
       { method: 'PUT', body },

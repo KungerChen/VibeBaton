@@ -176,7 +176,7 @@ test('a role goes back to its default as it was shipped, once saved', async () =
   await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
   // The page itself has no choice that writes "opus": it would send the model it stands for today.
   expect(mounted.client.updateRole).toHaveBeenCalledExactlyOnceWith(
-    'tactical_planner', { provider: 'codex_sub', model: 'opus@max' }, { path: '/repo', generation: 3 });
+    'tactical_planner', { expected: { provider: 'openai_http', model: 'gpt-http@high' }, provider: 'codex_sub', model: 'opus@max' }, { path: '/repo', generation: 3 });
 });
 
 test('active cached channel cooldowns mark the cooled provider as cooling in the model picker', async () => {
@@ -314,7 +314,7 @@ describe('budget choice', () => {
     await act(async () => (propsOf(options()[2]).onClick as () => void)());
     expect(setBudgetProfile).toHaveBeenCalledOnce();
     expect(setBudgetProfile.mock.calls[0][0]).toBe('max_quality');
-    expect(onToast).toHaveBeenCalledWith(MESSAGES.en.settings.layout.saved, 'ok');
+    expect(onToast).toHaveBeenCalledWith(MESSAGES.en.settings.layout.saved, 'ok', { detail: SETTINGS_COPY.en.workflow.budget });
   });
 
   test('arrow keys move the selection and save only where they stop', async () => {

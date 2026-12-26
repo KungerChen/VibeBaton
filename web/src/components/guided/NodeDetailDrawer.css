@@ -124,9 +124,3 @@
     transform: rotate(360deg);
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .node-detail-drawer__spinner {
-    animation: none;
-  }
-}

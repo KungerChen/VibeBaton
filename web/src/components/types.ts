@@ -155,12 +155,18 @@ export interface ModalProps {
 }
 
 export interface ToastItem {
-  id: number;
+  id: number | string;
   message: string;
-  kind: 'ok' | 'err';
+  kind: 'ok' | 'warn' | 'err' | 'busy';
+  /** A second, quieter line. */
+  detail?: string;
+  action?: { label: string; run(): void };
 }
+
+/** The id of a toast on screen replaces it in place ("saving" becomes "saved"); empty text takes it away. */
+export type ToastOptions = Partial<Pick<ToastItem, 'id' | 'detail' | 'action'>>;
 
 export interface ToastHostProps {
   toasts: readonly ToastItem[];
-  onDismiss?(id: number): void;
+  onDismiss?(id: ToastItem['id']): void;
 }

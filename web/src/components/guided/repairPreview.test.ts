@@ -89,6 +89,15 @@ describe('reducer and launch fields', () => {
     expect(repairPreviewReducer(loading, { type: 'failed', key, seq: 2 })).toEqual({ status: 'failed', key, seq: 2 });
   });
 
+  test('asked again for the same input, the path stays until the answer; another input starts empty', () => {
+    const snapshot = repairSnapshot(false);
+    const ask = (state: RepairPreviewState, to = key) => repairPreviewReducer(state, { type: 'request', key: to, seq: 3 });
+    const again = ask({ status: 'ready', key, seq: 2, snapshot });
+    expect(again).toEqual({ status: 'loading', key, seq: 3, snapshot });
+    expect(ask(again)).toEqual(again);
+    expect(ask(again, 'other')).toEqual({ status: 'loading', key: 'other', seq: 3 });
+  });
+
   const ready = (allow: boolean): RepairPreviewState => ({ status: 'ready', key, seq: 2, snapshot: repairSnapshot(allow) });
   test.each<[string, RepairPreviewState, string | null, boolean, ReturnType<typeof repairLaunchFields>]>([
     ['ready, off', ready(false), key, false, { allow_repair_effort_step_up: false, repair_snapshot: repairSnapshot(false) }],

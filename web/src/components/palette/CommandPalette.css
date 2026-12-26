@@ -86,8 +86,6 @@
   cursor: pointer;
 }
 
-.command-palette__option:hover { background: var(--muted); }
-
 .command-palette__option[aria-selected='true'] {
   border-color: var(--selected-border);
   background: var(--selected-bg);

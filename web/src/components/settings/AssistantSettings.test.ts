@@ -3,9 +3,16 @@ import { afterEach, assert, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { assistantStore, type AssistantState } from '../assistant/assistantStore';
-import type { AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, ProbeResponse } from '../assistant/types';
+import type { AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage, ProbeResponse } from '../assistant/types';
 import { AssistantSettings, type AssistantSettingsClient } from './AssistantSettings';
+import { DateFields, rangeSeconds, type DayRangePickerProps } from './AssistantUsageGroup';
 import { SETTINGS_COPY } from './copy';
+
+// The calendar itself needs a real page. This one offers the two days the tests choose.
+const DAYS = { from: new Date(2026, 11, 8), to: new Date(2026, 11, 17) };
+vi.mock('./UsageCalendar', () => ({
+  default: ({ onPick }: DayRangePickerProps) => ['', 'stay'].map((pick) => createElement('button', { key: pick, 'data-pick': pick, onClick: () => onPick(DAYS, !!pick) })),
+}));
 
 const copy = SETTINGS_COPY.en.model;
 const CONFIG: AssistantConfig = {
@@ -169,6 +176,77 @@ test('usage lists every model with its own calls, tokens and cost, for the chose
   await press(all((el) => el.tagName === 'BUTTON' && el.textContent === SETTINGS_COPY.en.usage.ranges.all)[0]);
   expect(client.getUsage).toHaveBeenLastCalledWith(undefined);
   expect(container.textContent).toContain(SETTINGS_COPY.en.usage.note);
+});
+
+test('chosen dates replace the period until a period is chosen again', async () => {
+  const { container, client, all, press } = await open();
+  const labels = SETTINGS_COPY.en.usage.ranges;
+  const periods = () => all((el) => el.getAttribute('role') === 'radio' && Object.values(labels).includes(el.textContent));
+  const dates = () => all((el) => el.className.includes('usage-period__dates'))[0];
+  const calendar = () => collectElements(container.ownerDocument.body, (el) => el.hasAttribute('data-pick'));
+  expect(dates().textContent).toBe('Custom');
+  const card = dates().closest('.settings-card')! as unknown as HTMLElement;
+  Object.assign(card, { offsetHeight: 420 });
+  await press(dates());
+  // With fewer models the table is shorter, and the end of the page would come up with the calendar.
+  expect(card.style.minHeight).toBe('420px');
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await press(calendar()[1]);
+  expect(client.getUsage).toHaveBeenLastCalledWith(rangeSeconds(DAYS));
+  // The calendar stands below this button, and a longer text would move both.
+  expect([calendar().length, dates().textContent]).toEqual([2, 'Custom']);
+  await press(calendar()[0]);
+  expect(calendar()).toHaveLength(0);
+  expect(card.style.minHeight).toBe('');
+  expect(client.getUsage).toHaveBeenLastCalledWith(rangeSeconds(DAYS));
+  expect(dates().textContent).toMatch(/Dec 8.+17, 2026/);
+  expect(periods().map((el) => el.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false']);
+  await press(periods()[0]);
+  expect(client.getUsage).toHaveBeenLastCalledWith(7);
+  expect(dates().textContent).toBe('Custom');
+  expect(periods().map((el) => el.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
+});
+
+test('a range runs from midnight to midnight, also over the days the clocks change', () => {
+  const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  vi.stubEnv('TZ', 'America/New_York');
+  try {
+    const day = (month: number, date: number) => new Date(2026, month - 1, date);
+    const hours = (from: Date, to: Date) => { const { since, until } = rangeSeconds({ from, to }); return (Number(until) - Number(since)) / 3600; };
+    expect(rangeSeconds({ from: day(12, 8), to: day(12, 17) })).toEqual({ since: '1796706000', until: '1797570000' });
+    expect([hours(day(12, 8), day(12, 8)), hours(day(3, 8), day(3, 8)), hours(day(11, 1), day(11, 1)), hours(day(10, 31), day(11, 2))]).toEqual([24, 23, 25, 73]);
+  } finally { vi.stubEnv('TZ', own); }
+});
+
+test('without the calendar two date fields take the days in either order', async () => {
+  const onPick = vi.fn();
+  const { container } = await mount(createElement(I18nProvider, null, createElement(DateFields, { format: String, onPick })));
+  const fields = () => collectElements(container, (el) => el.tagName === 'INPUT');
+  for (const [index, value] of ['2026-12-17', '2026-12-08'].entries()) {
+    await act(async () => { (propsOf(fields()[index]).onChange as (event: object) => void)({ currentTarget: { value } }); });
+  }
+  const [form] = collectElements(container, (el) => el.tagName === 'FORM');
+  await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+  expect(onPick).toHaveBeenCalledExactlyOnceWith(DAYS);
+});
+
+test('the totals always belong to the chosen period: a late answer is dropped, a failed one clears them', async () => {
+  const waiting: { resolve(usage: AssistantUsage): void; reject(cause: Error): void }[] = [];
+  const { all, press } = await open(makeClient({
+    getUsage: vi.fn(() => new Promise<AssistantUsage>((resolve, reject) => { waiting.push({ resolve, reject }); })) }));
+  const calls = () => all((el) => el.getAttribute('data-assistant-usage') === 'calls')[0].textContent;
+  const choose = (period: 'all' | '7') => press(all((el) => el.tagName === 'BUTTON' && el.textContent === SETTINGS_COPY.en.usage.ranges[period])[0]);
+  const usage = (count: number) => ({ calls: count, tokens: 0, reported_cost_usd: 0, unreported_calls: 0, models: [] });
+  await choose('all');
+  await act(async () => { waiting[1].resolve(usage(9)); });
+  await act(async () => { waiting[0].resolve(usage(3)); });
+  expect(calls()).toBe('9');
+  await choose('7');
+  await act(async () => { waiting[2].reject(new Error('offline')); });
+  expect(calls()).toBe('\u2014');
+  await press(all((el) => el.hasAttribute('data-settings-retry'))[0]);
+  await act(async () => { waiting[3].resolve(usage(2)); });
+  expect(calls()).toBe('2');
 });
 
 test('changed limits are counted next to the folded title and can go back to the defaults', async () => {

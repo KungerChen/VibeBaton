@@ -135,7 +135,7 @@ function DoctorControl({ mode, client, request, onDoctorResult }: Pick<NodeDocto
         aria-busy={pending}
         onClick={() => void runDoctor()}
       >
-        {pending && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
+        {pending && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
         {nodeReadiness.doctorButton}
       </Button>
       <div role="status" className="grid gap-1 break-words text-xs text-muted-foreground empty:hidden">
@@ -290,7 +290,6 @@ export function NodeEditor({
               id={pinId}
               checked={isPinned}
               disabled={!isPinned && !request.model}
-              className="motion-reduce:transition-none motion-reduce:[&>span]:transition-none"
               onCheckedChange={(checked) => onUpdateNode(id, serializeModelPin(checked, {
                 provider: target.provider,
                 model: request.model,

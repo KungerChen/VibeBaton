@@ -1,8 +1,12 @@
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from vibebaton import studio_launcher
 from vibebaton.studio_build import needs_web_build, record_web_build, web_inputs
 
 
@@ -32,6 +36,32 @@ class StudioBuildTests(unittest.TestCase):
             path.unlink()
             self.assertTrue(needs_web_build(self.root), name)
             path.write_bytes(b"original")
+
+    def test_packages_that_an_update_brings_are_installed_before_the_build(self):
+        def write(name, **versions):
+            packages = {f"node_modules/{key}": {"version": version} for key, version in versions.items()}
+            if name == "package-lock.json":
+                packages["node_modules/for-another-system"] = {"version": "1.0.0", "optional": True}
+            (self.web / name).write_text(json.dumps({"packages": {"": {}, **packages}}), encoding="utf-8")
+
+        def steps():
+            done = SimpleNamespace(stdout="", returncode=0)
+            with (patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
+                  patch.object(studio_launcher.subprocess, "run", return_value=done) as run):
+                studio_launcher._run_web_build(self.root.resolve(), show_console=False, log_file=self.root / "build.log")
+            return [" ".join(call.args[0][3:]) for call in run.call_args_list]
+
+        write("package-lock.json", react="19.0.0")
+        self.assertEqual(steps(), ["ci", "run build"])
+        (self.web / "node_modules").mkdir()
+        write("node_modules/.package-lock.json", react="19.0.0")
+        self.assertEqual(steps(), ["run build"])
+        for update in ({"react": "19.1.0"}, {"react": "19.0.0", "sonner": "2.0.8"}):
+            write("package-lock.json", **update)
+            self.assertEqual(steps(), ["ci", "run build"], update)
+        # A linked folder belongs to another checkout, which npm would empty.
+        with patch.object(Path, "is_symlink", return_value=True):
+            self.assertEqual(steps(), ["run build -- --configLoader runner"])
 
     def test_reject_source_change_during_build_and_missing_entry(self):
         inputs = web_inputs(self.root)

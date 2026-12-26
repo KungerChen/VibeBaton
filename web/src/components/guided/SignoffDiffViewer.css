@@ -279,6 +279,10 @@
   background: var(--status-failed-soft);
 }
 
+/* 行内真正改动的片段。新增行的底色是中性的，片段沿用同一色系加深。 */
+.signoff-diff__change { border-radius: 3px; background: color-mix(in srgb, var(--text-strong) 26%, transparent); }
+.signoff-diff__line[data-line-type='del'] .signoff-diff__change { background: color-mix(in srgb, var(--status-failed) 36%, transparent); }
+
 .signoff-diff__line[data-annotated='true'] > .signoff-diff__num:first-child {
   box-shadow: inset 3px 0 0 var(--ring);
 }

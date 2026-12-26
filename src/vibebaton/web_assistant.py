@@ -400,7 +400,7 @@ def _token_count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def summarize_usage(path: Path, since: float | None = None) -> dict[str, object]:
+def summarize_usage(path: Path, since: float | None = None, until: float = math.inf) -> dict[str, object]:
     """Aggregate the local ledger, in total and per model, without returning any recorded message text.
 
     The ledger covers every project on this computer. The current file and its one rotation backup
@@ -425,7 +425,7 @@ def summarize_usage(path: Path, since: float | None = None) -> dict[str, object]
                     continue
                 if since is not None:
                     try:
-                        if datetime.fromisoformat(str(row.get("time"))).timestamp() < since:
+                        if not since <= datetime.fromisoformat(str(row.get("time"))).timestamp() < until:
                             continue
                     except ValueError:
                         continue
@@ -460,14 +460,23 @@ def summarize_usage(path: Path, since: float | None = None) -> dict[str, object]
 
 
 def get_usage(server: _CanvasHTTPServer, query: dict[str, list[str]] | None = None) -> tuple[int, dict[str, object]]:
-    """Return assistant calls, tokens and reported costs, optionally of the last ``days`` only."""
+    """Return assistant calls, tokens and reported costs, optionally of the last ``days`` or from ``since`` until ``until``."""
     from .web_server import _BadRequest
 
-    days = (query or {}).get("days", [""])[0]
+    days, since, until = ((query or {}).get(name, [""])[0] for name in ("days", "since", "until"))
     if days and not (days.isascii() and days.isdigit() and 1 <= int(days) <= 3650):
         raise _BadRequest("days must be a whole number from 1 to 3650")
+    start, end = time.time() - int(days) * 86_400 if days else None, math.inf
+    if since or until:
+        try:
+            start, end = float(since), float(until)
+        except ValueError:
+            start = end = math.nan
+        # NaN and infinity fail this comparison too. The upper bound is the year 10000, which no ledger row can reach.
+        if days or not 0 <= start < end <= 253_402_300_800:
+            raise _BadRequest("since and until must be given together and without days, in Unix seconds, since before until")
     ledger = _usage_ledger(server, server.repo_path)
-    return 200, summarize_usage(ledger.path, time.time() - int(days) * 86_400 if days else None)
+    return 200, summarize_usage(ledger.path, start, end)
 
 
 def post_profile_preview(server: _CanvasHTTPServer, body: dict[str, object]) -> tuple[int, dict[str, object]]:

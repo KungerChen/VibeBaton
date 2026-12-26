@@ -381,6 +381,167 @@ class RoleModelEditTests(UpgradeApiCase):
         self.assertEqual(original.count("# Keep this user comment intact"), 1)
 
 
+class RoleFallbackOrderTests(UpgradeApiCase):
+    """A new try order for one role rearranges what the file has and adds nothing."""
+
+    PRIMARY = {"provider": "codex_sub", "model": "codex_sub:gpt-6.2-sol@high"}
+    DEMOTED = {"provider": "codex_sub", "model": "gpt-6.2-sol@high"}
+    SONNET = {"provider": "claude_sub", "model": "sonnet@medium"}
+    OPUS = {"provider": "claude_sub", "model": "opus@high"}
+    FAST = {"provider": "codex_sub", "model": "gpt-6.2-sol@max+fast"}
+    ENTRIES = """fallback = [ # tried in this order
+    { provider = "claude_sub", model = "sonnet@medium", note = "cheap, fast" },  # own quota
+    # this line stays here
+    {model='opus@high', "provider"='claude_sub'}, # strongest
+    { provider = "codex_sub", model = "gpt-6.2-sol@max+fast" }
+] # end
+"""
+
+    def write_role(self, fallback=ENTRIES, newline="\n"):
+        text = self._replace_roles_in_example(
+            '[roles.bulk_worker]\nprovider = "codex_sub"\nmodel = "codex_sub:gpt-6.2-sol@high"  # primary\n' + fallback)
+        self.config_path.write_bytes(text.replace("\n", newline).encode("utf8"))
+        return text
+
+    def put(self, **body):
+        status, _, reply = self.send_json("/api/config/roles/bulk_worker", body, method="PUT")
+        return status, reply
+
+    def saved(self):
+        return self.config_path.read_bytes().decode("utf8")
+
+    def test_reorder_moves_whole_entries_and_leaves_the_primary_alone(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                text = self.write_role(newline=newline)
+                status, reply = self.put(fallback=[self.FAST, self.SONNET, self.OPUS])
+                self.assertEqual(status, 200, reply)
+                self.assertEqual(reply["role"], {**self.PRIMARY, "fallback": [self.FAST, self.SONNET, self.OPUS]})
+                self.assertEqual(self.saved(), text.replace(self.ENTRIES, """fallback = [ # tried in this order
+    { provider = "codex_sub", model = "gpt-6.2-sol@max+fast" },
+    # this line stays here
+    { provider = "claude_sub", model = "sonnet@medium", note = "cheap, fast" },  # own quota
+    {model='opus@high', "provider"='claude_sub'} # strongest
+] # end
+""").replace("\n", newline))
+
+    def test_a_fallback_trades_places_with_the_primary(self):
+        text = self.write_role()
+        status, reply = self.put(**self.OPUS, fallback=[self.PRIMARY, self.SONNET, self.FAST])
+        self.assertEqual(status, 200, reply)
+        # Only a primary may name its provider twice; the CLI would get a fallback's model with it.
+        self.assertEqual(reply["role"], {**self.OPUS, "fallback": [self.DEMOTED, self.SONNET, self.FAST]})
+        self.assertEqual(self.saved(), text.replace(
+            'provider = "codex_sub"\nmodel = "codex_sub:gpt-6.2-sol@high"  # primary\n' + self.ENTRIES,
+            """provider = "claude_sub"
+model = "opus@high"  # primary
+fallback = [ # tried in this order
+    {model="gpt-6.2-sol@high", "provider"="codex_sub"}, # strongest
+    # this line stays here
+    { provider = "claude_sub", model = "sonnet@medium", note = "cheap, fast" },  # own quota
+    { provider = "codex_sub", model = "gpt-6.2-sol@max+fast" }
+] # end
+"""))
+
+    def test_a_target_that_only_changes_places_keeps_its_effort(self):
+        # The catalog lists no xhigh for this model, so choosing it in the settings would save another effort.
+        self.cli_models["codex_sub"]["gpt-6.2-astra"] = ["high"]
+        self.seed_cache()
+        astra = {"provider": "codex_sub", "model": "gpt-6.2-astra@xhigh"}
+        text = self.write_role('fallback = [{provider="codex_sub", model="gpt-6.2-astra@xhigh"}]\n')
+        status, reply = self.put(**astra, fallback=[self.PRIMARY])
+        self.assertEqual((status, reply["role"]), (200, {**astra, "fallback": [self.DEMOTED]}))
+        self.assertEqual(self.put(**self.DEMOTED, fallback=[astra])[0], 200)
+        self.assertEqual(self.saved(), text.replace("codex_sub:gpt-6.2-sol", "gpt-6.2-sol"))
+
+    def test_other_ways_to_write_the_array(self):
+        other = '"codex_sub:gpt-6.2-sol@low"'  # not a target the engine or the page knows
+        for source, expected in (
+            ('fallback = [{provider="claude_sub", model="opus@high"}, {provider="claude_sub", model="sonnet@medium"}]\n',
+             'fallback = [{provider="claude_sub", model="sonnet@medium"}, {provider="claude_sub", model="opus@high"}]\n'),
+            # A comment cannot follow its entry into the middle of a line.
+            ('fallback = [{provider="claude_sub", model="opus@high"}, {provider="claude_sub", model="sonnet@medium"} # last\n]\n',
+             'fallback = [{provider="claude_sub", model="sonnet@medium"}, {provider="claude_sub", model="opus@high"} # last\n]\n'),
+            (f'fallback = [{{provider="claude_sub", model="opus@high"}}, {other}, {{provider="claude_sub", model="sonnet@medium"}}]\n',
+             f'fallback = [{{provider="claude_sub", model="sonnet@medium"}}, {other}, {{provider="claude_sub", model="opus@high"}}]\n'),
+        ):
+            with self.subTest(source=source):
+                text = self.write_role(source)
+                status, reply = self.put(fallback=[self.SONNET, self.OPUS])
+                self.assertEqual(status, 200, reply)
+                self.assertEqual(self.saved(), text.replace(source, expected))
+
+    def test_a_target_is_used_as_often_as_the_file_has_it(self):
+        twice = 'fallback = [{provider="claude_sub", model="opus@high"}, {provider="claude_sub", model="opus@high"}]\n'
+        text = self.write_role(twice)
+        status, reply = self.put(**self.OPUS, fallback=[self.OPUS, self.PRIMARY])
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply["role"], {**self.OPUS, "fallback": [self.OPUS, self.DEMOTED]})
+        self.assertNotEqual(self.saved(), text)
+        before = self.saved()
+        self.assertEqual(self.put(fallback=[self.OPUS, self.OPUS])[0], 409)
+        self.assertEqual(self.saved(), before)
+
+    def test_only_the_targets_of_the_file_are_accepted(self):
+        new = {"provider": "claude_sub", "model": "haiku"}
+        self.write_role()
+        before = self.saved()
+        for body in (
+            {"fallback": [self.FAST, self.SONNET, new]},
+            {"fallback": [self.FAST, self.SONNET]},
+            {"fallback": [self.FAST, self.SONNET, self.OPUS, self.OPUS]},
+            {"fallback": [self.PRIMARY, self.SONNET, self.FAST]},
+            {**new, "fallback": [self.FAST, self.SONNET, self.OPUS]},
+            {"provider": "claude_sub", "fallback": [self.FAST, self.SONNET, self.OPUS]},
+        ):
+            with self.subTest(body=body):
+                status, reply = self.put(**body)
+                self.assertEqual((status, reply["code"]), (409, "ROLE_CHANGED"))
+                self.assertEqual(self.saved(), before)
+        # The page still shows three targets after one was removed by hand.
+        self.write_role('fallback = [{provider="claude_sub", model="opus@high"}]\n')
+        before = self.saved()
+        self.assertEqual(self.put(fallback=[self.FAST, self.SONNET, self.OPUS])[1]["code"], "ROLE_CHANGED")
+        self.assertEqual(self.saved(), before)
+
+    def test_a_change_to_a_primary_that_was_replaced_is_refused(self):
+        self.write_role()
+        before = self.saved()
+        change = {"model": "gpt-6.2-sol@low"}
+        status, reply = self.put(**change, expected=self.OPUS)
+        self.assertEqual((status, reply["code"], self.saved()), (409, "ROLE_CHANGED", before))
+        self.assertEqual(self.put(**change, expected=self.PRIMARY)[0], 200)
+
+    def test_malformed_requests_and_array_tables_are_refused(self):
+        self.write_role()
+        before = self.saved()
+        for body in ({}, {"provider": "claude_sub"}, {"fallback": None}, {"fallback": "opus"}, {"fallback": ["claude_sub:opus@high"]},
+                     {"fallback": [{"provider": "claude_sub"}]}, {"fallback": [{**self.OPUS, "note": "x"}]},
+                     {"fallback": [{"provider": "claude_sub", "model": 5}]}, {"model": "", "fallback": [self.FAST, self.SONNET, self.OPUS]}):
+            with self.subTest(body=body):
+                self.assertEqual(self.put(**body)[0], 400)
+                self.assertEqual(self.saved(), before)
+        self.write_role('[[roles.bulk_worker.fallback]]\nprovider = "claude_sub"\nmodel = "opus@high"\n'
+                        '[[roles.bulk_worker.fallback]]\nprovider = "claude_sub"\nmodel = "sonnet@medium"\n')
+        before = self.saved()
+        status, reply = self.put(fallback=[self.SONNET, self.OPUS])
+        self.assertEqual(status, 400)
+        self.assertIn("inline fallback arrays", reply["error"])
+        self.assertEqual(self.saved(), before)
+
+    def test_the_packaged_example_is_saved_as_the_project_configuration(self):
+        self.config_path.unlink()
+        self.server.loader = web_server.HotReloadConfig(self.example_path)
+        example = self.example_path.read_bytes()
+        backup = [{"provider": "codex_sub", "model": "gpt-6.2-sol@max"},
+                  {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash@max"}]
+        status, reply = self.put(fallback=backup)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual((reply["role"]["fallback"], reply["config_path"]), (backup, str(self.config_path)))
+        self.assertEqual(self.example_path.read_bytes(), example)
+        self.assertIn(b"# VibeBaton Configuration", self.config_path.read_bytes())
+
+
 class DoctorUpgradeTests(UpgradeApiCase):
     """Project diagnosis."""
 

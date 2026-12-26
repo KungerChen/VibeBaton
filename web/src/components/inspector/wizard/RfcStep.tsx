@@ -134,7 +134,9 @@ export function RfcStep({
   const { guided, inspector, wizard } = MESSAGES[locale];
   const copy = LAUNCH_MESSAGES[locale];
   const id = useId();
+  const [dropping, setDropping] = useState(false);
   const [dropProblem, setDropProblem] = useState<'not_text' | 'too_large' | null>(null);
+  const [dropSkipped, setDropSkipped] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<string | null>(null);
@@ -245,17 +247,23 @@ export function RfcStep({
   }
 
   function drop(event: DragEvent<HTMLTextAreaElement>) {
-    const file = event.dataTransfer.files[0];
+    const { files } = event.dataTransfer;
+    const file = files[0];
+    const skipped = files.length > 1;
+    setDropping(false);
     // Dragged text needs nothing: the browser inserts it into the box as plain text.
-    if (!file || readOnly) return;
+    if (!file) return;
     event.preventDefault();
+    if (readOnly) return;
     const problem = droppedFileProblem(file);
     setDropProblem(problem);
-    if (!problem) void file.text().then(editDraft, () => setDropProblem('not_text'));
+    setDropSkipped(skipped);
+    if (!problem) void file.text().then((text) => { editDraft(text); setDropSkipped(skipped); }, () => setDropProblem('not_text'));
   }
 
   function editDraft(next: string) {
     setDropProblem(null);
+    setDropSkipped(false);
     setActionNote(null);
     copyRequest.current += 1;
     setClipboardFallback(null);
@@ -294,7 +302,14 @@ export function RfcStep({
           readOnly={readOnly}
           placeholder={placeholder}
           onChange={(event) => editDraft(event.currentTarget.value)}
-          onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          data-drag={dropping}
+          onDragOver={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return;
+            event.preventDefault();
+            if (readOnly) event.dataTransfer.dropEffect = 'none';
+            setDropping(!readOnly);
+          }}
+          onDragLeave={() => setDropping(false)}
           onDrop={drop}
         />
       </div>
@@ -303,6 +318,7 @@ export function RfcStep({
           {dropProblem === 'too_large' ? guided.pasteRfc.dropTooLarge : guided.pasteRfc.dropNotText}
         </p>
       )}
+      {dropSkipped && <p className="rfc-step__note" role="status">{guided.pasteRfc.dropSkipped}</p>}
       {showDraftActions && (
         <div className="rfc-step__draft-tools">
           <div className="rfc-step__actions">

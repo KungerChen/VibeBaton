@@ -9,10 +9,10 @@ import { DecisionInbox, GuidedWorkbench } from './components/guided';
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
+import { shortRunId } from './components/guided/ContextDrawer';
 import type { ReviewSettings } from './components/guided/reviewSeparation';
 import { LaunchPolicySlot } from './components/guided/LaunchPolicySlot';
 import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
-import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
 import type { SettingsEntry } from './components/settings/settingsEntry';
@@ -50,6 +50,7 @@ import {
 } from './lib/locationLanding';
 import { registerOverlayLandings } from './lib/overlayLanding';
 import { useMobileViewport } from './lib/mobileViewport';
+import { trustSystemAnimations } from './lib/motion';
 import { hasActiveOverlay } from './lib/overlay';
 import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
@@ -59,6 +60,7 @@ import type { LiveRunSnapshot } from './types/graph';
 
 const SettingsCentre = lazy(() => import('./components/settings/SettingsCentre'));
 const GlossaryDrawer = lazy(() => import('./components/guided/GlossaryDrawer').then(({ GlossaryDrawer }) => ({ default: GlossaryDrawer })));
+const RemoteLoginView = lazy(() => import('./components/guided/RemoteLoginView').then(({ RemoteLoginView }) => ({ default: RemoteLoginView })));
 const MobileWorkbench = lazy(() => import('./components/guided/MobileWorkbench').then(({ MobileWorkbench }) => ({ default: MobileWorkbench })));
 // Inside the settings window, so its close button and navigation keep working when a section cannot load.
 function SettingsContent(props: SettingsCentreProps) {
@@ -535,15 +537,24 @@ function AppContent() {
       : { view: 'run', runId: item.run_id, stage: item.target.stage });
   }
 
-  async function archiveInboxItem(item: { run_id: string }) {
+  async function archiveInboxItem(item: { run_id: string }, undo = false) {
+    const { inbox } = messages.guided;
     try {
-      await client.archiveRun(item.run_id);
+      await (undo ? client.unarchiveRun(item.run_id) : client.archiveRun(item.run_id));
       refreshInbox();
       void refreshBriefing();
       void runStore.refresh();
-      push(messages.guided.inbox.archivedToast, 'ok');
+      push(undo ? inbox.unarchivedToast : inbox.archivedToast, 'ok', {
+        // The same short ID the inbox row shows.
+        detail: shortRunId(item.run_id),
+        action: undo ? undefined : { label: messages.settings.layout.undo, run: () => void archiveInboxItem(item, true) },
+      });
     } catch (error) {
-      push(errorMessage(error), 'err');
+      push(errorMessage(error), 'err', {
+        detail: shortRunId(item.run_id),
+        // The run has left the inbox, and so has the toast that offered Undo.
+        action: undo ? { label: messages.settings.layout.retry, run: () => void archiveInboxItem(item, true) } : undefined,
+      });
     }
   }
 
@@ -676,6 +687,9 @@ function AppContent() {
     return () => { active = false; };
   }, [client, push]);
 
+  // Before a sign-in the server does not say it, so this looks again after one.
+  useEffect(() => { if (client.health?.system_animates === true) trustSystemAnimations(); }, [client, mode, authRequired]);
+
   const reloadSession = useCallback(async () => {
     const nextMode = await client.init();
     setMode(nextMode);
@@ -792,12 +806,14 @@ function AppContent() {
   if (mode === 'local' && authRequired) {
     return (
       <>
-        <RemoteLoginView
-          client={client}
-          locale={locale}
-          onChangeLocale={setLocale}
-          onAuthenticated={reloadSession}
-        />
+        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
+          <RemoteLoginView
+            client={client}
+            locale={locale}
+            onChangeLocale={setLocale}
+            onAuthenticated={reloadSession}
+          />
+        </Suspense>
         <ToastHost toasts={toasts} onDismiss={dismiss} />
       </>
     );

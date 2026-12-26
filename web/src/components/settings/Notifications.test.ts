@@ -1,10 +1,11 @@
-import { act, createElement } from 'react';
+import { act, createElement, Fragment, useState } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BatonApiClient, type NotificationSettingsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { assistantStore } from '../assistant/assistantStore';
+import { ToastHost, useToasts } from '../ui/Toast';
 import { SETTINGS_COPY } from './copy';
 import { Notifications } from './Notifications';
 import { SettingsDraftsProvider, type SettingsForm } from './settingsDrafts';
@@ -39,6 +40,8 @@ const pref = (container: TestElement, key: string) =>
   collectElements(container, (el) => propsOf(el)['data-notif-pref'] === key)[0];
 const click = (el: TestElement) => act(async () => { el.dispatchEvent(new Event('click', { bubbles: true })); });
 const WORKSPACE = { path: '/repo', generation: 3 };
+/** Every step of a save goes to the one toast it opened with. */
+const SAME_TOAST = { id: expect.stringContaining('on_paused'), detail: SETTINGS_COPY.en.notify.paused };
 
 /** The settings window's save bar: what it would save right now. */
 let forms = new Map<string, SettingsForm>();
@@ -57,8 +60,26 @@ describe('Notifications settings', () => {
     expect(putNotificationSettings).toHaveBeenCalledExactlyOnceWith({ on_paused: false }, WORKSPACE);
     expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('false');
     expect(forms.size).toBe(0);
-    expect(onToast).toHaveBeenCalledWith(MESSAGES.en.settings.quietHoursSaved, 'ok');
+    expect(onToast).toHaveBeenLastCalledWith(MESSAGES.en.settings.quietHoursSaved, 'ok', SAME_TOAST);
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  test('opened before the server has answered, it reads the settings again, and saves to the right workspace', async () => {
+    const putNotificationSettings = vi.fn(async (patch: object) => sampleSettings(patch));
+    // Until then the client has only sample values.
+    const getNotificationSettings = vi.fn(async () => sampleSettings()).mockResolvedValueOnce({ ...sampleSettings(), workspace: { path: '/demo', generation: 1 } });
+    const client = { getNotificationSettings, putNotificationSettings } as unknown as BatonApiClient;
+    let answered!: (local: boolean) => void;
+    function Page() {
+      const [local, setLocal] = useState(false);
+      answered = setLocal;
+      return createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local });
+    }
+    const { container } = await mount(createElement(I18nProvider, null,
+      createElement(SettingsDraftsProvider, { value: { forms: new Map(), changed: () => {} } }, createElement(Page))));
+    await act(async () => answered(true));
+    await click(pref(container, 'on_paused'));
+    expect(putNotificationSettings).toHaveBeenCalledExactlyOnceWith({ on_paused: false }, WORKSPACE);
   });
 
   test('times and time zone wait for the one Save button, and a switch keeps what is being typed', async () => {
@@ -101,7 +122,20 @@ describe('Notifications settings', () => {
     await click(pref(container, 'on_paused'));
     unmountAll();
     await act(async () => reject(new Error('offline')));
-    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err');
+    expect(onToast).toHaveBeenLastCalledWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err', SAME_TOAST);
+  });
+
+  test('a failure from an earlier visit goes away once the switch is saved', async () => {
+    const putNotificationSettings = vi.fn(async (patch: object) => sampleSettings(patch)).mockRejectedValueOnce(new Error('offline'));
+    const client = { getNotificationSettings: vi.fn(async () => sampleSettings()), putNotificationSettings } as unknown as BatonApiClient;
+    const onToast = vi.fn();
+    for (let visit = 0; visit < 2; visit += 1) {
+      const container = await mountNotifications(client, true, undefined, onToast);
+      await click(pref(container, 'on_ready_for_final_gate'));
+      unmountAll();
+    }
+    expect(new Set(onToast.mock.calls.map(([, , options]) => options.id)).size).toBe(1);
+    expect(onToast.mock.calls.map(([, kind]) => kind)).toEqual(['busy', 'err', 'busy', 'ok']);
   });
 
   test('a switch that cannot be saved says so in a toast, since the form note may be out of view', async () => {
@@ -110,9 +144,55 @@ describe('Notifications settings', () => {
     const onToast = vi.fn();
     const container = await mountNotifications(client, true, undefined, onToast);
     await click(pref(container, 'on_paused'));
-    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err');
+    expect(onToast).toHaveBeenLastCalledWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err', SAME_TOAST);
     expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-note'] === 'err')).toHaveLength(0);
     expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('true');
+  });
+
+  test('each setting has one toast from saving to the result, which leaves when the form says what went wrong', async () => {
+    let answer!: { resolve(saved: NotificationSettingsResponse): void; reject(cause: Error): void };
+    const client = {
+      getNotificationSettings: vi.fn(async () => sampleSettings({ quiet_hours_enabled: true })),
+      putNotificationSettings: vi.fn(() => new Promise<NotificationSettingsResponse>((resolve, reject) => { answer = { resolve, reject }; })),
+    } as unknown as BatonApiClient;
+    forms = new Map();
+    let ids: (string | number)[] = [];
+    function Page() {
+      const { toasts, push } = useToasts();
+      ids = toasts.map(({ id }) => id);
+      return createElement(Fragment, null, createElement(ToastHost, { toasts }),
+        createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local: true, onToast: push }));
+    }
+    const { container } = await mount(createElement(I18nProvider, null,
+      createElement(SettingsDraftsProvider, { value: { forms, changed: () => {} } }, createElement(Page))));
+    const toasts = () => collectElements(container, (el) => el.className.startsWith('toast-host__item')).map((el) => el.textContent);
+    await click(pref(container, 'on_paused'));
+    const { paused, failed, dnd } = SETTINGS_COPY.en.notify;
+    expect(toasts()).toEqual([`Saving notification settings${paused}`]);
+    await act(async () => answer.reject(new Error('offline')));
+    expect(toasts()).toEqual([MESSAGES.en.settings.quietHoursSaveFailed + paused]);
+    await click(pref(container, 'on_paused'));
+    await act(async () => answer.resolve(sampleSettings({ quiet_hours_enabled: true, on_paused: false })));
+    // Another switch adds its own toast instead of taking the place of this one.
+    await click(pref(container, 'on_failed'));
+    await act(async () => answer.resolve(sampleSettings({ quiet_hours_enabled: true, on_paused: false, on_failed: false })));
+    const saved = [paused, failed].map((name) => MESSAGES.en.settings.quietHoursSaved + name);
+    expect(toasts()).toEqual(saved);
+    // Behind that one its text would change unseen, so it starts over in front. Under its old id sonner would keep its place.
+    const [behind] = ids;
+    await click(pref(container, 'on_paused'));
+    expect(ids).not.toContain(behind);
+    expect(toasts()).toEqual([saved[1], `Saving notification settings${paused}`]);
+    await act(async () => answer.resolve(sampleSettings({ quiet_hours_enabled: true, on_failed: false })));
+    saved.reverse();
+    expect(toasts()).toEqual(saved);
+    await click(collectElements(container, (el) => propsOf(el)['data-quiet-hours'] === 'quiet_hours_start')[0]);
+    await click(collectElements(container.ownerDocument.body, (el) => propsOf(el).role === 'option' && el.textContent === '21')[0]);
+    await act(async () => { void [...forms.values()][0].save(); });
+    expect(toasts()).toEqual([...saved, `Saving notification settings${dnd}`]);
+    await act(async () => answer.reject(new Error('offline')));
+    expect(toasts()).toEqual(saved);
+    expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-note'] === 'err')).toHaveLength(1);
   });
 
   test('the background methods show only while background notifications are on; the events stay usable for the browser', async () => {

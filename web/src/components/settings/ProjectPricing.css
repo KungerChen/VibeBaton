@@ -20,7 +20,6 @@
 .pricing-modal__sync,
 .pricing-modal__sync-status,
 .pricing-modal__search,
-.pricing-modal__pagination,
 .pricing-modal__quota-row {
   display: flex;
   flex-wrap: wrap;
@@ -41,10 +40,7 @@
   color: var(--status-failed);
   font-size: var(--fs-meta);
   line-height: 1.45;
-}
-
-.pricing-modal__saved {
-  align-self: flex-start;
+  overflow-wrap: anywhere;
 }
 
 .pricing-modal__search-field {
@@ -68,12 +64,6 @@
 
 .pricing-modal__search-count {
   margin-left: auto;
-}
-
-.pricing-modal__pagination {
-  justify-content: flex-end;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
 }
 
 .pricing-modal__empty {
@@ -123,19 +113,30 @@
 }
 
 .pricing-modal__table-wrap {
+  --actions-width: calc(var(--fs-meta) * 12.5);
   min-height: 0;
   min-width: 0;
   max-height: min(28rem, 55vh);
   overflow: auto;
   overscroll-behavior: contain;
+  /* Rows come and go above the visible ones; the browser must not shift the position to make up for it. */
+  overflow-anchor: none;
+  /* A focused control stops clear of the header, and of the actions column where that one floats. */
+  scroll-padding-top: 2.5rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--card);
 }
 
+/* The Chinese labels are shorter. */
+.pricing-modal__table-wrap:lang(zh) { --actions-width: calc(var(--fs-meta) * 10.5); }
+
 .pricing-modal__table {
   width: 100%;
-  min-width: 44rem;
+  /* The other columns grow with the font. Without this they would leave none of the width for the names. */
+  min-width: calc(56em + var(--actions-width));
+  /* Only some of the rows are drawn, so widths taken from them would change while scrolling. */
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: var(--fs-body);
@@ -170,14 +171,76 @@
   white-space: nowrap;
 }
 
+.pricing-modal__table thead th:not(:first-child) { width: 10em; }
+
+/* The buttons end at the right edge, and the heading ends where their labels do. */
+.pricing-modal__table thead th.pricing-modal__actions {
+  width: var(--actions-width);
+  padding-right: calc(2px + 0.5rem);
+  text-align: right;
+}
+
+.pricing-modal__table td.pricing-modal__actions { padding-inline: 2px; }
+
+.pricing-modal__table thead th:has(> .pricing-modal__sort) { padding: 0; }
+
+.pricing-modal__sort {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  /* The header is always in view, but lies in the scroll padding: focusing a button in it would scroll the table. */
+  scroll-margin-block: -2.5rem 2.5rem;
+}
+
+.pricing-modal__table .pricing-modal__sort:focus-visible { outline-offset: -2px; }
+
+.pricing-modal__num .pricing-modal__sort { flex-direction: row-reverse; }
+
+:not([aria-sort='none']) > .pricing-modal__sort,
+.pricing-modal__sort:hover { color: var(--text-strong); }
+
+/* A sorted column keeps its arrow. The others show theirs when pointed at or focused, on a touch screen always. */
+@media (hover: hover) {
+  [aria-sort='none'] > .pricing-modal__sort:not(:hover, :focus-visible) > svg { opacity: 0; }
+}
+
+/* Scrolling runs ahead of drawing. The rows on the page then stop at the edge of the view, whose height each scroll
+   event reports, until the next ones replace them. So a dragged scrollbar never uncovers blank space. */
+.pricing-modal__rows {
+  position: sticky;
+  top: calc(var(--view, 28rem) - var(--drawn));
+}
+
+/* Only below other rows: the first ones have to make room for the caption and the header. */
+tbody + .pricing-modal__rows { bottom: calc(var(--view, 28rem) - var(--drawn)); }
+
+.pricing-modal__rows > tr > * {
+  height: var(--row);
+  padding-block: 0;
+}
+
+.pricing-modal__table .pricing-modal__gap {
+  padding: 0;
+  border: 0;
+}
+
 .pricing-modal__table tbody tr:last-child > * {
   border-bottom: 0;
 }
 
+/* Long names differ only at their end, so they get both lines the row has room for. */
 .pricing-modal__model code {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-family: inherit;
   color: var(--text-strong);
   font-size: var(--fs-meta);
+  /* The row keeps its height with a larger browser font too. */
+  line-height: min(1.3em, calc(var(--row) / 2 - 1px));
   overflow-wrap: anywhere;
 }
 
@@ -187,16 +250,20 @@
   white-space: nowrap;
 }
 
-.pricing-modal__actions {
-  min-width: 12rem;
-}
-
 /* On a narrow screen the table scrolls sideways; keep Edit in view at the right edge. */
-@media (max-width: 767px) {
+@media (max-width: 1023px) {
+  .pricing-modal__table-wrap {
+    container-type: inline-size;
+    scroll-padding-right: var(--actions-width);
+  }
+
+  /* On a phone the actions column covers the end of the name column, so a name breaks before it. Scrolled sideways by --x,
+     the column shows more of it. */
+  .pricing-modal__model code { max-width: calc(100cqw + var(--x, 0px) - var(--actions-width) - 1.5rem); }
+
   .pricing-modal__actions {
     position: sticky;
     right: 0;
-    min-width: 0;
     background: var(--card);
     box-shadow: -1px 0 0 var(--border);
   }
@@ -204,14 +271,13 @@
 
 .pricing-modal__row-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 0.375rem;
 }
 
 .pricing-modal__table input {
-  min-width: 5.5rem;
+  max-height: calc(var(--row) - 5px);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -234,19 +300,15 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pricing-modal__spin {
-    animation: none;
-  }
-}
-
-@media (max-width: 42rem) {
+@media (max-width: 50rem) {
   .pricing-modal__sync {
+    position: relative;
     align-items: flex-start;
     flex-direction: column;
   }
 
-  .pricing-modal__table {
-    min-width: 38rem;
+  .pricing-modal__saved {
+    position: absolute;
+    inset: auto 0 0.25rem auto;
   }
 }

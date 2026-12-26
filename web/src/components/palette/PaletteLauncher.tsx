@@ -2,7 +2,7 @@ import './CommandPalette.css';
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from 'react';
 import { cachedGlossary, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
-import { useOverlay } from '../../lib/overlay';
+import { clickedBackdrop, useOverlay } from '../../lib/overlay';
 import type { CommandPaletteProps } from './CommandPalette';
 import { matchPaletteCommands } from './matcher';
 import { buildTermCommands, type PaletteCommand, type PaletteGroup } from './registry';
@@ -83,7 +83,7 @@ function QuickNavigation({ query, offset, confirmedId, onQuery, onKey, ...props 
         event.stopPropagation();
         if (!composingRef.current) onClose();
       }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      onClick={(event) => { if (clickedBackdrop(event)) onClose(); }}>
       <div className="command-palette__panel"
         onMouseDown={(event) => { if (event.target !== inputRef.current) event.preventDefault(); }}>
         <div className="command-palette__header">
@@ -117,7 +117,8 @@ export function optionId(id: string, command: PaletteCommand) {
   return `${id}-option-${encodeURIComponent(command.id)}`;
 }
 
-export function PaletteResults({ id, locale, matches, active, query, choose }: Results & {
+export function PaletteResults({ id, locale, matches, active, query, choose, point }: Results & {
+  point?(command: PaletteCommand): void;
   id: string;
   choose(command: PaletteCommand): void;
 }) {
@@ -154,6 +155,7 @@ export function PaletteResults({ id, locale, matches, active, query, choose }: R
                     role="option"
                     aria-selected={selected}
                     data-palette-option={command.id}
+                    onMouseMove={(event) => { if (event.movementX || event.movementY) point?.(command); }}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => choose(command)}
                   >
