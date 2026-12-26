@@ -369,6 +369,20 @@ describe('run controls and run decisions name their run', () => {
     };
   }
 
+  test.each([[null, 12, false], [10, null, true], [undefined, 12, true]] as const)(
+    'the selected run and history agree on archive state (snapshot %s, history %s)', (archived_at, previous, archived) => {
+      const shown = { ...base, run: { id: RUN, status: 'PAUSED', archived_at } };
+      const row = { id: RUN, status: 'PAUSED', mode: 'interactive', created_at: 1, updated_at: 12, finished_at: null,
+        elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, archived_at: previous };
+      const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
+        snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
+        controls: { busy: false, synced: true, changeRun: vi.fn() }, history: { runs: [row], onSelect: vi.fn() },
+      }));
+      expect(html.includes(MESSAGES.en.guided.inbox.archived + '</option>')).toBe(archived);
+      expect(html.includes(copy.overview.resumeRun)).toBe(!archived);
+    },
+  );
+
   test('the short ID is the last six characters of the run ID', () => {
     expect(shortRunId(RUN)).toBe('ff00aa');
     expect(shortRunId('r1')).toBe('r1');

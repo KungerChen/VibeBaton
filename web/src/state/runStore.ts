@@ -73,6 +73,16 @@ function runIdOf(snapshot: LiveRunSnapshot | null): string | null {
   return typeof snapshot?.run?.id === 'string' ? snapshot.run.id : null;
 }
 
+/** An explicit null restores the run. Only older snapshots without this field need the history row. */
+export function isRunArchived(run: LiveRunSnapshot['run'] | undefined, history?: readonly RunListItem[], id = run?.id): boolean {
+  return (run?.archived_at === undefined ? history?.find(item => item.id === id)?.archived_at : run.archived_at) != null;
+}
+
+function historyChanged(previous: LiveRunSnapshot['run'] | undefined, next: LiveRunSnapshot['run'] | undefined): boolean {
+  return previous?.id !== next?.id || previous?.status !== next?.status
+    || (next?.archived_at !== undefined && next.archived_at !== (previous?.archived_at ?? null));
+}
+
 function lastEventId(snapshot: LiveRunSnapshot): number | null {
   const id = snapshot.events.at(-1)?.id;
   return typeof id === 'number' ? id : null;
@@ -131,7 +141,7 @@ export function createRunStore({
     ...initialState, snapshot: withRecentEvents(initialSnapshot), selectedRunId: runIdOf(initialSnapshot), followLatest: false,
   } : initialState;
   const listeners = new Set<() => void>();
-  let latestStatus: string | null = null;
+  let latestRun: LiveRunSnapshot['run'] = null;
   let requestSeq = 0;
   let historySent = 0;
   let historyApplied = 0;
@@ -186,11 +196,8 @@ export function createRunStore({
         if (!isLiveSnapshot(parsed)) throw new Error('Invalid live run snapshot.');
         const snapshot = withRecentEvents(parsed);
         const streamRunId = runIdOf(snapshot);
-        const streamStatus = typeof snapshot.run?.status === 'string' ? snapshot.run.status : null;
         onStreamSnapshot?.(snapshot);
         const previousLatestRunId = state.latestRunId;
-        const previousLatestStatus = latestStatus;
-        latestStatus = streamStatus;
 
         // The viewed run changes with the stream only while it follows the latest run.
         const { selectedRunId, followLatest } = state;
@@ -200,9 +207,10 @@ export function createRunStore({
         } else {
           setState({ latestRunId: streamRunId, reconnecting: false });
         }
-        if (streamRunId !== previousLatestRunId || streamStatus !== previousLatestStatus) {
-          refreshRecentRuns(isActive);
-        }
+        // A pushed snapshot can lose to a newer full read of the viewed run.
+        const current = state.snapshot?.run?.id === streamRunId ? state.snapshot.run : snapshot.run;
+        if (historyChanged(latestRun, current)) refreshRecentRuns(isActive);
+        latestRun = current;
       } catch (error) {
         onError(error);
       }
@@ -242,7 +250,7 @@ export function createRunStore({
         const updated = withRecentEvents(await client.getRun(id));
         if (!stillSelected() || runIdOf(updated) !== id) return;
         adopt(updated);
-        if (updated.run?.status !== snapshot?.run?.status) refreshRecentRuns(stillSelected);
+        if (historyChanged(snapshot?.run, state.snapshot?.run)) refreshRecentRuns(stillSelected);
       } catch (error) {
         if (stillSelected() && state.syncStatus !== 'error') {
           setState({ syncStatus: 'error' });
@@ -279,7 +287,7 @@ export function createRunStore({
   function reset() {
     disconnect();
     requestSeq += 1;
-    latestStatus = null;
+    latestRun = null;
     setState(initialState);
   }
 

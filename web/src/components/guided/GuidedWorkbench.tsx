@@ -16,7 +16,7 @@ import { buildLiveRunGraph, PANEL_SPECIALIST_NODE_PREFIX } from '../../engine/li
 import { handoffForEdge } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
-import type { RunAction, RunSyncStatus } from '../../state/runStore';
+import { isRunArchived, type RunAction, type RunSyncStatus } from '../../state/runStore';
 import type { ExecutionState, LiveRunSnapshot, ProviderQuotaEntry, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, locationOf, type Route, type RunRoute } from '../../lib/hashRoute';
 import {
@@ -1075,8 +1075,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
   const shownStatus = snapshot?.run?.status ?? recentRuns?.find((item) => item.id === shownRunId)?.status;
-  const shownArchivedAt = snapshot?.run?.archived_at ?? recentRuns?.find((item) => item.id === shownRunId)?.archived_at ?? null;
-  const isArchived = shownArchivedAt != null;
+  const isArchived = isRunArchived(snapshot?.run, recentRuns, shownRunId);
   const archiveReason = typeof snapshot?.run?.archive_reason === 'string' && snapshot.run.archive_reason.trim()
     ? snapshot.run.archive_reason.trim() : null;
   const canArchive = Boolean(
@@ -2469,7 +2468,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           {/* In Build the run history sits in the run overview; the other stages have no drawer, so it sits here. */}
           {recentRuns && recentRuns.length > 0 && onSelectRun && !(shownStep === 'live' && snapshot) ? (
             <div className="guided-workbench__history">
-              <RunHistorySelect runs={recentRuns} value={shownRunId ?? ''} locale={locale} onSelect={viewRun} />
+              <RunHistorySelect runs={recentRuns} value={shownRunId ?? ''} locale={locale} onSelect={viewRun}
+                current={{ archived: isArchived }} />
             </div>
           ) : null}
           {canArchive && shownRunId && (shownStep === 'live' || shownStep === 'signoff') ? (

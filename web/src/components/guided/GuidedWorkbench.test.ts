@@ -3223,6 +3223,16 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   describe('archiving and unarchiving runs', () => {
+    test.each([[null, false], [undefined, true]] as const)(
+      'an archive timestamp of %s overrides history only when explicitly provided', async (archived_at, expected) => {
+        setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at }));
+        useStore({ recentRuns: [{ ...recentRuns[0], status: 'PAUSED', archived_at: 123 }] });
+        await mount();
+        expect(has(node => node.props['data-archived-banner'] === 'true')).toBe(expected);
+        expect(has(node => node.props.className === 'guided-workbench__paused')).toBe(!expected);
+      },
+    );
+
     test('archiveable run shows Archive button and calls archiveRun with toast and refresh', async () => {
       setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED' }));
       const archiveRun = vi.fn(async () => ({

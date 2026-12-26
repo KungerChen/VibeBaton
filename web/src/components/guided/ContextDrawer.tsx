@@ -15,7 +15,7 @@ import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { taskDomain } from '../../engine/taskDomain';
 import { isRunLimitKey, limitPauseNotice, limitUsageRows, resumeAllowanceLabel } from '../../i18n/runLimits';
 import { gatesForPreset, isPolicyGateKind, type ApprovalGate } from '../../policy/approvalPolicy';
-import { LIVE_EVENT_LIMIT } from '../../state/runStore';
+import { isRunArchived, LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { ExecutionState, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
@@ -511,7 +511,7 @@ export interface RunOverviewPanelProps extends DrawerApprovalProps {
 /** The run history: choosing a run opens it. In Build it sits in the run overview, elsewhere in the top row. */
 export function RunHistorySelect({ runs, value, locale, onSelect, current }: {
   runs: readonly RunListItem[]; value: string; locale: Locale; onSelect(runId: string): void;
-  current?: { status: string; passed: number; total: number; elapsed?: string };
+  current?: { status?: string; passed?: number; total?: number; elapsed?: string; archived?: boolean };
 }) {
   const inspector = MESSAGES[locale].inspector;
   return (
@@ -526,12 +526,13 @@ export function RunHistorySelect({ runs, value, locale, onSelect, current }: {
             : new Date(item.created_at * 1000).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
           const shown = item.id === value ? current : undefined;
           const status = shown?.status || item.status;
+          const archived = shown?.archived ?? (item.archived_at != null);
           const base = inspector.runHistoryOption(started, inspector.runStatuses[status] ?? status,
             shown?.passed ?? item.passed_tasks, shown?.total ?? item.total_tasks,
             shown?.elapsed ?? formatDurationSec(item.elapsed_sec, locale));
           return (
             <option key={item.id} value={item.id} title={item.id}>
-              {item.archived_at != null ? `${base} · ${MESSAGES[locale].guided.inbox.archived}` : base}
+              {archived ? `${base} · ${MESSAGES[locale].guided.inbox.archived}` : base}
             </option>
           );
         })}
@@ -701,7 +702,7 @@ export function RunOverviewPanel({
   const approvalCopy = messages.approvalPolicy;
   const runId = text(snapshot.run?.id);
   const status = typeof snapshot.run?.status === 'string' ? snapshot.run.status : '';
-  const isArchived = snapshot.run?.archived_at != null;
+  const isArchived = isRunArchived(snapshot.run, history?.runs);
   const done = snapshot.tasks.filter((task) => task.status === 'PASSED').length;
   const working = view.graph.nodes.filter((node) => view.nodeStates[node.id] === 'active').map((node) => node.label);
   const telemetry = snapshot.telemetry ?? null;
@@ -827,7 +828,7 @@ export function RunOverviewPanel({
         ) : null}
         {history && history.runs.length > 0 ? (
           <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect}
-            current={{ status, passed: done, total: snapshot.tasks.length, elapsed: telemetry ? elapsedLabel : undefined }} />
+            current={{ status, archived: isArchived, passed: done, total: snapshot.tasks.length, elapsed: telemetry ? elapsedLabel : undefined }} />
         ) : null}
       </div>
       <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />

@@ -284,6 +284,25 @@ describe('MobileWorkbench merge', () => {
     return client;
   }
 
+  test('archiving while confirming a merge keeps the review visible and discards the pending confirmation', async () => {
+    const client = mergeClient();
+    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
+    const snapshot = makeSnapshot('READY_FOR_FINAL_GATE');
+    const { container, query, press, render } = await renderMobile(client, { snapshot });
+    await press(query('data-mobile-approve-merge')[0]);
+    expect(query('data-mobile-confirm-merge')).toHaveLength(1);
+    await render({ snapshot: { ...snapshot, run: { ...snapshot.run, archived_at: 123 } } });
+    expect(query('data-mobile-confirm-merge')).toHaveLength(0);
+    expect(query('data-mobile-approve-merge')).toHaveLength(0);
+    expect(query('data-mobile-revise')).toHaveLength(0);
+    expect(container.textContent).toContain(MESSAGES.zh.guided.workbench.archivedNotice);
+    expect(query('data-mobile-card').some(el => el.getAttribute('data-mobile-card') === 'signoff')).toBe(true);
+    expect(container.textContent).toContain(sha.slice(0, 8));
+    await render({ snapshot });
+    expect(query('data-mobile-confirm-merge')).toHaveLength(0);
+    expect(query('data-mobile-approve-merge')).toHaveLength(1);
+  });
+
   test.each([
     ['DIRTY_WORKTREE', { dirty_files: ['src/a.py', 'src/b.py'] }, [copy.mobileDirtyTitle, copy.mobileDirtyBody, 'src/a.py', 'src/b.py']],
     ['INTEGRATION_CONFLICT', { conflicts: ['src/c.py'], base_head: 'x' }, [copy.mobileMergeFailed, 'server detail', 'src/c.py']],
@@ -368,6 +387,24 @@ describe('MobileWorkbench merge', () => {
 });
 
 describe('MobileWorkbench', () => {
+  test.each([
+    ['PAUSED', 'data-mobile-control'], ['WAITING_HUMAN', 'data-mobile-decision'], ['FAILED', 'data-mobile-retry-btn'],
+  ])('an archived %s run stays read-only until explicitly restored', async (status, action) => {
+    const client = localClient();
+    vi.spyOn(client, 'getRunHandoff').mockRejectedValue(new Error('none'));
+    const snapshot = makeSnapshot(status);
+    const row = { id: 'run-mobile-01', status, archived_at: 42, mode: 'interactive', created_at: 1, updated_at: 42,
+      finished_at: null, elapsed_sec: 15, passed_tasks: 1, total_tasks: 2, passed_milestones: 0, total_milestones: 1 };
+    const { container, query, render } = await renderMobile(client, { snapshot, recentRuns: [row] });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.workbench.archivedNotice);
+    expect(query(action).every(el => propsOf(el).disabled)).toBe(true);
+    await render({ snapshot: { ...snapshot, run: { ...snapshot.run, archived_at: null } } });
+    expect(container.textContent).not.toContain(MESSAGES.zh.guided.workbench.archivedNotice);
+    expect(query(action).some(el => !propsOf(el).disabled)).toBe(true);
+    await render({ snapshot: { ...snapshot, run: { ...snapshot.run, archived_at: 100 } }, recentRuns: [] });
+    expect(query(action).every(el => propsOf(el).disabled)).toBe(true);
+  });
+
   test('useMobileViewport checks narrow widths safely', async () => {
     let verdict = false;
     function Probe() {

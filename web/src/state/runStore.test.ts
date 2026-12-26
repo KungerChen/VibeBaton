@@ -161,6 +161,42 @@ describe('runStore stream', () => {
     expect(client.listRuns).toHaveBeenCalledTimes(4);
   });
 
+  test.each(['stream', 'pinned'])('refreshes history only for archive changes on a paused %s run', async (mode) => {
+    vi.useFakeTimers();
+    const { store, source, client } = setup();
+    const id = 'run-1';
+    const paused = (n: number, updated_at: number, archived_at: number | null) => ({
+      ...snapshot(id, 'PAUSED', [event(n)]), run: { id, status: 'PAUSED', updated_at, archived_at },
+    });
+    const deliver = async (next: LiveRunSnapshot) => {
+      if (mode === 'stream') source().emit('snapshot', next);
+      else client.getRun.mockResolvedValueOnce(next);
+      await vi.advanceTimersByTimeAsync(3000);
+    };
+    try {
+      store.connect();
+      source().emit('snapshot', mode === 'stream' ? paused(1, 10, null) : snapshot('latest'));
+      if (mode === 'pinned') {
+        client.getRun.mockResolvedValueOnce(paused(1, 10, null));
+        await store.selectRun(id, true);
+      }
+      const row = { ...runsList[0], status: 'PAUSED' };
+      client.listRuns.mockClear().mockResolvedValueOnce([{ ...row, archived_at: 20 }]).mockResolvedValue([{ ...row, archived_at: null }]);
+      await deliver(paused(2, 20, 20));
+      expect(store.getState().recentRuns[0]?.archived_at).toBe(20);
+      await deliver(paused(3, 21, 20));
+      await deliver(paused(3, 19, null));
+      expect(client.listRuns).toHaveBeenCalledTimes(1);
+      await deliver(paused(3, 22, null));
+      expect(store.getState().recentRuns[0]?.archived_at).toBeNull();
+      await deliver(paused(2, 20, 20));
+      expect(client.listRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      store.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   test('a late history read cannot undo a newer pause in the list', async () => {
     const { store, source, client } = setup();
     const slow = deferred<RunListItem[]>();

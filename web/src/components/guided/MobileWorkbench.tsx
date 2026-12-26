@@ -14,7 +14,7 @@ import { formatBlockedScope } from '../../i18n/blockedScope';
 import { formatLiveEventMessage } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
-import type { RunAction } from '../../state/runStore';
+import { isRunArchived, type RunAction } from '../../state/runStore';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { formatReportedUsd } from '../inspector/billingFormat';
 import { BrandMark } from '../ui/BrandMark';
@@ -177,6 +177,7 @@ function DecisionCard({ snapshot, decision, locale, busy, client, onDecide, onAn
         type="text"
         className="mobile-workbench__input"
         aria-label={`${copy.mobileDecisionNote} · ${target}`}
+        disabled={busy}
         placeholder={copy.mobileDecisionNote}
         value={note}
         onChange={(e) => setNote(e.target.value)}
@@ -265,6 +266,7 @@ export function MobileWorkbench({
   const shownRunId = useRef(runId);
   shownRunId.current = runId;
   const status = typeof snapshot?.run?.status === 'string' ? snapshot.run.status : '';
+  const isArchived = isRunArchived(snapshot?.run, recentRuns);
   const isActive = isRunStatusActive(status);
   const telemetry = snapshot?.telemetry ?? null;
   const serverNow = telemetry?.server_now;
@@ -292,6 +294,8 @@ export function MobileWorkbench({
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
   const [loadedFileDiff, setLoadedFileDiff] = useState<Record<string, RunDiffFile>>({});
+
+  useEffect(() => { if (isArchived) setConfirming(null); }, [isArchived]);
 
   useEffect(() => {
     setExpandedFile(null);
@@ -527,7 +531,8 @@ export function MobileWorkbench({
   const targetChanged = TARGET_CHANGED_CODES.includes(mergeFailure?.code);
   const progress = messages.guided.m3.signOff.background;
   const otherRunItems = inboxItems.filter((item) => item.run_id !== runId);
-  const needsAttention = openDecisions.length > 0 || status === 'FAILED';
+  const canRetry = status === 'FAILED' && !isArchived;
+  const needsAttention = openDecisions.length > 0 || canRetry;
 
   const progressCard = (
     <section className="mobile-workbench__card" data-mobile-card="progress">
@@ -567,6 +572,7 @@ export function MobileWorkbench({
           </span>
         ) : null}
       </div>
+      {isArchived ? <p className="mobile-workbench__notice" role="status">{messages.guided.workbench.archivedNotice}</p> : null}
       {!snapshot ? (
         <div className="mobile-workbench__notice" role={load === 'failed' ? 'alert' : 'status'} data-run-load={load}>
           {load === 'failed' ? copy.mobileRunLoadFailed : load ? copy.mobileRunLoading : copy.mobileNoActiveRun}{' '}
@@ -599,7 +605,7 @@ export function MobileWorkbench({
             </div>
           </div>
           <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={liveNowSec} />
-          {runId && (status === 'RUNNING' || status === 'PAUSED') ? (
+          {runId && !isArchived && (status === 'RUNNING' || status === 'PAUSED') ? (
             <div className="mobile-workbench__actions">
               <Button
                 size="sm"
@@ -626,14 +632,14 @@ export function MobileWorkbench({
       </div>
 
       {snapshot ? openDecisions.map((decision) => (
-        <DecisionCard key={decision.decision_id} snapshot={snapshot} decision={decision} locale={locale} busy={busyAction}
+        <DecisionCard key={decision.decision_id} snapshot={snapshot} decision={decision} locale={locale} busy={busyAction || isArchived}
           client={client} onAnswered={() => setAnswered((ids) => [...ids, decision.decision_id])}
           onDecide={(choice, note) => void submitDecision(decision, choice, note)} />
       )) : null}
 
-      {status === 'FAILED' && runId && isRemoteSession ? (
+      {canRetry && runId && isRemoteSession ? (
         <a href={formatRoute(recoveryRoute(runId))}>{recoveryCopy[locale].desktop}</a>
-      ) : status === 'FAILED' && !isRemoteSession ? (
+      ) : canRetry && !isRemoteSession ? (
         <div className="mobile-workbench__decision" data-mobile-retry="true">
           <label className="mobile-workbench__metric-label">
             {copy.mobileModelLabel}
@@ -716,7 +722,9 @@ export function MobileWorkbench({
             {runId ? null : <option value="">-</option>}
             {recentRuns.map((item) => {
               const state = item.id === runId && status ? status : item.status;
-              return <option key={item.id} value={item.id}>{`${item.id} (${inspector.runStatuses[state] ?? state})`}</option>;
+              const archived = item.id === runId ? isArchived : item.archived_at != null;
+              return <option key={item.id} value={item.id}>{`${item.id} (${inspector.runStatuses[state] ?? state})`}
+                {archived ? ` · ${messages.guided.inbox.archived}` : ''}</option>;
             })}
           </select>
         ) : null}
@@ -823,7 +831,7 @@ export function MobileWorkbench({
             </div>
           ) : null}
 
-          {status === 'READY_FOR_FINAL_GATE' ? (
+          {isArchived ? null : status === 'READY_FOR_FINAL_GATE' ? (
             <>
               <textarea
                 className="mobile-workbench__textarea"
@@ -874,7 +882,7 @@ export function MobileWorkbench({
       {/* 验收时先看签收，再看过程。 */}
       {signOffVisible ? progressCard : null}
 
-      <Modal open={confirming !== null} title={confirming ? copy.mobileMergeConfirmTitle(confirming.branch) : ''}
+      <Modal open={!isArchived && confirming !== null} title={confirming ? copy.mobileMergeConfirmTitle(confirming.branch) : ''}
         onClose={() => setConfirming(null)}>
         {confirming ? (
           <div className="mobile-workbench__confirm" data-field="mobile-merge-confirm">
