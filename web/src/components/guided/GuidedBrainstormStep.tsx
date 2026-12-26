@@ -820,6 +820,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: paste or directly edit the RFC markdown, including when revising a stopped run.
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
+  const [editorVersion, setEditorVersion] = useState(0);
   const [clearedPasteParent, setClearedPasteParent] = useState<string | null>(null);
   const started = messages.length > 0 || pendingText !== null;
   const pasting = entry === 'paste';
@@ -1620,6 +1621,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     initializedSelection.current = false;
     appliedLabTokenRef.current = null;
     setLabLineupApplied(null);
+    setEditorVersion(version => version + 1);
     rfc.edit('');
     setClearedPasteParent(null);
     setPasted(null);
@@ -1920,24 +1922,25 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           </>
         ) : null}
         {/* The fast lane keeps this slot on the first screen and in the lane, so typing never loses focus. */}
-        {showPasteEditor ? (
-          <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
-            <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
-            <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
-              entryMode={active && !confirming ? entry : undefined}
-              placeholder={paste.hint} {...pasteDraftActions} />
-            {pasting ? (
-              <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
-                data-primary={composerPrimary && !recommendError && !needsPasteReview ? 'true' : undefined}
-                onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
-            ) : null}
-            {needsPasteReview && (
-              <button type="button" className="guided-brainstorm__entry-switch guided-brainstorm__review-draft"
-                disabled={busy || !sessionReady} data-primary={composerPrimary ? 'true' : undefined}
-                onClick={() => setRequestedPasteReview(rfc.markdown)}>{paste.reviewDraftLaunch}</button>
-            )}
-          </div>
-        ) : (
+        <div hidden={!showPasteEditor} className={pasting ? 'guided-brainstorm__paste'
+          : showPasteEditor ? 'guided-brainstorm__paste guided-brainstorm__paste--entry' : undefined}>
+          {showPasteEditor && <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>}
+          <RfcStep key={`${session?.active_run_id ?? ''}:${editorVersion}`} hidden={!showPasteEditor}
+            rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
+            entryMode={active && !confirming ? entry : undefined}
+            placeholder={paste.hint} {...pasteDraftActions} />
+          {pasting ? (
+            <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
+              data-primary={composerPrimary && !recommendError && !needsPasteReview ? 'true' : undefined}
+              onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
+          ) : null}
+          {needsPasteReview && (
+            <button type="button" className="guided-brainstorm__entry-switch guided-brainstorm__review-draft"
+              disabled={busy || !sessionReady} data-primary={composerPrimary ? 'true' : undefined}
+              onClick={() => setRequestedPasteReview(rfc.markdown)}>{paste.reviewDraftLaunch}</button>
+          )}
+        </div>
+        {!showPasteEditor && (
           <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
             onClick={() => changeEntry('paste')}>{revisingParent ? paste.switchToEdit : paste.switchToPaste}</button>
         )}

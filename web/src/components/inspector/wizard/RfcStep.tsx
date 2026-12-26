@@ -79,6 +79,8 @@ type RfcStepProps = {
   /** Receives edits from the paste box, file drops, template and preview actions. */
   onChange(markdown: string): void;
   readOnly?: boolean;
+  /** Keep the current preview and undo snapshot while Guided shows only the conversation. */
+  hidden?: boolean;
   /** The same editor can stay mounted while the user leaves or switches entry modes. */
   entryMode?: 'chat' | 'paste';
   /** Shown inside the empty box. */
@@ -121,6 +123,7 @@ export function RfcStep({
   rfc,
   onChange,
   readOnly = false,
+  hidden = false,
   entryMode,
   placeholder,
   hints = null,
@@ -195,7 +198,7 @@ export function RfcStep({
   }, [formatWorkspaceId, rfc.markdown]);
 
   // A delayed file read belongs only to the editable draft it was dropped on.
-  useLayoutEffect(() => () => { dropRequest.current += 1; }, [formatWorkspaceId, rfc.markdown, readOnly, entryMode]);
+  useLayoutEffect(() => () => { dropRequest.current += 1; }, [formatWorkspaceId, rfc.markdown, readOnly, entryMode, hidden]);
 
   useEffect(() => {
     if (!formatting) return;
@@ -311,6 +314,7 @@ export function RfcStep({
     }
   }
 
+  if (hidden) return null;
   return (
     <div className="grid gap-3">
       <div className="rfc-step__field" data-term-skip="true">

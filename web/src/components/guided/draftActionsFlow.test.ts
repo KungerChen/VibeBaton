@@ -43,11 +43,13 @@ async function mount({
   apiMode = 'local',
   entry = 'chat',
   markdown = draft,
+  formatter,
   getHints = async () => hints,
 }: {
   apiMode?: ApiMode;
   entry?: 'chat' | 'paste';
   markdown?: string;
+  formatter?: BatonApiClient['formatRfc'];
   getHints?: BatonApiClient['getRfcCheckHints'];
 } = {}) {
   const mutations = new Set<() => void>();
@@ -86,7 +88,9 @@ async function mount({
   vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({
     path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false,
   });
-  vi.spyOn(client, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
+  const model = { provider: 'test', model: 'local', effort: 'low', spec: 'test:local@low', label: 'Test' };
+  if (formatter) client.formatRfc = formatter;
+  vi.spyOn(client, 'getL0Models').mockResolvedValue({ models: formatter ? [model] : [], auto_selected: null });
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {
     path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
   } });
@@ -141,7 +145,14 @@ async function mount({
   const edit = (text: string, name = 'guided-brainstorm__input') => update(() => {
     (propsOf(find(name)!).onChange as (e: unknown) => void)({ target: { value: text }, currentTarget: { value: text } });
   });
-  return { client, reopen, edit, find, value, button, click, settle, writeText, check, loadHints, recommend,
+  const restart = async () => {
+    vi.spyOn(client, 'resetGuidedSession').mockImplementation(async () => client.saveGuidedSession({
+      brainstorm: { messages: [], guided_entry: 'chat', guided_input: '', guided_pasted_rfc: '', guided_carried_draft_token: null },
+    }));
+    await click(MESSAGES.en.guided.brainstorm.restart);
+    await click(MESSAGES.en.guided.brainstorm.restartConfirmAction);
+  };
+  return { client, reopen, restart, edit, find, value, button, click, settle, writeText, check, loadHints, recommend,
     expectLocalActions, saved: () => session.brainstorm };
 }
 
@@ -212,6 +223,41 @@ test.each([false, true])('keeps hints idle while checking a restored draft (chec
   expect(workbench.loadHints).not.toHaveBeenCalled();
 });
 
+test.each(['pending', 'adopted', 'edited', 'restarted'])('keeps formatting within the same conversation (%s)', async mode => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const formatter = vi.fn<BatonApiClient['formatRfc']>(async ({ model_spec }) => {
+    await pending;
+    return { rfc_markdown: readyDraft, responding_model: model_spec, readiness: checkRfcReadiness(readyDraft) };
+  });
+  const page = await mount({ entry: 'paste', formatter });
+  await page.settle();
+  await page.click(actions.formatWithModel);
+  await page.click(paste.format.start);
+  if (mode !== 'pending') {
+    await act(async () => finish());
+    await page.click(paste.format.adopt);
+  }
+  if (mode === 'edited') await page.edit('My edits', 'rfc-step__markdown');
+  await page.click(paste.switchToChat);
+  if (mode === 'pending') await act(async () => finish());
+  expect(page.find('rfc-step__markdown')).toBeNull();
+  expect(page.button(paste.format.restoreOriginal)).toBeUndefined();
+  expect(formatter).toHaveBeenCalledOnce();
+  if (mode === 'restarted') {
+    await page.restart();
+    expect(page.button(paste.format.restoreOriginal)).toBeUndefined();
+    expect(page.value('rfc-step__markdown')).toBe('');
+    return;
+  }
+  await page.click(paste.switchToPaste);
+  expect(page.button(paste.format.downloadMd)).toBeDefined();
+  expect(page.value('rfc-step__markdown')).toBe(mode === 'pending' ? draft : mode === 'edited' ? 'My edits' : readyDraft);
+  if (mode !== 'pending') await page.click(paste.format.restoreOriginal);
+  if (mode === 'edited') await page.click(MESSAGES.en.inspector.cancel);
+  expect(page.value('rfc-step__markdown')).toBe(mode === 'edited' ? 'My edits' : draft);
+});
+
 test.each(['queued', 'failed', 'added notes', 'replaced', 'cleared', 'restarted'])('carry applies once per conversation (%s)', async mode => {
   const page = await mount({ entry: 'paste' });
   const copy = MESSAGES.en.guided;
@@ -224,11 +270,7 @@ test.each(['queued', 'failed', 'added notes', 'replaced', 'cleared', 'restarted'
   if (mode === 'restarted') {
     await page.settle();
     expected = draft;
-    vi.spyOn(page.client, 'resetGuidedSession').mockImplementation(async () => page.client.saveGuidedSession({
-      brainstorm: { messages: [], guided_entry: 'chat', guided_input: '', guided_pasted_rfc: '', guided_carried_draft_token: null },
-    }));
-    await page.click(copy.brainstorm.restart);
-    await page.click(copy.brainstorm.restartConfirmAction);
+    await page.restart();
     expect(input()).toBe('');
   } else {
     if (mode === 'added notes' || mode === 'replaced' || mode === 'cleared') {
