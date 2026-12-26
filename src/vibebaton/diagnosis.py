@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from .approval_policy import ApprovalPolicy, validate_idempotency_key
-from .cli_runner import CLIResult, format_command_template, invoke_provider
+from .cli_runner import CLIResult, cancelled_cli_usage, format_command_template, invoke_provider
 from .config import BatonConfig, ProviderConfig
 from .db import StateStore, run_directory
 from .evidence import ReviewEvidence, _payload, _read_bounded, gate_receipts, read_rfc_snapshot
@@ -1839,7 +1839,7 @@ async def _invoke_metered(
             if identity:
                 kind = "template_error" if started is None else "interrupted"
                 elapsed = 0 if started is None else time.monotonic() - started
-                aborted = CLIResult("error", -1, "", "", elapsed, [], failure_kind=kind)
+                aborted = CLIResult("error", -1, "", "", elapsed, [], failure_kind=kind, **cancelled_cli_usage(exc))
                 _settle(store, run_id, provider, model, identity, aborted)
             raise
         res = CLIResult("error", -1, "", f"{type(exc).__name__}: {exc}", time.monotonic() - started, [],
@@ -2348,7 +2348,7 @@ def run_diagnosis_chat(
         if receipt is None:
             kind = "template_error" if preparing else interruption_kind(error) if error else ""
             receipt = CLIResult("error" if error else "ok", 1 if error else 0, "", "",
-                                round(time.monotonic() - started, 3), [], failure_kind=kind)
+                                round(time.monotonic() - started, 3), [], failure_kind=kind, **cancelled_cli_usage(error))
         elif error and receipt.status == "ok":
             receipt = replace(receipt, status="error", exit_code=1)
         _settle(store, run_id, provider, model, identity, receipt)

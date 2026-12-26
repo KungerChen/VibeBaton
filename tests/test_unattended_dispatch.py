@@ -1081,6 +1081,35 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(state["usage"]["reported_cost_usd"])
         self.assertEqual(len(self.events(rid, "role_completed")), 1)
 
+    async def test_cancelled_cli_keeps_reported_amount_and_blocks_extra_dispatch(self):
+        from tests.test_unattended_diagnosis import cancelled_cli
+
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
+
+        async def invoke():
+            await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
+
+        for cost in (None, 0, 2.5):
+            stdout = json.dumps(dict(type="result", subtype="success", result="private text",
+                                     usage={"input_tokens": 12}, total_cost_usd=cost))
+            if cost is None:
+                stdout = stdout[:-1]
+            executor = cancelled_cli(stdout)
+            with patch("vibebaton.engine.run_provider_cli", executor), patch("vibebaton.cli_runner.run_provider_cli", executor):
+                with self.assertRaisesRegex(asyncio.CancelledError, "after stdout"):
+                    await asyncio.create_task(invoke())
+            receipt = self.events(rid, "role_completed")[-1]
+            self.assertEqual(receipt["failure_kind"], "interrupted")
+            self.assertNotIn("private text", json.dumps(receipt))
+            self.assertEqual(receipt.get("cost_usd"), cost)
+            self.assertEqual(receipt.get("prompt_tokens"), 12 if cost is not None else None)
+            self.assertEqual(self.state(rid)["pending"], 0)
+        with self.assertRaises(RunLimitPause):
+            await invoke()
+        self.assertEqual(self.state(rid)["hits"], ["max_reported_cost_usd"])
+        self.assertEqual(len(self.events(rid, "role_invoked")), 3)
+
     async def test_pending_last_slot_refunded_to_waiter(self):
         rid = self._limited_run(1)
 

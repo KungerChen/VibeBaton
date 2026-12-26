@@ -692,6 +692,36 @@ def _live_command(template: list[str]) -> list[str]:
     return args + template[stop:]
 
 
+def _usage_fields(parsed: ParsedCLIOutput, provider: ProviderConfig, model: str,
+                  pricing_settings: PricingSettings | None) -> dict[str, int | float]:
+    fields: dict[str, int | float] = {}
+    if parsed.prompt_tokens or parsed.completion_tokens or parsed.cached_tokens:
+        fields.update(prompt_tokens=parsed.prompt_tokens, completion_tokens=parsed.completion_tokens,
+                      cached_tokens=parsed.cached_tokens)
+    cost_usd = parsed.cost_usd
+    if parsed.prompt_tokens + parsed.completion_tokens > 0:
+        try:
+            cost_usd = pricing.compute_token_cost_usd(
+                model, parsed.prompt_tokens, parsed.completion_tokens, parsed.cached_tokens,
+                pricing_table=provider.model_pricing,
+                custom_pricing=pricing_settings.custom if pricing_settings else None,
+                cache_path=pricing_settings.cache_path if pricing_settings else None,
+                custom_path=pricing_settings.custom_path if pricing_settings else None,
+                reported_usd=parsed.cost_usd,
+            )
+        except ValueError:
+            # Malformed usage may report more cached tokens than prompt tokens.
+            pass
+    if cost_usd is not None:
+        fields["cost_usd"] = cost_usd
+    return fields
+
+
+def cancelled_cli_usage(exc: BaseException | None) -> dict[str, int | float]:
+    """Only carry usage from the cancelled CLI itself, never reply text or command arguments."""
+    return getattr(exc, "_vibebaton_cli_usage", {}) if isinstance(exc, asyncio.CancelledError) else {}
+
+
 async def run_provider_cli(
     provider: ProviderConfig,
     *,
@@ -706,6 +736,7 @@ async def run_provider_cli(
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
     review_startup: bool = False,
+    meter_cli: bool = False,
     live_file: Path | None = None,
     on_stdout_chunk: Callable[[bytes], None] | None = None,
     _managed_job: _WindowsJob | None = None,
@@ -918,10 +949,18 @@ async def run_provider_cli(
                 break
         if not timed_out and not stalled:
             await asyncio.shield(finished)
-    except BaseException:
+    except BaseException as exc:
         # The pipes may have closed while we were polling. A background descendant can still be alive.
         if owns_job or not finished.done() or proc.returncode is None:
             await terminate_and_reap_process(proc, finished, job=job)
+        if meter_cli and isinstance(exc, asyncio.CancelledError):
+            # The CLI can report usage before it exits. Keep the original cancellation even if parsing fails.
+            with suppress(Exception):
+                parsed = parse_cli_output_and_usage(
+                    stdout_chunks.decode(), "", None, review=True, truncated=stdout_chunks.truncated,
+                    provider_type=provider.type, command=cmd, provider_name=provider.name,
+                )
+                exc._vibebaton_cli_usage = _usage_fields(parsed, provider, model, pricing_settings)
         raise
     else:
         if timed_out or stalled:
@@ -1004,21 +1043,6 @@ async def run_provider_cli(
         auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:] if review_startup else "")))
         if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
             status = "auth_failed"
-    cost_usd = parsed.cost_usd
-    if parsed.prompt_tokens + parsed.completion_tokens > 0:
-        try:
-            cost_usd = pricing.compute_token_cost_usd(
-                model, parsed.prompt_tokens, parsed.completion_tokens, parsed.cached_tokens,
-                pricing_table=provider.model_pricing,
-                custom_pricing=pricing_settings.custom if pricing_settings else None,
-                cache_path=pricing_settings.cache_path if pricing_settings else None,
-                custom_path=pricing_settings.custom_path if pricing_settings else None,
-                reported_usd=parsed.cost_usd,
-            )
-        except ValueError:
-            # Malformed usage may report more cached tokens than prompt tokens.
-            pass
-
     return CLIResult(
         status=status,
         exit_code=exit_code,
@@ -1028,10 +1052,7 @@ async def run_provider_cli(
         command=cmd,
         retry_after_sec=retry_after_sec,
         output_file_text=out_file_text,
-        prompt_tokens=parsed.prompt_tokens,
-        completion_tokens=parsed.completion_tokens,
-        cached_tokens=parsed.cached_tokens,
-        cost_usd=cost_usd,
+        **_usage_fields(parsed, provider, model, pricing_settings),
         parsed_text=parsed.text if parsed.structured else None,
         invalid_utf8=invalid_utf8,
         output_truncated=review_startup and stdout_chunks.truncated,
@@ -1095,6 +1116,7 @@ async def invoke_provider(
     if execute_cli is not run_provider_cli:
         kwargs.pop("recover_startup_errors", None)
         kwargs.pop("review_startup", None)
+        kwargs.pop("meter_cli", None)
     from .credentials import (  # credentials imports this module
         is_dsh_credential_provider, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
     )

@@ -29,7 +29,7 @@ from . import allocation, dispatch_policy, git_ops, review_repair as rr, review_
 from .dispatch_policy import Candidate, CandidatePredicate
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
-from .cli_runner import CLIResult, invoke_provider, review_template_error
+from .cli_runner import CLIResult, cancelled_cli_usage, invoke_provider, review_template_error
 from .review_repair import (
     Contract, NodeKey, Pending, ReviewContext, ReviewFailure, ReviewInvalid, ReviewRequest,
     compatibility_projection, select_required_issues, summary_deferrals, validate_review,
@@ -1790,7 +1790,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         run_id, "role_completed", actor=f"{role_name}:{active_model}",
                         task_id=task_id, milestone_id=milestone_id,
                         payload=dict(metadata, status="error", exit_code=-1, failure_kind=interruption_kind(exc),
-                                     duration_sec=round(time.monotonic() - started, 3)),
+                                     duration_sec=round(time.monotonic() - started, 3), **cancelled_cli_usage(exc)),
                     )
                 raise
             finally:

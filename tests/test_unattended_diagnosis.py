@@ -3,6 +3,7 @@ import asyncio
 import errno
 import json
 import sqlite3
+import sys
 import time
 import unittest
 from contextlib import contextmanager, nullcontext
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 from tests.lineage_fixtures import LineageFixture
 from tests.test_failure_diagnosis import LINEUP, ready_probe, verdict
 from vibebaton import diagnosis, web_diagnosis
-from vibebaton.cli_runner import CLIResult
+from vibebaton.cli_runner import CLIResult, run_provider_cli
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import ActiveRunError, StateStore
 from vibebaton.engine import OrchestrationEngine
@@ -28,6 +29,27 @@ HTTP_REFUSALS = ("absent", "invalid", "ambiguous", "zero", "refusal")
 RESPONSES_MODEL = "gpt-6.1-sol"
 HTTP_TEXT = ("text", "split_json", "split_report")
 HTTP_LOCAL_ERRORS = ("key", "path", "header")
+
+
+def cancelled_cli(stdout, **settings):
+    """Cancel the caller only once its real CLI pipe delivered the supplied bytes."""
+    output = stdout.encode()
+    script = (f"import sys,time; sys.stdin.read(); sys.stdout.buffer.write({output!r}); "
+              "sys.stdout.flush(); time.sleep(5)")
+
+    async def execute(provider, **kwargs):
+        task = asyncio.current_task()
+        received = bytearray()
+
+        def cancel(chunk):
+            received.extend(chunk)
+            if received == output:
+                task.cancel("after stdout")
+
+        cli = replace(provider, command=[sys.executable, "-I", "-c", script], **settings)
+        return await run_provider_cli(cli, **kwargs, on_stdout_chunk=cancel)
+
+    return execute
 
 
 @contextmanager
@@ -904,6 +926,22 @@ class DiagnosisReceiptTests(_DiagnosisCase):
             self.assertEqual(compute_run_limit_state(self.store.get_events(self.run_id, limit=-1))["pending"], 0)
             self.assertEqual(diagnosis.list_diagnoses(self.store, self.run_id)[-1]["reason"], "interrupted")
             self.assertEqual(self.payloads("role_completed")[-1]["call_id"], self.payloads("role_invoked")[-1]["call_id"])
+        self.assertEqual(self.status(), "PAUSED")
+
+    def test_cancelled_diagnosis_and_chat_keep_streamed_usage(self):
+        self.diagnose(calls=6, cost=3)
+        self.cli.side_effect = cancelled_cli(
+            '{"type":"turn.completed","usage":{"input_tokens":400000,"cached_input_tokens":20000,"output_tokens":300000}}\n',
+            model_pricing={"test": {"input_per_1m": 2, "cached_input_per_1m": 1, "output_per_1m": 4}},
+        )
+        for index, invoke in enumerate((self.manual, self.chat), start=1):
+            with self.assertRaisesRegex(asyncio.CancelledError, "after stdout"):
+                invoke()
+            receipt = self.payloads("role_completed")[-1]
+            self.assertEqual(receipt["failure_kind"], "interrupted")
+            self.assertEqual(receipt.get("cached_tokens"), 20000)
+            self.assertEqual(self.usage()["reported_cost_usd"], 1.98 * index)
+            self.assertEqual(self.usage()["coverage"]["completed"], index + 1)
         self.assertEqual(self.status(), "PAUSED")
 
 

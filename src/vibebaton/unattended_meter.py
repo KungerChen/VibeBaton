@@ -52,9 +52,9 @@ def is_launch_rejection(provider: ProviderConfig, res: CLIResult) -> bool:
 
 
 async def invoke_with_receipt(invoke, provider, marked, **options) -> CLIResult:
-    """Preserve HTTP usage on failure without selecting the reviewer's text parser."""
-    if marked and provider.type == "http":
-        options["meter_http"] = True
+    """Preserve usage on HTTP failures and CLI cancellation for metered dispatches only."""
+    if marked:
+        options["meter_http" if provider.type == "http" else "meter_cli"] = True
     return await invoke(provider, **options)
 
 
