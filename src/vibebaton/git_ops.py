@@ -972,14 +972,15 @@ def _inspect_worktree_presets(
     modified: set[str] = set()
     copy_map: dict[str, str] = meta["copy_files"]
     if copy_map:
-        staged = set(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
-        tracked = set(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
+        staged = _preset_keys(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
+        tracked = _preset_keys(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
         for rel, expected_sha in copy_map.items():
             if not _parent_chain_safe(wt_root, rel):
                 modified.add(rel)
                 continue
             dst = wt_root / rel
-            if rel in staged or rel in tracked:
+            key = _preset_key(rel)
+            if key in staged or key in tracked:
                 modified.add(rel)
                 continue
             if not os.path.lexists(dst) or _is_link_or_reparse(dst) or not dst.is_file():
@@ -1004,6 +1005,12 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
     blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
     wt_root = worktree_dir.resolve()
     _, unmodified, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    indexed_by_key: dict[str, list[str]] = {}
+    if sys.platform == "win32":
+        indexed = set(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
+        indexed.update(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
+        for p in indexed:
+            indexed_by_key.setdefault(_preset_key(p), []).append(p)
     restored: list[str] = []
     created_dirs = list(meta["created_dirs"])
     for rel, expected_sha in sorted(copy_map.items()):
@@ -1012,9 +1019,11 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
         blob = (blob_dir / expected_sha) if blob_dir is not None else None
         if blob is None or not blob.is_file():
             continue
+        rm_paths = sorted({rel, *indexed_by_key.get(_preset_key(rel), ())})
         _run_git(
             worktree_dir,
-            ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", rel],
+            ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch"],
+            paths=rm_paths,
             check=False,
         )
         dst = wt_root / rel
@@ -1035,9 +1044,21 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
     return restored
 
 
+def _preset_key(path: str) -> str:
+    norm = path.replace("\\", "/").removeprefix("./").rstrip("/")
+    return norm.casefold() if sys.platform == "win32" else norm
+
+
+def _preset_keys(paths: Iterable[str]) -> set[str]:
+    return {_preset_key(p) for p in paths}
+
+
 def _is_preset_shared_path(rel_path: str, mounted_dirs: set[str]) -> bool:
-    norm = rel_path.removeprefix("./").rstrip("/")
-    return norm in mounted_dirs or any(norm.startswith(m + "/") for m in mounted_dirs)
+    if not mounted_dirs:
+        return False
+    norm = _preset_key(rel_path)
+    mounted_keys = _preset_keys(mounted_dirs)
+    return norm in mounted_keys or any(norm.startswith(m + "/") for m in mounted_keys)
 
 
 def detect_worktree_preset_candidates(repo: Path) -> dict[str, list[str]]:
@@ -1443,11 +1464,12 @@ def _list_changed_files(
             files.add(entry[3:].rstrip("/"))
     files.update(_scan_worktree_link_escapes(worktree_dir, mounted_dirs=mounted_dirs))
     files.update(modified_copies)
+    unmodified_keys = _preset_keys(unmodified_copies)
     return sorted(
         f for f in files
         if f and not _is_ephemeral_artifact(f)
         and not _is_preset_shared_path(f, mounted_dirs)
-        and f not in unmodified_copies
+        and _preset_key(f) not in unmodified_keys
     )
 
 
@@ -1467,9 +1489,10 @@ def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
     """Unlink generated entries and unmodified preset copies before Git checks the checkout for removal."""
     meta = _load_preset_meta(worktree_dir)
     _, unmodified_copies, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    unmodified_keys = _preset_keys(unmodified_copies)
     for entry in _worktree_status(worktree_dir):
         rel = entry[3:].rstrip("/")
-        if not (_is_untracked_worktree_artifact(worktree_dir, entry) or (entry.startswith("?? ") and rel in unmodified_copies)):
+        if not (_is_untracked_worktree_artifact(worktree_dir, entry) or (entry.startswith("?? ") and _preset_key(rel) in unmodified_keys)):
             continue
         path = worktree_dir / rel
         if not path.is_relative_to(worktree_dir) or path.parent.resolve() != path.parent:
@@ -1494,12 +1517,13 @@ def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
 def list_uncommitted_files(worktree_dir: Path) -> list[str]:
     """Read uncommitted changes and link escapes without refreshing the index."""
     mounted_dirs, unmodified_copies, modified_copies = _inspect_worktree_presets(worktree_dir)
+    unmodified_keys = _preset_keys(unmodified_copies)
     files: set[str] = set()
     for entry in _worktree_status(worktree_dir):
         if _is_untracked_worktree_artifact(worktree_dir, entry):
             continue
         rel = entry[3:].rstrip("/")
-        if entry.startswith("?? ") and (_is_preset_shared_path(rel, mounted_dirs) or rel in unmodified_copies):
+        if entry.startswith("?? ") and (_is_preset_shared_path(rel, mounted_dirs) or _preset_key(rel) in unmodified_keys):
             continue
         files.add(rel)
     files.update(_scan_worktree_link_escapes(worktree_dir, mounted_dirs=mounted_dirs))
@@ -1539,11 +1563,12 @@ def check_path_whitelist(
     """Enforce physical write-scope guard: reject edits outside allowed_paths, escaping links, and modified presets."""
     presets = _inspect_worktree_presets(worktree_dir)
     mounted_dirs, _, modified_copies = presets
+    modified_keys = _preset_keys(modified_copies)
     changed = _list_changed_files(worktree_dir, base_ref, presets)
     violations = [
         f for f in changed
         if (not _is_preset_shared_path(f, mounted_dirs) and _has_symlink_or_reparse_escape(worktree_dir, f))
-        or f in modified_copies
+        or _preset_key(f) in modified_keys
         or (bool(allowed_paths) and not _matches_any_glob(f, allowed_paths))
     ]
     return WhitelistCheckResult(ok=len(violations) == 0, changed_files=changed, violations=violations)
@@ -1552,10 +1577,10 @@ def check_path_whitelist(
 def revert_disallowed_files(worktree_dir: Path, violations: list[str], base_ref: str = "HEAD") -> None:
     """Restore or delete files that violated the allowed_paths whitelist."""
     meta = _load_preset_meta(worktree_dir)
-    preset_copy_keys = set(meta["copy_files"])
-    if any(v.replace("\\", "/").removeprefix("./").rstrip("/") in preset_copy_keys for v in violations):
+    preset_copy_keys = _preset_keys(meta["copy_files"])
+    if any(_preset_key(v) in preset_copy_keys for v in violations):
         restore_modified_preset_files(worktree_dir)
-    remaining = [v for v in violations if v.replace("\\", "/").removeprefix("./").rstrip("/") not in preset_copy_keys]
+    remaining = [v for v in violations if _preset_key(v) not in preset_copy_keys]
     if not remaining:
         return
     restore_ref = _audit_base(worktree_dir, base_ref)
@@ -1621,13 +1646,13 @@ def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str =
     """Commit the in-scope changes and keep runtime and preset files out of the result."""
     meta = _load_preset_meta(worktree_dir)
     mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
-    preset_copy_keys = set(meta["copy_files"])
+    preset_copy_keys = _preset_keys(meta["copy_files"])
 
     def eligible(path: str) -> bool:
         return (
             not _is_ephemeral_artifact(path)
             and not _is_preset_shared_path(path, mounted_dirs)
-            and path not in preset_copy_keys
+            and _preset_key(path) not in preset_copy_keys
             and not _has_symlink_or_reparse_escape(worktree_dir, path)
             and (not allowed_paths or _matches_any_glob(path, allowed_paths))
         )
@@ -2434,8 +2459,9 @@ def _repair_dirty(repo: Path) -> list[str]:
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
     # Builds and tests leave caches and ignored files behind. They are no part of a commit, unlike VibeBaton's own data.
     untracked = ["ls-files", "--others", "--exclude-standard", "-z"]
+    copy_keys = _preset_keys(copies)
     for path in _git_paths(repo, untracked) + _git_paths(repo, [*untracked, "--ignored", "--", ":(icase).baton"]):
-        if path in copies or _is_preset_shared_path(path.rstrip("/"), mounted):
+        if _preset_key(path) in copy_keys or _is_preset_shared_path(path.rstrip("/"), mounted):
             continue
         if path.casefold().split("/")[0] == ".baton" or not _is_ephemeral_artifact(path):
             dirty.add(path)
