@@ -27,6 +27,8 @@ export function useBattleReport(
 ) {
   const [report, setReport] = useState<BattleReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
 
   useEffect(() => {
     if (!visible || !report || report.lang === locale) return;
@@ -48,18 +50,25 @@ export function useBattleReport(
 
   async function show(runId: string) {
     if (loading) return;
+    const id = ++request.current;
     setLoading(true);
     try {
       const markdown = await client.getRunReport(runId, locale);
-      setReport({ runId, lang: locale, markdown });
+      if (id === request.current) setReport({ runId, lang: locale, markdown });
     } catch (error) {
-      onToast(errorText(error), 'err');
+      if (id === request.current) onToast(errorText(error), 'err');
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }
 
-  return { report, loading, show, close: () => setReport(null) };
+  function close() {
+    request.current++;
+    setReport(null);
+    setLoading(false);
+  }
+
+  return { report, loading, show, close };
 }
 
 /** The battle report of one run, rendered or as raw Markdown, with a copy button; Pro and the workbench share it. */
@@ -73,27 +82,33 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
   const [rawMode, setRawMode] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
+  const copyRequest = useRef(0);
 
   useEffect(() => () => {
+    copyRequest.current++;
     if (copyTimer.current !== undefined && typeof window !== 'undefined') {
       window.clearTimeout(copyTimer.current);
     }
   }, []);
 
   async function copyMarkdown() {
+    const id = ++copyRequest.current;
     try {
-      await navigator.clipboard?.writeText(report.markdown);
-      setCopied(true);
-      if (copyTimer.current !== undefined && typeof window !== 'undefined') {
-        window.clearTimeout(copyTimer.current);
-      }
-      if (typeof window !== 'undefined') {
-        copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
-      }
-      onToast(messages.toasts.reportCopied, 'ok');
-    } catch (error) {
-      onToast(errorText(error), 'err');
+      await navigator.clipboard.writeText(report.markdown);
+    } catch {
+      if (id !== copyRequest.current) return;
+      setCopied(false);
+      setRawMode(true);
+      onToast(messages.guided.pasteRfc.draftActions.clipboardUnavailable, 'err');
+      return;
     }
+    if (id !== copyRequest.current) return;
+    setCopied(true);
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    }
+    onToast(messages.toasts.reportCopied, 'ok');
   }
 
   return (

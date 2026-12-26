@@ -819,7 +819,10 @@ export function RunOverviewPanel({
                 {copy.overview.exportCase}
               </button>
             )}
-            {reportClient && onToast ? <RunReportActions onOpenPricing={onOpenPricing} client={reportClient} runId={runId} locale={locale} onToast={onToast} /> : null}
+            {reportClient && onToast ? (
+              <RunReportActions key={`${text(snapshot.run?.repo_path)}:${runId}`} onOpenPricing={onOpenPricing}
+                client={reportClient} runId={runId} locale={locale} onToast={onToast} />
+            ) : null}
           </div>
         ) : null}
         {history && history.runs.length > 0 ? (
