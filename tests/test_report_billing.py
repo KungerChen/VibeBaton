@@ -241,6 +241,15 @@ class TestReportBilling(unittest.TestCase):
         self.assertEqual((telemetry["billing"]["total_calls"], telemetry["billing"]["reported_calls"]), (2, 1))
         self.assertEqual(telemetry["models"][0]["duration_sec"], 10)
 
+    def test_hard_billing_limits_are_not_reported_as_automatic_cooldowns(self) -> None:
+        for payload in ({"wait_sec": 60}, {"quota_kind": "billing_exhausted", "wait_sec": 0}):
+            self.store.log_event(self.run_id, "quota_rate_limited", payload=payload)
+        for lang, window, billing in (("en", "Subscription Cooldowns Handled", "Billing Limits Reached"),
+                                      ("zh", "限流冷却自动续跑", "账户额度耗尽")):
+            report = generate_battle_report(self.store, self.run_id, lang)
+            self.assertIn(f"| {window} | **1** |", report)
+            self.assertIn(f"| {billing} | **1** |", report)
+
     def test_report_totals_state_how_many_calls_reported_usage(self) -> None:
         self._log_billing_events()
         self._log_worker_completion()

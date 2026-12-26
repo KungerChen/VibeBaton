@@ -1908,7 +1908,11 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     )
     gate_catches = sum(1 for e in recent_events if e["kind"] == "mechanical_gate_caught")
     whitelist_catches = sum(1 for e in recent_events if e["kind"] == "whitelist_violation")
-    cooldown_hits = sum(1 for e in recent_events if e["kind"] == "quota_rate_limited")
+    quota_hits = [e for e in recent_events if e["kind"] == "quota_rate_limited"]
+    billing_hits = sum(_parse_json_payload(e.get("payload_json")).get("quota_kind") == "billing_exhausted"
+                       for e in quota_hits)
+    cooldown_hits = len(quota_hits) - billing_hits
+    passed_ms = sum(1 for m in milestones if m["status"] == "PASSED")
 
     routine_rate = (
         f"{(routine_first_pass / len(routine_tasks)) * 100:.1f}%"
@@ -1917,39 +1921,56 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     )
 
     if locale == "zh":
-        lines = _build_zh_report(
-            run_id=run_id,
-            run=run,
-            milestones=milestones,
-            tasks=tasks,
-            elapsed_sec=elapsed_sec,
-            passed_tasks=passed_tasks,
-            total_tasks=total_tasks,
-            gate_catches=gate_catches,
-            whitelist_catches=whitelist_catches,
-            routine_rate=routine_rate,
-            escalated_tasks=escalated_tasks,
-            cooldown_hits=cooldown_hits,
-            telemetry=telemetry,
-            panel_lines=panel_lines,
-        )
+        mode_zh = {"overnight": "通宵无人值守", "panel": "专家会诊"}.get(run["mode"], "交互式")
+        status_zh = _STATUS_ZH.get(str(run["status"]), str(run["status"]))
+        lines: list[str] = [
+            f"# VibeBaton 运行战报 — `{run_id}`",
+            "",
+            f"- **运行状态**：`{status_zh}`",
+            f"- **执行模式**：`{mode_zh}`",
+            f"- **累计耗时**：`{elapsed_sec:.1f}s`",
+            f"- **里程碑通过**：`{passed_ms}/{len(milestones)}`",
+            f"- **任务通过**：`{passed_tasks}/{total_tasks}`",
+            "",
+            "## 效率与防线战绩",
+            "",
+            "| 核心指标 | 数值 | 实战意义 |",
+            "| :--- | :--- | :--- |",
+            f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶评审额度前，先由自动化测试就地拦住缺陷 |",
+            f"| 路径白名单越界拦截 | **{whitelist_catches}** | 自动回滚越界改动，防止并发任务互相踩踏污染 |",
+            f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过逐项评审验收的比例 |",
+            f"| 熔断自动升级次数 | **{escalated_tasks}** | 连续返修受阻的棘手任务自动接力交给 L2 专家接管完成 |",
+            f"| 限流冷却自动续跑 | **{cooldown_hits}** | 遭遇 429 配额窗口后自动退避等待并无缝续跑 |",
+        ]
+        if billing_hits:
+            lines.append(f"| 账户额度耗尽 | **{billing_hits}** | 服务商报告余额不足或已达到消费上限 |")
     else:
-        lines = _build_en_report(
-            run_id=run_id,
-            run=run,
-            milestones=milestones,
-            tasks=tasks,
-            elapsed_sec=elapsed_sec,
-            passed_tasks=passed_tasks,
-            total_tasks=total_tasks,
-            gate_catches=gate_catches,
-            whitelist_catches=whitelist_catches,
-            routine_rate=routine_rate,
-            escalated_tasks=escalated_tasks,
-            cooldown_hits=cooldown_hits,
-            telemetry=telemetry,
-            panel_lines=panel_lines,
-        )
+        lines = [
+            f"# VibeBaton Run Report — `{run_id}`",
+            "",
+            f"- **Status**: `{run['status']}`",
+            f"- **Mode**: `{run['mode']}`",
+            f"- **Elapsed Time**: `{elapsed_sec:.1f}s`",
+            f"- **Milestones**: `{passed_ms}/{len(milestones)}` passed",
+            f"- **Tasks**: `{passed_tasks}/{total_tasks}` passed",
+            "",
+            "## Efficiency & Guardrail Highlights",
+            "",
+            "| Metric | Value | Why It Matters |",
+            "| :--- | :--- | :--- |",
+            f"| Mechanical Gate Catches | **{gate_catches}** | Defects fixed locally before spending upper-tier AI review quota |",
+            f"| Path Whitelist Catches | **{whitelist_catches}** | Out-of-scope edits blocked & auto-reverted |",
+            f"| Bulk Worker First-Pass Rate | **{routine_rate}** | Routine tasks accepted by micro-review without rework |",
+            f"| Circuit-Breaker Escalations | **{escalated_tasks}** | Tough tasks automatically handed off to Specialist tier |",
+            f"| Subscription Cooldowns Handled | **{cooldown_hits}** | Rate-limit windows survived automatically without failing the run |",
+        ]
+        if billing_hits:
+            lines.append(f"| Billing Limits Reached | **{billing_hits}** | Provider reported insufficient balance or a spending limit |")
+    lines.extend(panel_lines)
+    lines.extend(_report_breakdown(telemetry, tasks, locale))
+    if run.get("summary"):
+        heading = "## 运行总结" if locale == "zh" else "## Summary"
+        lines.extend(["", heading, "", _localized_summary(str(run["summary"]), locale)])
 
     summary_index = len(lines) - 1 if run.get("summary") else None
     lines.extend(_repair_section(store, run, events, tasks, locale))
@@ -1969,203 +1990,63 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     ) + "\n"
 
 
-def _build_en_report(
-    *,
-    run_id: str,
-    run: dict[str, Any],
-    milestones: list[dict[str, Any]],
-    tasks: list[dict[str, Any]],
-    elapsed_sec: float,
-    passed_tasks: int,
-    total_tasks: int,
-    gate_catches: int,
-    whitelist_catches: int,
-    routine_rate: str,
-    escalated_tasks: int,
-    cooldown_hits: int,
-    telemetry: dict[str, Any],
-    panel_lines: list[str],
-) -> list[str]:
-    lines: list[str] = [
-        f"# VibeBaton Run Report — `{run_id}`",
-        "",
-        f"- **Status**: `{run['status']}`",
-        f"- **Mode**: `{run['mode']}`",
-        f"- **Elapsed Time**: `{elapsed_sec:.1f}s`",
-        f"- **Milestones**: `{sum(1 for m in milestones if m['status'] == 'PASSED')}/{len(milestones)}` passed",
-        f"- **Tasks**: `{passed_tasks}/{total_tasks}` passed",
-        "",
-        "## Efficiency & Guardrail Highlights",
-        "",
-        "| Metric | Value | Why It Matters |",
-        "| :--- | :--- | :--- |",
-        f"| Mechanical Gate Catches | **{gate_catches}** | Defects fixed locally before spending upper-tier AI review quota |",
-        f"| Path Whitelist Catches | **{whitelist_catches}** | Out-of-scope edits blocked & auto-reverted |",
-        f"| Bulk Worker First-Pass Rate | **{routine_rate}** | Routine tasks accepted by micro-review without rework |",
-        f"| Circuit-Breaker Escalations | **{escalated_tasks}** | Tough tasks automatically handed off to Specialist tier |",
-        f"| Subscription Cooldowns Handled | **{cooldown_hits}** | Rate-limit windows survived automatically without failing the run |",
-    ]
-    lines.extend(panel_lines)
+def _report_breakdown(telemetry: dict[str, Any], tasks: list[dict[str, Any]], lang: str) -> list[str]:
+    """Both report languages use the same stages, models and task totals."""
+    zh = lang == "zh"
+    lines: list[str] = []
+
+    def role_label(role: str) -> str:
+        return _escape_cell(_ROLE_ZH.get(role, role)) if zh else f"`{_escape_cell(role)}`"
+
+    def status_label(status: str) -> str:
+        return _escape_cell(_STATUS_ZH.get(status, status) if zh else status)
 
     if telemetry["stages"]:
-        lines.extend(
-            [
-                "",
-                "## Stage & Milestone Timing",
-                "",
-                "| Stage | Title | Status | Tasks | Wall Time | Parallel Task Sum |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: |",
-            ]
-        )
+        lines.extend([
+            "", "## 分阶段耗时拆解" if zh else "## Stage & Milestone Timing", "",
+            "| 阶段 | 名称 | 状态 | 任务进度 | 挂钟耗时 | 任务并发累计耗时 |" if zh else
+            "| Stage | Title | Status | Tasks | Wall Time | Parallel Task Sum |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: |",
+        ])
         for stage in telemetry["stages"]:
+            title = "DAG 架构规划拆解" if zh and stage["kind"] == "planning" else _escape_cell(stage["title"])
             task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
             sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
             lines.append(
-                f"| `{_escape_cell(stage['id'])}` | {_escape_cell(stage['title'])} | `{_escape_cell(stage['status'])}` | "
+                f"| `{_escape_cell(stage['id'])}` | {title} | `{status_label(stage['status'])}` | "
                 f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
             )
 
     if telemetry["models"]:
-        lines.extend(
-            [
-                "",
-                "## Model Calls & Runtime",
-                "",
-                "| Role | Provider | Model | Calls | Total Runtime | Avg / Call | Share |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-            ]
-        )
+        lines.extend([
+            "", "## 模型调用与耗时统计" if zh else "## Model Calls & Runtime", "",
+            "| 逻辑角色 | 服务商 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |" if zh else
+            "| Role | Provider | Model | Calls | Total Runtime | Avg / Call | Share |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
+        ])
         for model in telemetry["models"]:
+            provider = display_provider_name(str(model["provider"]), "zh") if zh else model["display_provider"]
             lines.append(
-                f"| `{_escape_cell(model['role'])}` | {_escape_cell(model['display_provider'])} | `{_escape_cell(model['model'])}` | "
+                f"| {role_label(model['role'])} | {_escape_cell(provider)} | `{_escape_cell(model['model'])}` | "
                 f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
                 f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
             )
 
-    lines.extend(
-        [
-            "",
-            "## Task Breakdown",
-            "",
-            "| Task | Tier | Final Role | Status | Self-Heals | Rejects | Escalated | Duration |",
-            "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-        ]
-    )
-
-    for t in tasks:
+    lines.extend([
+        "", "## 任务明细清单" if zh else "## Task Breakdown", "",
+        "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 评审打回 | 是否升级 | 耗时 |" if zh else
+        "| Task | Tier | Final Role | Status | Self-Heals | Rejects | Escalated | Duration |",
+        "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
+    ])
+    for task in tasks:
+        tier = _TIER_ZH.get(task["tier"], task["tier"]) if zh else task["tier"]
+        escalated = ("是" if zh else "Yes") if task["escalated"] else ("否" if zh else "No")
         lines.append(
-            f"| `{_escape_cell(t['id'])}` {_escape_cell(t['title'])} | {_escape_cell(t['tier'])} | `{_escape_cell(t['current_role'])}` | `{_escape_cell(t['status'])}` | "
-            f"{t['self_heal_count']} | {t['review_reject_count']} | "
-            f"{'Yes' if t['escalated'] else 'No'} | {float(t['duration_sec']):.1f}s |"
+            f"| `{_escape_cell(task['id'])}` {_escape_cell(task['title'])} | {_escape_cell(tier)} | "
+            f"{role_label(task['current_role'])} | `{status_label(task['status'])}` | "
+            f"{task['self_heal_count']} | {task['review_reject_count']} | "
+            f"{escalated} | {float(task['duration_sec']):.1f}s |"
         )
-
-    if run.get("summary"):
-        lines.extend(["", "## Summary", "", str(run["summary"])])
-    return lines
-
-
-def _build_zh_report(
-    *,
-    run_id: str,
-    run: dict[str, Any],
-    milestones: list[dict[str, Any]],
-    tasks: list[dict[str, Any]],
-    elapsed_sec: float,
-    passed_tasks: int,
-    total_tasks: int,
-    gate_catches: int,
-    whitelist_catches: int,
-    routine_rate: str,
-    escalated_tasks: int,
-    cooldown_hits: int,
-    telemetry: dict[str, Any],
-    panel_lines: list[str],
-) -> list[str]:
-    mode_zh = {"overnight": "通宵无人值守", "panel": "专家会诊"}.get(run["mode"], "交互式")
-    status_zh = _STATUS_ZH.get(str(run["status"]), str(run["status"]))
-    passed_ms = sum(1 for m in milestones if m["status"] == "PASSED")
-    lines: list[str] = [
-        f"# VibeBaton 运行战报 — `{run_id}`",
-        "",
-        f"- **运行状态**：`{status_zh}`",
-        f"- **执行模式**：`{mode_zh}`",
-        f"- **累计耗时**：`{elapsed_sec:.1f}s`",
-        f"- **里程碑通过**：`{passed_ms}/{len(milestones)}`",
-        f"- **任务通过**：`{passed_tasks}/{total_tasks}`",
-        "",
-        "## 效率与防线战绩",
-        "",
-        "| 核心指标 | 数值 | 实战意义 |",
-        "| :--- | :--- | :--- |",
-        f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶评审额度前，先由自动化测试就地拦住缺陷 |",
-        f"| 路径白名单越界拦截 | **{whitelist_catches}** | 自动回滚越界改动，防止并发任务互相踩踏污染 |",
-        f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过逐项评审验收的比例 |",
-        f"| 熔断自动升级次数 | **{escalated_tasks}** | 连续返修受阻的棘手任务自动接力交给 L2 专家接管完成 |",
-        f"| 限流冷却自动续跑 | **{cooldown_hits}** | 遭遇 429 配额窗口后自动退避等待并无缝续跑 |",
-    ]
-    lines.extend(panel_lines)
-
-    if telemetry["stages"]:
-        lines.extend(
-            [
-                "",
-                "## 分阶段耗时拆解",
-                "",
-                "| 阶段 | 名称 | 状态 | 任务进度 | 挂钟耗时 | 任务并发累计耗时 |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: |",
-            ]
-        )
-        for stage in telemetry["stages"]:
-            title = "DAG 架构规划拆解" if stage["kind"] == "planning" else _escape_cell(stage["title"])
-            stage_status = _STATUS_ZH.get(str(stage["status"]), str(stage["status"]))
-            task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
-            sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
-            lines.append(
-                f"| `{_escape_cell(stage['id'])}` | {title} | `{_escape_cell(stage_status)}` | "
-                f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
-            )
-
-    if telemetry["models"]:
-        lines.extend(
-            [
-                "",
-                "## 模型调用与耗时统计",
-                "",
-                "| 逻辑角色 | 服务商 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-            ]
-        )
-        for model in telemetry["models"]:
-            role_label = _ROLE_ZH.get(str(model["role"]), str(model["role"]))
-            provider_label = display_provider_name(str(model["provider"]), "zh")
-            lines.append(
-                f"| {_escape_cell(role_label)} | {_escape_cell(provider_label)} | `{_escape_cell(model['model'])}` | "
-                f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
-                f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
-            )
-
-    lines.extend(
-        [
-            "",
-            "## 任务明细清单",
-            "",
-            "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 评审打回 | 是否升级 | 耗时 |",
-            "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-        ]
-    )
-
-    for t in tasks:
-        tier_label = _TIER_ZH.get(str(t["tier"]), str(t["tier"]))
-        role_label = _ROLE_ZH.get(str(t["current_role"]), str(t["current_role"]))
-        t_status = _STATUS_ZH.get(str(t["status"]), str(t["status"]))
-        lines.append(
-            f"| `{_escape_cell(t['id'])}` {_escape_cell(t['title'])} | {_escape_cell(tier_label)} | {_escape_cell(role_label)} | `{_escape_cell(t_status)}` | "
-            f"{t['self_heal_count']} | {t['review_reject_count']} | "
-            f"{'是' if t['escalated'] else '否'} | {float(t['duration_sec']):.1f}s |"
-        )
-
-    if run.get("summary"):
-        lines.extend(["", "## 运行总结", "", _localized_summary(str(run["summary"]), "zh")])
     return lines
 
 
