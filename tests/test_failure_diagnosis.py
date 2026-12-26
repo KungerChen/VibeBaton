@@ -845,6 +845,23 @@ class ChatTests(unittest.TestCase):
         self.assertTrue((run.run_dir / "prompts" / "diagnosis_1_chat_2.md").is_file())
         self.assertEqual((run.run_dir / "out" / "diagnosis_1_chat_2.json").read_text(encoding="utf-8"), "Answer 2")
 
+    def test_queued_question_cannot_pair_a_previous_report_with_a_new_failure(self) -> None:
+        run, history, ask = self._conversation()
+        calls = run.payloads("role_invoked")
+        lock = diagnosis._chat_lock
+
+        def after_retry(*args):
+            run.store.retry_failed_run(run.run_id, resume_message="Retry while waiting for a reply")
+            run.store.update_run_status(run.run_id, RunStatus.FAILED)
+            return lock(*args)
+
+        with patch.object(diagnosis, "_chat_lock", after_retry), self.assertRaises(DiagnosisError) as caught:
+            ask("Why?", "obsolete answer")
+        self.assertEqual(caught.exception.code, "diagnosis_stale")
+        self.assertEqual(run.payloads("role_invoked"), calls)
+        self.assertFalse(history.exists())
+        self.assertFalse((run.run_dir / "prompts" / "diagnosis_1_chat_1.md").exists())
+
     def test_a_retry_makes_the_diagnosis_stale(self) -> None:
         run = FailedRun(self)
         run.diagnose(FakeDiagnostician())

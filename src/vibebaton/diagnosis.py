@@ -2383,6 +2383,9 @@ def run_diagnosis_chat(
         turn = _next_chat_turn(history, events, diagnosis_id)
         artifact_key = f"{diagnosis_id}_chat_{turn}"
         facts = failure_facts(store, run_id)
+        # A retry can finish while this question waits for the preceding turn.
+        if facts["run"]["status"] != RunStatus.FAILED.value or facts["failure_epoch"] != entry["failure_epoch"]:
+            raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} no longer matches the run's failure")
         facts_at = time.time()
         worktree_paths = _task_worktree_paths(store, run_id)
         worktree_root = _resolve_worktree_root(cfg.daemon.worktree_root, repo)
