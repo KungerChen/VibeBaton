@@ -1599,9 +1599,8 @@ def _list_changed_files(
     diff = ["diff", "--no-renames", "--name-only", "-z"]
     files = {f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, base, "--"])}
     files.update(f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, "--cached", base, "--"]))
-    files.update(f.rstrip("/") for f in _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"]))
     for entry in _git_paths(worktree_dir, ["status", "--porcelain", "-uall", "--no-renames", "-z"]):
-        if entry.startswith("?? ") and entry.endswith("/"):
+        if entry.startswith("?? "):
             files.add(entry[3:].rstrip("/"))
     files.update(_scan_worktree_link_escapes(worktree_dir, mounted_dirs=mounted_dirs))
     files.update(modified_copies)
@@ -1801,8 +1800,14 @@ def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str =
         )
 
     diff = ["diff", "--no-renames", "--name-only", "-z"]
-    dirty = _git_paths(worktree_dir, diff)
-    dirty += _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"])
+    dirty = [
+        entry[3:]
+        for entry in _git_paths(worktree_dir, ["status", "--porcelain", "-uall", "--no-renames", "-z"])
+        if len(entry) > 3 and (
+            (entry.startswith("?? ") and not entry.endswith("/"))
+            or (not entry.startswith("?? ") and entry[1] != " ")
+        )
+    ]
     dirty_candidates = sorted({p for p in dirty if base_eligible(p)})
     dirty_escapes = _paths_with_symlink_or_reparse_escape(worktree_dir, dirty_candidates)
     to_stage = [p for p in dirty_candidates if p not in dirty_escapes]
@@ -1816,7 +1821,11 @@ def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str =
     ignored = [p for p in staged_all if not base_eligible(p) or p in staged_escapes]
     if ignored:
         _run_git(worktree_dir, ["reset", "-q", base], paths=ignored)
-    staged = _git_paths(worktree_dir, ["diff", "--cached", "--name-only", "-z"])
+    staged = (
+        staged_all
+        if not ignored and base == "HEAD"
+        else _git_paths(worktree_dir, ["diff", "--cached", "--name-only", "-z"])
+    )
     if not staged:
         return False
     _run_git(worktree_dir, ["commit", "-m", message])
@@ -2032,9 +2041,10 @@ def merge_branch_into(
     merge_wt = worktree_root / f"_merge_{target_branch.replace('/', '_')}"
     if merge_wt.parent != worktree_root or _is_link_or_reparse(merge_wt) or merge_wt.resolve() != merge_wt:
         raise GitError(f"Invalid merge worktree path for branch '{target_branch}'")
-    current_sym = _run_git(repo, ["symbolic-ref", "-q", "HEAD"], check=False)
-    if current_sym.returncode == 0 and current_sym.stdout.strip() == f"refs/heads/{target_branch}":
-        raise GitError(f"Target branch '{target_branch}' is currently checked out in '{repo}'")
+    if intent is None:
+        current_sym = _run_git(repo, ["symbolic-ref", "-q", "HEAD"], check=False)
+        if current_sym.returncode == 0 and current_sym.stdout.strip() == f"refs/heads/{target_branch}":
+            raise GitError(f"Target branch '{target_branch}' is currently checked out in '{repo}'")
     worktree_root.mkdir(parents=True, exist_ok=True)
     while merge_wt.exists():
         try:
@@ -2076,7 +2086,9 @@ def merge_branch_into(
         ephemeral = [p for p in staged_all if _is_ephemeral_artifact(p)]
         if ephemeral:
             _run_git(merge_wt, ["reset", "-q", base_head], paths=ephemeral)
-        staged = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+            staged = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+        else:
+            staged = staged_all
         staged_escapes = _paths_with_symlink_or_reparse_escape(merge_wt, staged)
         for path in staged:
             if path in staged_escapes:
@@ -2084,15 +2096,22 @@ def merge_branch_into(
         new_head = base_head
         if staged:
             _run_git(merge_wt, ["commit", "-m", commit_message])
-            new_head = resolve_ref_sha(merge_wt, "HEAD")
+            if source_sha is None or legacy_scene:
+                new_head = resolve_ref_sha(merge_wt, "HEAD")
         if source_sha is None or legacy_scene:
             if staged:
                 _run_git(repo, ["update-ref", "--no-deref", target, new_head, base_head])
             return None
 
-        tree = _run_git(merge_wt, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        head_lines = _run_git(merge_wt, ["show", "-s", "--format=%H%n%T%n%P", "HEAD"]).stdout.splitlines()
+        if len(head_lines) < 2:
+            raise GitError("Integration checkout changed during commit")
+        if staged:
+            new_head = head_lines[0].strip()
+        tree = head_lines[1].strip()
+        parents = head_lines[2].strip() if len(head_lines) > 2 else ""
         if (_repair_dirty(merge_wt) or _run_git(merge_wt, ["write-tree"]).stdout.strip() != tree
-                or (staged and _run_git(merge_wt, ["show", "-s", "--format=%P", "HEAD"]).stdout.strip() != base_head)):
+                or (staged and parents != base_head)):
             raise GitError("Integration checkout changed during commit")
         if intent is not None:
             baseline = intent.candidate.base_sha
@@ -2350,12 +2369,16 @@ def merge_branch_with_resolver(
     return {"merged": True, "conflicts": conflicted, "resolved_by_ai": bool(conflicted)}
 
 
-def _repair_tree(repo: Path, candidate: Candidate) -> str:
+def _repair_tree(repo: Path, candidate: Candidate, *, verified_tree: str | None = None) -> str:
     """Only immutable full object names may enter a repair comparison."""
     for sha in (candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
-        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        if not _FULL_SHA_RE.fullmatch(sha):
             raise GitError("Invalid repair object name")
-    tree = _run_git(repo, ["rev-parse", "--verify", candidate.candidate_sha + "^{commit}^{tree}"]).stdout.strip()
+    tree = (
+        verified_tree
+        if verified_tree is not None
+        else _run_git(repo, ["rev-parse", "--verify", candidate.candidate_sha + "^{commit}^{tree}"]).stdout.strip()
+    )
     if tree != candidate.tree_sha:
         raise GitError("Repair candidate tree mismatch")
     _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
@@ -2482,11 +2505,13 @@ class CandidateRefError(GitError):
 
 
 def _read_candidate_ref(repo: Path, ref: str) -> tuple[str | None, str | None]:
-    found = _run_git(repo, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], check=False)
+    found = _run_git(repo, ["show", "-s", "--format=%H%n%T", ref + "^{commit}"], check=False)
     if found.returncode:
         return None, None
-    sha = found.stdout.strip()
-    return sha, _run_git(repo, ["rev-parse", sha + "^{tree}"]).stdout.strip()
+    lines = found.stdout.splitlines()
+    if len(lines) < 2:
+        return None, None
+    return lines[0].strip(), lines[1].strip()
 
 
 def check_candidate_ref(repo: Path, candidate: Candidate) -> str:
@@ -2501,7 +2526,7 @@ def check_candidate_ref(repo: Path, candidate: Candidate) -> str:
     except SchemaValidationError as exc:
         raise CandidateRefError(ref, "missing" if commit is None else "moved") from exc
     try:
-        _repair_tree(repo, candidate)
+        _repair_tree(repo, candidate, verified_tree=tree)
     except GitError as exc:
         raise CandidateRefError(ref, "unusable") from exc
     return ref
@@ -2682,19 +2707,22 @@ def _has_baton_root_entry(repo: Path) -> bool:
 
 def _repair_dirty(repo: Path) -> list[str]:
     """No eligibility filter. Exempt only verified, untouched preset mounts/copies."""
-    for entry in _git_paths(repo, ["ls-files", "-v", "-z"]):
-        if entry[0].islower() or entry.startswith("S "):
+    other_paths: list[str] = []
+    for entry in _git_paths(repo, ["ls-files", "-v", "--cached", "--others", "--exclude-standard", "-z"]):
+        if entry.startswith("? "):
+            other_paths.append(entry[2:])
+        elif entry[0].islower() or entry.startswith("S "):
             raise GitError(f"Cannot verify hidden repair index entry: {entry[2:]}")
     mounted, copies, modified = _inspect_worktree_presets(repo)
     if modified:
         raise GitError(f"Modified repair presets: {sorted(modified)}")
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
     # Builds and tests leave caches and ignored files behind. They are no part of a commit, unlike VibeBaton's own data.
-    untracked = ["ls-files", "--others", "--exclude-standard", "-z"]
     copy_keys = _preset_keys(copies)
-    other_paths = _git_paths(repo, untracked)
     if _has_baton_root_entry(repo):
-        other_paths = other_paths + _git_paths(repo, [*untracked, "--ignored", "--", ":(icase).baton"])
+        other_paths.extend(
+            _git_paths(repo, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored", "--", ":(icase).baton"])
+        )
     for path in other_paths:
         if _preset_key(path) in copy_keys or _is_preset_shared_path(path.rstrip("/"), mounted):
             continue

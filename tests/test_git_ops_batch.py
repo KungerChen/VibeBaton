@@ -389,6 +389,215 @@ class TestGitOpsBatch(unittest.TestCase):
         # Missing ref (not a symref) must not raise.
         git_ops._check_merge_refs(self.repo, "refs/heads/nonexistent-branch", "refs/heads/main")
 
+    def test_repair_dirty_combines_ls_files_and_handles_hidden_and_embedded(self) -> None:
+        (self.repo / "untracked.txt").write_text("u\n", encoding="utf-8")
+        embedded = self.repo / "embedded"
+        embedded.mkdir()
+        _git(embedded, "init", "-q", "-b", "main")
+        (embedded / "nested.txt").write_text("x\n", encoding="utf-8")
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            dirty = git_ops._repair_dirty(self.repo)
+        self.assertEqual(dirty, ["embedded/", "untracked.txt"])
+        ls_calls = [c for c in calls if c and c[0] == "ls-files"]
+        self.assertEqual(len(ls_calls), 1, ls_calls)
+
+        # Skip-worktree and assume-unchanged entries must still raise GitError.
+        _git(self.repo, "update-index", "--skip-worktree", "README.md")
+        try:
+            with self.assertRaisesRegex(git_ops.GitError, "Cannot verify hidden repair index entry: README.md"):
+                git_ops._repair_dirty(self.repo)
+        finally:
+            _git(self.repo, "update-index", "--no-skip-worktree", "README.md")
+
+        _git(self.repo, "update-index", "--assume-unchanged", "README.md")
+        try:
+            with self.assertRaisesRegex(git_ops.GitError, "Cannot verify hidden repair index entry: README.md"):
+                git_ops._repair_dirty(self.repo)
+        finally:
+            _git(self.repo, "update-index", "--no-assume-unchanged", "README.md")
+
+    def test_list_changed_files_drops_redundant_ls_files_and_preserves_edge_cases(self) -> None:
+        (self.repo / "untracked.txt").write_text("u\n", encoding="utf-8")
+        (self.repo / "staged_deleted.txt").write_text("ad\n", encoding="utf-8")
+        _git(self.repo, "add", "staged_deleted.txt")
+        (self.repo / "staged_deleted.txt").unlink()
+        (self.repo / "staged_modified.txt").write_text("v1\n", encoding="utf-8")
+        _git(self.repo, "add", "staged_modified.txt")
+        (self.repo / "staged_modified.txt").write_text("v2\n", encoding="utf-8")
+        (self.repo / "README.md").write_text("v2\n", encoding="utf-8")
+        _git(self.repo, "add", "README.md")
+        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
+        embedded = self.repo / "embedded"
+        embedded.mkdir()
+        _git(embedded, "init", "-q", "-b", "main")
+        (embedded / "x.txt").write_text("x\n", encoding="utf-8")
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            changed = git_ops.list_changed_files(self.repo)
+        self.assertEqual(
+            changed,
+            ["README.md", "embedded", "staged_deleted.txt", "staged_modified.txt", "untracked.txt"],
+        )
+        self.assertFalse(any(c and c[0] == "ls-files" for c in calls), calls)
+
+        # Unborn HEAD and invalid base_ref must still raise GitError.
+        unborn = self.tmp / "unborn_changed"
+        unborn.mkdir()
+        _git(unborn, "init", "-q", "-b", "main")
+        with self.assertRaises(git_ops.GitError):
+            git_ops.list_changed_files(unborn)
+        with self.assertRaises(git_ops.GitError):
+            git_ops.list_changed_files(self.repo, base_ref="nonexistent-ref")
+
+    def test_commit_worktree_changes_uses_single_status_and_skips_redundant_cached_diff(self) -> None:
+        (self.repo / "keep.txt").write_text("v1\n", encoding="utf-8")
+        (self.repo / "del.txt").write_text("gone\n", encoding="utf-8")
+        _git(self.repo, "add", "keep.txt", "del.txt")
+        _git(self.repo, "commit", "-q", "-m", "add files")
+
+        (self.repo / "keep.txt").write_text("v2\n", encoding="utf-8")
+        (self.repo / "del.txt").unlink()
+        (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+        (self.repo / "staged_only.txt").write_text("s\n", encoding="utf-8")
+        _git(self.repo, "add", "staged_only.txt")
+        embedded = self.repo / "embedded"
+        embedded.mkdir()
+        _git(embedded, "init", "-q", "-b", "main")
+        (embedded / "x.txt").write_text("x\n", encoding="utf-8")
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            committed = git_ops.commit_worktree_changes(self.repo, "batch commit")
+        self.assertTrue(committed)
+        self.assertEqual(sum(1 for c in calls if c and c[0] == "status"), 1, calls)
+        self.assertFalse(any(c and c[0] == "ls-files" and "--others" in c for c in calls), calls)
+        diff_calls = [c for c in calls if c and c[0] == "diff"]
+        self.assertEqual(len(diff_calls), 1, diff_calls)
+        committed_files = sorted(
+            _git(self.repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()
+        )
+        self.assertEqual(committed_files, ["del.txt", "keep.txt", "new.txt", "staged_only.txt"])
+
+        # Clean worktree with base_ref="HEAD" returns False without extra cached diff.
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertFalse(git_ops.commit_worktree_changes(self.repo, "noop"))
+        diff_calls = [c for c in calls if c and c[0] == "diff"]
+        self.assertEqual(len(diff_calls), 1, diff_calls)
+
+    def test_merge_branch_into_batches_head_inspect_and_skips_redundant_checks(self) -> None:
+        base_sha = _git(self.repo, "rev-parse", "HEAD")
+        src_wt = self.tmp / "src_wt"
+        _git(self.repo, "worktree", "add", "-q", "-b", "feature", str(src_wt), "HEAD")
+        _git(self.repo, "checkout", "-q", "--detach", base_sha)
+
+        (src_wt / "feat.txt").write_text("hello\n", encoding="utf-8")
+        _git(src_wt, "add", "feat.txt")
+        _git(src_wt, "commit", "-q", "-m", "feat")
+        feat_sha = _git(src_wt, "rev-parse", "HEAD")
+        feat_tree = _git(src_wt, "rev-parse", "HEAD^{tree}")
+        cand = Candidate(
+            node=NodeKey("run-1", "task", "T1"),
+            cycle=0,
+            candidate_id="cand-m1",
+            base_sha=base_sha,
+            candidate_sha=feat_sha,
+            tree_sha=feat_tree,
+        )
+        intent = git_ops.prepare_merge_intent(src_wt, cand, MergePath.TASK, "feature", "main")
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        wt_root = self.tmp / "merge_wts"
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            facts = git_ops.merge_branch_into(
+                src_wt,
+                "feature",
+                "main",
+                "merge feature",
+                wt_root,
+                source_sha=feat_sha,
+                intent=intent,
+            )
+        assert facts is not None
+        self.assertEqual(facts.target_tree, feat_tree)
+        self.assertEqual(facts.result_sha, facts.target_sha)
+        self.assertFalse(any(c and c[0] == "symbolic-ref" for c in calls), calls)
+        self.assertFalse(
+            any(c and c[:2] == ["rev-parse", "HEAD^{tree}"] for c in calls),
+            calls,
+        )
+        self.assertFalse(
+            any(c and c[:3] == ["show", "-s", "--format=%P"] for c in calls),
+            calls,
+        )
+        cached_diffs = [c for c in calls if c and c[:2] == ["diff", "--cached"]]
+        self.assertEqual(len(cached_diffs), 1, cached_diffs)
+
+    def test_check_candidate_ref_batches_read_and_skips_duplicate_tree_parse(self) -> None:
+        cand = self._make_candidate()
+        ref = git_ops.seal_candidate_ref(self.repo, cand)
+
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertEqual(git_ops.check_candidate_ref(self.repo, cand), ref)
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[0][:3], ["show", "-s", "--format=%H%n%T"])
+        self.assertEqual(calls[1][:2], ["merge-base", "--is-ancestor"])
+
+        # Moved candidate ref raises CandidateRefError(reason="moved").
+        _git(self.repo, "update-ref", ref, cand.base_sha)
+        with self.assertRaises(git_ops.CandidateRefError) as moved_ctx:
+            git_ops.check_candidate_ref(self.repo, cand)
+        self.assertEqual(moved_ctx.exception.reason, "moved")
+
+        # Missing candidate ref raises CandidateRefError(reason="missing").
+        _git(self.repo, "update-ref", "-d", ref)
+        with self.assertRaises(git_ops.CandidateRefError) as missing_ctx:
+            git_ops.check_candidate_ref(self.repo, cand)
+        self.assertEqual(missing_ctx.exception.reason, "missing")
+
+        # Unusable candidate (non-ancestor base_sha) raises CandidateRefError(reason="unusable").
+        from vibebaton.review_repair import candidate_ref
+
+        orphan = Candidate(cand.node, 0, cand.candidate_id, "f" * 40, cand.candidate_sha, cand.tree_sha)
+        _git(self.repo, "update-ref", candidate_ref(orphan), orphan.candidate_sha)
+        with self.assertRaises(git_ops.CandidateRefError) as unusable_ctx:
+            git_ops.check_candidate_ref(self.repo, orphan)
+        self.assertEqual(unusable_ctx.exception.reason, "unusable")
+
 
 if __name__ == "__main__":
     unittest.main()
