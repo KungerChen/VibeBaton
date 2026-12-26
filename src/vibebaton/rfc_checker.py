@@ -438,9 +438,28 @@ def split_note(note: str) -> tuple[str, str]:
     return (words, blueprint) if blueprint.strip() else (note, "")
 
 
-def line_notes(words: str) -> str:
-    """The notes on single code lines. A blueprint written from the words cannot show them, so they still go with it."""
-    return "".join(words.partition("## Line annotations")[1:])
+def line_notes(words: str, sent: list[str] | None = None) -> str:
+    """Carry over each original annotation that the user kept in the chat."""
+    header = "## Line annotations"
+    notes = "".join(words.partition(header)[1:])
+    if not notes or sent is None or any(notes.strip() in turn for turn in sent):
+        return notes
+    # A quoted diff or comment can itself contain something that looks like a note heading.
+    blocks: list[list[str]] = []
+    fence = None
+    for line in notes.splitlines():
+        if fence:
+            if _closes_fence(line, fence):
+                fence = None
+        elif line.startswith("### Note on "):
+            blocks.append([])
+        else:
+            fence = _opening_fence(line)
+        if blocks:
+            blocks[-1].append(line)
+    annotations = ("\n".join(block).rstrip() for block in blocks)
+    kept = [note for note in annotations if any(note in turn for turn in sent)]
+    return "\n\n".join([header, *kept]) if kept else ""
 
 
 def with_request(spec: str, words: str) -> str:

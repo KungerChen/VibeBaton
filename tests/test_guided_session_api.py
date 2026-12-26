@@ -1033,6 +1033,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         run_id = self.launch()
         for label, entry, content, kept in (
             ("changed in chat", "chat", "Do not greet anybody by name.", False),
+            ("one changed", "chat", compiled.replace("Keep this helper", "Move this helper"), True),
             ("kept in chat", "chat", f"Fix.\n\n{compiled}", True),
             ("rfc editor", "paste", "Earlier turn.", True),
         ):
@@ -1040,7 +1041,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self.settle(run_id)
                 self.put_session({"brainstorm": {
                     "guided_entry": entry,
-                    "messages": [{"role": "user", "content": content}, {"role": "assistant", "content": "Updated."}],
+                    "messages": [{"role": "user", "content": content}, {"role": "assistant", "content": compiled}],
                     "guided_revision": json.dumps({
                         "run_id": run_id, "requested_changes": "Fix.", "line_annotations": compiled, "in_editor": True,
                     }),
@@ -1051,6 +1052,9 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 run_id = body["revision_run_id"]
                 text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
                 self.assertEqual("## Line annotations" in text, kept)
+                if label == "one changed":
+                    self.assertNotIn("Keep this helper", text)
+                    self.assertEqual(text.count("### Note on "), 4)
 
     def test_revision_revalidates_parent_lineup_and_rollback_updates_stage(self) -> None:
         first = self.launch()

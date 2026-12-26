@@ -7747,10 +7747,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         draft = _load_guided_session(repo)["brainstorm"]
         waiting = _json_object(draft.get("guided_revision"))
         if blueprint and not (blueprint.strip() == original.strip() and not waiting.get("in_editor")):
-            words = line_notes(words).strip()
-            if (words and waiting.get("run_id") == run_id and draft.get("guided_entry") != "paste" and draft["messages"]
-                    and not any(words in turn["content"] for turn in draft["messages"])):
-                words = ""  # changed or removed in the chat box, so the blueprint has the last word here too
+            sent = None
+            if waiting.get("run_id") == run_id and draft.get("guided_entry") != "paste" and draft["messages"]:
+                sent = [turn["content"] for turn in draft["messages"] if turn["role"] == "user"]
+            words = line_notes(words, sent).strip()
         combined_rfc = with_request(blueprint or original, words)
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:

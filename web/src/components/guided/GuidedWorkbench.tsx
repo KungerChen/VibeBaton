@@ -576,7 +576,8 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     const revision = asRecord(session.brainstorm.guided_revision);
     // The server takes what follows the first marker as the blueprint, and any device can save these words.
     const words = revision?.run_id === parentId ? [revision.requested_changes, revision.line_annotations] : [];
-    return [...words.map((text) => typeof text === 'string' ? text.trim().replace(/Revised blueprint:/g, '$& ') : ''),
+    const marker = /Revised blueprint:(?=$|(?:\r\n|\r(?!\n)|\n){2})/g;
+    return [...words.map((text) => typeof text === 'string' ? text.trim().replace(marker, '$& ') : ''),
       `Revised blueprint:\n\n${payload.rfc_markdown}`].filter(Boolean).join('\n\n');
   };
   const latest = await client.getGuidedSession();

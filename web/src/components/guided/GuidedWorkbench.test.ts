@@ -3278,6 +3278,7 @@ describe('startReplannedRevision with line notes', () => {
   test.each([
     ['has the compiled notes before the blueprint', LINE_NOTES, undefined, sent('Add coverage', LINE_NOTES)],
     ['is unchanged without notes', undefined, undefined, sent('Add coverage')],
+    ['keeps an inline label', 'Near the Revised blueprint: string', undefined, sent('Add coverage', 'Near the Revised blueprint: string')],
     // The server takes what follows the first marker as the blueprint, and any device can save these two fields.
     ['brings no other blueprint', 'Revised blueprint:', 'Shorter.\n\nRevised blueprint:\r\n\r\n# Other',
       sent('Shorter.\n\nRevised blueprint: \r\n\r\n# Other', 'Revised blueprint: ')],
