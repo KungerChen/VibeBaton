@@ -1341,6 +1341,58 @@ describe('paste RFC fast lane', () => {
     expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(pending);
   });
 
+  test.each(['another window', 'saving', 'request ID', 'reopened', 'cleared', 'normalized', 'legacy'])(
+    'keeps a concurrent launch separate from the visible editor (%s)', async scenario => {
+      const pending = { rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup, preset: null, launch_request_id: 'other' };
+      const saved = pendingSession(pending);
+      const draft = scenario === 'cleared' ? '' : scenario === 'normalized' ? '  ' + RFC.trim().replaceAll('\n', '\r\n')
+        : scenario === 'legacy' ? RFC : RFC.replace('Health endpoint', 'Second draft');
+      saved.brainstorm.guided_pasted_rfc = draft;
+      if (scenario === 'legacy') {
+        delete saved.brainstorm.guided_pasted_rfc;
+        saved.brainstorm.latest_rfc_draft = RFC;
+      }
+      const concurrent = ['another window', 'saving', 'request ID'].includes(scenario);
+      const lane = await mount(concurrent ? blankSession() : saved);
+      if (concurrent) {
+        await lane.paste();
+        let release!: () => void;
+        if (scenario === 'saving') {
+          const save = lane.services.saveGuidedSession.getMockImplementation()!;
+          lane.services.saveGuidedSession.mockImplementationOnce(async patch => {
+            await new Promise<void>(resolve => { release = resolve; });
+            return save(patch);
+          });
+        }
+        if (scenario === 'another window') lane.state.session.workflow = saved.workflow;
+        await lane.type(draft);
+        await lane.settle(2);
+        if (scenario !== 'another window') {
+          lane.state.session.workflow = saved.workflow;
+          await lane.launch();
+          if (scenario === 'saving') await act(async () => release());
+        }
+      }
+      await lane.settle(2);
+      if (scenario === 'normalized' || scenario === 'legacy') {
+        await lane.launch();
+        expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(pending);
+        return;
+      }
+      const editor = reactProps(lane.byClass('rfc-step__markdown'));
+      expect(editor).toMatchObject({ readOnly: true, value: draft });
+      expect(editor.disabled).not.toBe(true);
+      expect(lane.container.textContent).toContain(launchCopy.draftConflict);
+      if (lane.find('action-dock__primary')) {
+        expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+        await lane.call('action-dock__primary', 'onClick');
+      }
+      expect(!!lane.openDialog()).toBe(false);
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+      expect(lane.state.session.workflow.guided_pending_launch).toBe(JSON.stringify(pending));
+      expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe(draft);
+    });
+
   test.each(['not saved', 'saved', 'read failed', 'other draft', 'other launch'])(
     'a failed launch preparation checks the saved intent without submitting it again (%s)', async outcome => {
       const lane = await mount({ ...blankSession(), workspace: { path: '/repo', generation: 1 } });

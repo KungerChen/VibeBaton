@@ -4,6 +4,8 @@ import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents
 
 export type GuidedSessionApi = Pick<BatonApiClient, 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'>;
 
+export class PendingLaunchConflict extends Error {}
+
 export type BlueprintDraft = {
   guided_input?: string;
   guided_carried_draft_token?: string;
@@ -307,6 +309,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (!sessionRef.current.workflow.launch_request_id) save({ workflow: { launch_request_id: id } });
       const saved = await flush();
       if (generation.current !== currentGeneration || resetting.current) throw new Error('Session changed during launch preparation');
+      if (saved.workflow.guided_pending_launch) throw new PendingLaunchConflict();
       if (saved.workflow.launch_request_id !== id) throw new Error('Launch request ID was not saved');
       return id;
     })();
