@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { TestDocument, collectElements, propsOf } from '../../testSupport/reactDom';
 import { MarkdownView, parseMarkdownBlocks, tokenizeInlineMarkdown } from './MarkdownView';
+import { parseMarkdownForDisplay } from './markdown/streaming';
 
 const SAMPLE_BATTLE_REPORT = `# VibeBaton Run Report — \`run-20261121-081454-e815d5\`
 
@@ -73,6 +74,36 @@ describe('MarkdownView parser', () => {
     expect(tokenizeInlineMarkdown('See [cli.py](D:/repo/src/cli.py:190) now')).toEqual([
       { kind: 'text', value: 'See ' }, { kind: 'text', value: 'cli.py' }, { kind: 'text', value: ' now' },
     ]);
+  });
+
+  test('reuses definitions Map reference across monotonic streaming chunks until definitions change', () => {
+    const step1 = parseMarkdownForDisplay('# Heading\n\nFirst para', { streaming: true, cache: null });
+    const step2 = parseMarkdownForDisplay('# Heading\n\nFirst para more', { streaming: true, cache: step1.cache });
+    expect(step2.definitions).toBe(step1.definitions);
+    expect(step2.cache.definitions).toBe(step1.definitions);
+    expect(step2.blocks[0]).toBe(step1.blocks[0]);
+
+    const step3 = parseMarkdownForDisplay(
+      '# Heading\n\nFirst para more\n\n[docs]: https://example.com "Docs"',
+      { streaming: true, cache: step2.cache },
+    );
+    expect(step3.definitions).not.toBe(step2.definitions);
+    expect(step3.definitions.get('docs')).toEqual({ href: 'https://example.com', title: 'Docs' });
+
+    const step4 = parseMarkdownForDisplay(
+      '# Heading\n\nFirst para more\n\n[docs]: https://example.com "Docs"\n\nTail chunk',
+      { streaming: true, cache: step3.cache },
+    );
+    expect(step4.definitions).toBe(step3.definitions);
+    expect(step4.cache.definitions).toBe(step3.definitions);
+    expect(step4.blocks[0]).toBe(step3.blocks[0]);
+
+    const step5 = parseMarkdownForDisplay(
+      '# Heading\n\nFirst para more\n\n[docs]: https://example.org "Docs"\n\nTail chunk',
+      { streaming: true, cache: step4.cache },
+    );
+    expect(step5.definitions).not.toBe(step4.definitions);
+    expect(step5.definitions.get('docs')).toEqual({ href: 'https://example.org', title: 'Docs' });
   });
 });
 

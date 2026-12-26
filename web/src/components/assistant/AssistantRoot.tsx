@@ -547,12 +547,42 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       },
     } : undefined;
 
+  const openRef = useRef(open);
+  openRef.current = open;
+
   useLayoutEffect(() => {
     const anchor = home.current;
     if (!anchor) return;
     const doc = anchor.ownerDocument;
+    const view = doc.defaultView;
     const host = doc.createElement('div');
     host.className = 'assistant-root';
+
+    let boundsRaf: number | null = null;
+    const cancelPendingBounds = () => {
+      if (boundsRaf === null) return;
+      if (typeof view?.cancelAnimationFrame === 'function') view.cancelAnimationFrame(boundsRaf);
+      else if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(boundsRaf);
+      boundsRaf = null;
+    };
+    const scheduleFloatingBounds = () => {
+      if (!openRef.current) return;
+      const run = () => {
+        boundsRaf = null;
+        if (openRef.current) updateFloatingBounds(doc);
+      };
+      if (typeof view?.requestAnimationFrame === 'function') {
+        if (boundsRaf !== null) return;
+        boundsRaf = view.requestAnimationFrame(run);
+        return;
+      }
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (boundsRaf !== null) return;
+        boundsRaf = globalThis.requestAnimationFrame(run);
+        return;
+      }
+      updateFloatingBounds(doc);
+    };
 
     // Reparent the same portal container so a new dialog preserves the composer and transcript.
     const place = () => {
@@ -566,6 +596,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       if (host.parentNode !== parent) parent.appendChild(host);
     };
     const sync = () => {
+      cancelPendingBounds();
       place();
       updateFloatingBounds(doc);
     };
@@ -573,10 +604,14 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     setOutlet(host);
     hostSyncListeners.add(sync);
     const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
-      if (records.some(({ target }) => !host.contains(target))) sync();
+      if (records.some(({ target }) => !host.contains(target))) {
+        place();
+        scheduleFloatingBounds();
+      }
     });
     observer?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
     return () => {
+      cancelPendingBounds();
       hostSyncListeners.delete(sync);
       observer?.disconnect();
       host.parentNode?.removeChild(host);
