@@ -1,12 +1,13 @@
 import './TransferModals.css';
 import { Check, ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { WorkflowGraph } from '../../types/graph';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { recipeFileName, recipeStats, serializeRecipe } from './exportRecipe';
+import { useExportCopy } from './useExportCopy';
 
 export interface ExportRecipeModalProps {
   open: boolean;
@@ -14,26 +15,6 @@ export interface ExportRecipeModalProps {
   graph: WorkflowGraph;
   buildShareUrl(graph: WorkflowGraph): string;
   onToast?(message: string): void;
-}
-
-function copyWithSelection(text: string, container: HTMLElement): boolean {
-  const previousFocus = document.activeElement;
-  const field = document.createElement('textarea');
-  field.className = 'transfer-export-recipe-clipboard';
-  field.value = text;
-  field.readOnly = true;
-  container.append(field);
-
-  try {
-    field.focus({ preventScroll: true });
-    field.select();
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
-  }
 }
 
 export function ExportRecipeModal({ open, onClose, ...props }: ExportRecipeModalProps) {
@@ -50,9 +31,6 @@ type ExportRecipeContentProps = Omit<ExportRecipeModalProps, 'open' | 'onClose'>
 function ExportRecipeContent({ graph, buildShareUrl, onToast }: ExportRecipeContentProps) {
   const { messages } = useI18n();
   const labels = messages.transfer.exportRecipeModal;
-  const contentRef = useRef<HTMLDivElement>(null);
-  const copyTimerRef = useRef<number | undefined>(undefined);
-  const [copiedKind, setCopiedKind] = useState<'json' | 'link' | null>(null);
   const [feedback, setFeedback] = useState<{
     message: string;
     manualCopy?: { label: string; text: string };
@@ -61,9 +39,8 @@ function ExportRecipeContent({ graph, buildShareUrl, onToast }: ExportRecipeCont
   const json = serializeRecipe(graph);
   const counts = labels.counts(nodeCount, edgeCount);
 
-  useEffect(() => () => {
-    if (copyTimerRef.current !== undefined) globalThis.clearTimeout(copyTimerRef.current);
-  }, []);
+  const { contentRef, copiedKind, write } = useExportCopy(json);
+  useEffect(() => { setFeedback(null); }, [json]);
 
   function download() {
     const blob = new Blob([json], { type: 'application/json' });
@@ -81,37 +58,18 @@ function ExportRecipeContent({ graph, buildShareUrl, onToast }: ExportRecipeCont
   }
 
   async function copy(kind: 'json' | 'link', getText: () => string, label: string) {
-    let text: string;
+    setFeedback(null);
     try {
-      text = getText();
+      const result = await write(kind, getText);
+      if (!result) return;
+      if (result.copied) {
+        setFeedback({ message: labels.copied });
+        onToast?.(labels.copied);
+      } else {
+        setFeedback({ message: labels.manualCopyHint, manualCopy: { label, text: result.text } });
+      }
     } catch (error) {
       setFeedback({ message: error instanceof Error ? error.message : String(error) });
-      return;
-    }
-
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-    } catch {
-      // Fall back to a selection inside the dialog when clipboard access is denied.
-    }
-
-    const container = contentRef.current;
-    if (!copied && container) copied = copyWithSelection(text, container);
-    if (copied) {
-      setCopiedKind(kind);
-      if (copyTimerRef.current !== undefined) globalThis.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = globalThis.setTimeout(() => setCopiedKind(null), 2000);
-      setFeedback({ message: labels.copied });
-      onToast?.(labels.copied);
-    } else {
-      setFeedback({
-        message: labels.manualCopyHint,
-        manualCopy: { label, text },
-      });
     }
   }
 
