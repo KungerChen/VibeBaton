@@ -7,7 +7,7 @@ import {
   type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunEvidenceResponse, type RunTranslationsResponse,
   type UnattendedChecklist,
 } from '../../api/client';
-import { deferred, elements, mount as mountDom, unmountAll, type MountOptions } from '../../testSupport/reactDom';
+import { collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import {
   APPROVE_MAIN as approveMain, createSignOffHarness, defaultSignOffProps, makeSignOffLineage, makeSignOffSummary,
   SIGN_OFF_EN as en, SIGN_OFF_SHAS,
@@ -2408,6 +2408,82 @@ describe('code changes and line notes', () => {
     expect(actionsHtml()).toContain('Unsaved line-note edits exist');
     await click('Discard unsaved edits');
     await click(en.signOff.reviseSubmit);
+    expect(transition).toHaveBeenCalledOnce();
+  });
+
+  test('revise box ignores Escape during IME composition and closes on plain Escape', async () => {
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage());
+    await click(en.signOff.revise);
+    const findReviseBox = () => elements(currentView()).find((item) => item.props.className === 'guided-sign-off__revise');
+    expect(findReviseBox()).toBeDefined();
+
+    const composingPrevent = vi.fn();
+    await act(async () => {
+      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
+        key: 'Escape', keyCode: 27, nativeEvent: { isComposing: true }, preventDefault: composingPrevent,
+      });
+    });
+    expect(findReviseBox()).toBeDefined();
+    expect(composingPrevent).not.toHaveBeenCalled();
+
+    const key229Prevent = vi.fn();
+    await act(async () => {
+      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
+        key: 'Escape', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault: key229Prevent,
+      });
+    });
+    expect(findReviseBox()).toBeDefined();
+    expect(key229Prevent).not.toHaveBeenCalled();
+
+    const plainPrevent = vi.fn();
+    await act(async () => {
+      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
+        key: 'Escape', keyCode: 27, nativeEvent: { isComposing: false }, preventDefault: plainPrevent,
+      });
+    });
+    expect(findReviseBox()).toBeUndefined();
+    expect(plainPrevent).toHaveBeenCalledOnce();
+  });
+
+  test('discarding unsaved edits closes the open NoteEditor inside SignoffDiffViewer and clears selection', async () => {
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    const storage = draftStorage(TWO_NOTES);
+    const { container } = await mountDom(createElement(GuidedSignOffPanel, defaultProps({
+      diffLoader: vi.fn(async () => runDiff()),
+      onRequestRevision: transition,
+    })), {
+      setup: ({ win }) => { Object.assign(win, { localStorage: storage }); },
+    });
+    await act(async () => {});
+
+    const byAction = (name: string) => collectElements(container, (el) => el.attributes['data-action'] === name)[0];
+    const toggle = byAction('toggle');
+    assert(toggle, 'Expected file toggle button');
+    await act(async () => { (propsOf(toggle).onClick as () => void)(); });
+
+    const lineBtn = collectElements(container, (el) =>
+      el.tagName === 'BUTTON' && el.attributes['data-line-side'] === 'new' && el.attributes['data-line-number'] === '1')[0];
+    assert(lineBtn, 'Expected diff line button');
+    await act(async () => { (propsOf(lineBtn).onClick as (event: object) => void)({ shiftKey: false }); });
+
+    const editorField = () => collectElements(container, (el) =>
+      el.tagName === 'TEXTAREA' && (el.attributes.class ?? '').includes('signoff-diff__editor-field'))[0];
+    assert(editorField(), 'Expected NoteEditor textarea to be open');
+    await act(async () => { (propsOf(editorField()!).onChange as (event: object) => void)({ currentTarget: { value: 'unsaved draft' } }); });
+
+    const findBtn = (label: string) => collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
+    await act(async () => { (propsOf(findBtn(en.signOff.revise)!).onClick as () => void)(); });
+    await act(async () => { (propsOf(findBtn(en.signOff.reviseSubmit)!).onClick as () => void)(); });
+    expect(transition).not.toHaveBeenCalled();
+
+    const discardBtn = byAction('discard-unsaved-edits');
+    assert(discardBtn, 'Expected discard-unsaved-edits button');
+    await act(async () => { (propsOf(discardBtn).onClick as () => void)(); });
+
+    expect(editorField()).toBeUndefined();
+    expect(collectElements(container, (el) => el.attributes['data-selected'] === 'true')).toHaveLength(0);
+    expect(byAction('discard-unsaved-edits')).toBeUndefined();
+    await act(async () => { (propsOf(findBtn(en.signOff.reviseSubmit)!).onClick as () => void)(); });
     expect(transition).toHaveBeenCalledOnce();
   });
 });
