@@ -904,7 +904,7 @@ function RepairPreviewSection({ view, locale, disabled, scope }: {
   const copy = REPAIR_COPY[locale];
   const labelId = useId();
   const helpId = useId();
-  const status = view.status === 'loading' ? copy.loading
+  const status = view.status === 'loading' ? !view.rows.length && copy.loading
     : view.status === 'failed' ? view.allow ? copy.failed : copy.failedOff
       : view.status === 'saved' ? copy.saved : null;
   return (

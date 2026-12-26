@@ -24,13 +24,9 @@ export function OverflowMenu({ label, items, className }: OverflowMenuProps) {
   const [open, setOpen] = useState(false);
   // 视口变宽清空 items 后，再变窄时不应自动弹开。
   if (open && !items.length) setOpen(false);
-  // Popover 不处理外部点击；视口变宽使触发器隐藏时也应关闭菜单。
+  // 视口变宽使触发器隐藏时也应关闭菜单。
   useEffect(() => {
     if (!open) return;
-    const outside = (event: Event) => {
-      const target = event.target as Element | null;
-      if (!anchorRef.current?.contains(target) && !target?.closest?.('.overflow-menu')) setOpen(false);
-    };
     const checkVisible = () => {
       const rect = anchorRef.current?.getBoundingClientRect?.();
       if (rect && rect.width === 0 && rect.height === 0) {
@@ -39,12 +35,10 @@ export function OverflowMenu({ label, items, className }: OverflowMenuProps) {
         fallback?.focus?.({ preventScroll: true });
       }
     };
-    document.addEventListener('pointerdown', outside, true);
     window.addEventListener('resize', checkVisible);
     const observer = typeof ResizeObserver !== 'undefined' && anchorRef.current ? new ResizeObserver(checkVisible) : null;
     if (observer && anchorRef.current) observer.observe(anchorRef.current);
     return () => {
-      document.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('resize', checkVisible);
       observer?.disconnect();
     };

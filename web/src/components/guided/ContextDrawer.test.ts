@@ -265,6 +265,18 @@ describe('node and overview panels', () => {
     expect(unbilledHtml).not.toContain('$0.00');
   });
 
+  test('the cost line joins the amount and how many calls reported it, and leaves out what is missing', () => {
+    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
+    const line = (billing?: object) => {
+      const shown = { ...snapshot, telemetry: billing && { elapsed_sec: 1, stages: [], models: [], billing } } as LiveRunSnapshot;
+      const html = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: shown, view, locale: 'zh' }));
+      return /<p data-field="cost">([^<]*)<\/p>/.exec(html)?.[1];
+    };
+    expect(line({ total_cost_usd: 1234.5, total_calls: 12, reported_calls: 9 })).toBe('总费用 $1,234.50 · 12 次调用中 9 次上报了用量');
+    expect(line({ total_cost_usd: null, total_calls: 2, reported_calls: 0 })).toBe('总费用 未上报 · 2 次调用中 0 次上报了用量');
+    expect(line()).toBe('总费用 未上报');
+  });
+
   test('the overview says how the run is doing, how many tasks are done and who works now', () => {
     vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage:memoryStorage() });
     const copy = MESSAGES.en.guided.relay.overview;

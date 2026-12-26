@@ -1069,6 +1069,35 @@ class AssistantUsageRouteTests(AssistantChatCase):
             with self.subTest(days=days):
                 self.assertEqual(self.get(f"{self.URL}?days={days}")[0], 400)
 
+    def test_usage_can_be_limited_to_a_range_that_includes_its_start_and_not_its_end(self) -> None:
+        self.local.mkdir(parents=True, exist_ok=True)
+        since, until = 1_796_000_000, 1_796_086_400
+
+        def row(model: str, time: object) -> str:
+            return json.dumps({"time": time, "provider": "openai_http", "model": model,
+                               "tokens": {"prompt_tokens": 1, "completion_tokens": 1}, "reported_cost_usd": 0.1})
+
+        def at(second: float) -> str:
+            return datetime.fromtimestamp(second, timezone(timedelta(hours=8))).isoformat()
+
+        self.ledger.write_text("\n".join([
+            row("before", at(since - 0.001)), row("first", at(since)), row("last", at(until - 0.001)), row("after", at(until)),
+            row("no-time", None), row("bad-time", "yesterday"),
+        ]) + "\n", encoding="utf-8")
+
+        status, body = self.get(f"{self.URL}?since={since}&until={until}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([entry["model"] for entry in body["models"]], ["first", "last"])
+        self.assertEqual((body["calls"], body["tokens"], body["reported_cost_usd"]), (2, 4, 0.2))
+        self.assertEqual(self.get(self.URL)[1]["calls"], 6)
+        for query in (
+            f"since={since}", f"until={until}", f"days=7&since={since}&until={until}", f"since={until}&until={since}",
+            f"since={since}&until={since}", f"since=today&until={until}", f"since=nan&until={until}", f"since={since}&until=inf",
+            f"since=-1&until={until}", f"since={since}&until=1e12",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.get(f"{self.URL}?{query}")[0], 400)
+
 
 class PersonaPreviewTests(AssistantChatCase):
     """POST /api/assistant/profile/preview sends one short request and saves nothing but its usage."""

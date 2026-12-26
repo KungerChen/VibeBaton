@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
+import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffLine, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, findAncestor, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
@@ -399,6 +399,25 @@ describe('files', () => {
     expect(rows[1].textContent).toBe('11-    old_call()');
     expect(rows[4].textContent).toBe('12+    new_call()');
     expect(view.section('src/core.py').textContent).toContain('@@ -10,5 +10,4 @@');
+  });
+
+  test('marks only what changed inside a replaced line, and nothing when the line is new or rewritten', async () => {
+    const lines: RunDiffLine[] = [
+      { type: 'del', old: 1, new: null, text: 'timeout = 3000  # 毫秒' }, { type: 'del', old: 2, new: null, text: 'retry()' },
+      { type: 'add', old: null, new: 1, text: 'timeout = 300  # 毫秒' }, { type: 'add', old: null, new: 2, text: 'give_up(now, "x")' },
+      { type: 'add', old: null, new: 3, text: 'log("late")' },
+    ];
+    // The indent is not a likeness.
+    const deep = ' '.repeat(20);
+    lines.push({ type: 'context', old: 3, new: 4, text: '' }, { type: 'del', old: 4, new: null, text: `${deep}total = price * count` }, { type: 'add', old: null, new: 5, text: `${deep}amount = quote(item)` },
+      { type: 'context', old: 5, new: 6, text: '' }, { type: 'del', old: 6, new: null, text: 'for item in items:' }, { type: 'add', old: null, new: 7, text: 'if not items:' });
+    const hunks = [{ old_start: 1, old_lines: 6, new_start: 1, new_lines: 7, header: '', lines }];
+    const view = await mountDiffViewer({ diff: diffOf([file('src/wait.py', { additions: 5, deletions: 4, hunks })]) });
+    await view.open('src/wait.py');
+    const rows = view.inside(view.section('src/wait.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+    const changed = rows.map((row) => view.inside(row, (el) => el.className === 'signoff-diff__change').map((el) => el.textContent));
+    expect(changed).toEqual([['3000'], [], ['300'], ...Array(8).fill([])]);
+    expect(rows.every((row, index) => row.textContent.endsWith(lines[index].text))).toBe(true);
   });
 
   test('loads a deferred file on request and offers a retry when loading fails', async () => {

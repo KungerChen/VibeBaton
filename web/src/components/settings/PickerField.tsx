@@ -1,32 +1,24 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Clock } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import type { Locale } from '../../i18n/messages';
 import { Chevron } from '../ui/Chevron';
 import { Popover } from '../ui/Popover';
 import '../ui/ModelPicker.css';
 import { SETTINGS_COPY } from './copy';
 
 /** A field that opens its choices in Studio's own popover instead of the browser's control. */
-function PickerField({ label, value, icon, disabled, className = '', children, ...data }: {
-  label: string; value: ReactNode; icon: ReactNode; disabled?: boolean; className?: string; children(close: () => void): ReactNode; [key: `data-${string}`]: string;
+function PickerField({ label, value, icon, disabled, className = '', autoFocus, defaultOpen = false, children, ...data }: {
+  label: string; value: ReactNode; icon: ReactNode; disabled?: boolean; className?: string; autoFocus?: boolean; defaultOpen?: boolean;
+  children(close: () => void): ReactNode; [key: `data-${string}`]: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: Event) => {
-      const target = event.target as Node | null;
-      if (!trigger.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
-  }, [open]);
   return <>
     <button {...data} ref={trigger} type="button" className={`picker-field ${className}`} aria-label={label} aria-haspopup="dialog" aria-expanded={open}
-      disabled={disabled} onClick={() => setOpen(!open)}><span>{value}</span>{icon}</button>
+      disabled={disabled} autoFocus={autoFocus} onClick={() => setOpen(!open)}><span>{value}</span>{icon}</button>
     <Popover open={open} anchorRef={trigger} onClose={() => setOpen(false)} aria-label={label} className="picker-popover">
-      <div ref={panel}>{children(() => { setOpen(false); trigger.current?.focus(); })}</div>
+      {children(() => { setOpen(false); trigger.current?.focus(); })}
     </Popover>
   </>;
 }
@@ -75,7 +67,7 @@ export function TimePicker({ label, value, disabled, onChange, ...data }: {
   </PickerField>;
 }
 
-interface Zone { id: string; name: string; offset: string; minutes: number }
+interface Zone { id: string; label: string; name: string; offset: string; minutes: number }
 
 function zoneText(id: string, locale: string, style: 'longGeneric' | 'longOffset'): string {
   try {
@@ -87,8 +79,31 @@ function zoneText(id: string, locale: string, style: 'longGeneric' | 'longOffset
 function describeZone(id: string, locale: string): Zone {
   const offset = zoneText(id, 'en', 'longOffset').replace('GMT', 'UTC') || 'UTC';
   const [, sign, hours = '0', minutes = '0'] = /([+-])(\d+):(\d+)/.exec(offset) ?? [];
-  return { id, name: zoneText(id, locale, 'longGeneric'), offset, minutes: (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes)) };
+  return { id, label: id.replaceAll('_', ' '), name: zoneText(id, locale, 'longGeneric'), offset, minutes: (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes)) };
 }
+
+/**
+ * Finds time zones by city, name or offset: "UTC+8" finds UTC+08:00. An empty query gives them all, by offset, after the choice
+ * that follows this computer, whose id is empty. Building the list takes a moment, so it waits for the first query.
+ */
+export function zoneSearch(locale: Locale): (query: string) => Zone[] {
+  let zones: Zone[] | undefined;
+  return (query) => {
+    const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    zones ??= (Intl.supportedValuesOf?.('timeZone') ?? [own]).map((id) => describeZone(id, locale)).sort((a, b) => a.minutes - b.minutes || a.id.localeCompare(b.id));
+    const text = query.trim().toLowerCase();
+    if (text) return zones.filter((zone) => `${zone.label} ${zone.id} ${zone.name} ${zone.offset} ${zone.offset.replace(/([+-])0?(\d+)(:00)?/, '$1$2')}`.toLowerCase().includes(text));
+    const local = describeZone(own, locale);
+    return [{ ...local, id: '', label: `${SETTINGS_COPY[locale].notify.zoneLocal} · ${local.label}` }, ...zones];
+  };
+}
+
+export interface ZonePickerProps {
+  label: string; text: string; value: string; copy: typeof SETTINGS_COPY['en']['notify']; search(query: string): Zone[];
+  disabled?: boolean; autoFocus?: boolean; defaultOpen?: boolean; onChange(value: string): void; [key: `data-${string}`]: string;
+}
+
+const ZonePicker = lazy(() => import('./ZonePicker').catch(() => ({ default: PlainZonePicker })));
 
 /** Pick a time zone by city, name or offset. An empty value follows this computer. */
 export function TimeZonePicker({ label, value, disabled, onChange, ...data }: {
@@ -96,46 +111,37 @@ export function TimeZonePicker({ label, value, disabled, onChange, ...data }: {
 }) {
   const { locale } = useI18n();
   const copy = SETTINGS_COPY[locale].notify;
-  const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return <PickerField {...data} label={`${label} ${value || copy.zoneLocal}`} disabled={disabled} className="picker-field--zone" icon={<Chevron />}
-    value={value ? `${value.replaceAll('_', ' ')} (${describeZone(value, locale).offset})` : copy.zoneLocal}>
-    {(close) => <ZoneList own={own} value={value} onPick={(id) => { onChange(id); close(); }} />}
+  const search = useMemo(() => zoneSearch(locale), [locale]);
+  // Until the picker has loaded, a plain button holds its place. A press it gets meanwhile, or the focus, carries over.
+  const [early, setEarly] = useState<'focus' | 'press'>();
+  const press = () => setEarly('press');
+  const name = `${label} ${value || copy.zoneLocal}`;
+  const text = value ? `${value.replaceAll('_', ' ')} (${describeZone(value, locale).offset})` : copy.zoneLocal;
+  const Picker = typeof IntersectionObserver === 'undefined' ? PlainZonePicker : ZonePicker;
+  return <Suspense fallback={<button {...data} type="button" role="combobox" aria-haspopup="dialog" aria-expanded={false} aria-label={name} className="picker-field picker-field--zone" disabled={disabled}
+    onMouseDown={press} onClick={press} onFocus={() => setEarly((was) => was ?? 'focus')} onBlur={() => setEarly(undefined)}><span>{text}</span><Chevron /></button>}>
+    <Picker {...data} label={name} {...{ text, value, copy, search, disabled, onChange }} autoFocus={!!early} defaultOpen={early === 'press'} />
+  </Suspense>;
+}
+
+/** For when the picker cannot load, or run in this browser: the same search and rows, with Tab instead of the arrow keys. */
+function PlainZonePicker({ label, text, value, copy, search, onChange, ...field }: ZonePickerProps) {
+  return <PickerField {...field} label={label} value={text} className="picker-field--zone" icon={<Chevron />}>
+    {(close) => <PlainZones {...{ value, copy, search }} onChange={(id) => { onChange(id); close(); }} />}
   </PickerField>;
 }
 
-function ZoneList({ own, value, onPick }: { own: string; value: string; onPick(id: string): void }) {
-  const { locale } = useI18n();
-  const copy = SETTINGS_COPY[locale].notify;
-  const id = useId();
-  const list = useRef<HTMLDivElement>(null);
+function PlainZones({ value, copy, search, onChange }: Pick<ZonePickerProps, 'value' | 'copy' | 'search' | 'onChange'>) {
   const [query, setQuery] = useState('');
-  const zones = useMemo(() => (Intl.supportedValuesOf?.('timeZone') ?? [own]).map((zone) => describeZone(zone, locale))
-    .sort((a, b) => a.minutes - b.minutes || a.id.localeCompare(b.id)), [locale, own]);
-  const text = query.trim().toLowerCase();
-  // "UTC+8" finds UTC+08:00.
-  const found = zones.filter((zone) => `${zone.id.replaceAll('_', ' ')} ${zone.id} ${zone.name} ${zone.offset} ${zone.offset.replace(/([+-])0?(\d+):00/, '$1$2')}`.toLowerCase().includes(text));
-  const rows: Zone[] = text ? found : [{ ...describeZone(own, locale), id: '' }, ...found];
-  const [active, setActive] = useState(() => Math.max(0, rows.findIndex((zone) => zone.id === value)));
-  const current = Math.min(active, rows.length - 1);
-  useEffect(() => { list.current?.children?.[current]?.scrollIntoView?.({ block: 'nearest' }); }, [current, text]);
+  const zones = search(query);
   return <div className="zone-picker">
-    <input className="model-picker__search" autoFocus role="combobox" aria-expanded="true" aria-controls={`${id}-list`} aria-activedescendant={rows.length ? `${id}-${current}` : undefined}
-      aria-label={copy.zoneSearch} placeholder={copy.zoneSearch} value={query} onChange={(event) => { setQuery(event.currentTarget.value); setActive(0); }}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === 'Enter' && rows[current]) onPick(rows[current].id);
-        else if (event.key === 'ArrowDown') setActive(Math.min(current + 1, rows.length - 1));
-        else if (event.key === 'ArrowUp') setActive(Math.max(current - 1, 0));
-        else return;
-        event.preventDefault();
-      }} />
-    <div ref={list} id={`${id}-list`} role="listbox" aria-label={copy.zone} className="model-picker__list">
-      {rows.map((zone, index) => <div key={zone.id} id={`${id}-${index}`} role="option" className="model-picker__option zone-picker__option" data-zone={zone.id}
-        aria-selected={zone.id === value} data-active={index === current} onClick={() => onPick(zone.id)}>
-        <span className="model-picker__label">{zone.id ? zone.id.replaceAll('_', ' ') : `${copy.zoneLocal} · ${own.replaceAll('_', ' ')}`}</span>
-        <small>{zone.name} · {zone.offset}</small>
-      </div>)}
-      {!rows.length && <p role="status">{copy.zoneNone}</p>}
+    <input className="model-picker__search" autoFocus aria-label={copy.zoneSearch} placeholder={copy.zoneSearch} value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+    <div role="listbox" aria-label={copy.zone} className="model-picker__list">
+      {zones.map((zone) => <button key={zone.id} type="button" role="option" aria-selected={zone.id === value} data-zone={zone.id}
+        className="model-picker__option zone-picker__option w-full text-start" onClick={() => onChange(zone.id)}>
+        <span className="model-picker__label">{zone.label}</span><small>{zone.name} · {zone.offset}</small>
+      </button>)}
     </div>
+    {!zones.length && <p role="status" className="model-picker__empty">{copy.zoneNone}</p>}
   </div>;
 }

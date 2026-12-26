@@ -18,6 +18,18 @@ interface Layer {
 }
 const layers: Layer[] = [];
 let disconnect: (() => void) | undefined;
+let pressed: EventTarget | null = null;
+const press = (event: Event) => { pressed = event.target; };
+
+/** 从里面按下、拖到外面松手，浏览器也会发一次落在遮罩上的点击，那不是要关。 */
+export function clickedBackdrop({ target, currentTarget }: { target: EventTarget; currentTarget: EventTarget }) {
+  return target === currentTarget && (!pressed || pressed === currentTarget);
+}
+
+/** 按在浮在窗口上面的提示上。提示不接鼠标时，浏览器报的是后面的遮罩。 */
+export function pressedAbove() {
+  pressed = document.body;
+}
 
 export function hasActiveOverlay() {
   return layers.length > 0;
@@ -93,6 +105,7 @@ function listen(doc: Document) {
   doc.addEventListener('keydown', guard, true);
   doc.addEventListener('keydown', handleOverlayEscape);
   doc.addEventListener('cancel', cancel, true);
+  doc.addEventListener('pointerdown', press, true);
   navigation?.addEventListener('currententrychange', navigate);
   win?.addEventListener?.('popstate', navigate);
   win?.addEventListener?.('hashchange', navigate);
@@ -100,6 +113,8 @@ function listen(doc: Document) {
     doc.removeEventListener('keydown', guard, true);
     doc.removeEventListener('keydown', handleOverlayEscape);
     doc.removeEventListener('cancel', cancel, true);
+    doc.removeEventListener('pointerdown', press, true);
+    pressed = null;
     navigation?.removeEventListener('currententrychange', navigate);
     win?.removeEventListener?.('popstate', navigate);
     win?.removeEventListener?.('hashchange', navigate);

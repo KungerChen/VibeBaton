@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
-const SAVE = 'vb-small-defects', ROUND = 1;
+const SAVE = 'vb-ui-libraries', ROUND = 2;
 const saved = JSON.parse(localStorage.getItem(SAVE) ?? '{}');
-const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'blueprint', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
+const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'blueprint', item: (saved.round === ROUND && saved.item) || ITEMS[0].id, fail: false, off: false, dirty: false };
 let chosen = view.theme;  // 你选的主题；个别条目会临时换成浅色
 const verdicts = saved.verdicts ?? {};
 // 按意见改过的条目重新审：上次写的意见留着对照
@@ -66,7 +66,7 @@ function pictures(entry) {
     if (each.cap) row.append(Object.assign(document.createElement('h3'), { textContent: each.cap }));
     for (const version of ['old', 'new']) {
       const cell = document.createElement('figure'); cell.dataset.version = version;
-      cell.append(Object.assign(document.createElement('figcaption'), { textContent: NAMES[version] }));
+      cell.append(Object.assign(document.createElement('figcaption'), { textContent: each.names?.[version] ?? NAMES[version] }));
       if (each[version]) {
         const image = Object.assign(new Image(), { src: `/shots/${entry.id}-${n}-${version}.webp`, loading: 'lazy', alt: each[version].at.map((mark) => mark[1]).join('；') });
         const link = Object.assign(document.createElement('a'), { href: image.src, target: '_blank', title: '在新标签页看大图' }); link.append(image); cell.append(link);
@@ -97,7 +97,7 @@ async function show(fresh = false) {
       const { origin, runs } = opened;
       const here = item();
       const start = here.scene === view.scene ? frames()[0]?.[version]?.url ?? here.at?.(runs) ?? '' : runs[view.scene] ? `#/run/${runs[view.scene]}/${['ready', 'paused'].includes(view.scene) ? 'signoff' : 'build'}` : '';
-      const state = encodeURIComponent(JSON.stringify({ fresh, theme: view.theme, locale: view.locale, fail: view.fail ? here.fail : [] }));
+      const state = encodeURIComponent(JSON.stringify({ fresh, theme: view.theme, locale: view.locale, fail: view.fail ? here.fail : [], pair: here.scene === view.scene ? here.pair : undefined }));
       const frame = document.createElement('iframe');
       frame.dataset.version = version; frame.title = NAMES[version]; frame.allow = 'clipboard-write';
       frame.src = `${origin}/?demo=${state}${hashes[version] ?? start}`;

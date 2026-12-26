@@ -39,13 +39,13 @@ export function encodeRecipeHash(graph: WorkflowGraph): string {
 
 export function decodeRecipeHash(
   hash: string,
-): { graph: WorkflowGraph } | { error: string } | null {
+): { graph: WorkflowGraph } | { error: string; /** The link itself cannot be read. */ broken?: true } | null {
   if (!hash.startsWith(RECIPE_HASH_PREFIX)) return null;
   if (hash.length > MAX_RECIPE_HASH_CHARS) {
-    return { error: `Shared recipe exceeds maximum hash length (${MAX_RECIPE_HASH_CHARS})` };
+    return { error: `Shared recipe exceeds maximum hash length (${MAX_RECIPE_HASH_CHARS})`, broken: true };
   }
   const payload = hash.slice(RECIPE_HASH_PREFIX.length);
-  if (!payload) return { error: 'Empty recipe payload' };
+  if (!payload) return { error: 'Empty recipe payload', broken: true };
 
   try {
     const json = new TextDecoder('utf-8', { fatal: true }).decode(base64UrlToBytes(payload));
@@ -62,7 +62,7 @@ export function decodeRecipeHash(
     }
     return { graph: parsed };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: error instanceof Error ? error.message : String(error), broken: true };
   }
 }
 

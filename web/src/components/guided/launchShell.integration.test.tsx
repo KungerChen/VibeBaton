@@ -168,7 +168,7 @@ test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一开�
 });
 
 test('确认弹窗写明施工起点和不包含的改动', async () => {
-  const { click, primary, client, doc } = await mountShell();
+  const { click, primary, client, doc, show } = await mountShell();
   const launch = MESSAGES.en.guided.m3.launch;
   const start = () => collectElements(doc.body, el => el.hasAttribute('data-launch-start'))[0].textContent;
   const reopen = async () => {
@@ -192,6 +192,12 @@ test('确认弹窗写明施工起点和不包含的改动', async () => {
   vi.mocked(client.getLaunchBase).mockRejectedValue(new Error('offline'));
   await reopen();
   expect(start()).toBe(launch.startFailed);
+
+  // 弹窗开着时又读一次，比如刚拖过备用顺序，读完之前仍显示原来的，不会少几行再补回来。
+  let asked = 0;
+  vi.mocked(client.getLaunchBase).mockImplementation(() => { asked += 1; return new Promise(() => {}); });
+  await show({ onToast: () => {} });
+  expect([asked, start()]).toEqual([1, launch.startFailed]);
 });
 
 test('配置抽屉保留输入和检查结果，切页后不重开', async () => {

@@ -224,7 +224,7 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     const { props, find, render, onToast } = await mountSettingsCentre({ defaults, setUnattendedConfig: write });
     const master = find((el) => el.getAttribute('data-unattended-setting') === 'enabled', 'master switch');
     await click(master);
-    expect(onToast).toHaveBeenCalledWith('workspace changed', 'err');
+    expect(onToast).toHaveBeenCalledWith('workspace changed', 'err', expect.objectContaining({ action: expect.anything() }));
     expect(master.getAttribute('aria-checked')).toBe('false');
     expect(props.onDefaultsSaved).not.toHaveBeenCalled();
     await click(master);

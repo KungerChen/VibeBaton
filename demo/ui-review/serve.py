@@ -168,7 +168,7 @@ def seed(ws):
     (ws / ".baton").mkdir()
     (ws / ".baton/00_RFC.md").write_text(RFC, encoding="utf-8")
     cfg = (ROOT / "baton.example.toml").read_text(encoding="utf-8").replace("prevent_sleep_windows = true", "prevent_sleep_windows = false")
-    (ws / ".baton/baton.toml").write_text(cfg + "\n[notifications]\nenabled = false\n[pricing]\nauto_sync = false\n", encoding="utf-8")
+    (ws / ".baton/baton.toml").write_text(cfg + "\n[notifications]\nenabled = false\nquiet_hours_enabled = true\n[pricing]\nauto_sync = false\n", encoding="utf-8")
     write(ws, BASE)
     git(ws, "init", "-q", "-b", "main"); git(ws, "add", "."); git(ws, "commit", "-qm", "init")
     store = StateStore(ws / ".baton/state.sqlite", workspace=ws)
@@ -248,7 +248,7 @@ def seed(ws):
     guided_session.save_session(ws, s)
     return ids
 
-LONG = "当前有一次运行失败，另有两件事等你处理。\n\n## 失败原因\n\n`M2-T3` 的读回校验失败，日元折扣的舍入差了 1。\n\n| 币种 | 期望 | 实际 |\n| --- | ---: | ---: |\n| JPY | 1100 | 1099 |\n| USD | 11.00 | 11.00 |\n\n```python\ndef round_minor(amount, currency):\n    return amount.quantize(MINOR[currency], rounding=ROUND_HALF_UP)\n```\n\n1. 先看 `src/invoice/discount.py` 的舍入。\n2. 修好后重试这个任务。\n"
+LONG = "当前有一次运行失败，另有两件事等你处理。\n\n## 失败原因\n\n`M2-T3` 的读回校验失败，日元折扣的舍入差了 1。\n\n| 币种 | 期望 | 实际 |\n| --- | ---: | ---: |\n| JPY | 1100 | 1099 |\n| USD | 11.00 | 11.00 |\n\n```python\ndef round_minor(amount, currency):\n    return amount.quantize(MINOR[currency], rounding=ROUND_HALF_UP)\n```\n\n1. 先看 `src/invoice/discount.py` 的舍入。\n2. 修好后重试这个任务。\n\n页面上的红字和校验程序不用动：\n\n```css\n#total .late { color: #c0392b; margin: 0 4px; }\n```\n\n```c\n#include <stdio.h>\nint main(void) { return printf(\"%d\\n\", 1100); }\n```\n"
 PERSONA = "（示例环境的模拟回复，不调用真实模型）\n\n`M2-T3` 没过，是**日元舍入**的问题：门禁读回 1099，期望 1100。\n\n`src/invoice/discount.py` 直接截断了小数，改成四舍五入后重跑这个任务即可，其他币种不受影响。"
 def http(*, messages, tools=(), on_delta=None, cancel_token=None, **k):
     if len(messages) == 2 and "只使用给出的事实" in str(messages[0].content) or "using only the facts given" in str(messages[0].content):
@@ -287,6 +287,17 @@ def seed_usage(path):
             rows.append({"time": (now - timedelta(days=days * i / calls)).isoformat(), "channel": "api" if cost else "cli", "provider": provider, "model": model,
                          "tokens": {"prompt_tokens": prompt + i * 131, "completion_tokens": output + i * 17}, "reported_cost_usd": cost, "stopped": False, "workspace": "ab"[i % 2]})
     path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+def seed_pricing(path):
+    """模型单价的示例缓存：5,214 个型号，名字照公开价目表的写法拼出，价格按规则算。"""
+    hosts = ("", "azure/", "bedrock/", "vertex_ai/", "openrouter/", "together_ai/", "fireworks_ai/", "groq/", "deepinfra/", "replicate/", "databricks/")
+    families = ("claude-opus", "claude-sonnet", "claude-haiku", "gpt", "gpt-mini", "gemini-pro", "gemini-flash", "deepseek-chat", "qwen-coder", "glm", "kimi", "llama", "mistral-large", "command-r", "grok")
+    models = {}
+    for index in range(5214):
+        family, host, revision = index % 15, index // 15 % 11, index // 165
+        rate = round((0.1 + (family * 7 + host * 3) % 23 * 0.35) * (1 + revision * 0.02), 2)
+        models[f"{hosts[host]}{families[family]}-{1 + revision % 6}.{revision % 5}-20{24 + revision % 3}{1 + revision % 12:02d}15"] = {
+            "input_per_1m": rate, "cached_input_per_1m": round(rate / 10, 2), "output_per_1m": round(rate * 5, 2)}
+    path.write_text(json.dumps({"fetched_at": time.time() - 3600, "source_url": "", "models": models}), encoding="utf-8")
 scan = {"drivers": [entry(d) for d in drivers], "http_api_keys_present": [], "scanned_at": time.time()}
 settings = local / "assistant_config.json"
 ids = {}
@@ -296,7 +307,7 @@ elif scene == "fresh":
     ws = run_dir / "my new project"; ws.mkdir(parents=True)
 else:
     ws = run_dir / "invoice-studio"; ids = seed(ws); assistant_config.save(fixture_config("tools"), settings)
-    (run_dir / "second-project").mkdir(); seed_usage(local / "assistant_usage.jsonl")
+    (run_dir / "second-project").mkdir(); seed_usage(local / "assistant_usage.jsonl"); seed_pricing(local / "pricing_cache.json")
 from vibebaton import web_server
 class Handler(web_server._CanvasRequestHandler):
     """只给审核页用：允许被本机的审核页嵌入。产品本身禁止嵌入。"""

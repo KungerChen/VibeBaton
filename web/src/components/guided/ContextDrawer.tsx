@@ -26,6 +26,7 @@ import { Chevron } from '../ui/Chevron';
 import { InspectorPanel } from '../ui/InspectorPanel';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { RollingNumber } from '../ui/RollingNumber';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { FailureRecoverySection, type RepairFailureSummary } from './FailureRecoverySection';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
@@ -757,7 +758,7 @@ export function RunOverviewPanel({
           </span>
           <span data-field="elapsed">{inspector.totalElapsed(formatDurationSec(elapsed, locale, isActive))}</span>
         </p>
-        <p data-field="tasks-done">{copy.overview.tasksDone(done, snapshot.tasks.length)}</p>
+        <p data-field="tasks-done"><RollingNumber>{copy.overview.tasksDone(done, snapshot.tasks.length)}</RollingNumber></p>
         {snapshot.tasks.length > 0 ? (
           <div className="relay-track" aria-hidden="true">
             {snapshot.tasks.map((task, index) => <span key={text(task.id) || index} data-state={mapRunStatusToExecutionState(task.status)} />)}
@@ -765,7 +766,7 @@ export function RunOverviewPanel({
         ) : null}
         <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p data-field="cost">
-          {[inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale)), coverage].filter(Boolean).join(' · ')}
+          <RollingNumber>{inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale))}</RollingNumber>{coverage && ` · ${coverage}`}
         </p>
         {limitRows.length > 0 ? (
           <ul data-field="limit-usage" className="context-drawer__rows">

@@ -140,9 +140,3 @@
     transform: rotate(360deg);
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .readiness-capsule[data-state='checking'] .readiness-capsule__icon {
-    animation: none;
-  }
-}

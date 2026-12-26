@@ -1,8 +1,9 @@
-import { useId, useState } from 'react';
+import { lazy, Suspense, useId, useState, type ComponentType } from 'react';
 import type { ReviewSeparationPolicy, ReviewSeparationPreview } from '../../api/client';
 import { type Locale, MESSAGES } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import type { LaunchPolicySummary } from '../../lib/launchPolicy';
+import type { OrderListProps } from '../ui/OrderList';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import {
@@ -27,7 +28,12 @@ export interface LaunchPolicySlotProps {
   onConverge?: () => void;
   convergeDisabledReason?: string | null;
   preview?: ReviewSeparationPreview | null;
+  /** 该角色的备用顺序怎么保存，不能调整时返回 false。 */
+  reorder?: (role: string) => Pick<OrderListProps, 'onChange' | 'onToast' | 'onStale'> | false;
 }
+
+const OrderList = lazy<ComponentType<OrderListProps>>(() => import('../ui/OrderList')
+  .catch(() => ({ default: ({ children }) => children })));
 
 function readDismissedKey(): string | null {
   try {
@@ -60,6 +66,7 @@ export function LaunchPolicySlot({
   onConverge,
   convergeDisabledReason,
   preview,
+  reorder,
 }: LaunchPolicySlotProps) {
   const copy = MESSAGES[locale].guided.m3.launchPolicy;
   const reviewCopy = MESSAGES[locale].launch.reviewSeparation;
@@ -199,20 +206,29 @@ export function LaunchPolicySlot({
         <h4 className="launch-policy__subheading">{copy.fallbackTitle}</h4>
         {summary.roles.length > 0 ? (
           <ul className="launch-policy__role-list" role="list">
-            {summary.roles.map((entry) => (
-              <li className="launch-policy__role" key={entry.role} data-launch-policy-role={entry.role}>
-                <span className="launch-policy__role-name">{translateRole(entry.role, locale)}</span>
-                <span className="launch-policy__chain">
-                  {entry.primary ? <span className="launch-policy__primary">{entry.primary}</span> : null}
-                  {entry.fallback.map((target, index) => (
-                    <span className="launch-policy__fallback" key={`${target}-${index}`}>
-                      <span className="launch-policy__arrow" aria-hidden="true"> → </span>
-                      {target}
-                    </span>
-                  ))}
+            {summary.roles.map((entry) => {
+              const fallback = entry.fallback.map((target, index) => (
+                <span className="launch-policy__fallback" key={`${target}-${index}`}>
+                  <span className="launch-policy__arrow" aria-hidden="true"> → </span>
+                  {target}
                 </span>
-              </li>
-            ))}
+              ));
+              const order = fallback.length > 1 && typeof PointerEvent !== 'undefined' && reorder?.(entry.role);
+              return (
+                <li className="launch-policy__role" key={entry.role} data-launch-policy-role={entry.role}>
+                  <span className="launch-policy__role-name">{translateRole(entry.role, locale)}</span>
+                  <div className="launch-policy__chain">
+                    {entry.primary ? <span className="launch-policy__primary">{entry.primary}</span> : null}
+                    {order ? (
+                      <Suspense fallback={fallback}>
+                        <OrderList {...order} label={`${translateRole(entry.role, locale)} ${copy.fallbackTitle}`}
+                          items={entry.fallback}>{fallback}</OrderList>
+                      </Suspense>
+                    ) : fallback}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <p className="launch-policy__empty">{copy.empty}</p>

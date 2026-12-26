@@ -276,7 +276,7 @@ export function detectTransferInput(text: string, locale: Locale = 'en'): Transf
             edges: recipe.graph.edges.map(canonicalizeEdge),
           },
         }
-      : { kind: 'invalid', errors: [recipe.error] };
+      : { kind: 'invalid', errors: [recipe.broken ? copy.brokenLink : recipe.error] };
   }
 
   let parsed: unknown;

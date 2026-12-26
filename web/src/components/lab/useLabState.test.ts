@@ -6,6 +6,7 @@ import { simulateGraph, validateGraph } from '../../engine/localSimulator';
 import { buildShareUrl } from '../../engine/shareUrl';
 import { createRunStore } from '../../state/runStore';
 import { mount, unmountAll } from '../../testSupport/reactDom';
+import { MESSAGES } from '../../i18n/messages';
 import { useLabState } from './useLabState';
 
 function createSpyLabClient() {
@@ -178,7 +179,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       return null;
     }
     await mount(createElement(ProbeMalformed));
-    expect(toastMalformed).toHaveBeenCalledWith(expect.any(String), 'err');
+    expect(toastMalformed).toHaveBeenCalledWith(MESSAGES.en.transfer.importModal.errors.brokenLink, 'err');
   });
 
   test('requests review separation evaluation and stores the top-level response state', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Popover } from '../ui/Popover';
@@ -62,19 +62,6 @@ export function InstallConfirmPopover({
     anchorRef.current = previousElement(node) ?? node;
     setAnchorHost(node);
   }, [open]);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (rootRef.current?.contains(target) || target?.closest?.('.guided-install-confirm__panel')) return;
-      onCancel();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [open, onCancel]);
 
   if (!open) return null;
 

@@ -1,7 +1,7 @@
 """UI 审核页：左边逐条清单，右边是真实的 Studio（目前的项目与优化后的分支各一套真实后端）。
 
 用法（在本目录）：python review.py            打开 http://127.0.0.1:7880
-首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 ../VibeBaton-small-defects-run/ 里，不碰真实项目。
+首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 D:/Projects/VibeBaton-ui-libraries-run/ 里，不碰真实项目。
 """
 import argparse, io, json, os, shutil, subprocess, sys, tarfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,8 +9,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NEW_ROOT = HERE.parents[1]
-RUN = NEW_ROOT.parent / "VibeBaton-small-defects-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
-BASE = "db786cd3"  # 目前的项目：2026-12-23 的 main
+RUN = Path("D:/Projects/VibeBaton-ui-libraries-run")  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
+BASE = "1464fe07"  # 目前的项目：v1.4.1
 OLD_ROOT = RUN / f"src-{BASE}"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready", "paused"]
 FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css"), "/marks.js": ("marks.js", "text/javascript"), "/all": ("shell.html", "text/html")}

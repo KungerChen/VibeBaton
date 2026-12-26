@@ -4,9 +4,16 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { ReviewSeparationPreview } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LaunchPolicySummary } from '../../lib/launchPolicy';
-import { collectElements, mount, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
+import type { OrderListProps } from '../ui/OrderList';
 import { policyLabel, REVIEW_SEPARATION_DISMISSED_KEY } from './reviewSeparation';
 import { LaunchPolicySlot, type LaunchPolicySlotProps } from './LaunchPolicySlot';
+
+// 拖动库需要真实页面，这里只看交给它的内容。
+vi.mock('../ui/OrderList', async () => {
+  const { createElement } = await import('react');
+  return { default: ({ children: _static, ...props }: OrderListProps) => createElement('ol', { 'data-order': props }, props.items.join(' > ')) };
+});
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -321,6 +328,56 @@ describe('LaunchPolicySlot', () => {
       reviewSeparation: 'default',
       preview: { ...PREVIEW, active: false, conflicts: [] },
     }))).toContain(copy.inactive);
+  });
+
+  describe('reordering fallbacks', () => {
+    const summary: LaunchPolicySummary = {
+      ...SUMMARY,
+      roles: [
+        SUMMARY.roles[0],
+        { role: 'bulk_worker', primary: 'dsh_opencode:flash', fallback: ['codex_sub:sol'] },
+        { role: '1 · UX & Copy', primary: 'claude_sub:fable', fallback: ['codex_sub:sol', 'claude_sub:opus'] },
+      ],
+    };
+    const order = { onChange: vi.fn(), onToast: vi.fn() };
+    const reorder = vi.fn((role: string) => role !== '1 · UX & Copy' && order);
+    const lists = (container: Awaited<ReturnType<typeof mountSlot>>['container']) =>
+      collectElements(container, (el) => el.tagName === 'OL').map((el) => propsOf(el)['data-order'] as OrderListProps);
+    const text = (container: Awaited<ReturnType<typeof mountSlot>>['container']) =>
+      collectElements(container, (el) => el.hasAttribute('data-launch-policy-role')).map((el) => el.textContent);
+    const FIXED = [
+      'L2 Critical Executorcodex_sub:gpt-6.3-astra@medium → claude_sub:opus@high → openai_http:gpt-6.3-astra@medium',
+      'L3 Bulk Workerdsh_opencode:flash → codex_sub:sol',
+      '1 · UX & Copyclaude_sub:fable → codex_sub:sol → claude_sub:opus',
+    ];
+
+    test('makes a list only of two or more fallbacks of a role that can be saved', async () => {
+      vi.stubGlobal('PointerEvent', class {});
+      const { container } = await mountSlot({ summary, reorder });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(lists(container)).toHaveLength(1);
+      });
+      expect(lists(container)).toEqual([{
+        ...order, items: SUMMARY.roles[0].fallback, label: 'L2 Critical Executor Channel fallback order',
+      }]);
+      expect(text(container)).toEqual([
+        'L2 Critical Executorcodex_sub:gpt-6.3-astra@mediumclaude_sub:opus@high > openai_http:gpt-6.3-astra@medium', FIXED[1], FIXED[2],
+      ]);
+      // 只有 1 个备用的角色连问都不问。
+      expect(reorder.mock.calls.map(([role]) => role)).not.toContain('bulk_worker');
+    });
+
+    test.each([
+      ['the page cannot save an order', true, undefined],
+      ['every role is refused', true, () => false as const],
+      ['the browser has no pointer events', false, reorder],
+    ])('stays the read-only text when %s', async (_reason, pointer, save) => {
+      if (pointer) vi.stubGlobal('PointerEvent', class {});
+      const { container } = await mountSlot({ summary, reorder: save });
+      expect(lists(container)).toEqual([]);
+      expect(text(container)).toEqual(FIXED);
+    });
   });
 
   test('uses tokenized type sizes and no decorative effects in its stylesheet', () => {

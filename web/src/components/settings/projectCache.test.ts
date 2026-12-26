@@ -82,10 +82,11 @@ function setup() {
     lineups.mockImplementation(() => new Promise(() => {}));
     prices.mockImplementation(() => new Promise(() => {}));
   };
-  // Saved lineups and model pricing live on the roles page; pricing opens as a dialog there.
-  const openPricing = () => act(async () => {
-    (propsOf(find((element) => 'data-open-pricing' in element.attributes)).onClick as () => void)();
-  });
+  // Saved lineups and model pricing live on the roles page; pricing opens as a dialog there, loaded on first use.
+  const openPricing = async () => {
+    await act(async () => (propsOf(find((element) => 'data-open-pricing' in element.attributes)).onClick as () => void)());
+    await act(async () => { await vi.dynamicImportSettled(); });
+  };
   return { client, config, catalogs, lineups, prices, container, find, render, refreshPending, openPricing };
 }
 
@@ -133,7 +134,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
   await render('workflow');
 
-  const trigger = (element: TestElement, handler: string, event?: unknown) => act(async () => {
+  const trigger = (element: TestElement, handler: string, event: unknown = {}) => act(async () => {
     (propsOf(element)[handler] as (event?: unknown) => void)(event);
   });
   const button = (label: string) => find((element) => element.tagName === 'BUTTON' && element.textContent === label);
@@ -275,7 +276,7 @@ test('revalidating a cached form in another workspace drops the old project edit
   expect(propsOf(effort()).value).toBe('');
 });
 
-test('the first pricing paint bounds price rows while pagination and search reach the entire catalog', async () => {
+test('the first pricing paint bounds price rows while scrolling and search reach the entire catalog', async () => {
   const { container, find, prices, render, openPricing } = setup();
   const models = Array.from({ length: 200 }, (_, index) => ({
     ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
@@ -287,10 +288,11 @@ test('the first pricing paint bounds price rows while pagination and search reac
   const rows = () => collectElements(container, (element) => element.tagName === 'TH' && element.attributes.scope === 'row');
   expect(rows().length).toBeGreaterThan(0);
   expect(rows().length).toBeLessThanOrEqual(50);
-  const initialRow = rows()[0].textContent;
-  const nextPage = find((element) => element.attributes['data-pricing-page-step'] === 'next');
-  await act(async () => (propsOf(nextPage).onClick as () => void)());
-  expect(rows()[0].textContent).not.toBe(initialRow);
+  const table = find((element) => element.tagName === 'TABLE' && element.className === 'pricing-modal__table');
+  expect(table.getAttribute('aria-rowcount')).toBe('201');
+  const view = Object.assign(table.parentNode as TestElement, { scrollTop: 200 * 41 });
+  await act(async () => (propsOf(view).onScroll as (event: object) => void)({ currentTarget: view }));
+  expect(rows().at(-1)!.textContent).toBe('fixture-model-199');
 
   const search = find((element) => propsOf(element).type === 'search' && !element.hasAttribute('data-settings-search'));
   await act(async () => {

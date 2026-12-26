@@ -1,5 +1,6 @@
 """Checks shared by the desktop launcher and its newly started Studio process."""
 
+import ctypes
 import hashlib
 import json
 import os
@@ -11,6 +12,14 @@ from .studio_build import _digest, needs_web_build
 
 LAUNCH_ENV = "_VIBEBATON_STUDIO_STARTUP"
 LAUNCH_HEADER = "X-VibeBaton-Startup"
+
+
+def system_animates() -> bool:
+    """Whether Windows shows animations. A browser that it starts at sign-in can read this too early, and then reports
+    the opposite to every page until it is closed."""
+    shown = ctypes.c_int()
+    return os.name == "nt" and bool(
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(shown), 0) and shown.value)  # SPI_GETCLIENTAREAANIMATION
 
 
 def _require(condition, step: str) -> None:

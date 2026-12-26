@@ -55,3 +55,141 @@
   line-height: 1.55;
   color: var(--foreground);
 }
+
+/* 一次一张。放不下时只在卡片里滚动，翻页按钮和底部一行留在屏幕里。窗口实在太矮时整个弹窗滚动。 */
+.modal__panel:has(.tutorial-pager) {
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-start:has(.tutorial-pager) {
+  min-height: 22rem;
+}
+
+/* 窗口够宽时弹窗用满高度。窄窗口里再加高，右下角的助手按钮会压住「开始使用」。 */
+@media (min-width: 66rem) {
+  .modal__panel:has(.tutorial-pager) {
+    max-height: 100%;
+  }
+}
+
+/* 小窗口里页签上方的副标题和导览横幅让位给卡片，切到另外两页仍会显示。 */
+@media (max-width: 40rem), (max-height: 48rem) {
+  .quick-start:has(.tutorial-pager) > :has(~ [role='tablist']) {
+    display: none;
+  }
+}
+
+.tutorial-pager {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tutorial-pager__view {
+  display: flex;
+  overflow: hidden;
+  cursor: grab;
+}
+
+.tutorial-pager__view:active {
+  cursor: grabbing;
+}
+
+.tutorial-pager__track {
+  display: flex;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+/* 三张等高，翻到内容少的一张时按钮不会上下跳。横向的手势交给翻页，纵向仍是滚动。 */
+.tutorial-pager .quick-start__tutorial-card {
+  flex: 0 0 100%;
+  /* 循环时最后一张和第一张之间也要有间隔，用 gap 就没有。 */
+  margin-inline-end: 0.75rem;
+  align-content: start;
+  overflow-y: auto;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+}
+
+.tutorial-pager .quick-start__tutorial-card:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* 文字只占自己的宽度，右边的空白仍可拖动。 */
+.tutorial-pager .quick-start__tutorial-card :is(h3, p, ul, figcaption) {
+  justify-self: start;
+  cursor: text;
+  user-select: text;
+}
+
+.tutorial-pager__nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+}
+
+.tutorial-pager__play {
+  position: absolute;
+  inset-inline-end: 0;
+}
+
+.tutorial-pager__dot {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.tutorial-pager__dot::before {
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  content: '';
+}
+
+.tutorial-pager__dot:hover::before {
+  border-color: var(--muted-foreground);
+}
+
+.tutorial-pager__dot[aria-current]::before {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+/* 自动翻页时当前的圆点拉长，显示还要停多久，一张大约要读 30 秒。鼠标在卡片上、键盘焦点在里面时停住，移开后接着走。 */
+.tutorial-pager[data-auto] .tutorial-pager__dot[aria-current] {
+  width: 2.5rem;
+}
+
+.tutorial-pager[data-auto] .tutorial-pager__dot[aria-current]::before {
+  width: 1.75rem;
+  background: linear-gradient(var(--primary), var(--primary)) no-repeat;
+  animation: tutorial-dwell 30s linear both;
+}
+
+/* 不能比上面那条的优先级低，animation 简写会把播放状态设回去。 */
+.tutorial-pager[data-auto][data-held] .tutorial-pager__dot[aria-current]::before,
+.tutorial-pager[data-auto]:has(:focus-visible:not(.tutorial-pager__play)) .tutorial-pager__dot[aria-current]::before {
+  animation-play-state: paused;
+}
+
+@keyframes tutorial-dwell {
+  from { background-size: 0 100%; }
+  to { background-size: 100% 100%; }
+}
+
+.tutorial-pager__dot:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}

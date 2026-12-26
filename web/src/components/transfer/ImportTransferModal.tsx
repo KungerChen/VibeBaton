@@ -1,6 +1,6 @@
 import './TransferModals.css';
-import { TriangleAlert, Upload } from 'lucide-react';
-import { useId, useMemo, useRef, useState } from 'react';
+import { Ban, TriangleAlert, Upload } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { detectTransferInput, MAX_TRANSFER_INPUT_BYTES } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
 import type { BatonCaseBundle, WorkflowGraph } from '../../types/graph';
@@ -18,6 +18,10 @@ export interface ImportTransferModalProps {
   canvasDirty: boolean;
 }
 
+/** Until the drop only the MIME type is readable, so just the files that can never be JSON are refused early. */
+const MEDIA_TYPE = /^(image|audio|video)\//;
+const carriesFiles = (data: DataTransfer) => data.types.includes('Files');
+
 export function ImportTransferModal({ open, ...props }: ImportTransferModalProps) {
   return open ? <ImportTransferDialog {...props} /> : null;
 }
@@ -30,18 +34,44 @@ function ImportTransferDialog({
 }: Omit<ImportTransferModalProps, 'open'>) {
   const { locale, messages } = useI18n();
   const copy = messages.transfer.importModal;
+  const jsonOnly = locale === 'zh' ? '仅支持 JSON 文件' : 'JSON files only';
   const fileInput = useRef<HTMLInputElement>(null);
   const latestInput = useRef(0);
+  const entered = useRef<EventTarget>(null);
   const pasteId = useId();
+  const [drag, setDrag] = useState<'over' | 'reject'>();
+  const [skipped, setSkipped] = useState(0);
   const [pasteText, setPasteText] = useState('');
   const [result, setResult] = useState<ReturnType<typeof detectTransferInput> | null>(null);
   const preview = useMemo(() => buildImportPreview(result, locale, canvasDirty), [result, locale, canvasDirty]);
   const isCase = preview.typeBadge === 'case';
 
-  async function readFile(file: File | undefined) {
+  // Without this the browser opens a file that lands beside the dialog body.
+  useEffect(() => {
+    function block(event: DragEvent) {
+      const { dataTransfer } = event;
+      if (event.defaultPrevented || !dataTransfer || !carriesFiles(dataTransfer)) return;
+      event.preventDefault();
+      dataTransfer.dropEffect = 'none';
+    }
+    document.addEventListener('dragover', block);
+    document.addEventListener('drop', block);
+    return () => {
+      document.removeEventListener('dragover', block);
+      document.removeEventListener('drop', block);
+    };
+  }, []);
+
+  async function readFirst(files: File[]) {
+    const [file] = files;
     if (!file) return;
     const inputId = ++latestInput.current;
     setPasteText('');
+    setSkipped(files.length - 1);
+    if (MEDIA_TYPE.test(file.type)) {
+      setResult({ kind: 'invalid', errors: [jsonOnly] });
+      return;
+    }
     if (file.size > MAX_TRANSFER_INPUT_BYTES) {
       setResult({
         kind: 'invalid',
@@ -60,6 +90,7 @@ function ImportTransferDialog({
 
   function updatePaste(text: string) {
     latestInput.current += 1;
+    setSkipped(0);
     if (text.length > MAX_TRANSFER_INPUT_BYTES) {
       setPasteText(text.slice(0, MAX_TRANSFER_INPUT_BYTES));
       setResult({
@@ -81,7 +112,28 @@ function ImportTransferDialog({
 
   return (
     <Modal open title={copy.title} onClose={onClose}>
-      <div className="transfer-import-body" data-confirm-open="true">
+      <div
+        className="transfer-import-body"
+        data-confirm-open="true"
+        onDragEnter={(event) => { entered.current = event.target; }}
+        onDragOver={(event) => {
+          if (!carriesFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          const file = Array.from(event.dataTransfer.items).find((item) => item.kind === 'file');
+          setDrag(file && MEDIA_TYPE.test(file.type) ? 'reject' : 'over');
+        }}
+        onDragLeave={(event) => {
+          // Moving between children enters the next one before leaving the last.
+          if (event.target === entered.current) setDrag(undefined);
+        }}
+        onDrop={(event) => {
+          if (!carriesFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          setDrag(undefined);
+          void readFirst(Array.from(event.dataTransfer.files));
+        }}
+      >
         <input
           ref={fileInput}
           type="file"
@@ -89,25 +141,18 @@ function ImportTransferDialog({
           hidden
           onChange={(event) => {
             const input = event.currentTarget;
-            const file = input.files?.[0];
+            const files = Array.from(input.files ?? []);
             input.value = '';
-            void readFile(file);
+            void readFirst(files);
           }}
         />
         <Button
           className="transfer-import-drop"
+          data-drag={drag}
           onClick={() => fileInput.current?.click()}
-          onDragOver={(event) => {
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'copy';
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            void readFile(event.dataTransfer.files[0]);
-          }}
         >
-          <Upload size={18} aria-hidden="true" />
-          {copy.dropHint}
+          {drag === 'reject' ? <Ban size={18} aria-hidden="true" /> : <Upload size={18} aria-hidden="true" />}
+          {drag === 'reject' ? jsonOnly : copy.dropHint}
         </Button>
 
         <div>
@@ -153,17 +198,23 @@ function ImportTransferDialog({
                       )}
                     </dl>
                   </>
-                ) : (
-                  <p className="transfer-import-error">{copy.invalid}</p>
-                )}
-                {preview.validationErrors.length > 0 && (
+                ) : preview.validationErrors.length > 0 ? (
                   <ul className="transfer-import-errors">
                     {preview.validationErrors.map((error, index) => <li key={`${index}-${error}`}>{error}</li>)}
                   </ul>
+                ) : (
+                  <p className="transfer-import-error">{copy.invalid}</p>
                 )}
-                {preview.warnings.length > 0 && (
+                {preview.warnings.length + skipped > 0 && (
                   <ul className="transfer-import-warnings">
                     {preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                    {skipped > 0 && (
+                      <li>
+                        {locale === 'zh'
+                          ? `一次只导入一个文件，其余 ${skipped} 个未读取`
+                          : `Only one file is imported at a time. Files not read: ${skipped}`}
+                      </li>
+                    )}
                   </ul>
                 )}
               </div>

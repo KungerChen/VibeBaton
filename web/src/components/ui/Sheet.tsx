@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
-import { handleOverlayEscape, reconcileDialogClose, useOverlay } from '../../lib/overlay';
+import { clickedBackdrop, handleOverlayEscape, reconcileDialogClose, useOverlay } from '../../lib/overlay';
 import { TermHostProvider } from '../term/TermHost';
 import type { SheetProps } from '../types';
 import { Button } from './button';
@@ -35,7 +35,7 @@ export function Sheet({ open, onClose, triggerRef, title, nested = false, childr
       <dialog ref={dialogRef} className="sheet" data-term-host="true" aria-labelledby={titleId}
         hidden={!open} inert={!open} onKeyDown={handleOverlayEscape}
         onClick={event => {
-          if (event.target === event.currentTarget) onClose();
+          if (clickedBackdrop(event)) onClose();
         }}>
         <div className="sheet__panel">
           <div className="sheet__header">

@@ -114,10 +114,3 @@
     transform: none;
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .guided-tour__backdrop,
-  .guided-tour__popover {
-    animation: none;
-  }
-}

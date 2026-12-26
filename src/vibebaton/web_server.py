@@ -2484,10 +2484,13 @@ def _set_toml_table_literals(
     return "\n".join(lines)
 
 
+def _toml_literal(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
 def _set_toml_table_keys(text: str, table: str | tuple[str, ...], updates: dict[str, Any], *, create: bool = False) -> str:
     """Replace scalar values or arrays in a TOML table while retaining its formatting."""
-    literals = {key: None if value is None else json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
-                for key, value in updates.items()}
+    literals = {key: None if value is None else _toml_literal(value) for key, value in updates.items()}
     return _set_toml_table_literals(text, table, literals, create=create)
 
 
@@ -2597,12 +2600,21 @@ def _role_fallback_literals(text: str) -> dict[str, str]:
     return arrays
 
 
-def _edit_fallback_literal(literal: str, replacements: dict[int, str]) -> str:
-    """Index only top-level array entries. The caller verifies the entire parsed result."""
-    index = depth = 0
-    edits = []
+# The rest of a line after an entry: its comma and, captured, its comment.
+_FALLBACK_NOTE = re.compile(r"(?:[ \t]*,)?([ \t]*(?:#[^\r\n]*)?)(?=\r?\n)")
+
+
+def _splice(text: str, edits: Iterable[tuple[int, int, str]]) -> str:
+    for start, end, value in sorted(edits, reverse=True):
+        text = text[:start] + value + text[end:]
+    return text
+
+
+def _edit_fallback_literal(literal: str, edit: Callable[[dict[int, list[str]]], dict[int, list[str]]]) -> str:
+    """Let ``edit`` replace top-level array entries by index. The caller verifies the entire parsed result."""
+    index = depth = offset = 0
+    spans = {}
     tokens = re.compile(_TOML_LINE_TOKEN.pattern + r"|[{},]")
-    offset = 0
     while token := tokens.search(literal, offset):
         value = token[0]
         offset = token.end()
@@ -2612,31 +2624,67 @@ def _edit_fallback_literal(literal: str, replacements: dict[int, str]) -> str:
                 break
             continue
         if token["multiline"]:
-            closing = _toml_multiline_end(literal, offset, value)
-            if closing is None:
-                raise ValueError("Unclosed fallback string")
-            offset = closing
-        if value == "{" and depth == 1:
-            table_end = _toml_inline_table_end(literal, token.start())
-            if table_end is not None:
-                if index in replacements:
-                    fields = _toml_inline_table_fields(literal[token.start():table_end])
-                    if ("model",) in fields:
-                        val_start, val_end = fields[("model",)]
-                        edits.append((token.start() + val_start, token.start() + val_end, json.dumps(replacements[index])))
-                offset = table_end
-                continue
-        if value in "[{":
+            offset = _toml_multiline_end(literal, offset, value)
+        elif value == "{" and depth == 1:
+            offset = _toml_inline_table_end(literal, token.start())
+        if offset is None:
+            raise ValueError("Unclosed fallback entry")
+        if depth == 1 and value[0] in "{\"'":
+            spans[index] = token.start(), offset
+        elif value in "[{":
             depth += 1
         elif value in "]}":
             depth -= 1
         elif value == "," and depth == 1:
             index += 1
-        elif index in replacements and value[0] in "\"'" and depth == 1:
-            edits.append((token.start(), offset, json.dumps(replacements[index])))
-    for start, end, value in reversed(edits):
-        literal = literal[:start] + value + literal[end:]
-    return literal
+    # A comment at the end of a line belongs to its entry. It can move along only if no entry shares a line.
+    notes = {i: _FALLBACK_NOTE.match(literal, end) for i, (_, end) in spans.items()}
+    parts = {i: [span, notes[i].span(1)] if all(notes.values()) else [span] for i, span in spans.items()}
+    changed = edit({i: [literal[start:end] for start, end in part] for i, part in parts.items()})
+    return _splice(literal, ((*span, text) for i, texts in changed.items() for span, text in zip(parts[i], texts)))
+
+
+def _edit_fallback_entry(entry: str, target: Mapping[str, str]) -> str:
+    """Point one entry at another target, keeping its other fields and the way it is written."""
+    if not entry.startswith("{"):
+        return _toml_literal(target["model"])
+    fields = _toml_inline_table_fields(entry)
+    return _splice(entry, ((*fields[key,], _toml_literal(value)) for key, value in target.items() if (key,) in fields))
+
+
+_ROLE_CHANGED = {"code": "ROLE_CHANGED",
+                 "error": "The models of this role in baton.toml have changed. Check them and try again."}
+
+
+def _reorder_role_targets(
+    text: str, data: dict[str, Any], role: str, body: Mapping[str, Any], updates: Mapping[str, str],
+) -> str:
+    """Rearrange the primary and fallback targets the file has now. Nothing can be added or dropped."""
+    table = data["roles"][role]
+    entries = table.get("fallback", [])
+    old = {key: table[key] for key in ("provider", "model")}
+    known = {None: old, **{i: {key: entry[key] for key in old} for i, entry in enumerate(entries)
+                           if isinstance(entry, dict) and entry.keys() >= old.keys()}}
+    slots, taken = list(known)[1:], []
+    for target in ({key: body.get(key, old[key]) for key in old}, *body["fallback"]):
+        taken += [i for i, item in known.items() if item == target][:1]
+        known = {i: item for i, item in known.items() if i not in taken}
+    if known or len(taken) != 1 + len(body["fallback"]):
+        raise _TomlEditFailure(409, _ROLE_CHANGED)
+    promoted, *taken = taken
+    literals = {key: _toml_literal(value) for key, value in updates.items()}
+    table.update(updates)
+    if taken != slots:
+        # The old primary takes over the entry of the fallback that replaced it. The model of a fallback reaches the CLI
+        # as it is written, so the provider in front of it has to go.
+        old["model"] = old["model"].removeprefix(f"{old['provider']}:")
+        table["fallback"] = list(entries)
+        for slot, i in zip(slots, taken):
+            table["fallback"][slot] = {**entries[promoted], **old} if i is None else entries[i]
+        literals["fallback"] = _edit_fallback_literal(_role_fallback_literals(text)[role], lambda texts: {
+            slot: [_edit_fallback_entry(texts[promoted][0], old), *texts[promoted][1:]] if i is None else texts[i]
+            for slot, i in zip(slots, taken)})
+    return _set_toml_table_literals(text, ("roles", role), literals)
 
 
 def _upgrade_fingerprints(payload: Mapping[str, Any]) -> list[str]:
@@ -2702,7 +2750,8 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
                             entries[index]["model"] = target
                         fallbacks.setdefault(name, {})[index] = target
                 for name, replacements in fallbacks.items():
-                    literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], replacements)
+                    literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], lambda texts: {
+                        i: [_edit_fallback_entry(texts[i][0], {"model": target})] for i, target in replacements.items()})
                 updated = text
                 for name, fields in literals.items():
                     updated = _set_toml_table_literals(updated, ("roles", name), fields)
@@ -3028,12 +3077,13 @@ def _post_config_roles_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
     return _save_defaults(server, "policies", {"require_human_approval_at": gates})
 
 
-def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role: str | None = None) -> _JsonResponse:
+def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role: str | None = None,
+                   edit: Callable[[str, dict[str, Any]], str] | None = None) -> _JsonResponse:
     if server.loader.path.suffix.lower() != ".toml":
         raise _BadRequest(f"Editing {table} requires a TOML configuration")
     try:
         loader, config = _edit_repo_toml_locked(
-            server, ("roles", role) if role is not None else table, fields,
+            server, ("roles", role) if role is not None else table, fields, edit=edit,
             mismatch=f"The edit did not change exactly the requested {table} keys", save_error=f"Cannot save {table}")
         actual = getattr(config, table) if role is None else config.roles[role]
     except _TomlEditFailure as exc:
@@ -3067,9 +3117,16 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
         raise _BadRequest(f"Invalid configuration ({exc})") from exc
     if role not in config.roles:
         return 404, {"error": f"Unknown role {role!r}"}
-    model = body.get("model")
-    if not isinstance(model, str) or not model.strip():
+    # A change made from another primary than the file has now would overwrite the new one.
+    primary = {"provider": config.roles[role].provider, "model": config.roles[role].model}
+    if body.get("expected", primary) != primary:
+        return 409, _ROLE_CHANGED
+    model, order = body.get("model"), body.get("fallback", [])
+    if ("model" in body or "fallback" not in body) and (not isinstance(model, str) or not model.strip()):
         raise _BadRequest("model must be a non-empty string")
+    if not isinstance(order, list) or not all(isinstance(item, dict) and item.keys() == {"provider", "model"}
+                                              and all(isinstance(value, str) for value in item.values()) for item in order):
+        raise _BadRequest("fallback must list the provider and model of every target")
     updates: dict[str, str] = {}
     if "provider" in body:
         provider = body["provider"]
@@ -3082,14 +3139,18 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
     if loader.path.suffix.lower() != ".toml":
         raise _BadRequest("Role editing requires a TOML configuration")
     effective_provider = updates.get("provider", config.roles[role].provider)
-    updates["model"] = model.strip()
-    # A role put back to its default keeps the shipped text: that is how it follows the recommendation again.
-    if f"{effective_provider}:{model.strip()}" not in SHIPPED_ROLE_SPECS.get(role, ()):
+    if model is not None:
+        updates["model"] = model.strip()
+    # A role put back to its default keeps the shipped text: that is how it follows the recommendation again. So does a
+    # target that only changes places.
+    if (model is not None and "fallback" not in body
+            and f"{effective_provider}:{model.strip()}" not in SHIPPED_ROLE_SPECS.get(role, ())):
         catalog = _catalog_models(server) or model_catalog.BUNDLED_MODELS
         updates["model"] = model_catalog.normalize_spec_string(
             model.strip(), catalog, default_provider=effective_provider,
         )["spec"]
-    return _save_defaults(server, "roles", updates, role=role)
+    return _save_defaults(server, "roles", updates, role=role, edit=None if "fallback" not in body else (
+        lambda text, data: _reorder_role_targets(text, data, role, body, updates)))
 
 
 def _put_config_budget_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -> _JsonResponse:
@@ -4316,6 +4377,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             **config,
             "quotas": store.get_all_quotas(),
         }
+        if self._is_loopback_direct():
+            payload["system_animates"] = studio_startup.system_animates()
         if self._remote_auth_required():
             payload["remote_auth"] = {
                 "enabled": self.server.remote_auth.is_enabled(),
@@ -4365,7 +4428,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _send_login_rate_limit(self, exc: web_auth.AuthRateLimitedError) -> None:
         self._send_json(
             429,
-            {"error": str(exc), "code": "AUTH_RATE_LIMITED", "retry_after_sec": exc.retry_after_sec},
+            {"error": str(exc), "code": "AUTH_RATE_LIMITED", "retry_after_sec": exc.retry_after_sec,
+             "code_rejected": exc.code_rejected},
             extra_headers={"Retry-After": str(exc.retry_after_sec)},
         )
 

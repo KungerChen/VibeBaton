@@ -12,6 +12,9 @@ import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
 type Client = ProjectDefaultsProps['client'];
 type QueryUpgrades = NonNullable<Client['queryModelUpgrades']>;
 
+/** What the file has for the role these tests change. */
+const SAVED = { provider: 'codex_sub', model: 'gpt-6.2-sol@max' };
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -290,13 +293,12 @@ describe('ProjectDefaults model upgrade hints', () => {
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
-      { model: 'gpt-6.3-sol@medium' },
+      { expected: SAVED, model: 'gpt-6.3-sol@medium' },
       mounted.config.workspace,
     );
     expect(mounted.onSaved).toHaveBeenCalledOnce();
     expect(mounted.onToast).toHaveBeenCalledWith(
-      MESSAGES.en.toasts.savedRole('critical_executor', 'gpt-6.3-sol@medium'),
-      'ok',
+      MESSAGES.en.settings.layout.saved, 'ok', { detail: 'L2 Critical Executor' },
     );
     expect(mounted.client.updateRolesConfig).not.toHaveBeenCalled();
     for (const spy of Object.values(mounted.untouched)) expect(spy).not.toHaveBeenCalled();
@@ -317,7 +319,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
-      { model: 'gpt-6.2-astra@max' },
+      { expected: SAVED, model: 'gpt-6.2-astra@max' },
       mounted.config.workspace,
     );
   });
@@ -341,7 +343,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
-      { model: 'gpt-6.2-astra@max' },
+      { expected: SAVED, model: 'gpt-6.2-astra@max' },
       mounted.config.workspace,
     );
   });
@@ -354,9 +356,15 @@ describe('ProjectDefaults model upgrade hints', () => {
       .mockReturnValueOnce(second.promise);
     const mounted = await mountProjectDefaults({ queryModelUpgrades: query });
     expect(query).toHaveBeenCalledTimes(1);
+    await act(async () => { first.resolve({ upgrades: upgradeFixtures(), refreshing: false }); await first.promise; });
+    // Below the fields and the order, which it would move when it comes and goes.
+    const row = mounted.row('bulk_worker');
+    expect(row.childNodes.at(-1) === mounted.upgradeButton('bulk_worker')).toBe(true);
     await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     await mounted.submit('critical_executor');
     expect(query).toHaveBeenCalledTimes(2);
+    // The other roles keep their hints while this is asked again.
+    expect(mounted.upgradeButton('bulk_worker')).toBeDefined();
     expect(query.mock.calls[1][0].lineup.model_overrides.critical_executor).toBe('codex_sub:gpt-6.2-astra@max');
     expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
 
@@ -391,7 +399,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
-      { model: 'gpt-6.2-astra@max' },
+      { expected: SAVED, model: 'gpt-6.2-astra@max' },
       mounted.config.workspace,
     );
   });

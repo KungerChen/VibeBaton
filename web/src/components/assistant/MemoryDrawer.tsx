@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { Locale } from '../../i18n/messages';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useChildOverlay, handleOverlayEscape } from '../../lib/overlay';
+import { clickedBackdrop, useChildOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { Button } from '../ui/button';
 import { ExportBar, type ExportBarProps } from './ExportBar';
 import { LogsTab, type LogsTabClient } from './LogsTab';
@@ -88,7 +88,7 @@ export function MemoryDrawer({ open, onClose, locale, workspace, client }: Memor
       aria-modal="true"
       onKeyDown={handleOverlayEscape}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (clickedBackdrop(event)) onClose();
       }}
     >
       <div className="assistant-memory-drawer__panel">

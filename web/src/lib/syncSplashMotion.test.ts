@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { MOTION_STORAGE_KEY } from './motion';
-import { readCurrentMotion, startSplashMotionSync } from './syncSplashMotion';
+import { startSplashMotionSync } from './syncSplashMotion';
 
 function setupEnv(hostname = '127.0.0.1') {
   const dataset: Record<string, string> = {};
@@ -64,15 +64,6 @@ describe('syncSplashMotion', () => {
     vi.unstubAllGlobals();
   });
 
-  test('reads dataset.motion then localStorage fallback', () => {
-    const env = setupEnv();
-    expect(readCurrentMotion()).toBe('system');
-    env.storage.set(MOTION_STORAGE_KEY, 'reduced');
-    expect(readCurrentMotion()).toBe('reduced');
-    env.dataset.motion = 'full';
-    expect(readCurrentMotion()).toBe('full');
-  });
-
   test('syncs initial value, deduplicates, reacts to data-motion mutation and storage events, and cleans up', () => {
     const env = setupEnv('localhost');
     env.dataset.motion = 'system';
@@ -90,12 +81,13 @@ describe('syncSplashMotion', () => {
       body: JSON.stringify({ motion_preference: 'system' }),
     });
 
-    // Duplicate triggers do not re-send.
+    // The page follows Windows and shows animations. What was chosen is still the system.
+    env.dataset.motion = 'full';
     env.triggerMutation();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Changing data-motion to reduced sends a PUT.
-    env.dataset.motion = 'reduced';
+    // Another choice sends a PUT.
+    env.storage.set(MOTION_STORAGE_KEY, 'reduced');
     env.triggerMutation();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -109,7 +101,7 @@ describe('syncSplashMotion', () => {
     env.triggerStorage('other.key');
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    env.dataset.motion = 'full';
+    env.storage.set(MOTION_STORAGE_KEY, 'full');
     env.triggerStorage(MOTION_STORAGE_KEY);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -123,7 +115,7 @@ describe('syncSplashMotion', () => {
     stop();
     expect(env.disconnect).toHaveBeenCalledOnce();
     expect(env.storageListeners.size).toBe(0);
-    env.dataset.motion = 'system';
+    env.storage.set(MOTION_STORAGE_KEY, 'system');
     env.triggerMutation();
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });

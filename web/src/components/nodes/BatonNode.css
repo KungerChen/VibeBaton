@@ -194,17 +194,3 @@
   background-color: var(--baton-soft);
   color: color-mix(in srgb, var(--decor-tier) 60%, var(--text-strong));
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .baton-node,
-  .react-flow__handle.baton-node__handle {
-    transition: none;
-  }
-
-  .baton-node--active,
-  .baton-node--retrying,
-  .baton-node__badge--active,
-  .baton-node-timing[data-active='true'] {
-    animation: none;
-  }
-}

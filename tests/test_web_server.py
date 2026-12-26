@@ -301,8 +301,9 @@ class TestWebApi(WebServerTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"status", "mode", "version", "repo", "config_path", "providers", "quotas", "roles"},
+            {"status", "mode", "version", "repo", "config_path", "providers", "quotas", "roles", "system_animates"},
         )
+        self.assertIsInstance(body["system_animates"], bool)
         self.assertEqual((body["status"], body["mode"], body["version"]), ("ok", "local", __version__))
         self.assertEqual(body["repo"], str(self.repo))
         self.assertEqual(body["config_path"], str(self.config_path))

@@ -123,8 +123,9 @@ export const MarkdownView = memo(function MarkdownView({
       copyStyle,
       copyFeedback,
       onCopy: copyCode,
+      streaming,
     }),
-    [locale, breaks, disableLinks, showCopyButton, termLocale, parsed.definitions, copyStyle, copyFeedback, copyCode],
+    [locale, breaks, disableLinks, showCopyButton, termLocale, parsed.definitions, copyStyle, copyFeedback, copyCode, streaming],
   );
 
   return (

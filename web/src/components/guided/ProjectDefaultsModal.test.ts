@@ -187,7 +187,8 @@ describe('ProjectDefaultsModal', () => {
       const form = collectElements(container, (el) => el.tagName === 'FORM' && collectElements(el, (child) => child === planner).length > 0)[0];
       (propsOf(form!).onSubmit as (event: unknown) => void)({ preventDefault() {} });
     });
-    expect(updateRole).toHaveBeenCalledWith('tactical_planner', { model: 'sonnet@medium' }, workspace);
+    expect(updateRole).toHaveBeenCalledWith('tactical_planner',
+      { expected: { provider: 'claude_sub', model: 'sonnet@high' }, model: 'sonnet@medium' }, workspace);
     expect(planner.attributes['aria-expanded']).toBe('true');
   });
 
@@ -204,7 +205,7 @@ describe('ProjectDefaultsModal', () => {
       (propsOf(signOff).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
     });
     await choose();
-    expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err');
+    expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err', expect.objectContaining({ action: expect.anything() }));
     expect(onSaved).not.toHaveBeenCalled();
     expect(propsOf(signOff).checked).toBe(false);
 
@@ -307,13 +308,15 @@ describe('ProjectDefaultsModal', () => {
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnverified);
     await changeControl(select('effort'), 'low');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@low' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@max' }, model: 'gpt-6.2-astra@low' }, workspace);
     await changeControl(select('provider'), 'claude_sub');
     expect(pickerIn(row).textContent).toContain('Claude Fable 5.2');
     expect(select('effort')).toBeUndefined();
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnsupported);
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-astra@low' }, provider: 'claude_sub', model: 'claude-fable-5-2' }, workspace);
   });
 
   test('shows the fast switch only for a model whose tool offers it, and keeps it across effort changes', async () => {
@@ -342,11 +345,13 @@ describe('ProjectDefaultsModal', () => {
     expect(propsOf(fastSwitch())['aria-checked']).toBe(true);
     await changeControl(select('effort'), 'high');
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-sol@high+fast' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@max' }, model: 'gpt-6.2-sol@high+fast' }, workspace);
     await chooseModel(row(), 'gpt-6.2-astra');
     expect(fastSwitch()).toBeUndefined();
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@high' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@high+fast' }, model: 'gpt-6.2-astra@high' }, workspace);
   });
 
   test('offers a bundled model catalog and preserves a typed custom spec and its custom effort', async () => {
@@ -376,6 +381,7 @@ describe('ProjectDefaultsModal', () => {
     expect(propsOf(effort).value).toBe('provider-specific');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('tactical_planner', {
+      expected: { provider: 'claude_sub', model: 'sonnet@high' },
       model: 'local/custom@provider-specific',
     }, workspace);
   });
@@ -431,6 +437,7 @@ describe('ProjectDefaultsModal', () => {
     await changeControl(effort, 'medium');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('critical_executor', {
+      expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@high' },
       model: 'gpt-6.2-sol@medium',
     }, workspace);
     expect(onSaved).toHaveBeenCalled();

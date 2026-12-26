@@ -1,4 +1,4 @@
-import { act, createElement, useEffect, useState, type ComponentProps } from 'react';
+import { act, createElement, useEffect, useState, type ChangeEvent, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { L0ModelOption, RfcCheckHint, RfcFormatResult } from '../../../api/client';
@@ -73,6 +73,62 @@ describe('dropping a file onto the RFC box', () => {
     expect(droppedFileProblem({ name: 'shot.png', type: 'image/png', size: 1200 })).toBe('not_text');
     expect(droppedFileProblem({ name: 'spec.docx', type: '', size: 1200 })).toBe('not_text');
     expect(droppedFileProblem({ name: 'huge.md', type: 'text/markdown', size: MAX_DROPPED_RFC_BYTES + 1 })).toBe('too_large');
+  });
+
+  const COPY = MESSAGES.en.guided.pasteRfc;
+  const image = new File(['png'], 'shot.png', { type: 'image/png' });
+  const plan = new File([ORIGINAL], 'plan.md', { type: 'text/markdown' });
+
+  async function mountBox(readOnly = false) {
+    const onChange = vi.fn();
+    const { container } = await mountStep({ initial: 'Draft', readOnly, onChange });
+    const box = findTextarea(container, 'rfc-step__markdown') as TestElement;
+    async function drag(type: string, ...files: File[]) {
+      const dataTransfer = { files, types: ['Files'], dropEffect: 'copy' };
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer });
+      await act(async () => { box.dispatchEvent(event); });
+      return { prevented: event.defaultPrevented, effect: dataTransfer.dropEffect };
+    }
+    return { box, container, drag, onChange };
+  }
+
+  test('marks the box while a file is over it', async () => {
+    const { box, drag } = await mountBox();
+    expect(await drag('dragover', plan)).toEqual({ prevented: true, effect: 'copy' });
+    expect(box.attributes['data-drag']).toBe('true');
+    await drag('dragleave', plan);
+    expect(box.attributes['data-drag']).toBe('false');
+    await drag('dragover', plan);
+    await drag('drop', plan);
+    expect(box.attributes['data-drag']).toBe('false');
+  });
+
+  test('a read-only box neither takes the file nor lets the browser open it', async () => {
+    const { box, drag, onChange } = await mountBox(true);
+    expect(await drag('dragover', plan)).toEqual({ prevented: true, effect: 'none' });
+    expect(box.attributes['data-drag']).toBe('false');
+    expect((await drag('drop', plan)).prevented).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('reads the first of several files and says the rest were not read until the next edit', async () => {
+    const { box, container, drag, onChange } = await mountBox();
+    await drag('drop', plan, image);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(ORIGINAL);
+    expect(container.textContent).toContain(COPY.dropSkipped);
+    expect(container.textContent).not.toContain(COPY.dropNotText);
+
+    const { onChange: onType } = reactProps(box) as ComponentProps<'textarea'>;
+    await act(async () => onType?.({ currentTarget: { value: 'Edited' } } as ChangeEvent<HTMLTextAreaElement>));
+    expect(container.textContent).not.toContain(COPY.dropSkipped);
+
+    await drag('drop', image, plan);
+    expect(container.textContent).toContain(COPY.dropNotText);
+    expect(container.textContent).toContain(COPY.dropSkipped);
+    expect(onChange).toHaveBeenLastCalledWith('Edited');
+
+    await drag('drop', plan);
+    expect(container.textContent).not.toContain(COPY.dropSkipped);
   });
 });
 
