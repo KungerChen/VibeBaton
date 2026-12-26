@@ -6,11 +6,25 @@
   if (state.theme) localStorage.setItem('vibebaton.theme', state.theme);
   if (state.locale) localStorage.setItem('vibebaton.locale', state.locale);
   let failing = state.fail ?? [];
+  // 配对页只在手机从别处访问时出现。模拟一次：只认下面这个配对码，输错和限流的规则与服务端相同。
+  let paired = !state.pair, misses = 0, blocked = 0;
+  const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+  async function login(init) {
+    await new Promise((done) => setTimeout(done, 600));
+    const wait = (code_rejected) => reply(429, { error: 'too many attempts', code: 'AUTH_RATE_LIMITED', retry_after_sec: Math.max(1, Math.ceil((blocked - Date.now()) / 1000)), code_rejected });
+    if (Date.now() < blocked) return wait(false);
+    if (JSON.parse(init.body).code.replace(/[^a-z0-9]/gi, '').toUpperCase() === state.pair) { paired = true; return reply(200, { authenticated: true }); }
+    if (++misses < 3) return reply(401, { error: 'invalid pairing code', code: 'INVALID_PAIRING_CODE' });
+    blocked = Date.now() + Math.min(300, 2 ** Math.min(misses - 3, 9)) * 1000;
+    return wait(true);
+  }
   const realFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.url ?? input, location.href);
+    if (!paired && url.pathname === '/api/health') return reply(401, { auth_required: true });
+    if (!paired && url.pathname === '/api/remote-auth/login') return login(init);
     if (failing.some((path) => url.pathname === path)) {
-      return Promise.resolve(new Response(JSON.stringify({ error: '审核页模拟的加载失败' }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+      return reply(500, { error: '审核页模拟的加载失败' });
     }
     return realFetch(input, init);
   };
@@ -38,17 +52,20 @@
     return inner.slice(0, 1);
   }
   const rest = (ms) => new Promise((done) => setTimeout(done, ms));
-  async function step([kind, target, value]) {
+  // 第四个参数是停在哪里：stay 不滚动，end 贴着底边
+  async function step([kind, target, value, block = value === 'top' ? 'start' : 'center']) {
     if (kind === 'wait') return rest(target);
     if (kind === 'maybe') { find(target)[0]?.click(); return rest(400); }
+    if (kind === 'blur') { document.activeElement?.blur(); return rest(50); }  // 脚本点开的会留下键盘焦点，真的用鼠标点不会
     let element;
     for (let i = 0; i < 60 && !(element = find(target)[0]); i++) await rest(100);
     if (!element) throw new Error(`没找到：${target}`);
-    element.scrollIntoView({ block: value === 'top' ? 'start' : 'center' });
+    if (block !== 'stay') element.scrollIntoView({ block });
     await rest(150);
     if (kind === 'click') element.click();
     if (kind === 'on' && element.getAttribute('aria-checked') !== 'true') { element.click(); await rest(900); }
     if (kind === 'focus') element.focus();
+    if (kind === 'hover') { const r = element.getBoundingClientRect(); element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })); }
     if (kind === 'move') {
       const { left, top, width, height } = element.getBoundingClientRect(), x = left + width / 2, y = top + height / 2;
       element.setPointerCapture = () => {};
@@ -72,14 +89,20 @@
     }
     return { left: Math.max(left, 2), top: Math.max(top, 2), right: Math.min(right, innerWidth - 2), bottom: Math.min(bottom, innerHeight - 2), below: top > innerHeight - 8 || bottom < top };
   }
-  let marks = [], layer = null, tone = '#22c55e', modals = '';
+  // 被后来打开的弹窗盖住的不圈
+  function covered(element) {
+    const { left, top, right, bottom } = area(element), over = document.elementFromPoint((left + right) / 2, (top + bottom) / 2)?.closest('dialog[open]');
+    return over && !over.contains(element);
+  }
+  let marks = [], layer = null, tone = '#22c55e', modals = [];
   function draw() {
     if (!layer) return;
-    const open = [...document.querySelectorAll('dialog[open],[popover]:popover-open')].filter((e) => e !== layer).length + location.hash;
-    if (open !== modals) { modals = open; layer.hidePopover(); layer.showPopover(); }  // 保持在后打开的弹窗之上
+    // 按窗口本身比较，不按数量：按需加载的弹窗先出占位、再换成真的，数量不变
+    const open = [location.hash, ...[...document.querySelectorAll('dialog[open],[popover]:popover-open')].filter((e) => e !== layer)];
+    if (open.length !== modals.length || open.some((e, i) => e !== modals[i])) { modals = open; layer.hidePopover(); layer.showPopover(); }  // 保持在后打开的弹窗之上
     const parts = [], taken = [], placed = [];
     for (const [target, label, side] of marks) {
-      const boxes = find(target).map(area).filter((b) => b.right - b.left > 4 && b.bottom - b.top > 4);
+      const boxes = find(target).filter((e) => !covered(e)).map(area).filter((b) => b.right - b.left > 4 && b.bottom - b.top > 4);
       if (!boxes.length) continue;
       const left = Math.max(1, Math.min(...boxes.map((x) => x.left)) - 5), top = Math.max(1, Math.min(...boxes.map((x) => x.top)) - 5);
       const right = Math.min(innerWidth - 1, Math.max(...boxes.map((x) => x.right)) + 5), bottom = Math.min(innerHeight - 1, Math.max(...boxes.map((x) => x.bottom)) + 5);
