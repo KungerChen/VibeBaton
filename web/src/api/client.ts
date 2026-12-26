@@ -2228,6 +2228,10 @@ function takeDesktopCode(baseUrl: string): string | null {
   return code;
 }
 
+export function runReportPath(id: string, locale?: 'en' | 'zh'): string {
+  return `/api/runs/${encodeURIComponent(id)}/report${locale === 'zh' ? '?lang=zh' : ''}`;
+}
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
@@ -2713,13 +2717,13 @@ export class BatonApiClient {
   async getRunReport(id: string, lang?: 'en' | 'zh'): Promise<string> {
     const query = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const { battle_report_markdown } = await this.requestJson<{ battle_report_markdown: string }>(
-      `/api/runs/${encodeURIComponent(id)}/report${query}`,
+      runReportPath(id) + query,
     );
     return battle_report_markdown;
   }
 
-  runReportUrl(id: string): string {
-    return `${this.baseUrl}${this.workspaceRequestPath(`/api/runs/${encodeURIComponent(id)}/report`)}`;
+  runReportUrl(id: string, locale?: 'en' | 'zh'): string {
+    return this.baseUrl + this.workspaceRequestPath(runReportPath(id, locale));
   }
 
   async exportRunCase(

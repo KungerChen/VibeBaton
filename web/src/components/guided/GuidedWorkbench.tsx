@@ -2950,7 +2950,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
                   summary={{
                     ...signOffSummaryFromSnapshot(snapshot),
-                    reportUrl: typeof runClient.runReportUrl === 'function' ? runClient.runReportUrl(shownRunId) : '',
+                    reportUrl: signOffClient.runReportUrl?.(shownRunId, locale) ?? '',
                     totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
                     usage: snapshot.telemetry?.billing ?? null,
                     workspacePath,
@@ -2976,7 +2976,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                     try { return await signOffClient.finalizeRun(id, payload); }
                     catch (failure) { if (isStaleRunError(failure)) setStaleRunId(id); throw failure; }
                   }}
-                  reportFetcher={typeof runClient.getRunReport === 'function' ? (id, lang) => runClient.getRunReport(id, lang) : undefined}
+                  reportFetcher={typeof signOffClient.getRunReport === 'function' ? (id, lang) => signOffClient.getRunReport(id, lang) : undefined}
                   evidenceLoader={evidenceLoader}
                   gateReceipts={receipts}
                   translationLoader={translationLoader}

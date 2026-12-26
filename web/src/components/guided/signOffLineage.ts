@@ -21,7 +21,7 @@ export interface WaivedAnnotation {
 export interface SignOffLineage {
   unattended?: UnattendedChecklist;
   markOutlier?: () => Promise<OutlierResult>;
-  reportFor?: (id: string) => string;
+  reportFor?: BatonApiClient['runReportUrl'];
   status: string;
   lineage: RunLineageFields;
   rootStartSha: string | null;

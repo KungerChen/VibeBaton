@@ -285,6 +285,11 @@ describe('unattended sign-off', () => {
     expect(panel.querySelectorAll('.guided-sign-off__error').map(el => el.textContent)).toEqual(
       retry.flags.map(f => [t[f.kind], f.path + ' @ ' + f.sha, ...f.tags?.map(tag => t[tag]) ?? []].join(' · ')));
     expect(panel.querySelectorAll('a')[0].getAttribute('href')).toBe(scoped.runReportUrl('run-parent'));
+    const localized = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      summary: { ...summary, reportUrl: '' }, locale: 'zh', lineage: await loadSignOffLineage(client, 'run-42', workspace),
+    })));
+    expect(localized).toContain('href="/api/runs/run-42/report?lang=zh"');
+    expect(localized).toContain('/api/runs/run-parent/report?lang=zh&amp;expected_workspace=');
     const [exclude] = panel.querySelectorAll('button');
     expect(exclude.textContent).toBe(t.outlier);
     await act(async () => { exclude.dispatchEvent(new Event('click', { bubbles: true })); });

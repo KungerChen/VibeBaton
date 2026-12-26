@@ -17,6 +17,7 @@ import {
   type GateLiveLog,
   type GateReceipt,
   isFinalizeAccepted,
+  runReportPath,
   type RunApproval,
   type RunApprovalGate,
   type RunApprovalResponse,
@@ -638,7 +639,7 @@ export function useGuidedSignOffView({
     current: rfcByRun.get(runId) ?? pendingRfc,
     target: rfcByRun.get(preview.rfcCompareRunId) ?? pendingRfc,
   } : null;
-  const reportHref = sanitizeReportUrl(digest.reportUrl) || `/api/runs/${encodeURIComponent(runId)}/report`;
+  const reportHref = sanitizeReportUrl(digest.reportUrl) || runReportPath(runId, locale);
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const interventions = context?.human_interventions;

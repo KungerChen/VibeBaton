@@ -59,7 +59,7 @@ export function SignOffChecklist({ data, locale, markOutlier, reportFor }: Pick<
     <p>{t.coverage} {reported}/{total} · {t.reported_cost_usd} {amount(reported ? data.usage.reported_cost_usd : null)}
       {reported < total && ` · ${total - reported} × ${guided.relay.unknown}`} · {t.costHint}</p>
     {data.actions.map((action, i) => {
-      const href = sanitizeReportUrl(reportFor?.(action.run_id) ?? '');
+      const href = sanitizeReportUrl(reportFor?.(action.run_id, locale) ?? '');
       return <article key={i} className="mt-2">
         <strong>{kinds[action.kind]}</strong> · {href
           ? <a href={href} target="_blank" rel="noreferrer" className="underline">{action.run_id}</a>

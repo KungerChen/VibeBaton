@@ -2858,10 +2858,16 @@ describe('GuidedWorkbench live interactions', () => {
     extra.liveSnapshot = { ...current, unattended: { ...unattended, merge_sha: 'a'.repeat(40) } };
     const render = await mount();
     const panel = () => find(isSignOffPanel).props as unknown as GuidedSignOffPanelProps;
+    const query = () => new URL(panel().summary.reportUrl, 'http://localhost').searchParams;
+    expect(query().get('lang') ?? 'en').toBe('en');
     const before = panel().lineageLoader;
     extra.liveSnapshot = { ...current, unattended };
     await render();
     expect(panel().lineageLoader).not.toBe(before);
+    extra.locale = 'zh';
+    await render();
+    expect(query().get('lang')).toBe('zh');
+    expect(query().get('expected_workspace')).toBe(JSON.stringify(workspace));
     const lineage = await panel().lineageLoader!('r1');
     expect(lineage.unattended?.merge_sha).toBe(sha);
     await panel().approvalLoader!('r1');
@@ -2869,6 +2875,9 @@ describe('GuidedWorkbench live interactions', () => {
     expect(send.mock.calls.map(([path]) => path)).toEqual(['', '/approval', '/finalize'].map(suffix =>
       `/api/runs/r1${suffix}?expected_workspace=${encodeURIComponent(JSON.stringify(workspace))}`));
     expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toEqual({ action: 'approve', note: '', reviewed_merge_sha: sha });
+    send.mockResolvedValueOnce(Response.json({ battle_report_markdown: '中文战报' }));
+    await expect(panel().reportFetcher!('r1', 'zh')).resolves.toBe('中文战报');
+    expect(send.mock.calls[3][0]).toBe(panel().summary.reportUrl);
   });
 
   test('Sign-Off reads code changes only through a client that can read them', async () => {
