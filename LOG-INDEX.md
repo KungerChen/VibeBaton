@@ -652,3 +652,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-095121-audit-blueprint-revisit | 2026-12-26 | 查看历史时保留整理结果，只读蓝图拒绝助手写入 | [LOG.md](LOG.md#20261226-095121-audit-blueprint-revisit) | a844bb47，已自测，待用户验收
 20261226-095136-audit-diagnosis-refresh | 2026-12-26 | 自动诊断按轮次受理，重读结果只发一次请求，摘要显示建议任务 | [LOG.md](LOG.md#20261226-095136-audit-diagnosis-refresh) | 44139fa0，已自测，待用户验收
 20261226-095154-audit-implicit-approvals | 2026-12-26 | 无编号审批重放只处理原待办，保留并发最后一张卡的启动权 | [LOG.md](LOG.md#20261226-095154-audit-implicit-approvals) | 8e552ba4，已自测，待用户验收
+20261226-101104-audit-queued-resume | 2026-12-26 | 旧继续请求让位给较新的人工决定，双连接验证只启动一次 | [LOG.md](LOG.md#20261226-101104-audit-queued-resume) | 5526188c，已自测，待用户验收
+20261226-101149-audit-epoch-read | 2026-12-26 | 诊断摘要和详情共用一份失败记录，未上报耗时明确标出 | [LOG.md](LOG.md#20261226-101149-audit-epoch-read) | d7b8d0f8，已自测，待用户验收
+20261226-101150-audit-locked-blueprint | 2026-12-26 | 蓝图只读状态覆盖编辑入口，清单跨语言修改保留原文缩进 | [LOG.md](LOG.md#20261226-101150-audit-locked-blueprint) | 4aadcb62，已自测，待用户验收
+20261226-101234-audit-receipt-order | 2026-12-26 | 签收摘要与证据表一致，保留后到失败、环境错误和零测试 | [LOG.md](LOG.md#20261226-101234-audit-receipt-order) | 29a39f80，已自测，待用户验收
+20261226-101235-audit-retry-pause | 2026-12-26 | 自动重试等待期间尊重新人工暂停，核对诊断及签收批次的独立全量 | [LOG.md](LOG.md#20261226-101235-audit-retry-pause) | db90d686，已自测，待用户验收

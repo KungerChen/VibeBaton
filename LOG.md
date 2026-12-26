@@ -8447,3 +8447,33 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 子树 39fbb1b79cb0-276cefb1199b 首次五组跨入口失败。b9307fcc72f3-894218c6919e 又发现新旧同键交接缺事件字段，修后 e908a218b71c-b5dbeeeb3031 共 42 项通过。scheduler/implicit_cross_3aee4d47.log 有 8 个起点、66 次回放，另见 implicit_key_races_green.log、implicit_old_controls.log。
 - b8f9cef3e2eb-84c59f99f32f 曾在两张卡并发时失败。原测试固定让 A 启动，即使 B 才是最后一张，按 P10、P32 仅最后清空待办者能启动。555f7884 按 should_start_daemon 取实际最后一张，先验证另一张绝不启动，仍要求并发两份相同 PID 和仅一次启动。强制 A、B 两种顺序均通过，见 scheduler/scope_approval_order_{base,baseline_test_only,green}.log。
 - WSL2 宿主 9 模块 146 项通过，8e552ba44a97-19b69a395b70。仅用临时库和启动替身，已自测，待用户验收。若回退 018ecc20 前的语义，同步撤销 8e552ba4 和 555f7884。
+
+## 20261226-101104-audit-queued-resume
+
+- 2026-12-26 10:11 UTC。3e7bb2f0、5526188c 修正等待执行器释放期间的人工继续。状态同为暂停时，若已有更新的拒绝、修改请求、暂停或另一份人工继续，旧请求不再消费当前暂停。引擎记账不拦截，用户重新发起仍可继续。覆盖 CLI、MCP、Web。
+- WSL2 修前 1c86f77fedb7-36cc2d58ca0b 8 例失败，修后 c16269a4bd25-94cadc37da88 共 15 项通过。又在 622f64562f31-6d9699d934c3 复现两处重复继续，bdeb8ac5cd1f-e8347a25ea93 共 17 项通过。宿主 ecaa31a601ca-35cda6133991、ef5eb4af8ee1-e83e9bde1c39 分别通过 6 模块 80 项、4 模块 38 项。
+- 临时 SQLite 双连接、线程和本地 HTTP 验证同时间戳 18 例，历史决定 24 例，交错取消和重复继续 21 例。普通和计量运行的计划调用均由 2 次降为 1 次。见 D:\Projects\VibeBaton-audit-evidence-1226\scheduler 下 resume_reject_threads_*、resume_reject_history_green、queued_resume_repeat_green、resume_cancel_engine_*。仅用启动和模型替身。已自测，待用户验收。回退按上述提交逆序。
+
+## 20261226-101149-audit-epoch-read
+
+- 2026-12-26 10:11 UTC。d7b8d0f8 在 db.failure_snapshot 中一次读取运行、任务、里程碑、事件和节点记录，释放 SQLite 连接后才读文件和组装结果。修前从另一个连接在读取任务、里程碑时分别重试再失败，能看到旧轮次拼上两个诊断和新轮次的次数。修后当前请求只见旧轮，下一次读取只见新轮。WSL2 679bca731d4c-be5d12f3a0d3 修前失败，70f2b20f7da8-e90b6aafdb7b 268 项通过。
+- 首版回收失效执行器时一直持有写锁，46-snapshot-locks-{red,green}.txt 记录发现和复测。改为先提交回收再开读事务，同步写入可完成，只读库仍不回收。另见 46-diagnosis-snapshot-{red,final}.txt、44-queued-chat-snapshot.txt。最终 WSL2 52564e94530a-423b56965a0d 共 13 模块 312 项通过。
+- ecaa31a6 区分没有调用、未上报耗时和实测 0 秒。V1 临时库未计量退出和中英文界面修前均显示 0 秒，修后摘要、弹窗和详情一致，混合记录保留 5.1 秒及未记录，正数低于 0.1 秒按毫秒显示。首个浏览器脚本误读路径列表，限定调用条目后复测。证据 timeline/diagnosis-exited-*、browser/diag-duration-45-red 和 diag-duration-45-call-{unknown,mixed,zero}。已自测，待用户验收。数据库格式未变，可分别撤回两项提交。
+
+## 20261226-101150-audit-locked-blueprint
+
+- 2026-12-26 10:11 UTC。ef5eb4af 修复待确认启动和重置时仍能通过清单、示例、建议和重试改变内容。正常等待回复时仍可起草下一条。修前两例失败，组合源码复测 15 项通过。见 drafts/lockedActual*、resetScenario*、lockedModels*。
+- 4aadcb62 切换语言后只替换一次已知的清单开头，保留其余原文、空格、制表符和换行。手工输入与模板完全相同的前缀仍按模板处理。drafts/localeItems2* 覆盖 17 项与 70 种组合。首个 Chrome 脚本刷新重置了语言，改用实际切换控件后，中文浅色、英文深色及切回均通过，见 browser/blueprint-lang-46b-zh-light、-en-dark。已自测，待用户验收。仅模拟回复，无真实模型或发车。可按提交撤回。
+
+## 20261226-101234-audit-receipt-order
+
+- 2026-12-26 10:12 UTC。f7d44b74 让整组验证和最终回执按命令事件次序取值，保留未完整执行及全部历史。原先较早的通过会盖住较晚的失败或环境错误。WSL2 修前 2 项 3 处失败，修后 27 项通过，手动与后台路径另见 timeline/gate-timeline-*、gate-order-*-guest.log。
+- 8a3d93c0 在普通检查退出码为 0 时也识别明确的失败标记、zero_tests 和带终端颜色的零测试输出。兼容缺少结果标记的旧普通回执，未放松整组验收。修前 3 例失败，修后 34 项、16 组补验及 4 组页面对照通过。见 timeline/gate-zero-*。
+- 29a39f80 让签收摘要和证据表复用同一判断。Chrome 在 8a3d93c0 重现 B 失败和 A 通过使用同一命令时要求误列完成，见 browser/gate-matrix-46-red。新构建中不同目标仍有失败，同一目标重跑通过，最终失败、环境错误、零测试和再次通过均一致。见 browser/gate-matrix-47-{mixed,same}、47b-{failed,zero,environment,fixed}。第一次把含本地状态的目录当成候选，被现有检查拒绝，改用同一临时仓库交付提交的干净工作树。7 文件 491 项、类型检查与 9 组对照通过，见 timeline/signoff-gate-* 和 gate-summary-control-*。47-build-db90d686 通过，有既有大分包提示。
+- 已自测，待用户验收。仅使用临时仓库、本地服务和合成回执，不改变批准条件，未点击批准。回退可按对应提交分别撤销。
+
+## 20261226-101235-audit-retry-pause
+
+- 2026-12-26 10:12 UTC。db90d686 只在内部携带原事务的重试事件号。自动继续前核对是否又暂停、拒绝、要求修改、已继续、已恢复执行器、又重试或已离开暂停状态，防止第二轮自动调用。无关记账仍正常重试。事件和 API 回执未变。WSL2 081ea0df23a6-1df5f7bbf995 3 例失败，2ac68cdfa06d-d764a71526a8 共 18 项通过，宿主 db90d686ecc3-30c3b1eb5c54 9 模块 258 项通过。scheduler/auto_resume_pause_controls.log 覆盖同时间戳 20 组，其中 8 组新的显式继续仅补调一次，auto_retry_admission_error.log 记录待办与异常对照。最初模拟限额事件字段不全，补齐后复核。已自测，待用户验收，可单独撤回 db90d686。
+- 较早的干净提交 8a3d93c0 已完成独立全量，不含后续 29a39f80 和 db90d686。Python 341 模块，WSL2 337、Windows 16，5,034 项通过、7 项跳过，共 330.918 秒。两侧均无失败、波动或未派发模块，回执 8a3d93c0f578-486501732d49。前端 251 文件 4,360 项通过，类型检查及构建通过，有既有大分包提示。见 D:\Projects\VibeBaton-audit-evidence-1226 下 46-*-8a3d93c0.txt。
+- 体量检查未通过。与 05f3d6cf 相比生产 +1,383 行，测试 +4,464 行，共 +5,847 行，预算为 0。保留预算和回归断言。独立全量不代替里程碑签收。本轮没有合入主线、发布或调用真实模型。
