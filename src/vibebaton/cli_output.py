@@ -933,7 +933,38 @@ _KNOWN_STREAM_BENIGN_TYPES = (
 _KNOWN_AGY_EVENTS = ("init", "step_update", "result")
 
 
-def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
+def _metered_error_excerpt(event: _JSONEvent) -> str:
+    """Keep service codes and reset times alongside the human-readable CLI diagnostic."""
+    kind = event.get("type")
+    if (kind in ("tool_call", "tool_result", "tool_use", "user")
+            or event.get("event") in ("init", "step_update", "tool_result", "user")
+            or _dsh_message_role(event) in ("tool", "user")):
+        return ""
+    excerpt = _event_error_excerpt(event)
+    if kind == "rate_limit_event":
+        return json.dumps({"type": kind, "rate_limit_info": event["rate_limit_info"]}) if excerpt else ""
+    body = event.get("result") if event.get("event") == "result" else event
+    if kind == "item.completed":
+        body = event.get("item")
+        if not isinstance(body, dict) or body.get("type") != "error":
+            return ""
+    elif kind == "error" and not event.get("error") and isinstance(event.get("part"), dict):
+        body = event["part"]  # OpenCode can nest the service error in a part.
+    if not isinstance(body, dict):
+        return excerpt
+    fields = ("error", "errors", "code", "spend_control_reached", "retry_after_timestamp",
+              "rate_limits", "details", "resetsAt")
+    if (not kind and not _dsh_message_role(body)
+            and str(body.get("status", "")).casefold() not in _REVIEW_COMPLETE):
+        fields += ("message", "detail", "reason")
+    elif not (excerpt or body.get("error") or body.get("errors") or body.get("is_error")
+              or body.get("type") in ("error", "turn.failed")):
+        return ""
+    details = quota_parser.service_diagnostics({k: body[k] for k in fields if k in body})
+    return "\n".join(dict.fromkeys(filter(None, (excerpt, *details))))
+
+
+def _rate_limit_haystack(stdout_text: str, stderr_text: str, *, meter_cli: bool = False) -> str:
     """Filter benign JSONL stream events from rate-limit matching while preserving errors and plain text."""
     pieces: list[str] = []
     if stderr_text:
@@ -942,18 +973,9 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
         return "\n".join(pieces)
 
     doc = _json_object(stdout_text)
-    if doc is not None:
-        err = _event_error_excerpt(doc)
-        if err:
-            pieces.append(err)
-        elif (doc.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
-              and doc.get("event") not in _KNOWN_AGY_EVENTS and "status" not in doc):
-            pieces.append(stdout_text)
-        return "\n".join(pieces)
-
-    lines = stdout_text.splitlines()
+    lines = [stdout_text] if doc is not None else stdout_text.splitlines()
     for index, line in enumerate(lines):
-        event = _json_object(line)
+        event = doc if doc is not None else _json_object(line)
         if event is None:
             # When 16 MiB capture trimmed the head of a JSONL stream, skip a truncated partial first JSON line.
             if (
@@ -966,13 +988,14 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
             if line:
                 pieces.append(line)
             continue
-        err = _event_error_excerpt(event)
+        err = _metered_error_excerpt(event) if meter_cli else _event_error_excerpt(event)
         if err:
             pieces.append(err)
         elif (
-            event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
+            not meter_cli and event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
             and event.get("event") not in _KNOWN_AGY_EVENTS
-            and not ("status" in event and any(k in event for k in ("response", "error", "denied_actions")))
+            and not ("status" in event and (doc is not None or any(
+                k in event for k in ("response", "error", "denied_actions"))))
         ):
             pieces.append(line)
     return "\n".join(pieces)

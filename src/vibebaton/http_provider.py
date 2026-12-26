@@ -143,32 +143,6 @@ def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> st
     return pattern.sub(_REDACTED, message)
 
 
-def _service_diagnostics(value: object) -> list[str]:
-    """Keep provider error structure for quota_parser, with raw strings for configured patterns."""
-    parts: list[str] = []
-
-    def transport(item: object) -> object:
-        if isinstance(item, dict):
-            if "role" in item or "content" in item:
-                return None
-            # Keep the exact hierarchy, including nested reset timestamps. A false
-            # boolean must not become a billing signal via its serialized key.
-            return {k: transport(v) for k, v in item.items()
-                    if k not in ("choices", "output", "output_text", "response", "usage", "prompt", "messages",
-                                 "request_id", "requestId", "trace_id", "traceId", "id")
-                    and (k != "spend_control_reached" or v is True)}
-        if isinstance(item, list):
-            return [transport(v) for v in item]
-        if isinstance(item, str) and item:
-            parts.append(item)
-        return item
-
-    data = transport(value)
-    if isinstance(data, (list, dict)) and data:
-        parts.append(json.dumps(data, ensure_ascii=False))
-    return parts
-
-
 def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> bool:
     if status in (402, 429) or quota_parser.has_billing_exhaustion_signal(body_text, http_status=status):
         return True
@@ -418,10 +392,10 @@ async def run_http_provider(
                 raise ValueError("Invalid provider response")
             if review:
                 incomplete = doc.get("status") not in (None, "completed", "success", "ok")
-                diagnostics.extend(_service_diagnostics(doc.get("error")))
+                diagnostics.extend(quota_parser.service_diagnostics(doc.get("error")))
                 if http_status != 200 or incomplete or doc.get("error"):
-                    diagnostics.extend(_service_diagnostics(doc.get("message")))
-                    diagnostics.extend(_service_diagnostics(doc.get("detail")))
+                    diagnostics.extend(quota_parser.service_diagnostics(doc.get("message")))
+                    diagnostics.extend(quota_parser.service_diagnostics(doc.get("detail")))
                 error_detail = "\n".join(diagnostics)
                 if doc.get("error") and not error_detail:
                     error_detail = "Provider error"
@@ -429,7 +403,7 @@ async def run_http_provider(
                 # A failed response may contain both a service error and partial model output.
                 fields = ("error", "errors", "message", "detail", "code", "type", "reason", "status",
                           "spend_control_reached", "retry_after", "reset_at")
-                diagnostics.extend(_service_diagnostics({key: doc[key] for key in fields if key in doc}))
+                diagnostics.extend(quota_parser.service_diagnostics({key: doc[key] for key in fields if key in doc}))
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
@@ -448,7 +422,7 @@ async def run_http_provider(
                     if isinstance(content, dict):
                         nested.append(content.get("error"))
                     for problem in nested:
-                        diagnostics.extend(_service_diagnostics(problem))
+                        diagnostics.extend(quota_parser.service_diagnostics(problem))
                     if review:
                         error_detail = "\n".join(diagnostics) or error_detail
                         if (any(nested) or choice.get("finish_reason", "stop") != "stop"

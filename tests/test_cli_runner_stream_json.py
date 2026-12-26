@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -35,13 +36,16 @@ class StreamJsonRateLimitTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    async def _run(self, stdout: bytes, *, stderr: bytes = b"", exit_code: int = 1) -> CLIResult:
+    async def _run(
+        self, stdout: bytes, *, stderr: bytes = b"", exit_code: int = 1,
+        meter_cli: bool = False, rate_limit_regex: str = _CLAUDE_RATE_LIMIT_REGEX,
+    ) -> CLIResult:
         provider = ProviderConfig(
             name="claude_sub",
             type="cli",
             command=_printing_child(stdout, stderr=stderr, exit_code=exit_code),
             prompt_via="arg",
-            rate_limit_regex=_CLAUDE_RATE_LIMIT_REGEX,
+            rate_limit_regex=rate_limit_regex,
         )
         return await run_provider_cli(
             provider,
@@ -50,6 +54,7 @@ class StreamJsonRateLimitTests(unittest.IsolatedAsyncioTestCase):
             workdir=self.root,
             prompt_file=self.root / "prompt.md",
             output_file=self.root / "out.json",
+            meter_cli=meter_cli,
         )
 
     async def test_allowed_rate_limit_event_and_tool_echo_do_not_trigger_rate_limited(self) -> None:
@@ -76,6 +81,41 @@ class StreamJsonRateLimitTests(unittest.IsolatedAsyncioTestCase):
         res = await self._run(stdout, exit_code=1)
         self.assertEqual(res.status, "error")
         self.assertIsNone(res.retry_after_sec)
+
+    async def test_metered_stream_keeps_service_reset_without_billing_from_tool_output(self) -> None:
+        reset = int(time.time()) + 7200
+        for state in ("allowed", "rejected"):
+            stdout = _jsonl(
+                {"type": "tool_result", "content": "insufficient_quota in an example"},
+                {"type": "rate_limit_event", "rate_limit_info": {"status": state, "resetsAt": reset}},
+                {"type": "result", "is_error": True, "result": "429 try again in 15 seconds"},
+            )
+            with self.subTest(state=state):
+                result = await self._run(stdout, meter_cli=True)
+                self.assertEqual((result.status, result.quota_kind), ("rate_limited", "window_cooldown"))
+                self.assertEqual(result.retry_after_sec, 15)
+                self.assertEqual(result.reset_at, reset if state == "rejected" else None)
+
+    async def test_metered_stream_distinguishes_billing_from_error_metadata(self) -> None:
+        for error, expected in (
+            ({"code": "insufficient_quota"}, ("rate_limited", "billing_exhausted")),
+            ({"spend_control_reached": True}, ("rate_limited", "billing_exhausted")),
+            ({"spend_control_reached": False, "message": "429 temporary"}, ("rate_limited", "window_cooldown")),
+            ({"message": "network unavailable", "request_id": "req-429", "usage": {"input_tokens": 429}},
+             ("error", "")),
+        ):
+            with self.subTest(error=error):
+                stdout = _jsonl({"type": "turn.failed", "error": error})
+                result = await self._run(stdout, meter_cli=True)
+                self.assertEqual((result.status, result.quota_kind), expected)
+        benign = _jsonl(
+            {"type": "tool_result", "error": {"message": "insufficient_quota"}},
+            {"event": "result", "result": {"status": "SUCCESS", "message": "quota exceeded"}},
+        )
+        self.assertEqual((await self._run(benign, meter_cli=True)).status, "error")
+        part = _jsonl({"type": "error", "part": {"error": {"message": "capacity exhausted"}}})
+        limited = await self._run(part, meter_cli=True, rate_limit_regex="^capacity exhausted$")
+        self.assertEqual((limited.status, limited.quota_kind), ("rate_limited", "window_cooldown"))
 
     async def test_actual_stream_rate_limit_and_auth_failures_still_classify(self) -> None:
         limited_stdout = _jsonl(

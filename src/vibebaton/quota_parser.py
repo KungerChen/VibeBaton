@@ -344,6 +344,32 @@ def _billing_reason_from_events(events: list[dict[str, object]]) -> str | None:
     return None
 
 
+def service_diagnostics(value: object) -> list[str]:
+    """Keep provider error structure for quota_parser, with raw strings for configured patterns."""
+    parts: list[str] = []
+
+    def transport(item: object) -> object:
+        if isinstance(item, dict):
+            if "role" in item or "content" in item:
+                return None
+            # Keep the exact hierarchy, including nested reset timestamps. A false
+            # boolean must not become a billing signal via its serialized key.
+            return {k: transport(v) for k, v in item.items()
+                    if k not in ("choices", "output", "output_text", "response", "usage", "prompt", "messages",
+                                 "request_id", "requestId", "trace_id", "traceId", "id")
+                    and (k != "spend_control_reached" or v is True)}
+        if isinstance(item, list):
+            return [transport(v) for v in item]
+        if isinstance(item, str) and item:
+            parts.append(item)
+        return item
+
+    data = transport(value)
+    if isinstance(data, (list, dict)) and data:
+        parts.append(json.dumps(data, ensure_ascii=False))
+    return parts
+
+
 def has_billing_exhaustion_signal(text: str, http_status: int | None = None) -> bool:
     """Return True when HTTP status or response text indicates hard balance/quota exhaustion."""
     if http_status == 402:

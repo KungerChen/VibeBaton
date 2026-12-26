@@ -1008,7 +1008,6 @@ async def run_provider_cli(
     quota_summary = ""
     reliable_reset = False
     plain = ""
-    quota_text = ""
     if timed_out:
         status = "timeout"
     elif stalled:
@@ -1018,10 +1017,15 @@ async def run_provider_cli(
             # Do not rescan tool logs, review text or model-authored usage fields.
             plain, quota_text = _plain_diagnostics(stdout_text) if not parsed.structured else ("", "")
             haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
+            quota_text = "\n".join(filter(None, (stderr_text, parsed.error, quota_text)))
         else:
-            haystack = _rate_limit_haystack(stdout_text, stderr_text)
+            haystack = _rate_limit_haystack(stdout_text, stderr_text, meter_cli=meter_cli)
+            # Parsing the raw stream a second time could turn a tool echo into a billing block.
+            quota_text = haystack if meter_cli else stdout_text
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
-        rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
+        # Service messages and structured reset fields occupy separate diagnostic lines.
+        flags = re.IGNORECASE | (re.MULTILINE if meter_cli and not review_startup else 0)
+        rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, flags))
         if review_startup and any(key in haystack for key in (
             "usage_limit_exceeded", "retry_after_timestamp", "rate_limit_info", "RetryInfo", "RESOURCE_EXHAUSTED"
         )):
@@ -1032,9 +1036,8 @@ async def run_provider_cli(
                 provider.name,
                 provider_type=provider.type,
                 base_url=provider.base_url,
-                stdout=("\n".join(filter(None, (stderr_text, parsed.error, quota_text)))
-                        if review_startup else stdout_text),
-                stderr="" if review_startup else stderr_text,
+                stdout=quota_text,
+                stderr="" if review_startup or meter_cli else stderr_text,
             )
             quota_kind = ("billing_exhausted" if review_startup and billing_signal
                           else quota_info.quota_kind or "window_cooldown")
