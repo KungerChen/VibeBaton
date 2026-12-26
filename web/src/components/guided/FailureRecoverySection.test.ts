@@ -281,6 +281,27 @@ describe('failed run recovery', () => {
     expect(client.getRunHandoff.mock.calls).toEqual([[RUN], [RUN], ['another-run']]);
   });
 
+  test('failed reads are retryable without submitting or losing a model note', async () => {
+    const client = fakeClient(response(null));
+    const offline = new ApiError(503, 'temporarily offline');
+    client.getRunHandoff.mockRejectedValueOnce(offline);
+    const view = await mountRecovery(client);
+    expect(view.find('role', 'alert')).toBeDefined();
+    await view.click('recovery_refresh');
+    await view.click('open_retry_with_model');
+    await view.call(view.textarea(EN.modelNoteLabel), 'onChange', { value: 'Keep this.' });
+
+    client.getRunHandoff.mockRejectedValueOnce(offline);
+    await view.render({ diagnosis: { ...view.diagnosis, refreshKey: 2 } });
+    expect(view.action('submit_retry_with_model').props.disabled).toBe(true);
+    await view.click('recovery_refresh');
+    expect(view.find('role', 'alert')).toBeUndefined();
+    expect(view.action('submit_retry_with_model').props.disabled).toBe(false);
+    expect(view.textarea(EN.modelNoteLabel).props.value).toBe('Keep this.');
+    expect(client.retryRun).not.toHaveBeenCalled();
+    expect(client.postRunHandoff).not.toHaveBeenCalled();
+  });
+
   test('focus refresh is silent, respects manual toggles, and opens for new local work', async () => {
     const target = new EventTarget();
     const addEventListener = vi.fn(target.addEventListener.bind(target));

@@ -306,6 +306,7 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
   const enabled = typeof client?.getRunHandoff === 'function';
   const confirmTitle = useId();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
   const [draft, setDraft] = useState<RetryDraft | null>(null);
   const [reviewNote, setReviewNote] = useState('');
   const [rerun, setRerun] = useState<HandoffRerun>('auto');
@@ -320,11 +321,12 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
   const refresh = useCallback(async () => {
     if (typeof client?.getRunHandoff !== 'function') return;
     const request = ++latestRead.current;
+    setReadFailed(false);
     try {
       const data = await client.getRunHandoff(runId);
       if (request === latestRead.current) setSnapshot((previous) => updatedSnapshot(previous, data, refreshKey));
     } catch {
-      // Keep the last readable status when a background refresh fails.
+      if (request === latestRead.current) setReadFailed(true);
     }
   }, [client, runId, refreshKey]);
 
@@ -341,11 +343,21 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
     return () => target.removeEventListener?.('focus', onFocus);
   }, [enabled, refresh]);
 
+  if (!diagnosis || !enabled || repair === null) return null;
   const visible = snapshot?.data.run_id === runId ? snapshot : null;
-  if (!diagnosis || !enabled || !visible || repair === null) return null;
-  const blocked = busy || visible.refreshKey !== refreshKey;
+  const stale = !visible || visible.refreshKey !== refreshKey;
+  // Silent focus checks can fail while the last result is still current.
+  const readNotice = readFailed && stale ? (
+    <div className="failure-recovery__actions">
+      <p className="failure-diagnosis__error" role="alert">{copy.loadFailed}</p>
+      <button type="button" className="context-drawer__button" data-action="recovery_refresh"
+        disabled={busy || !!submitting} onClick={() => void refresh()}>{copy.refresh}</button>
+    </div>
+  ) : null;
+  if (!visible) return readNotice;
+  const blocked = busy || stale;
   const { handoff, retry_models: models, failed_models: failedModels } = visible.data;
-  if (!handoff && !models.length && !handoffError) return null;
+  if (!handoff && !models.length && !handoffError) return readNotice;
 
   const failed = new Set(failedModels.map((target) => target.split('@', 1)[0]));
   const preferred = models.find((option) => !failed.has(modelId(option))) ?? models[0];
@@ -519,6 +531,7 @@ export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis
 
   return (
     <div className="failure-recovery">
+      {readNotice}
       {failedTasks.length > 0 && !draft && failedTaskList()}
       {preferred && (draft ? (
         <div className="failure-recovery__confirm" data-confirm-open="retry_with_model" role="group" aria-labelledby={confirmTitle}>

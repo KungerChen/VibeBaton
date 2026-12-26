@@ -1859,6 +1859,7 @@ function failureRecoveryMessages(locale: Locale) {
       ),
     },
     reviewNoteLabel: text('Note for milestone review (optional)', '给里程碑评审的说明（可选）'),
+    loadFailed: text('Could not load the available retry and takeover options.', '无法读取换模型重试和人工接手选项。'),
     refresh: text('Refresh status', '刷新状态'),
     handBack: text('Hand back & continue', '交还并继续'),
     errors: {
