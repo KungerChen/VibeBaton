@@ -8507,3 +8507,21 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-26 10:27 UTC。用户要求收完在修项即停，交由其他 AI 接手。三路在修任务已停止，独立工作树干净，全部已完成修复都汇入 D:\Projects\VibeBaton-wt-audit-1226-ui 的 codex/audit-1226-ui。最后一个代码提交 cedc7598。主工作区 main 为 05f3d6cf，未动原有 .baton/baton.toml、交接文件和 research_notes。未发布、推送或重启实际服务，未发起自举施工或消耗真实模型额度。
 - 收尾验证使用独立干净快照 c42e02c5，WSL2 12 模块 242 项通过，无失败、波动或未派发，回执 c42e02c50118-d70b7582dc69。其后 cedc7598 只改前端，9 文件 618 项通过，类型检查、构建、git diff --check 和工程经验索引 97 条核对通过。有既有大分包提示。见 D:\Projects\VibeBaton-audit-evidence-1226 下 48-close-python-c42e02c5.txt、48-{frontend,tsc,build}-cedc7598.txt 及 browser。最近独立全量为 8a3d93c0，后续修复只做定向验证；无里程碑签收。
 - 48-size-cedc7598.txt 未通过。相对 05f3d6cf，生产净增 1,535 行，测试净增 4,766 行，共 6,301 行，预算 0。未改阈值。接手先核对当前分支和日志，再复核上两条记录中的跨来源显示和多窗口写入边界。保留主工作区与旧分支。代码可从实际提交按依赖逆序撤回。已自测，待用户验收。
+
+## 20261226-111800-audit-round2-fixes-and-full-regression
+
+- 2026-12-26 11:18 UTC。接手 `codex/audit-1226-ui` 持续对抗性审查与修复（全部在互斥独立工作树复现、修复、验证后由宿主复核集成，未触碰主工作区 `main=05f3d6cf`，未推送/部署/启真实模型）。
+- 优先遗留与用户批复方案落地：
+  - `b30a5d07`：核实主应用切换工作区通常因 `liveSnapshot` 置空重挂载，但在同 `runId` 切换 `evidenceLoader` 的组件复用边界下 `EvidenceMatrix.tsx` 缺少 `loader` 归属校验导致旧文件短暂残留；仅改 `EvidenceMatrix.tsx`（+6/-6），补齐 pending/失败/迟到回执/同源刷新回归。
+  - `bd587ff5` + `4f964457` + `c14c0f6b`：在真实 HTTP 服务稳定复现 3 类双窗口 TOCTOU 并发覆盖/错发后，经用户批准落地服务端单调版本号 `revision` + `PUT /api/guided/session` `expected_revision` 乐观锁 CAS（`409 SESSION_CONFLICT` 保留本地正文、不覆盖服务端、不自动发车）与单次原子冻结（`web_server.py` 仅净增 +10 行）；并由全量回归顺带抓出并修复 `useGuidedSession.ts` 准备阶段明确 `403 REMOTE_LAUNCH_DISABLED` 被 `checkLaunchSave` 吞掉的问题（`4f964457`）及 5 处 `session_revision` 测试契约（`c14c0f6b`）。
+  - `2b521f69`：按用户批准的体量预算选项 A，收口 `web/src/testSupport/` 公共测试辅助与诊断/签收夹具（36 个测试文件净减 -204 行，零生产改动，11 核心文件 709→709 零删断言，33 文件 1,490 项全绿）。
+- 新发现真实缺陷修复（三波独立对抗审查）：
+  - `985cfd75` + `c14c0f6b`：`db.py` 抽取 `_check_separation_choice` 补齐 `_consume_decision_in_conn` 对评审职责分离（`ERROR_UNSATISFIABLE`）的守卫，并在 `cli.py` 将所有评审分离单卡路由至 `resolve_decision`，封堵 MCP `baton_resolve`、HTTP 传统 `/resolve` 与 CLI `--decision reject` 绕过强制选择的漏洞。
+  - `43802ed2`：`GET /api/briefing?run_id=...` 前后端补齐 `expected_workspace` 绑定（`web_server.py` + `web/src/api/client.ts`），防止跨项目同名 `run_id` 切换工作区后串读另一项目的 `scope_deferrals`。
+  - `7f643752`：`_rollback_lineage` 在 SQLite `BEGIN IMMEDIATE` 写事务内复核 `archived_at IS NULL`，阻止跨进程并发归档后仍回退 Git 基准分支并将已归档运行改回 `PAUSED`。
+  - `3560e2ba`：将 `_put_opencode_settings` 与 `_post_workspace_stash_restore` 加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`，封堵配对远端设备覆盖/清空宿主 `OPENCODE_API_KEY` 或恢复/删除本地 `git stash` 的安全漏洞。
+  - `448b24a8`：`git_ops.py` 为 Windows 大小写不敏感文件系统引入平台感知 `_preset_key`/`_preset_keys` 并在 `restore_modified_preset_files` 同步清理索引大小写变体，防止 `copy_files` 敏感本地配置被静默提交/误删及 `shared_dirs` 联接被误报逃逸。
+- 整体验证回执：
+  - Python 双平台独立全量（`448b24a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：341 模块（337 WSL2 + 17 Windows，含 `test_worktree_presets.py` Windows 14 项），**5,052 passed, 0 failed, 7 skipped**（341.7s），回执 `448b24a81ec8-bee2cf387d29`，`report.json` SHA256 `4fe5d265de09a58beeff42d24de57a20923b39453562d0eb5118ecd039e2102d`。
+  - 前端全量（`4f964457`，其后 `c14c0f6b`/`448b24a8` 无前端改动）：**251/251 文件、4,402/4,402 项通过**，`tsc --noEmit` 0 错误，`npm run build` 成功（9.58s）。
+  - 工程经验索引 `python scripts/search_lessons.py --check` 97 条通过；体量单项红线（`web_server.py`、`engine.py` ≤ 200 行，无新增超 1,500 行生产文件）全绿，总净增因 60+ 项缺陷加固仍超出默认 0 行预算（已获用户批复按专项口径推进）。全部改动仅在隔离分支 `codex/audit-1226-ui`，已自测，待用户验收。

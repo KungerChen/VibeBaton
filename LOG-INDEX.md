@@ -662,3 +662,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-102623-audit-signoff-refresh | 2026-12-26 | 签收页保留当前翻译和通俗说明，补齐长运行的早期文件 | [LOG.md](LOG.md#20261226-102623-audit-signoff-refresh) | c42e02c5，已自测，待用户验收
 20261226-102624-audit-start-receipts | 2026-12-26 | 启动准备失败只回读核对，两个窗口正文冲突保留现稿并阻止误发 | [LOG.md](LOG.md#20261226-102624-audit-start-receipts) | cedc7598，已自测，待用户验收
 20261226-102704-audit-stop | 2026-12-26 | 按用户要求完成在修项并停审，留存隔离分支、定向验证和待办 | [LOG.md](LOG.md#20261226-102704-audit-stop) | cedc7598，已自测，待用户验收
+20261226-111800-audit-round2-fixes-and-full-regression | 2026-12-26 | 接手第二轮多路对抗审查与修复（跨来源证据、双窗口乐观锁、跨入口/远端权限、Windows 预设大小写、前端测试夹具收口）并通过双平台全量回归 | [LOG.md](LOG.md#20261226-111800-audit-round2-fixes-and-full-regression) | 448b24a8，已自测（双全量通过），待用户验收
