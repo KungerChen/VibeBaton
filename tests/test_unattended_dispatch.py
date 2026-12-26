@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ from tests.lineage_fixtures import LineageFixture
 from tests.test_limit_circuit_breaker import _format_toml_limits, _single_task_plan
 from vibebaton import cli, mcp_server
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
+from vibebaton.config import FallbackTarget, HotReloadConfig
 from vibebaton.db import ActiveRunError, StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.report import compute_run_limit_state
@@ -132,36 +133,37 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.store.resume_run(rid)
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
-    def _panel_backup(self):
+    def _panel_with_backup(self, invocations=3, *, earlier_backups=()):
         from dataclasses import replace
-        from vibebaton.config import FallbackTarget
 
+        rid = self._limited_run(invocations, mode="panel")
         cfg = self.engine.cfg
         cfg.providers["reserve"] = replace(cfg.providers["fake"], name="reserve")
         cfg.policies.max_quota_sleep_sec = 60
-        return [FallbackTarget("reserve", "test")]
+        invoke = partial(
+            self.engine._invoke_panel_provider, rid, provider="fake", model="test", prompt="read",
+            fallback=[*earlier_backups, FallbackTarget("reserve", "test")], cwd=self.repo,
+        )
+        return rid, invoke
 
     async def _panel_with_limited_primary(self, limited):
-        rid = self._limited_run(3, mode="panel")
-        backup = self._panel_backup()
+        rid, invoke = self._panel_with_backup()
         ok = CLIResult("ok", 0, "report", "", 30, [], cost_usd=0.75)
         primary = self.engine.cfg.providers["fake"]
         primary.max_concurrency = 1
 
-        async def invoke(key):
-            result = await self.engine._invoke_panel_provider(
-                rid, provider="fake", model="test", prompt="read", artifact_key=key,
-                fallback=backup, cwd=self.repo)
+        async def check_member(key):
+            result = await invoke(artifact_key=key)
             self.assertEqual(result.status, "ok")
             quota = self.store.get_provider_quota("fake")
             self.assertEqual((quota["quota_kind"], quota["reset_at"], quota["cooldown_hits"]),
                              (limited.quota_kind, limited.reset_at or 0, 1))
 
         with patch("vibebaton.engine.run_provider_cli", side_effect=[limited, ok, ok]):
-            await invoke("panel_first")
+            await check_member("panel_first")
             # A known unavailable primary need not release its slot before the backup runs.
             async with self.engine._provider_slot(primary):
-                await asyncio.wait_for(invoke("panel_second"), 3)
+                await asyncio.wait_for(check_member("panel_second"), 3)
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve", "reserve"])
         self.assertEqual(len(self.events(rid, "quota_rate_limited")), 1)
         state = self.state(rid)
@@ -179,18 +181,14 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 "rate_limited", 429, "", "limited", 1, [], retry_after_sec=30, quota_kind="window_cooldown", cost_usd=0.25))
 
     async def test_panel_keeps_last_real_limit_without_retrying_a_skipped_model(self):
-        from vibebaton.config import FallbackTarget
-
-        rid = self._limited_run(3, mode="panel")
-        backup = [FallbackTarget("fake", "other"), *self._panel_backup()]
+        rid, invoke = self._panel_with_backup(earlier_backups=[FallbackTarget("fake", "other")])
 
         async def limited(provider, **kwargs):
             return CLIResult("rate_limited", 429, "", provider.name, 1, [], retry_after_sec=30, cost_usd=0.25)
 
         with (patch("vibebaton.engine.run_provider_cli", limited),
               patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("repeated wait"))):
-            result = await self.engine._invoke_panel_provider(
-                rid, provider="fake", model="test", prompt="read", artifact_key="panel_once", fallback=backup, cwd=self.repo)
+            result = await invoke(artifact_key="panel_once")
         self.assertEqual((result.status, result.stderr), ("rate_limited", "reserve"))
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
         self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.5)
@@ -198,16 +196,13 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_panel_skipped_backup_does_not_replace_a_real_limit(self):
         from dataclasses import replace
 
-        rid = self._limited_run(3, mode="panel")
-        backup = self._panel_backup()
+        rid, invoke = self._panel_with_backup()
         paid = CLIResult("rate_limited", 429, "", "actual 429", 1, [], retry_after_sec=120, cost_usd=0.25)
         with patch("vibebaton.engine.run_provider_cli", return_value=paid):
             for kind in ("window_cooldown", "billing_exhausted"):
                 self.store.reset_provider_backoff("fake")
                 self.store.trigger_provider_cooldown("reserve", [180], "other request", quota_kind=kind)
-                result = await self.engine._invoke_panel_provider(
-                    rid, provider="fake", model="test", prompt="read", artifact_key=f"panel_{kind}",
-                    fallback=backup, cwd=self.repo)
+                result = await invoke(artifact_key=f"panel_{kind}")
                 call_id = self.events(rid, "role_invoked")[-1]["call_id"]
                 self.assertEqual(result, replace(paid, call_id=call_id, artifact_key=f"panel_{kind}"))
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "fake"])
@@ -216,8 +211,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_panel_losing_a_ready_backup_still_reports_quota(self):
         from vibebaton.engine import _ProviderQuotaExhausted
 
-        rid = self._limited_run(1, mode="panel")
-        backup = self._panel_backup()
+        rid, invoke = self._panel_with_backup(1)
         self.store.trigger_provider_cooldown("fake", [120], "initial")
         dispatch = self.engine._dispatch_provider
 
@@ -231,9 +225,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             return result
 
         with patch.object(self.engine, "_dispatch_provider", shift), self.assertRaises(_ProviderQuotaExhausted):
-            await self.engine._invoke_panel_provider(
-                rid, provider="fake", model="test", prompt="read", artifact_key="panel_race",
-                fallback=backup, cwd=self.repo)
+            await invoke(artifact_key="panel_race")
         self.assertEqual(self.events(rid, "role_invoked"), [])
 
     async def test_panel_tries_authorized_backup_when_reset_exceeds_wait_limit(self):
@@ -243,8 +235,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             reset_at=time.time() + 7200, reliable_reset=True))
 
     async def test_panel_rechecks_cooldown_when_a_startup_refunds_the_last_call(self):
-        rid = self._limited_run(1, mode="panel")
-        backup = self._panel_backup()
+        rid, invoke = self._panel_with_backup(1)
         self.engine.cfg.providers["fake"].max_concurrency = 2
 
         async def provider(target, **kwargs):
@@ -255,15 +246,12 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             return await self.provider(target, **kwargs)
 
         with patch("vibebaton.engine.run_provider_cli", provider):
-            await asyncio.gather(*(self.engine._invoke_panel_provider(
-                rid, provider="fake", model=key, prompt="read", artifact_key=f"panel_{key}",
-                fallback=backup, cwd=self.repo) for key in ("refund", "waiting")))
+            await asyncio.gather(*(invoke(model=key, artifact_key=f"panel_{key}") for key in ("refund", "waiting")))
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
     async def test_panel_rechecks_backup_availability_after_waiting_for_a_healthy_slot(self):
-        rid = self._limited_run(3, mode="panel")
-        backup = self._panel_backup()
+        rid, invoke = self._panel_with_backup()
 
         async def expire(run, provider, seconds, **kwargs):
             self.store.reset_provider_backoff(provider)
@@ -277,9 +265,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 seat = self.engine.cfg.providers[queued]
                 seat.max_concurrency = 1
                 async with self.engine._provider_slot(seat):
-                    call = asyncio.create_task(self.engine._invoke_panel_provider(
-                        rid, provider="fake", model="test", prompt="read", artifact_key=f"panel_{key}",
-                        fallback=backup, cwd=self.repo))
+                    call = asyncio.create_task(invoke(artifact_key=f"panel_{key}"))
                     await asyncio.sleep(0)
                     self.assertFalse(call.done())
                     for name, delay in (("fake", main_wait), ("reserve", backup_wait)):
@@ -291,6 +277,13 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve", "fake"])
         self.assertEqual(len(self.events(rid, "quota_cooldown_wait")), 1)
 
+    def _assert_panel_planned(self, rid, *, invocations=5, duration=150, cost=3.75):
+        self.assertEqual(len(set(self.calls)), 5)
+        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["model_duration_sec"], usage["reported_cost_usd"]),
+                         (invocations, duration, cost))
+
     async def test_panel_reuses_settled_members_and_counts_synthesis_once(self):
         rid = self.engine.create_run(self.rfc, mode="panel")
         for n in range(1, 6):
@@ -300,8 +293,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.calls), n)
             usage = self.state(rid)["usage"]
             self.assertEqual((usage["invocations"], usage["reported_cost_usd"]), (n, n * 0.75))
-        self.assertEqual(len(set(self.calls)), 5)
-        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        self._assert_panel_planned(rid)
         self.assertEqual([p["purpose"] for p in self.events(rid, "role_invoked")], ["panel"] * 4 + ["planning"])
         for n in (6, 7):
             self.store.update_phase_limits(rid, PhaseLimits(n, 0, 0, 0))
@@ -328,11 +320,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.events(rid, "limit_reached"))
                 self._restart()
         self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
-        self.assertEqual(len(set(self.calls)), 5)
-        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        self._assert_panel_planned(rid)
         self.assertEqual(len(self.events(rid, "panel_member_completed")), 3)
-        usage = self.state(rid)["usage"]
-        self.assertEqual((usage["invocations"], usage["model_duration_sec"], usage["reported_cost_usd"]), (5, 150, 3.75))
 
     async def test_panel_rechecks_report_and_prompt_on_limit_resume(self):
         rid = self._limited_run(1, mode="panel")
@@ -350,6 +339,11 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.engine.resume_run(rid), "PAUSED")
         self.assertEqual(self.calls, [f"panel_{member['member_id']}"] * 3)
 
+    @staticmethod
+    def _offline_panel():
+        failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
+        return patch("vibebaton.engine.run_provider_cli", return_value=failed)
+
     async def _panel_failure_while_pausing(self, *, manual):
         rid = self._limited_run(8 if manual else 3, mode="panel")
         other = StateStore(self.store.db_path, workspace=self.repo)
@@ -360,10 +354,9 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 other.pause_run(run, summary="Operator paused")
             update(run, status, **kwargs)
 
-        failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
         with (patch.object(self.store, "update_run_status", pause_before_write),
               patch.object(self.engine, "_after_run_failed", return_value=None) as diagnose,
-              patch("vibebaton.engine.run_provider_cli", return_value=failed)):
+              self._offline_panel()):
             self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
         diagnose.assert_not_awaited()
         self.assertEqual(other.get_run(rid)["status"], "PAUSED")
@@ -381,8 +374,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_panel_retry_does_not_reuse_failures_from_a_previous_limit_pause(self):
         rid = self._limited_run(1, mode="panel")
-        failed = CLIResult("error", 1, "", "service offline", 2, [], cost_usd=0.10)
-        with patch("vibebaton.engine.run_provider_cli", return_value=failed) as offline:
+        with self._offline_panel() as offline:
             self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
             self.store.update_phase_limits(rid, PhaseLimits(8, 0, 0, 0))
             self.assertEqual(await self.engine.resume_run(rid), "FAILED")
@@ -390,10 +382,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self._restart()
         self.store.retry_failed_run(rid, resume_message="Service recovered")
         self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
-        self.assertEqual(len(set(self.calls)), 5)
-        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
-        usage = self.state(rid)["usage"]
-        self.assertEqual((usage["invocations"], usage["reported_cost_usd"]), (8, 4.05))
+        self._assert_panel_planned(rid, invocations=8, duration=156, cost=4.05)
 
     async def test_two_ready_tasks_drain_last_writer_before_lock_handoff(self):
         tasks = self.plan["milestones"][0]["tasks"]
