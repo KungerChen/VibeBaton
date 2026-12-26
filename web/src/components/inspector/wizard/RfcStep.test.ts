@@ -534,6 +534,40 @@ describe('model formatting', () => {
     expect(formatRfc).not.toHaveBeenCalled();
   });
 
+  test.each(['removed', 'not ready', 'new effort', 'reappears', 'replacement', 'workspace', 'automatic'])(
+    'keeps an explicit formatting channel through a catalog refresh (%s)', async mode => {
+      const formatRfc = vi.fn().mockResolvedValue(FORMAT_RESULT);
+      const other = formatOption('astra');
+      const chosen = { ...other, provider: 'openai_http', spec: 'openai_http:astra@high', label: 'Astra API' };
+      const props = { initial: ORIGINAL, readiness: readiness(false), workspaceId: 'a', models: [other, chosen], formatRfc };
+      const { container, rerender } = await mountStep(props);
+      const start = () => findButton(container, FORMAT.start);
+      await click(findButton(container, ACTIONS.formatWithModel));
+      if (mode !== 'automatic') await changeField(findSelect(container), chosen.spec);
+      const models = mode === 'not ready' ? [other, { ...chosen, ready: false }]
+        : mode === 'new effort' ? [other, { ...chosen, spec: 'openai_http:astra@medium', effort: 'medium' }]
+        : mode === 'automatic' ? [chosen] : [other];
+      await rerender({ ...props, models });
+      if (mode !== 'automatic') {
+        const select = findSelect(container);
+        expect(reactProps(select)).toMatchObject({ value: chosen.spec, disabled: false });
+        expect(select.options.some(option => reactProps(option).value === chosen.spec && reactProps(option).disabled)).toBe(true);
+        expect(reactProps(start()).disabled).toBe(true);
+        expect(container.textContent).toContain(MESSAGES.en.guided.m3.lineup.unavailable);
+        await act(async () => { (reactProps(start()).onClick as () => void)(); });
+        expect(formatRfc).not.toHaveBeenCalled();
+      }
+      if (mode === 'reappears') await rerender(props);
+      else if (mode === 'replacement') await changeField(findSelect(container), other.spec);
+      else if (mode === 'workspace') {
+        await rerender({ ...props, workspaceId: 'b' });
+        await click(findButton(container, ACTIONS.formatWithModel));
+      } else if (mode !== 'automatic') return;
+      await click(start());
+      expect(formatRfc).toHaveBeenCalledOnce();
+      expect(formatRfc.mock.calls[0][0].model_spec).toBe(['automatic', 'reappears'].includes(mode) ? chosen.spec : other.spec);
+    });
+
   test('uses the selected model and shows static elapsed seconds through an in-flight edit', async () => {
     vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
     const pending = pendingFormat();

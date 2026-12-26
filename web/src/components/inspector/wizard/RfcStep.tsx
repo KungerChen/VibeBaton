@@ -167,13 +167,16 @@ export function RfcStep({
   const formatPanelId = `${id}-format-panel`;
   const templateId = `${id}-template`;
   const modelOptions = models ?? [];
-  const selectedModel = modelOptions.find((option) => option.spec === selectedSpec && option.ready !== false)
-    ?? pickDefaultFormatModel(modelOptions, budgetProfile).model;
+  const automatic = pickDefaultFormatModel(modelOptions, budgetProfile).model;
+  // A catalog refresh cannot authorize a different provider or effort for this draft.
+  const chosen = selectedSpec === null ? automatic : modelOptions.find((option) => option.spec === selectedSpec) ?? null;
+  const selectedModel = chosen?.ready === false ? null : chosen;
   const elapsedSeconds = formatState.request.status === 'formatting' ? formatState.request.elapsedSeconds : null;
   const formatting = elapsedSeconds !== null;
   const previewText = formatState.preview?.result.rfc_markdown;
   const canFormat = formatRfc !== undefined && selectedModel !== null && !readOnly;
-  const formatReason = canFormat ? null : formatDisabledReason ?? (selectedModel === null ? copy.format.noReadyModel : null);
+  const unavailableReason = automatic ? guided.m3.lineup.unavailable : copy.format.noReadyModel;
+  const formatReason = canFormat ? null : formatDisabledReason ?? (selectedModel === null ? unavailableReason : null);
 
   useLayoutEffect(() => {
     dispatchFormat({ type: 'workspaceChanged', newId: formatWorkspaceId });
@@ -383,10 +386,11 @@ export function RfcStep({
                 <Select
                   className="rfc-step__format-select"
                   aria-label={copy.formatWithModel}
-                  value={selectedModel?.spec ?? ''}
-                  disabled={formatting || selectedModel === null || readOnly}
+                  value={selectedSpec ?? automatic?.spec ?? ''}
+                  disabled={formatting || automatic === null || readOnly}
                   onChange={(event) => setSelectedSpec(event.currentTarget.value)}
                 >
+                  {selectedSpec !== null && !chosen && <option disabled value={selectedSpec}>{selectedSpec}</option>}
                   {modelOptions.map((option) => (
                     <option key={option.spec} value={option.spec} disabled={option.ready === false}>
                       {option.label}
