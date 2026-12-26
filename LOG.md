@@ -8718,3 +8718,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`d0a3ea01`，后续 `cbc77539` 仅改前端两文件）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（346 模块：342 WSL2 + 17 Windows，5,155 passed / 0 failed / 7 skipped，回执 `d0a3ea01021b-49364ad39345`）。
   - 前端全量（`cbc77539`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,421/4,421 用例通过。
   - 体量检查：单文件红线全部通过（`web_server.py` 净增 +1、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-183700-opt-wave15-assistant-sec-markdown-settings
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@d4bdfe69`，代码提交 `93db94ad`..`ef3fc3d9`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **助手账本与交接单性能（`93db94ad`）**：`assistant_telemetry.py` 为 `UsageLedger.total_cost()` 增加有界（64 项）stat 键 LRU 缓存并在 `append()` 后即时失效，消除每轮对话全量扫描 10 MiB JSONL；`assistant_takeover.py` 将 `_literal_secret_patterns(None)` 提到 `build_takeover_brief()` 外层单次编译，消除数百次重复读 `credentials.json`。
+  - **工作区敏感子目录隔离与通知容错（`461bd553`）**：`assistant_actions_workspace.py` 在 `_switch_rejection()` 中补充拒绝切入 `~/.vibebaton` 等专用敏感目录的子目录（同时兼容测试共享临时父目录布局）；`web_notifications.py` 捕获 `resolve_webhook_url` 在凭据损坏时抛出的 `ValueError`，避免 `GET/PUT /api/notifications/settings` 返回 HTTP 500。
+  - **流式 Markdown 与助手面板性能（`162505eb`）**：`streaming.ts` 新增 `sameDefinitions()` 并在引用定义未变化时复用 `prev.definitions` 引用，恢复 `memo(RenderBlock)` 真正跳过已完成块重渲染；`AssistantRoot.tsx` 在面板关闭时跳过 `MutationObserver` 强制布局测量，开启时通过 `requestAnimationFrame` 合并测量。
+  - **设置页冒号模型与远程配置竞态（`ef3fc3d9`）**：`ProjectDefaults.tsx` 改用首个 `:` 拆分 `role_defaults`，保留含冒号的默认模型 ID（如 `openrouter:deepseek/deepseek-r1:free`）；`RemoteAccessSettings.tsx` 增加 `mountedRef` 与 `configSeqRef` 防止迟到的 `loadConfig()` 覆盖更新的 `patchConfig()` 状态。
+- **验证**：
+  - 前端全量（`ef3fc3d9`）：`tsc --noEmit` 0 错误、`vite build --configLoader runner` 0 告警、Vitest 251/251 文件 4,425/4,425 用例通过。
+  - Python 双平台独立全量（`ef3fc3d9`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（346 模块：342 WSL2 + 17 Windows，5,160 passed / 0 failed / 7 skipped，回执 `ef3fc3d91a65-ed114da8cd26`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
