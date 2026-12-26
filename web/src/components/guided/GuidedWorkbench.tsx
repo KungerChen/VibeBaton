@@ -763,6 +763,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   draftRecovery?: Map<string, BlueprintDraft>;
+  onBlueprintPending?(pending: boolean): void;
   route?: Exclude<Route, { view: 'settings' }> | null;
   /** The address still has a one-shot landing, including on another surface. */
   landingPending?: boolean;
@@ -843,7 +844,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
-  onPaletteTargetsChange, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
+  onPaletteTargetsChange, onWorkspaceLoaded, onBlueprintPending, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
   upgradeSession?: ModelUpgradeSession) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
@@ -1178,6 +1179,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A pending reply reads the next draft from the editor. Keep that editor until the request settles.
   const keepBusyBlueprint = childBusy && viewingOther && !runId && step === 'brainstorm' && blueprintPanel !== null;
+  // Retain the desktop editor from submit through the reply's final save, even during a resize.
+  const blueprintBusy = childBusy && blueprintPanel !== null;
+  useLayoutEffect(() => {
+    if (blueprintBusy || !guidedSession.saving) onBlueprintPending?.(blueprintBusy);
+  }, [blueprintBusy, guidedSession.saving, onBlueprintPending]);
+  useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
   const currentVisit = useRef(launchVisit);

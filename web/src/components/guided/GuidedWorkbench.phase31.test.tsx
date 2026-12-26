@@ -313,6 +313,64 @@ describe('Phase 31 workbench', () => {
     expect(container.textContent).not.toContain(restore);
   });
 
+  test.each(['before chat', 'return first', 'reply first', 'next edit'])('keeps a pending chat across mobile layout changes (%s)', async order => {
+    const { api, container, resize } = await mountApp();
+    const firstSave = deferred<void>();
+    if (order === 'before chat') {
+      const save = api.saveGuidedSession.getMockImplementation()!;
+      api.saveGuidedSession.mockImplementationOnce(async patch => { await firstSave.promise; return save(patch); });
+    }
+    const reply = deferred<void>();
+    const chat = vi.spyOn(BatonApiClient.prototype, 'brainstormChat').mockImplementation(async request => {
+      await reply.promise;
+      const { brainstorm } = await api.getGuidedSession();
+      const turn = JSON.parse(String(brainstorm.guided_turn_snapshot));
+      turn.rfc_markdown = '# Updated blueprint';
+      delete turn.recommendation.panelists; // An older reply needs a recommendation refresh when visible.
+      await api.saveGuidedSession({ brainstorm: { latest_rfc_draft: turn.rfc_markdown,
+        messages: [...request.messages, { role: 'assistant', content: turn.reply }] } });
+      return turn;
+    });
+    const control = (name: string) => propsOf(collectElements(container, el => el.className.split(' ').includes(name))[0]);
+    const edit = (value: string) => act(async () => {
+      (control('guided-brainstorm__input').onChange as (event: unknown) => void)({ target: { value } });
+    });
+    await edit('Already sent');
+    await act(async () => {
+      (control('guided-brainstorm__composer').onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    });
+    expect(chat).toHaveBeenCalledTimes(order === 'before chat' ? 0 : 1);
+    const next = order === 'next edit' ? 'Next question' : '';
+    if (next) await edit(next);
+    await resize(390);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(collectElements(container, el => propsOf(el)['data-mobile-workbench'] === 'true')).toHaveLength(1);
+    const desktop = collectElements(container, el => el.className === 'guided-app')[0];
+    expect(propsOf(desktop).hidden).toBe(true);
+    expect(collectElements(desktop, el => propsOf(el)['data-primary'] === 'true')).toHaveLength(0);
+    api.getL0Models.mockClear();
+    api.recommendBlueprint.mockClear();
+    if (order === 'reply first') await click(container, '中文');
+    await act(async () => firstSave.resolve());
+    expect(chat).toHaveBeenCalledTimes(1);
+    if (order === 'return first') {
+      await resize(1280);
+      expect(control('guided-brainstorm__send').disabled).toBe(true);
+    }
+    await act(async () => reply.resolve());
+    if (order !== 'return first') {
+      expect(api.getL0Models).not.toHaveBeenCalled();
+      expect(api.recommendBlueprint).not.toHaveBeenCalled();
+      expect(collectElements(container, el => el.className === 'guided-app')).toHaveLength(0);
+      await resize(1280);
+      expect(api.getL0Models).toHaveBeenCalledOnce();
+      expect(api.recommendBlueprint).toHaveBeenCalled();
+    }
+    expect(control('guided-brainstorm__input').value).toBe(next);
+    expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(next);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
   test('recovering a pasted RFC respects a newer manual clear in the chat box', async () => {
     const { api, container, resize } = await mountApp();
     const edit = (name: string, value: string) => act(async () => {

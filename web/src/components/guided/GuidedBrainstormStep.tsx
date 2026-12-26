@@ -796,10 +796,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
   const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
-  const lastModelVersions = useRef(currentVersions);
-  // While the hidden editor finishes a request, defer settings refreshes until the user returns.
-  const { defaultsVersion, providersVersion, modelLocale } =
-    !active && busyAction !== null ? lastModelVersions.current : currentVersions;
+  const lastModelVersions = useRef({ ...currentVersions, deferRefresh: false });
+  // A hidden editor can render once more after saving the reply and just before unmount.
+  const deferRefresh = !active && (busyAction !== null || guidedSession.saving || lastModelVersions.current.deferRefresh);
+  const { defaultsVersion, providersVersion, modelLocale } = deferRefresh ? lastModelVersions.current : currentVersions;
   const lastAutoModelRefresh = useRef(Date.now());
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
   const [selectedLineup, setSelectedLineup] = useState<RecommendedLineup>(lineup);
@@ -875,19 +875,19 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   useEffect(() => {
     const previous = lastModelVersions.current;
-    lastModelVersions.current = { defaultsVersion, providersVersion, modelLocale };
+    lastModelVersions.current = { defaultsVersion, providersVersion, modelLocale, deferRefresh };
     if ((defaultsVersion ?? 0) === (previous.defaultsVersion ?? 0)
       && (providersVersion ?? 0) === (previous.providersVersion ?? 0)) return;
     lastAutoModelRefresh.current = Date.now();
     // The model list already reloads when its error language changes.
     if (previous.modelLocale === modelLocale) setModelsAttempt((n) => n + 1);
     setCatalogAttempt((n) => n + 1);
-  }, [defaultsVersion, providersVersion, modelLocale]);
+  }, [defaultsVersion, providersVersion, modelLocale, deferRefresh]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || busy || deferRefresh) return;
     const refreshModels = () => {
-      if (busy || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastAutoModelRefresh.current < 60_000) return;
       lastAutoModelRefresh.current = now;
@@ -900,7 +900,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       window.removeEventListener?.('focus', refreshModels);
       if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', refreshModels);
     };
-  }, [busy]);
+  }, [busy, deferRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -1261,7 +1261,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   });
 
   useEffect(() => {
-    if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
+    if (deferRefresh || !sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
     let active = true;
     setRecommendError(null);
     void services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current).then(({ recommendation: next }) => {
@@ -1270,7 +1270,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
-  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services]);
+  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services, deferRefresh]);
 
   const lastIndex = messages.length - 1;
   const question = !typing && !busy && messages[lastIndex]?.role === 'assistant' ? turn?.guide?.question ?? '' : '';

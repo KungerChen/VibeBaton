@@ -107,6 +107,7 @@ function AppContent() {
   const [authRequired, setAuthRequired] = useState(false);
   // Resizing unmounts the desktop workbench. Keep its pending drafts only within this login.
   const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
+  const [blueprintPending, setBlueprintPending] = useState(false);
   const isMobileViewport = useMobileViewport();
   const { route, navigate } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
@@ -840,6 +841,7 @@ function AppContent() {
       </>
     );
   }
+  let mobileView = null;
   if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
     // Never show one run under another's address: its buttons would act on the wrong run.
     const mobileSnapshot = !runReady || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
@@ -847,7 +849,7 @@ function AppContent() {
       : !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
     const isRemote = client.remoteAuthInfo?.is_remote === true;
     const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
-    return (
+    mobileView = (
       <>
         <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
           <MobileWorkbench
@@ -875,11 +877,12 @@ function AppContent() {
       </>
     );
   }
-  return (
+  const hideGuided = inLab || !!mobileView;
+  const desktopWorkspaces = (
     <>
-      {hasOpenedGuided && (
-        <div ref={guidedView} className="guided-app" hidden={inLab}>
-          {!inLab && (
+      {hasOpenedGuided && (!mobileView || blueprintPending) && (
+        <div ref={guidedView} className="guided-app" hidden={hideGuided}>
+          {!hideGuided && (
             <HeaderBar mode={mode ?? 'demo'}
               assistant={<AssistantHeaderButton />}
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
@@ -904,11 +907,12 @@ function AppContent() {
           )}
           <GuidedWorkbench
             draftRecovery={draftRecovery}
+            onBlueprintPending={setBlueprintPending}
             reviewSeparation={reviewSeparation} setReviewSeparation={setReviewSeparation}
             subscriptionOnly={subscriptionOnly}
             onResetSubscriptionOnly={() => setSubscriptionOnly(undefined)}
             policySlot={(props) => <LaunchPolicySlot {...props} locale={locale} onToggle={setSubscriptionOnly} />}
-            active={!inLab && route.view !== 'settings'}
+            active={!hideGuided && route.view !== 'settings'}
             locale={locale}
             client={client}
             runClient={runClient}
@@ -928,7 +932,7 @@ function AppContent() {
             onChangeRun={runReady ? runStore.changeRun : undefined}
             onRunArchivedChange={() => { void refreshInboxBriefing(); }}
             onToast={push}
-            route={inLab || openingRunLink ? null : effectiveRoute}
+            route={hideGuided || openingRunLink ? null : effectiveRoute}
             landingPending={landingRequested}
             onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
@@ -949,7 +953,7 @@ function AppContent() {
             onOpenPricing={() => openSettings('workflow', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={applyScene}
-            sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
+            sceneOffer={mode === 'local' && !authRequired && !hideGuided && !openingRunLink && !landingRequested
               && route.view !== 'settings' && !paletteOpen && !glossaryState?.open && sceneOfferAllowed
               && !sceneOfferHidden && sceneMode?.eligible && sceneMode.state === 'unset' ? (
                 <SceneModeOffer locale={locale} sceneMode={sceneMode} onHide={() => setSceneOfferHidden(true)}
@@ -973,7 +977,7 @@ function AppContent() {
           />
         </div>
       )}
-      {hasOpenedLab && (
+      {!mobileView && hasOpenedLab && (
         <PageErrorBoundary active={inLab} locale={locale} onBack={() => navigate(lastWorkbenchRouteRef.current)}>
           <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
             <LabHost
@@ -998,6 +1002,12 @@ function AppContent() {
           </Suspense>
         </PageErrorBoundary>
       )}
+    </>
+  );
+  if (mobileView) return <>{desktopWorkspaces}{mobileView}</>;
+  return (
+    <>
+      {desktopWorkspaces}
       {route.view === 'settings' && <SettingsCentreOverlay content={SettingsContent} key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
