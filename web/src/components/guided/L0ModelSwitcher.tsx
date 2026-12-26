@@ -5,7 +5,7 @@ import { cooldownProviderSet } from '../../lib/providerQuota';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
-import { effortDisplayName, effortOptionsFor, effortSourceFor, modelsForProvider } from './GuidedSetupStep';
+import { effortDisplayName, effortOptionsFor, effortSourceFor, modelsForProvider, SPEED_SEPARATOR, withSpeed } from './GuidedSetupStep';
 import type { QuotaRowInput } from './QuotaStatus';
 import './L0ModelSwitcher.css';
 
@@ -79,10 +79,17 @@ export function L0ModelSwitcher({
   const catalogModel = activeModel && catalog
     ? modelsForProvider(catalog.models, activeModel.provider).find((model) => model.id === activeModel.model)
     : undefined;
-  const efforts = activeModel && catalog
+  const levels = activeModel && catalog
     ? effortOptionsFor(catalogModel, activeModel.provider, catalog.efforts)
     : [];
   const selectedEffort = parsedSelected?.effort || activeModel?.effort || '';
+  const selectedSpeed = (parsedSelected?.effort ?? selectedEffort).split(SPEED_SEPARATOR, 2)[1];
+  // Let a user keep an existing speed when changing effort. Standard choices remain explicit.
+  const efforts = selectedSpeed && activeModel && catalogModel?.provider_speeds?.[activeModel.provider]?.includes(selectedSpeed)
+    ? [...levels.map(({ id, label }) => ({
+        id: withSpeed(id, selectedSpeed), label: withSpeed(effortDisplayName(id, label, locale), selectedSpeed),
+      })), ...levels]
+    : levels;
   // A known model whose tool takes no effort gets a note instead of a picker; unconfirmed levels are marked.
   const noEffort = !!catalog && !!activeModel && !!catalogModel && efforts.length === 0;
   const unverified = !!activeModel && effortSourceFor(catalogModel, activeModel.provider) === 'default';
@@ -104,7 +111,7 @@ export function L0ModelSwitcher({
     const ready = model.ready !== false;
     const recommended = ready && model.spec === autoSelected;
     const entry = catalog?.models.find((item) => item.id === model.model && item.providers.includes(model.provider));
-    const [baseEffort, speed] = model.effort.split('+', 2);
+    const [baseEffort, speed] = model.effort.split(SPEED_SEPARATOR, 2);
     return {
       id: model.spec,
       label: model.label,

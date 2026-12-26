@@ -270,19 +270,24 @@ describe('L0ModelSwitcher', () => {
     expect(Array.from(picker.sortContext?.cooldownProviders ?? [])).toEqual(['codex_sub']);
   });
 
-  test('uses the channel context window from the catalog and shows a fast speed chip', () => {
+  test.each(['auto', 'saved', 'standard', 'other provider'])('keep advertised speed options with the effort (%s)', mode => {
     const fastModel: L0ModelSwitcherOption = {
       provider: 'codex_sub', model: 'gpt-fast', effort: 'high+fast',
       spec: 'codex_sub:gpt-fast@high+fast', label: 'GPT Fast',
     };
-    renderSwitcher('en', {
+    const onChange = vi.fn();
+    const html = renderSwitcher('en', {
       models: [fastModel],
+      autoSelected: fastModel.spec,
+      selected: mode === 'auto' ? null : mode === 'standard' ? 'codex_sub:gpt-fast@high' : fastModel.spec,
+      onChange,
       catalog: {
         models: [{
           id: 'gpt-fast', label: 'GPT Fast', family: 'gpt', providers: ['codex_sub'], status: 'latest',
           cost_tier: 'standard', rank: 1, context_window: 128_000,
           provider_context_windows: { codex_sub: 400_000, claude_sub: 200_000 },
-          efforts: ['high'], default_effort: 'high',
+          efforts: ['high', 'xhigh'], default_effort: 'high',
+          provider_speeds: { [mode === 'other provider' ? 'claude_sub' : 'codex_sub']: ['fast'] },
         }],
         efforts: [],
       },
@@ -293,6 +298,17 @@ describe('L0ModelSwitcher', () => {
       contextWindow: 400_000,
       provider_context_windows: { codex_sub: 400_000, claude_sub: 200_000 },
     });
+    const select = vi.mocked(Select).mock.calls[0][0];
+    const keepSpeed = mode === 'auto' || mode === 'saved';
+    expect(html.includes('value="xhigh+fast"')).toBe(keepSpeed);
+    if (keepSpeed) {
+      expect(html).toContain('XHigh+fast');
+      select.onChange?.({ currentTarget: { value: 'xhigh+fast' } } as never);
+      expect(onChange).toHaveBeenLastCalledWith('codex_sub:gpt-fast@xhigh+fast');
+    }
+    expect(html).toContain('value="xhigh"');
+    select.onChange?.({ currentTarget: { value: 'xhigh' } } as never);
+    expect(onChange).toHaveBeenLastCalledWith('codex_sub:gpt-fast@xhigh');
   });
 });
 
