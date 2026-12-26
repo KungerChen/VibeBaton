@@ -591,6 +591,32 @@ test('asks the model once for plain explanations of the criteria and hands them 
   expect(matrixProps().plainTexts?.get(criterionText)).toBe('确认问候脚本运行后会打印问候语。');
 });
 
+test.each(['late success', 'late failure', 'initial failure'])(
+  'the latest plain explanation survives a language round trip after %s', async scenario => {
+    const text = 'The saved spreadsheet groups the entries.';
+    const old = deferred<RunTranslationsResponse>();
+    const languages: string[] = [];
+    const rerender = await mount({ locale: 'en', summary: { ...summary, deliverables: [] }, evidenceLoader: vi.fn(),
+      translationLoader: async (_id, locale, _texts, mode) => {
+        if (!mode) return translated({ [text]: '保存时按组排列。' });
+        languages.push(locale);
+        if (languages.length === 1) return old.promise;
+        return translated({ [text]: locale === 'zh' ? '检查表内分组。' : 'Check the groups in the spreadsheet.' });
+      },
+    });
+    const plain = () => (matrix().props.plainTexts as ReadonlyMap<string, string>)?.get(text);
+    await loadEvidence([{ index: 1, text, state: 'not_linked', result: null, receipts: [], files: [] }]);
+    if (scenario === 'initial failure') await act(async () => old.reject(new Error('initial')));
+    await rerender({ locale: 'zh' });
+    expect(plain()).toBe('检查表内分组。');
+    await rerender({ locale: 'en' });
+    expect(plain()).toBe('Check the groups in the spreadsheet.');
+    if (scenario === 'late success') await act(async () => old.resolve(translated({ [text]: 'Old explanation' })));
+    if (scenario === 'late failure') await act(async () => old.reject(new Error('late')));
+    expect(plain()).toBe('Check the groups in the spreadsheet.');
+    expect(languages).toEqual(['en', 'zh', 'en']);
+  });
+
 test('keeps the original text and says so when no model can translate', async () => {
   const translationLoader = vi.fn(async () => ({ status: 'unavailable', translations: {}, model: null, error: null }) as RunTranslationsResponse);
   await mount({

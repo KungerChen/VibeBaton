@@ -702,25 +702,30 @@ export function useGuidedSignOffView({
     : translating ? m3.signOff.outcome.translating(untranslated.length)
       : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
   // Plain-language explanations of the criteria come from the same model, once per run and language.
-  const [plainState, setPlainState] = useState<TranslatedTexts | null>(null);
+  type PlainRequest = { key: string; texts: string; loader: TranslationLoader };
+  const [plainState, setPlainState] = useState<(TranslatedTexts & PlainRequest) | null>(null);
   const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
   const criterionTextsKey = criterionTexts.join('\u0000');
-  const requestedPlain = useRef<{ key: string; texts: string; loader: TranslationLoader } | null>(null);
+  const requestedPlain = useRef<PlainRequest | null>(null);
   useEffect(() => {
     if (landingPending || !translationLoader || !criterionTexts.length) return;
     const key = translationKey;
     const previous = requestedPlain.current;
     if (previous?.key === key && previous.texts === criterionTextsKey && previous.loader === translationLoader) return;
-    requestedPlain.current = { key, texts: criterionTextsKey, loader: translationLoader };
-    setPlainState({ key, status: 'loading', map: new Map() });
+    const request = { key, texts: criterionTextsKey, loader: translationLoader };
+    requestedPlain.current = request;
+    const update = (status: TranslatedTexts['status'], texts: Record<string, string> = {}) => {
+      if (requestedPlain.current === request) setPlainState({ ...request, status, map: new Map(Object.entries(texts)) });
+    };
+    update('loading');
     translationLoader(runId, locale, criterionTexts, 'plain').then(
-      result => setPlainState(previous => previous?.key === key
-        ? { key, status: result.status, map: new Map(Object.entries(result.translations)) } : previous),
-      () => setPlainState(previous => previous?.key === key ? { key, status: 'failed', map: new Map() } : previous),
+      result => update(result.status, result.translations),
+      () => update('failed'),
     );
     // `criterionTextsKey` stands for the list.
   }, [landingPending, translationLoader, translationKey, criterionTextsKey]);
-  const plain = plainState?.key === translationKey ? plainState : null;
+  const plain = plainState?.key === translationKey && plainState.texts === criterionTextsKey
+    && plainState.loader === translationLoader ? plainState : null;
   const plainLoading = Boolean(translationLoader) && (!plain || plain.status === 'loading');
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const tally = evidence ? criteriaTally(evidence.criteria) : null;
