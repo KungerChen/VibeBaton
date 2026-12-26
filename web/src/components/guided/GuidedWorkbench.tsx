@@ -1340,7 +1340,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const openRecovery = () => setRecovery({ key: recoveryKey, open: true });
   const closeRecovery = () => setRecovery({ key: recoveryKey, open: false });
   const recoveryOpen = active && shownStep === 'live' && recovery?.key === recoveryKey && recovery.open && !stale && !isArchived && !workspaceSwitchPending;
-  useEffect(() => { setRecovery(undefined); }, [recoveryKey, active]);
+  useEffect(() => { setRecovery(undefined); }, [recoveryKey, active, isArchived]);
   const [providerConcurrency, setProviderConcurrency] = useState<Record<string, number> | undefined>();
   const showsLiveCanvas = shownStep === 'live';
   // One roles read serves both the limit-pause resume label and the canvas parallel-workers badge.

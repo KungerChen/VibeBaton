@@ -996,7 +996,7 @@ export function FailedRunDecisionPanel({
       <h2 className="context-drawer__title">{copy.decisionTitle(shortRunId(runId))}</h2>
       <div className="context-drawer__actions">
         <button className="context-drawer__button" data-primary={primary ? 'true' : undefined} aria-haspopup="dialog"
-          onClick={onOpenRecovery}>{recoveryCopy[locale].title}</button>
+          disabled={blocked} onClick={onOpenRecovery}>{recoveryCopy[locale].title}</button>
         <button className="context-drawer__button" onClick={onLater}>{recoveryCopy[locale].later}</button>
       </div>
       <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>

@@ -637,6 +637,31 @@ describe('GuidedWorkbench live interactions', () => {
     expect(extra.onChangeRun).not.toHaveBeenCalled();
   });
 
+  test('archiving a failed run closes recovery and restoring it requires a fresh click', async () => {
+    const failed = (archived_at: number | null) => snapshot({ id: 'r1', status: 'FAILED', summary: 'Gate timed out', archived_at });
+    setup(failed(null));
+    api.getRecovery = vi.fn();
+    extra.onChangeRun = vi.fn();
+    const rerender = await mount();
+    const panel = () => find(node => node.type === FailedRunDecisionPanel);
+    const open = () => act(async () => { (panel().props.onOpenRecovery as () => void)(); });
+    await open();
+    const dialog = find(node => node.type !== FailedRunDecisionPanel && node.props.runId === 'r1' && !!node.props.onLater);
+    current = failed(42);
+    await rerender();
+    expect(has(node => node.type === dialog.type)).toBe(false);
+    const markup = renderToStaticMarkup(createElement(FailedRunDecisionPanel,
+      panel().props as unknown as Parameters<typeof FailedRunDecisionPanel>[0]));
+    expect(markup).toContain('Gate timed out');
+    expect(markup.match(/<button[^>]*aria-haspopup="dialog"[^>]*>/)?.[0]).toContain('disabled');
+    current = failed(null);
+    await rerender();
+    expect(has(node => node.type === dialog.type)).toBe(false);
+    await open();
+    expect(has(node => node.type === dialog.type)).toBe(true);
+    expect(extra.onChangeRun).not.toHaveBeenCalled();
+  });
+
   test.each([true, false])('a failed run shows one banner with its own actions (recovery supported: %s)', async (supported) => {
     setup(snapshot({ id: 'r1', status: 'FAILED' }));
     if (supported) api.getRecovery = vi.fn();
