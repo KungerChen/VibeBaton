@@ -27,7 +27,7 @@ from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_l
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import ActiveRunError, DecisionConflictError, StateStore, resolve_plan_file
+from .db import ActiveRunError, DecisionConflictError, StateStore, _RunRequest, resolve_plan_file
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
@@ -41,11 +41,13 @@ def _package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _resolve_store(repo: Path, config_path: Path) -> tuple[HotReloadConfig, StateStore]:
+def _resolve_store(
+    repo: Path, config_path: Path, *, request: _RunRequest | None = None,
+) -> tuple[HotReloadConfig, StateStore]:
     loader = HotReloadConfig(config_path)
     db_rel = Path(loader.current.daemon.db_path)
     db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-    return loader, StateStore(db_path, workspace=repo)
+    return loader, StateStore(db_path, workspace=repo, _request=request)
 
 
 def _print_model_upgrades(cfg: BatonConfig) -> None:
@@ -447,11 +449,11 @@ def _typed_yes(prompt: str) -> bool:
 def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader, store = _resolve_store(repo, cfg_path)
+    request = _RunRequest(args.run_id) if args.decision_id is None else None
+    loader, store = _resolve_store(repo, cfg_path, request=request)
     manual = args.resume and args.decision == "approve" and args.decision_id is None
-    observed = store.latest_event_id(args.run_id) if args.decision_id is None else None
+    observed = request.event_id if request else None
     run = store.get_run(args.run_id)
-    deferred_id = store.latest_launch_event_id(args.run_id) if manual and run and run["status"] == RunStatus.RUNNING else None
     separation = args.decision in review_separation.OPTIONS
     waiting = list(_open_decisions(store, args.run_id))
     # Approving a run without an eligible model would only bring the same decision back.
@@ -517,6 +519,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if (manual and run and not waiting
             and run["status"] in (RunStatus.RUNNING, RunStatus.PAUSED)
             and not any(t["status"] == TaskStatus.WAITING_HUMAN for t in store.get_tasks(args.run_id))):
+        deferred_id = store.latest_launch_event_id(args.run_id)
+        if observed is not None and deferred_id is not None and deferred_id > observed:
+            print("[error] The run changed while opening it. Refresh before resuming.", file=sys.stderr)
+            return 1
         if run["status"] == RunStatus.RUNNING:
             return launch(event_id=deferred_id, deferred=True)
         _await_executor_exit(store, args.run_id)

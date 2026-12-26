@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import threading
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -115,34 +117,73 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._event_count("human_decision"), 1)
 
-    def test_implicit_approval_cannot_follow_a_replaced_question_during_handoff(self) -> None:
-        self._allow_launch()
+    def _during_executor_exit(self, advance):
+        token = self.store.claim_run_execution(self.run_id)
         active = StateStore.has_run_executor
 
-        def replace_question(store, run):
+        def release(store, run):
             locked = active(store, run)
             if locked:
-                self.store.resolve_decision(run, "approve", decision_id=old)
-                self._open()
+                advance()
                 self.store.release_run_execution(run, token)
             return locked
 
-        for source in ("cli", "mcp"):
-            with self.subTest(source=source):
-                old = self._open()
-                token = self.store.claim_run_execution(self.run_id)
-                count = self._event_count("human_decision")
-                with patch.object(StateStore, "has_run_executor", replace_question):
-                    if source == "cli":
-                        self.assertEqual(self._cli_resolve(), 1)
-                    else:
-                        with self.assertRaises(DecisionConflictError):
-                            self._mcp_approve()
-                self.assertEqual(self._event_count("human_decision"), count + 1)
-                self.assertFalse(self.seen)
-                current, = self.store.list_open_decisions(self.run_id)
-                self.assertNotEqual(current["decision_id"], old)
-                self.assertEqual(self._cli_resolve("--decision-id", current["decision_id"], resume=False), 0)
+        return patch.object(StateStore, "has_run_executor", release)
+
+    @staticmethod
+    def _during_schema_retry(advance):
+        class RetryOnce(sqlite3.Connection):
+            def executescript(self, script):
+                nonlocal advance
+                if advance is not None:
+                    action, advance = advance, None
+                    action()
+                    busy = sqlite3.OperationalError("database is locked")
+                    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise busy
+                return super().executescript(script)
+
+        return patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=RetryOnce))
+
+    def test_cli_approval_during_open_is_not_a_new_manual_resume(self) -> None:
+        self._allow_launch()
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                self._open()
+                if paused:
+                    self.store.pause_run(self.run_id, manual_request="Pause")
+                before = len(self.seen)
+                answer = partial(self.store.record_human_decision, self.run_id, "approve", preserve_pause=True)
+                with self._during_schema_retry(answer):
+                    self.assertEqual(self._cli_resolve(), 1)
+                self.assertEqual(len(self.seen), before)
+                self.assertEqual(self._status(), "PAUSED" if paused else "RUNNING")
+                self.assertEqual(self._cli_resolve(), 0)
+                self.assertEqual(len(self.seen), before + 1)
+
+    def test_implicit_approval_cannot_follow_a_replaced_question_during_handoff(self) -> None:
+        self._allow_launch()
+
+        def replace_question():
+            self.store.resolve_decision(self.run_id, "approve", decision_id=old)
+            self._open()
+
+        for during in (self._during_executor_exit, self._during_schema_retry):
+            for source in ("cli", "mcp"):
+                with self.subTest(source=source, during=during.__name__):
+                    old = self._open()
+                    count = self._event_count("human_decision")
+                    with during(replace_question):
+                        if source == "cli":
+                            self.assertEqual(self._cli_resolve(), 1)
+                        else:
+                            with self.assertRaises(DecisionConflictError):
+                                self._mcp_approve()
+                    self.assertEqual(self._event_count("human_decision"), count + 1)
+                    self.assertFalse(self.seen)
+                    current, = self.store.list_open_decisions(self.run_id)
+                    self.assertNotEqual(current["decision_id"], old)
+                    self.assertEqual(self._cli_resolve("--decision-id", current["decision_id"], resume=False), 0)
 
     def test_cli_continuation_between_mcp_approval_and_keyed_launch_starts_once(self) -> None:
         self._allow_launch()
@@ -236,25 +277,22 @@ class TestCliMcpExecutorWait(unittest.TestCase):
 
     def test_resume_wait_honors_a_new_user_pause_but_not_an_exit_receipt(self) -> None:
         self._allow_launch()
-        active = StateStore.has_run_executor
 
-        def release(store, run):
-            locked = active(store, run)
-            if locked:
-                if pause_again:
-                    self.store.pause_run(run, manual_request="Keep paused")
-                else:
-                    self.store.log_event(run, "limit_warning")
-                self.store.release_run_execution(run, token)
-            return locked
+        def advance():
+            if pause_again:
+                self.store.pause_run(self.run_id, manual_request="Keep paused")
+            else:
+                self.store.log_event(self.run_id, "limit_warning")
 
-        for resume in (self._cli_resolve, self._mcp_resume, self._web_resume):
+        sources = (self._cli_resolve, self._mcp_resume)
+        cases = [(self._during_executor_exit, source) for source in (*sources, self._web_resume)]
+        cases.extend((self._during_schema_retry, source) for source in sources)
+        for during, resume in cases:
             for pause_again in (False, True):
-                with self.subTest(source=resume.__name__, pause_again=pause_again):
+                with self.subTest(source=resume.__name__, during=during.__name__, pause_again=pause_again):
                     self.store.pause_run(self.run_id)
-                    token = self.store.claim_run_execution(self.run_id)
                     before = len(self.seen)
-                    with patch.object(StateStore, "has_run_executor", release):
+                    with during(advance):
                         if pause_again and resume != self._cli_resolve:
                             with self.assertRaises(ActiveRunError):
                                 resume()

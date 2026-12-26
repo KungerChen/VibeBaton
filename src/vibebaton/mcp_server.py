@@ -15,7 +15,7 @@ from . import __version__, cli_registry, credentials, review_separation, workflo
 from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
 from .config import BatonConfig, HotReloadConfig, find_config_path
-from .db import ActiveRunError, StateStore
+from .db import ActiveRunError, StateStore, _RunRequest
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import get_diff_against, is_git_repository, resolve_ref_sha
 from .report import generate_battle_report
@@ -260,10 +260,10 @@ class VibeBatonMCPServer:
         return repo, cfg_path, HotReloadConfig(cfg_path)
 
     @staticmethod
-    def _open_store(repo: Path, cfg: BatonConfig) -> StateStore:
+    def _open_store(repo: Path, cfg: BatonConfig, *, request: _RunRequest | None = None) -> StateStore:
         db_rel = Path(cfg.daemon.db_path)
         db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-        return StateStore(db_path, workspace=repo)
+        return StateStore(db_path, workspace=repo, _request=request)
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "baton_list_presets":
@@ -453,7 +453,12 @@ class VibeBatonMCPServer:
                 response["warnings"] = warnings
             return response
 
-        store = self._open_store(repo, cfg)
+        request = None
+        if ((name == "baton_resolve" and args.get("decision_id") is None)
+                or (name == "baton_control" and args.get("action") == "resume")):
+            request = _RunRequest(str(args["run_id"]))
+        store = self._open_store(repo, cfg, request=request)
+        observed = request.event_id if request else None
 
         if name == "baton_health":
             from .http_provider import probe_http_provider
@@ -514,7 +519,6 @@ class VibeBatonMCPServer:
             decision = str(args["decision"])
             note = str(args.get("note", ""))
             named = args.get("decision_id")
-            observed = store.latest_event_id(rid) if named is None else None
             run = store.get_run(rid)
             if decision == "approve" and run:
                 if run["status"] == RunStatus.WAITING_HUMAN.value:
@@ -553,7 +557,6 @@ class VibeBatonMCPServer:
                 store.pause_run(rid, summary="Paused by user/host", manual_request="Run pause requested via MCP")
                 return {"run_id": rid, "status": "PAUSED"}
             if action == "resume":
-                observed = store.latest_event_id(rid)
                 run = store.get_run(rid)
                 if run and run["status"] == RunStatus.PAUSED.value:
                     _await_executor_exit(store, rid)

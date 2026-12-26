@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, NamedTuple, NotRequired, TypedDict, cast, get_args
 
@@ -680,14 +680,25 @@ def handoff_task(events: Sequence[Mapping[str, Any]], task_id: str) -> dict[str,
             "handoff_sha": record["handoff_sha"], "retry_event_id": retry_id}
 
 
+@dataclass
+class _RunRequest:
+    """A single CLI or MCP request can queue behind a writer during schema initialization."""
+    run_id: str
+    event_id: int | None = None
+
+
+def _latest_event_id(conn: sqlite3.Connection, run_id: str) -> int:
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
+
+
 class StateStore:
     """Cross-process safe SQLite WAL store shared by MCP Server and background Daemon."""
 
-    def __init__(self, db_path: Path, *, workspace: Path | None = None) -> None:
+    def __init__(self, db_path: Path, *, workspace: Path | None = None, _request: _RunRequest | None = None) -> None:
         self.db_path = db_path.resolve()
         self.workspace = str(workspace.resolve()) if workspace is not None else None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._init_schema(_request)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -713,13 +724,18 @@ class StateStore:
                 self._reap_stale_locks_in_conn(conn)
             yield conn
 
-    def _init_schema(self) -> None:
+    def _init_schema(self, request: _RunRequest | None = None) -> None:
         with self._connect() as conn:
             # Switching a legacy database to WAL can return SQLITE_BUSY without
             # honoring busy_timeout when another opener is switching it too.
             deadline = time.monotonic() + 10.0
             while True:
                 try:
+                    if request is not None and request.event_id is None:
+                        has_events = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
+                        ).fetchone()
+                        request.event_id = _latest_event_id(conn, request.run_id) if has_events else 0
                     conn.executescript(_SCHEMA_SQL)
                     break
                 except sqlite3.OperationalError as exc:
@@ -3069,7 +3085,7 @@ class StateStore:
     def latest_event_id(self, run_id: str) -> int:
         """Capture a request boundary before it waits for another operation."""
         with self._connect() as conn:
-            return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
+            return _latest_event_id(conn, run_id)
 
     def resume_run(self, run_id: str, *, manual_request: str | None = None,
                    observed_event_id: int | None = None) -> int | None:
