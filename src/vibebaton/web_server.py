@@ -561,6 +561,26 @@ def _read_lineup_store(path: Path) -> dict[str, Any]:
     return _lineup_store(profiles, last_used)
 
 
+@contextmanager
+def _locked_lineup_store(path: Path, *, write: bool = True) -> Iterator[dict[str, Any]]:
+    """Serialize read/modify/replace across Studio instances, keeping GET free of file writes."""
+    with _LINEUP_PROFILES_LOCK, ExitStack() as stack:
+        if write:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # The JSON file itself is replaced, so the lock needs a stable path.
+            lock = stack.enter_context(path.with_name(f".{path.name}.lock").open("a+b"))
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+        yield _read_lineup_store(path)
+
+
 def _normalize_store_entry(entry: dict[str, Any], catalog: Sequence[Any]) -> tuple[dict[str, Any], tuple[dict[str, str], ...]]:
     fixed, changes = normalize_lineup(
         {"roles": dict(entry["roles"]), "model_overrides": dict(entry["model_overrides"])}, catalog,
@@ -578,8 +598,7 @@ def _correct_lineup_store(path: Path, catalog: Sequence[Any], *, persist: bool =
     The result carries ``corrections`` ({where, role, before, after, reason}) so the page can say once
     what changed; an unchanged store is not rewritten.
     """
-    with _LINEUP_PROFILES_LOCK:
-        store = _read_lineup_store(path)
+    with _locked_lineup_store(path, write=persist) as store:
         corrections: list[dict[str, str]] = []
         profiles = []
         for profile in store["profiles"]:
@@ -597,7 +616,6 @@ def _correct_lineup_store(path: Path, catalog: Sequence[Any], *, persist: bool =
 
 
 def _write_lineup_store(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     temp_file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temp_path = Path(temp_file.name)
     try:
@@ -643,8 +661,7 @@ def _save_lineup_profile(
     if not roles:
         raise _BadRequest("roles must be a non-empty mapping")
     clean_panelists = _sanitize_panelists(panelists) if panelists is not None else None
-    with _LINEUP_PROFILES_LOCK:
-        store = _read_lineup_store(path)
+    with _locked_lineup_store(path) as store:
         profiles: list[dict[str, Any]] = store["profiles"]
         named = next((p for p in profiles if p["name"].casefold() == clean_name.casefold()), None)
         existing = named
@@ -677,8 +694,7 @@ def _save_lineup_profile(
 
 
 def _delete_lineup_profile(path: Path, profile_id: str, expected_updated_at: float | None = None) -> dict[str, Any] | None:
-    with _LINEUP_PROFILES_LOCK:
-        store = _read_lineup_store(path)
+    with _locked_lineup_store(path) as store:
         profiles = store["profiles"]
         target = next((p for p in profiles if p["id"] == profile_id), None)
         _check_lineup_version(target, expected_updated_at)
@@ -703,8 +719,7 @@ def _save_last_used_lineup(
     if not roles:
         raise _BadRequest("roles must be a non-empty mapping")
     clean_panelists = _sanitize_panelists(panelists) if panelists is not None else None
-    with _LINEUP_PROFILES_LOCK:
-        store = _read_lineup_store(path)
+    with _locked_lineup_store(path) as store:
         prev_last = store["last_used"] or {}
         _check_lineup_version(prev_last, expected_updated_at)
         last_used: dict[str, Any] = {

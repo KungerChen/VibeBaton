@@ -203,6 +203,29 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
             ("recorded", "codex_sub", "gpt-6.2-astra@high"),
         ])
 
+    def test_lineup_write_locks_the_read_and_releases_after_a_failed_replace(self) -> None:
+        from vibebaton.regression_lock import _try_lock
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device" / "lineup_profiles.json"
+        web_server._correct_lineup_store(path, _CATALOG_MODELS, persist=False)
+        self.assertFalse(path.parent.exists())
+        web_server._save_lineup_profile(path, "Original", {"planner": "claude_sub"}, {})
+        original = path.read_bytes()
+        lock = path.with_name(".lineup_profiles.json.lock")
+        read = web_server._read_lineup_store
+
+        def inspect_read(target):
+            with lock.open("r+b") as other:
+                self.assertFalse(_try_lock(other))
+            return read(target)
+
+        with (patch.object(web_server, "_read_lineup_store", inspect_read),
+              patch("vibebaton.web_server.os.replace", side_effect=PermissionError), self.assertRaises(PermissionError)):
+            web_server._save_lineup_profile(path, "Other", {"planner": "codex_sub"}, {})
+        self.assertEqual(path.read_bytes(), original)
+        with lock.open("r+b") as released:
+            self.assertTrue(_try_lock(released))
+
     def test_lineup_store_persists_panelists_and_panel_auto_team(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store_path = Path(tmp) / "lineup_profiles.json"
