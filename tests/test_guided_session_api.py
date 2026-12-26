@@ -11,7 +11,9 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -425,36 +427,57 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(session["brainstorm"]["has_online_draft"])
         self.assertEqual(session["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
 
-    def test_session_remains_accessible_during_live_turn(self) -> None:
+    def _interleave_chat(self, edit: Callable[[], tuple[int, dict]], *, readiness: bool = False,
+                         fail: bool = False) -> tuple[dict, tuple[int, dict]]:
+        """Write from a second client while the model or the readiness scan is still running."""
         entered, release = threading.Event(), threading.Event()
-        initial = "# Existing online draft\n"
-        self.assertEqual(self.put_session({"brainstorm": {
-            "latest_rfc_draft": initial, "has_online_draft": True,
-            "selected_l0_model": "codex_sub:old-model",
-        }})[0], 200)
+        original = web_server._CanvasRequestHandler._readiness
 
-        def runner(_: str) -> tuple[str, str, str]:
+        def block() -> None:
             entered.set()
             if not release.wait(10):
-                raise RuntimeError("test did not release dispatcher")
-            return "codex_sub", "new-model", f"Ready.\n````rfc\n{self.RFC}````\n"
+                raise RuntimeError("test did not release the in-flight request")
 
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             ThreadPoolExecutor(max_workers=3) as pool:
+        def runner(_: str) -> tuple[str, str, str]:
+            if not readiness:
+                block()
+            if fail:
+                raise RuntimeError("model failed")
+            return "codex_sub", "new-model", f"Ready.\n````rfc\n{self.LEAN_RFC if readiness else self.RFC}````\n"
+
+        def scan(handler, repo=None, config=None):
+            block()
+            return original(handler, repo, config)
+
+        with (
+            patch.object(brainstorm, "_provider_dispatch", return_value=runner),
+            patch.object(web_server._CanvasRequestHandler, "_readiness", scan) if readiness else nullcontext(),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
             turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
             try:
-                self.assertTrue(entered.wait(5), "model dispatch did not start")
-                restored = pool.submit(self.get_session).result(timeout=5)
-                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], initial)
-                status, body = pool.submit(self.put_session, {
-                    "active_stage": "build", "active_run_id": "new-run",
-                    "workflow": {"mode": "overnight", "preset": "starter_2tier"},
-                    "brainstorm": {"selected_l0_model": "codex_sub:new-selection"},
-                }).result(timeout=5)
+                self.assertTrue(entered.wait(5), "readiness scan did not start" if readiness else "model dispatch did not start")
+                status, body = pool.submit(edit).result(timeout=5)
                 self.assertEqual(status, 200, body)
             finally:
                 release.set()
-            status, body = turn.result(timeout=5)
+            return body["session"], turn.result(timeout=5)
+
+    def test_session_remains_accessible_during_live_turn(self) -> None:
+        initial = "# Existing online draft\n"
+        self.assertEqual(self.put_session({"brainstorm": {
+            "latest_rfc_draft": initial, "has_online_draft": True, "selected_l0_model": "codex_sub:old-model",
+        }})[0], 200)
+
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], initial)
+            return self.put_session({
+                "active_stage": "build", "active_run_id": "new-run",
+                "workflow": {"mode": "overnight", "preset": "starter_2tier"},
+                "brainstorm": {"selected_l0_model": "codex_sub:new-selection"},
+            })
+
+        _, (status, body) = self._interleave_chat(edit)
         self.assertEqual(status, 200, body)
         saved = self.get_session()
         self.assertEqual(saved["workflow"]["preset"], "starter_2tier")
@@ -464,125 +487,55 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(saved["brainstorm"]["has_online_draft"])
 
     def test_session_remains_accessible_during_readiness_scan(self) -> None:
-        entered, release = threading.Event(), threading.Event()
-        original = web_server._CanvasRequestHandler._readiness
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
+            return self.put_session({"workflow": {"preset": "starter_2tier"}})
 
-        def slow_readiness(handler: object, repo: object = None, config: object = None) -> object:
-            entered.set()
-            if not release.wait(10):
-                raise RuntimeError("test did not release readiness scan")
-            return original(handler, repo, config)
-
-        def runner(_: str) -> tuple[str, str, str]:
-            return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
-
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
-             ThreadPoolExecutor(max_workers=3) as pool:
-            turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-            try:
-                self.assertTrue(entered.wait(5), "readiness scan did not start")
-                restored = pool.submit(self.get_session).result(timeout=5)
-                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
-                status, body = pool.submit(self.put_session, {"workflow": {"preset": "starter_2tier"}}).result(timeout=5)
-                self.assertEqual(status, 200, body)
-            finally:
-                release.set()
-            status, body = turn.result(timeout=5)
+        _, (status, body) = self._interleave_chat(edit, readiness=True)
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["workflow"]["preset"], "starter_2tier")
 
     def test_new_online_draft_wins_over_an_in_flight_turn(self) -> None:
+        def edit():
+            return self.put_session({"brainstorm": {
+                "latest_rfc_draft": "# Newer online draft\n", "has_online_draft": True,
+                "messages": [{"role": "assistant", "content": "Newer conversation"}],
+            }})
+
         for successful in (False, True):
             with self.subTest(successful=successful):
                 self._post("/api/guided/session/reset", {})
-                entered, release = threading.Event(), threading.Event()
-
-                def runner(_: str) -> tuple[str, str, str]:
-                    entered.set()
-                    if not release.wait(10):
-                        raise RuntimeError("test did not release dispatcher")
-                    if not successful:
-                        raise RuntimeError("model failed")
-                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
-
-                with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-                    try:
-                        self.assertTrue(entered.wait(5))
-                        status, body = pool.submit(self.put_session, {"brainstorm": {
-                            "latest_rfc_draft": "# Newer online draft\n",
-                            "has_online_draft": True,
-                            "messages": [{"role": "assistant", "content": "Newer conversation"}],
-                        }}).result(timeout=5)
-                        self.assertEqual(status, 200, body)
-                        newer = body["session"]
-                    finally:
-                        release.set()
-                    status, body = turn.result(timeout=5)
+                newer, (status, body) = self._interleave_chat(edit, fail=not successful)
                 self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
                 self.assertEqual(self.get_session(), newer)
 
     def test_changes_during_readiness_scan_invalidate_the_old_response(self) -> None:
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
+            if reset:
+                return self._post("/api/guided/session/reset", {})
+            return self.put_session({"brainstorm": {"latest_rfc_draft": "# Edited while scanning\n"}})
+
         for reset in (False, True):
             with self.subTest(reset=reset):
                 self._post("/api/guided/session/reset", {})
-                entered, release = threading.Event(), threading.Event()
-                original = web_server._CanvasRequestHandler._readiness
-
-                def slow_readiness(handler: object, repo: object = None, config: object = None) -> object:
-                    entered.set()
-                    if not release.wait(10):
-                        raise RuntimeError("test did not release readiness scan")
-                    return original(handler, repo, config)
-
-                def runner(_: str) -> tuple[str, str, str]:
-                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
-
-                with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-                     patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-                    try:
-                        self.assertTrue(entered.wait(5))
-                        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
-                        if reset:
-                            status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
-                        else:
-                            status, body = pool.submit(self.put_session, {"brainstorm": {
-                                "latest_rfc_draft": "# Edited while scanning\n",
-                            }}).result(timeout=5)
-                        self.assertEqual(status, 200, body)
-                        newer = body["session"]
-                    finally:
-                        release.set()
-                    status, body = turn.result(timeout=5)
+                newer, (status, body) = self._interleave_chat(edit, readiness=True)
                 self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
                 self.assertEqual(self.get_session(), newer)
 
     def test_reset_cancels_in_flight_turn_even_for_an_empty_session(self) -> None:
-        entered, release = threading.Event(), threading.Event()
+        def restart():
+            loaded = self._get("/api/guided/session")[1]
+            return self._post("/api/guided/session/reset/brainstorm", {
+                "expected_workspace": loaded["workspace"], "active_run_id": None,
+                "brainstorm": loaded["session"]["brainstorm"],
+            })
 
-        def runner(_: str) -> tuple[str, str, str]:
-            entered.set()
-            if not release.wait(10):
-                raise RuntimeError("test did not release dispatcher")
-            return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
-
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             ThreadPoolExecutor(max_workers=2) as pool:
-            turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-            try:
-                self.assertTrue(entered.wait(5))
-                status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
-                self.assertEqual(status, 200, body)
-                reset_session = body["session"]
-            finally:
-                release.set()
-            status, body = turn.result(timeout=5)
-        self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
-        self.assertEqual(self.get_session(), reset_session)
+        for edit in (lambda: self._post("/api/guided/session/reset", {}), restart):
+            with self.subTest(scope=edit.__name__):
+                reset, (status, body) = self._interleave_chat(edit)
+                self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
+                self.assertEqual(self.get_session(), reset)
 
     def test_explicit_legacy_l0_override_takes_precedence_over_saved_selection(self) -> None:
         seen: list[dict | None] = []
