@@ -24,7 +24,7 @@ const alpha: SavedLineupProfile = {
 const beta: SavedLineupProfile = { id: 'p2', name: 'Beta', roles: { bulk_worker: 'opencode_cli' }, model_overrides: {}, updated_at: 1 };
 
 /** Keeps profiles the way the server does: deleting unlinks last_used, saving a new name gives a new id. */
-async function mount() {
+async function mount(draft: Pick<SavedLineupProfile, 'roles' | 'model_overrides'> | null = null) {
   let store: LineupProfilesResponse = {
     profiles: [alpha, beta],
     last_used: { roles: alpha.roles, model_overrides: alpha.model_overrides, profile_id: 'p1', profile_name: 'Alpha', updated_at: 1 },
@@ -56,7 +56,7 @@ async function mount() {
   });
   const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
   root = mounted as unknown as Root;
-  await act(async () => { root!.render(createElement(I18nProvider, null, createElement(ProjectLineups, { client, draft: null }))); });
+  await act(async () => { root!.render(createElement(I18nProvider, null, createElement(ProjectLineups, { client, draft }))); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const button = (text: string) => collectElements(container, (el) => el.tagName === 'BUTTON'
     && (el.attributes['aria-label'] === text || el.textContent === text))[0];
@@ -89,6 +89,24 @@ test('two deletions can both be undone, and undoing one that was not last used l
   await click(copy.guided.setup.deleteProfileAria('Alpha'));
   await click(copy.guided.setup.deleteProfileAria('Beta'));
   expect(collectElements(container, (el) => el.hasAttribute('data-lineup-undo'))).toHaveLength(2);
+});
+
+test.each(['Gamma', 'ALPHA'])('saving %s keeps newer input and unrelated undo actions', async (label) => {
+  const { container, click, store } = await mount({ roles: alpha.roles, model_overrides: {} });
+  await click(copy.guided.setup.deleteProfileAria('Alpha'));
+  await click(copy.guided.setup.deleteProfileAria('Beta'));
+  const input = collectElements(container, el => el.attributes.placeholder === copy.guided.setup.saveProfilePlaceholder)[0];
+  const form = collectElements(container, el => el.tagName === 'FORM' && el.textContent.includes(copy.settings.saveCurrent))[0];
+  const type = (value: string) => (propsOf(input).onChange as Function)({ target: { value } });
+  await act(async () => type(label));
+  await act(async () => {
+    (propsOf(form).onSubmit as Function)({ preventDefault() {} });
+    if (label === 'Gamma') type('Next team');
+  });
+  expect(store().profiles.map(p => p.name)).toEqual([label]);
+  expect(propsOf(input).value).toBe(label === 'Gamma' ? 'Next team' : '');
+  const undo = collectElements(container, el => el.hasAttribute('data-lineup-undo'));
+  expect(undo.map(el => el.attributes['data-lineup-undo'])).toEqual(label === 'Gamma' ? ['p1', 'p2'] : ['p2']);
 });
 
 test('undo never replaces a lineup of the same name made in another window', async () => {

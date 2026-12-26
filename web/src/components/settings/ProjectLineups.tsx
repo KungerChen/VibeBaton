@@ -93,12 +93,12 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
   function saveNew() {
     return run(async () => {
       const label = name.trim();
-      const known = profiles?.find(p => p.name.toLowerCase() === label.toLowerCase());
+      const key = label.toLowerCase();
+      const known = profiles?.find(p => p.name.toLowerCase() === key);
       const target = known ? { id: known.id, updated_at: known.updated_at } : { create_only: true };
       applyLineups(await client.saveLineupProfile({ ...await currentLineupSeed(), name: label, ...target }));
-      setName('');
-      // A new lineup may reuse a deleted name, and undoing then would overwrite it.
-      setDeleted([]);
+      setName(current => current === name ? '' : current);
+      setDeleted(current => current.filter(item => item.profile.name.toLowerCase() !== key));
     });
   }
   function remove(profile: SavedLineupProfile, index: number) {
