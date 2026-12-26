@@ -313,6 +313,13 @@ class TestComputeRunLimitState(unittest.TestCase):
         self.assertIsNone(state["limit_pause"])
         self.assertEqual(_compute_run_limit_state(events), state)
 
+    def test_minute_limit_compares_exact_seconds_before_display_rounding(self) -> None:
+        for minutes, durations, reached in ((1, [13.008, 20.08, 26.912], True), (0.13, [7.8], True),
+                                            (0.13, [7.7999], False)):
+            events = [_event(1, "limits_in_force", payload={"max_model_minutes": minutes})]
+            events.extend(_event(i, "role_completed", payload={"duration_sec": d}) for i, d in enumerate(durations, 2))
+            self.assertEqual(bool(_compute_run_limit_state(events)["reached"]), reached, durations)
+
     def test_usage_counts_inflight_completed_unreported_cost_and_panel_events(self) -> None:
         events = [
             _event(1, "limits_in_force", payload={

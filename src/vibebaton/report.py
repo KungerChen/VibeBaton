@@ -400,7 +400,7 @@ def _legacy_panel_call(kind: str, payload: dict[str, Any]) -> bool | None:
 
 def _meter_usage(
     events: list[dict[str, Any]], after_event_id: int, *, settled: list[dict[str, Any]] | None = None,
-) -> tuple[dict[str, Any], float, Decimal, list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], Decimal, Decimal, list[dict[str, Any]]]:
     """Meter calls after ``after_event_id``; also return the counted dispatch payloads."""
     # 传入 settled 时使用整期口径，另收集已结算的派发，预占仍在 calls 中。
     phase = settled is not None
@@ -408,8 +408,7 @@ def _meter_usage(
     anonymous = []
     calls: list[dict[str, Any]] = []
     pending_calls: dict[str, dict[str, Any]] = {}
-    raw_duration_sec = 0.0
-    raw_cost_usd = Decimal(0)
+    raw_duration_sec = raw_cost_usd = Decimal(0)
     unreported_cost_invocations = 0
     for event in events:
         if int(event["id"]) <= after_event_id:
@@ -440,13 +439,7 @@ def _meter_usage(
                     settled.append(anonymous.pop(0))
             duration = payload.get("duration_sec")
             if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-                try:
-                    parsed_duration = float(duration)
-                except (OverflowError, ValueError):
-                    pass
-                else:
-                    if math.isfinite(parsed_duration):
-                        raw_duration_sec += max(0.0, parsed_duration)
+                raw_duration_sec += Decimal(str(_parse_duration_sec(duration)))
 
         if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
             if kind != "role_completed":
@@ -469,8 +462,8 @@ def _meter_usage(
 
     usage = {
         "invocations": len(calls),
-        "model_duration_sec": round(raw_duration_sec, 3),
-        "model_minutes": round(raw_duration_sec / 60.0, 4),
+        "model_duration_sec": round(float(raw_duration_sec), 3),
+        "model_minutes": round(float(raw_duration_sec / 60), 4),
         "reported_cost_usd": round(float(raw_cost_usd), 6),
         "unreported_cost_invocations": unreported_cost_invocations,
     }
@@ -547,7 +540,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             }
         elif (
             limits["max_model_minutes"] > 0
-            and raw_duration_sec >= limits["max_model_minutes"] * 60.0
+            and raw_duration_sec >= Decimal(str(limits["max_model_minutes"])) * 60
         ):
             reached = {
                 "limit": "max_model_minutes",
