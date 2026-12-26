@@ -132,20 +132,24 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.store.resume_run(rid)
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
-    async def _panel_with_limited_primary(self, limited):
+    def _panel_backup(self):
         from dataclasses import replace
         from vibebaton.config import FallbackTarget
 
-        rid = self._limited_run(3, mode="panel")
         cfg = self.engine.cfg
         cfg.providers["reserve"] = replace(cfg.providers["fake"], name="reserve")
         cfg.policies.max_quota_sleep_sec = 60
+        return [FallbackTarget("reserve", "test")]
+
+    async def _panel_with_limited_primary(self, limited):
+        rid = self._limited_run(3, mode="panel")
+        backup = self._panel_backup()
         ok = CLIResult("ok", 0, "report", "", 30, [], cost_usd=0.75)
         with patch("vibebaton.engine.run_provider_cli", side_effect=[limited, ok, ok]):
             for key in ("panel_first", "panel_second"):
                 result = await self.engine._invoke_panel_provider(
                     rid, provider="fake", model="test", prompt="read", artifact_key=key,
-                    fallback=[FallbackTarget("reserve", "test")], cwd=self.repo)
+                    fallback=backup, cwd=self.repo)
                 self.assertEqual(result.status, "ok")
                 with self.subTest(key=key):
                     quota = self.store.get_provider_quota("fake")
@@ -172,6 +176,25 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         await self._panel_with_limited_primary(CLIResult(
             "rate_limited", 429, "", "limited", 1, [], quota_kind="window_cooldown", cost_usd=0.25,
             reset_at=time.time() + 7200, reliable_reset=True))
+
+    async def test_panel_rechecks_cooldown_when_a_startup_refunds_the_last_call(self):
+        rid = self._limited_run(1, mode="panel")
+        backup = self._panel_backup()
+        self.engine.cfg.providers["fake"].max_concurrency = 2
+
+        async def provider(target, **kwargs):
+            if kwargs["model"] == "refund":
+                await asyncio.sleep(0)  # The other member is waiting for the last reservation.
+                self.store.trigger_provider_cooldown("fake", [120], "another request")
+                return CLIResult("error", 127, "", "missing", 0, [], failure_kind="startup_error")
+            return await self.provider(target, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", provider):
+            await asyncio.gather(*(self.engine._invoke_panel_provider(
+                rid, provider="fake", model=key, prompt="read", artifact_key=f"panel_{key}",
+                fallback=backup, cwd=self.repo) for key in ("refund", "waiting")))
+        self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
 
     async def test_panel_reuses_settled_members_and_counts_synthesis_once(self):
         rid = self.engine.create_run(self.rfc, mode="panel")

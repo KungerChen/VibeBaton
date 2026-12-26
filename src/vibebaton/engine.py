@@ -1451,16 +1451,24 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         async with self._provider_slot(active_provider) as released:
             self._check_dispatch_pause(run_id)
             guard_billing = guard_billing or review_call is not None or marked
-            if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
-                skipped_quota("billing_exhausted")
-                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
-                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
-            if milestone_wake and not self._provider_ready(active_provider.name):
-                milestone_wake(active_provider.name, active_model)
-            # Another in-flight request may set or extend the cooldown while this call waits.
-            if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
-                return None
-            while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+            while True:
+                if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
+                    skipped_quota("billing_exhausted")
+                    return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
+                                     quota_kind="billing_exhausted", failure_kind="billing_skipped")
+                if milestone_wake and not self._provider_ready(active_provider.name):
+                    milestone_wake(active_provider.name, active_model)
+                cooldown = self.store.get_provider_cooldown(active_provider.name)
+                if cooldown <= 0:
+                    if marked and self._phase_calls:
+                        await wait_for_settlement(self.store, run_id, self._phase_calls)
+                        self._check_dispatch_pause(run_id)
+                        # A refund can free the last slot just as another request exhausts the provider.
+                        if not self._provider_ready(active_provider.name):
+                            continue
+                    break
+                if skip_on_cooldown:
+                    return None
                 if review_call:
                     limits = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                     if limits["reached"] is not None:
@@ -1574,14 +1582,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if woken_early and reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
-            if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
-                skipped_quota("billing_exhausted")
-                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
-                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
-            if marked:
-                await wait_for_settlement(self.store, run_id, self._phase_calls)
-                self._check_dispatch_pause(run_id)
-            elif not review_call and run_id in self._limited_runs:
+            if not marked and not review_call and run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
                     await self._pause_for_limit(
