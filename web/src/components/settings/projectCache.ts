@@ -49,11 +49,11 @@ export function refreshProjectCache<K extends keyof ProjectSettingsData>(
 }
 
 export function writeProjectCache<K extends keyof ProjectSettingsData>(
-  client: object, snapshot: Readonly<Partial<ProjectSettingsData>>, key: K, value: ProjectSettingsData[K],
+  client: object, snapshot: Readonly<Partial<ProjectSettingsData>>, key: K, value: ProjectSettingsData[K] | undefined,
 ): boolean {
   const cache = projectCaches.get(client);
   if (!cache || cache.data !== snapshot) return false;
-  // A GET that started before this write must not replace the saved response.
+  // A GET started before a save or invalidation must not put the old response back.
   delete cache.pending[key];
   cache.data[key] = value;
   return true;

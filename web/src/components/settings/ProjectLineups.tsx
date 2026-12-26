@@ -84,9 +84,16 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
     setFailed('');
     try { await write(); }
     catch (cause) {
-      const text = cause instanceof ApiError && cause.code === 'LINEUP_NAME_TAKEN' ? settings.layout.lineupNameTaken : settings.failed;
+      const code = cause instanceof ApiError ? cause.code : undefined;
+      const stale = code === 'LINEUP_PROFILE_STALE';
+      const text = stale ? SETTINGS_COPY[locale].workflow.lineupChanged
+        : code === 'LINEUP_NAME_TAKEN' ? settings.layout.lineupNameTaken : settings.failed;
+      if (stale && mounted.current && writeProjectCache(client, project, 'lineupProfiles', undefined)) {
+        setLineups(undefined);
+        setAttempt(count => count + 1);
+      }
       setFailed(text);
-      if (!mounted.current) onToast?.(text, 'err');
+      if (stale || !mounted.current) onToast?.(text, 'err');
     }
     finally { setBusy(false); }
   }

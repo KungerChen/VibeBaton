@@ -111,3 +111,31 @@ test('undo restores the profile without linking a more recent custom lineup to i
   expect(store().last_used).toEqual(custom);
   expect(client.saveLastUsedLineup).not.toHaveBeenCalled();
 });
+
+test('a stale auto-team click refreshes the other window’s selection and waits for a new click', async () => {
+  const { client, click, button, container, store } = await mount();
+  const newer = { ...store().last_used!, roles: beta.roles, updated_at: 4, panel_auto_team: false };
+  const read = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ ...store(), last_used: newer });
+  vi.mocked(client.saveLastUsedLineup).mockRejectedValueOnce(new ApiError(409, 'changed', { code: 'LINEUP_PROFILE_STALE' }));
+  const toggle = copy.settings.layout.autoTeam;
+  await click(toggle);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(client.saveLastUsedLineup).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain('The lineup changed');
+  expect(button(toggle).attributes['aria-checked']).toBe('false');
+  await click(toggle);
+  expect(client.saveLastUsedLineup).toHaveBeenLastCalledWith({ ...newer, panel_auto_team: true });
+  expect(container.textContent).not.toContain('The lineup changed');
+});
+
+test('a failed conflict refresh offers a read retry without resubmitting the switch', async () => {
+  const { client, click, button } = await mount();
+  vi.spyOn(client, 'getLineupProfiles').mockRejectedValueOnce(new Error('offline'));
+  vi.mocked(client.saveLastUsedLineup).mockRejectedValueOnce(new ApiError(409, 'changed', { code: 'LINEUP_PROFILE_STALE' }));
+  const { autoTeam, retry } = copy.settings.layout;
+  await click(autoTeam);
+  expect(button(autoTeam)).toBeUndefined();
+  await click(retry);
+  expect(button(autoTeam)).toBeDefined();
+  expect(client.saveLastUsedLineup).toHaveBeenCalledTimes(1);
+});

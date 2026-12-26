@@ -18,8 +18,8 @@ const initial: RolesConfigResponse = {
   policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
 };
 
-const profile = (name: string): LineupProfilesResponse => ({
-  profiles: [{ id: 'profile-1', name, roles: { critical_executor: 'codex_sub' }, model_overrides: {},
+const profile = (id: string, name: string): LineupProfilesResponse => ({
+  profiles: [{ id, name, roles: { critical_executor: 'codex_sub' }, model_overrides: {},
     updated_at: 1 }], last_used: null,
 });
 
@@ -43,7 +43,7 @@ function setup() {
   const client = new BatonApiClient();
   const config = vi.spyOn(client, 'getRolesConfig').mockResolvedValue(initial);
   const catalogs = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
-  const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('First lineup'));
+  const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('profile-1', 'First lineup'));
   vi.spyOn(client, 'queryModelUpgrades').mockResolvedValue({ upgrades: [], refreshing: false });
   const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
   // Keep independent Preferences and Project reads off the approval policy fetch spy.
@@ -122,7 +122,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   vi.spyOn(client, 'setBudgetProfile').mockResolvedValue({ budget_profile: 'eco', model_catalog: [] });
   vi.spyOn(client, 'updateRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
   vi.spyOn(client, 'updateRole').mockResolvedValue({ provider: 'codex_sub', model: 'saved-role-model', fallback: [] });
-  vi.spyOn(client, 'deleteLineupProfile').mockResolvedValue(profile('Saved lineup'));
+  vi.spyOn(client, 'deleteLineupProfile').mockResolvedValue(profile('profile-2', 'Saved lineup'));
   vi.spyOn(client, 'saveCustomPricing').mockResolvedValue({
     ...pricing, models: [{ ...pricing.models[0], model: 'saved-price-model', source: 'custom' }],
   });

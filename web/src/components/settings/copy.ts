@@ -80,7 +80,8 @@ const en = {
   },
   lens: { title: 'Terms' },
   memory: { title: 'Memory', use: 'Use memory', useHelp: 'The assistant refers to what is saved for this project.', manage: 'Saved memories', open: 'Manage', count: '{count} saved for this project', none: 'None saved for this project' },
-  workflow: { automatic: 'Automatic assignment', budget: 'Automatic model choice', limits: 'Usage limits', approvals: 'Approvals' },
+  workflow: { automatic: 'Automatic assignment', budget: 'Automatic model choice', limits: 'Usage limits', approvals: 'Approvals',
+    lineupChanged: 'The lineup changed elsewhere. Check the latest selection before trying again.' },
   experiments: { title: 'Experiments', note: 'May change or be removed later.' },
   providers: {
     connected: 'Configured providers', available: 'Providers to set up', noneConnected: 'None yet. Set one up below.', keysFailed: 'Could not read the saved keys.', manage: 'Manage', setUp: 'Set up',
@@ -178,7 +179,8 @@ const zh: typeof en = {
   },
   lens: { title: '术语' },
   memory: { title: '记忆', use: '使用记忆', useHelp: '回答时参考当前项目保存的记忆。', manage: '已保存的记忆', open: '管理', count: '当前项目共 {count} 条', none: '当前项目暂无记忆' },
-  workflow: { automatic: '自动分配', budget: '自动选模偏好', limits: '用量上限', approvals: '审批' },
+  workflow: { automatic: '自动分配', budget: '自动选模偏好', limits: '用量上限', approvals: '审批',
+    lineupChanged: '阵容已在别处更改。请核对最新选择后再试。' },
   experiments: { title: '实验功能', note: '后续可能调整或移除。' },
   providers: {
     connected: '已配置的供应商', available: '待配置的供应商', noneConnected: '暂无，可在下方配置。', keysFailed: '读取已保存的密钥失败。', manage: '管理', setUp: '配置',
