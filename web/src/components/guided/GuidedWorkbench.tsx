@@ -1166,6 +1166,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const needsSetup = shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
+  // A pending reply reads the next draft from the editor. Keep that editor until the request settles.
+  const keepBusyBlueprint = childBusy && viewingOther && !runId && step === 'brainstorm' && blueprintPanel !== null;
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
   const currentVisit = useRef(launchVisit);
@@ -2599,8 +2601,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </Sheet>
         ) : null}
 
-        {shownStep === 'brainstorm' && lineup && (
-          <div ref={setBlueprintPanel} className="guided-workbench__panel guided-workbench__panel--wide">
+        {(shownStep === 'brainstorm' || keepBusyBlueprint) && lineup && (
+          <div ref={setBlueprintPanel} hidden={shownStep !== 'brainstorm'} className="guided-workbench__panel guided-workbench__panel--wide">
             <LaunchApprovalContext.Provider value={{
               budget: loadedWorkspace && mode === 'local' ? {
                 client, workspace: loadedWorkspace, parentRunId: replanContext?.run_id, conflict: previewConflict,

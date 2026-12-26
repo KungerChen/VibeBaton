@@ -630,6 +630,44 @@ describe('mounted four-stage loop', () => {
     expect(container.textContent).toContain('Workspace changed');
   });
 
+  test.each(['before', 'after'])('returning from history %s a reply keeps the next blueprint draft', async (when) => {
+    const saved = blueprintSession();
+    saved.brainstorm.selected_l0_model = 'codex:preferred@high';
+    server = fakeServer(saved);
+    const answer = server.calls.brainstormChat.getMockImplementation()!;
+    let finish!: () => void;
+    server.calls.brainstormChat.mockImplementationOnce(async (payload) => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return answer(payload);
+    });
+    const history = snap({ id: 'earlier', status: 'RUNNING' });
+    const host = (other: boolean) => createElement(GuidedWorkbench, {
+      locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: other ? history : null, onFollowRun: vi.fn(),
+      route: other ? { view: 'run', runId: 'earlier', stage: 'build' } : { view: 'blueprint' },
+    });
+    const dom = await mountDom(host(false));
+    container = dom.container;
+    const edit = (value: string) => act(async () => {
+      (propsOf(byClass('guided-brainstorm__input')).onChange as (event: unknown) => void)({ target: { value } });
+    });
+    await submitBlueprintMessage('First message');
+    await edit('Next message');
+    await dom.render(host(true));
+    if (when === 'before') {
+      await dom.render(host(false));
+      expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(true);
+      expect(propsOf(byClass('guided-brainstorm__model-controls')).disabled).toBe(true);
+      await edit('Edited after returning');
+    }
+    await act(async () => finish());
+    expect(server.calls.brainstormChat).toHaveBeenCalledOnce();
+    const expected = when === 'before' ? 'Edited after returning' : 'Next message';
+    expect(server.saved().brainstorm).toMatchObject({ guided_input: expected, selected_l0_model: 'codex:preferred@high' });
+    if (when === 'after') await dom.render(host(false));
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(expected);
+    expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(false);
+  });
+
   test('sending a blueprint keeps the saved workspace identity across an intervening switch', async () => {
     const source = { path: '/repo', generation: 1 };
     const target = { path: '/other', generation: 2 };
