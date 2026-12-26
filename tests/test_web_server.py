@@ -1202,6 +1202,16 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual((code, result["code"]), (409, "LINEUP_PROFILE_STALE"))
         self.assertEqual(self.get(route)[2]["last_used"], last)
 
+    def test_editing_auto_team_on_an_old_page_cannot_replace_the_current_lineup(self) -> None:
+        route = "/api/lineup-profiles/last-used"
+        old = self.send_json(route, dict(roles={"planner": "codex_sub"}))[2]["last_used"]
+        current = self.send_json(route, dict(roles={"planner": "agy_sub"}))[2]["last_used"]
+        status, _, error = self.send_json(route, {**old, "panel_auto_team": False})
+        self.assertEqual((status, error.get("code")), (409, "LINEUP_PROFILE_STALE"))
+        self.assertEqual(self.get("/api/lineup-profiles")[2]["last_used"], current)
+        updated = self.send_json(route, {**current, "panel_auto_team": False})[2]["last_used"]
+        self.assertEqual((updated["roles"], updated["panel_auto_team"]), (current["roles"], False))
+
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
         self.assertEqual(status, 200)

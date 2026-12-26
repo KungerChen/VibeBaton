@@ -574,7 +574,7 @@ describe('mounted Settings Centre', () => {
       && propsOf(el)['aria-label'] === MESSAGES.en.settings.layout.autoTeam);
     expect(autoTeamSwitch.attributes['aria-checked']).toBe('true');
     await click(autoTeamSwitch);
-    expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false }));
+    expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false, updated_at: 1 }));
     expect(autoTeamSwitch.attributes['aria-checked']).toBe('false');
     const name = find((el) => el.attributes.placeholder === MESSAGES.en.guided.setup.saveProfilePlaceholder);
     await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'My team' } }); });

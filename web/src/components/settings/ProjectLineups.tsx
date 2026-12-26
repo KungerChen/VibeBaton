@@ -15,7 +15,7 @@ import { readProjectCache, refreshProjectCache, writeProjectCache } from './proj
 interface DeletedLineup {
   profile: SavedLineupProfile;
   index: number;
-  wasLastUsed: boolean;
+  lastUsedAt?: number;
 }
 
 export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
@@ -101,7 +101,8 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
   function remove(profile: SavedLineupProfile, index: number) {
     return run(async () => {
       applyLineups(await client.deleteLineupProfile(profile.id));
-      setDeleted((current) => [...current, { profile, index, wasLastUsed: lastUsed?.profile_id === profile.id }]);
+      const lastUsedAt = lastUsed?.profile_id === profile.id ? lastUsed.updated_at : undefined;
+      setDeleted((current) => [...current, { profile, index, lastUsedAt }]);
     });
   }
   function restore(item: DeletedLineup) {
@@ -112,8 +113,8 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
       });
       setDeleted((current) => current.filter((other) => other !== item));
       applyLineups(saved);
-      // The restored lineup has a new id, so point "last used" at it again.
-      if (item.wasLastUsed && saved.last_used && !saved.last_used.profile_id) {
+      // Restore only the link that deletion cleared. Another window may have chosen a custom lineup.
+      if (item.lastUsedAt !== undefined && saved.last_used?.updated_at === item.lastUsedAt && !saved.last_used.profile_id) {
         applyLineups(await client.saveLastUsedLineup({ ...saved.last_used, profile_id: saved.profile.id, profile_name: savedName }));
       }
     });
@@ -121,14 +122,7 @@ export function ProjectLineups({ client, budget, draft, onSaved, onToast }: {
   async function toggleAutoTeam(nextAuto: boolean) {
     if (!lastUsed || Object.keys(lastUsed.roles).length === 0) return;
     await run(async () => {
-      const base = {
-        roles: lastUsed.roles,
-        model_overrides: lastUsed.model_overrides ?? {},
-        profile_id: lastUsed.profile_id ?? null,
-        profile_name: lastUsed.profile_name ?? null,
-        ...(lastUsed.panelists?.length ? { panelists: lastUsed.panelists } : {}),
-      };
-      const result = await client.saveLastUsedLineup({ ...base, panel_auto_team: nextAuto });
+      const result = await client.saveLastUsedLineup({ ...lastUsed, panel_auto_team: nextAuto });
       applyLineups(result);
       onToast?.(settings.layout.saved, 'ok');
     });

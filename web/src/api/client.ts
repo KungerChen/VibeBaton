@@ -3076,6 +3076,8 @@ export class BatonApiClient {
   }
 
   saveLastUsedLineup(payload: {
+    /** When editing a remembered selection, reject a write that would replace a newer one. */
+    updated_at?: number;
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
     profile_id?: string | null;

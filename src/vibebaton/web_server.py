@@ -677,13 +677,16 @@ def _save_last_used_lineup(
     profile_name: str | None = None,
     panelists: list[dict[str, str]] | None = None,
     panel_auto_team: bool | None = None,
+    *, expected_updated_at: float | None = None,
 ) -> dict[str, Any]:
     if not roles:
         raise _BadRequest("roles must be a non-empty mapping")
     clean_panelists = _sanitize_panelists(panelists) if panelists is not None else None
     with _LINEUP_PROFILES_LOCK:
         store = _read_lineup_store(path)
-        prev_last = store["last_used"] if isinstance(store["last_used"], dict) else {}
+        prev_last = store["last_used"] or {}
+        if expected_updated_at is not None and expected_updated_at != prev_last.get("updated_at"):
+            raise _LineageError("LINEUP_PROFILE_STALE", "The last-used lineup has changed")
         last_used: dict[str, Any] = {
             "roles": dict(roles),
             "model_overrides": dict(model_overrides),
@@ -5409,6 +5412,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         model_overrides = _sanitize_str_map(payload.get("model_overrides"))
         profile_id = _text_field(payload, "profile_id").strip() if payload.get("profile_id") is not None else None
         profile_name = payload.get("profile_name")
+        if "updated_at" in payload and type(payload["updated_at"]) not in (int, float):
+            raise _BadRequest("updated_at must be a timestamp")
         panelists = _sanitize_panelists(payload.get("panelists")) if "panelists" in payload else None
         panel_auto_team = payload.get("panel_auto_team") if isinstance(payload.get("panel_auto_team"), bool) else None
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5427,7 +5432,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         roles[role], model_overrides[role] = own.partition(":")[0], own
                 result = _save_last_used_lineup(
                     path, roles, model_overrides, profile_id, profile_name,
-                    panelists=panelists, panel_auto_team=panel_auto_team,
+                    panelists=panelists, panel_auto_team=panel_auto_team, expected_updated_at=payload.get("updated_at"),
                 )
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})

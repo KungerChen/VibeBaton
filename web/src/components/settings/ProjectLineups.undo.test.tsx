@@ -100,3 +100,14 @@ test('undo never replaces a lineup of the same name made in another window', asy
   expect(container.textContent).toContain(copy.settings.layout.lineupNameTaken);
   expect(button(copy.settings.layout.undo)).toBeDefined();
 });
+
+test('undo restores the profile without linking a more recent custom lineup to it', async () => {
+  const { client, click, store } = await mount();
+  await click(copy.guided.setup.deleteProfileAria('Alpha'));
+  const custom = { ...store().last_used!, roles: beta.roles, model_overrides: {}, updated_at: 3 };
+  store().last_used = custom;
+  await click(copy.settings.layout.undo);
+  expect(store().profiles[0].name).toBe('Alpha');
+  expect(store().last_used).toEqual(custom);
+  expect(client.saveLastUsedLineup).not.toHaveBeenCalled();
+});

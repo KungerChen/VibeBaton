@@ -151,6 +151,7 @@ test('an existing last used lineup keeps the switch and saves only that lineup',
     profile_name: 'Saved team',
     panelists: lastUsed.panelists,
     panel_auto_team: true,
+    updated_at: lastUsed.updated_at,
   });
   expect(getRolesConfig).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenCalledTimes(1);
