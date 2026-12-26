@@ -145,16 +145,23 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         rid = self._limited_run(3, mode="panel")
         backup = self._panel_backup()
         ok = CLIResult("ok", 0, "report", "", 30, [], cost_usd=0.75)
+        primary = self.engine.cfg.providers["fake"]
+        primary.max_concurrency = 1
+
+        async def invoke(key):
+            result = await self.engine._invoke_panel_provider(
+                rid, provider="fake", model="test", prompt="read", artifact_key=key,
+                fallback=backup, cwd=self.repo)
+            self.assertEqual(result.status, "ok")
+            quota = self.store.get_provider_quota("fake")
+            self.assertEqual((quota["quota_kind"], quota["reset_at"], quota["cooldown_hits"]),
+                             (limited.quota_kind, limited.reset_at or 0, 1))
+
         with patch("vibebaton.engine.run_provider_cli", side_effect=[limited, ok, ok]):
-            for key in ("panel_first", "panel_second"):
-                result = await self.engine._invoke_panel_provider(
-                    rid, provider="fake", model="test", prompt="read", artifact_key=key,
-                    fallback=backup, cwd=self.repo)
-                self.assertEqual(result.status, "ok")
-                with self.subTest(key=key):
-                    quota = self.store.get_provider_quota("fake")
-                    self.assertEqual((quota["quota_kind"], quota["reset_at"], quota["cooldown_hits"]),
-                                     (limited.quota_kind, limited.reset_at or 0, 1))
+            await invoke("panel_first")
+            # A known unavailable primary need not release its slot before the backup runs.
+            async with self.engine._provider_slot(primary):
+                await asyncio.wait_for(invoke("panel_second"), 3)
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve", "reserve"])
         self.assertEqual(len(self.events(rid, "quota_rate_limited")), 1)
         state = self.state(rid)
@@ -170,6 +177,23 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("ready backup")):
             await self._panel_with_limited_primary(CLIResult(
                 "rate_limited", 429, "", "limited", 1, [], retry_after_sec=30, quota_kind="window_cooldown", cost_usd=0.25))
+
+    async def test_panel_keeps_last_real_limit_without_retrying_a_skipped_model(self):
+        from vibebaton.config import FallbackTarget
+
+        rid = self._limited_run(3, mode="panel")
+        backup = [FallbackTarget("fake", "other"), *self._panel_backup()]
+
+        async def limited(provider, **kwargs):
+            return CLIResult("rate_limited", 429, "", provider.name, 1, [], retry_after_sec=30, cost_usd=0.25)
+
+        with (patch("vibebaton.engine.run_provider_cli", limited),
+              patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("repeated wait"))):
+            result = await self.engine._invoke_panel_provider(
+                rid, provider="fake", model="test", prompt="read", artifact_key="panel_once", fallback=backup, cwd=self.repo)
+        self.assertEqual((result.status, result.stderr), ("rate_limited", "reserve"))
+        self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
+        self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 0.5)
 
     async def test_panel_tries_authorized_backup_when_reset_exceeds_wait_limit(self):
         import time
@@ -195,6 +219,36 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 fallback=backup, cwd=self.repo) for key in ("refund", "waiting")))
         self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve"])
         self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+
+    async def test_panel_rechecks_backup_availability_after_waiting_for_a_healthy_slot(self):
+        rid = self._limited_run(3, mode="panel")
+        backup = self._panel_backup()
+
+        async def expire(run, provider, seconds, **kwargs):
+            self.store.reset_provider_backoff(provider)
+
+        with patch.object(self.engine, "_wait_provider_cooldown", expire):
+            for key, queued, main_wait, backup_wait in (
+                ("both_limited", "fake", 30, 180),
+                ("backup_ready", "fake", 30, 0),
+                ("primary_back", "reserve", 0, 180),
+            ):
+                seat = self.engine.cfg.providers[queued]
+                seat.max_concurrency = 1
+                async with self.engine._provider_slot(seat):
+                    call = asyncio.create_task(self.engine._invoke_panel_provider(
+                        rid, provider="fake", model="test", prompt="read", artifact_key=f"panel_{key}",
+                        fallback=backup, cwd=self.repo))
+                    await asyncio.sleep(0)
+                    self.assertFalse(call.done())
+                    for name, delay in (("fake", main_wait), ("reserve", backup_wait)):
+                        if delay:
+                            self.store.trigger_provider_cooldown(name, [delay], "busy")
+                        else:
+                            self.store.reset_provider_backoff(name)
+                self.assertEqual((await call).status, "ok")
+        self.assertEqual([p["provider"] for p in self.events(rid, "role_invoked")], ["fake", "reserve", "fake"])
+        self.assertEqual(len(self.events(rid, "quota_cooldown_wait")), 1)
 
     async def test_panel_reuses_settled_members_and_counts_synthesis_once(self):
         rid = self.engine.create_run(self.rfc, mode="panel")

@@ -1402,7 +1402,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        skip_on_cooldown: bool = False, preserve_artifacts: bool = False, guard_billing: bool = False,
+        skip_on_cooldown: bool | Callable[[], bool] = False, preserve_artifacts: bool = False, guard_billing: bool = False,
         recover_cli_startup_errors: bool = False,
         review_call: _ReviewCall | None = None,
         reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
@@ -1467,7 +1467,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         if not self._provider_ready(active_provider.name):
                             continue
                     break
-                if skip_on_cooldown:
+                skip = skip_on_cooldown() if callable(skip_on_cooldown) else skip_on_cooldown
+                if skip:
                     return None
                 if review_call:
                     limits = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
@@ -1529,6 +1530,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
+                    if callable(skip_on_cooldown) and skip_on_cooldown():
+                        return True
                     # A waiting sibling needs the executor lock released before its decision can be answered.
                     if task_id and self._waiting_sibling(run_id, task_id) and self.store.repair_contract(run_id) == Contract.V1:
                         raise RunLimitPause()
@@ -3170,10 +3173,29 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
         allowed = self._candidate_filter(run_id, cfg, artifact_key)(targets)
-        configured = [(name, spec) for name, spec in allowed if name in cfg.providers]
-        for index, (name, target_model) in enumerate(configured):
+        remaining = [target for target in allowed if target[0] in cfg.providers]
+        deferred: list[Candidate] = []
+
+        def recovered() -> Candidate | None:
+            return next((target for target in deferred if self._provider_ready(target[0])), None)
+
+        def ready_backup() -> bool:
+            return recovered() is not None or any(self._provider_ready(other) for other, _ in remaining)
+
+        while remaining or deferred:
+            # Each target can be deferred once before launch. A dispatched call is never requeued.
+            restored = recovered()
+            if restored:
+                deferred.remove(restored)
+                name, target_model = restored
+            elif remaining:
+                name, target_model = remaining.pop(0)
+                if not self._provider_ready(name) and ready_backup():
+                    deferred.append((name, target_model))
+                    continue
+            else:
+                break
             active = cfg.providers[name]
-            ready_backup = any(self._provider_ready(other) for other, _ in configured[index + 1:])
             if read_only_flags is not None:
                 # A fallback can be another CLI, so each target gets the flags of its own launcher.
                 flags = read_only_flags if name == provider else read_only_cli_flags(active)
@@ -3185,10 +3207,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     skip_on_cooldown=ready_backup,
                 )
             except _ProviderQuotaExhausted as exc:
-                if type(exc) is not _ProviderQuotaExhausted or index + 1 == len(configured):
+                if type(exc) is not _ProviderQuotaExhausted or not (remaining or recovered()):
                     raise
-                continue
-            if res is None:  # The primary entered cooldown before or while acquiring its provider slot.
+                res = None
+            if res is None or res.failure_kind == "billing_skipped":
+                if not restored and (remaining or deferred):
+                    deferred.append((name, target_model))
                 continue
             if res.status == "rate_limited":
                 self._record_cooldown(run_id, active, target_model, res)
