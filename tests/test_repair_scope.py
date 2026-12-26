@@ -10,8 +10,9 @@ from tests.test_repair_routing import BACKUP, EXPERT, WORKER, entry, routing
 from vibebaton import evidence, gates, git_ops, review_repair as rr
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
+from vibebaton.diagnosis import DiagnosisError
 from vibebaton.engine import RepairStopped
-from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -666,7 +667,14 @@ class ScopedEngineTests(EngineHarness):
         self.start_run(paths=())
         before = self.store.get_repair_state(NODE)
         grant = ExactGrant(NODE, 0, FILE, "modify", "B001")
-        self.assertIsInstance(self.engine.repair_scope(before, self.root), rr.ScopeRequest)
+        request = self.engine.repair_scope(before, self.root)
+        self.assertIsInstance(request, rr.ScopeRequest)
+        key = self.store.request_repair_paths(request, "M1")
+        digest = self.store.waiting_decision_payloads("run")[key]["repair_paths_digest"]
+        self.store.resolve_decision("run", "approve", decision_id=key, expected_policy_version=0,
+                                    idempotency_key="modify", repair_paths_digest=digest)
+        self.assertEqual(self.store.repair_grants(NODE), (grant,))
+
         def worker(*args, **kw):
             (self.root / FILE).write_text("fixed")
             return self.reply()
@@ -682,6 +690,24 @@ class ScopedEngineTests(EngineHarness):
         parent = NodeKey("run","milestone","M1")
         request = NodeState(parent,0,2,replace(child.candidate,node=parent),issues=other.issues)
         self.assertIsInstance(self.engine.repair_scope(request,self.root), rr.ScopeRequest)
+
+        self.store.update_task("run", "T1", status=TaskStatus.FAILED)
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        branch = self.store.get_milestones("run")[0]["branch_name"]
+        self.git_command("-C", str(self.repo), "switch", "-c", branch, self.start)
+        (self.repo / FILE).unlink()
+        self.git_command("-C", str(self.repo), "commit", "-qam", "delete lookup")
+        options = dict(milestone_id="M1", branch_name=branch, baseline_sha=self.start, changed_files=[FILE])
+        with self.assertRaises(DiagnosisError) as refused:
+            self.store.return_handoff_run("run", handoff_sha=self.git_command("rev-parse", branch), **options)
+        self.assertEqual(refused.exception.code, "handoff_unattributed")
+        self.assertEqual(self.store.get_repair_state(NODE), child)
+        (self.repo / FILE).write_text("manual fix")
+        self.git_command("-C", str(self.repo), "add", "--", FILE)
+        self.git_command("-C", str(self.repo), "commit", "-qm", "repair lookup")
+        retried = self.store.return_handoff_run("run", handoff_sha=self.git_command("rev-parse", branch), **options)
+        self.assertEqual(list(retried), ["T1"])
 
     async def test_empty_squash_has_no_ownership(self):
         self.start_run(paths=("docs/**",), milestone=True)

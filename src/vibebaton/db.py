@@ -527,6 +527,7 @@ def _plan_handoff(
     rerun_failed_tasks: bool | None, *, operations: Mapping[str, str] | None = None,
     grants: Mapping[str, tuple[ExactGrant, ...]] | None = None,
     deliveries: Mapping[str, tuple[str, ...]] | None = None,
+    initial_deliveries: Mapping[str, tuple[str, ...]] | None = None,
     milestone_state: NodeState | None = None, milestone_grants: tuple[ExactGrant, ...] = (),
 ) -> tuple[HandoffPlan, dict[str, Any]]:
     """Split a repair_contract=1 handoff into reimplement, verify-only and untouched failed tasks.
@@ -548,12 +549,15 @@ def _plan_handoff(
         allowed = diagnosis.effective_allowed_paths(spec.get("allowed_paths") or [], events, tid)
         state = states.get(tid)
         prior = set((deliveries or {}).get(tid, ()))
+        # The whole delta needs review, but a grant cannot turn a repair-only file into general scope.
+        original = (initial_deliveries or {}).get(tid)
+        fallback = prior if original is None else prior.intersection(original)
         exact = {
             g.path for g in (grants or {}).get(tid, ()) if state and g.node == NodeKey(run_id, "task", tid)
             and g.cycle == state.cycle and g.operation == (operations or {}).get(g.path)
             and g.issue_id in {i.id for i in state.unresolved}
         }
-        permitted = {p for p in changed if p in exact or (p in prior if not allowed else
+        permitted = {p for p in changed if p in exact or (p in fallback if not allowed else
                      p in allowed or git_ops._matches_any_glob(p, allowed))}
         owned.update(permitted)
         relevant = {p for i in state.unresolved for p in
@@ -3484,14 +3488,34 @@ class StateStore:
         if set(operations) != set(changed_files or ()):
             raise diagnosis.DiagnosisError("handoff_changed", "The handoff change list does not match Git.")
         grants = {tid: self._grants_in_conn(conn, s.node) for tid, s in states.items() if s}
+        # A fresh implementation establishes its own delivery. A retry of review or repair alone does not.
+        writer_cycles = {}
+        for event in events:
+            if event["kind"] != "role_invoked" or not (state := states.get(event["task_id"])):
+                continue
+            call = json.loads(event["payload_json"])
+            cycle = call.get("cycle", 0)
+            if call.get("purpose") == "task_execute" and cycle <= state.cycle:
+                writer_cycles[event["task_id"]] = cycle
         deliveries = {}
+        initial_deliveries = {}
         for task in tasks:
             tid = task["id"]
             prior = states[tid]
+            allowed = json.loads(task["spec_json"]).get("allowed_paths")
             if prior:
                 git_ops.check_candidate_ref(repo, prior.candidate)
                 deliveries[tid] = git_ops.delivery_paths(repo, prior.candidate)
-            elif not json.loads(task["spec_json"]).get("allowed_paths"):
+                if not allowed:
+                    # A path may be approved and handed back before the first repair is dispatched.
+                    cycle = writer_cycles.get(tid, 0)
+                    reviewed = (r.review.request.candidate for r in prior.reviews)
+                    initial = next((c for c in reviewed if c.cycle == cycle), None)
+                    if not initial:
+                        initial = next((c for c in prior.superseded_candidates if c.cycle == cycle), None)
+                    if initial and initial != prior.candidate:
+                        initial_deliveries[tid] = git_ops.delivery_paths(repo, initial)
+            elif not allowed:
                 prepared = next((e for e in reversed(events) if e["kind"] == "task_merge_prepared"
                                  and e["task_id"] == tid), None)
                 if prepared:
@@ -3502,7 +3526,8 @@ class StateStore:
         parent_grants = self._grants_in_conn(conn, parent.node) if parent else ()
         plan, record = _plan_handoff(run_id, milestone_id, baseline_sha, handoff_sha, tasks, events, states,
                                      changed_files, rerun_failed_tasks, operations=operations, grants=grants,
-                                     deliveries=deliveries, milestone_state=parent, milestone_grants=parent_grants)
+                                     deliveries=deliveries, initial_deliveries=initial_deliveries,
+                                     milestone_state=parent, milestone_grants=parent_grants)
         rerun_ids, verify_ids = record["rerun_task_ids"], record["verify_task_ids"]
         untouched_ids = record["untouched_task_ids"]
         if before_return is not None:
