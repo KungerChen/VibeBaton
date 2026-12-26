@@ -2179,14 +2179,14 @@ export interface NotificationsTestResponse {
 const DESKTOP_LOGIN_PATH = '/api/remote-auth/desktop-login';
 
 /** Prefer the first nonempty query code, but strip every copy from both URL sections. */
-export function extractDesktopCode(href: string): { code: string | null; cleanedHref: string } {
+export function extractLoginCode(href: string, name: 'desktop' | 'pair'): { code: string | null; cleanedHref: string } {
   let code: string | null = null;
   function strip(part: string, isHash = false): string {
     const start = part.indexOf('?');
     if (start < 0 && !isHash) return part;
     // Filter the original pairs so unrelated parameters keep their exact encoding.
     const pairs = part.slice(start + 1).split('&').filter((pair) => {
-      const value = new URLSearchParams(pair).get('desktop');
+      const value = new URLSearchParams(pair).get(name);
       if (value === null) return true;
       if (value && !code) code = value;
       return false;
@@ -2203,9 +2203,10 @@ export function extractDesktopCode(href: string): { code: string | null; cleaned
   return { code, cleanedHref: hash ? `${base}#${hash}` : base };
 }
 
-function takeDesktopCodeFromUrl(): string | null {
+/** Takes a one-time code out of the address, so that neither a reload nor later history entries keep it. */
+export function takeLoginCodeFromUrl(name: 'desktop' | 'pair'): string | null {
   if (typeof window === 'undefined' || !window.location?.href || !window.history?.replaceState) return null;
-  const { code, cleanedHref } = extractDesktopCode(window.location.href);
+  const { code, cleanedHref } = extractLoginCode(window.location.href, name);
   if (cleanedHref !== window.location.href) {
     window.history.replaceState(window.history.state ?? null, '', cleanedHref);
   }
@@ -2216,7 +2217,7 @@ function takeDesktopCodeFromUrl(): string | null {
 // code before React renders, without giving it to a discarded StrictMode render.
 let launchDesktopCode: string | null = null;
 try {
-  launchDesktopCode = takeDesktopCodeFromUrl();
+  launchDesktopCode = takeLoginCodeFromUrl('desktop');
 } catch {
   // If history is blocked, let init retry and report the failure without blocking startup.
 }
@@ -2225,7 +2226,7 @@ function takeDesktopCode(baseUrl: string): string | null {
   if (typeof window === 'undefined' || !window.location?.href) return null;
   const page = new URL(window.location.href);
   if (baseUrl && new URL(baseUrl, page).origin !== page.origin) return null;
-  const code = launchDesktopCode ?? takeDesktopCodeFromUrl();
+  const code = launchDesktopCode ?? takeLoginCodeFromUrl('desktop');
   launchDesktopCode = null;
   return code;
 }

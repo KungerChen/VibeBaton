@@ -3368,6 +3368,7 @@ function messages(locale: Locale) {
           locale === 'en' ? `Receipts (${count})` : `回执（${count}）`,
         files: text('Files:', '文件：'),
         runLevel: text('Run-level receipts', '运行级回执'),
+        runLevelFailed: (count: number) => locale === 'en' ? `${count} failed` : `${count} 条未通过`,
         runLevelNote: text('These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.', '本次已执行、但未直接关联具体验收条件的检查。'),
         noRunLevel: text('None.', '无。'),
         noCriteria: text('The blueprint of this run has no numbered acceptance criteria.', '本次运行蓝图中无编号验收条件。'),

@@ -387,6 +387,21 @@ describe('confirmed bindings and rework controls', () => {
     expect(onOpenTask).toHaveBeenCalledWith('T1');
   });
 
+  test('run-level lists start folded, and the heading keeps the count and the failures still standing', () => {
+    const heads = (value: Partial<RunEvidenceResponse>, locale: 'en' | 'zh') =>
+      [...draw(evidence({ criteria: [ROWS[2]], ...value }), locale)
+        .matchAll(/<details class="evidence-matrix__run-level"([^>]*)><summary>(.*?)<\/summary>/g)].map((m) => {
+        expect(m[1]).not.toContain('open');
+        return text(m[2]).trim();
+      });
+    const fixed = [receipt(1, 'npm run lint', 1), receipt(2, 'npm run lint', 0)];
+    expect(heads({ run_level_receipts: [...fixed, receipt(3, 'npm test', 1)], run_level_files: ['a.py', 'b.py'] }, 'zh'))
+      .toEqual(['运行级回执 (3) 1 条未通过', '运行级改动文件 (2)']);
+    expect(heads({ run_level_receipts: fixed }, 'en')).toEqual(['Run-level receipts (2)']);
+    // Nothing to fold.
+    expect(heads({ run_level_files: [] }, 'en')).toEqual([]);
+  });
+
   test('changed files no criterion cites are listed as run-level changed files', () => {
     const html = draw(evidence({
       criteria: [ROWS[2]],

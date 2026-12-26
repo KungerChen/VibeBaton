@@ -671,3 +671,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-131800-audit-wave10-report-gate-verdict-and-full-regression | 2026-12-26 | 第十波深角审查修复 report.py 仅按 exit_code==0 判门禁通过的问题并通过 344 模块 5,115 项双平台全量回归 | [LOG.md](LOG.md#20261226-131800-audit-wave10-report-gate-verdict-and-full-regression) | 743f3cf2，已自测（双全量通过），待用户验收
 20261226-140300-audit-wave11-deep-fixes-and-full-regression | 2026-12-26 | 第十一波三路深挖修复 7 项前端深链接/探测、CLI 失败分类、配额时间戳与周额度、Anthropic 超限、里程碑恢复事务与幽灵干预计数缺陷并通过双全量回归 | [LOG.md](LOG.md#20261226-140300-audit-wave11-deep-fixes-and-full-regression) | d68e7a17，已自测（双全量通过），待用户验收
 20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression | 2026-12-26 | 第十二波三路深挖修复 6 项设置中心异步竞态、诊断纯订阅崩溃/绕过、RFC 子标题截断、重启互斥回滚与 baton open 身份校验缺陷并通过双全量回归 | [LOG.md](LOG.md#20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression) | 429c4e69，已自测（双全量通过），待用户验收
+20261226-024432-signoff-fold | 2026-12-26 | 验收页的运行级回执、运行级改动文件和改动的文件默认收起，标题写明条数和没通过的，用户看过示例后合入本地 main | 8084 | 7ebe245d
+20261226-024300-lock-after-second-scan | 2026-12-26 | 手机已登录时又扫了配对码，「锁定退出」后不再自动登录：确认已登录就清掉地址里的配对码，返回和刷新也不会再提交；未登录时扫码自动登录不变 | 8105 | 3160c81b

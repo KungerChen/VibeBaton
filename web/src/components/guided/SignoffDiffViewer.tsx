@@ -7,7 +7,6 @@ import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
-import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import { intraline } from './intraline';
 import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 import {
@@ -40,8 +39,8 @@ export interface SignoffDiffViewerProps {
   canAnnotate: boolean;
   /** Opens a changed file, or reveals it in the file manager; without it the file headers offer neither. */
   onOpenPath?: (options: { path?: string; reveal?: boolean }) => Promise<unknown>;
-  /** The run's repair state (`summarizeRepairFailures`); open issues and repair stops show above the files. */
-  repair?: RepairFailureSummary | null;
+  /** An unsaved or suggested note was put on screen by itself, so a folded page section has to open. */
+  onEditShown?(): void;
 }
 
 export interface TaskGroup { taskId: string; title: string; files: RunDiffFile[] }
@@ -205,7 +204,7 @@ function NoteEditor({ copy, title, source, draft, field, full, returnTo, onType,
   );
 }
 
-function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath, repair }: SignoffDiffViewerProps) {
+function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath, onEditShown }: SignoffDiffViewerProps) {
   const signOffCopy = MESSAGES[locale].guided.signOff;
   const copy = signOffCopy.diff;
   const [view, setView] = useState<ViewMode>('priority');
@@ -261,6 +260,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     showEditor({ ...target, takeFocus: false, instance: same ? shown.instance : located.get(edit.path) ?? '',
       returnLine: same ? shown.returnLine : edit.end }, text);
     setOpen(edit.path, true);
+    onEditShown?.();
   }, [canAnnotate, notes, annotations.stagedEdits]);
 
   // Not on mount of the field: it also mounts when its view, its file or the right to annotate comes back.
@@ -561,7 +561,6 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   if (diff.files.length === 0) {
     return (
       <section className="signoff-diff" aria-label={copy.title} data-term-skip="true">
-        <RepairOpenItems repair={repair} locale={locale} />
         <p className="signoff-diff__empty">{copy.noChanges}</p>
       </section>
     );
@@ -586,7 +585,6 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
           ))}
         </div>
       </div>
-      <RepairOpenItems repair={repair} locale={locale} />
       {opener.openFailed && <p className="signoff-diff__notice" data-tone="error" role="alert">{signOffCopy.openFailed}</p>}
       {view === 'priority' ? renderFiles(diff.files, 'priority') : renderTaskView()}
       {canAnnotate && (

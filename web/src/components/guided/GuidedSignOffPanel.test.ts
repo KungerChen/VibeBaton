@@ -967,6 +967,16 @@ describe('the bar at the bottom of the page', () => {
     expect(barHtml()).not.toContain(bar.noGateFailed);
   });
 
+  test('the failed-gate link opens the folded run-level receipts', async () => {
+    await mountWithEvidence([passing], [receipt(false)]);
+    const fold = { tagName: 'DETAILS', open: false, setAttribute: vi.fn(), removeAttribute: vi.fn(), scrollIntoView: vi.fn(),
+      focus: vi.fn(), tabIndex: 0 };
+    vi.stubGlobal('document', { querySelectorAll: () => [fold] });
+    await act(async () => { (jump(bar.gateFailed).props.onClick as () => void)(); });
+    expect(fold.open).toBe(true);
+    expect(fold.focus).toHaveBeenCalledOnce();
+  });
+
   test('the open-criteria link highlights every open row and focuses the first', async () => {
     await mountWithEvidence([passing, manual, { ...manual, index: 4 }]);
     const rows = [3, 4].map(() => ({
@@ -1960,7 +1970,7 @@ describe('code changes and line notes', () => {
   }
 
   function filesSection() {
-    const node = elements(currentView()).find((item) => item.props.id === 'signoff-files');
+    const node = elements(currentView()).find((item) => item.props.className === 'guided-sign-off__files');
     assert(node, 'Expected the changed files section');
     return renderToStaticMarkup(node);
   }
@@ -2042,8 +2052,8 @@ describe('code changes and line notes', () => {
   test('without a diff loader the files section is the plain list and no draft is read', async () => {
     const storage = draftStorage(TWO_NOTES);
     await mountWith({}, storage);
-    expect(filesSection()).toBe('<div class="guided-sign-off__files" id="signoff-files"><h3 class="guided-sign-off__files-title">'
-      + `${en.signOff.changedFiles} (1)</h3>${PLAIN_LIST}</div>`);
+    expect(filesSection()).toBe('<div class="guided-sign-off__files"><details id="signoff-files"><summary><h3 class="guided-sign-off__files-title">'
+      + `${en.signOff.changedFiles} (1)</h3></summary>${PLAIN_LIST}</details></div>`);
     expect(viewer()).toBeUndefined();
     expect(actionsHtml()).not.toContain(diffCopy.notesTitle(2));
     expect(draftTouched(storage)).toBe(false);
@@ -2096,7 +2106,7 @@ describe('code changes and line notes', () => {
 
   /** The retry button inside the files section, if there is one. */
   function diffRetry() {
-    const section = elements(currentView()).find((item) => item.props.id === 'signoff-files');
+    const section = elements(currentView()).find((item) => item.props.className === 'guided-sign-off__files');
     assert(section, 'Expected the changed files section');
     return elements(section).find((node) => node.type === Button && node.props.children === diffCopy.retry);
   }

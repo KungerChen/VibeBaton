@@ -3,7 +3,7 @@ import { engineeringText, isCrossLanguage, type Translations } from './engineeri
 import { Term } from '../term/Term';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
 import './EvidenceMatrix.css';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isStaleRunError } from './guidedErrors';
@@ -186,6 +186,27 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
   );
 }
 
+/** A run-level list, folded because it can be long; the heading keeps the count and any failure in sight. */
+function RunLevelFold({ title, note, empty, count, failed, field, children }: {
+  title: string; note: string; empty: string; count: number; failed?: string | null; field?: string; children: ReactNode;
+}) {
+  if (!count) {
+    return <div className="evidence-matrix__run-level" data-field={field}>
+      <h4>{title}</h4>
+      <p className="evidence-matrix__note">{note}</p>
+      <p className="evidence-matrix__note">{empty}</p>
+    </div>;
+  }
+  return <details className="evidence-matrix__run-level" data-field={field}>
+    <summary>
+      <h4>{title} ({count})</h4>
+      {failed ? <>{' '}<span className="evidence-matrix__state" data-cell="receipt_failed">{failed}</span></> : null}
+    </summary>
+    <p className="evidence-matrix__note">{note}</p>
+    {children}
+  </details>;
+}
+
 function BindingProposal({ row, commands, locale, onConfirmBinding }: {
   row: EvidenceCriterion; commands: string[]; locale: Locale; onConfirmBinding?: ConfirmBinding;
 }) {
@@ -227,6 +248,9 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
   const { passed, failed } = criteriaTally(evidence.criteria);
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
   const fileTasks = evidence.file_tasks ?? {};
+  // Only the latest result of each check counts; an earlier failure that was fixed does not.
+  const runLevelFailed = receiptHistory(evidence.run_level_receipts, locale)
+    .filter(({ flag, history }) => flag === false && !history).length;
   const taskNumbers = new Map([...new Set(Object.values(fileTasks).flat())]
     .map((id, index) => [id, String(index + 1)]));
   function fileList(files: string[]) {
@@ -331,19 +355,14 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
         </>
       ) : <p className="evidence-matrix__note" data-field="no-criteria">{evidence.rfc_available ? copy.noCriteria : copy.noRfc}</p>}
       {anyReceipt ? null : <p className="evidence-matrix__note" data-field="no-receipts">{copy.noReceiptsAtAll}</p>}
-      <div className="evidence-matrix__run-level" data-field="run-level">
-        <h4>{copy.runLevel}</h4>
-        <p className="evidence-matrix__note">{copy.runLevelNote}</p>
-        {evidence.run_level_receipts.length > 0
-          ? <ReceiptList receipts={evidence.run_level_receipts} locale={locale} />
-          : <p className="evidence-matrix__note">{copy.noRunLevel}</p>}
-      </div>
-      {evidence.run_level_files ? <div className="evidence-matrix__run-level">
-        <h4>{copy.runLevelFiles}</h4>
-        <p className="evidence-matrix__note">{copy.runLevelFilesNote}</p>
-        {evidence.run_level_files.length ? fileList(evidence.run_level_files)
-          : <p className="evidence-matrix__note">{copy.noRunLevelFiles}</p>}
-      </div> : null}
+      <RunLevelFold field="run-level" title={copy.runLevel} note={copy.runLevelNote} empty={copy.noRunLevel}
+        count={evidence.run_level_receipts.length} failed={runLevelFailed ? copy.runLevelFailed(runLevelFailed) : null}>
+        <ReceiptList receipts={evidence.run_level_receipts} locale={locale} />
+      </RunLevelFold>
+      {evidence.run_level_files ? <RunLevelFold title={copy.runLevelFiles} note={copy.runLevelFilesNote}
+        empty={copy.noRunLevelFiles} count={evidence.run_level_files.length}>
+        {fileList(evidence.run_level_files)}
+      </RunLevelFold> : null}
     </>
   );
 }

@@ -5,7 +5,6 @@ import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffLine, type RunD
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
-import { summarizeRepairFailures, type RepairFailureSummary } from './FailureRecoverySection';
 import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import {
   MAX_ANNOTATION_CHARS,
@@ -319,40 +318,6 @@ describe('views', () => {
 });
 
 describe('repair risk at sign-off (AC23, AC34, AC35)', () => {
-  const openItems = (view: Awaited<ReturnType<typeof mountDiffViewer>>) =>
-    view.all((el) => el.attributes['data-field'] === 'repair-open-items');
-
-  test.each([
-    ['with files', FILES],
-    ['without files', []],
-  ])('lists nodes still holding open issues or a repair stop (%s)', async (_label, files) => {
-    const repair = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
-    const view = await mountDiffViewer({ diff: diffOf(files), locale: 'zh', repair });
-    const [items] = openItems(view);
-    assert(items, 'Missing the open items');
-    const nodes = view.inside(items, (el) => 'data-node' in el.attributes).map((el) => el.attributes['data-node']);
-    // T1 closed B001 and passed; only T2 is still open.
-    expect(nodes).toEqual(['task:T2']);
-    expect(items.textContent).toContain('未结问题：B001');
-    expect(items.textContent).toContain('已停止：返修轮次已用完');
-  });
-
-  test('shows a milestone and an unknown stop by their codes, and nothing when every node is settled', async () => {
-    const repair: RepairFailureSummary = {
-      contract: 1,
-      nodes: {
-        'milestone:M1': { unresolved: [], repairsUsed: 1, repairLimit: 2, stopReason: 'stale_repair' },
-        'task:T9': { unresolved: [], repairsUsed: 1, repairLimit: 2, stopReason: null },
-      },
-    };
-    const view = await mountDiffViewer({ repair });
-    expect(openItems(view)[0]?.textContent).toContain('Milestone M1 Stopped: stale_repair');
-    await view.rerender({ repair: { contract: 1, nodes: { 'task:T9': repair.nodes['task:T9'] } } });
-    expect(openItems(view)).toEqual([]);
-    await view.rerender({ repair: undefined });
-    expect(openItems(view)).toEqual([]);
-  });
-
   test('a historical review flag stays visible on a passed run, and an unknown risk kind shows its code', async () => {
     const flagged = file('src/flagged.py', {
       priority: 1,
@@ -860,7 +825,10 @@ describe('unsaved edits', () => {
     await first.type(edit.text);
     unmountAll();
 
-    const view = await mountDiffViewer({}, storage);
+    const onEditShown = vi.fn();
+    const view = await mountDiffViewer({ onEditShown }, storage);
+    // The page section around the files starts folded, so it is told to open.
+    expect(onEditShown).toHaveBeenCalled();
     expect(FILES.filter(({ path }) => view.isOpen(path)).map(({ path }) => path)).toEqual(['src/core.py']);
     expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(12, 12), edit.text]);
     expect(focusOnBody()).toBe(true);

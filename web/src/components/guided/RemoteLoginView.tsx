@@ -1,7 +1,7 @@
 import './RemoteLoginView.css';
 import { OTPInput } from 'input-otp';
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type SyntheticEvent } from 'react';
-import { ApiError, type BatonApiClient } from '../../api/client';
+import { ApiError, takeLoginCodeFromUrl, type BatonApiClient } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -32,20 +32,6 @@ export function normalizePairingCode(raw: string): string {
 export function isLoopbackHostname(hostname: string): boolean {
   const host = hostname.replace(/\.+$/, '');
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
-}
-
-/** Extract and strip `?pair=...` from query or hash so one-time pairing codes never stay in URL history. */
-export function consumePairingCodeFromUrl(): string | null {
-  if (typeof window === 'undefined' || !window.location) return null;
-  const search = typeof window.location.search === 'string' ? window.location.search : '';
-  const params = new URLSearchParams(search);
-  const code = params.get('pair');
-  if (!code) return null;
-  params.delete('pair');
-  const nextQuery = params.toString();
-  const nextUrl = `${window.location.pathname ?? '/'}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash ?? ''}`;
-  window.history?.replaceState?.(window.history.state, '', nextUrl);
-  return code;
 }
 
 function retryAfterSec(err: unknown): number {
@@ -105,15 +91,17 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
     }
   }
 
+  // After every render, since the app renders again when going back changes the address. Only the code this page
+  // opened with signs in; one that turns up later is just cleared.
   useEffect(() => {
+    const urlCode = takeLoginCodeFromUrl('pair');
     if (autoPairedRef.current) return;
     autoPairedRef.current = true;
-    const urlCode = consumePairingCodeFromUrl();
     if (urlCode) {
       setCode(normalizePairingCode(urlCode));
       void submitCode(urlCode);
     }
-  }, []);
+  });
 
   useEffect(() => {
     if (!limited) return;

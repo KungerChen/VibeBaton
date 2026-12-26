@@ -659,20 +659,28 @@
 }
 
 .guided-sign-off__jump:focus-visible,
-.guided-sign-off__technical > summary:focus-visible {
+.guided-sign-off__technical > summary:focus-visible,
+.guided-sign-off__files summary:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-.guided-sign-off__technical {
+.guided-sign-off__technical,
+.guided-sign-off__files > details {
   min-width: 0;
 }
 
-.guided-sign-off__technical > summary {
+.guided-sign-off__technical > summary,
+.guided-sign-off__files > details > summary {
   cursor: pointer;
 }
 
-.guided-sign-off__technical[open] > summary {
+.guided-sign-off__files > details > summary > h3 {
+  display: inline;
+}
+
+.guided-sign-off__technical[open] > summary,
+.guided-sign-off__files > details[open] > summary {
   margin-block-end: 0.75rem;
 }
 
