@@ -573,8 +573,11 @@ export function ProjectDefaults({ afterRoles, pricing, locale: requestedLocale, 
                 onChange: (_order, from, to) => inPlace(orders.current[role]!, () => editRole(role, { order: moved(targets, from, to) })),
               };
               const fieldsId = `${budgetGroupId}-${role}-fields`;
-              const [shippedProvider, shippedModel] = config.role_defaults?.[role]?.split(':') ?? [];
-              const restore = shippedModel && (draft.provider !== shippedProvider || draft.model !== shippedModel) && (
+              const shippedSpec = config.role_defaults?.[role];
+              const shippedColon = shippedSpec ? shippedSpec.indexOf(':') : -1;
+              const shippedProvider = shippedColon >= 0 ? shippedSpec!.slice(0, shippedColon) : '';
+              const shippedModel = shippedColon >= 0 ? shippedSpec!.slice(shippedColon + 1) : '';
+              const restore = shippedProvider && shippedModel && (draft.provider !== shippedProvider || draft.model !== shippedModel) && (
                 <Button type="button" variant="ghost" size="xs" className="-me-2 justify-self-end" data-role-restore={role}
                   onClick={() => {
                     // Takes the place of the saved primary: on top of the draft may be a fallback, which would be lost.

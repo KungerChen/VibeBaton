@@ -85,10 +85,11 @@ function baseCatalog(): ModelCatalogResponse {
 interface MountOptions {
   quotas?: ProviderQuotaEntry[];
   subscriptionOnly?: boolean;
+  configOverrides?: Partial<RolesConfigResponse>;
 }
 
 async function mountProjectDefaults(options: MountOptions = {}) {
-  const config = baseConfig(options.subscriptionOnly);
+  const config = { ...baseConfig(options.subscriptionOnly), ...options.configOverrides };
   const catalog = baseCatalog();
 
   const quotas = options.quotas ?? [];
@@ -177,6 +178,48 @@ test('a role goes back to its default as it was shipped, once saved', async () =
   // The page itself has no choice that writes "opus": it would send the model it stands for today.
   expect(mounted.client.updateRole).toHaveBeenCalledExactlyOnceWith(
     'tactical_planner', { expected: { provider: 'openai_http', model: 'gpt-http@high' }, provider: 'codex_sub', model: 'opus@max' }, { path: '/repo', generation: 3 });
+});
+
+test('shipped defaults containing colons in the model ID match without showing restore and restore without truncation', async () => {
+  const mounted = await mountProjectDefaults({
+    configOverrides: {
+      providers: {
+        openrouter: { max_concurrency: 2, command: [] },
+        openai_http: { max_concurrency: 2, command: [] },
+      },
+      roles: {
+        critical_executor: { provider: 'openrouter', model: 'deepseek/deepseek-r1:free', fallback: [] },
+        tactical_planner: { provider: 'openai_http', model: 'gpt-http@high', fallback: [] },
+      },
+      role_defaults: {
+        critical_executor: 'openrouter:deepseek/deepseek-r1:free',
+        tactical_planner: 'openrouter:deepseek/deepseek-r1:free',
+      },
+      role_providers: {
+        critical_executor: ['openrouter'],
+        tactical_planner: ['openrouter', 'openai_http'],
+      },
+    },
+  });
+  const restore = (role: string) => collectElements(mounted.container, (el) => el.getAttribute('data-role-restore') === role)[0];
+  expect(restore('critical_executor')).toBeUndefined();
+  expect(restore('tactical_planner')).toBeDefined();
+
+  await act(async () => { (propsOf(restore('tactical_planner')).onClick as () => void)(); });
+  expect(restore('tactical_planner')).toBeUndefined();
+
+  const form = collectElements(mounted.container, (el) => el.tagName === 'FORM'
+    && collectElements(el, (child) => child.getAttribute('data-role-summary') === 'tactical_planner').length > 0)[0];
+  await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+  expect(mounted.client.updateRole).toHaveBeenCalledExactlyOnceWith(
+    'tactical_planner',
+    {
+      expected: { provider: 'openai_http', model: 'gpt-http@high' },
+      provider: 'openrouter',
+      model: 'deepseek/deepseek-r1:free',
+    },
+    { path: '/repo', generation: 3 },
+  );
 });
 
 test('active cached channel cooldowns mark the cooled provider as cooling in the model picker', async () => {

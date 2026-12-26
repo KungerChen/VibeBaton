@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import case_export
 from .assistant_tools_repo import is_allowed_relative_path
-from .case_export import redact_secrets
 from .db import StateStore
 from .evidence import gate_receipts
 from .run_queries import ReadOnlyRunStore, _open_decisions_with_scope
@@ -31,13 +32,15 @@ _NEXT_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 
-def _clean(value: Any) -> Any:
+def _clean(value: Any, literals: tuple[re.Pattern[str], ...] | None = None) -> Any:
     """Redact every string in a JSON-compatible value."""
+    if literals is None:
+        literals = case_export._literal_secret_patterns(None)
     if isinstance(value, str):
-        return redact_secrets(value, None)[0]
+        return case_export._replace_secrets(value, literals)[0]
     if isinstance(value, dict):
-        return {key: _clean(item) for key, item in value.items()}
-    return [_clean(item) for item in value] if isinstance(value, list) else value
+        return {key: _clean(item, literals) for key, item in value.items()}
+    return [_clean(item, literals) for item in value] if isinstance(value, list) else value
 
 
 def _git(repo_root: Path, *arguments: str) -> str:
@@ -79,10 +82,11 @@ def _markdown(brief: dict[str, Any], zh: bool) -> str:
 
 def build_takeover_brief(store: StateStore, repo_root: Path, run_id: str, locale: str) -> dict[str, Any]:
     """Summarize one run for a manual takeover, or return ``{"error": ...}`` when it does not exist."""
+    literals = case_export._literal_secret_patterns(None)
     reader, zh = ReadOnlyRunStore(store), locale == "zh"
     run = reader.get_run(run_id)
     if run is None:
-        return _clean({"error": f"Run {run_id!r} not found."})
+        return _clean({"error": f"Run {run_id!r} not found."}, literals)
     tasks, milestones = reader.get_tasks(run_id), reader.get_milestones(run_id)
     current = next((item for item in milestones if item["status"] not in ("PASSED", "COMPLETED")), None)
     # A later receipt for the same command replaces the earlier one, so a repaired gate is not listed.
@@ -106,5 +110,5 @@ def build_takeover_brief(store: StateStore, repo_root: Path, run_id: str, locale
         "changed_files": {"total": len(paths), "paths": paths[:CHANGED_FILE_LIMIT],
                           "truncated": len(paths) > CHANGED_FILE_LIMIT},
         "safe_next_steps": [step[zh] for step in _NEXT_STEPS.get(run["status"], _NEXT_STEPS[""])],
-    })
+    }, literals)
     return {**brief, "markdown": _markdown(brief, zh)}

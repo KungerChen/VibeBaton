@@ -1,3 +1,4 @@
+import os
 from unittest import mock
 from urllib.request import Request
 
@@ -50,3 +51,21 @@ class NotificationSettingsTests(WebServerTestCase):
             drain.assert_called_once()
         self.assertEqual((status, body["code"]), (403, "LOCAL_DESKTOP_ONLY"))
         self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_malformed_credentials_returns_empty_masked_webhook(self):
+        with self.config_path.open("ab") as stream:
+            stream.write(b'\n[notifications]\nwebhook_url_env = "VIBEBATON_TEST_WEBHOOK"\n')
+        self.server.loader.reload(force=True)
+        os.environ.pop("VIBEBATON_TEST_WEBHOOK", None)
+        self.credentials_path.write_text("{malformed json", encoding="utf-8")
+
+        status, _, data = self.get(PATH)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["webhook_url_masked"], "")
+
+        status, _, saved = self.send_json(
+            PATH, {"expected_workspace": data["workspace"], "enabled": False}, "PUT",
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["webhook_url_masked"], "")
+        self.assertFalse(saved["enabled"])

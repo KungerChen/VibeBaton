@@ -281,6 +281,56 @@ describe('RemoteAccessSettings', () => {
     expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.zh.guided.remoteAccess.cannotRevokeCurrent, 'err');
     expect(configSpy).toHaveBeenCalledTimes(2);
   });
+
+  test('a stale in-flight loadConfig resolving after a newer patchConfig does not overwrite the newer config state', async () => {
+    const { client, container, render } = setupSettings();
+    client.mode = 'local';
+    const session = {
+      session_id: 'desk-other', label: 'Other Browser', created_at: 1000, last_seen_at: 1002, expires_at: 999999, kind: 'desktop' as const,
+    };
+    const initial = baseConfig({ enabled: true, allow_remote_finalize: false, sessions: [session] });
+    const patched = baseConfig({ enabled: true, allow_remote_finalize: true, sessions: [session] });
+
+    let resolveStaleLoad!: (value: RemoteAccessConfigResponse) => void;
+    const staleLoad = new Promise<RemoteAccessConfigResponse>((resolve) => { resolveStaleLoad = resolve; });
+
+    const configSpy = vi.spyOn(client, 'getRemoteAccessConfig')
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(staleLoad);
+    vi.spyOn(client, 'revokeRemoteSessions').mockRejectedValueOnce(
+      new ApiError(409, 'Cannot revoke the session making this request.', { code: 'CANNOT_REVOKE_CURRENT_SESSION' }),
+    );
+    const updateSpy = vi.spyOn(client, 'updateRemoteAccessConfig').mockResolvedValueOnce(patched);
+
+    await render();
+    expect(configSpy).toHaveBeenCalledTimes(1);
+
+    // Trigger CANNOT_REVOKE_CURRENT_SESSION, which kicks off an in-flight loadConfig().
+    const item = collectElements(container, (el) => el.getAttribute('data-session-id') === 'desk-other')[0];
+    const revokeBtn = collectElements(item, (el) => el.tagName === 'BUTTON')[0];
+    await act(async () => {
+      await (propsOf(revokeBtn).onClick as () => void)();
+      await Promise.resolve();
+    });
+    expect(configSpy).toHaveBeenCalledTimes(2);
+
+    // Perform a newer patchConfig() while the reload is still in flight.
+    const finalizeSwitch = () => collectElements(container, (el) => el.hasAttribute('data-remote-finalize'))[0];
+    expect(finalizeSwitch().getAttribute('data-remote-finalize')).toBe('false');
+    await act(async () => {
+      await (propsOf(finalizeSwitch()).onClick as () => void)();
+      await Promise.resolve();
+    });
+    expect(updateSpy).toHaveBeenCalledExactlyOnceWith({ allow_remote_finalize: true });
+    expect(finalizeSwitch().getAttribute('data-remote-finalize')).toBe('true');
+
+    // Now resolve the older in-flight loadConfig() with stale state; it must not overwrite patched state.
+    await act(async () => {
+      resolveStaleLoad(initial);
+      await Promise.resolve();
+    });
+    expect(finalizeSwitch().getAttribute('data-remote-finalize')).toBe('true');
+  });
 });
 
 describe('RemoteLoginView', () => {

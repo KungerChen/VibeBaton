@@ -294,6 +294,37 @@ class SwitchWorkspaceActionTests(WorkspaceActionTestCase):
         with self.assertRaisesRegex(ActionError, "invalid_path"):
             definition.validate({"path": str(self.repo_b), "force": True}, self.ctx())
 
+    def test_validation_rejects_subdirectories_inside_sensitive_dirs_but_allows_sibling_projects(self) -> None:
+        definition = ACTIONS["switch_workspace"]
+        fake_home = self.root / "home"
+        vibebaton_sub = fake_home / ".vibebaton" / "nested" / "subdir"
+        vibebaton_sub.mkdir(parents=True)
+        secrets_sub = self.root / "secrets" / "subdir"
+        secrets_sub.mkdir(parents=True)
+        settings_sub = self.root / "settings" / "subdir"
+        settings_sub.mkdir(parents=True)
+
+        with patch.object(Path, "home", return_value=fake_home):
+            for subdir in (vibebaton_sub, secrets_sub, settings_sub):
+                with self.subTest(subdir=subdir), self.assertRaisesRegex(ActionError, "sensitive_directory"):
+                    definition.validate({"path": str(subdir)}, self.ctx())
+            self.assertEqual(
+                definition.validate({"path": str(self.repo_b)}, self.ctx()),
+                {"path": str(self.repo_b.resolve())},
+            )
+
+        # Shared temp parent holding both config/credentials and repos must still allow sibling switches.
+        shared_server = self.enterContext(create_server(
+            self.repo_a, port=0,
+            credentials_path=self.root / "credentials.json",
+            assistant_config_path=self.root / "assistant_config.json",
+            provider_probe=self.probe,
+        ))
+        self.assertEqual(
+            definition.validate({"path": str(self.repo_b)}, self.ctx(server=shared_server)),
+            {"path": str(self.repo_b.resolve())},
+        )
+
     def test_preview_lists_unfinished_runs_and_the_all_tabs_warning(self) -> None:
         paused = "run-20261206-150001-pause0"
         waiting = "run-20261206-150002-wait00"
@@ -349,12 +380,13 @@ class SwitchWorkspaceActionTests(WorkspaceActionTestCase):
     def test_windows_extended_length_spellings_are_rejected_like_ordinary_paths(self) -> None:
         definition = ACTIONS["switch_workspace"]
         fake_home = self.root / "home"
-        (fake_home / ".vibebaton").mkdir(parents=True)
+        (fake_home / ".vibebaton" / "subdir").mkdir(parents=True)
         (self.repo_a / ".baton" / "runs").mkdir(exist_ok=True)
         protected = (
             (Path(self.repo_a.anchor), "disk_root"),
             (fake_home, "home_directory"),
             (fake_home / ".vibebaton", "sensitive_directory"),
+            (fake_home / ".vibebaton" / "subdir", "sensitive_directory"),
             (self.repo_a.parent, "workspace_ancestor"),
             (self.repo_a / ".baton", "engine_directory"),
             (self.repo_a / ".baton" / "runs", "engine_directory"),

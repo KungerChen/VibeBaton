@@ -202,6 +202,21 @@ def _switch_rejection(target: Path, server: _CanvasHTTPServer) -> str | None:
     )
     if any(_comparable_path(path.resolve()).is_relative_to(target) for path in sensitive):
         return "sensitive_directory"
+    sensitive_dirs = (
+        studio_storage.home_dir(),
+        assistant_config._config_path(None).parent,
+        server.assistant_config_path.parent,
+        server.credentials_path.parent,
+    )
+    for raw_dir in sensitive_dirs:
+        sens_dir = _comparable_path(raw_dir.resolve())
+        if (
+            sens_dir != home
+            and sens_dir.parent != sens_dir
+            and not current_cmp.is_relative_to(sens_dir)
+            and target.is_relative_to(sens_dir)
+        ):
+            return "sensitive_directory"
     return None
 
 

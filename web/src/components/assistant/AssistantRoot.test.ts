@@ -1838,4 +1838,65 @@ describe('docked panel width', () => {
     ])).toBe(1536);
     expect(selectRightContentEdge([{ right: 500, width: 0, height: 200 }])).toBeNull();
   });
+
+  test('skips floating bounds measurement on DOM mutations while closed and coalesces via rAF when open', async () => {
+    const { render, click, launcher, mutate, document } = setup();
+    const header = document.createElement('header');
+    header.className = 'header-bar';
+    const getRect = vi.fn(() => ({ top: 0, bottom: 44, left: 0, right: 1440, width: 1440, height: 44 }));
+    Object.assign(header, { getBoundingClientRect: getRect });
+    document.body.appendChild(header);
+
+    const pendingRafs = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelRaf = vi.fn((id: number) => { pendingRafs.delete(id); });
+    const requestRaf = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      pendingRafs.set(id, cb);
+      return id;
+    });
+    Object.assign(document.defaultView, {
+      requestAnimationFrame: requestRaf,
+      cancelAnimationFrame: cancelRaf,
+    });
+
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    getRect.mockClear();
+    requestRaf.mockClear();
+
+    // Unrelated DOM mutations while closed must not trigger layout measurements.
+    const unrelated = document.createElement('div');
+    await mutate(document.body, () => { document.body.appendChild(unrelated); });
+    await mutate(unrelated, () => { unrelated.textContent = 'streaming chunk'; });
+    expect(getRect).not.toHaveBeenCalled();
+    expect(requestRaf).not.toHaveBeenCalled();
+
+    // Opening a dialog while closed still reparents the launcher synchronously without measuring bounds.
+    const launcherEl = launcher();
+    const dialog = document.createElement('dialog');
+    await mutate(dialog, () => {
+      dialog.setAttribute('open', '');
+      document.body.appendChild(dialog);
+    });
+    expect(dialog.contains(launcherEl)).toBe(true);
+    expect(getRect).not.toHaveBeenCalled();
+
+    // Opening the panel measures bounds; subsequent mutations coalesce into a single rAF.
+    await click(launcherEl);
+    getRect.mockClear();
+    requestRaf.mockClear();
+    await mutate(unrelated, () => { unrelated.textContent = 'chunk 1'; });
+    await mutate(unrelated, () => { unrelated.textContent = 'chunk 2'; });
+    expect(requestRaf).toHaveBeenCalledTimes(1);
+    expect(getRect).not.toHaveBeenCalled();
+
+    await act(async () => {
+      const callbacks = [...pendingRafs.values()];
+      pendingRafs.clear();
+      for (const cb of callbacks) cb(16);
+    });
+    expect(getRect).toHaveBeenCalledTimes(1);
+  });
 });

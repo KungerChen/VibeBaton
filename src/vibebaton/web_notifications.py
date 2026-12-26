@@ -14,7 +14,10 @@ FIELDS = (
 
 def settings(server: "web._CanvasHTTPServer") -> dict:
     current = server.loader.current.notifications
-    url = resolve_webhook_url(current, server.credentials_path)
+    try:
+        url = resolve_webhook_url(current, server.credentials_path)
+    except ValueError:
+        url = ""
     return {
         **{key: getattr(current, key) for key in FIELDS},
         "webhook_url_masked": mask_webhook_url(url) if url else "",

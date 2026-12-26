@@ -105,6 +105,22 @@ export interface StreamingParseCache {
   definitions: Map<string, LinkDefinition>;
 }
 
+function sameDefinitions(
+  a: Map<string, LinkDefinition>,
+  b: Map<string, LinkDefinition>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  if (a.size === 0) return true;
+  for (const [key, def] of a) {
+    const other = b.get(key);
+    if (!other || other.href !== def.href || other.title !== def.title) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function parseMarkdownForDisplay(
   markdown: string,
   options: { streaming?: boolean; cache?: StreamingParseCache | null },
@@ -114,11 +130,13 @@ export function parseMarkdownForDisplay(
 
   // Reuse stable prefix block object references when streaming grows monotonically so block memos skip re-render.
   const prev = options.cache;
+  const definitionsEqual = prev ? sameDefinitions(prev.definitions, doc.definitions) : false;
+  const definitions = prev && definitionsEqual ? prev.definitions : doc.definitions;
   if (
     options.streaming
     && prev
     && markdown.startsWith(prev.prevMarkdown)
-    && prev.definitions.size === doc.definitions.size
+    && definitionsEqual
     && prev.blocks.length > 1
     && blocks.length >= prev.blocks.length
   ) {
@@ -138,16 +156,16 @@ export function parseMarkdownForDisplay(
       const nextCache: StreamingParseCache = {
         prevMarkdown: markdown,
         blocks: merged,
-        definitions: doc.definitions,
+        definitions,
       };
-      return { blocks: merged, definitions: doc.definitions, cache: nextCache };
+      return { blocks: merged, definitions, cache: nextCache };
     }
   }
 
   const nextCache: StreamingParseCache = {
     prevMarkdown: markdown,
     blocks,
-    definitions: doc.definitions,
+    definitions,
   };
-  return { blocks, definitions: doc.definitions, cache: nextCache };
+  return { blocks, definitions, cache: nextCache };
 }
