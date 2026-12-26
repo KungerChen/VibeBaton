@@ -228,18 +228,47 @@ class DecisionTransactionsTests(unittest.TestCase):
                 self.assertEqual(self.store.get_events(self.run_id, limit=-1), before)
 
     def test_approval_during_executor_cleanup_keeps_daemon_stopped(self) -> None:
-        chosen = self.open("task_scope_amendment")
+        self._check_approval_during_cleanup(self.open("task_scope_amendment"), _TASKS[0], crashed=False)
+
+    def test_answered_wait_recovers_if_the_executor_crashes_before_release(self) -> None:
+        self._check_approval_during_cleanup(self.open("task_scope_amendment"), _TASKS[0], crashed=True)
+
+    def test_answered_wait_after_policy_change_ignores_a_rejected_signoff(self) -> None:
+        self._check_approval_during_cleanup(self._open_task_after_rejected_signoff(), "T", crashed=True)
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def _check_approval_during_cleanup(self, chosen: str, task_id: str, *, crashed: bool) -> None:
         token = self.store.claim_run_execution(self.run_id)
-        try:
+        self.addCleanup(self.store.release_run_execution, self.run_id, token)
+        with patch("vibebaton.db.time.time", return_value=1_900_000_000):
             result = self.store.resolve_decision(self.run_id, "approve", decision_id=chosen)
             self.assertEqual(result, {
                 "run_status": RunStatus.WAITING_HUMAN, "remaining_open_decisions": 0, "should_start_daemon": False,
             })
-            self.assertEqual(self.task_statuses()[0], TaskStatus.PENDING)
-        finally:
+            self.assertEqual(self.store.get_task(self.run_id, task_id)["status"], TaskStatus.PENDING)
+        self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.WAITING_HUMAN)
+        if crashed:
+            self.store.set_waiting_human_prompt(self.run_id, "Late summary")
+            with patch("vibebaton.db._is_lock_token_alive", return_value=False):
+                self.assertFalse(self.store.has_run_executor(self.run_id))
+        else:
             self.store.release_run_execution(self.run_id, token)
-        self.store.resume_run(self.run_id)
+        self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.PAUSED)
+        self.assertEqual(len(self.events("executor_recovered")), int(crashed))
+        self.store.resume_run(self.run_id, manual_request="Continue")
         self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.RUNNING)
+
+    def test_dead_executor_keeps_a_wait_for_another_task_without_a_decision_record(self) -> None:
+        chosen = self.open("task_scope_amendment")
+        self.store.claim_run_execution(self.run_id)
+        self.store.update_task(self.run_id, _TASKS[1], status=TaskStatus.WAITING_HUMAN)
+        self.store.resolve_decision(self.run_id, "approve", decision_id=chosen)
+        self.assertFalse(self.store.list_open_decisions(self.run_id))
+        with patch("vibebaton.db._is_lock_token_alive", return_value=False):
+            self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.store.has_run_executor(self.run_id))
+        self.assertEqual(self.task_statuses()[1], TaskStatus.WAITING_HUMAN)
+        self.assertFalse(self.events("executor_recovered"))
 
     def test_approval_preserves_manual_pause_and_stop_request(self) -> None:
         chosen = self.open("task_scope_amendment")

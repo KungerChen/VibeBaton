@@ -1744,6 +1744,12 @@ class StateStore:
             conn.execute(f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy})",
                          (TaskStatus.PENDING.value, now, run_id, *statuses))
 
+    @staticmethod
+    def _all_decisions_answered(conn: sqlite3.Connection, run_id: str) -> bool:
+        # An empty decision table is not evidence that a legacy wait was answered.
+        return bool(conn.execute("SELECT MIN(status != 'open') FROM run_decisions WHERE run_id=?",
+                                 (run_id,)).fetchone()[0])
+
     def _reap_stale_locks_in_conn(self, conn: sqlite3.Connection) -> bool:
         """Clean up lock rows owned by dead OS processes and recover stranded state."""
         rows = conn.execute(
@@ -1781,7 +1787,17 @@ class StateStore:
                 conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (rid,))
             else:
                 self._release_busy_tasks(conn, rid, run, now, legacy=True)
-            if run and run["status"] in (RunStatus.RUNNING.value, RunStatus.PLANNING.value):
+            # Approval leaves the run waiting while the executor drains. A crash must
+            # still offer manual resume, but a legacy blocker can outlive its decision.
+            answered = (
+                run and run["status"] == RunStatus.WAITING_HUMAN and not stop
+                and self._all_decisions_answered(conn, rid) and not self._has_waiting_tasks(conn, rid)
+                and not conn.execute("SELECT 1 FROM milestones WHERE run_id=? AND status=? LIMIT 1",
+                                     (rid, TaskStatus.WAITING_HUMAN)).fetchone()
+                and not self._pending_milestone_signoff(conn, rid)
+                and not self._phase_state(conn, rid).get("limit_pause")
+            )
+            if run and (run["status"] in (RunStatus.RUNNING, RunStatus.PLANNING) or answered):
                 msg = "Recovered after unexpected executor exit"
                 conn.execute(
                     "UPDATE runs SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
@@ -2162,8 +2178,7 @@ class StateStore:
                     run["status"] == RunStatus.PAUSED and not conn.execute(
                         "SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone())):
                 self._release_busy_tasks(conn, run_id, run, time.time())
-            if run and run["status"] == RunStatus.WAITING_HUMAN and conn.execute(
-                    "SELECT MIN(status != 'open') FROM run_decisions WHERE run_id = ?", (run_id,)).fetchone()[0]:
+            if run and run["status"] == RunStatus.WAITING_HUMAN and self._all_decisions_answered(conn, run_id):
                 # All answered while this executor was leaving: it no longer goes on, and the answer started nobody else.
                 conn.execute("UPDATE runs SET status = ?, summary = ? WHERE id = ?",
                              (RunStatus.PAUSED, "Answered while the engine was stopping", run_id))
