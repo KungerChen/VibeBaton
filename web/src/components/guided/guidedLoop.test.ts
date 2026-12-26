@@ -739,6 +739,36 @@ describe('mounted four-stage loop', () => {
       expect(container.textContent).not.toContain(restore);
     });
 
+  test.each(['clear', 'unsaved', 'newer', 'blank'])('restoring an interrupted revision editor switch respects the current RFC (%s)', async mode => {
+    vi.useFakeTimers();
+    const saved = blueprintSession(), workspace = { path: '/repo', generation: 1 };
+    saved.active_run_id = 'run-1';
+    Object.assign(saved.brainstorm, { guided_entry: 'paste', guided_pasted_rfc: mode === 'unsaved' ? '' : '# Previous',
+      guided_draft_parent_run_id: 'run-1', replan_contexts: { 'run-1': '{}' } });
+    server = fakeServer(saved);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const recovery = new Map([[workspace.path, { guided_pasted_rfc: '# Unsent' }]]);
+    const restore = await mountWithDraft(recovery);
+    const edit = mode === 'blank' ? '# Saved edit' : '';
+    if (mode !== 'unsaved') await editBlueprint(edit, 'rfc-step__markdown');
+    await click(byClass('guided-brainstorm__entry-switch'));
+    await act(async () => { vi.advanceTimersByTime(400); });
+    await click(byClass('guided-brainstorm__entry-switch'));
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(edit);
+    unmountAll();
+    if (mode === 'newer' || mode === 'blank') {
+      const newer = server.saved();
+      newer.brainstorm.guided_pasted_rfc = mode === 'newer' ? '# Newer' : '';
+      server.setSaved(newer);
+    }
+    await mountWithDraft(recovery);
+    await click(button(restore));
+    const expected = mode === 'newer' ? '# Newer' : mode === 'unsaved' ? '# Unsent' : '';
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(expected);
+    expect(server.saved().brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: expected });
+    expect(server.saved().brainstorm.latest_rfc_draft).toBe(edit || saved.brainstorm.latest_rfc_draft);
+  });
+
   test.each([false, true])('restoring the editor after a reset respects a manual clear (%s)', async cleared => {
     const saved = blueprintSession(), workspace = { path: '/repo', generation: 1 };
     Object.assign(saved.brainstorm, { guided_entry: 'chat', guided_pasted_rfc: '' });

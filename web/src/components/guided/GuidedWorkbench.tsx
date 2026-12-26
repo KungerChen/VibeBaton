@@ -929,7 +929,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const { session, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession } = guidedSession;
   const recoveredDraft = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
   const recoveredFields = Object.entries(recoveredDraft ?? {}) as [keyof BlueprintDraft, string | null][];
-  const unsaved = session ? recoveredFields.filter(([key, value]) => session.brainstorm[key] !== value) : [];
+  const unsaved = session ? recoveredFields.filter(([key, value]) =>
+    session.brainstorm[key] !== (key === 'guided_entry' && value === 'saved-editor' ? 'paste' : value)) : [];
   const restoreModel = unsaved.some(([key]) => key === 'selected_l0_model');
   const restoreText = unsaved.some(([key]) => key !== 'selected_l0_model');
   const canRestoreDraft = restoreModel || restoreText;
@@ -2561,6 +2562,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               const changes = Object.fromEntries(unsaved);
               if (session && changes.guided_entry === 'paste' && recoveredDraft?.guided_pasted_rfc === undefined) {
                 openRfcEditor(saveBlueprint, session.brainstorm, session.brainstorm.latest_rfc_draft, changes);
+              } else if (changes.guided_entry === 'saved-editor') {
+                saveBlueprint({ brainstorm: { ...changes, guided_entry: 'paste' } });
               } else saveBlueprint({ brainstorm: changes });
               draftRecovery?.delete(loadedWorkspace.path);
               setRestoredDraftVersion((value) => value + 1);

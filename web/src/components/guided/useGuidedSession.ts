@@ -7,7 +7,7 @@ export type GuidedSessionApi = Pick<BatonApiClient, 'getGuidedSession' | 'saveGu
 export type BlueprintDraft = {
   guided_input?: string;
   guided_pasted_rfc?: string;
-  guided_entry?: 'chat' | 'paste';
+  guided_entry?: 'chat' | 'paste' | 'saved-editor';
   selected_l0_model?: string | null;
 };
 
@@ -37,7 +37,11 @@ export function blueprintEdits(patch: GuidedSessionPatch, source?: SaveSource): 
   if (source !== 'rfc-seed' && !hasRfcMetadata(edit) && typeof edit?.guided_pasted_rfc === 'string') {
     draft.guided_pasted_rfc = edit.guided_pasted_rfc;
   }
-  if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
+  if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') {
+    // A mode-only switch reopens the stored text, including a deliberate clear.
+    draft.guided_entry = edit.guided_entry === 'paste' && edit.guided_pasted_rfc === undefined
+      ? 'saved-editor' : edit.guided_entry;
+  }
   const model = editedModelChoice(edit);
   if (model !== undefined) draft.selected_l0_model = model;
   return draft;
