@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
@@ -347,25 +348,52 @@ def read_gate_live_log(
 
 async def _drain_gate_stream(
     stream: asyncio.StreamReader | None,
-    max_bytes: int = MAX_CAPTURE_BYTES,
+    max_bytes: int | None = None,
     live: _LiveLog | None = None,
 ) -> bytes:
-    """Read a subprocess stream until EOF while bounding retained memory to ``max_bytes``."""
+    """Read a subprocess stream until EOF while retaining the newest ``max_bytes`` bytes."""
     if stream is None:
         return b""
-    chunks: list[bytes] = []
+    limit = max(0, MAX_CAPTURE_BYTES if max_bytes is None else max_bytes)
+    chunks: deque[bytes] = deque()
     captured = 0
+    truncated = False
     while True:
         chunk = await stream.read(4096)
         if not chunk:
             break
         if live is not None:
             live.write(chunk)
-        if captured < max_bytes:
-            keep = chunk[: max_bytes - captured]
-            chunks.append(keep)
-            captured += len(keep)
-    return b"".join(chunks)
+        if limit == 0:
+            truncated = True
+            continue
+        if len(chunk) >= limit:
+            if captured > 0 or len(chunk) > limit:
+                truncated = True
+            chunks.clear()
+            chunks.append(chunk[-limit:])
+            captured = limit
+            continue
+        chunks.append(chunk)
+        captured += len(chunk)
+        while captured > limit:
+            head = chunks[0]
+            excess = captured - limit
+            if len(head) <= excess:
+                chunks.popleft()
+                captured -= len(head)
+            else:
+                chunks[0] = head[excess:]
+                captured -= excess
+            truncated = True
+    data = b"".join(chunks)
+    if truncated:
+        drop = 0
+        while drop < 3 and drop < len(data) and 0x80 <= data[drop] <= 0xBF:
+            drop += 1
+        if drop:
+            data = data[drop:]
+    return data
 
 
 async def run_gate_command(

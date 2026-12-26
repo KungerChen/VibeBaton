@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import chdir
+from contextlib import asynccontextmanager, chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -319,3 +320,77 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
         ):
             with self.subTest(unchanged=unchanged):
                 self.assertEqual(_normalize_windows_cmd_executables(unchanged), unchanged)
+
+
+class GateStreamTailCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_drain_gate_stream_retains_tail_and_utf8_boundary(self) -> None:
+        digest = "a" * 64
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"HEAD_MARKER\n" + b"x" * 2048 + f"\nVB-REGRESSION {digest}\n".encode("utf-8"))
+        reader.feed_eof()
+
+        captured = await gates._drain_gate_stream(reader, max_bytes=1024)
+        self.assertLessEqual(len(captured), 1024)
+        decoded = _decode_process_output(captured)
+        self.assertNotIn("HEAD_MARKER", decoded)
+        self.assertEqual(decoded.splitlines()[-1], f"VB-REGRESSION {digest}")
+
+        # Split inside a 3-byte UTF-8 character at the truncation boundary (100 % 3 == 1).
+        utf8_reader = asyncio.StreamReader()
+        utf8_reader.feed_data(("你" * 500 + "TAIL_OK\n").encode("utf-8"))
+        utf8_reader.feed_eof()
+        utf8_captured = await gates._drain_gate_stream(utf8_reader, max_bytes=100)
+        self.assertLessEqual(len(utf8_captured), 100)
+        utf8_text = _decode_process_output(utf8_captured)
+        self.assertTrue(utf8_text.endswith("TAIL_OK\n"))
+        self.assertIn("你", utf8_text)
+        self.assertNotIn("\ufffd", utf8_text)
+
+        # Normal control: short output under max_bytes is preserved intact.
+        short_reader = asyncio.StreamReader()
+        short_reader.feed_data(b"SHORT_HEAD\nSHORT_TAIL\n")
+        short_reader.feed_eof()
+        self.assertEqual(await gates._drain_gate_stream(short_reader, max_bytes=1024), b"SHORT_HEAD\nSHORT_TAIL\n")
+
+    async def test_run_gate_command_retains_tail_vb_regression_and_failure_summary(self) -> None:
+        digest = "b" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            live_log = workdir / "gate.log"
+            runner = workdir / "emit.py"
+            runner.write_text(
+                f"""import sys
+sys.stdout.write("HEAD_STDOUT\\n" + "O" * 2048 + "\\nTAIL_FAILURE_SUMMARY\\n")
+sys.stdout.flush()
+sys.stderr.write("HEAD_STDERR\\n" + "E" * 2048 + "\\nVB-REGRESSION {digest}\\n")
+sys.stderr.flush()
+""",
+                encoding="utf-8",
+            )
+
+            @asynccontextmanager
+            async def fake_slot(command, wd, env, report, live_log=None):
+                env[gates.STUDIO_GATE] = json.dumps({"runner": str(runner)})
+                yield
+
+            with (
+                patch.object(gates, "MAX_CAPTURE_BYTES", 1024),
+                patch.object(gates, "gate_run_slot", fake_slot),
+                patch.object(gates, "verify_regression", return_value={"sha256": digest}),
+            ):
+                result = await run_gate_command(f'"{sys.executable}" emit.py', workdir, timeout_sec=30, live_log=live_log)
+
+            self.assertTrue(result.passed, result.stderr)
+            self.assertEqual(result.exit_code, 0)
+            self.assertLessEqual(len(result.stdout.encode("utf-8")), 1024)
+            self.assertLessEqual(len(result.stderr.encode("utf-8")), 1024)
+            self.assertIn("TAIL_FAILURE_SUMMARY", result.stdout)
+            self.assertNotIn("HEAD_STDOUT", result.stdout)
+            self.assertEqual(result.stderr.splitlines()[-1], f"VB-REGRESSION {digest}")
+            self.assertNotIn("HEAD_STDERR", result.stderr)
+
+            log_text = live_log.read_text(encoding="utf-8")
+            self.assertIn("HEAD_STDOUT", log_text)
+            self.assertIn("TAIL_FAILURE_SUMMARY", log_text)
+            self.assertIn("HEAD_STDERR", log_text)
+            self.assertIn(f"VB-REGRESSION {digest}", log_text)
