@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
-import type { RetryRunRequest, RunDiagnosisResponse } from '../../api/diagnosis';
+import type { DiagnosisChatRequest, DiagnosisChatResult, RetryRunRequest, RunDiagnosisResponse } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -30,35 +30,57 @@ export interface FailureDiagnosisBinding {
 }
 
 type LoadState = {
-  runId: string; data: RunDiagnosisResponse | null; load: 'loading' | 'ready' | 'error'; refreshKey?: unknown; attempt?: number;
+  source: symbol; data: RunDiagnosisResponse | null; load: 'loading' | 'ready' | 'error'; refreshKey?: unknown; attempt?: number;
 };
+
+function chatId(data: RunDiagnosisResponse) {
+  return data.selected_id ?? currentDiagnosis(data)?.diagnosis_id;
+}
 
 /** The run's diagnosis, read again whenever `refreshKey` changes; a failed read keeps the last good answer. */
 export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefined, runId: string, refreshKey: unknown) {
-  const [state, setState] = useState<LoadState>({ runId, data: null, load: 'loading' });
+  const source = useMemo(() => Symbol(runId), [client, runId]);
+  const [state, setState] = useState<LoadState>({ source, data: null, load: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const enabled = typeof client?.getRunDiagnosis === 'function';
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     client.getRunDiagnosis!(runId).then(
-      (data) => { if (active) setState({ runId, data, load: 'ready', refreshKey, attempt }); },
-      () => { if (active) setState((previous) => ({ runId, data: previous.runId === runId ? previous.data : null, load: 'error' })); },
+      (data) => {
+        if (active) setState(previous => {
+          // The server appends to chat.jsonl before returning the POST. An older GET must not erase that turn.
+          const prior = previous.source === source && previous.data;
+          const keep = prior && chatId(prior) === chatId(data) && prior.chat.length > data.chat.length;
+          return { source, data: keep ? { ...data, chat: prior.chat } : data, load: 'ready', refreshKey, attempt };
+        });
+      },
+      () => { if (active) setState(previous => ({ source, data: previous.source === source ? previous.data : null, load: 'error' })); },
     );
     return () => { active = false; };
-  }, [client, enabled, runId, refreshKey, attempt]);
-  const own = state.runId === runId ? state : { runId, data: null, load: 'loading' as const };
+  }, [client, enabled, runId, refreshKey, attempt, source]);
+  const own = state.source === source ? state : { data: null, load: 'loading' as const };
   return {
     enabled,
     data: own.data,
     load: own.load === 'ready' && (state.refreshKey !== refreshKey || state.attempt !== attempt) ? 'loading' as const : own.load,
     reload: () => setAttempt((value) => value + 1),
-    /** Shows a finished chat turn at once; the next read returns the same turns from `chat.jsonl`. */
-    appendChat(message: string, reply: string, model: string | null) {
-      setState((previous) => previous.runId !== runId || !previous.data ? previous : { ...previous, data: {
-        ...previous.data,
-        chat: [...previous.data.chat, { role: 'user', content: message }, { role: 'assistant', content: reply, model }],
-      } });
+    appendChat(request: DiagnosisChatRequest, result: DiagnosisChatResult) {
+      // One-based turn numbers distinguish repeat questions. Read any missing earlier turns from the server.
+      const offset = (result.turn - 1) * 2;
+      if (offset > (own.data?.chat.length ?? 0)) {
+        setAttempt(value => value + 1);
+        return;
+      }
+      setState(previous => {
+        const data = previous.data;
+        if (previous.source !== source || !data || chatId(data) !== request.diagnosis_id
+          || data.chat.length >= offset + 2) return previous;
+        return { ...previous, data: { ...data, chat: [...data.chat.slice(0, offset),
+          { role: 'user', content: request.message },
+          { role: 'assistant', content: result.reply, model: result.responding_model },
+        ] } };
+      });
     },
   };
 }
@@ -118,6 +140,7 @@ export function FailureDiagnosisSummary({
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const pendingChat = useRef<DiagnosisChatRequest | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [confirming, setConfirming] = useState<{
     action: ConfirmedRetryAction; diagnosisId: string; request: ReturnType<typeof createRetryConfirmation>; note: string;
@@ -171,22 +194,33 @@ export function FailureDiagnosisSummary({
     }
   }
 
+  useLayoutEffect(() => {
+    setSending(false);
+    setChatError(null);
+    return () => { pendingChat.current = null; };
+  }, [binding?.client, runId, usable?.diagnosis_id]);
+
   async function sendChat(message: string): Promise<boolean> {
-    if (!binding || !usable || sending || blocked) return false;
+    if (!binding || !usable || pendingChat.current || blocked) return false;
+    const request = { diagnosis_id: usable.diagnosis_id, message, locale, expression_style: style };
+    pendingChat.current = request;
     setSending(true);
     setChatError(null);
     try {
-      const result = await binding.client.sendDiagnosisChat(runId, {
-        diagnosis_id: usable.diagnosis_id, message, locale, expression_style: style,
-      });
-      diagnosis.appendChat(message, result.reply, result.responding_model);
+      const result = await binding.client.sendDiagnosisChat(runId, request);
+      if (pendingChat.current !== request) return false;
+      diagnosis.appendChat(request, result);
       return true;
     } catch (failure) {
+      if (pendingChat.current !== request) return false;
       setChatError(errorText(failure, locale));
       if (errorCode(failure) === 'DIAGNOSIS_STALE' || errorCode(failure) === 'UNKNOWN_DIAGNOSIS') diagnosis.reload();
       return false;
     } finally {
-      setSending(false);
+      if (pendingChat.current === request) {
+        pendingChat.current = null;
+        setSending(false);
+      }
     }
   }
 

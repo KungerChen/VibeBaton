@@ -163,8 +163,8 @@ describe('mounted diagnosis dialog', () => {
     let view: ReactNode = null;
     const full = props(extra);
     function Probe() { view = FailureDiagnosisDialog(full); return null; }
-    const { unmount } = await mount(createElement(Probe));
-    return { full, tree: () => elements(view), unmount };
+    const { unmount, render } = await mount(createElement(Probe));
+    return { full, tree: () => elements(view), unmount, refresh: () => render(createElement(Probe)) };
   }
 
   test('loads the models, re-diagnoses with the chosen one, sends a question and gives focus back on close', async () => {
@@ -197,6 +197,19 @@ describe('mounted diagnosis dialog', () => {
     view.unmount();
     await Promise.resolve();
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  test('an unfinished question remains bound to its report when the diagnosis changes', async () => {
+    const view = await mountDialog({});
+    const input = () => view.tree().find(node => node.type === 'textarea')!.props;
+    await act(async () => { (input().onChange as (event: unknown) => void)({ currentTarget: { value: 'Why?' } }); });
+    view.full.data = data(entry());
+    await view.refresh();
+    expect(input().value).toBe('Why?');
+    view.full.data = data(entry({ diagnosis_id: 'd2' }));
+    await view.refresh();
+    expect(input().value).toBe('');
+    expect(view.full.onSend).not.toHaveBeenCalled();
   });
 
   test('a running diagnosis blocks another one', async () => {

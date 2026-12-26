@@ -88,7 +88,7 @@ async function mountSummary(
   };
   let view: ReactNode = null;
   function Probe() { view = FailureDiagnosisSummary(full); return null; }
-  await mount(createElement(Probe), {
+  const { render } = await mount(createElement(Probe), {
     setup: ({ win }) => { if (storage) Object.assign(win, { localStorage: storage }); },
   });
   const tree = () => elements(view);
@@ -98,7 +98,7 @@ async function mountSummary(
     return found;
   };
   return {
-    client, binding, handlers, tree, button,
+    client, binding, handlers, tree, button, refresh: () => render(createElement(Probe)),
     actions: () => tree().filter((node) => node.props['data-action']).map((node) => node.props['data-action']),
     primaries: () => tree().filter((node) => node.props['data-primary'] === 'true'),
     text: () => tree().flatMap((node) => Children.toArray(node.props.children as ReactNode)
@@ -320,6 +320,54 @@ describe('drawer summary', () => {
     await view.click(view.button('diagnose'));
     expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', { locale: 'zh', expression_style: style });
     expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
+  });
+
+  async function pendingChat(chat: RunDiagnosisResponse['chat'] = []) {
+    const view = await mountSummary({ data: response(entry(), { chat }) });
+    await view.click(view.button('view_diagnosis'));
+    const dialog = () => view.tree().find(isDiagnosisDialog)!.props;
+    let finish!: (error?: boolean) => void;
+    view.client.sendDiagnosisChat.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = error => error ? reject(new Error('Late failure')) : resolve({
+        reply: 'Answer', turn: 1 + chat.length / 2, responding_model: 'stub:one', facts_at: 9,
+      });
+    }));
+    let sent!: Promise<boolean>;
+    await act(async () => { sent = (dialog().onSend as (message: string) => Promise<boolean>)('Why?'); });
+    return { ...view, dialog, sent, finish };
+  }
+
+  test.each(['history first', 'receipt first'])('identical questions appear once per turn, %s', async order => {
+    const pair: RunDiagnosisResponse['chat'] = [
+      { role: 'user', content: 'Why?' }, { role: 'assistant', content: 'Answer', model: 'stub:one' },
+    ];
+    const view = await pendingChat(pair);
+    let read!: () => void;
+    const historyFirst = order === 'history first';
+    view.client.getRunDiagnosis.mockReturnValueOnce(new Promise(resolve => {
+      read = () => resolve(response(entry(), { chat: historyFirst ? [...pair, ...pair] : pair }));
+    }));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    if (historyFirst) await act(async () => read());
+    await act(async () => { view.finish(); expect(await view.sent).toBe(true); });
+    if (!historyFirst) await act(async () => read());
+    expect(view.client.sendDiagnosisChat).toHaveBeenCalledOnce();
+    expect((view.dialog().data as RunDiagnosisResponse).chat).toEqual([...pair, ...pair]);
+  });
+
+  test.each(['diagnosis', 'workspace'])('a new %s is isolated from earlier chat results', async change => {
+    const view = await pendingChat();
+    if (change === 'workspace') view.binding.client = fakeClient(response(entry()));
+    else view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ diagnosis_id: 'd2' })));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    await act(async () => { view.finish(change === 'diagnosis'); });
+    expect((view.dialog().data as RunDiagnosisResponse).chat).toEqual([]);
+    expect(view.dialog().error).toBeNull();
+    expect(await view.sent).toBe(false);
+    expect(view.client.sendDiagnosisChat).toHaveBeenCalledOnce();
+    if (change === 'workspace') expect(view.binding.client.sendDiagnosisChat).not.toHaveBeenCalled();
   });
 
   test('the dialog opens from the summary and chats with the current diagnosis', async () => {

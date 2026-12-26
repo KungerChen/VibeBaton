@@ -126,8 +126,9 @@ export function FailureDiagnosisDialog({
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelsAttempt, setModelsAttempt] = useState(0);
   const [model, setModel] = useState<string | null>(null);
-  const [question, setQuestion] = useState('');
   const current = currentDiagnosis(data);
+  const [draft, setDraft] = useState<{ client: typeof client; diagnosisId?: string; text: string }>();
+  const question = draft && draft.client === client && draft.diagnosisId === current?.diagnosis_id ? draft.text : '';
   const status = diagnosisStatusText(data, load, locale);
   const report = current?.status === 'completed' ? data?.report_markdown?.trim() ?? '' : '';
   const canChat = current?.status === 'completed' && !current.superseded;
@@ -153,7 +154,7 @@ export function FailureDiagnosisDialog({
     event.preventDefault();
     const message = question.trim();
     if (!message || sending || !canChat) return;
-    if (await onSend(message)) setQuestion('');
+    if (await onSend(message)) setDraft(previous => previous === draft ? undefined : previous);
   }
 
   return (
@@ -208,7 +209,7 @@ export function FailureDiagnosisDialog({
             <form className="failure-diagnosis-dialog__composer" onSubmit={(event) => void send(event)}>
               <label className="failure-diagnosis-dialog__label" htmlFor={questionId}>{dialogCopy.question}</label>
               <textarea id={questionId} className="failure-diagnosis-dialog__input" rows={3} value={question}
-                disabled={sending} onChange={(event) => setQuestion(event.currentTarget.value)} />
+                disabled={sending} onChange={(event) => setDraft({ client, diagnosisId: current?.diagnosis_id, text: event.currentTarget.value })} />
               <div className="failure-diagnosis-dialog__composer-actions">
                 <Button type="submit" variant="default" disabled={sending || !question.trim()}>
                   {sending ? dialogCopy.sending : dialogCopy.send}
