@@ -534,6 +534,16 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(loop.calls[calls:], ["review"] * repair)
                         self.assertEqual(len(done.rounds), int(repair))
 
+    def test_amending_the_takeover_baseline_cannot_be_handed_back(self):
+        loop = self.milestone()
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        args = (self.store, loop.case.repo, loop.case.engine.cfg, "run")
+        root = handoff.prepare_takeover_worktree(*args, actor="human")["worktree_path"]
+        loop.git("-C", root, "commit", "--amend", "-qm", "replacement")
+        info = handoff.inspect_handoff(*args)
+        self.assertEqual((info["valid_base"], info["can_return"], info["ahead_commits"]), (False, False, 0))
+
     async def test_a_commit_in_the_takeover_folder_can_still_be_handed_back_after_a_retry(self):
         loop = self.milestone("bad")
         self.writer(lambda reply, *a, **kw: CRASHED)

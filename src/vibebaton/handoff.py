@@ -13,7 +13,7 @@ from . import diagnosis, git_ops
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
-from .review_repair import NodeKey
+from .review_repair import Contract, NodeKey
 from .schemas import RunStatus, TaskStatus
 
 
@@ -217,6 +217,8 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     if head_sha != baseline_sha and valid_base:
         if _is_ancestor(repo, baseline_sha, head_sha):
             ahead_commits = int(git_ops._run_git(repo, ["rev-list", "--count", f"{baseline_sha}..{head_sha}"]).stdout)
+        elif store.repair_contract(run_id) == Contract.V1:
+            valid_base = False  # handoff_operations needs an unbroken path from the registered baseline.
         elif dev_sha is not None:
             # An amend or rebase may replace the original baseline.
             ahead_commits = max(1, int(git_ops._run_git(repo, ["rev-list", "--count", f"{dev_sha}..{head_sha}"]).stdout))
