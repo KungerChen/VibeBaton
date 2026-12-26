@@ -65,12 +65,15 @@ def _reworks(events: list[Event], calls: list[Event], version: int = 2) -> int |
     manual = set()
     void_rounds = set()
     void_calls = set()
+    void_writes = set()
+    milestone_starts = {}
     heals = {}
     writes = {}
     known = False
     for event in events:
         kind = event["kind"]
-        if kind not in ("run_created", "failure_retried", "repair_heal_voided", "repair_round_voided", "role_invoked"):
+        if kind not in ("run_created", "failure_retried", "repair_heal_voided", "repair_round_voided",
+                        "milestone_fix_round_voided", "role_invoked"):
             continue
         p = _parse_json_payload(event.get("payload_json"))
         if kind == "run_created":
@@ -82,6 +85,10 @@ def _reworks(events: list[Event], calls: list[Event], version: int = 2) -> int |
             void_calls.update(p.get("call_ids") or [p["call_id"]])
         elif kind == "repair_round_voided":
             void_rounds.add((p["node_kind"], p["target_id"], p["cycle"], p["round"]))
+        elif kind == "milestone_fix_round_voided":
+            # 写到一半中断时，作废事件引用首派 ID。里程碑的额度序号可能和写入轮次不同。
+            if write := milestone_starts.get(p.get("call_id")):
+                void_writes.add(write)
         elif kind == "role_invoked" and p.get("purpose") in ("task_execute", *_REPAIR_PURPOSES):
             known = True
             node = (p.get("node_kind", "task"), p["target_id"], p["cycle"])
@@ -97,12 +104,16 @@ def _reworks(events: list[Event], calls: list[Event], version: int = 2) -> int |
                 # 每次机械自愈只有首派带标志。即使首派退回，同轮备用仍沿用这个边界。
                 if p.get("self_heal"):
                     heals[key] = cid
+            write = (key, heals.get(key))
+            if p["purpose"] == "milestone_repair" and (p.get("attempt") == 1 or p.get("self_heal")):
+                milestone_starts[cid] = write
             if cid in counted:
-                writes[cid] = (key, heals.get(key))
+                writes[cid] = write
     if not known:
         return None
     rounds = {(key, heal) for cid, (key, heal) in writes.items()
               if cid not in void_calls and key not in void_rounds}
+    rounds.difference_update(void_writes)
     # 里程碑没有首次执行，除了第 0 轮挂账，第一次写入就是返修。version 1 是 v1.4.0 发车的运行，照旧不计这一次。
     free = {key[:3] for key, _ in rounds if version == 1 or key[0] == "task" or key[3] == 0} - manual
     return len(rounds) - len(free)

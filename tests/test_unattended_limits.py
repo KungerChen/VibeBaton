@@ -108,6 +108,32 @@ class ReworkTests(unittest.TestCase):
         self.assertEqual(usage([repair, writer(3, "milestone_repair", round=2, **node)]).reworks, 2)
         self.assertEqual(usage([writer(1), writer(2, "task_repair", round=0)]).reworks, 0)
 
+    def test_voided_milestone_write_keeps_charges_and_counts_only_the_human_retry(self):
+        node = dict(node_kind="milestone", target_id="M")
+        draft = writer(1, "milestone_repair", **node)
+        retry = writer(5, "milestone_repair", **node, cycle=4, round=2)
+        events = [draft, receipt(draft, status="rate_limited", duration_sec=12, cost_usd=0.25),
+                  event(3, "milestone_fix_round_voided", round=1, call_id="c1"),
+                  event(4, "failure_retried", source="human", milestone_ids=["M"]),
+                  retry, receipt(retry, status="ok", duration_sec=48, cost_usd=0.75)]
+        self.assertEqual(usage(events[:2]).reworks, 1)
+        self.assertEqual(usage(events[:4]), Usage(1, Decimal("0.2"), Decimal("0.25"), 0, Coverage(1, 1)))
+        self.assertEqual(usage(events), Usage(2, 1, 1, 1, Coverage(2, 2)))
+        self.assertEqual(lineage_usage([Run(events)], version=1).reworks, 1)
+
+    def test_milestone_void_follows_the_logical_write_across_a_refunded_primary(self):
+        node = dict(node_kind="milestone", target_id="M")
+        prior = writer(1, "milestone_repair", **node)
+        heal = writer(3, "milestone_repair", **node, attempt=2, self_heal=True)
+        backup = writer(5, "milestone_repair", **node, attempt=3, provider="backup")
+        events = [prior, receipt(prior, status="ok"), heal, receipt(heal, status="error", failure_kind="startup_error"),
+                  backup, receipt(backup, status="ok")]
+        self.assertEqual(usage(events).reworks, 2)
+        self.assertEqual(usage(events + [event(7, "milestone_fix_round_voided", round=2)]).reworks, 2)
+        events[-1] = receipt(backup, status="rate_limited")
+        events.append(event(7, "milestone_fix_round_voided", round=2, call_id="c3"))
+        self.assertEqual(usage(events), Usage(2, 0, None, 1, Coverage(0, 2)))
+
     def test_runs_launched_before_keep_the_count_behind_their_stop_line(self):
         """v1.4.0 发车的运行，停车线按旧算法定，升级后不能突然超线。"""
         marker = launch_snapshot(parse_config_dict({"unattended": {"enabled": True}})).to_dict()
