@@ -12,18 +12,11 @@ import App from '../../App';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { dispatchWorkspaceChanged, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
-import { collectElements, propsOf, stubTestDom, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, propsOf, stubTestDom, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import type { LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 function upgrades(): UpgradeReply {
   const price = { input_per_1m: 1, output_per_1m: 2, cached_input_per_1m: 0.5 };

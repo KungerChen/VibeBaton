@@ -16,7 +16,7 @@ import type { BlockedScope, LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { mount as mountDom, unmountAll } from '../../testSupport/reactDom';
+import { deferred, elements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { RunListItem } from '../../types/graph';
@@ -366,11 +366,6 @@ describe('GuidedWorkbench', () => {
   });
 });
 
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
-
 function merge(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const result = { ...base };
   for (const [key, value] of Object.entries(patch)) {
@@ -391,13 +386,6 @@ function buildSession(): GuidedSession {
       panel_enabled: false, launch_request_id: null, guided_selected_lineup: lineup },
     active_run_id: 'r1', open_human_gate: null, open_drawer: null,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
 }
 
 const workspaceInfo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
@@ -745,13 +733,12 @@ describe('GuidedWorkbench live interactions', () => {
     const tail = Array.from({ length: 200 }, (_, index) => ({ id: index + 3, kind: 'role_completed', task_id: 'B' }));
     setup(snapshot({ id: 'r1', status: 'FAILED' }, { events: tail }));
     extra.onChangeRun = vi.fn();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    vi.mocked(api.getRun).mockImplementation(async () => { await gate; return snapshot({ id: 'r1', status: 'FAILED' }, { events: [...head, ...tail] }); });
+    const gate = deferred();
+    vi.mocked(api.getRun).mockImplementation(async () => { await gate.promise; return snapshot({ id: 'r1', status: 'FAILED' }, { events: [...head, ...tail] }); });
     await mount();
     // Without run_created the live window cannot tell the contract, so nothing falls back to the legacy batch retry.
     expect(find((node) => node.type === FailedRunDecisionPanel).props.repair).toBeNull();
-    await act(async () => { release(); await gate; });
+    await act(async () => { gate.resolve(); await gate.promise; });
     const repair = find((node) => node.type === FailedRunDecisionPanel).props.repair as ReturnType<typeof summarizeRepairFailures>;
     expect(repair.contract).toBe(1);
     expect(repair.nodes['task:A']).toEqual({ unresolved: ['B001'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' });

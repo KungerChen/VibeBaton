@@ -1,6 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { deferred } from '../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 import { createRunStore, useRunStore, type RunStore, type RunStoreClient, type RunStoreState } from './runStore';
 
@@ -30,13 +31,6 @@ class FakeEventSource {
       listener({ data: JSON.stringify(payload) } as MessageEvent<string>);
     }
   }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
 }
 
 function snapshot(id: string, status = 'RUNNING', events: Record<string, unknown>[] = []): LiveRunSnapshot {

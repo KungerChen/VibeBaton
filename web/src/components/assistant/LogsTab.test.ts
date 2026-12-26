@@ -1,6 +1,6 @@
 import { act, createElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { LogsTab, type LogsTabClient } from './LogsTab';
 import { ASSISTANT_STRINGS } from './strings';
 import type { LogRecord, LogSession, WorkspaceIdentity } from './types';
@@ -111,12 +111,6 @@ function createWorkspaceClient() {
   ) => ({ deleted: true }));
   const client: LogsTabClient = { fetchLogs, fetchLog, deleteLog, deleteLogRecord };
   return { client, fetchLogs, fetchLog, deleteLog, deleteLogRecord };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((settlePromise) => { resolve = settlePromise; });
-  return { promise, resolve };
 }
 
 afterEach(() => {

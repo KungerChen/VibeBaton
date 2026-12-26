@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type OpenDecision, type RunDiffFile } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, flush, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { useMobileViewport } from '../../lib/mobileViewport';
 import { MobileWorkbench, type MobileWorkbenchProps } from './MobileWorkbench';
@@ -14,9 +14,6 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
-
-/** `mount` flushes one `act`; wait one more macrotask for the mocked requests to land. */
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 function makeSnapshot(status = 'WAITING_HUMAN', runId = 'run-mobile-01'): LiveRunSnapshot & Record<string, unknown> {
   const nowSec = 1_800_000_000;
@@ -163,10 +160,8 @@ describe('MobileWorkbench decisions', () => {
 
   test.each(['project', 'run', 'updated list'])('a late answer stays with its decision after switching %s', async target => {
     const client = localClient();
-    let finish!: () => void;
-    vi.spyOn(client, 'resolveRun').mockReturnValue(new Promise(resolve => {
-      finish = () => resolve({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: 1 });
-    }));
+    const resolveCall = deferred<Awaited<ReturnType<BatonApiClient['resolveRun']>>>();
+    vi.spyOn(client, 'resolveRun').mockReturnValue(resolveCall.promise);
     const { container, render, query, press } = await renderMobile(client, { snapshot: twoDecisionSnapshot() });
     const note = () => collectElements(container, el => el.tagName === 'INPUT')[0];
     await typeNote(note(), 'Previous note');
@@ -175,7 +170,7 @@ describe('MobileWorkbench decisions', () => {
     if (target === 'run') snapshot.run = { ...snapshot.run, id: 'run-mobile-02' };
     if (target === 'updated list') snapshot.open_decisions = [TWO_DECISIONS[1]];
     await render({ client: target === 'project' ? localClient() : client, snapshot });
-    await act(async () => finish());
+    await act(async () => resolveCall.resolve({ run_id: 'run-mobile-01', decision: 'approve', daemon_pid: 1 }));
     expect(query('data-decision-id').map(el => el.getAttribute('data-decision-id')))
       .toEqual(target === 'updated list' ? ['dec-signoff'] : ['dec-scope', 'dec-signoff']);
     expect(propsOf(note()).value).toBe('');
@@ -319,17 +314,15 @@ describe('MobileWorkbench merge', () => {
 
   test.each(['COMPLETED', 'PAUSED', 'SUPERSEDED', 'running', 'target'])('a %s update invalidates an open merge confirmation', async mode => {
     const client = mergeClient();
-    let settle!: () => void;
-    vi.mocked(client.getRunApproval).mockReturnValueOnce(new Promise(resolve => {
-      settle = () => resolve({ run_id, approval: mode === 'running'
-        ? running
-        : { approval_id: 'a1', state: 'failed', code: 'BASE_MOVED', error: 'Target changed' } });
-    }));
+    const approvalCall = deferred<Awaited<ReturnType<BatonApiClient['getRunApproval']>>>();
+    vi.mocked(client.getRunApproval).mockReturnValueOnce(approvalCall.promise);
     const { container, query, render } = await openMerge(client);
     expect(query('data-mobile-confirm-merge')).toHaveLength(1);
     if (mode === 'running' || mode === 'target') {
       vi.mocked(client.getMergeTarget).mockResolvedValue({ project: 'repo', run_id, base_ref: 'next', merge_sha: 'b'.repeat(40) });
-      await act(async () => settle());
+      await act(async () => approvalCall.resolve({ run_id, approval: mode === 'running'
+        ? running
+        : { approval_id: 'a1', state: 'failed', code: 'BASE_MOVED', error: 'Target changed' } }));
       if (mode === 'running') {
         const field = collectElements(container, el => el.tagName === 'TEXTAREA')[0];
         await typeNote(field, 'Later');
@@ -442,12 +435,12 @@ describe('MobileWorkbench merge', () => {
 
   test('a refusal that arrives after another run was picked is not shown on that run', async () => {
     const client = mergeClient();
-    let refuse!: (cause: Error) => void;
-    vi.spyOn(client, 'finalizeRun').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const finalize = deferred<never>();
+    vi.spyOn(client, 'finalizeRun').mockReturnValue(finalize.promise);
     const { container, render, onToast } = await openMerge(client);
     await confirmMerge(container);
     await render({ snapshot: makeSnapshot('READY_FOR_FINAL_GATE', 'run-mobile-02') });
-    await act(async () => { refuse(new ApiError(409, 'server detail', { code: 'INTEGRATION_CONFLICT' })); });
+    await act(async () => { finalize.reject(new ApiError(409, 'server detail', { code: 'INTEGRATION_CONFLICT' })); });
     expect(container.textContent).not.toContain(copy.mobileMergeFailed);
     expect(onToast).not.toHaveBeenCalled();
   });
@@ -513,11 +506,9 @@ describe('MobileWorkbench', () => {
 
   test.each(['another run', 'another workspace', 'same run again'])('a late retry preserves a newer note on %s', async target => {
     const client = retryClient();
-    let finish!: () => void;
     const run_id = 'run-mobile-01';
-    vi.spyOn(client, 'retryRun').mockReturnValue(new Promise(resolve => {
-      finish = () => resolve({ run_id, status: 'RUNNING', retried_tasks: ['T2'] });
-    }));
+    const retry = deferred<{ run_id: string; status: string; retried_tasks: string[] }>();
+    vi.spyOn(client, 'retryRun').mockReturnValue(retry.promise);
     const onRunUpdated = vi.fn().mockResolvedValue(true);
     const snapshot = makeSnapshot('FAILED');
     const { container, press, query, render } = await renderMobile(client, { snapshot, onRunUpdated });
@@ -529,7 +520,7 @@ describe('MobileWorkbench', () => {
     if (target === 'same run again') await render({ snapshot });
     expect(propsOf(query('data-mobile-retry-btn')[0]).disabled).toBe(target === 'same run again');
     await typeNote(field(), 'New note');
-    await act(async () => finish());
+    await act(async () => retry.resolve({ run_id, status: 'RUNNING', retried_tasks: ['T2'] }));
     expect(propsOf(field()).value).toBe('New note');
     expect(client.retryRun).toHaveBeenCalledExactlyOnceWith(run_id, { note: 'Old note' });
     expect(onRunUpdated).toHaveBeenCalledTimes(target === 'same run again' ? 1 : 0);

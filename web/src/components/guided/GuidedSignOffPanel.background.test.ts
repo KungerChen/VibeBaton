@@ -1,32 +1,23 @@
 /* Background final approval on the sign-off page: progress, refresh recovery and failure mapping. */
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { act, createElement } from 'react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, type FinalizeAccepted, type FinalizeResult, type GateCommandResult, type RunApproval,
   type RunApprovalResponse, type RunEvidenceResponse,
 } from '../../api/client';
-import { MESSAGES } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
-import { Button } from '../ui/button';
+import { clickNode, collectElements, deferred, findButton, flush, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import {
-  GuidedSignOffPanel, useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffLineage, type SignOffSummary,
-} from './GuidedSignOffPanel';
+  APPROVE_MAIN as approveMain, createSignOffHarness, defaultSignOffProps, makeSignOffLineage, makeSignOffSummary,
+  SIGN_OFF_EN as en, SIGN_OFF_SHAS,
+} from '../../testSupport/signOffFixtures';
+import { GuidedSignOffPanel, type GuidedSignOffPanelProps } from './GuidedSignOffPanel';
 
-const A = 'a'.repeat(40);
-const B = 'b'.repeat(40);
-const C = 'c'.repeat(40);
-const M = 'd'.repeat(40);
-const en = MESSAGES.en.guided;
-const approveMain = en.signOff.approveInto('main');
-const summary: SignOffSummary = {
-  testsPassed: 1, testsTotal: 1, changedFiles: ['src/example.ts'], reportUrl: '/api/runs/run-42/report',
-};
-const lineage: SignOffLineage = {
-  status: 'READY_FOR_FINAL_GATE',
+const { A, B, C, M } = SIGN_OFF_SHAS;
+const summary = makeSignOffSummary({ testsPassed: 1, testsTotal: 1 });
+const lineage = makeSignOffLineage({
   lineage: { parent_run_id: null, base_ref: 'main', start_sha: B, result_sha: C },
-  rootStartSha: B, currentBaseSha: A, mergedSha: null, preMergeSha: null,
-};
+  rootStartSha: B,
+});
 const passedGate: GateCommandResult = {
   command: 'npm test', passed: true, exit_code: 0, output_tail: 'all good', duration_sec: 1,
 };
@@ -52,51 +43,16 @@ const running = (approvalId = 'a1', extra: Partial<Extract<RunApproval, { state:
   approval_id: approvalId, state: 'running', started_at: 1, result_sha: C, phase: 'integrating', ...extra,
 });
 
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
+function defaultProps(overrides: Partial<GuidedSignOffPanelProps> = {}): GuidedSignOffPanelProps {
+  return defaultSignOffProps(
+    { summary, lineage, finalizer: vi.fn(async () => accepted()), approvalPollMs: 5 },
+    overrides,
+  );
 }
 
-let view: ReactNode;
-let props: GuidedSignOffPanelProps;
-
-function defaultProps(overrides: Partial<GuidedSignOffPanelProps>): GuidedSignOffPanelProps {
-  return {
-    runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', summary, locale: 'en', lineage,
-    onFinalized: vi.fn(), finalizer: vi.fn(async () => accepted()),
-    lineageLoader: vi.fn(async () => lineage), approvalPollMs: 5,
-    ...overrides,
-  };
-}
-
-async function mountPanel(overrides: Partial<GuidedSignOffPanelProps> = {}) {
-  props = defaultProps(overrides);
-  function Probe() { view = useGuidedSignOffView(props); return null; }
-  const { render } = await mount(createElement(Probe));
-  return async (next: Partial<GuidedSignOffPanelProps>) => {
-    props = { ...props, ...next };
-    await render(createElement(Probe));
-  };
-}
-
-function button(label: string) {
-  const node = elements(view).find((item) => item.type === Button && item.props.children === label);
-  assert(node, `Expected button: ${label}`);
-  return node;
-}
-
-async function click(label: string) {
-  const node = button(label);
-  expect(node.props.disabled).not.toBe(true);
-  await act(async () => { (node.props.onClick as () => void)(); });
-}
-
-/** Let pending reads settle and a few short poll intervals pass. */
-async function settle(ms = 30) {
-  await act(async () => { await new Promise((done) => setTimeout(done, ms)); });
-}
-
-function html() { return renderToStaticMarkup(view); }
+const harness = createSignOffHarness(defaultProps);
+const { mountPanel, button, click, html } = harness;
+const settle = (ms = 30) => flush(ms);
 const inProgress = () => html().includes('guided-sign-off__progress');
 
 afterEach(() => {
@@ -112,32 +68,31 @@ describe('background approval on the sign-off page', () => {
     summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 1 } };
 
   test.each(['sync', 'background'])('a %s completion reads receipts before the run detail catches up, once', async mode => {
-    let finishRead!: (answer: RunEvidenceResponse) => void;
+    const read = deferred<RunEvidenceResponse>();
     const evidenceLoader = vi.fn(async (run_id: string) => ({ ...old, run_id })).mockResolvedValueOnce(old)
-      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      .mockReturnValueOnce(read.promise);
     const result = succeededResult();
     const approvalLoader = vi.fn().mockResolvedValueOnce(response(null))
       .mockResolvedValue(response({ approval_id: 'a1', state: 'succeeded', result }));
-    const props = defaultProps({ evidenceLoader, finalizer: vi.fn(async () => mode === 'background' ? accepted() : result),
+    const panelProps = defaultProps({ evidenceLoader, finalizer: vi.fn(async () => mode === 'background' ? accepted() : result),
       approvalLoader: mode === 'background' ? approvalLoader : undefined });
-    const { container, render } = await mount(createElement(GuidedSignOffPanel, props));
-    const approve = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === approveMain)[0];
-    await act(async () => { (propsOf(approve).onClick as () => void)(); });
-    expect(props.onFinalized).toHaveBeenCalledExactlyOnceWith(result);
+    const { container, render } = await mount(createElement(GuidedSignOffPanel, panelProps));
+    await clickNode(findButton(container, approveMain)!);
+    expect(panelProps.onFinalized).toHaveBeenCalledExactlyOnceWith(result);
     expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42']]);
     expect(container.textContent).toContain(en.evidence.loading);
     expect(container.textContent).not.toContain(old.criteria[0].text);
-    await render(createElement(GuidedSignOffPanel, { ...props, runStatus: 'COMPLETED' }));
-    await act(async () => { finishRead(old); });
+    await render(createElement(GuidedSignOffPanel, { ...panelProps, runStatus: 'COMPLETED' }));
+    await act(async () => { read.resolve(old); });
     expect(container.textContent).toContain(old.criteria[0].text);
     expect(evidenceLoader).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain(en.m3.signOff.reintegrated);
-    await render(createElement(GuidedSignOffPanel, { ...props, runId: 'other' }));
+    await render(createElement(GuidedSignOffPanel, { ...panelProps, runId: 'other' }));
     expect(evidenceLoader).toHaveBeenLastCalledWith('other');
     expect(container.textContent).toContain(approveMain);
     // The original run was rolled back and resumed elsewhere while we viewed another run.
     approvalLoader.mockResolvedValue(response(null));
-    await render(createElement(GuidedSignOffPanel, props));
+    await render(createElement(GuidedSignOffPanel, panelProps));
     expect(container.textContent).toContain(approveMain);
     expect(container.textContent).not.toContain(en.m3.signOff.reintegrated);
     expect(evidenceLoader.mock.calls).toEqual([['run-42'], ['run-42'], ['other'], ['run-42']]);
@@ -172,10 +127,7 @@ describe('background approval on the sign-off page', () => {
     })));
     const tick = () => collectElements(container, el => el.getAttribute('aria-label') === en.evidence.tickRow(1))[0];
     const receipts = () => collectElements(container, el => el.getAttribute('data-field') === 'receipt').map(el => el.getAttribute('data-passed'));
-    const press = (label: string) => act(async () => {
-      const target = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === label)[0];
-      (propsOf(target).onClick as () => void)();
-    });
+    const press = (label: string) => clickNode(findButton(container, label)!);
     await act(async () => { (propsOf(tick()).onChange as (e: unknown) => void)({ currentTarget: { checked: true } }); });
     if (mode !== 'previous') await press(approveMain);
     if (mode === 'offline') {
@@ -214,10 +166,10 @@ describe('background approval on the sign-off page', () => {
     expect(inProgress()).toBe(true);
     expect(html()).toContain('Running check 1 of 2');
     expect(html()).toContain('npm test');
-    expect(props.onFinalized).not.toHaveBeenCalled();
+    expect(harness.props.onFinalized).not.toHaveBeenCalled();
     await rerenderStatus();
     await settle();
-    expect(props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ merged_commit: M }));
+    expect(harness.props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ merged_commit: M }));
     expect(inProgress()).toBe(false);
     expect(html()).toContain(en.m3.signOff.reintegrated);
     expect(html()).toContain('npm test');
@@ -256,7 +208,7 @@ describe('background approval on the sign-off page', () => {
     await mountPanel({ approvalLoader, stashRestorer, runStatus: 'COMPLETED', lineage: { ...lineage, status: 'COMPLETED', mergedSha: M } });
     expect(html()).toContain(en.m3.signOff.merged);
     expect(html()).toContain(stashed.stash_sha);
-    expect(props.onFinalized).not.toHaveBeenCalled();
+    expect(harness.props.onFinalized).not.toHaveBeenCalled();
     expect(stashRestorer).not.toHaveBeenCalled();
     await click(dirty.restoreStash);
     expect(stashRestorer).toHaveBeenCalledExactlyOnceWith(stashed.stash_sha);
@@ -344,7 +296,7 @@ describe('background approval on the sign-off page', () => {
     const finalizer = vi.fn(async () => succeededResult());
     await mountPanel({ approvalLoader, finalizer });
     await click(approveMain);
-    expect(props.onFinalized).toHaveBeenCalledTimes(1);
+    expect(harness.props.onFinalized).toHaveBeenCalledTimes(1);
     expect(inProgress()).toBe(false);
     expect(html()).toContain(en.m3.signOff.reintegrated);
   });

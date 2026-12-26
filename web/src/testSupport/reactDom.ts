@@ -1,4 +1,4 @@
-import { act, type ReactNode } from 'react';
+import { act, Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { vi } from 'vitest';
 
@@ -342,4 +342,38 @@ export function unmountAll() {
   const roots = [...mountedRoots];
   mountedRoots.clear();
   act(() => { for (const root of roots) root.unmount(); });
+}
+
+export function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+export function elements(node: ReactNode): ReactElement<Record<string, unknown> & { children?: ReactNode }>[] {
+  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown> & { children?: ReactNode }>(child)
+    ? [child, ...elements(child.props.children)] : []);
+}
+
+export function memoryStorage(initial: Record<string, string> = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem: vi.fn((key: string) => data.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
+    removeItem: vi.fn((key: string) => { data.delete(key); }),
+  };
+}
+
+export function flush(ms = 0) {
+  return act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+}
+
+export function findButton(container: TestNode, label: string): TestElement | undefined {
+  return collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent.trim() === label)[0];
+}
+
+export function clickNode(node: TestNode) {
+  return act(async () => { (propsOf(node).onClick as () => void)(); });
 }

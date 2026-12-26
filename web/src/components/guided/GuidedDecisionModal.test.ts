@@ -3,7 +3,7 @@ import type { ComponentProps, ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type ApprovalPolicySnapshot, type OpenDecision } from '../../api/client';
-import { collectElements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, elements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -74,12 +74,6 @@ const EXEMPT_POLICY: ApprovalPolicySnapshot = {
   preset: 'smart_guard',
   gates: ['milestone_amendment', 'final_merge'],
 };
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)]
-    : []);
-}
 
 let view: ReactNode;
 let mounted: Awaited<ReturnType<typeof mountDom>> | undefined;

@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
+import { memoryStorage } from '../testSupport/reactDom';
 import { flagship_4tier, starter_2tier } from '../data/presets';
 import { getStage1ReplayTrace, STAGE1_REPLAY_META } from '../data/stage1Replay';
 import { MESSAGES } from '../i18n/messages';
@@ -29,14 +30,6 @@ function loadGoldenCase(): BatonCaseBundle {
   const result = parseAndValidateCaseBundle(goldenCase);
   if (!result.ok) throw new Error(result.errors.join(' '));
   return result.bundle;
-}
-
-function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => { entries.set(key, value); },
-  };
 }
 
 describe('parseAndValidateCaseBundle', () => {

@@ -7,7 +7,7 @@ import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, findAncestor, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, elements, findAncestor, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
   BottomDock,
@@ -23,11 +23,6 @@ import {
   modelCalls,
   type BottomDockProps,
 } from './BottomDock';
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));

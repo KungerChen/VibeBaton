@@ -1,5 +1,5 @@
 import { receiptCases } from './gateReceipt.testSupport';
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
@@ -7,7 +7,11 @@ import {
   type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunEvidenceResponse, type RunTranslationsResponse,
   type UnattendedChecklist,
 } from '../../api/client';
-import { mount as mountDom, unmountAll, type MountOptions } from '../../testSupport/reactDom';
+import { deferred, elements, mount as mountDom, unmountAll, type MountOptions } from '../../testSupport/reactDom';
+import {
+  APPROVE_MAIN as approveMain, createSignOffHarness, defaultSignOffProps, makeSignOffLineage, makeSignOffSummary,
+  SIGN_OFF_EN as en, SIGN_OFF_SHAS,
+} from '../../testSupport/signOffFixtures';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
@@ -23,11 +27,9 @@ import {
   loadSignOffLineage,
   signOffApprovalActivity,
   summarizeSignOff,
-  useGuidedSignOffView,
   verificationState,
   type GuidedSignOffPanelProps,
   type SignOffLineage,
-  type SignOffSummary,
 } from './GuidedSignOffPanel';
 import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
 import { signOffDeliverablesFromSnapshot, signOffSummaryFromSnapshot } from './GuidedWorkbench';
@@ -39,21 +41,9 @@ import { summarizeRepairFailures } from './FailureRecoverySection';
 import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { MAX_COMPILED_CHARS, compileLineAnnotations, draftKey, type LineAnnotation } from './signoffAnnotations';
 
-const A = 'a'.repeat(40);
-const B = 'b'.repeat(40);
-const C = 'c'.repeat(40);
-const M = 'd'.repeat(40);
-const LATER = 'e'.repeat(40);
-const en = MESSAGES.en.guided;
-const approveMain = en.signOff.approveInto('main');
-const summary: SignOffSummary = {
-  testsPassed: 12, testsTotal: 12, changedFiles: ['src/example.ts'], reportUrl: '/api/runs/run-42/report',
-};
-const lineage: SignOffLineage = {
-  status: 'READY_FOR_FINAL_GATE',
-  lineage: { parent_run_id: 'run-parent', base_ref: 'main', start_sha: B, result_sha: C },
-  rootStartSha: A, currentBaseSha: A, mergedSha: null, preMergeSha: null,
-};
+const { A, B, C, M, LATER } = SIGN_OFF_SHAS;
+const summary = makeSignOffSummary();
+const lineage = makeSignOffLineage();
 const mergedLineage: SignOffLineage = {
   ...lineage, status: 'COMPLETED', currentBaseSha: M, mergedSha: M, preMergeSha: B,
 };
@@ -105,43 +95,37 @@ function rollbackTo(restoredTo?: string, baseHead = A) {
 }
 
 function defaultProps(overrides: Partial<GuidedSignOffPanelProps> = {}): GuidedSignOffPanelProps {
-  return {
-    runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', summary, locale: 'en', lineage,
-    onFinalized: vi.fn(), finalizer: vi.fn(async () => approval()),
-    lineageLoader: vi.fn(async () => lineage),
-    rollbacker: rollbackTo(),
-    priorRfc: '# Original RFC\nKeep this scope',
-    onRequestRevision: vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const })),
-    ...overrides,
-  };
+  return defaultSignOffProps(
+    {
+      summary, lineage,
+      finalizer: vi.fn(async () => approval()),
+      rollbacker: rollbackTo(),
+      priorRfc: '# Original RFC\nKeep this scope',
+      onRequestRevision: vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const })),
+    },
+    overrides,
+  );
 }
 
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
-
-let view: ReactNode;
-let props: GuidedSignOffPanelProps;
+const harness = createSignOffHarness(defaultProps, () => machineElements());
+const { findButton, button, click, html } = harness;
+const currentView = () => harness.view;
 
 async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard = false, setup?: MountOptions['setup']) {
-  props = defaultProps(overrides);
-  function Probe() { view = useGuidedSignOffView(props);
-    if (probeCard) {
-      const card = elements(view).find((item) => item.type === SignOffOutcomeCard);
-      assert(isValidElement<Parameters<typeof SignOffOutcomeCard>[0]>(card));
-      view = SignOffOutcomeCard(card.props);
-    }
-    return null; }
-  const { render } = await mountDom(createElement(Probe), { setup });
-  return async (next: Partial<GuidedSignOffPanelProps>) => {
-    props = { ...props, ...next };
-    await render(createElement(Probe));
-  };
+  return harness.mountPanel(overrides, {
+    setup,
+    transformView: probeCard
+      ? (rendered) => {
+          const card = elements(rendered).find((item) => item.type === SignOffOutcomeCard);
+          assert(isValidElement<Parameters<typeof SignOffOutcomeCard>[0]>(card));
+          return SignOffOutcomeCard(card.props);
+        }
+      : undefined,
+  });
 }
 
 function machine() {
-  const node = elements(view).find((item) => item.type === LineageTimeMachine);
+  const node = elements(currentView()).find((item) => item.type === LineageTimeMachine);
   assert(isValidElement<LineageTimeMachineProps>(node), 'Expected LineageTimeMachine');
   return node.props;
 }
@@ -164,24 +148,8 @@ async function selectMode(mode: RollbackMode) {
   await act(async () => { (node.props.onClick as () => void)(); });
 }
 
-function findButton(label: string) {
-  return [...elements(view), ...machineElements()].find((node) => node.type === Button && node.props.children === label);
-}
-
-function button(label: string) {
-  const node = findButton(label);
-  assert(node, `Expected button: ${label}`);
-  return node;
-}
-
-async function click(label: string) {
-  const node = button(label);
-  expect(node.props.disabled).not.toBe(true);
-  await act(async () => { (node.props.onClick as () => void)(); });
-}
-
 function reviseBox() {
-  const node = elements(view).find((item) => item.type === Textarea);
+  const node = elements(currentView()).find((item) => item.type === Textarea);
   assert(node, 'Expected the revise box');
   return node;
 }
@@ -190,10 +158,8 @@ async function typeNote(value: string) {
   await act(async () => { (reviseBox().props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
 }
 
-function html() { return renderToStaticMarkup(view); }
-
 function barHtml() {
-  const node = elements(view).find((item) => item.props.className === 'guided-sign-off__bar');
+  const node = elements(currentView()).find((item) => item.props.className === 'guided-sign-off__bar');
   assert(node, 'Expected the action bar');
   return renderToStaticMarkup(node);
 }
@@ -204,15 +170,8 @@ function confirmationHtml() {
   return renderToStaticMarkup(group);
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
-
 function matrix() {
-  const node = elements(view).find((item) => item.type === EvidenceMatrix);
+  const node = elements(currentView()).find((item) => item.type === EvidenceMatrix);
   assert(node, 'Expected EvidenceMatrix');
   return node;
 }
@@ -503,9 +462,8 @@ describe('sign-off summary', () => {
 });
 
 test('asks the model once for text the dictionary cannot translate and shows the result in Chinese', async () => {
-  let resolve!: (value: RunTranslationsResponse) => void;
-  const translationLoader = vi.fn((_runId: string, _locale: string, _texts: string[]) =>
-    new Promise<RunTranslationsResponse>((done) => { resolve = done; }));
+  const translation = deferred<RunTranslationsResponse>();
+  const translationLoader = vi.fn((_runId: string, _locale: string, _texts: string[]) => translation.promise);
   await mount({
     locale: 'zh',
     summary: { ...summary, deliverables: [{ id: 'T1', title: 'Write the greeting script', status: 'PASSED' }] },
@@ -518,7 +476,7 @@ test('asks the model once for text the dictionary cannot translate and shows the
   expect(html()).not.toMatch(/具体要求见原始记录|涉及/);
 
   await act(async () => {
-    resolve({ status: 'complete', translations: { 'Write the greeting script': '编写问候脚本' }, model: 'p:m', error: null });
+    translation.resolve({ status: 'complete', translations: { 'Write the greeting script': '编写问候脚本' }, model: 'p:m', error: null });
   });
   expect(html()).toContain('编写问候脚本');
   expect(html()).not.toContain('正在翻译');
@@ -776,7 +734,7 @@ describe('human interventions', () => {
 });
 
 function outcomeBlock() {
-  const node = elements(view).find((item) => typeof item.props['data-outcome'] === 'string');
+  const node = elements(currentView()).find((item) => typeof item.props['data-outcome'] === 'string');
   assert(node, 'Expected the merge result');
   return node;
 }
@@ -964,7 +922,7 @@ describe('the bar at the bottom of the page', () => {
   async function mountWithEvidence(criteria: EvidenceCriterion[], runReceipts: GateReceipt[] = [],
     overrides: Partial<GuidedSignOffPanelProps> = {}) {
     const rerender = await mount({ evidenceLoader: vi.fn(), ...overrides });
-    const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
+    const matrix = elements(currentView()).find((item) => item.type === EvidenceMatrix);
     assert(matrix);
     await act(async () => {
       (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
@@ -975,7 +933,7 @@ describe('the bar at the bottom of the page', () => {
     return rerender;
   }
   const jump = (label: string) => {
-    const node = elements(view).find((item) => item.type === 'button' && item.props.children === label);
+    const node = elements(currentView()).find((item) => item.type === 'button' && item.props.children === label);
     assert(node, `Expected the jump ${label}`);
     return node;
   };
@@ -1091,7 +1049,7 @@ describe('revision and lifecycle', () => {
     expect(findButton(en.signOff.revise)).toBeUndefined();
     expect(button(en.signOff.reviseSubmit).props.disabled).toBe(true);
     await click(en.m3.rollback.cancel);
-    expect(elements(view).some((node) => node.type === Textarea)).toBe(false);
+    expect(elements(currentView()).some((node) => node.type === Textarea)).toBe(false);
     expect(html()).not.toContain(en.signOff.reviseHint);
     expect(button(en.signOff.revise).props.disabled).toBe(false);
     expect(transition).not.toHaveBeenCalled();
@@ -1323,11 +1281,11 @@ describe('lineage time machine', () => {
     expect(rfcLoader).toHaveBeenCalledTimes(2);
     expect(html()).toContain('# Parent');
     expect(html()).toContain('# Child');
-    expect(props.rollbacker).not.toHaveBeenCalled();
+    expect(harness.props.rollbacker).not.toHaveBeenCalled();
 
     await confirm();
-    expect(props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'revert_revision');
-    expect(props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ restored_to: B }));
+    expect(harness.props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'revert_revision');
+    expect(harness.props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ restored_to: B }));
   });
 
   test('abandons all revisions to the original base with a single confirmation', async () => {
@@ -1336,10 +1294,10 @@ describe('lineage time machine', () => {
     await select('base');
     expect(machine().preview).toMatchObject({ toSha: A, dropped: ['run-parent', 'run-42'], kept: [] });
     expect(rfcLoader).not.toHaveBeenCalled();
-    expect(props.rollbacker).not.toHaveBeenCalled();
+    expect(harness.props.rollbacker).not.toHaveBeenCalled();
     await confirm();
-    expect(props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'abandon_all');
-    expect(props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ restored_to: A }));
+    expect(harness.props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'abandon_all');
+    expect(harness.props.onFinalized).toHaveBeenCalledWith(expect.objectContaining({ restored_to: A }));
   });
 
   test('undoes a merge to the pre-merge head and keeps the run result', async () => {
@@ -1347,9 +1305,9 @@ describe('lineage time machine', () => {
     await select('pre_merge');
     expect(machine().serverChecksHead).toBe(true);
     expect(machine().preview).toMatchObject({ branch: 'main', fromSha: M, toSha: B, kept: ['run-42'] });
-    expect(props.rollbacker).not.toHaveBeenCalled();
+    expect(harness.props.rollbacker).not.toHaveBeenCalled();
     await confirm();
-    expect(props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'undo');
+    expect(harness.props.rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', 'undo');
     expect(machine().summary.lineage.result_sha).toBe(C);
     expect(machine().summary.mergedSha).toBeNull();
   });
@@ -1379,7 +1337,7 @@ describe('lineage time machine', () => {
     await select('run:run-parent');
     await confirm();
     expect(lineageLoader).toHaveBeenCalledExactlyOnceWith('run-42');
-    expect(props.rollbacker).not.toHaveBeenCalled();
+    expect(harness.props.rollbacker).not.toHaveBeenCalled();
     expect(machine().preview).toBeNull();
     expect(html()).toContain('changed after confirmation');
   });
@@ -1666,7 +1624,7 @@ test.each([[27, 0], [0, 30], [27, 15], [1, 0], [1, 1], [5, 5]])('previews four p
   await mount({ summary: { ...summary, deliverables } }, true);
   const counts = () => [...html().matchAll(/<section class="guided-sign-off__outcome-group"[^>]*>([\s\S]*?)<\/section>/g)]
     .map(match => (match[1].match(/<li\b/g) ?? []).length);
-  const toggle = () => elements(view).find(n => n.type === 'button' && 'aria-expanded' in n.props);
+  const toggle = () => elements(currentView()).find(n => n.type === 'button' && 'aria-expanded' in n.props);
   const preview = [Math.min(4, done), Math.min(4, pending)];
   expect(counts()).toEqual(preview);
   if (Math.max(done, pending) <= 4) { expect(toggle()).toBeUndefined(); return; }
@@ -1997,12 +1955,12 @@ describe('code changes and line notes', () => {
   }
 
   function viewer() {
-    return elements(view).find((node) => node.type === SignoffDiffViewer) as
+    return elements(currentView()).find((node) => node.type === SignoffDiffViewer) as
       ReactElement<SignoffDiffViewerProps> | undefined;
   }
 
   function filesSection() {
-    const node = elements(view).find((item) => item.props.id === 'signoff-files');
+    const node = elements(currentView()).find((item) => item.props.id === 'signoff-files');
     assert(node, 'Expected the changed files section');
     return renderToStaticMarkup(node);
   }
@@ -2138,7 +2096,7 @@ describe('code changes and line notes', () => {
 
   /** The retry button inside the files section, if there is one. */
   function diffRetry() {
-    const section = elements(view).find((item) => item.props.id === 'signoff-files');
+    const section = elements(currentView()).find((item) => item.props.id === 'signoff-files');
     assert(section, 'Expected the changed files section');
     return elements(section).find((node) => node.type === Button && node.props.children === diffCopy.retry);
   }

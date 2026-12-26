@@ -5,7 +5,7 @@ import type {
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
 
@@ -14,13 +14,6 @@ type QueryUpgrades = NonNullable<Client['queryModelUpgrades']>;
 
 /** What the file has for the role these tests change. */
 const SAVED = { provider: 'codex_sub', model: 'gpt-6.2-sol@max' };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 function baseConfig(): RolesConfigResponse {
   return {

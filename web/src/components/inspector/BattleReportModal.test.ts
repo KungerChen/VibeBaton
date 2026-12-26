@@ -2,23 +2,18 @@ import { act, createElement } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll, type TestNode } from '../../testSupport/reactDom';
+import { clickNode, deferred, findButton, mount, propsOf, unmountAll, type TestNode } from '../../testSupport/reactDom';
 import { RunOverviewPanel } from '../guided/ContextDrawer';
 import { BattleReportModal, useBattleReport } from './BattleReportModal';
 
 afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
-function button(container: TestNode, label: string) {
-  return propsOf(collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === label)[0]);
-}
+const button = (container: TestNode, label: string) => propsOf(findButton(container, label)!);
 
 test.each([['next', '/a', 'success'], ['original', '/b', 'failure']])(
   'a late %s report in %s cannot affect a replacement view (%s)', async (id, path, result) => {
-    let finish!: () => void;
-    const first = new Promise<string>((resolve, reject) => {
-      finish = () => result === 'success' ? resolve('Old report') : reject(new Error('Old failure'));
-    });
-    const getRunReport = vi.fn().mockReturnValueOnce(first).mockResolvedValue('New report');
+    const first = deferred<string>();
+    const getRunReport = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue('New report');
     const client = { getRunReport, getPricing: vi.fn(), syncPricing: vi.fn(), saveCustomPricing: vi.fn() };
     const onToast = vi.fn();
     const panel = (id: string, repo_path: string) => {
@@ -26,12 +21,12 @@ test.each([['next', '/a', 'success'], ['original', '/b', 'failure']])(
       return createElement(RunOverviewPanel, { snapshot, view: buildLiveRunGraph(snapshot, 'en'), client, onToast, locale: 'en' });
     };
     const { container, render } = await mount(panel('original', '/a'));
-    const open = () => button(container, MESSAGES.en.guided.signOff.battleReport);
-    await act(async () => { (open().onClick as () => void)(); });
+    const open = () => findButton(container, MESSAGES.en.guided.signOff.battleReport)!;
+    await clickNode(open());
     await render(panel(id, path));
-    expect(open().disabled).toBe(false);
-    await act(async () => { (open().onClick as () => void)(); });
-    await act(async () => finish());
+    expect(propsOf(open()).disabled).toBe(false);
+    await clickNode(open());
+    await act(async () => result === 'success' ? first.resolve('Old report') : first.reject(new Error('Old failure')));
     expect(container.textContent).toContain('New report');
     expect(container.textContent).not.toContain('Old report');
     expect(onToast).not.toHaveBeenCalled();
@@ -40,9 +35,9 @@ test.each([['next', '/a', 'success'], ['original', '/b', 'failure']])(
 
 test.each(['close', 'back', 'hide'])('cancel a language reload via %s without blocking later requests', async (action) => {
   let state!: ReturnType<typeof useBattleReport>;
-  let finish!: (value: string) => void;
+  const reload = deferred<string>();
   const client = { getRunReport: vi.fn().mockResolvedValueOnce('English')
-    .mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; })).mockResolvedValue('New') };
+    .mockReturnValueOnce(reload.promise).mockResolvedValue('New') };
   const onToast = vi.fn();
   function Probe({ lang, visible }: { lang: 'en' | 'zh'; visible?: boolean }) {
     state = useBattleReport(client, lang, onToast, visible);
@@ -55,7 +50,7 @@ test.each(['close', 'back', 'hide'])('cancel a language reload via %s without bl
   if (action === 'close') await act(async () => state.close());
   else await render(createElement(Probe, { lang: action === 'back' ? 'en' : 'zh', visible: action !== 'hide' }));
   expect(state.loading).toBe(false);
-  await act(async () => finish('Old'));
+  await act(async () => reload.resolve('Old'));
   expect(state.loading).toBe(false);
   expect(state.report?.markdown).toBe(action === 'close' ? undefined : 'English');
   if (action === 'hide') await render(createElement(Probe, { lang: 'zh' }));
@@ -65,11 +60,10 @@ test.each(['close', 'back', 'hide'])('cancel a language reload via %s without bl
 
 test.each(['success', 'failure', 'late failure'])('switch locale without waiting for the first report (%s)', async result => {
   let state!: ReturnType<typeof useBattleReport>;
-  let finish!: () => void;
-  let current!: (text: string) => void;
-  const getRunReport = vi.fn().mockReturnValueOnce(new Promise<string>((resolve, reject) => {
-    finish = () => result === 'success' ? resolve('English') : reject(Error('obsolete'));
-  })).mockReturnValueOnce(new Promise<string>(resolve => { current = resolve; }));
+  const first = deferred<string>();
+  const current = deferred<string>();
+  const getRunReport = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(current.promise);
+  const finishFirst = () => result === 'success' ? first.resolve('English') : first.reject(Error('obsolete'));
   const onToast = vi.fn();
   function Probe({ lang }: { lang: 'en' | 'zh' }) {
     state = useBattleReport({ getRunReport }, lang, (...args) => onToast(...args));
@@ -80,12 +74,12 @@ test.each(['success', 'failure', 'late failure'])('switch locale without waiting
   await render(createElement(Probe, { lang: 'zh' }));
   expect(state.loading).toBe(true);
   expect(getRunReport.mock.calls).toEqual([['sample', 'en'], ['sample', 'zh']]);
-  if (result !== 'late failure') await act(async () => finish());
+  if (result !== 'late failure') await act(async () => finishFirst());
   await render(createElement(Probe, { lang: 'zh' }));
   expect(state.loading).toBe(true);
   expect(state.report).toBeNull();
-  await act(async () => current('中文'));
-  if (result === 'late failure') await act(async () => finish());
+  await act(async () => current.resolve('中文'));
+  if (result === 'late failure') await act(async () => finishFirst());
   expect(onToast).not.toHaveBeenCalled();
   expect(getRunReport).toHaveBeenCalledTimes(2);
   expect(state.loading).toBe(false);
@@ -93,9 +87,9 @@ test.each(['success', 'failure', 'late failure'])('switch locale without waiting
 });
 
 test('the previous report cannot be copied during a language change, and a failed reload can be retried', async () => {
-  let fail!: () => void;
+  const reload = deferred<string>();
   const client = { getRunReport: vi.fn().mockResolvedValueOnce('English')
-    .mockReturnValueOnce(new Promise<string>((_, reject) => { fail = () => reject(Error('offline')); })).mockResolvedValue('中文') };
+    .mockReturnValueOnce(reload.promise).mockResolvedValue('中文') };
   const onToast = vi.fn();
   let state!: ReturnType<typeof useBattleReport>;
   function Probe({ locale }: { locale: 'en' | 'zh' }) {
@@ -108,7 +102,7 @@ test('the previous report cannot be copied during a language change, and a faile
   expect(container.textContent).toContain(MESSAGES.zh.guided.signOff.battleReportLoading);
   expect(container.textContent).not.toContain('English');
   expect(container.textContent).not.toContain(MESSAGES.zh.inspector.reportCopy);
-  await act(async () => fail());
+  await act(async () => reload.reject(Error('offline')));
   expect(onToast).toHaveBeenCalledWith('offline', 'err');
   expect(state.report).toBeNull();
   await act(async () => state.show('sample'));
@@ -124,7 +118,7 @@ test.each(['missing', 'denied', 'available'])('copy feedback with a %s clipboard
   const { container } = await mount(createElement(BattleReportModal, { report, onToast, locale: 'en', onClose: vi.fn() }), {
     setup: ({ win }) => { Object.assign(win, { setTimeout, clearTimeout }); },
   });
-  await act(async () => { (button(container, MESSAGES.en.inspector.reportCopy).onClick as () => void)(); });
+  await clickNode(findButton(container, MESSAGES.en.inspector.reportCopy)!);
   if (state === 'available') {
     expect(writeText).toHaveBeenCalledWith(report.markdown);
     expect(onToast).toHaveBeenCalledWith(MESSAGES.en.toasts.reportCopied, 'ok');
@@ -136,10 +130,9 @@ test.each(['missing', 'denied', 'available'])('copy feedback with a %s clipboard
 });
 
 test.each(['success', 'failure', 'already copied'])('changing report language resets old copy feedback (%s)', async (result) => {
-  let finish!: () => void;
-  const writeText = () => new Promise<void>((resolve, reject) => {
-    finish = () => result === 'failure' ? reject(new Error('Denied')) : resolve();
-  });
+  const copy = deferred();
+  const writeText = () => copy.promise;
+  const finish = () => result === 'failure' ? copy.reject(new Error('Denied')) : copy.resolve();
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   const onToast = vi.fn();
   const modal = (lang: 'en' | 'zh') => createElement(BattleReportModal, {

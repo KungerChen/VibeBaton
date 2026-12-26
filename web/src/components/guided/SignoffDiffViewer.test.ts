@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffLine, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, findAncestor, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
 import { summarizeRepairFailures, type RepairFailureSummary } from './FailureRecoverySection';
 import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
@@ -103,16 +103,6 @@ const TWO_HUNKS: RunDiffFile['hunks'] = [
     { type: 'context', old: 20, new: 21, text: 'bottom' }, { type: 'add', old: null, new: 22, text: 'added near the bottom' },
   ] },
 ];
-
-function memoryStorage(seed: Record<string, string> = {}) {
-  const data = new Map(Object.entries(seed));
-  return {
-    data,
-    getItem: vi.fn((key: string) => data.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
-    removeItem: vi.fn((key: string) => { data.delete(key); }),
-  };
-}
 
 function seeded(annotations: LineAnnotation[]) {
   return memoryStorage({ [draftKey('/repo', 'run-42')]: JSON.stringify({ head_sha: HEAD, annotations }) });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
+import { deferred } from '../../testSupport/reactDom';
 import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import { draftKey, EDITS_PREFIX } from '../guided/signoffAnnotations';
 import type { AssistantApiClient, AssistantChat } from './api';
@@ -55,13 +56,6 @@ const fixtureConnection = {
   channel: 'api', provider: 'first', model: 'medium-model', tierDecision: 'page_only',
   dataDestination: 'fixture.invalid', effort: 'medium', window_tokens: 100_000, compact_ratio: 0.77,
 } as const;
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 function finishTurn(turn: Turn, workspace: WorkspaceIdentity, text = 'Here is a preview.') {
   turn.emit({ type: 'done', session_id: sessionId, text, stopped: false, tier: 'page_only', references: [],

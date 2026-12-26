@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { RunDiffLine } from '../../api/client';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { memoryStorage, mount, unmountAll } from '../../testSupport/reactDom';
 import {
   EDITS_PREFIX,
   MAX_ANNOTATION_CHARS,
@@ -43,16 +43,6 @@ const HUNK: RunDiffLine[] = [
   { type: 'add', old: null, new: 11, text: '    new_call()' },
   { type: 'context', old: 13, new: 12, text: '    return 1' },
 ];
-
-function memoryStorage(seed: Record<string, string> = {}) {
-  const data = new Map(Object.entries(seed));
-  return {
-    data,
-    getItem: vi.fn((key: string) => data.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
-    removeItem: vi.fn((key: string) => { data.delete(key); }),
-  };
-}
 
 describe('quote', () => {
   test('takes the lines of one side between the two line numbers, each with its type prefix', () => {

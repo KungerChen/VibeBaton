@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 
 type OpenPath = NonNullable<Parameters<typeof useOpenPath>[0]>;
@@ -20,11 +20,6 @@ describe('SignOffFileActions', () => {
     const { container } = await mount(createElement(Page));
     const buttons = () => collectElements(container, (el) => el.tagName === 'BUTTON');
     return { container, buttons, click: (index: number) => (propsOf(buttons()[index]).onClick as () => void)() };
-  }
-
-  function deferred() {
-    let resolve!: () => void, reject!: (reason: unknown) => void;
-    return { promise: new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }), resolve, reject };
   }
 
   test('each file has an open and a reveal button that pass its path', async () => {

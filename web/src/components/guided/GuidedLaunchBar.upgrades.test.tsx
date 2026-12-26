@@ -7,20 +7,13 @@ import {
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, deferred, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext, initialCrossReviewLaunch } from '../inspector/launchWizard';
 import type { LaunchRequest } from './GuidedBrainstormStep';
 import { GuidedLaunchBar, launchConfirmation, type GuidedLaunchBarProps, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 const SLOTS = {
   runRole: {

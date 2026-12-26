@@ -5,20 +5,13 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
-import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import {
   BUILTIN_MODEL_CATALOG, effortDisplayName, GuidedSetupStep, type GuidedSetupApi, type GuidedSetupStepProps,
 } from './GuidedSetupStep';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 const setupCss = readFileSync(new URL('./GuidedSetupStep.css', import.meta.url), 'utf8');
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 const repo = { path: '/repo', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false };
 

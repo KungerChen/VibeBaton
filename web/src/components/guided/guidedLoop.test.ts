@@ -1,4 +1,4 @@
-import { act, Children, createElement, isValidElement, useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { act, createElement, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch,
   type RepairPreviewRequest, type RepairPreviewResponse } from '../../api/client';
@@ -10,7 +10,9 @@ import type { CardView, ConfirmCardResult } from '../assistant/types';
 import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
 import type { GuidedSessionState } from './useGuidedSession';
-import { mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
+import {
+  clickNode, deferred, elements, findButton, flush, mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode,
+} from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
@@ -30,11 +32,6 @@ vi.mock('./GuidedSetupStep', async (load) => {
     return createElement('button', { onClick: () => onReady(lineup) }, 'Use team');
   } };
 });
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 const lineup = { ready: true, roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {},
   source: 'cli' as const, notes_en: '', notes_zh: '' };
@@ -291,27 +288,27 @@ describe('mounted four-stage loop', () => {
   /** The first start stays unanswered until the returned function runs; the second one starts run-1. */
   function leaveFirstStartUnanswered() {
     const answer = { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
-    let finishFirst!: (result: typeof answer) => void;
-    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    const first = deferred<typeof answer>();
+    server.calls.startRun.mockReturnValueOnce(first.promise);
     server.calls.startRun.mockImplementationOnce(async () => {
       server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
         base_ref: 'main', start_sha: shaA, result_sha: shaB }));
       server.setSaved({ ...server.saved(), active_stage: 'build', active_run_id: 'run-1' });
       return answer;
     });
-    return () => act(async () => { finishFirst(answer); });
+    return () => act(async () => { first.resolve(answer); });
   }
   function byClass(name: string) {
     const node = findNode(container, (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes(name));
     assert(node, `Expected .${name}`); return node;
   }
   function button(text: string) {
-    const node = findNode(container, (item) => item.nodeName === 'BUTTON' && item.textContent.trim() === text);
+    const node = findButton(container, text);
     assert(node, `Expected button ${text}; got ${container.textContent}`); return node;
   }
   async function click(node: TestNode) {
     expect(propsOf(node).disabled).not.toBe(true);
-    await act(async () => { (propsOf(node).onClick as () => void)(); });
+    await clickNode(node);
   }
   /** Starting a build is two clicks: the start button, then the confirmation. */
   async function launchAndConfirm() {
@@ -494,9 +491,9 @@ describe('mounted four-stage loop', () => {
       workspacePath: source.path, workspaceGeneration: source.generation,
       afterRepoRead: false, relaxing: false, status: 'pending',
     };
-    let finish!: (result: ConfirmCardResult) => void;
-    const receipt = new Promise<ConfirmCardResult>((resolve) => { finish = resolve; });
-    const confirmCard = vi.fn(() => receipt);
+    const receipt = deferred<ConfirmCardResult>();
+    const confirmCard = vi.fn(() => receipt.promise);
+    const finish = receipt.resolve;
     const store = createAssistantStore({
       confirmCard,
       startChat: (_request, emit) => ({
@@ -670,11 +667,12 @@ describe('mounted four-stage loop', () => {
       const unsaved = mode === 'restored clear' ? '' : '# Unsent notes';
       server = fakeServer(saved);
       server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
-      let finish!: () => void;
+      const rfcGate = deferred();
       server.client.getRunRfc = vi.fn<BatonApiClient['getRunRfc']>(async run_id => {
-        await new Promise<void>(resolve => { finish = resolve; });
+        await rfcGate.promise;
         return { run_id, rfc: { text: '# Parent', bytes: 8, truncated: false } };
       });
+      const finish = rfcGate.resolve;
       const restore = await mountWithDraft(new Map([[workspace.path, { guided_pasted_rfc: unsaved }]]));
       const markdown = () => propsOf(byClass('rfc-step__markdown')).value;
       if (mode === 'new edit' || mode === 'manual clear') {
@@ -785,11 +783,12 @@ describe('mounted four-stage loop', () => {
     saved.brainstorm.selected_l0_model = 'codex:preferred@high';
     server = fakeServer(saved);
     const answer = server.calls.brainstormChat.getMockImplementation()!;
-    let finish!: () => void;
+    const chatGate = deferred();
     server.calls.brainstormChat.mockImplementationOnce(async (payload) => {
-      await new Promise<void>((resolve) => { finish = resolve; });
+      await chatGate.promise;
       return answer(payload);
     });
+    const finish = chatGate.resolve;
     const history = snap({ id: 'earlier', status: 'RUNNING' });
     const host = (other: boolean, version = 1) => createElement(GuidedWorkbench, {
       locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: other ? history : null, onFollowRun: vi.fn(),
@@ -936,7 +935,7 @@ describe('mounted four-stage loop', () => {
 
   test('a pasted RFC survives an unanswered start and a refresh, and the retry sends the saved request once more', async () => {
     const pasted = '# Health endpoint\n\n## Goals\n- Add a health endpoint.\n';
-    const wait = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    const wait = () => flush(450);
     server = fakeServer(session('blueprint'));
     const answerFirstStart = leaveFirstStartUnanswered();
     await mount();
@@ -1049,14 +1048,15 @@ describe('mounted four-stage loop', () => {
       const draftRecovery = new Map([[workspace.path, { ...pending }]]);
       server = fakeServer(saved);
       server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
-      let finish!: () => void;
+      const resetGate = deferred();
       server.calls.resetGuidedSession.mockImplementation(async () => {
-        await new Promise<void>(resolve => { finish = resolve; });
+        await resetGate.promise;
         if (outcome === 'rejected') throw new ApiError(409, 'Changed', { code: 'BRAINSTORM_SESSION_CHANGED' });
         if (scope === 'session') return session('setup');
         return { ...saved, brainstorm: { ...saved.brainstorm, messages: [], latest_rfc_draft: '',
           guided_turn_snapshot: null, guided_input: '', guided_pasted_rfc: '', guided_entry: 'chat' } };
       });
+      const finish = resetGate.resolve;
       const restore = await mountWithDraft(draftRecovery);
       if (scope === 'session') {
         await click(button('Start a new session'));
@@ -1107,14 +1107,14 @@ describe('mounted four-stage loop', () => {
   test('does not leave Workspace before its Blueprint transition is saved', async () => {
     server = fakeServer(session('setup'));
     const write = server.calls.saveGuidedSession.getMockImplementation()!;
-    let finish!: () => void;
+    const saveGate = deferred();
     server.calls.saveGuidedSession.mockImplementationOnce(async (patch) => {
-      await new Promise<void>((resolve) => { finish = resolve; });
+      await saveGate.promise;
       return write(patch);
     });
     await mount(); await click(button('Use team'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('setup');
-    await act(async () => { finish(); });
+    await act(async () => { saveGate.resolve(); });
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.saved().active_stage).toBe('blueprint');
   });

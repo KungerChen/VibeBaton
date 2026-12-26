@@ -5,7 +5,7 @@ import { ApiError } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import {
   BUILTIN_MODEL_CATALOG,
@@ -736,12 +736,6 @@ describe('saved lineup profiles & last-used restoration', () => {
     expect(matchSavedProfile([profile], baseline)).toBeNull();
   });
 });
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 const claudeDriver: CliDriver = {
   ...dsh, id: 'claude', name: 'Claude Code', binary: 'claude', provider_ids: ['claude_sub'],

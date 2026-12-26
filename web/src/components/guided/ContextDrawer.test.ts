@@ -8,7 +8,7 @@ import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import type { PlanLintReport } from '../../engine/planLint';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { elements, mount, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
@@ -17,11 +17,6 @@ import {
   type DrawerOwner, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import { drawerOwner } from './GuidedWorkbench';
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));

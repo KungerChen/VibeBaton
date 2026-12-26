@@ -4,15 +4,10 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type OpenDecision } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { elements, mount, unmountAll } from '../../testSupport/reactDom';
 import { Textarea } from '../ui/input';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
 import { useGuidedDecisionContent } from './GuidedDecisionModal';
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 let view: ReactNode;
 

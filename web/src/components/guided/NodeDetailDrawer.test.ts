@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type RunTaskDetail } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, mount, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import { SettingsCentre } from '../settings/SettingsCentre';
 import { GuidedTourOverlay } from '../tour/GuidedTourOverlay';
 import { TOUR_STEPS } from '../tour/tourSteps';
@@ -39,16 +39,6 @@ const detail: RunTaskDetail = {
   changed_files: ['src/app.py', 'web/src/App.tsx'],
   review_verdict: 'PASS',
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
 
 const byAttr = (container: TestElement | undefined, name: string, value: string) =>
   container?.find('*', (node) => node.getAttribute(name) === value);

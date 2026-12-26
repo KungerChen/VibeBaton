@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
+import { elements } from '../../testSupport/reactDom';
 import type { WorkspaceReadiness } from './GuidedSetupStep';
 import { launchReadiness, type LaunchReadinessResult, type LaunchReadinessState } from './launchReadiness';
 import { ReadinessCapsule, readinessReasonTexts, type ReadinessCapsuleProps } from './ReadinessCapsule';
@@ -12,11 +13,6 @@ function props(overrides: Partial<ReadinessCapsuleProps> = {}): ReadinessCapsule
     locale: 'en', readiness: { state: 'ready', reasons: [] }, failed: false, checking: false,
     workspacePath: 'D:\\Projects\\demo', expanded: false, onToggle: vi.fn(), onRefresh: vi.fn(), ...overrides,
   };
-}
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
 
 function visibleText(html: string): string {

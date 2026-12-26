@@ -1,7 +1,7 @@
 import { act, createElement, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GuidedSession, GuidedSessionPatch } from '../../api/client';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { deferred, mount, unmountAll } from '../../testSupport/reactDom';
 import { createLaunchRequestId, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 
 function initialSession(): GuidedSession {
@@ -11,13 +11,6 @@ function initialSession(): GuidedSession {
     workflow: { mode: null, lineup: { roles: { old: 'old-provider' }, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
     active_run_id: null, open_human_gate: null, open_drawer: null,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
 }
 
 describe('useGuidedSession', () => {

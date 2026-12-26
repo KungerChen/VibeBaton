@@ -3,7 +3,7 @@ import type { ChangeEvent, ComponentProps, MouseEvent } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { PricingModelEntry, PricingStatusResponse, PricingSyncResponse } from '../../types/graph';
 import { formatUnitPrice } from './billingFormat';
 import { ProjectPricing } from '../settings/ProjectPricing';
@@ -64,12 +64,6 @@ function mockClient() {
     syncPricing: vi.fn<PricingClient['syncPricing']>().mockResolvedValue(synced),
     saveCustomPricing: vi.fn<PricingClient['saveCustomPricing']>().mockResolvedValue(catalog),
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
 }
 
 function button(node: TestElement, label: string) {

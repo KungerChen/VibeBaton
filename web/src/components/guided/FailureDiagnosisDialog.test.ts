@@ -1,9 +1,10 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import type { DiagnosisFacts, RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
+import type { RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { mount, unmountAll } from '../../testSupport/reactDom';
+import { diagnosisEntry, diagnosisFacts, diagnosisResponse } from '../../testSupport/diagnosisFixtures';
+import { elements, mount, unmountAll } from '../../testSupport/reactDom';
 import { Modal } from '../ui/Modal';
 import { FailureDiagnosisDialog, type FailureDiagnosisDialogProps } from './FailureDiagnosisDialog';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -25,39 +26,28 @@ const REPORT = [
   '```',
 ].join('\n');
 
-function facts(): DiagnosisFacts {
-  return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1764864000, finished_at: null, has_guided_session: false },
-    milestones: [], tasks: [],
-    failed_tasks: [{
-      task_id: 'M1-T02', allowed_paths: [], verify_cmd: 'python -m unittest tests.test_web_server', attempts: 3,
-      executions: [{ model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null }],
-      gate_receipts: [{ exit_code: 1, duration_sec: 31 }, { exit_code: 124, duration_sec: 1800, output_tail: 'Ran 40 tests' }],
-      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
-    }],
-    gate_timeout_sec: 1800,
-    failure_epoch: 2,
-  };
-}
+const facts = () => diagnosisFacts({
+  run: { created_at: 1764864000, finished_at: null },
+  task: {
+    allowed_paths: [],
+    executions: [{ model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null }],
+    gate_receipts: [{ exit_code: 1, duration_sec: 31 }, { exit_code: 124, duration_sec: 1800, output_tail: 'Ran 40 tests' }],
+  },
+  extra: { milestones: [], tasks: [], failure_epoch: 2 },
+});
 
-function entry(extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
-  return {
-    diagnosis_id: 'd1', trigger: 'manual', status: 'completed', category: 'deterministic', recommended_action: null,
-    heterogeneous: true, superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3, ...extra,
-  };
-}
+const entry = (extra: Partial<RunDiagnosisEntry> = {}) => diagnosisEntry({ trigger: 'manual', ...extra });
 
-function data(current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}): RunDiagnosisResponse {
-  return {
-    facts: facts(), signals: { timed_out: true, exec_error: false, out_of_scope_tests: [], repeated_gate_failure: false },
-    diagnoses: current ? [current] : [], current_id: current?.diagnosis_id ?? null, report_markdown: REPORT,
-    chat: [
-      { role: 'user', content: 'Is **this** the cause?' },
-      { role: 'assistant', content: '### Yes\n\n- The `KEYS` set is pinned.', model: 'agy_sub:gemini-4-carbon@medium' },
-    ],
-    ...extra,
-  };
-}
+const data = (current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}) => diagnosisResponse(current, {
+  facts: facts(),
+  signals: { timed_out: true, exec_error: false, out_of_scope_tests: [], repeated_gate_failure: false },
+  report_markdown: REPORT,
+  chat: [
+    { role: 'user', content: 'Is **this** the cause?' },
+    { role: 'assistant', content: '### Yes\n\n- The `KEYS` set is pinned.', model: 'agy_sub:gemini-4-carbon@medium' },
+  ],
+  ...extra,
+});
 
 function props(extra: Partial<FailureDiagnosisDialogProps> = {}): FailureDiagnosisDialogProps {
   return {
@@ -159,11 +149,6 @@ describe('diagnosis dialog', () => {
     expect(render({ data: data(entry({ superseded: true })) })).toContain(MESSAGES.en.guided.m3.diagnosis.superseded);
   });
 });
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 describe('mounted diagnosis dialog', () => {
   afterEach(() => {

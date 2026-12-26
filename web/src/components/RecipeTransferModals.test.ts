@@ -3,6 +3,7 @@ import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { assert, expect, test, vi } from 'vitest';
+import { elements } from '../testSupport/reactDom';
 import { BatonApiClient } from '../api/client';
 import { flagship_4tier } from '../data/presets/flagship_4tier';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
@@ -22,12 +23,6 @@ import { Button, type ButtonProps } from './ui/button';
 import { Textarea } from './ui/input';
 
 vi.mock('./ui/Modal', () => ({ Modal: vi.fn(() => null) }));
-
-function elements(node: ReactNode): ReactElement<{ children?: ReactNode }>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<{ children?: ReactNode }>(child)
-    ? [child, ...elements(child.props.children)]
-    : []);
-}
 
 // Capture the real dialog controls in the Node test environment.
 function createModalTestRoot() {

@@ -1,13 +1,14 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type {
-  PostRunHandoffRequest, PostRunHandoffResult, RetryModelOption, RetryRunRequest, RunHandoffInfo, RunHandoffResponse,
+  PostRunHandoffRequest, PostRunHandoffResult, RetryModelOption, RunHandoffInfo, RunHandoffResponse,
 } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
+import { fakeDiagnosisClient } from '../../testSupport/diagnosisFixtures';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
-import { mount, unmountAll, type MountOptions } from '../../testSupport/reactDom';
+import { deferred, elements, mount, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisClient } from './FailureDiagnosisSummary';
@@ -42,11 +43,7 @@ function response(handoff: RunHandoffInfo | null = worktree(), extra: Partial<Ru
 
 function fakeClient(data = response()) {
   return {
-    getRunDiagnosis: vi.fn(async () => { throw new Error('Diagnosis is outside the recovery flow'); }),
-    startRunDiagnosis: vi.fn(async () => ({ diagnosis_id: 'd1', status: 'running' as const })),
-    sendDiagnosisChat: vi.fn(async () => ({ reply: '', turn: 1, responding_model: '', facts_at: 1 })),
-    getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
-    retryRun: vi.fn(async (runId: string, _body?: RetryRunRequest) => ({ run_id: runId, status: 'RUNNING', retried_tasks: ['M1-T1'] })),
+    ...fakeDiagnosisClient(new Error('Diagnosis is outside the recovery flow'), ['M1-T1']),
     getRunHandoff: vi.fn(async (runId: string) => ({ ...data, run_id: runId })),
     postRunHandoff: vi.fn(async (runId: string, body: PostRunHandoffRequest): Promise<PostRunHandoffResult> =>
       body.action === 'prepare' ? { run_id: runId, handoff: worktree() } : {
@@ -56,11 +53,6 @@ function fakeClient(data = response()) {
 }
 
 type Tree = ReactElement<Record<string, unknown>>;
-
-function elements(node: ReactNode): Tree[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 afterEach(() => {
   unmountAll();
@@ -222,9 +214,8 @@ describe('failed run recovery', () => {
   test('prepares a missing worktree and renders the returned status', async () => {
     const missing = worktree({ worktree_exists: false });
     const client = fakeClient(response(missing));
-    let resolvePrepare!: (result: PostRunHandoffResult) => void;
-    const prepared = new Promise<PostRunHandoffResult>((resolve) => { resolvePrepare = resolve; });
-    client.postRunHandoff.mockReturnValueOnce(prepared);
+    const prepared = deferred<PostRunHandoffResult>();
+    client.postRunHandoff.mockReturnValueOnce(prepared.promise);
     const view = await mountRecovery(client);
     expect(view.takeover().props.open).toBe(true);
     expect(view.field('handoff-branch').props.children).toBe(missing.branch_name);
@@ -232,15 +223,15 @@ describe('failed run recovery', () => {
     await view.click('handoff_prepare');
     expect(client.postRunHandoff).toHaveBeenCalledWith(RUN, { action: 'prepare' });
     expect(view.action('handoff_prepare').props).toMatchObject({ disabled: true, children: EN.preparing });
-    await act(async () => { resolvePrepare({ run_id: RUN, handoff: worktree() }); });
+    await act(async () => { prepared.resolve({ run_id: RUN, handoff: worktree() }); });
     expect(view.field('handoff-path').props.children).toBe(worktree().worktree_path);
     expect(view.action('handoff_return').props.disabled).toBe(true);
   });
 
   test('a denied path copy replaces a previous success and ignores a late success', async () => {
-    let finish!: () => void;
+    const second = deferred();
     const writeText = vi.fn().mockResolvedValueOnce(undefined)
-      .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }))
+      .mockReturnValueOnce(second.promise)
       .mockRejectedValueOnce(new Error('Denied'));
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     const view = await mountRecovery();
@@ -249,7 +240,7 @@ describe('failed run recovery', () => {
     expect(view.buttons(EN.copied)).toHaveLength(1);
     await view.call(path, 'onClick');
     await view.call(path, 'onClick');
-    await act(async () => finish());
+    await act(async () => second.resolve());
     expect(view.buttons(EN.copied)).toHaveLength(0);
     expect(view.html()).toContain(MESSAGES.en.guided.pasteRfc.draftActions.clipboardUnavailable);
     expect(view.buttons(EN.copy)).toHaveLength(2);

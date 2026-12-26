@@ -2,41 +2,18 @@ import { assert, describe, expect, test } from 'vitest';
 import type { DiagnosisFacts, DiagnosisRecommendedAction, RunDiagnosisEntry } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
 import {
+  diagnosisEntry, diagnosisFacts, SCOPE_ACTION as SCOPE, TIMEOUT_ACTION as TIMEOUT,
+} from '../../testSupport/diagnosisFixtures';
+import {
   currentDiagnosis, failedTaskSummary, primaryFailureAction, retryRequestFor, type FailureActionPlan,
 } from './failureDiagnosis';
 
-function facts(exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<DiagnosisFacts['failed_tasks'][number]> = {}): DiagnosisFacts {
-  return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_guided_session: false },
-    milestones: [{ milestone_id: 'M1', status: 'FAILED' }],
-    tasks: [{ task_id: 'M1-T02', status: 'FAILED' }],
-    failed_tasks: [{
-      task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest', attempts: 3,
-      executions: [
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null },
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 729.6, cost_usd: null },
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 476.6, cost_usd: null },
-      ],
-      gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30 })),
-      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'], ...extra,
-    }],
-    gate_timeout_sec: 1800,
-    failure_epoch: 0,
-  };
-}
+const facts = (exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<DiagnosisFacts['failed_tasks'][number]> = {}) =>
+  diagnosisFacts({ exitCodes, task: extra });
 
-function diagnosis(category: RunDiagnosisEntry['category'], action: DiagnosisRecommendedAction | null = null,
-  extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
-  return {
-    diagnosis_id: 'd1', trigger: 'auto', status: 'completed', category, recommended_action: action, heterogeneous: true,
-    superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3, ...extra,
-  };
-}
-
-const SCOPE: DiagnosisRecommendedAction = {
-  kind: 'retry_with_scope', task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'], note: 'Update the pinned key set.',
-};
-const TIMEOUT: DiagnosisRecommendedAction = { kind: 'retry_with_gate_timeout', task_id: 'M1-T02', gate_timeout_sec: 3600, note: null };
+const diagnosis = (category: RunDiagnosisEntry['category'], action: DiagnosisRecommendedAction | null = null,
+  extra: Partial<RunDiagnosisEntry> = {}) =>
+  diagnosisEntry({ category, recommended_action: action, ...extra });
 
 function plan(primary: FailureActionPlan['primary'], secondary: FailureActionPlan['secondary']) {
   return { primary, secondary };
