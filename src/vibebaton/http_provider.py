@@ -425,6 +425,11 @@ async def run_http_provider(
                 error_detail = "\n".join(diagnostics)
                 if doc.get("error") and not error_detail:
                     error_detail = "Provider error"
+            else:
+                # A failed response may contain both a service error and partial model output.
+                fields = ("error", "errors", "message", "detail", "code", "type", "reason", "status",
+                          "spend_control_reached", "retry_after", "reset_at")
+                diagnostics.extend(_service_diagnostics({key: doc[key] for key in fields if key in doc}))
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
@@ -434,7 +439,7 @@ async def run_http_provider(
                     error_detail = error_detail or "Messages generation incomplete"
             else:
                 choices = doc.get("choices")
-                if review and isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
                     content = choice.get("message")
                     # Keep all explicit service diagnostics. Neither a generic outer
@@ -444,11 +449,12 @@ async def run_http_provider(
                         nested.append(content.get("error"))
                     for problem in nested:
                         diagnostics.extend(_service_diagnostics(problem))
-                    error_detail = "\n".join(diagnostics) or error_detail
-                    if (any(nested) or choice.get("finish_reason", "stop") != "stop"
-                            or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
-                                                             or content.get("refusal"))):
-                        error_detail = error_detail or "Chat completion did not finish"
+                    if review:
+                        error_detail = "\n".join(diagnostics) or error_detail
+                        if (any(nested) or choice.get("finish_reason", "stop") != "stop"
+                                or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
+                                                                 or content.get("refusal"))):
+                            error_detail = error_detail or "Chat completion did not finish"
                 error_usage = _chat_usage(doc.get("usage"))
             if review and incomplete and not error_detail:
                 error_detail = "Provider did not complete the review"
@@ -475,9 +481,11 @@ async def run_http_provider(
 
     # Valid completions can mention rate limits or contain 429 in their usage.
     if completion is None:
-        body_text = error_detail if review else raw.decode("utf-8", errors="replace").strip()
-        if review:
+        if review or metered:
+            body_text = error_detail if review else "\n".join(diagnostics) or error_detail
             body_text = body_text.encode("utf-8", "backslashreplace").decode("utf-8")
+        else:
+            body_text = raw.decode("utf-8", errors="replace").strip()
         if body_text:
             message = f"{message}: {body_text}"
         signals = (body_text, *diagnostics)

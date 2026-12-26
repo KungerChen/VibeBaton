@@ -315,6 +315,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
         model: str = "local.model",
         output_file: Path | None = None,
         hard_timeout_sec: float | None = None,
+        metered: bool = False,
     ) -> CLIResult:
         return await run_http_provider(
             provider,
@@ -325,6 +326,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
             cwd=self.credentials_path.parent,
             credentials_path=self.credentials_path,
             hard_timeout_sec=hard_timeout_sec,
+            metered=metered,
         )
 
     async def test_ok_returns_usage_cost_and_writes_output_file(self) -> None:
@@ -429,6 +431,25 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((quota.status, quota.exit_code), ("rate_limited", 200))
         self.assertEqual((busy.status, busy.exit_code, busy.retry_after_sec), ("rate_limited", 503, 3.0))
+
+    async def test_metered_error_uses_only_service_quota_signals(self) -> None:
+        cases = (
+            (503, {"error": {"message": "service offline"}}, ""),
+            (400, {"error": {"request_id": "req-429", "spend_control_reached": False}}, ""),
+            (200, {"choices": [{"message": {"refusal": "An example of insufficient_quota"}}]}, ""),
+            (200, {"choices": [{"message": {"error": {"code": "insufficient_quota"}}}]}, "billing_exhausted"),
+            (400, {"spend_control_reached": True}, "billing_exhausted"),
+            (429, {"error": "busy"}, "window_cooldown"),
+        )
+        replies = [MockResponse.from_json({**body, "usage": {"prompt_tokens": 429}}, status=status)
+                   for status, body, _ in cases]
+        with MockChatCompletionsServer(replies) as server:
+            for status, body, expected in cases:
+                with self.subTest(body=body):
+                    result = await self._run(self._provider(server), metered=True)
+                    self.assertEqual((result.status, result.quota_kind),
+                                     ("rate_limited" if expected else "error", expected))
+                    self.assertEqual((result.exit_code, result.prompt_tokens), (status, 429))
 
     async def test_valid_completion_can_discuss_rate_limits(self) -> None:
         reply = "A rate limit can cause HTTP 429."
