@@ -96,6 +96,8 @@ def outlier(server, rid: str) -> dict:
         previous = latest_payload(conn, root, "unattended_abnormal")
         if previous.get("abnormal") and "outlier" in previous:
             return previous["outlier"]
+        if chain[-1]["archived_at"] is not None:
+            raise web.RunTerminalError(rid, "ARCHIVED")
         runs = project_history(conn, server.repo_path)
         # Compare both outcomes at sign-off without making the pending run a completed sample.
         if runs[rid].status == "READY_FOR_FINAL_GATE":

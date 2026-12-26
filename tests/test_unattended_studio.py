@@ -100,6 +100,12 @@ class StudioTests(GuidedApiTestCase):
             self.store.log_event(rid, "role_completed")
         lineage.TestGuidedLineageApi.commit_run(self, rid, "ready.txt", "ready")
         path = f"/api/runs/{rid}"
+        self.store.archive_run(rid)
+        before = self.store.get_events(rid, limit=-1)
+        status, error = self._post(path + "/outlier" + self.query)
+        self.assertEqual((status, error.get("code")), (409, "RUN_STALE"))
+        self.assertEqual(self.store.get_events(rid, limit=-1), before)
+        self.store.unarchive_run(rid)
         status, diff = self._post(path + "/outlier" + self.query)
         self.assertEqual(status, 200, diff)
         self.assertEqual(diff["before"]["invocations"]["stop"], 6)
@@ -107,6 +113,10 @@ class StudioTests(GuidedApiTestCase):
         self.assertEqual(self.store.get_run(rid)["status"], "READY_FOR_FINAL_GATE")
         self.assertEqual(self._get(path)[1]["unattended"]["outlier"], diff)
         self.assertEqual(self._post(path + "/outlier" + self.query)[1], diff)
+        self.store.archive_run(rid)
+        before = self.store.get_events(rid, limit=-1)
+        self.assertEqual(self._post(path + "/outlier" + self.query), (200, diff))
+        self.assertEqual(self.store.get_events(rid, limit=-1), before)
 
     def test_config_and_reconfirmation(self):
         legacy = dict(max_invocations=2, max_model_minutes=1.5, max_reported_cost_usd=2.0)
@@ -211,6 +221,13 @@ class StudioTests(GuidedApiTestCase):
         self.assertEqual(status, 200, child)
         self.assertEqual(child["unattended"], result)
         leaf = child["revision_run_id"]
+        self.store.update_run_status(leaf, RunStatus.PAUSED)
+        self.store.archive_run(leaf)
+        before = self.store.get_events(rid, limit=-1)
+        self.assertEqual(self._post(f"/api/runs/{leaf}/outlier" + self.query)[0], 409)
+        self.assertEqual(self.store.get_events(rid, limit=-1), before)
+        self.assertEqual(self.store.unarchive_run(leaf)["status"], "PAUSED")
+        self.store.resume_run(leaf)
         self.store.log_event(leaf, "role_invoked")
         self.store.log_event(leaf, "role_completed")
         self.store.update_run_status(leaf, RunStatus.COMPLETED)
