@@ -8273,3 +8273,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 92c0b5d9 只在确认清空当前对话并成功后移除对应的本地待恢复字段。保留已经更改、已换工作区与服务端留存的草稿。drafts/restartRecovery、restartGuard、restartBorders 的 7、11、8 个场景通过。browser/reset-35-red-a、b 复现后端清空后仍有恢复入口，reset-35-zh、en 核对取消保留、确认清空并重新挂载后不能复原。首轮 conflict 点击后等不到取消按钮，补查按钮可用、模型选择器加载和实际点击。conflict-b 和 conflict-en 的并发修改均保留另一窗口输入、原会话和本地候选，未强制覆盖。
 - 13db7a4b 移动端在重试、打回、同步验收及后台验收完成后刷新当前运行，保留选中状态，操作成功但详情读取失败时提供单独刷新。timeline/mobile-actions-tests-red.log 7 项失败，green 95 通过。mobile-pinned、mobile-final、mobile-lineage、mobile-refresh 都用模拟响应。browser/retry-35-red 首轮临时库直接从 FAILED 切 RUNNING 被状态机退回 409，改为临时路由调用真实 retry_failed_run。red-actual 只提交不读取，red-other-actual 旧响应清空其他运行备注。green 成功 1 POST 和 1 GET，green-other 保留另一运行的备注，green-fail 刻意让首次详情 503 后点刷新，总共 1 POST 和 2 GET。未启动实际模型或合并。
 - 35-build-13db7a4b、35-web-13db7a4b（六文件 372 项）和对照 05f3d6cf 的 git diff --check 通过。移动验收仍只在本地测试替身上验证。已自测，待用户验收。
+
+## 20261226-075611-audit-model-finalize
+
+- 2026-12-26 07:56 UTC，隔离分支 codex/audit-1226-ui。证据位于 D:\Projects\VibeBaton-audit-evidence-1226，下面的本地提交可逐项反向撤销。未动主树、外部模型、在跑任务和真实合并。
+- 7fecb62d 和 6f09b33e。被第一笔保存挡住的后续选择随写入完成，失败后把用户选择和文本分别保留在当前标签页。恢复按钮明示具体字段，按差异提交，清空对话不丢仍待保存的模型。drafts/rapidModelResize 原 9 组有 7 组失败，modelFailure 等补验含自动选择。临时浏览器 browser/model-36-red-a、red-early 实际只写一次并停在 low，red-503 没有手动恢复入口。green、green-early 两次写入，刷新后仍 high。green-503、green-503-last 及 green-503-edit 分别模拟第一笔失败、第二笔失败、第二笔和编辑同时在途，确认前保留原值，手动恢复后只加一次写入，文本和模型均可重读。仅测临时测试库和离线模型目录。
+- d50d1c11。工作区或候选失效、其他操作进行中时，隐藏过期的移动合并确认并阻止重复动作。timeline/mobile-confirm-*、mobile-busy-* 先失败后通过。browser/signoff-36-red 用延迟读取模拟后台正在验收，旧框常驻且打回可用。中文 green、英文 green-en 都关闭旧框并禁用合并和打回，保留已填备注。实际未提交合并或打回。
+- 集成至 457b4ab3 后，36-web-457b4ab3 的 7 文件 399 项、36-ts-457b4ab3、36-build-457b4ab3 通过，构建仍有大分块提示。阶段总行数预算尚未通过。已自测，待用户验收。
+
+## 20261226-075622-audit-wait-reap
+
+- 2026-12-26 07:56 UTC，分支、证据路径与回退方法同 20261226-075611-audit-model-finalize。仅调整 db.py 及 test_approval_policy_decisions.py。
+- fbf0cf4f。在临时库拒绝 M1 签收，调整审批策略，批准 M2 的任务可能误签 M1 或被已拒的 M1 挡住。仅当同一运行、里程碑和具名签收卡有完整的已消费记录时忽略旧等待。WSL2 7cc399b1dcd3-87d82b46c07d 复现，dc59994a19fe-42323d525bd0 通过。36-stale_signoff_effects_assertions-457b4ab3.txt 的任务级和运行级入口均无误签，旧格式和真实待签仍被保护，恢复面板提示手动继续。
+- 457b4ab3。最后一个答复到达后，原执行者退出且未释放锁，运行仍显示等待人工却没有卡片。回收死锁持有进程的记录时，核实曾有答复并且没有待办、待答任务、里程碑、签收、停止或限额暂停，再转可手动继续的 PAUSED。未自动发车。红例 92018660cea6-7dc079c19112、cff6070cec88-ac5ecdc0a134，绿例 c8d5ad26ac0f-9472bc848c2e。36-dead_owner_native_green-457b4ab3.txt 实测 8 组 Windows 临时子进程，含晚到回执、时间相同、拒绝、暂停、遗留待答和重复继续。另见 scheduler/dead_owner_meter_green.log 及 dead_owner_old_signoff_green.log。手写 WAITING_HUMAN 但只留历史答复、完全没有等待依据的库遵循普通释放语义。
+- WSL2 9 模块 108 项通过，36-wait-457b4ab3.txt，回执 457b4ab3219a-7b50c206ac98/report.json。git diff --check 通过。未操作生产库。已自测，待用户验收。

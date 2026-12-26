@@ -626,3 +626,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-074655-audit-return-export | 2026-12-26 | 前台返回、建议答复和导出内容切换的迟到结果 | [LOG.md](LOG.md#20261226-074655-audit-return-export) | d5bfb918 / ec531380 / 912f229c，已自测，待用户验收
 20261226-074719-audit-review-stop | 2026-12-26 | 未派发复审卡住停止流程的修复及 61b58543 独立全量回归 | [LOG.md](LOG.md#20261226-074719-audit-review-stop) | 61b58543，已自测，待用户验收
 20261226-074830-audit-mobile-retry | 2026-12-26 | 移动重试反馈、独立读取失败恢复与清空草稿确认 | [LOG.md](LOG.md#20261226-074830-audit-mobile-retry) | 92c0b5d9 / 13db7a4b，已自测，待用户验收
+20261226-075611-audit-model-finalize | 2026-12-26 | 连续选择模型的保存与恢复、移动后台验收互斥 | [LOG.md](LOG.md#20261226-075611-audit-model-finalize) | 7fecb62d / 6f09b33e / d50d1c11，已自测，待用户验收
+20261226-075622-audit-wait-reap | 2026-12-26 | 撤销旧签收的后续影响及最后一项批准后异常退出的恢复 | [LOG.md](LOG.md#20261226-075622-audit-wait-reap) | fbf0cf4f / 457b4ab3，已自测，待用户验收
