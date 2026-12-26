@@ -8596,3 +8596,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`d68e7a17`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,118 passed, 0 failed, 7 skipped**（352.8s），回执 `d68e7a17a5f7-edb2593bd2ce`，`report.json` SHA256 `c6e6e605205d2e8c1dd76ff4f472329445af9c1412b1dfb4479aaf9fed84ebe3`。
   - 前端全量（`bc3efd90`，其后无前端改动）：**251/251 文件、4,406/4,406 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.10s）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression
+
+- 2026-12-26 14:23 UTC。第十二波三路深水区对抗审查共确认并修复 6 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `502ecb3a`：`CredentialSettings.tsx` 为密钥探测补齐 per-key 代次与卸载守卫（清除/替换后丢弃旧探测结果）；`AssistantSettings.tsx` 拆分 `savingCount`/`probing` 并补齐 `writeSeqRef`/`probeSeqRef`，防止保存栏提前解锁探测、旧模型探测失败污染新模型或乱序写响应覆盖（27 个设置测试文件 256 项 + 前端全量 251/251、4,409 项、`typecheck` 与 `build` 全绿）。
+  - `8dddcba9`：`rfc_checker.py` `_parse_document` 新增 ATX 标题层级追踪，避免 `## Constraints` / `## Acceptance Criteria` 下常见 `###` 子标题截断父章节导致误报缺章或漏提验证命令（6 模块 174 项通过）。
+  - `aab72396`：`dispatch_policy.py` `is_confirmed_subscription_provider` 兼容 `ProviderConfig` dataclass 消除 `subscription_only=True` 诊断 `AttributeError` 必崩；`diagnosis.py` 与 `web_diagnosis.py` 接入 `run_subscription_only` 并在显式 `requested` 分支强制校验纯订阅锁，封堵按量 HTTP 绕过（9 模块 197 项通过）。
+  - `ee10a6fe`（`web_server.py` 仅净增 +9 行）：`_post_studio_restart` 改为锁内原子 check-and-set 幂等返回 `202`（防并发双启动器互杀/写坏构建），并在拉起异常时回滚 `_restart_requested = False` 恢复 `--exit-on-disconnect`（4 模块 151 项通过）。
+  - `429c4e69`：`cli.py` `baton open` 改为直连 loopback（禁代理、禁 3xx 重定向）核验 `/api/health` 身份并校验 `1 <= port <= 65535`，阻止把未绑端口的桌面管理员登录码发往任意本地端口，且 `remote_auth=False` 时不再多余签发登录码（5 模块 73 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`429c4e69`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,131 passed, 0 failed, 7 skipped**（353.6s），回执 `429c4e691411-78d401006e08`，`report.json` SHA256 `00a979813293ccde1ab84259849473ea07e5c5653263debf97bf1b860d147107`。
+  - 前端全量（`502ecb3a`，其后无前端改动）：**251/251 文件、4,409/4,409 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.55s）；全部单文件体量红线通过（`web_server.py` +156 ≤ 200，`engine.py` +112 ≤ 200，`engine_review.py` 1,499 ≤ 1,500）。已自测，待用户验收。
