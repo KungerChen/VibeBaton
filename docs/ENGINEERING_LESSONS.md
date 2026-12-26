@@ -177,6 +177,9 @@
   先严格按 UTF-8 解码，失败后在 Windows 用 `locale.getencoding()` 读取系统编码。两种编码的样本都能显示原文并保留退出码 1。
   见 [`gates.py`](../src/vibebaton/gates.py) 的 `_decode_process_output` 和[中文诊断回归](../LOG.md#20261212-195708-windows-gates)。
   经验检索命令的中文输出也曾乱码。[`search_lessons.py`](../scripts/search_lessons.py) 在命令行入口将标准输出和错误流设为 UTF-8，[CP936 对照](../LOG.md#20261216-063810-engineering-lessons)确认成功和报错消息均可按 UTF-8 读取。
+<!-- lesson: WIN-019 | 实时日志尾部截断未剥离 UTF-8 续字节导致 Windows 整段乱码 | UTF-8 续字节 0x80 0xBF seek max_bytes 实时日志 尾部 乱码 ACP GBK cp1252 mojibake | src/vibebaton/gates.py, src/vibebaton/cli_runner.py | WIN-007 -->
+- **按字节偏移截尾（`seek(size - max_bytes)`）可能正好落在多字节 UTF-8 字符中间**：若直接解码，开头的 1–3 个孤立续字节（`0x80..0xBF`）会触发严格 `utf-8` 解码失败；在 Windows 上解码器随后回退到系统旧 ACP（GBK/cp1252），把原本合法的整段 UTF-8 尾部全部译成乱码。
+- **规则**：凡对 UTF-8 日志做定长尾部截断或 `seek` 采样，解码前必须先剥离头部最多 3 个 UTF-8 续字节（`0x80 <= b <= 0xBF`），再执行解码（参考 `cli_runner.py` 尾部缓冲区处理与 `gates.py` 实时日志读取）。
 
 ### 3. PowerShell 5.1 与前端构建工具链
 <!-- lesson: WIN-008 | PowerShell 5.1 命令语法差异 | Shell PowerShell -->
@@ -336,6 +339,9 @@
 <!-- lesson: UI-004 | React 闭包覆盖刚更新的上下文窗口 | draft chooseMode 状态 覆盖 | web/src/components/settings/AssistantSettings.tsx | HTTP-007 -->
 - **踩坑（本次 `AssistantSettings.tsx` 修复）**：在 `chooseMode` 中连续调用 `chooseCli(...)` 再调用 `update({ mode, advanced: ... })` 时，当前渲染闭包里的 `draft` 还是旧值，后者会把前者刚算出的 `advanced.contextWindow` 覆盖回去。
 - **解法**：同一事件周期内不要对同一 state 切片做“子函数局部更新 + 外层用旧快照覆盖更新”；应先判断分支、合并成一次状态补丁，或全部使用函数式更新且不互相覆盖同一子对象。
+<!-- lesson: UI-020 | React useSyncExternalStore 在 active 切为 false 时因同快照跳过提交 | useSyncExternalStore Object.is bailout liveClock active 定时器 订阅 useState | web/src/engine/liveClock.ts, web/src/engine/liveClock.test.ts | UI-004 -->
+- **踩坑**：用 `useSyncExternalStore` 实现共享时钟/轮询 Hook 时，若在 `active` 从 `true` 切为 `false` 的到期 tick 上退回返回旧的冻结锚点快照，React 会判定 `Object.is(next, prev) === true` 并直接跳过（bailout）子组件更新提交，导致界面停留在过期状态。
+- **解法**：仅在模块级共享底层定时器与订阅分发，各 Hook 实例使用独立 `useState` 持有当前时间值，确保 `active` 转为 `false` 时的末次 tick 更新总能稳定提交。
 
 ### 3. 交互细节、渲染性能与视觉克制
 <!-- lesson: UI-005 | 流式渲染开销与画布节点重叠 | 打字 时间线 画布 行距 | web/src/components/assistant/AssistantPanel.tsx, web/src/engine/liveRunGraph.ts -->
@@ -392,6 +398,9 @@
   - **写接口默认归口桌面专属白名单**：任何新增的本地凭据、配置、暂存恢复或工作区写接口，必须显式登记到 `_LOCAL_DESKTOP_ONLY_HANDLERS`，并在鉴权测试中覆盖远端拒绝；
   - **SSE 长连接唤醒前重检权限**：已建立的 SSE 推送流不可只在握手时鉴权，每次唤醒写帧前必须重新核验会话有效性、锁屏状态与传输权限，会话吊销后立即断流；
   - **反代地址取最右端且不信客户端 `Host`**：解析 `X-Forwarded-For` 时取受信任反代追加的最右端地址而非可由客户端伪造的最左端；绝不把客户端自报的 `Host` 头当作 Tailscale 等私网传输层的身份证明。
+<!-- lesson: SAFE-004 | 工作树预设删除目标前须逐级校验父目录符号链接与联接 | symlink junction 符号链接 目录联接 工作树预设 restore_modified_preset_files lexists 越界删除 | src/vibebaton/git_ops.py, tests/test_worktree_presets.py | WIN-018 SAFE-003 -->
+- **工作树预设恢复/清理删除 `dst = wt_root / rel` 前，仅检查 `dst` 本身是否为链接远远不够**：若 `rel.parts[:-1]` 中任一父目录已被替换为指向外部宿主的 symlink 或 Windows junction，`os.path.lexists(dst)` 与后续删除操作会穿透该父链接，误删宿主目录中的外部文件。
+- **规则**：删除任何相对路径目标前，必须自顶向下逐级校验 `rel.parts[:-1]` 的每个父目录组件，发现首个符号链接或目录联接立即停止并拒绝穿透删除。
 
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
@@ -417,6 +426,10 @@
   - 缓存反序列化（如 `model_catalog`）须校验关键字段类型，遇类型损坏或结构异常时安全降级回退，保证清除或强制同步能够覆盖重建；
   - 记忆与 JSONL 日志读路径须容忍单行截断与非法 JSON，隔离损坏文件以便自愈，不阻断后续读取与清空；
   - `HotReloadConfig.reload` 等配置热重载入口须捕获 `KeyError`、`TypeError`、`AttributeError` 等解析与结构异常，保留上一次有效配置并记警告，绝不让一次手改失误击穿在线主循环。
+
+<!-- lesson: DATA-008 | SQLite 复合索引升序配合逆向扫描消除 TEMP B-TREE 与可选条件拆分 | SQLite 复合索引 ASC DESC rowid USE TEMP B-TREE ORDER BY repo_path created_at IS NULL 索引失效 | src/vibebaton/db.py, tests/test_db_indexes.py | DATA-006 -->
+- **SQLite 会向索引键隐式追加 `rowid ASC`**：为 `WHERE repo_path = ? ORDER BY created_at DESC, rowid DESC` 建索引时，若写成 `(repo_path, created_at DESC)`，键序为 `(created_at DESC, rowid ASC)`，与 `rowid DESC` 反向，仍会触发 `USE TEMP B-TREE`；改为升序 `(repo_path, created_at)` 后，SQLite 可直接逆向扫描索引，零临时 B 树满足 `(created_at DESC, rowid DESC)`。
+- **可选过滤条件在 Python 侧拆分支**：避免在 SQL 中写 `(? IS NULL OR repo_path = ?)`，该模式会阻止 SQLite 选定复合索引；应按参数是否为空在 Python 层拼接对应查询分支，并用 `EXPLAIN QUERY PLAN` 回归测试锁定执行计划。
 
 ---
 

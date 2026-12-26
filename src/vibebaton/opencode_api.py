@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import http.client
 import io
 import json
 import math
@@ -207,7 +208,8 @@ def _http_get(
         with urllib.request.urlopen(request, timeout=timeout_sec) as response:
             raw = response.read(_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        body = exc.read(4096).decode("utf-8", errors="replace")
+        with exc:
+            body = exc.read(4096).decode("utf-8", errors="replace")
         code = ""
         msg = _sanitize(body.strip() or f"HTTP {exc.code}", api_key)
         try:
@@ -219,7 +221,7 @@ def _http_get(
             if isinstance(err.get("message"), str) and err["message"].strip():
                 msg = _sanitize(err["message"].strip(), api_key)
         raise OpenCodeApiError(exc.code, msg, code=code) from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise OpenCodeApiError(502, _sanitize(str(exc), api_key)) from None
     if len(raw) > _MAX_BYTES:
         raise OpenCodeApiError(502, "OpenCode API response exceeded size limit")
@@ -343,10 +345,16 @@ def _read_disk_cache(path: Path) -> dict[str, object]:
 
 def _write_disk_cache(path: Path, doc: Mapping[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=2)
-        tmp = Path(handle.name)
-    os.replace(tmp, path)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
+            tmp = Path(handle.name)
+            json.dump(doc, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def _parse_cached_bucket(doc: Mapping[str, object], bucket: str) -> list[OpenCodeModel]:

@@ -1,6 +1,6 @@
 import { eventPayload } from '../../i18n/liveEvents';
 import { receiptHistory, receiptDetail, closesGate } from './gateReceipt';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -238,11 +238,18 @@ export function LiveGateView({ gate, locale, nowSec, log, failed, fillHeight = f
   const t = copy[locale];
   const finished = log?.finished ?? false;
   const elapsed = Math.max(0, nowSec - gate.created_at);
-  const summary = log ? consistentSummary(log.text, log.finished && log.exit_code !== null ? log.exit_code === 0 : null) : null;
+  const text = log?.text;
+  const logFinished = log?.finished;
+  const logExitCode = log?.exit_code;
+  const summary = useMemo(
+    () => (text !== undefined
+      ? consistentSummary(text, Boolean(logFinished) && logExitCode !== null && logExitCode !== undefined ? logExitCode === 0 : null)
+      : null),
+    [text, logFinished, logExitCode],
+  );
   // Keep the newest output in view unless the user scrolled up to read.
   const outputRef = useRef<HTMLPreElement>(null);
   const [following, setFollowing] = useState(true);
-  const text = log?.text;
   useEffect(() => {
     setFollowing(true);
   }, [gate.log_key]);
@@ -283,9 +290,9 @@ export function LiveGateView({ gate, locale, nowSec, log, failed, fillHeight = f
   );
 }
 
-function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof receiptHistory<GateReceipt>>[number] & { locale: Locale }) {
+const ReceiptRow = memo(function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof receiptHistory<GateReceipt>>[number] & { locale: Locale }) {
   const t = copy[locale];
-  const summary = consistentSummary(receipt.output_tail ?? '', flag);
+  const summary = useMemo(() => consistentSummary(receipt.output_tail ?? '', flag), [receipt.output_tail, flag]);
   return (
     <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={flag}
       data-gate-environment-error={receipt.environment_error ? 'true' : undefined}>
@@ -304,7 +311,7 @@ function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof 
       ) : null}
     </li>
   );
-}
+});
 
 /** Gate commands of one task or milestone: the one running now, then the recorded receipts, newest first. */
 export function GateActivity({ runId, run = null, scope, targetId, events, receipts, active, locale, nowSec, loadLog }: {
@@ -322,23 +329,29 @@ export function GateActivity({ runId, run = null, scope, targetId, events, recei
 }) {
   const t = copy[locale];
   const ended = runEnded(run);
-  const live = active && !ended ? runningGate(events, receipts, scope, targetId) : null;
+  const live = useMemo(
+    () => (active && !ended ? runningGate(events, receipts, scope, targetId) : null),
+    [active, ended, events, receipts, scope, targetId],
+  );
   const liveClockActive = nowSec === undefined && live !== null && run?.status !== 'PAUSED' && run?.status !== 'WAITING_HUMAN';
   const localNowSec = useLiveClock(liveClockActive);
-  const own = (receipts ?? []).filter((r) => r.scope === scope && r.target_id === targetId)
-    .sort((a, b) => b.event_id - a.event_id);
+  const history = useMemo(() => {
+    const own = (receipts ?? []).filter((r) => r.scope === scope && r.target_id === targetId)
+      .sort((a, b) => b.event_id - a.event_id);
+    return receiptHistory(own, locale);
+  }, [receipts, scope, targetId, locale]);
   return (
     <section className="context-drawer__section gate-activity" data-field="gate-activity">
       <h3>{t.title}</h3>
       {live ? (
         <LiveGate runId={runId} gate={live} locale={locale} nowSec={gateNowSec(run, events, nowSec ?? (liveClockActive ? localNowSec : undefined))} loadLog={loadLog} />
       ) : null}
-      {own.length > 0 ? (
+      {history.length > 0 ? (
         <ul className="gate-activity__receipts">
-          {receiptHistory(own, locale).map(row => <ReceiptRow key={row.receipt.event_id} {...row} locale={locale} />)}
+          {history.map(row => <ReceiptRow key={row.receipt.event_id} {...row} locale={locale} />)}
         </ul>
       ) : null}
-      {!live && own.length === 0 ? (
+      {!live && history.length === 0 ? (
         <p className="context-drawer__hint">{ended ? MESSAGES[locale].guided.relay.handoff.noReceipts : t.none}</p>
       ) : null}
     </section>

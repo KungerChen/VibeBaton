@@ -816,3 +816,62 @@ class TestAnthropicMessagesProvider(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("x-api-key", seen_headers)
         self.assertNotIn("anthropic-workspace-id", seen_headers)
 
+    async def test_run_http_provider_attaches_opencode_go_session_header_only_for_go_urls(self) -> None:
+        from vibebaton import opencode_api
+
+        provider = opencode_api.OPENCODE_HTTP_PROVIDER
+
+        class _FakeHTTPResponse:
+            status = 200
+            headers = Message()
+
+            def __init__(self, target_url: str) -> None:
+                self._url = target_url
+
+            def geturl(self) -> str:
+                return self._url
+
+            def read(self, _n: int = -1) -> bytes:
+                return json.dumps({
+                    "choices": [{"message": {"content": "OpenCode ok"}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+                }).encode("utf-8")
+
+            def __enter__(self) -> _FakeHTTPResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        for base_url, expect_session in (
+            ("https://opencode.ai/inference/go/openai/v1", True),
+            ("https://opencode.ai/inference/openai/v1", False),
+        ):
+            seen_headers: dict[str, str] = {}
+
+            def fake_urlopen(request: Request, timeout: float = 0) -> _FakeHTTPResponse:
+                seen_headers.update({k.lower(): v for k, v in request.header_items()})
+                return _FakeHTTPResponse(request.full_url)
+
+            with patch.dict(os.environ, {"OPENCODE_API_KEY": _SECRET}), patch.object(
+                opencode_api,
+                "resolve_opencode_target",
+                return_value=("chat-completions", base_url),
+            ), patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                res = await run_http_provider(
+                    provider,
+                    prompt="Hi",
+                    model="deepseek-v4.1-flash",
+                    effort="medium",
+                    output_file=None,
+                    cwd=self.folder,
+                    credentials_path=self.credentials_path,
+                )
+
+            self.assertEqual(res.status, "ok")
+            if expect_session:
+                self.assertTrue(seen_headers.get("x-opencode-session"))
+            else:
+                self.assertNotIn("x-opencode-session", seen_headers)
+
+
