@@ -92,6 +92,26 @@ class MeterTests(unittest.TestCase):
         self.store.log_event(run, "role_invoked", payload={"artifact_key": "plan"})
         self.store.log_event(run, "role_completed", payload=result)
 
+    def test_history_omits_voided_rework_but_keeps_its_charges(self):
+        from tests.test_unattended_limits import writer
+
+        run = self.launch("parent")
+        for i in range(4):
+            call = json.loads(writer(i, "milestone_repair", target_id=f"M{i}")["payload_json"])
+            self.store.log_event(run, "role_invoked", payload=call)
+            self.store.log_event(run, "role_completed", payload=dict(
+                call, status="ok" if i else "rate_limited", duration_sec=60, cost_usd=1))
+            if not i:
+                self.store.log_event(run, "milestone_fix_round_voided", payload=dict(round=1, call_id=call["call_id"]))
+        self.store.pause_run(run)
+        child = self.launch("child", run)
+        self.assertEqual(self.state(child)["usage"]["reworks"], 3)
+        self.store.update_run_status(child, RunStatus.COMPLETED)
+        snapshot = self.store.unattended_snapshot(self.launch("next"))
+        self.assertEqual(snapshot.warning, PhaseLimits(5, 5, 5, 4))
+        self.assertEqual(snapshot.limits, PhaseLimits(8, 8, 8, 6))
+        self.assertEqual(snapshot.history_coverage, (4, 4))
+
     def test_history_and_two_revisions(self):
         old = self.launch("old", enabled=False)
         self.call(old, duration_sec=60, cost_usd=1)

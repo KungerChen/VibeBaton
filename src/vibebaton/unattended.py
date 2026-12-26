@@ -136,7 +136,8 @@ def project_history(conn: sqlite3.Connection, repo: Path, exclude: str = "") -> 
         events = [dict(row) for row in conn.execute(
             "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind IN "
             "('run_created','failure_retried','role_invoked','role_completed','panel_member_completed',"
-            "'panel_synthesized','repair_round_voided','repair_heal_voided','unattended_abnormal') ORDER BY id", (rid,)
+            "'panel_synthesized','repair_round_voided','repair_heal_voided','milestone_fix_round_voided',"
+            "'unattended_abnormal') ORDER BY id", (rid,)
         )]
         abnormal = next((json.loads(e["payload_json"])["abnormal"] for e in reversed(events)
                          if e["kind"] == "unattended_abnormal"), False)
