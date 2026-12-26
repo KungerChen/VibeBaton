@@ -1,3 +1,4 @@
+import { eventPayload } from '../../i18n/liveEvents';
 import { receiptHistory, receiptDetail, closesGate } from './gateReceipt';
 import { useEffect, useRef, useState } from 'react';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
@@ -62,23 +63,11 @@ export interface RunningGateItem extends GateStart {
   target_id: string;
 }
 
-function payloadOf(event: Record<string, unknown>): Record<string, unknown> {
-  const raw = event.payload ?? event.payload_json;
-  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) return raw as Record<string, unknown>;
-  if (typeof raw !== 'string') return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-  } catch {
-    return {};
-  }
-}
-
 function gateStarts(events: readonly Record<string, unknown>[]) {
   const latestByTarget = new Map<string, RunningGateItem>();
   for (const event of events) {
     if (event.kind !== 'gate_started') continue;
-    const p = payloadOf(event);
+    const p = eventPayload(event);
     const scope = p.scope;
     const targetId = p.target_id;
     if ((scope !== 'task' && scope !== 'milestone' && scope !== 'final') || typeof targetId !== 'string') continue;

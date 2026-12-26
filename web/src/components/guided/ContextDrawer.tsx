@@ -9,7 +9,7 @@ import { computeLiveSeconds, formatDurationSec, isRunStatusActive, useLiveClock 
 import { mapRunStatusToExecutionState, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
 import { formatBlockedScope } from '../../i18n/blockedScope';
-import { translateTier } from '../../i18n/liveEvents';
+import { eventPayload, translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { taskDomain } from '../../engine/taskDomain';
@@ -258,18 +258,6 @@ function hasRunReportClient(client: RunOverviewClient | undefined): client is Ru
     && typeof client.getPricing === 'function'
     && typeof client.syncPricing === 'function'
     && typeof client.saveCustomPricing === 'function';
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
-
-function eventPayload(event: Record<string, unknown>): Record<string, unknown> {
-  const raw = event.payload ?? event.payload_json;
-  if (typeof raw !== 'string') return asRecord(raw);
-  try { return asRecord(JSON.parse(raw)); } catch { return {}; }
 }
 
 /** The status endpoint supplies the full run event history in order. */

@@ -8,7 +8,7 @@ import {
   ApiError, type GateLiveLog, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
 } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
-import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
+import { eventPayload, formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
@@ -130,14 +130,6 @@ function text(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
 
-function payloadOf(event: Record<string, unknown>): Record<string, unknown> | null {
-  let payload = event.payload ?? event.payload_json;
-  if (typeof payload === 'string') {
-    try { payload = JSON.parse(payload); } catch { return null; }
-  }
-  return typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
-}
-
 export interface ModelCall {
   eventId: number;
   /** Names the saved prompt and output; null when the call recorded none. */
@@ -155,7 +147,7 @@ export function modelCalls(events: readonly Record<string, unknown>[]): ModelCal
     if (event.kind !== 'role_invoked' || typeof event.id !== 'number') return [];
     const actor = text(event.actor);
     const colon = actor.indexOf(':');
-    const key = payloadOf(event)?.artifact_key;
+    const key = eventPayload(event).artifact_key;
     return [{
       eventId: event.id,
       artifactKey: typeof key === 'string' && key ? key : null,

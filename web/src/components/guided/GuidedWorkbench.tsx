@@ -328,17 +328,11 @@ function buildTaskDecisionContext(snapshot: LiveRunSnapshot, taskId: string): Gu
 
 /** The latest `waiting_human` attention event after the last human decision. */
 function latestWaitingEvent(snapshot: LiveRunSnapshot): Record<string, unknown> | undefined {
-  let lastDecisionIdx = -1;
   for (let i = snapshot.events.length - 1; i >= 0; i -= 1) {
-    if (snapshot.events[i]?.kind === 'human_decision') {
-      lastDecisionIdx = i;
-      break;
-    }
+    const row = snapshot.events[i];
+    if (row.kind === 'human_decision') break;
+    if (row.kind === 'human_attention_required' && eventPayload(row)?.category === 'waiting_human') return row;
   }
-  return snapshot.events
-    .slice(lastDecisionIdx + 1)
-    .reverse()
-    .find((row) => row.kind === 'human_attention_required' && eventPayload(row)?.category === 'waiting_human');
 }
 
 function preferredDecision(snapshot: RunSnapshot, exemptIds?: readonly string[]): OpenDecision | undefined {
@@ -2042,34 +2036,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     }
   }
 
-  async function archiveShownRun() {
-    if (!shownRunId || archiveInFlight.current || typeof runClient.archiveRun !== 'function') return;
+  async function setArchived(archived: boolean) {
+    const method = archived ? 'archiveRun' : 'unarchiveRun';
+    if (!shownRunId || archiveInFlight.current || typeof runClient[method] !== 'function') return;
     archiveInFlight.current = true;
     setArchiveBusy(true);
     try {
-      await runClient.archiveRun(shownRunId);
+      await runClient[method](shownRunId);
       if (!mounted.current) return;
       refreshShownRun(shownRunId);
       onRunArchivedChange?.();
-      onToast?.(copy.inbox.archivedToast, 'ok');
-    } catch (failure) {
-      if (mounted.current) onToast?.(localizeGuidedError(failure, locale), 'err');
-    } finally {
-      archiveInFlight.current = false;
-      if (mounted.current) setArchiveBusy(false);
-    }
-  }
-
-  async function unarchiveShownRun() {
-    if (!shownRunId || archiveInFlight.current || typeof runClient.unarchiveRun !== 'function') return;
-    archiveInFlight.current = true;
-    setArchiveBusy(true);
-    try {
-      await runClient.unarchiveRun(shownRunId);
-      if (!mounted.current) return;
-      refreshShownRun(shownRunId);
-      onRunArchivedChange?.();
-      onToast?.(copy.inbox.unarchivedToast, 'ok');
+      onToast?.(archived ? copy.inbox.archivedToast : copy.inbox.unarchivedToast, 'ok');
     } catch (failure) {
       if (mounted.current) onToast?.(localizeGuidedError(failure, locale), 'err');
     } finally {
@@ -2293,7 +2270,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
       {typeof runClient.unarchiveRun === 'function' ? (
         <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
-          disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>{copy.inbox.unarchive}</button>
+          disabled={archiveBusy} onClick={() => void setArchived(false)}>{copy.inbox.unarchive}</button>
       ) : null}
     </div>
   ) : null;
@@ -2474,7 +2451,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           {canArchive && shownRunId && (shownStep === 'live' || shownStep === 'signoff') ? (
             <button type="button" className="guided-workbench__button" data-archive-run={shownRunId}
               disabled={archiveBusy || controlsBusy || stopBusy || childBusy}
-              onClick={() => void archiveShownRun()}>
+              onClick={() => void setArchived(true)}>
               {copy.inbox.archive}
             </button>
           ) : null}

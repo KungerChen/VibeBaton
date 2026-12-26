@@ -1,3 +1,4 @@
+import { eventPayload } from '../../i18n/liveEvents';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { RunSnapshot } from '../../api/client';
 import type { PostRunHandoffRequest, RetryModelOption, RunHandoffInfo, RunHandoffResponse } from '../../api/diagnosis';
@@ -45,15 +46,6 @@ export interface RepairFailureSummary {
 
 const ISSUE_ID = /^[A-Za-z][\w.-]{0,31}$/;
 const REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/;
-
-function eventPayload(event: Record<string, unknown>): Record<string, unknown> {
-  const raw = event.payload ?? event.payload_json;
-  let value: unknown = raw;
-  if (typeof raw === 'string') {
-    try { value = JSON.parse(raw); } catch { return {}; }
-  }
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
 
 function issueIds(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && ISSUE_ID.test(id)) : [];

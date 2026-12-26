@@ -347,6 +347,10 @@ export function translateTier(tier: string, locale: Locale): string {
   return entry ? entry[locale] : tier;
 }
 
+export function eventPayload(event: Record<string, unknown>): Record<string, unknown> {
+  return readEventPayload(event.payload ?? event.payload_json);
+}
+
 function readEventPayload(payload: unknown): Record<string, unknown> {
   let data = payload;
   if (typeof data === 'string') {
