@@ -289,6 +289,47 @@ describe('Phase 31 workbench', () => {
     unsubscribe();
   });
 
+  test.each(['queued', 'failed'])('offers a %s draft for manual recovery after a mobile resize', async (state) => {
+    const { api, container, resize } = await mountApp();
+    const input = () => propsOf(collectElements(container, el => el.className === 'guided-brainstorm__input')[0]);
+    const restore = MESSAGES.en.guided.m3.session.restoreDraft;
+    const value = 'Unsent blueprint details';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => { (input().onChange as (event: unknown) => void)({ target: { value } }); });
+      if (state === 'failed') {
+        api.saveGuidedSession.mockRejectedValueOnce(new Error('offline'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      await resize(390);
+    } finally { vi.useRealTimers(); }
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await resize(1280);
+    expect(input().value).toBe('');
+    expect((await api.getGuidedSession()).brainstorm.guided_input).toBeUndefined();
+    await click(container, restore);
+    expect(input().value).toBe(value);
+    expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(value);
+    expect(container.textContent).not.toContain(restore);
+  });
+
+  test('recovering a pasted RFC respects a newer manual clear in the chat box', async () => {
+    const { api, container, resize } = await mountApp();
+    const edit = (name: string, value: string) => act(async () => {
+      const control = collectElements(container, el => el.className.split(' ').includes(name))[0];
+      (propsOf(control).onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } });
+    });
+    await api.saveGuidedSession({ brainstorm: { guided_input: 'Saved text' } });
+    await edit('guided-brainstorm__input', 'Unsent text');
+    await edit('rfc-step__markdown', '# Unsent RFC');
+    await resize(390);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await resize(1280);
+    await edit('guided-brainstorm__input', '');
+    await click(container, MESSAGES.en.guided.m3.session.restoreDraft);
+    expect((await api.getGuidedSession()).brainstorm).toMatchObject({ guided_input: '', guided_pasted_rfc: '# Unsent RFC' });
+  });
+
   test('a custom scene PUT completed in mobile view reaches the next desktop launch', async () => {
     const { api, container, resize } = await mountApp();
     const copy = MESSAGES.en.guided.m3.launch;

@@ -762,6 +762,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   onResetSubscriptionOnly?: () => void;
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
+  draftRecovery?: Map<string, BlueprintDraft>;
   route?: Exclude<Route, { view: 'settings' }> | null;
   /** The address still has a one-shot landing, including on another surface. */
   landingPending?: boolean;
@@ -950,7 +951,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
     if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
-    if (!pending) { rawSaveSession(patch); return; }
+    if (!pending) {
+      rawSaveSession(patch);
+      // A newer edit, including an explicit clear, supersedes only that part of the recovery draft.
+      const kept = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
+      if (kept && patch.brainstorm) {
+        for (const field of Object.keys(kept) as (keyof BlueprintDraft)[]) {
+          if (typeof patch.brainstorm[field] === 'string') delete kept[field];
+        }
+      }
+      return;
+    }
     // Freeze the confirmed choices in the existing idempotent launch record before dispatch.
     rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
       ...pending, ...launchApproval.current, locale,
@@ -960,7 +971,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       } : {}),
     }) } });
     launchApproval.current = undefined;
-  }, [rawSaveSession, acceptedCrossReview, locale, review]);
+  }, [rawSaveSession, acceptedCrossReview, locale, review, loadedWorkspace, draftRecovery]);
   const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
   useEffect(() => {
     if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
@@ -3016,7 +3027,8 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
     skipped,
     onSkip: fingerprints => setSkipped(previous => new Set([...previous, ...fingerprints])),
   };
-  const [draftRecovery] = useState(() => new Map<string, BlueprintDraft>());
+  const draftRecovery = useMemo(() => props.draftRecovery ?? new Map<string, BlueprintDraft>(),
+    [props.client, props.apiMode, props.draftRecovery]);
   useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
   // A new workspace starts with its own session, readiness and run selection.
   return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}

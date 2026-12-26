@@ -19,7 +19,7 @@ import type { SettingsEntry } from './components/settings/settingsEntry';
 import type { SettingsCentreProps } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
-import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
+import type { BlueprintDraft, GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
 import { isPaletteBlocked, paletteShortcutAction } from './components/palette/shortcut';
 import { buildPaletteCommands } from './components/palette/registry';
@@ -105,6 +105,8 @@ function AppContent() {
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
+  // Resizing unmounts the desktop workbench. Keep its pending drafts only within this login.
+  const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
   const isMobileViewport = useMobileViewport();
   const { route, navigate } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
@@ -901,6 +903,7 @@ function AppContent() {
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
+            draftRecovery={draftRecovery}
             reviewSeparation={reviewSeparation} setReviewSeparation={setReviewSeparation}
             subscriptionOnly={subscriptionOnly}
             onResetSubscriptionOnly={() => setSubscriptionOnly(undefined)}
