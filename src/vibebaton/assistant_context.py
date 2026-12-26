@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from .assistant import estimate_tokens
-from .assistant_transport import ChatMessage, ToolCall
+from .assistant_transport import ChatMessage, ToolCall, TransportError
 
 DividerKind = Literal["cleared", "compacted", "fallback"]
 
@@ -130,6 +130,7 @@ def compact_early_turns(
     summarize: Callable[[str], str],
     *,
     locale: str = "en",
+    allow_fallback: bool = True,
 ) -> ContextPlan:
     """Clear tool results, then summarize the earliest turns if still over budget.
 
@@ -144,6 +145,9 @@ def compact_early_turns(
     cleared = cleared_plan.messages_to_send
     if estimate_messages_tokens(cleared) <= budget:
         return cleared_plan
+
+    def fallback() -> ContextPlan:
+        return _fallback(originals, cleared, budget, locale) if allow_fallback else cleared_plan
 
     system_indices = [index for index, message in enumerate(cleared) if message.role == "system"]
     system_messages = [cleared[index] for index in system_indices]
@@ -160,16 +164,20 @@ def compact_early_turns(
     recent_messages = [message for _, message in recent]
     summary_budget = conversation_budget - estimate_messages_tokens(recent_messages)
     if not early or summary_budget <= 0:
-        return _fallback(originals, cleared, budget, locale)
+        return fallback()
 
     prompt = _summary_prompt([originals[index] for index, _ in early], summary_budget * 2)
     try:
         summary = summarize(prompt)
+    except TransportError as error:
+        if error.retry_after_sec is not None:
+            raise
+        return fallback()
     except Exception:
-        return _fallback(originals, cleared, budget, locale)
+        return fallback()
     summary = summary.strip() if isinstance(summary, str) else ""
     if not summary or estimate_tokens(summary) > summary_budget:
-        return _fallback(originals, cleared, budget, locale)
+        return fallback()
 
     labeled_summary = _COMPACTED_PREFIX[_locale_key(locale)] + summary
     if estimate_tokens(labeled_summary) <= summary_budget:

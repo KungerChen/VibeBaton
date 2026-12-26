@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_ADAPTER,
     DESKPILOT_CASE,
@@ -60,7 +61,9 @@ class DeskPilotNegativeDeferralTests(unittest.IsolatedAsyncioTestCase):
         plan_path = baton / "plan.json"
         plan_path.write_text(json.dumps((plan or deskpilot_plan()).to_dict()), encoding="utf-8")
         policy = resolve_launch_policy("overnight", "smart_guard", ())
-        return self.engine.create_run(baton / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        # These malformed deferrals target the original scope review envelope.
+        run_id = self.engine.create_run(baton / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        return fx.legacy_sample(self.store, run_id)
 
     def events(self, run_id: str, kind: str) -> list[dict[str, Any]]:
         return events_of_kind(self.store, run_id, kind)

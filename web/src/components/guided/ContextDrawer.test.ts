@@ -1,5 +1,4 @@
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
@@ -9,19 +8,15 @@ import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import type { PlanLintReport } from '../../engine/planLint';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
+import { elements, mount, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
-  ContextDrawer, DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
+  ContextDrawer, DrawerDetails, DrawerPanel, drawerDetailsKey, NodeHandoffs, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
   RunOverviewPanel, shortRunId, ShortRunId, writeDrawerDetails,
   type DrawerOwner, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import { drawerOwner } from './GuidedWorkbench';
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));
@@ -32,10 +27,8 @@ function memoryStorage(initial: Record<string, string> = {}) {
   };
 }
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -63,6 +56,33 @@ describe('drawer owner', () => {
     expect(shown).not.toContain('hidden');
     expect(hidden).toContain('hidden=""');
     expect(hidden).toContain('Task body');
+  });
+});
+
+describe('drawer frame', () => {
+  test('is a docked InspectorPanel that keeps its label and owner, with a header naming the kind of content', () => {
+    for (const locale of ['en', 'zh'] as const) {
+      const { guided, palette } = MESSAGES[locale];
+      const titles: Record<DrawerOwner, string> = {
+        overview: guided.relay.overview.title, task: guided.nodeDetail.title, decision: palette.groups.inbox,
+        node: guided.relay.drawerAria, handoff: guided.relay.drawerAria,
+      };
+      for (const owner of Object.keys(titles) as DrawerOwner[]) {
+        const html = renderToStaticMarkup(createElement(ContextDrawer, { locale, owner }, 'Drawer body'));
+        expect(html).toMatch(new RegExp(`^<aside class="inspector-panel"[^>]* aria-label="${guided.relay.drawerAria}">`));
+        expect(html).toContain(`data-owner="${owner}"`);
+        expect(html).toMatch(new RegExp(`<h2 class="inspector-panel__title"[^>]*>${titles[owner]}</h2>`));
+        expect(html).not.toContain('<dialog');
+        expect(html).not.toContain('sheet__close');
+      }
+    }
+  });
+
+  test('the run overview does not repeat the title of the frame', () => {
+    const snap = { run: { id: 'r1', status: 'RUNNING' }, milestones: [], tasks: [], events: [], quotas: [] } as LiveRunSnapshot;
+    const html = renderToStaticMarkup(createElement(ContextDrawer, { locale: 'en', owner: 'overview' },
+      createElement(RunOverviewPanel, { snapshot: snap, view: buildLiveRunGraph(snap, 'en'), locale: 'en' })));
+    expect(html.split(`>${MESSAGES.en.guided.relay.overview.title}<`)).toHaveLength(2);
   });
 });
 
@@ -106,13 +126,10 @@ describe('remembered technical details', () => {
     expect(() => writeDrawerDetails(broken, 'task', true)).not.toThrow();
   });
 
-  async function mountDetails(panel: DrawerOwner) {
+  async function mountDetails(panel: DrawerOwner, storage: ReturnType<typeof memoryStorage>) {
     let view: ReactNode;
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() { view = DrawerDetails({ panel, locale: 'en', children: 'Model: sonnet' }); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mount(createElement(Probe), { setup: ({ win }) => { Object.assign(win, { localStorage: storage }); } });
     const toggle = () => {
       const button = elements(view).find((node) => node.type === 'button');
       assert(button);
@@ -123,19 +140,18 @@ describe('remembered technical details', () => {
 
   test('only the user\'s own click is stored, and the next panel of that type opens expanded', async () => {
     const storage = memoryStorage();
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage:storage });
-    const first = await mountDetails('task');
+    const first = await mountDetails('task', storage);
     expect(first.toggle().props['aria-expanded']).toBe(false);
     expect(storage.setItem).not.toHaveBeenCalled();
     await first.click();
     expect(first.toggle().props['aria-expanded']).toBe(true);
     expect(storage.setItem).toHaveBeenCalledWith('vibebaton.drawerDetails.task', 'open');
-    act(() => root!.unmount());
+    unmountAll();
 
-    const again = await mountDetails('task');
+    const again = await mountDetails('task', storage);
     expect(again.toggle().props['aria-expanded']).toBe(true);
-    act(() => root!.unmount());
-    const other = await mountDetails('handoff');
+    unmountAll();
+    const other = await mountDetails('handoff', storage);
     expect(other.toggle().props['aria-expanded']).toBe(false);
     expect(storage.setItem).toHaveBeenCalledOnce();
 
@@ -157,6 +173,17 @@ describe('remembered technical details', () => {
     expect(open).not.toContain('hidden=""');
     expect(open).toContain(MESSAGES.zh.guided.relay.details);
   });
+});
+
+test('a node lists its handoffs as buttons, so a line can be opened without the pointer', () => {
+  const onSelect = vi.fn();
+  const edges = [{ id: 'e1', source: 'p', target: 't' }, { id: 'e2', source: 't', target: 'm' }, { id: 'e3', source: 'p', target: 'm' }];
+  const props = { edges, labelOf: (id: string) => `Step ${id}`, locale: 'en' as const, onSelect };
+  const rows = elements(NodeHandoffs({ ...props, nodeId: 't' })).filter((node) => node.type === 'button');
+  expect(rows.map((row) => renderToStaticMarkup(row).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())).toEqual(['From Step p', 'To Step m']);
+  (rows[1].props.onClick as () => void)();
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith('e2');
+  expect(NodeHandoffs({ ...props, nodeId: 'alone' })).toBeNull();
 });
 
 describe('node and overview panels', () => {
@@ -233,6 +260,18 @@ describe('node and overview panels', () => {
     expect(unbilledHtml).not.toContain('$0.00');
   });
 
+  test('the cost line joins the amount and how many calls reported it, and leaves out what is missing', () => {
+    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
+    const line = (billing?: object) => {
+      const shown = { ...snapshot, telemetry: billing && { elapsed_sec: 1, stages: [], models: [], billing } } as LiveRunSnapshot;
+      const html = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: shown, view, locale: 'zh' }));
+      return /<p data-field="cost">([^<]*)<\/p>/.exec(html)?.[1];
+    };
+    expect(line({ total_cost_usd: 1234.5, total_calls: 12, reported_calls: 9 })).toBe('总费用 $1,234.50 · 12 次调用中 9 次上报了用量');
+    expect(line({ total_cost_usd: null, total_calls: 2, reported_calls: 0 })).toBe('总费用 未上报 · 2 次调用中 0 次上报了用量');
+    expect(line()).toBe('总费用 未上报');
+  });
+
   test('the overview says how the run is doing, how many tasks are done and who works now', () => {
     vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage:memoryStorage() });
     const copy = MESSAGES.en.guided.relay.overview;
@@ -240,7 +279,8 @@ describe('node and overview panels', () => {
     expect(html).toContain(copy.statuses.RUNNING);
     expect(html).toContain(copy.tasksDone(1, 2));
     expect(html).toContain(copy.holder(node('live-task-T2').label));
-    expect(html).toContain('r1');
+    // The header names the run; the overview does not repeat its ID.
+    expect(html).not.toContain('r1');
 
     const idle = { ...snapshot, run: { id: 'r1', status: 'PAUSED' }, tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }],
       milestones: [{ id: 'M1', status: 'PASSED' }] };
@@ -300,16 +340,12 @@ describe('run controls and run decisions name their run', () => {
   async function probe<P>(component: (props: P) => ReactNode, props: P) {
     let view: ReactNode;
     let current = props;
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() { view = component(current); return null; }
+    const mounted = await mount(createElement(Probe));
     async function render(next: P) {
       current = next;
-      await act(async () => { root!.render(createElement(Probe)); });
+      await mounted.render(createElement(Probe));
     }
-    await render(props);
     const button = (text: string) => elements(view).find((node) => node.type === 'button' && node.props.children === text);
     return {
       render,
@@ -328,6 +364,20 @@ describe('run controls and run decisions name their run', () => {
     };
   }
 
+  test.each([[null, 12, false], [10, null, true], [undefined, 12, true]] as const)(
+    'the selected run and history agree on archive state (snapshot %s, history %s)', (archived_at, previous, archived) => {
+      const shown = { ...base, run: { id: RUN, status: 'PAUSED', archived_at } };
+      const row = { id: RUN, status: 'PAUSED', mode: 'interactive', created_at: 1, updated_at: 12, finished_at: null,
+        elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, archived_at: previous };
+      const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
+        snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
+        controls: { busy: false, synced: true, changeRun: vi.fn() }, history: { runs: [row], onSelect: vi.fn() },
+      }));
+      expect(html.includes(MESSAGES.en.guided.inbox.archived + '</option>')).toBe(archived);
+      expect(html.includes(copy.overview.resumeRun)).toBe(!archived);
+    },
+  );
+
   test('the short ID is the last six characters of the run ID', () => {
     expect(shortRunId(RUN)).toBe('ff00aa');
     expect(shortRunId('r1')).toBe('r1');
@@ -336,9 +386,9 @@ describe('run controls and run decisions name their run', () => {
   });
 
   test.each([
-    ['RUNNING', 'pause', copy.overview.pauseRun('ff00aa')],
-    ['PAUSED', 'resume', copy.overview.resumeRun('ff00aa')],
-  ] as const)('a %s run offers %s, names the run and sends the run it names', async (status, action, label) => {
+    ['RUNNING', 'pause', copy.overview.pauseRun],
+    ['PAUSED', 'resume', copy.overview.resumeRun],
+  ] as const)('a %s run offers %s and sends the shown run', async (status, action, label) => {
     const changeRun = vi.fn();
     const shown = { ...base, run: { id: RUN, status } };
     const panel = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
@@ -348,14 +398,13 @@ describe('run controls and run decisions name their run', () => {
     expect(control.props.disabled).toBe(false);
     (control.props.onClick as () => void)();
     expect(changeRun).toHaveBeenCalledWith(RUN, action);
-    expect(label).toContain(shortRunId(RUN));
-    act(() => root!.unmount());
+    unmountAll();
 
     for (const controls of [{ busy: true, synced: true }, { busy: false, synced: false }]) {
       const blocked = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
         controls: { ...controls, changeRun } });
       expect(blocked.button(label)?.props.disabled).toBe(true);
-      act(() => root!.unmount());
+      unmountAll();
     }
   });
 
@@ -364,11 +413,11 @@ describe('run controls and run decisions name their run', () => {
       const shown = { ...base, run: { id: RUN, status } };
       const html = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'),
         locale: 'en', controls: { busy: false, synced: true, changeRun: vi.fn() } }));
-      expect(html, status).not.toContain(copy.overview.pauseRun('ff00aa'));
-      expect(html, status).not.toContain(copy.overview.resumeRun('ff00aa'));
+      expect(html, status).not.toContain(copy.overview.pauseRun);
+      expect(html, status).not.toContain(copy.overview.resumeRun);
     }
     const bare = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: base, view: buildLiveRunGraph(base, 'en'), locale: 'en' }));
-    expect(bare).not.toContain(copy.overview.pauseRun('ff00aa'));
+    expect(bare).not.toContain(copy.overview.pauseRun);
   });
 
   test('approve and reject send the run named on them with the note; the note clears only after a success', async () => {
@@ -378,17 +427,17 @@ describe('run controls and run decisions name their run', () => {
       busy: false, onDecide });
     const field = () => { const node = panel.field(); assert(node); return node; };
     await act(async () => { (field().props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep tests' } }); });
-    const reject = panel.button(copy.rejectRun('ff00aa'));
+    const reject = panel.button(copy.rejectRun);
     assert(reject);
     await act(async () => { await (reject.props.onClick as () => Promise<void>)(); });
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', 'Keep tests');
     expect(field().props.value).toBe('Keep tests');
-    const approve = panel.button(copy.approveRun('ff00aa'));
+    const approve = panel.button(copy.approveRun);
     assert(approve);
     await act(async () => { await (approve.props.onClick as () => Promise<void>)(); });
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', 'Keep tests');
     expect(field().props.value).toBe('');
-    act(() => root!.unmount());
+    unmountAll();
 
     const busy = await probe(RunDecisionPanel, { runId: RUN, question: '', milestoneId: 'M1', locale: 'en', busy: true, onDecide });
     expect(busy.buttons().length).toBe(2);
@@ -494,7 +543,7 @@ describe('run controls and run decisions name their run', () => {
       onExportCase: vi.fn(), client: { updateRunApprovalPolicy, resolveRun },
     };
     const panel = await probe(RunOverviewPanel, props);
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
 
     await panel.click(approvalCopy.changeForRun);
     expect(panel.button(approvalCopy.save)?.props['data-primary']).toBeUndefined();
@@ -510,7 +559,7 @@ describe('run controls and run decisions name their run', () => {
     expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
     await panel.render({ ...props, snapshot: { ...shown, run: { id: RUN, status: 'PAUSED' } } });
     expect(panel.button(applyLabel)).toBeUndefined();
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
     await panel.render({ ...props, primaryAction: false });
     expect(panel.html()).not.toContain('data-primary="true"');
     await panel.render(props);
@@ -525,7 +574,7 @@ describe('run controls and run decisions name their run', () => {
       idempotency_key: expect.any(String), source: 'policy_apply',
     });
     expect(panel.button(applyLabel)).toBeUndefined();
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
   });
 
   test('open scope deferrals count until resolved and render with neutral tabular numerals', async () => {
@@ -609,7 +658,7 @@ describe('run controls and run decisions name their run', () => {
         snapshot, view: buildLiveRunGraph(snapshot, locale), locale, primaryAction: true, onExportCase: vi.fn(),
       }));
       expect(html.match(/<button\b/g)).toHaveLength(2);
-      expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+      expect(html).not.toContain('data-primary="true"');
       return html;
     }
 
@@ -710,10 +759,40 @@ describe('run controls and run decisions name their run', () => {
       });
     });
     const options = { decision_id: 'd1', expected_policy_version: 1, idempotency_key: expect.any(String) };
-    await panel.click(copy.rejectRun('ff00aa'));
+    await panel.click(copy.rejectRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', '', options);
-    await panel.click(copy.approveRun('ff00aa'));
+    await panel.click(copy.approveRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', { ...options, auto_approve_same_kind: true });
+  });
+
+  test.each([
+    ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
+    ['zh', '阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行'],
+  ] as const)('the run decision card says how much work its own decision holds up (%s)', (locale, sentence) => {
+    const card = (extra: Partial<RunDecisionPanelProps>) => renderToStaticMarkup(createElement(RunDecisionPanel, {
+      runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale, busy: false,
+      decisionKind: 'milestone_amendment', decisionId: 'd1', approvalPolicy: POLICY, onDecide: vi.fn(async () => true), ...extra,
+    }));
+    const decisionBlocking = {
+      d1: { in_milestone: 3, later_milestones: 2, later_tasks: 7 },
+      d2: { in_milestone: 9, later_milestones: 9, later_tasks: 9 },
+      idle: { in_milestone: 0, later_milestones: 0, later_tasks: 0 },
+    };
+    const html = card({ decisionBlocking });
+    expect(html).toContain(`<p class="run-decision__blocked" data-field="blocked">${sentence}</p>`);
+    expect(html.match(/data-field="blocked"/g)).toHaveLength(1);
+    // The sentence sits between the question and the note field, and the card still offers its two answers.
+    expect(html.indexOf('Change the plan?')).toBeLessThan(html.indexOf('data-field="blocked"'));
+    expect(html.indexOf('data-field="blocked"')).toBeLessThan(html.indexOf('<textarea'));
+    expect(html).toContain(MESSAGES[locale].guided.relay.approveRun);
+
+    // Nothing for all zeros, for a decision the snapshot does not count, and for a snapshot without the field.
+    for (const extra of [{ decisionBlocking, decisionId: 'idle' }, { decisionBlocking, decisionId: 'other' },
+      { decisionBlocking, decisionId: 'constructor' }, { decisionBlocking, decisionId: null }, {}]) {
+      const none = card(extra);
+      expect(none).not.toContain('data-field="blocked"');
+      expect(none).toContain(MESSAGES[locale].guided.relay.approveRun);
+    }
   });
 
   test.each(['merge_conflict', 'general', null] as const)('%s has no same-kind opt-in', (decisionKind) => {
@@ -753,7 +832,7 @@ describe('run controls and run decisions name their run', () => {
     await panel.click(approvalCopy.save);
 
     expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    expect(panel.button(copy.approveRun)).toBeUndefined();
     const applyLabel = approvalCopy.applyPolicyAndContinue(1);
     expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
     expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
@@ -782,11 +861,11 @@ describe('run controls and run decisions name their run', () => {
       client: { resolveRun }, onDecide, onApprovalRefresh,
     };
     const panel = await probe(RunDecisionPanel, props);
-    expect(panel.button(copy.approveRun('ff00aa'))?.props['data-primary']).toBe('true');
+    expect(panel.button(copy.approveRun)?.props['data-primary']).toBe('true');
     await panel.render({ ...props, newlyExemptDecisionIds: ['d1', 'd2'], openDecisions: [open('d1', 'milestone_signoff'), open('d2')] });
 
     const applyLabel = approvalCopy.applyPolicyAndContinue(2);
-    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    expect(panel.button(copy.approveRun)).toBeUndefined();
     expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
     expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
     expect(panel.html()).toContain(approvalCopy.effects.milestone_signoff);
@@ -808,5 +887,88 @@ describe('run controls and run decisions name their run', () => {
     expect(onDecide).not.toHaveBeenCalled();
     expect(onApprovalRefresh).toHaveBeenCalledWith(RUN);
     expect(panel.button(retryLabel)).toBeUndefined();
+  });
+
+  test.each(['en', 'zh'] as const)('a plan_signoff card has its own title, hint and buttons, and no policy editor or same-kind opt-in (%s)',
+    async (locale) => {
+      const plan = MESSAGES[locale].guided.decision.planSignoff;
+      const relayCopy = MESSAGES[locale].guided.relay;
+      const policyCopy = MESSAGES[locale].approvalPolicy;
+      const onDecide = vi.fn(async () => true);
+      const updateRunApprovalPolicy = vi.fn();
+      const panel = await probe(RunDecisionPanel, {
+        runId: RUN, question: 'The plan is ready: 2 milestones, 5 tasks.', milestoneId: null, locale, busy: false,
+        decisionKind: 'plan_signoff', decisionId: 'plan-1', approvalPolicy: POLICY,
+        openDecisions: [{ ...open('plan-1', 'plan_signoff'), milestone_id: null }],
+        client: { updateRunApprovalPolicy, resolveRun: vi.fn() }, onDecide,
+      });
+      const html = panel.html();
+      expect(html).toContain('data-decision-kind="plan_signoff"');
+      for (const text of [plan.title, plan.hint, plan.approve, plan.reject]) expect(html).toContain(text.replaceAll('"', '&quot;'));
+      for (const text of [relayCopy.runDecisionTitle('ff00aa'), relayCopy.runDecisionHint, relayCopy.approveRun,
+        relayCopy.rejectRun, policyCopy.autoApproveSameKind, policyCopy.changeForRun, policyCopy.runTitle]) {
+        expect(html).not.toContain(text);
+      }
+      expect(panel.inputs()).toEqual([]);
+      expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
+      await panel.click(plan.approve);
+      expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', {
+        decision_id: 'plan-1', expected_policy_version: 1, idempotency_key: expect.any(String),
+      });
+      await panel.click(plan.reject);
+      expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', '', expect.objectContaining({ decision_id: 'plan-1' }));
+      expect(updateRunApprovalPolicy).not.toHaveBeenCalled();
+    });
+
+  test('appends localized domain label to the RunOverviewPanel task list row when task has a domain', () => {
+    const snap: LiveRunSnapshot = {
+      run: { id: RUN, status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'UI', status: 'RUNNING' }],
+      tasks: [
+        {
+          id: 'M1-T1',
+          milestone_id: 'M1',
+          title: 'Build offer',
+          status: 'RUNNING',
+          tier: 'routine',
+          assignee_role: 'bulk_worker',
+          spec_json: JSON.stringify({ id: 'M1-T1', domain: 'frontend' }),
+        },
+        {
+          id: 'M1-T2',
+          milestone_id: 'M1',
+          title: 'Write copy',
+          status: 'PENDING',
+          tier: 'routine',
+          assignee_role: 'bulk_worker',
+          spec_json: JSON.stringify({ id: 'M1-T2', domain: 'copy' }),
+        },
+      ],
+      events: [],
+      quotas: [],
+    };
+    const enHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: snap,
+      view: buildLiveRunGraph(snap, 'en'),
+      locale: 'en',
+    }));
+    expect(enHtml).toContain('· Frontend</span>');
+    expect(enHtml).toContain('· Writing</span>');
+
+    const zhHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: snap,
+      view: buildLiveRunGraph(snap, 'zh'),
+      locale: 'zh',
+    }));
+    expect(zhHtml).toContain('· 前端</span>');
+    expect(zhHtml).toContain('· 文案</span>');
+  });
+
+  test('constrains drawer panel grid track so wide children cannot widen the column', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./ContextDrawer.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.context-drawer__panel\s*\{[^}]*\}/)?.[0];
+    assert(rule);
+    expect(rule).toContain('grid-template-columns: minmax(0, 1fr)');
   });
 });

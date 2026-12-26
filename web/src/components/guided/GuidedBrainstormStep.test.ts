@@ -1,13 +1,19 @@
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
-  type BatonApiClient, type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
+  type BatonApiClient, type LaunchNotReadyEntry, type ProposeBindingsResponse, type RecommendedLineup,
+  RepairPlanChangedError, type RepairPreviewRequest, type RepairSnapshot, type RoleFallbackWarning } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import {
+  collectElements, deferred, memoryStorage, mount as mountDom, propsOf as reactProps, unmountAll, type TestNode,
+} from '../../testSupport/reactDom';
+import { dispatchBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import * as rfcStepModule from '../inspector/wizard/RfcStep';
+import * as launchBarModule from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
+import { REPAIR_COPY, type RepairPreviewFetch } from './repairPreview';
 import {
   appendTurn,
   applyExample,
@@ -21,6 +27,7 @@ import {
   createLaunchFlight,
   editPrefill,
   FEATURED_SCENARIO_IDS,
+  launchRequest,
   GuidedBrainstormStep,
   loadBrainstorm,
   loadTypewriterPref,
@@ -48,13 +55,8 @@ const LINEUP: RecommendedLineup = {
 
 function card(score: number, ready: boolean): BlueprintCard {
   return {
-    title: 'Todo app',
-    summary: 'A small todo app.',
-    deliverables: ['web/index.html'],
-    touched_areas: ['web/'],
-    verification_plan: ['npm test'],
-    readiness_score: score,
-    ready_to_launch: ready,
+    title: 'Todo app', summary: 'A small todo app.', deliverables: ['web/index.html'], touched_areas: ['web/'],
+    verification_plan: ['npm test'], readiness_score: score, ready_to_launch: ready,
   };
 }
 
@@ -81,31 +83,18 @@ function turnResult(reply: string, ready: boolean, extra: Partial<BrainstormTurn
 function fakeApi(replies: BrainstormTurnResult[], calls: string[] = []) {
   const queue = [...replies];
   return {
-    calls,
-    brainstormChat: vi.fn(async () => {
+    calls, brainstormChat: vi.fn(async () => {
       calls.push('chat');
       return queue.shift()!;
-    }),
-    startRun: vi.fn(async () => {
+    }), startRun: vi.fn(async (): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }> => {
       calls.push('start');
       return { run_id: 'run-42' };
     }),
   } satisfies GuidedBrainstormApi & { calls: string[] };
 }
 
-function memoryStorage(initial: Record<string, string> = {}) {
-  const data = new Map(Object.entries(initial));
-  return {
-    data,
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => void data.set(key, value),
-    removeItem: (key: string) => void data.delete(key),
-  };
-}
-
 const brokenStorage = {
-  getItem: () => { throw new Error('blocked'); },
-  setItem: () => { throw new Error('full'); },
+  getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('full'); },
   removeItem: () => { throw new Error('blocked'); },
 };
 
@@ -136,6 +125,11 @@ describe('pure helpers', () => {
     expect(editPrefill('', prefixes[0], prefixes)).toBe(prefixes[0]);
     expect(editPrefill(`${prefixes[0]}only admins`, prefixes[1], prefixes)).toBe(`${prefixes[1]}only admins`);
     expect(editPrefill('draft text', prefixes[1], prefixes)).toBe(`${prefixes[1]}draft text`);
+    for (const body of ['\n    indented', prefixes[0].trimEnd(), 'First: ' + prefixes[0]]) {
+      expect(editPrefill(body, prefixes[1], prefixes)).toBe(prefixes[1] + body);
+      expect(editPrefill(prefixes[0] + body, prefixes[1], prefixes)).toBe(prefixes[1] + body);
+    }
+    expect(editPrefill(prefixes[0] + prefixes[1], prefixes[1], prefixes)).toBe(prefixes[1] + prefixes[1]);
   });
 
   test('Enter sends, Shift+Enter and IME composition do not', () => {
@@ -212,31 +206,27 @@ describe('protected online blueprint and keyed launch', () => {
 
   test('two rapid launch attempts share a single in-flight operation', async () => {
     const flight = createLaunchFlight();
-    let finish!: (value: string) => void;
-    const launch = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const pending = deferred<string>();
+    const launch = vi.fn(() => pending.promise);
     const first = flight(launch);
     const second = flight(launch);
     expect(launch).toHaveBeenCalledTimes(1);
-    finish('run-id');
+    pending.resolve('run-id');
     await expect(first).resolves.toBe('run-id');
     await expect(second).resolves.toBe('run-id');
   });
 
   test('persists one request ID and exact payload before two rapid clicks dispatch one start call', async () => {
-    const session: GuidedSession = {
-      schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: 'old-run',
-      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '# draft', selected_l0_model: null, has_online_draft: true },
-      workflow: { mode: 'overnight', lineup: { roles: LINEUP.roles, model_overrides: {} }, preset: null,
-        panel_enabled: false, launch_request_id: 'old-key' }, open_human_gate: null, open_drawer: null,
-    };
+    const session = { ...blankSession(), active_run_id: 'old-run' };
+    session.brainstorm.latest_rfc_draft = '# draft';
+    session.workflow = { ...session.workflow, mode: 'overnight', lineup: { roles: LINEUP.roles, model_overrides: {} }, launch_request_id: 'old-key' };
     const calls: string[] = [];
-    let resolve!: (value: { run_id: string }) => void;
+    const pending = deferred<{ run_id: string }>();
     const startRun = vi.fn((_payload: Parameters<GuidedBrainstormApi['startRun']>[0]) => {
-      calls.push('start'); return new Promise<{ run_id: string }>((done) => { resolve = done; });
+      calls.push('start'); return pending.promise;
     });
     const persistence = {
-      save: vi.fn(() => { calls.push('save'); }),
-      flush: vi.fn(async () => { calls.push('flush'); return session; }),
+      save: vi.fn(() => { calls.push('save'); }), flush: vi.fn(async () => { calls.push('flush'); return session; }),
       ensureLaunchRequestId: vi.fn(async () => { calls.push('key'); return 'new-stable-key'; }),
     };
     const onPrepared = vi.fn();
@@ -251,7 +241,7 @@ describe('protected online blueprint and keyed launch', () => {
     expect(calls.indexOf('flush')).toBeLessThan(calls.indexOf('start'));
     expect(startRun).toHaveBeenCalledWith(expect.objectContaining({ launch_request_id: 'new-stable-key', rfc_markdown: '# revised' }));
     expect(onPrepared).toHaveBeenCalledWith(startRun.mock.calls[0][0]);
-    resolve({ run_id: 'new-run' });
+    pending.resolve({ run_id: 'new-run' });
     await expect(first).resolves.toBe('new-run');
     await expect(second).resolves.toBe('new-run');
   });
@@ -268,20 +258,13 @@ describe('protected online blueprint and keyed launch', () => {
   });
 
   test('revision requests carry the previous draft, failure details, lineup and automatic model', () => {
-    const session: GuidedSession = {
-      schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: 'run-1',
-      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '# prior', selected_l0_model: null, has_online_draft: true,
-        replan_contexts: { 'run-1': JSON.stringify({ run_summary: 'Build failed',
-          failed_tasks: [{ id: 'T1', title: 'Tests' }], last_errors: { T1: 'pytest failed' } }) } },
-      workflow: { mode: 'overnight', preset: null, panel_enabled: false, launch_request_id: null,
-        lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' } },
-      open_human_gate: null, open_drawer: null,
-    };
+    const session = stoppedSession('# prior', { run_summary: 'Build failed', current_sha: 'abc',
+      failed_tasks: [{ id: 'T1', title: 'Tests' }, { id: 'T2', title: '' }], last_errors: { T1: 'pytest failed' } });
+    session.workflow.lineup = { roles: LINEUP.roles, model_overrides: {}, size: 'medium' };
     expect(brainstormRequestContext(session, '# prior', 'Fix the tests', null, 'codex:strong@high')).toEqual({
       requested_l0_model: 'codex:strong@high',
       revision_context: { prior_rfc: '# prior', requested_changes: 'Fix the tests' },
-      failure_context: 'Build failed\nT1 — Tests\nT1: pytest failed',
-      previous_lineup: session.workflow.lineup,
+      failure_context: 'Build failed\nT1 — Tests\nT2 — \nT1: pytest failed', previous_lineup: session.workflow.lineup,
     });
     expect(brainstormRequestContext(null, '', 'Idea', 'chosen:model', 'auto:model')).toEqual({ requested_l0_model: 'chosen:model' });
   });
@@ -303,8 +286,7 @@ describe('protected online blueprint and keyed launch', () => {
 describe('local persistence', () => {
   const saved = {
     messages: [{ role: 'user' as const, content: 'Build a todo app' }, { role: 'assistant' as const, content: 'Who is it for?' }],
-    scenario: 'web_app',
-    turn: turnResult('Who is it for?', false),
+    scenario: 'web_app', turn: turnResult('Who is it for?', false),
   };
 
   test('round-trips per project and clears', () => {
@@ -371,9 +353,7 @@ describe('chat -> confirm -> start flow', () => {
 
     const api = fakeApi([turnResult('Live reply.', false)]);
     const result = await retryBrainstormTurn(api, history, 'web_app', 'en');
-    expect(api.brainstormChat).toHaveBeenLastCalledWith({
-      messages: [history[0]], scenario: 'web_app', locale: 'en',
-    });
+    expect(api.brainstormChat).toHaveBeenLastCalledWith({ messages: [history[0]], scenario: 'web_app', locale: 'en', });
     expect(result.messages).toEqual([history[0], { role: 'assistant', content: 'Live reply.' }]);
     await expect(retryBrainstormTurn(api, [], null)).rejects.toThrow();
   });
@@ -381,15 +361,12 @@ describe('chat -> confirm -> start flow', () => {
   test('the lineup L0 model choice is sent with each turn', async () => {
     const api = fakeApi([turnResult('ok', false), turnResult('ok', false)]);
     const lineup: RecommendedLineup = {
-      ...LINEUP,
-      roles: { brainstorm_and_final_gate: 'codex_sub', bulk_worker: 'dsh_opencode' },
+      ...LINEUP, roles: { brainstorm_and_final_gate: 'codex_sub', bulk_worker: 'dsh_opencode' },
       model_overrides: { brainstorm_and_final_gate: 'codex_sub:gpt-6.2-astra@xhigh', bulk_worker: 'dsh_opencode:x@max' },
     };
     await sendBrainstormTurn(api, [], 'Add CSV export', null, 'en', lineup);
     expect(api.brainstormChat).toHaveBeenLastCalledWith({
-      messages: [{ role: 'user', content: 'Add CSV export' }],
-      scenario: null,
-      locale: 'en',
+      messages: [{ role: 'user', content: 'Add CSV export' }], scenario: null, locale: 'en',
       model_overrides: { brainstorm_and_final_gate: 'codex_sub:gpt-6.2-astra@xhigh' },
     });
 
@@ -414,7 +391,7 @@ describe('GuidedBrainstormStep render', () => {
 
   test('opens with one sentence box, a few examples and the rest folded away', () => {
     const zh = render('zh');
-    expect(zh).toContain('用一句话说说你想做什么');
+    expect(zh).toContain('简要描述目标需求');
     expect(zh).toContain('更多灵感');
     expect(zh).toContain('<details class="guided-brainstorm__more">');
     for (const item of BRAINSTORM_SCENARIOS) expect(zh).toContain(item.title_zh);
@@ -487,75 +464,12 @@ describe('GuidedBrainstormStep render', () => {
     expect(assistantMarkup).not.toContain('**核心目标**');
 
     const userMarkup = renderToStaticMarkup(
-      createElement(BrainstormTurn, {
-        message: { role: 'user', content: '**keep raw**' },
-      }),
+      createElement(BrainstormTurn, { message: { role: 'user', content: '**keep raw**' }, }),
     );
     expect(userMarkup).toContain('**keep raw**');
     expect(userMarkup).not.toContain('<strong>');
   });
 });
-
-// The project runs Vitest in Node; this small host supports mounting the real
-// component and invoking its handlers without adding a DOM dependency.
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) { node.parentNode?.removeChild(node); this.childNodes.push(node); node.parentNode = this; return node; }
-  removeChild(node: TestNode) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node); this.childNodes.splice(this.childNodes.indexOf(before), 0, node); node.parentNode = this; return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) { super(1, tag.toUpperCase(), document); this.tagName = this.nodeName; }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) => child instanceof TestElement
-      ? child.tagName === 'OPTION' ? [child] : child.options : []);
-  }
-  focus() { this.ownerDocument.activeElement = this; }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) { const node = new TestNode(3, '#text', this); node.nodeValue = value; return node; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-function reactProps(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
 
 function findNode(root: TestNode, predicate: (node: TestNode, props: Record<string, unknown>) => boolean): TestNode | undefined {
   if (predicate(root, reactProps(root))) return root;
@@ -566,21 +480,202 @@ function findNode(root: TestNode, predicate: (node: TestNode, props: Record<stri
   return undefined;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+const RFC = '# Health endpoint\n\n## Goals\n- Provide a health endpoint.\n\n## Constraints\n- Keep the server.\n\n'
+  + '## Verification & Acceptance Criteria\n1. The tests pass.\n\n```bash\npython -m unittest\n```\n';
+const readiness: RfcReadinessResult = {
+  score: 100, safe_for_overnight: true, missing_sections: [], warnings: [], detected_commands: ['python -m unittest'],
+};
+const small = { mode: 'overnight' as const, preset: null, size: 'small' as const,
+  lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'small' as const }, reason_code: 'small_eco',
+  explanation_key: 'workflow.small_eco', fallback: false, size_changed: null, explanation_codes: ['size_estimated', 'small_eco'],
+  substitutions: [], flow: 'lean' as const, flow_reason: 'small_rfc_has_verification' };
 
-test('mounted step preserves, restores, launches once, and replans with failure context', async () => {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-    localStorage: memoryStorage() });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('crypto', { randomUUID: () => 'one-launch-id' });
-  let session: GuidedSession = {
+function blankSession(): GuidedSession {
+  return {
     schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
     brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
     workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
     open_human_gate: null, open_drawer: null,
   };
+}
+
+/** A session that opens on the paste lane with this text already in it. */
+function pasteSession(text = RFC): GuidedSession {
+  const saved = blankSession();
+  saved.brainstorm.guided_entry = 'paste';
+  saved.brainstorm.guided_pasted_rfc = text;
+  return saved;
+}
+
+/** A session whose run-1 stopped with this context and is being revised from `draft`. */
+function stoppedSession(draft: string, context: object): GuidedSession {
+  const session = blankSession();
+  session.active_run_id = 'run-1';
+  session.brainstorm.latest_rfc_draft = draft;
+  session.brainstorm.replan_contexts = { 'run-1': JSON.stringify(context) };
+  session.workflow = { ...session.workflow, mode: 'overnight', lineup: small.lineup };
+  return session;
+}
+
+/** A paste-lane session whose launch was sent but never answered. */
+function pendingSession(pending: { launch_request_id: string; lineup: GuidedSession['workflow']['lineup'] }): GuidedSession {
+  const session = pasteSession();
+  session.workflow = { ...session.workflow, mode: 'overnight', launch_request_id: pending.launch_request_id,
+    guided_pending_launch: JSON.stringify(pending), lineup: pending.lineup };
+  return session;
+}
+
+/** Mounts the step on a session-backed host; every timer is fake, so `settle` decides when saves and checks land. */
+async function mount(initial: GuidedSession, extra: Partial<GuidedBrainstormStepProps> = {}, initialBudget: BudgetProfile = 'eco',
+  l0Models: { models: object[]; auto_selected: string | null } = { models: [], auto_selected: null }) {
+  vi.stubGlobal('crypto', { randomUUID: () => 'paste-key' });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const localStorage = memoryStorage();
+  const state = { session: structuredClone(initial) };
+  const services = {
+    getGuidedSession: vi.fn(async () => structuredClone(state.session)),
+    saveGuidedSession: vi.fn(async (patch: Record<string, unknown>) => {
+      const merge = (base: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> =>
+        Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(next)])].map((key) => {
+          const [left, right] = [base[key], next[key]];
+          const objects = right && typeof right === 'object' && !Array.isArray(right) && left && typeof left === 'object';
+          return [key, key in next ? objects ? merge(left as Record<string, unknown>, right as Record<string, unknown>) : right : left];
+        }));
+      state.session = merge(state.session as unknown as Record<string, unknown>, patch) as unknown as GuidedSession;
+      return structuredClone(state.session);
+    }), resetGuidedSession: vi.fn(), getL0Models: vi.fn(async () => l0Models),
+    getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })), saveLineupProfile: vi.fn(),
+    deleteLineupProfile: vi.fn(), saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+    checkRfc: vi.fn(async () => readiness), recommendBlueprint: vi.fn<BatonApiClient['recommendBlueprint']>()
+      .mockImplementation(async () => ({ recommendation: structuredClone(small), readiness })),
+    getRolesConfig: vi.fn(async () => ({ budget_profile: initialBudget })),
+    proposeBindings: vi.fn<() => Promise<ProposeBindingsResponse>>(),
+  };
+  const api = fakeApi([]);
+  const onLaunched = vi.fn();
+  const element = () => createElement(GuidedBrainstormStep, {
+    locale: 'en', lineup: LINEUP, onLaunched, api, projectPath: '/repo', services: services as never, ...extra,
+  });
+  const open = () => mountDom(element(), {
+    setup: ({ win }) => { Object.assign(win, { localStorage, matchMedia: () => ({ matches: true }) }); },
+  });
+  let dom = await open();
+  const find = (name: string) => findNode(dom.container, (_node, props) =>
+    typeof props.className === 'string' && props.className.split(' ').includes(name));
+  const byClass = (name: string) => {
+    const node = find(name);
+    if (!node) throw new Error(`Expected .${name} in: ${dom.container.textContent}`);
+    return node;
+  };
+  const settle = async (times = 1) => {
+    for (let count = 0; count < times; count += 1) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  };
+  const call = async (name: string, handler: string, event?: unknown) => act(async () => {
+    (reactProps(byClass(name))[handler] as (event?: unknown) => void)(event);
+  });
+  const openDialog = () => findNode(dom.container, (node) =>
+    node.nodeName === 'DIALOG' && (node as unknown as { open?: boolean }).open === true);
+  const type = async (value: string) => call('rfc-step__markdown', 'onChange', { currentTarget: { value } });
+  return {
+    get container() { return dom.container; },
+    get doc() { return dom.doc; },
+    services, api, onLaunched, state, find, byClass, openDialog, settle, call, type,
+    /** Pastes the RFC and waits for its check and its recommendation. */
+    paste: async () => {
+      await type(RFC);
+      await settle(2);
+    },
+    /** Sends one chat message. */
+    say: async (value: string) => {
+      await call('guided-brainstorm__input', 'onChange', { target: { value }, currentTarget: { value } });
+      await call('guided-brainstorm__composer', 'onSubmit', { preventDefault() {} });
+      await settle();
+    },
+    /** Starts a build with its two clicks: the start button, then the confirmation. */
+    launch: async () => {
+      await call('action-dock__primary', 'onClick');
+      await call('guided-launch-bar__confirm-start', 'onClick');
+      await settle();
+    },
+    rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
+      extra = { ...extra, ...next };
+      await dom.render(element());
+    },
+    /** Reloads the page; the session and the browser storage stay. */
+    remount: async () => {
+      dom.unmount();
+      dom = await open();
+    },
+  };
+}
+
+afterEach(() => {
+  unmountAll();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+test.each(['first load', 'refresh', 'failed refresh'])('wait for the effort catalog on %s', async mode => {
+  const spec = 'codex_sub:gpt-6.2-astra@high';
+  const lane = await mount(blankSession(), {}, 'balanced', {
+    models: [{ provider: 'codex_sub', model: 'gpt-6.2-astra', effort: 'high', spec, label: 'Astra' }], auto_selected: spec,
+  });
+  const catalog = deferred<typeof BUILTIN_MODEL_CATALOG & { cache: Record<string, unknown> }>();
+  lane.services.getModelCatalog.mockReturnValueOnce(catalog.promise);
+  if (mode === 'first load') await lane.remount();
+  else await lane.rerender({ providersVersion: 1 });
+  const disabled = () => reactProps(lane.byClass('l0-model-switcher__effort')).disabled;
+  expect(disabled()).toBe(true);
+  await act(async () => mode === 'failed refresh'
+    ? catalog.reject(Error('offline'))
+    : catalog.resolve({ ...BUILTIN_MODEL_CATALOG, cache: {} }));
+  expect(disabled()).toBe(false);
+  expect(lane.state.session.brainstorm.selected_l0_model).toBeFalsy();
+});
+
+test.each(['retry', 'option'])('%s sends only its own text and keeps the latest draft', async (action) => {
+  const api = fakeApi([turnResult('First reply', false)]);
+  if (action === 'retry') api.brainstormChat.mockRejectedValueOnce(new Error('offline'));
+  const lane = await mount(blankSession(), { api });
+  const edit = (value: string) => lane.call('guided-brainstorm__input', 'onChange', { target: { value } });
+  const input = () => reactProps(lane.byClass('guided-brainstorm__input')).value;
+  await lane.say('Build it');
+  await edit('My next message');
+  const reply = deferred<BrainstormTurnResult>();
+  api.brainstormChat.mockReturnValueOnce(reply.promise);
+  expect(reactProps(lane.byClass('guided-brainstorm__' + action)).disabled).not.toBe(true);
+  await lane.call('guided-brainstorm__' + action, 'onClick');
+  expect(input()).toBe('My next message');
+  const messages = [{ role: 'user', content: 'Build it' }];
+  if (action === 'option') messages.push({ role: 'assistant', content: 'First reply' }, { role: 'user', content: 'Me' });
+  expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({ messages }));
+  const latest = action === 'retry' ? 'Revised draft' : '';
+  await edit(latest);
+  await act(async () => action === 'retry' ? reply.resolve(turnResult('Done', false)) : reply.reject(new Error('offline')));
+  await lane.settle();
+  expect(input()).toBe(latest);
+  await lane.remount();
+  expect(input()).toBe(latest);
+});
+
+test.each(['en', 'zh'] as const)('changing a checklist item replaces the exact %s prefix after switching languages', async locale => {
+  const lane = await mount(blankSession(), { locale, api: fakeApi([turnResult('Draft', false)]) });
+  await lane.say('Build it');
+  const body = 'Keep this\n    spacing';
+  await lane.call('guided-brainstorm__input', 'onChange', { target: { value: body } });
+  vi.stubGlobal('requestAnimationFrame', vi.fn());
+  await lane.call('guided-brainstorm__item-edit', 'onClick');
+  const next = locale === 'en' ? 'zh' : 'en';
+  await lane.rerender({ locale: next });
+  await lane.call('guided-brainstorm__item-edit', 'onClick');
+  await lane.settle();
+  const labels = MESSAGES[next].guided.brainstorm;
+  expect(lane.state.session.brainstorm.guided_input).toBe(labels.editPrefill(labels.items.what) + body);
+});
+
+test('mounted step preserves, restores, launches once, and replans with failure context', async () => {
   const recommendation = { mode: 'overnight' as const, preset: null, size: 'medium' as const,
     lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' as const }, reason_code: 'medium_relay',
     explanation_key: 'workflow.medium_relay', fallback: false, size_changed: null,
@@ -592,239 +687,149 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   const results = [first, failed, second];
   const api = { ...fakeApi([]), brainstormChat: vi.fn(async (request: Parameters<GuidedBrainstormApi['brainstormChat']>[0]) => {
     const result = results.shift()!;
-    session = { ...session, brainstorm: { ...session.brainstorm,
-      messages: [...request.messages, { role: 'assistant', content: result.reply }],
-      checklist: result.guide.checklist, latest_rfc_draft: result.rfc_markdown, has_online_draft: true } };
+    Object.assign(lane.state.session.brainstorm, { messages: [...request.messages, { role: 'assistant', content: result.reply }],
+      checklist: result.guide.checklist, latest_rfc_draft: result.rfc_markdown, has_online_draft: true });
     return result;
   }) };
-  const services = {
-    getGuidedSession: vi.fn(async () => structuredClone(session)),
-    saveGuidedSession: vi.fn(async (patch: Partial<GuidedSession>) => {
-      session = { ...session, ...patch,
-        brainstorm: { ...session.brainstorm, ...patch.brainstorm },
-        workflow: { ...session.workflow, ...patch.workflow,
-          lineup: { ...session.workflow.lineup, ...patch.workflow?.lineup } } };
-      return structuredClone(session);
-    }),
-    resetGuidedSession: vi.fn(async () => session),
-    getL0Models: vi.fn(async () => ({ models: [
-      { provider: 'one', model: 'first', effort: 'high', spec: 'one:first@high', label: 'First' },
-      { provider: 'two', model: 'second', effort: 'high', spec: 'two:second@high', label: 'Second' },
-    ], auto_selected: 'one:first@high' })),
-    getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
-    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
-    saveLineupProfile: vi.fn(),
-    deleteLineupProfile: vi.fn(),
-    saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
-    getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),
-  };
-  const container = document.createElement('div');
-  let root = createRoot(container as unknown as HTMLElement);
-  const onLaunched = vi.fn();
-  const element = () => createElement(GuidedBrainstormStep, {
-    locale: 'en', lineup: LINEUP, onLaunched, api, projectPath: '/repo', services: services as never,
-  });
-  await act(async () => root.render(element()));
-  const byClass = (name: string) => findNode(container, (_node, props) =>
-    typeof props.className === 'string' && props.className.split(' ').includes(name))!;
-  const change = async (value: string) => act(async () => {
-    const handler = reactProps(byClass('guided-brainstorm__input')).onChange as (event: unknown) => void;
-    handler({ target: { value }, currentTarget: { value } });
-  });
-  const submit = async () => act(async () => {
-    const handler = reactProps(byClass('guided-brainstorm__composer')).onSubmit as (event: unknown) => void;
-    handler({ preventDefault() {} });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await change('Build it');
-  await submit();
-  expect(container.textContent).toContain('Todo app');
-  expect(container.textContent).toContain('first-model');
+  const lane = await mount(blankSession(), { api }, 'balanced', { models: [
+    { provider: 'one', model: 'first', effort: 'high', spec: 'one:first@high', label: 'First' },
+    { provider: 'two', model: 'second', effort: 'high', spec: 'two:second@high', label: 'Second' },
+  ], auto_selected: 'one:first@high' });
+  vi.stubGlobal('crypto', { randomUUID: () => 'one-launch-id' });
+  await lane.say('Build it');
+  expect(lane.container.textContent).toContain('Todo app');
+  expect(lane.container.textContent).toContain('first-model');
+  await lane.call('l0-model-switcher__select', 'onClick');
   await act(async () => {
-    const select = byClass('l0-model-switcher__select');
-    (reactProps(select).onChange as (event: unknown) => void)({ currentTarget: { value: 'two:second@high' } });
+    const option = findNode(lane.doc.body, (_node, props) => props['data-model-picker-option'] === 'two:second@high');
+    expect(option).toBeDefined();
+    (reactProps(option!).onClick as () => void)();
   });
-  await change('Change it');
-  await submit();
-  expect(container.textContent).toContain('Todo app');
-  expect(container.textContent).not.toContain('Incorrect replacement');
-  expect(container.textContent).toContain('Retry online');
-  await act(async () => {
-    (reactProps(byClass('guided-brainstorm__retry')).onClick as () => void)();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await lane.say('Change it');
+  expect(lane.container.textContent).toContain('Todo app');
+  expect(lane.container.textContent).not.toContain('Incorrect replacement');
+  expect(lane.container.textContent).toContain('Try again');
+  await lane.call('guided-brainstorm__retry', 'onClick');
+  await lane.settle();
   expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({ requested_l0_model: 'two:second@high' }));
-  expect(container.textContent).toContain('second-model');
-  expect(container.textContent).toContain('Recommended plan');
-  await vi.waitFor(() => expect(session.brainstorm.guided_turn_snapshot).toBeTruthy());
-  await act(async () => root.unmount());
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root.render(element()));
-  expect(container.textContent).toContain('Todo app');
-  expect(container.textContent).toContain('second-model');
-  expect(reactProps(byClass('l0-model-switcher__select')).value).toBe('two:second@high');
-  expect(container.textContent).toContain('Recommended plan');
+  expect(lane.container.textContent).toContain('second-model');
+  expect(lane.container.textContent).toContain('Recommended plan');
+  expect(lane.state.session.brainstorm.guided_turn_snapshot).toBeTruthy();
+  await lane.remount();
+  expect(lane.container.textContent).toContain('Todo app');
+  expect(lane.container.textContent).toContain('second-model');
+  expect(lane.byClass('l0-model-switcher__select').textContent).toContain('Second');
+  expect(lane.container.textContent).toContain('Recommended plan');
   // The recommendation card sits under the chat, not in the narrow blueprint sidebar.
-  let cardParent = byClass('guided-launch-bar').parentNode;
+  let cardParent = lane.byClass('guided-launch-bar').parentNode;
   while (cardParent && !String(reactProps(cardParent).className ?? '').startsWith('guided-brainstorm__')) {
     cardParent = cardParent.parentNode;
   }
   expect(reactProps(cardParent!).className).toBe('guided-brainstorm__chat');
 
   await act(async () => {
-    const toggle = findNode(container, (node, props) => node.nodeName === 'INPUT'
+    const toggle = findNode(lane.container, (node, props) => node.nodeName === 'INPUT'
       && props.type === 'checkbox' && props.checked === false && props.role === 'switch')!;
     (reactProps(toggle).onChange as (event: unknown) => void)({ currentTarget: { checked: true } });
   });
   api.startRun.mockRejectedValueOnce(new ApiError(409, 'Panel unavailable', { code: 'LAUNCH_PREFLIGHT',
     codes: ['synthesizer_credentials_missing'], fallback: { ...recommendation, size: 'large', fallback: true,
       reason_code: 'synthesizer_credentials_missing', explanation_codes: ['synthesizer_credentials_missing'] } }));
-  await act(async () => { (reactProps(byClass('guided-launch-bar__launch')).onClick as () => void)(); });
+  await lane.call('action-dock__primary', 'onClick');
   expect(api.startRun).not.toHaveBeenCalled();
-  await act(async () => {
-    (reactProps(byClass('guided-launch-bar__confirm-start')).onClick as () => void)();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(container.textContent).toContain(MESSAGES.en.guided.m3.recommendation.reasons.synthesizer_credentials_missing);
-  expect(findNode(container, (node, props) => node.nodeName === 'INPUT' && props.type === 'checkbox'
+  await lane.call('guided-launch-bar__confirm-start', 'onClick');
+  await lane.settle();
+  expect(lane.container.textContent).toContain(MESSAGES.en.guided.m3.recommendation.reasons.synthesizer_credentials_missing);
+  expect(findNode(lane.container, (node, props) => node.nodeName === 'INPUT' && props.type === 'checkbox'
     && props.disabled === true && typeof props['aria-describedby'] === 'string')).toBeDefined();
   api.startRun.mockClear();
-  let finish!: (value: { run_id: string }) => void;
-  api.startRun.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-  await act(async () => { (reactProps(byClass('guided-launch-bar__launch')).onClick as () => void)(); });
+  const start = deferred<{ run_id: string }>();
+  api.startRun.mockReturnValue(start.promise);
+  await lane.call('action-dock__primary', 'onClick');
   await act(async () => {
-    const click = reactProps(byClass('guided-launch-bar__confirm-start')).onClick as () => void;
+    const click = reactProps(lane.byClass('guided-launch-bar__confirm-start')).onClick as () => void;
     click();
     click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
   });
+  await lane.settle();
   expect(api.startRun).toHaveBeenCalledOnce();
   expect(api.startRun).toHaveBeenCalledWith(expect.objectContaining({ launch_request_id: 'one-launch-id' }));
-  expect(reactProps(byClass('guided-launch-bar__confirm-start')).disabled).toBe(true);
-  await act(async () => { finish({ run_id: 'run-42' }); });
-  expect(onLaunched).toHaveBeenCalledOnce();
-  await act(async () => root.unmount());
+  expect(reactProps(lane.byClass('guided-launch-bar__confirm-start')).disabled).toBe(true);
+  await act(async () => { start.resolve({ run_id: 'run-42' }); });
+  expect(lane.onLaunched).toHaveBeenCalledOnce();
+  unmountAll();
 
-  session = { ...session, active_run_id: 'run-42', active_stage: 'blueprint',
+  const { session } = lane.state;
+  lane.state.session = { ...session, active_run_id: 'run-42', active_stage: 'blueprint',
     brainstorm: { ...session.brainstorm, replan_contexts: { 'run-42': JSON.stringify({
       run_summary: 'Build failed', failed_tasks: [{ id: 'T1', title: 'Tests' }], last_errors: { T1: 'pytest failed' },
     }) } }, workflow: { ...session.workflow, mode: 'overnight', lineup: { ...session.workflow.lineup, size: 'medium' } } };
   results.push(turnResult('Revised blueprint', true, { ...first, reply: 'Revised blueprint', responding_model: 'second-model',
     recommendation: { ...recommendation, mode: 'panel', size: 'large', size_changed: true,
       explanation_codes: ['previous_lineup_preserved'] } }));
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root.render(element()));
-  const countClear = (node: TestNode): number => {
-    const classes = reactProps(node).className;
-    return (typeof classes === 'string' && classes.includes('guided-brainstorm__item--clear') ? 1 : 0)
-      + node.childNodes.reduce((total, child) => total + countClear(child), 0);
-  };
-  expect(countClear(container)).toBe(5);
-  expect(container.textContent).toContain('Todo app');
-  expect(findNode(container, (_node, props) => props.className === 'guided-launch-bar')).toBeUndefined();
-  await change('Fix the tests');
-  await submit();
+  await lane.remount();
+  const clearItems = collectElements(lane.container, (el) => (el.attributes.class ?? '').includes('guided-brainstorm__item--clear'));
+  expect(clearItems).toHaveLength(5);
+  expect(lane.container.textContent).toContain('Todo app');
+  expect(findNode(lane.container, (_node, props) => props.className === 'guided-launch-bar')).toBeUndefined();
+  await lane.say('Fix the tests');
   expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({
     revision_context: { prior_rfc: first.rfc_markdown, requested_changes: 'Fix the tests' },
     failure_context: 'Build failed\nT1 — Tests\nT1: pytest failed',
     previous_lineup: expect.objectContaining({ roles: LINEUP.roles, size: 'medium' }),
   }));
-  expect(findNode(container, (_node, props) => props['data-current-size'] === 'medium')).toBeDefined();
-  expect(reactProps(byClass('guided-launch-bar__launch')).disabled).toBe(true);
-  expect(container.textContent).toContain('cannot attach the stopped run');
-  await act(async () => root.unmount());
+  expect(findNode(lane.container, (_node, props) => props['data-current-size'] === 'medium')).toBeDefined();
+  expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+  expect(lane.container.textContent).toContain('cannot attach the stopped run');
+});
+
+test('start over asks first and only clears the conversation after confirming', async () => {
+  const workspace = { path: '/repo', generation: 3 };
+  const initial = { ...blankSession(), workspace };
+  initial.brainstorm.guided_pasted_rfc = '# Old paste';
+  const lane = await mount(initial, { api: fakeApi([turnResult('First response', false)]) }, 'balanced');
+  const copy = MESSAGES.en.guided.brainstorm;
+  const cleared = expect.objectContaining({ brainstorm: expect.objectContaining({ messages: [] }) });
+  await lane.say('Build it');
+  expect(lane.container.textContent).toContain('First response');
+
+  await lane.call('guided-brainstorm__restart', 'onClick');
+  expect(lane.container.textContent).toContain(copy.restartConfirm);
+  expect(lane.container.textContent).toContain(copy.restartConfirmBody);
+  expect(lane.container.textContent).toContain('First response');
+  await lane.call('guided-brainstorm__restart-cancel', 'onClick');
+  expect(lane.find('guided-brainstorm__restart-confirm')).toBeUndefined();
+  expect(lane.container.textContent).toContain('First response');
+  await lane.settle();
+  expect(lane.services.resetGuidedSession).not.toHaveBeenCalled();
+
+  for (const [failure, message] of [
+    [new Error('Cannot reset'), 'Cannot reset'],
+    [new ApiError(409, 'Changed', { code: 'BRAINSTORM_SESSION_CHANGED' }), MESSAGES.en.guided.m3.brainstorm.stale],
+  ] as const) {
+    lane.services.resetGuidedSession.mockRejectedValueOnce(failure);
+    await lane.call('guided-brainstorm__restart', 'onClick');
+    await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+    expect(lane.container.textContent).toContain('First response');
+    expect(lane.container.textContent).toContain(message);
+    expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.session.retrySave);
+  }
+  lane.services.resetGuidedSession.mockResolvedValueOnce(blankSession());
+  await lane.call('guided-brainstorm__restart', 'onClick');
+  await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+  await lane.settle();
+  expect(lane.find('guided-brainstorm__restart-confirm')).toBeUndefined();
+  expect(lane.container.textContent).not.toContain('First response');
+  expect(lane.services.resetGuidedSession).toHaveBeenLastCalledWith(workspace, expect.objectContaining({
+    active_run_id: null, brainstorm: expect.objectContaining({ messages: expect.any(Array) }),
+  }));
+  expect(lane.services.saveGuidedSession).not.toHaveBeenCalledWith(cleared, workspace);
+  expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe('');
 });
 
 describe('paste RFC fast lane', () => {
-  const RFC = '# Health endpoint\n\n## Goals\n- Provide a health endpoint.\n\n## Constraints\n- Keep the server.\n\n'
-    + '## Verification & Acceptance Criteria\n1. The tests pass.\n\n```bash\npython -m unittest\n```\n';
-  const readiness: RfcReadinessResult = {
-    score: 100, safe_for_overnight: true, missing_sections: [], warnings: [], detected_commands: ['python -m unittest'],
-  };
-  const small = { mode: 'overnight' as const, preset: null, size: 'small' as const,
-    lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'small' as const }, reason_code: 'small_eco',
-    explanation_key: 'workflow.small_eco', fallback: false, size_changed: null, explanation_codes: ['size_estimated', 'small_eco'],
-    substitutions: [], flow: 'lean' as const, flow_reason: 'small_rfc_has_verification' };
   const launchCopy = MESSAGES.en.guided.m3.launch;
   const pasteCopy = MESSAGES.en.guided.pasteRfc;
-
-  function blankSession(): GuidedSession {
-    return {
-      schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
-      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
-      workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
-      open_human_gate: null, open_drawer: null,
-    };
-  }
-
-  async function mount(initial: GuidedSession, extra: Partial<GuidedBrainstormStepProps> = {}, initialBudget: BudgetProfile = 'eco') {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-      localStorage: memoryStorage() });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('crypto', { randomUUID: () => 'paste-key' });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const state = { session: structuredClone(initial) };
-    const services = {
-      getGuidedSession: vi.fn(async () => structuredClone(state.session)),
-      saveGuidedSession: vi.fn(async (patch: Record<string, unknown>) => {
-        const merge = (base: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> =>
-          Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(next)])].map((key) => {
-            const [left, right] = [base[key], next[key]];
-            const objects = right && typeof right === 'object' && !Array.isArray(right) && left && typeof left === 'object';
-            return [key, key in next ? objects ? merge(left as Record<string, unknown>, right as Record<string, unknown>) : right : left];
-          }));
-        state.session = merge(state.session as unknown as Record<string, unknown>, patch) as unknown as GuidedSession;
-        return structuredClone(state.session);
-      }),
-      resetGuidedSession: vi.fn(),
-      getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
-      getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
-      getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
-      saveLineupProfile: vi.fn(),
-      deleteLineupProfile: vi.fn(),
-      saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
-      checkRfc: vi.fn(async () => readiness),
-      recommendBlueprint: vi.fn<BatonApiClient['recommendBlueprint']>()
-        .mockImplementation(async () => ({ recommendation: structuredClone(small), readiness })),
-      getRolesConfig: vi.fn(async () => ({ budget_profile: initialBudget })),
-      proposeBindings: vi.fn<() => Promise<ProposeBindingsResponse>>(),
-    };
-    const api = fakeApi([]);
-    const onLaunched = vi.fn();
-    const container = document.createElement('div');
-    const root = createRoot(container as unknown as HTMLElement);
-    const element = () => createElement(GuidedBrainstormStep, {
-      locale: 'en', lineup: LINEUP, onLaunched, api, projectPath: '/repo', services: services as never, ...extra,
-    });
-    await act(async () => root.render(element()));
-    const find = (name: string) => findNode(container, (_node, props) =>
-      typeof props.className === 'string' && props.className.split(' ').includes(name));
-    const byClass = (name: string) => {
-      const node = find(name);
-      if (!node) throw new Error(`Expected .${name} in: ${container.textContent}`);
-      return node;
-    };
-    const settle = async () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    const call = async (name: string, handler: string, event?: unknown) => act(async () => {
-      (reactProps(byClass(name))[handler] as (event?: unknown) => void)(event);
-    });
-    const type = async (value: string) => call('rfc-step__markdown', 'onChange', { currentTarget: { value } });
-    return { container, services, api, onLaunched, state, root, find, byClass, settle, call, type,
-      rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
-        extra = { ...extra, ...next };
-        await act(async () => root.render(element()));
-      },
-      remount: async () => {
-        await act(async () => root.unmount());
-        const next = createRoot(container as unknown as HTMLElement);
-        await act(async () => next.render(element()));
-        return next;
-      } };
-  }
-
-  afterEach(() => vi.useRealTimers());
 
   const budgetRecommendation = (budget: BudgetProfile, model: string) => ({
     ...small, size: 'medium' as const, flow: 'full' as const, flow_reason: 'size_not_small',
@@ -835,9 +840,7 @@ describe('paste RFC fast lane', () => {
   test.each([false, true])('refreshes a pasted blueprint after saving defaults (customized=%s)', async (customized) => {
     const before = budgetRecommendation('balanced', 'claude_sub:claude-opus-5-5@high');
     const after = budgetRecommendation('eco', 'claude_sub:claude-sonnet-5-5@medium');
-    const saved = blankSession();
-    saved.brainstorm.guided_entry = 'paste';
-    saved.brainstorm.guided_pasted_rfc = RFC;
+    const saved = pasteSession();
     saved.workflow.lineup = { ...before.lineup, ...(customized ? { customized } : {}) };
     const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: before, readiness });
@@ -848,22 +851,102 @@ describe('paste RFC fast lane', () => {
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });
     expect(lane.services.recommendBlueprint).toHaveBeenCalledTimes(2);
-    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(RFC);
+    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(RFC, null, true);
     const visible = lane.byClass('guided-launch-bar__team').textContent;
     expect(visible).toContain(customized ? 'Claude Opus 5.5' : 'Claude Sonnet 5.5');
     expect(lane.container.textContent).toContain(customized ? 'Custom lineup - does not change with the budget profile'
       : 'Lineup recommended for "Eco" budget');
     const expected = customized ? { ...before.lineup, customized: true } : after.lineup;
     expect(lane.state.session.workflow.lineup).toEqual(expected);
-    await lane.call('guided-launch-bar__launch', 'onClick');
-    await lane.call('guided-launch-bar__confirm-start', 'onClick');
-    await lane.settle();
+    await lane.launch();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expected }));
     expect(lane.services.saveLastUsedLineup).toHaveBeenCalledWith(expect.objectContaining({
-      roles: LINEUP.roles,
-      model_overrides: customized ? before.lineup.model_overrides : {},
+      roles: LINEUP.roles, model_overrides: customized ? before.lineup.model_overrides : {},
     }));
-    await act(async () => lane.root.unmount());
+  });
+
+  test('a team remembered from the last run follows Settings until it is edited here', async () => {
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const flags = { customized: true, remembered: true };
+    const team = (model: string) => ({ roles: LINEUP.roles, model_overrides: { planner: model }, ...flags });
+    const recommend = (model: string) => ({ ...budgetRecommendation('balanced', model), lineup: team(model) });
+    const saved = pasteSession();
+    saved.workflow.lineup = team('claude_sub:claude-opus-5-5@high');
+    const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
+    // The setting changed while the page was closed, then again while it was open.
+    for (const [version, model, label] of [[1, 'claude_sub:claude-sonnet-5-5@medium', 'Claude Sonnet 5.5'],
+      [2, 'claude_sub:claude-fable-5-2@high', 'Claude Fable 5.2']] as const) {
+      lane.services.recommendBlueprint.mockResolvedValue({ recommendation: recommend(model), readiness });
+      await lane.rerender({ defaultsVersion: version });
+      await lane.settle();
+      expect(lane.byClass('guided-launch-bar__team').textContent).toContain(label);
+      expect(lane.state.session.workflow.lineup).toMatchObject(team(model));
+    }
+    await act(async () => renderBar.mock.lastCall![0].onLineupChange({
+      ...LINEUP, ...team('claude_sub:claude-haiku-5-5'), roles: { ...LINEUP.roles },
+    }));
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: recommend('claude_sub:claude-opus-5-5@high'), readiness });
+    await lane.rerender({ defaultsVersion: 3 });
+    await lane.settle();
+    expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Haiku 5.5');
+    await lane.launch();
+    expect(lane.state.session.workflow.lineup).toMatchObject({ customized: true, remembered: false });
+  });
+
+  test.each([['Lab lineup', false], ['Lab lineup', true], ['accepted upgrade', false], ['accepted upgrade', true]] as const)(
+    'a %s stays on the card until it is launched (remembered team=%s)', async (kind, remembered) => {
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const recommendation = budgetRecommendation('balanced', 'claude_sub:claude-opus-5-5@high');
+    if (remembered) Object.assign(recommendation.lineup, { customized: true, remembered: true, budget: undefined });
+    const chosen = { roles: LINEUP.roles, model_overrides: { planner: 'claude_sub:claude-haiku-5-5@high' } };
+    const saved = pasteSession();
+    saved.workflow.lineup = recommendation.lineup;
+    const lane = await mount(saved, { defaultsVersion: 1,
+      ...(kind === 'Lab lineup' ? { labLineup: { token: 1, mode: 'overnight', ...chosen } } : {}) }, 'balanced');
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation, readiness });
+    await lane.settle(2);
+    if (kind === 'accepted upgrade') await act(async () => renderBar.mock.lastCall![0].onUpgradesApplied!({ lineup: chosen }));
+    // A look at Settings, then a new budget there; the Lab lineup is also saved, so it outlives a reload.
+    for (const budget of ['balanced', 'eco'] as const) {
+      lane.services.getRolesConfig.mockResolvedValue({ budget_profile: budget });
+      await lane.rerender({ defaultsVersion: budget === 'eco' ? 3 : 2, labLineup: undefined });
+      await lane.settle(2);
+      if (kind === 'Lab lineup') await lane.remount();
+      await lane.settle(2);
+      expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Haiku 5.5');
+      expect(lane.byClass('guided-launch-bar__lineup-budget').textContent).toBe(MESSAGES.en.guided.m3.launch.lineupCustomBudget);
+    }
+    await lane.launch();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expect.objectContaining(chosen) }));
+  });
+
+  test('a Lab lineup taken while revising replaces the team and nothing else', async () => {
+    const chosen = { roles: LINEUP.roles, model_overrides: { planner: 'claude_sub:claude-haiku-5-5@high' } };
+    const saved = stoppedSession(RFC, { run_id: 'run-1', run_summary: 'Build failed' });
+    Object.assign(saved.brainstorm, { guided_entry: 'paste', guided_pasted_rfc: RFC });
+    saved.workflow.mode = 'panel';
+    const lane = await mount(saved, { allowReplanLaunch: true, labLineup: { token: 1, mode: 'overnight', ...chosen } });
+    await lane.settle(2);
+    expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.revision.inheritedWorkflow);
+    await lane.launch();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ mode: 'panel', lineup: expect.objectContaining(chosen) }));
+    // The request for the revision knows by this that the team is not the parent's.
+    expect(lane.state.session.workflow).toMatchObject({ mode: 'panel', lineup: { ...chosen, remembered: false } });
+  });
+
+  test.each([false, true])('models that Settings laid over a team are not remembered (revision=%s)', async (revision) => {
+    const lineup = { roles: LINEUP.roles, model_overrides: { planner: 'claude_sub:claude-haiku-5-5' }, customized: true, remembered: true };
+    const recommendation = { ...budgetRecommendation('balanced', ''), lineup };
+    const saved = revision ? stoppedSession(RFC, { run_id: 'run-1', run_summary: 'Build failed' }) : pasteSession();
+    Object.assign(saved.brainstorm, { guided_entry: 'paste', guided_pasted_rfc: RFC });
+    saved.workflow = { ...saved.workflow, mode: 'overnight', lineup };
+    const lane = await mount(saved, { allowReplanLaunch: revision }, 'balanced');
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation, readiness });
+    await lane.settle(2);
+    await lane.launch();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({
+      lineup: expect.objectContaining({ model_overrides: lineup.model_overrides }) }));
+    expect(lane.services.saveLastUsedLineup.mock.calls).toEqual(revision ? [] : [[expect.objectContaining({ model_overrides: {} })]]);
   });
 
   test('refreshes the chat blueprint with its model-assessed size and persists the new automatic team', async () => {
@@ -877,14 +960,26 @@ describe('paste RFC fast lane', () => {
     }));
     saved.workflow.lineup = before.lineup;
     const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
-    expect(lane.services.recommendBlueprint).not.toHaveBeenCalled();
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: before, readiness });
+    await lane.settle();
+    // Settings may have changed while the page was closed.
+    expect(lane.services.recommendBlueprint.mock.calls[0]).toEqual([RFC, 'medium', true]);
+    lane.services.recommendBlueprint.mockClear();
     lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });
-    expect(lane.services.recommendBlueprint.mock.calls).toEqual([[RFC, 'medium']]);
+    expect(lane.services.recommendBlueprint.mock.calls).toEqual([[RFC, 'medium', true]]);
     expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Sonnet 5.5');
     expect(lane.state.session.workflow.lineup).toEqual(after.lineup);
-    await act(async () => lane.root.unmount());
+
+    // An unfinished blueprint has no team to work out again, and the first one comes with the chat.
+    const replies = [turnResult('Who is it for?', false), turnResult('Ready', true, { rfc_markdown: RFC, recommendation: before })];
+    const early = await mount(blankSession(), { defaultsVersion: 1, api: fakeApi(replies) }, 'balanced');
+    await early.say('Build it');
+    await early.rerender({ defaultsVersion: 2 });
+    await early.say('For me');
+    expect(early.byClass('guided-launch-bar__team').textContent).toContain('Claude Opus 5.5');
+    expect(early.services.recommendBlueprint).not.toHaveBeenCalled();
   });
 
   test('a replan confirms its own RFC bindings and a failed proposal leaves no rows', async () => {
@@ -910,7 +1005,7 @@ describe('paste RFC fast lane', () => {
     expect(replan.services.recommendBlueprint).not.toHaveBeenCalled();
     replan.services.proposeBindings.mockResolvedValue({ status: 'proposed', criteria: [criterion], commands: [command],
       bindings: [{ ...proposed, source: 'model_proposed' }], model: 'test:model', error: null });
-    await replan.call('guided-launch-bar__launch', 'onClick');
+    await replan.call('action-dock__primary', 'onClick');
     expect.soft(replan.services.proposeBindings).toHaveBeenCalledExactlyOnceWith(revisedRfc, expect.any(AbortSignal));
     expect.soft(bindingTable(replan)?.textContent ?? '').toContain(`1. ${criterion.text}`);
     await replan.call('guided-launch-bar__confirm-start', 'onClick');
@@ -918,15 +1013,12 @@ describe('paste RFC fast lane', () => {
     expect.soft(replan.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       rfc_markdown: revisedRfc, criterion_bindings: [{ ...proposed, source: 'human_confirmed' }],
     }));
-    await act(async () => replan.root.unmount());
 
     const failed = await mount(blankSession());
     failed.services.proposeBindings.mockResolvedValue({ status: 'failed', criteria: [{ index: 1, text: 'The tests pass.' }],
       commands: [command], bindings: [], model: null, error: 'Proposal failed' });
-    await failed.type(RFC);
-    await failed.settle();
-    await failed.settle();
-    await failed.call('guided-launch-bar__launch', 'onClick');
+    await failed.paste();
+    await failed.call('action-dock__primary', 'onClick');
     expect(failed.container.textContent).toContain(launchCopy.bindingsUnavailable);
     expect.soft(Boolean(bindingTable(failed)), 'failed proposals render no table rows').toBe(false);
     await failed.call('guided-launch-bar__confirm-start', 'onClick');
@@ -935,7 +1027,32 @@ describe('paste RFC fast lane', () => {
       criterion_bindings: expect.anything(),
     }));
     expect(failed.onLaunched).toHaveBeenCalledWith('run-42');
-    await act(async () => failed.root.unmount());
+  });
+
+  test.each(['chat', 'leaving', 'confirmation', 'cancelling'])('a late file cannot undo %s', async (action) => {
+    const lane = await mount(pasteSession());
+    await lane.settle(2);
+    const text = deferred<string>();
+    const file = { name: 'slow.md', type: 'text/plain', size: 100, text: () => text.promise };
+    await lane.call('rfc-step__markdown', 'onDrop', { dataTransfer: { files: [file] }, preventDefault() {} });
+    if (action === 'chat') await lane.call('guided-brainstorm__entry-switch', 'onClick');
+    else if (action === 'leaving') {
+      await lane.rerender({ active: false });
+      await lane.rerender({ active: true });
+    } else {
+      await lane.call('action-dock__primary', 'onClick');
+      expect(lane.openDialog()).toBeDefined();
+      if (action === 'cancelling') {
+        const back = findNode(lane.container, (node) => node.nodeName === 'BUTTON' && node.textContent === launchCopy.back);
+        await act(async () => (reactProps(back!).onClick as () => void)());
+        expect(lane.openDialog()).toBeUndefined();
+      }
+    }
+    await act(async () => text.resolve('Old file'));
+    await lane.settle();
+    expect(lane.state.session.brainstorm).toMatchObject({
+      guided_entry: action === 'chat' ? 'chat' : 'paste', guided_pasted_rfc: RFC,
+    });
   });
 
   test('the first screen takes a pasted or dropped RFC and launches it after one confirmation', async () => {
@@ -947,15 +1064,15 @@ describe('paste RFC fast lane', () => {
     await dropped({ name: 'shot.png', type: 'image/png', size: 10 });
     expect(lane.container.textContent).toContain(pasteCopy.dropNotText);
     await dropped({ name: 'plan.md', type: '', size: RFC.length, text: async () => RFC });
-    await lane.settle();
-    await lane.settle();
+    await lane.settle(2);
     expect(lane.services.checkRfc).toHaveBeenCalledWith(RFC);
-    expect(lane.services.recommendBlueprint).toHaveBeenCalledWith(RFC);
+    expect(lane.services.recommendBlueprint).toHaveBeenCalledWith(RFC, null, false);
     expect(lane.find('guided-brainstorm__composer')).toBeUndefined();
     expect(lane.container.textContent).toContain(launchCopy.flowLean);
     expect(lane.state.session.brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: RFC });
 
-    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('action-dock__primary', 'onClick');
+    expect(lane.openDialog()).toBeDefined();
     expect(lane.api.startRun).not.toHaveBeenCalled();
     expect(lane.container.textContent).toContain('Health endpoint');
     expect(lane.container.textContent).toContain(MESSAGES.en.budgetProfile.options.eco.label);
@@ -972,36 +1089,156 @@ describe('paste RFC fast lane', () => {
     expect(lane.state.session.workflow).toMatchObject({ guided_pending_launch: null, guided_lean_flow: null });
     // The pasted text is now the blueprint draft, which a later revision or replan starts from.
     expect(lane.state.session.brainstorm.latest_rfc_draft).toBe(RFC);
-    await act(async () => lane.root.unmount());
+  });
+
+  test('preview lineup, mode and upgrade edits stay ephemeral until launch is confirmed', async () => {
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const saved = pasteSession();
+    const lane = await mount(saved);
+    await lane.settle(2);
+    const bar = renderBar.mock.lastCall?.[0];
+    expect(bar).toBeDefined();
+    const saves = lane.services.saveGuidedSession.mock.calls.length;
+    const changedLineup = {
+      ...LINEUP, roles: { ...LINEUP.roles }, customized: true,
+      model_overrides: { planner: 'claude_sub:claude-opus-5-5@high' },
+    };
+    await act(async () => {
+      bar!.onLineupChange(changedLineup);
+      bar!.onModeChange('panel');
+      bar!.onUpgradesApplied?.({
+        lineup: { ...changedLineup, model_overrides: { planner: 'claude_sub:claude-fable-5-2@high' } },
+      });
+    });
+    await lane.settle();
+    expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+    expect(lane.services.saveLastUsedLineup).not.toHaveBeenCalled();
+    expect(lane.state.session.workflow.lineup.model_overrides).toEqual({});
+    await lane.call('action-dock__primary', 'onClick');
+    expect(lane.openDialog()).toBeDefined();
+    const back = findNode(lane.container, (node) => node.nodeName === 'BUTTON' && node.textContent === launchCopy.back);
+    expect(back).toBeDefined();
+    await act(async () => { (reactProps(back!).onClick as () => void)(); });
+    await lane.settle();
+    expect(lane.openDialog()).toBeUndefined();
+    expect(lane.find('guided-launch-bar__confirm')).toBeUndefined();
+    expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+    expect(lane.services.saveLastUsedLineup).not.toHaveBeenCalled();
+    expect(lane.api.startRun).not.toHaveBeenCalled();
+    await lane.call('action-dock__primary', 'onClick');
+    expect(lane.openDialog()).toBeDefined();
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledOnce();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'panel',
+      lineup: expect.objectContaining({ model_overrides: { planner: 'claude_sub:claude-fable-5-2@high' } }),
+    }));
+    expect(lane.services.saveGuidedSession.mock.calls.length).toBeGreaterThan(saves);
+    expect(lane.services.saveLastUsedLineup).toHaveBeenCalledOnce();
+  });
+
+  test('a blocked launch only explains why and never opens the confirmation or starts', async () => {
+    const saved = pasteSession();
+    const reason = MESSAGES.en.guided.m3.readiness.noGit;
+    const lane = await mount(saved, {
+      launchResult: { state: 'blocked', pendingCount: 1, items: [{ code: 'launch_blocked', message: reason }] },
+    });
+    await lane.settle(2);
+    expect(reactProps(lane.byClass('action-dock__primary'))['aria-disabled']).toBe(true);
+    await lane.call('action-dock__primary', 'onClick');
+    const popover = findNode(lane.doc.body as unknown as TestNode, (node) =>
+      node.nodeName === 'DIV' && String(reactProps(node).className ?? '').split(' ').includes('action-dock__reason'));
+    expect(popover).toBeDefined();
+    expect(popover!.textContent).toContain(reason);
+    expect(lane.openDialog()).toBeUndefined();
+    expect(lane.find('guided-launch-bar__confirm')).toBeUndefined();
+    expect(lane.api.startRun).not.toHaveBeenCalled();
+  });
+
+  test('leaving the page closes an open confirmation and returning restores the launch action', async () => {
+    const saved = pasteSession();
+    const lane = await mount(saved);
+    await lane.settle(2);
+    await lane.call('action-dock__primary', 'onClick');
+    expect(lane.openDialog()).toBeDefined();
+    await lane.rerender({ active: false });
+    expect(lane.openDialog()).toBeUndefined();
+    expect(lane.find('guided-launch-bar__confirm')).toBeUndefined();
+    await lane.rerender({ active: true });
+    expect(lane.openDialog()).toBeUndefined();
+    expect(reactProps(lane.byClass('action-dock__primary'))['data-primary']).toBe('true');
+    expect(lane.find('guided-launch-bar__confirm')).toBeUndefined();
+    await lane.call('action-dock__primary', 'onClick');
+    expect(lane.openDialog()).toBeDefined();
+    expect(lane.container.textContent).toContain('Health endpoint');
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rfc_markdown: RFC }));
+    expect(lane.onLaunched).toHaveBeenCalledWith('run-42');
+  });
+
+  test.each([
+    ['role_provider_not_ready', ['role_provider_not_ready']],
+    ['managed lineup not_ready', ['lineup_unavailable']],
+  ] as const)('shows the server hint for a %s refusal', async (_label, codes) => {
+    const lane = await mount(blankSession());
+    await lane.paste();
+    const entry: LaunchNotReadyEntry = {
+      role: 'planner', provider: 'claude_sub', reason: 'not_authenticated',
+      login_cmd: 'claude auth login', api_key_env: null,
+    };
+    lane.api.startRun.mockRejectedValueOnce(new ApiError(409, 'Launch selection rejected', {
+      code: 'LAUNCH_PREFLIGHT', codes: [...codes], not_ready: [entry],
+    }));
+    await lane.launch();
+    expect(lane.container.textContent).toContain(MESSAGES.en.guided.m3.launch.notReadyTitle);
+    expect(lane.container.textContent).toContain('Claude Code for planner is not signed in. Run claude auth login in a terminal.');
+    expect(lane.state.session.workflow.guided_pending_launch).toBeNull();
+    expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe(RFC);
+    expect(lane.onLaunched).not.toHaveBeenCalled();
+  });
+
+  test('shows the login unverified badge for a ready tool whose sign-in is unconfirmed', async () => {
+    const lane = await mount(blankSession(), { authUnverified: ['claude_sub'] });
+    await lane.paste();
+    expect(lane.container.textContent).toContain(MESSAGES.en.guided.setup.loginUnverified);
+  });
+
+  test('forwards fallback warnings from a successful launch', async () => {
+    const lane = await mount(blankSession());
+    await lane.paste();
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    lane.api.startRun.mockResolvedValueOnce({ run_id: 'run-42', warnings: [warning] });
+    await lane.launch();
+    expect(lane.onLaunched).toHaveBeenCalledWith('run-42', [warning]);
   });
 
   test('keeps both paths, waits for a fresh recommendation and restores the lean switch after a refresh', async () => {
-    const saved = blankSession();
-    saved.brainstorm.guided_entry = 'paste';
-    saved.brainstorm.guided_pasted_rfc = RFC;
+    const saved = pasteSession();
     saved.workflow = { ...saved.workflow, mode: 'overnight', guided_lean_flow: false,
       lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'small' } };
     const lane = await mount(saved);
-    await lane.settle();
-    await lane.settle();
+    await lane.settle(2);
     expect(lane.services.recommendBlueprint).toHaveBeenCalledOnce();
     const leanSwitch = () => findNode(lane.byClass('guided-launch-bar__flow'), (node) => node.nodeName === 'INPUT')!;
     expect(reactProps(leanSwitch()).checked).toBe(false);
     expect(lane.container.textContent).toContain(launchCopy.flowWhy.lean_flow_off);
 
-    let completeRecommendation!: () => void;
-    lane.services.recommendBlueprint.mockImplementationOnce(() => new Promise((resolve) => {
-      completeRecommendation = () => resolve({ recommendation: small, readiness });
-    }));
+    const rec = deferred<{ recommendation: typeof small; readiness: typeof readiness }>();
+    lane.services.recommendBlueprint.mockReturnValueOnce(rec.promise);
     await lane.type(`${RFC}\nMore detail.`);
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(true);
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
     expect(lane.container.textContent).not.toContain(pasteCopy.recommending);
     await lane.settle();
-    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(`${RFC}\nMore detail.`);
+    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(`${RFC}\nMore detail.`, null, true);
     expect(lane.container.textContent).toContain(pasteCopy.recommending);
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(true);
-    await act(async () => completeRecommendation());
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+    await act(async () => rec.resolve({ recommendation: small, readiness }));
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(false);
 
     await lane.call('guided-brainstorm__entry-switch', 'onClick');
     expect(lane.find('guided-brainstorm__composer')).toBeDefined();
@@ -1010,20 +1247,17 @@ describe('paste RFC fast lane', () => {
     expect(lane.state.session.brainstorm.guided_entry).toBe('chat');
     await lane.type(RFC);
     expect(lane.find('guided-brainstorm__composer')).toBeUndefined();
-    await lane.settle();
-    await lane.settle();
+    await lane.settle(2);
 
-    const root = await lane.remount();
-    await lane.settle();
-    await lane.settle();
+    await lane.remount();
+    await lane.settle(2);
     expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe(RFC);
     expect(reactProps(leanSwitch()).checked).toBe(false);
-    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('action-dock__primary', 'onClick');
     expect(lane.container.textContent).toContain(launchCopy.flowWhy.lean_flow_off);
     await lane.call('guided-launch-bar__confirm-start', 'onClick');
     await lane.settle();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ rfc_markdown: RFC, lean_flow: false }));
-    await act(async () => root.unmount());
   });
 
   test('an RFC with missing sections still launches once the confirmation lists them; an empty one cannot', async () => {
@@ -1039,8 +1273,8 @@ describe('paste RFC fast lane', () => {
     await lane.call('guided-brainstorm__review-draft', 'onClick');
     await lane.settle();
     expect(lane.services.recommendBlueprint).toHaveBeenCalledOnce();
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
-    await lane.call('guided-launch-bar__launch', 'onClick');
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(false);
+    await lane.call('action-dock__primary', 'onClick');
     expect(lane.container.textContent).toContain(
       'The document is missing these sections: Constraints, Acceptance Criteria. You can still start the build.');
     expect(lane.api.startRun).not.toHaveBeenCalled();
@@ -1051,7 +1285,6 @@ describe('paste RFC fast lane', () => {
     await lane.type('   ');
     await lane.settle();
     expect(lane.find('guided-launch-bar')).toBeUndefined();
-    await act(async () => lane.root.unmount());
   });
 
   const readinessCopy = MESSAGES.en.guided.m3.readiness;
@@ -1060,23 +1293,18 @@ describe('paste RFC fast lane', () => {
   test('a blocked workspace keeps the start disabled and links its reason to Workspace & tools', async () => {
     const onOpenSetup = vi.fn();
     const lane = await mount(blankSession(), { launchBlock: readinessCopy.noGit, onOpenSetup });
-    await lane.type(RFC);
-    await lane.settle();
-    await lane.settle();
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(true);
+    await lane.paste();
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
     expect(lane.container.textContent).toContain(readinessCopy.launchBlocked.replace('{reason}', readinessCopy.noGit));
     await lane.call('guided-brainstorm__open-setup', 'onClick');
     expect(onOpenSetup).toHaveBeenCalledOnce();
-    await act(async () => lane.root.unmount());
   });
 
   test('readiness is checked again right before a new launch; a blocked check saves and sends nothing', async () => {
     const checkReadiness = vi.fn(async () => false);
     const lane = await mount(blankSession(), { checkReadiness });
-    await lane.type(RFC);
-    await lane.settle();
-    await lane.settle();
-    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.paste();
+    await lane.call('action-dock__primary', 'onClick');
     expect(checkReadiness).not.toHaveBeenCalled();
     await lane.call('guided-launch-bar__confirm-start', 'onClick');
     await lane.settle();
@@ -1087,55 +1315,135 @@ describe('paste RFC fast lane', () => {
     expect(lane.find('guided-launch-bar__confirm')).toBeUndefined();
 
     checkReadiness.mockResolvedValueOnce(true);
-    await lane.call('guided-launch-bar__launch', 'onClick');
-    await lane.call('guided-launch-bar__confirm-start', 'onClick');
-    await lane.settle();
+    await lane.launch();
     expect(checkReadiness).toHaveBeenCalledTimes(2);
     expect(lane.api.startRun).toHaveBeenCalledOnce();
-    await act(async () => lane.root.unmount());
   });
 
   test('a saved pending launch is sent again unchanged, without a new readiness check', async () => {
     const pending = { rfc_markdown: RFC, mode: 'overnight' as const, lineup: smallTeam, preset: null, launch_request_id: 'saved-key' };
-    const saved = blankSession();
-    saved.brainstorm.guided_entry = 'paste';
-    saved.brainstorm.guided_pasted_rfc = RFC;
-    saved.workflow = { ...saved.workflow, mode: 'overnight', launch_request_id: 'saved-key',
-      guided_pending_launch: JSON.stringify(pending), lineup: smallTeam };
     const checkReadiness = vi.fn(async () => false);
-    const lane = await mount(saved, { checkReadiness, launchBlock: readinessCopy.noTeam });
-    await lane.settle();
-    await lane.settle();
-    await lane.call('guided-launch-bar__launch', 'onClick');
-    await lane.call('guided-launch-bar__confirm-start', 'onClick');
-    await lane.settle();
+    const lane = await mount(pendingSession(pending), { checkReadiness, launchBlock: readinessCopy.noTeam });
+    await lane.settle(2);
+    await lane.launch();
     expect(checkReadiness).not.toHaveBeenCalled();
     expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(pending);
-    await act(async () => lane.root.unmount());
   });
 
+  test.each(['another window', 'saving', 'request ID', 'reopened', 'cleared', 'normalized', 'legacy'])(
+    'keeps a concurrent launch separate from the visible editor (%s)', async scenario => {
+      const pending = { rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup, preset: null, launch_request_id: 'other' };
+      const saved = pendingSession(pending);
+      const draft = scenario === 'cleared' ? '' : scenario === 'normalized' ? '  ' + RFC.trim().replaceAll('\n', '\r\n')
+        : scenario === 'legacy' ? RFC : RFC.replace('Health endpoint', 'Second draft');
+      saved.brainstorm.guided_pasted_rfc = draft;
+      if (scenario === 'legacy') {
+        delete saved.brainstorm.guided_pasted_rfc;
+        saved.brainstorm.latest_rfc_draft = RFC;
+      }
+      const concurrent = ['another window', 'saving', 'request ID'].includes(scenario);
+      const lane = await mount(concurrent ? blankSession() : saved);
+      if (concurrent) {
+        await lane.paste();
+        const saveGate = deferred();
+        if (scenario === 'saving') {
+          const save = lane.services.saveGuidedSession.getMockImplementation()!;
+          lane.services.saveGuidedSession.mockImplementationOnce(async patch => {
+            await saveGate.promise;
+            return save(patch);
+          });
+        }
+        if (scenario === 'another window') lane.state.session.workflow = saved.workflow;
+        await lane.type(draft);
+        await lane.settle(2);
+        if (scenario !== 'another window') {
+          lane.state.session.workflow = saved.workflow;
+          await lane.launch();
+          if (scenario === 'saving') await act(async () => saveGate.resolve());
+        }
+      }
+      await lane.settle(2);
+      if (scenario === 'normalized' || scenario === 'legacy') {
+        await lane.launch();
+        expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(pending);
+        return;
+      }
+      const editor = reactProps(lane.byClass('rfc-step__markdown'));
+      expect(editor).toMatchObject({ readOnly: true, value: draft });
+      expect(editor.disabled).not.toBe(true);
+      expect(lane.container.textContent).toContain(launchCopy.draftConflict);
+      if (lane.find('action-dock__primary')) {
+        expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+        await lane.call('action-dock__primary', 'onClick');
+      }
+      expect(!!lane.openDialog()).toBe(false);
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+      expect(lane.state.session.workflow.guided_pending_launch).toBe(JSON.stringify(pending));
+      expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe(draft);
+    });
+
+  test.each(['not saved', 'saved', 'read failed', 'other draft', 'other launch'])(
+    'a failed launch preparation checks the saved intent without submitting it again (%s)', async outcome => {
+      const lane = await mount({ ...blankSession(), workspace: { path: '/repo', generation: 1 } });
+      await lane.paste();
+      const save = lane.services.saveGuidedSession.getMockImplementation()!;
+      const other = JSON.stringify({ launch_request_id: 'other-key', rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup });
+      lane.services.saveGuidedSession.mockImplementation(async patch => {
+        if (!(patch.workflow as GuidedSession['workflow'] | undefined)?.guided_pending_launch) return save(patch);
+        lane.services.saveGuidedSession.mockImplementation(save);
+        if (outcome === 'saved') await save(patch);
+        if (outcome === 'other draft') lane.state.session.brainstorm.guided_pasted_rfc = '# Someone else';
+        if (outcome === 'other launch') lane.state.session.workflow.guided_pending_launch = other;
+        if (outcome === 'read failed') lane.services.getGuidedSession.mockRejectedValueOnce(new Error('offline'));
+        throw new Error('save failed');
+      });
+      await lane.launch();
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+      expect(lane.container.textContent).toContain(launchCopy.notSent);
+      expect(lane.container.textContent).not.toContain(launchCopy.uncertain);
+      const editor = () => reactProps(lane.byClass('rfc-step__markdown'));
+      lane.services.saveGuidedSession.mockClear();
+      if (outcome === 'read failed' || outcome.startsWith('other')) {
+        expect(editor().readOnly).toBe(true);
+        expect(lane.byClass('guided-brainstorm__retry').textContent).toBe(MESSAGES.en.guided.m3.session.recheck);
+        await lane.call('guided-brainstorm__retry', 'onClick');
+        expect(lane.services.saveGuidedSession).not.toHaveBeenCalled();
+        expect(lane.api.startRun).not.toHaveBeenCalled();
+        if (outcome.startsWith('other')) {
+          expect(editor().readOnly).toBe(true);
+          expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(true);
+          if (outcome === 'other draft') expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe('# Someone else');
+          else expect(lane.state.session.workflow.guided_pending_launch).toBe(other);
+          return;
+        }
+      }
+      const stored = outcome === 'saved';
+      expect(editor().readOnly).toBe(stored);
+      const current = stored ? RFC : RFC.replace('Health endpoint', 'New plan');
+      if (!stored) await lane.type(current);
+      await lane.settle(2);
+      await lane.remount();
+      await lane.settle(2);
+      expect(editor()).toMatchObject({ readOnly: stored, value: current });
+      await lane.launch();
+      expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        launch_request_id: 'paste-key', rfc_markdown: current,
+      }));
+    });
+
   test('restores and edits the original RFC directly while revising a stopped run', async () => {
-    const revising = blankSession();
-    revising.active_run_id = 'run-1';
-    revising.brainstorm.latest_rfc_draft = RFC;
-    revising.brainstorm.replan_contexts = { 'run-1': JSON.stringify({ run_summary: 'Failed', failed_tasks: [], last_errors: {} }) };
-    revising.workflow = { ...revising.workflow, mode: 'overnight', lineup: small.lineup };
+    const revising = stoppedSession(RFC, { run_summary: 'Failed', failed_tasks: [], last_errors: {} });
     const lane = await mount(revising, { allowReplanLaunch: true });
-    await lane.settle();
-    await lane.settle();
+    await lane.settle(2);
     expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe(RFC);
     expect(lane.container.textContent).toContain(pasteCopy.editTitle.split('RFC')[0]);
     const edited = `${RFC}\n- Keep docs/ARCHITECTURE.md in allowed_paths.\n`;
     await lane.type(edited);
-    await lane.settle();
-    await lane.settle();
-    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
-    await lane.call('guided-launch-bar__launch', 'onClick');
-    await lane.call('guided-launch-bar__confirm-start', 'onClick');
-    await lane.settle();
+    await lane.settle(2);
+    expect(reactProps(lane.byClass('action-dock__primary')).disabled).toBe(false);
+    await lane.launch();
     expect(lane.api.startRun).toHaveBeenCalledOnce();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ rfc_markdown: edited }));
-    await act(async () => lane.root.unmount());
   });
 
   test('a carried draft preserves history and unsent text through two round trips until Send', async () => {
@@ -1143,9 +1451,7 @@ describe('paste RFC fast lane', () => {
     const unsent = 'Keep these notes.  ';
     const carriedDraft = { text: draft, token: 'carry-1' };
     const combined = `${unsent}\n\n${draft}`;
-    const saved = blankSession();
-    saved.brainstorm.guided_entry = 'paste';
-    saved.brainstorm.guided_pasted_rfc = draft;
+    const saved = pasteSession(draft);
     saved.brainstorm.guided_input = unsent;
     const history: GuidedSession['brainstorm']['messages'] = [
       { role: 'user', content: 'Build a health endpoint' },
@@ -1174,7 +1480,7 @@ describe('paste RFC fast lane', () => {
 
     await lane.settle();
     expect(lane.state.session.brainstorm).toMatchObject({ guided_input: combined, messages: history });
-    const remounted = await lane.remount();
+    await lane.remount();
     expect(composer()).toBe(combined);
     expect(lane.api.brainstormChat).not.toHaveBeenCalled();
     expect(lane.api.startRun).not.toHaveBeenCalled();
@@ -1186,7 +1492,6 @@ describe('paste RFC fast lane', () => {
     expect(lane.api.brainstormChat).toHaveBeenCalledWith(expect.objectContaining({
       messages: [...history, { role: 'user', content: combined.trim() }],
     }));
-    await act(async () => remounted.unmount());
   });
 
   test('a fresh carry token can append the same text', async () => {
@@ -1197,7 +1502,91 @@ describe('paste RFC fast lane', () => {
 
     expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`${text}\n\n${text}`);
     expect(lane.api.brainstormChat).not.toHaveBeenCalled();
-    await act(async () => lane.root.unmount());
+  });
+
+  test('assistant carry-ins append to the latest input and survive a reload without sending', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const saved = blankSession();
+    saved.brainstorm.guided_input = 'Mine';
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    const carry = (text: string, generation = 1) => dispatchBlueprintCarryIn(text, { ...workspace, generation });
+    await act(async () => { expect([carry('One'), carry('Two'), carry('Other', 2)]).toEqual([true, true, false]); });
+    await lane.settle();
+    await lane.remount();
+    expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe('Mine\n\nOne\n\nTwo');
+    expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    unmountAll();
+    expect(carry('Late')).toBe(false);
+  });
+
+  test.each(['chat', 'paste'] as const)('a locked %s blueprint refuses assistant carry-ins during launch replay', async entry => {
+    const workspace = { path: '/repo', generation: 1 };
+    const pending = { rfc_markdown: RFC, mode: 'overnight', lineup: small.lineup, preset: null, launch_request_id: 'pending' };
+    const saved = pendingSession(pending);
+    saved.brainstorm.guided_entry = entry;
+    saved.brainstorm.guided_input = 'Mine';
+    if (entry === 'chat') {
+      const turn = turnResult('Draft', true, { rfc_markdown: RFC, recommendation: small });
+      Object.assign(saved.brainstorm, { messages: [{ role: 'user', content: 'Idea' }, { role: 'assistant', content: turn.reply }],
+        latest_rfc_draft: RFC, guided_turn_snapshot: JSON.stringify(turn), guided_retry_error: 'Offline' });
+    }
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    await lane.settle();
+    await act(async () => { expect(dispatchBlueprintCarryIn('New', workspace)).toBe(false); });
+    if (entry === 'chat') {
+      for (const name of ['item-edit', 'option', 'option--unsure', 'retry']) {
+        const control = 'guided-brainstorm__' + name;
+        expect(reactProps(lane.byClass(control)).disabled).toBe(true);
+        await lane.call(control, 'onClick');
+      }
+      expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe('Mine');
+      expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    }
+    await lane.settle();
+    expect(lane.state.session.brainstorm.guided_input).toBe('Mine');
+  });
+
+  test('opening examples cannot fill a locked input and work again when the lock clears', async () => {
+    const lane = await mount(blankSession(), { workspaceSwitchPending: true });
+    const fill = async (locked: boolean) => {
+      expect(reactProps(lane.byClass('guided-brainstorm__scenario')).disabled).toBe(locked);
+      await lane.call('guided-brainstorm__scenario', 'onClick');
+      await lane.settle();
+      return reactProps(lane.byClass('guided-brainstorm__input')).value;
+    };
+    expect(await fill(true)).toBe('');
+    await lane.rerender({ workspaceSwitchPending: false });
+    const example = await fill(false);
+    expect(example).toBeTruthy();
+    expect(lane.state.session.brainstorm.guided_input).toBe(example);
+  });
+
+  test.each(['send', 'restart'])('assistant carry-ins follow editor availability while %s waits for a save', async action => {
+    const workspace = { path: '/repo', generation: 1 };
+    const saved = blankSession();
+    saved.brainstorm.messages = [{ role: 'user', content: 'Idea' }, { role: 'assistant', content: 'How?' }];
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    const saveGate = deferred();
+    const save = lane.services.saveGuidedSession.getMockImplementation()!;
+    lane.services.saveGuidedSession.mockImplementationOnce(async patch => {
+      await saveGate.promise;
+      return save(patch);
+    });
+    await lane.call('guided-brainstorm__input', 'onChange', { target: { value: 'Mine' } });
+    if (action === 'send') {
+      lane.api.brainstormChat.mockResolvedValueOnce(turnResult('Reply', false));
+      await lane.call('guided-brainstorm__composer', 'onSubmit', { preventDefault() {} });
+    } else {
+      lane.services.resetGuidedSession.mockRejectedValueOnce(Error('offline'));
+      await lane.call('guided-brainstorm__restart', 'onClick');
+      await lane.call('guided-brainstorm__restart-confirm', 'onClick');
+    }
+    const carry = (accepted: boolean) => act(async () => { expect(dispatchBlueprintCarryIn('New', workspace)).toBe(accepted); });
+    await carry(action === 'send');
+    await act(async () => saveGate.resolve());
+    if (action === 'restart') await carry(true);
+    await lane.settle();
+    expect(lane.state.session.brainstorm.guided_input).toBe(action === 'send' ? 'New' : 'Mine\n\nNew');
   });
 
   test('the shared paste action carries the draft locally when the host has no callback', async () => {
@@ -1212,25 +1601,292 @@ describe('paste RFC fast lane', () => {
     const lane = await mount(saved, { hints });
     lane.services.checkRfc.mockResolvedValue({ ...readiness, safe_for_overnight: false });
 
-    try {
-      for (let round = 0; round < 3; round += 1) {
-        await lane.settle();
-        const props: (Parameters<typeof rfcStepModule.RfcStep>[0]
-          & Pick<GuidedBrainstormStepProps, 'hints' | 'onCarryDraft'>) | undefined = renderPaste.mock.lastCall?.[0];
-        expect(props).toMatchObject({ hints, locale: 'en' });
-        const carry = props?.onCarryDraft;
-        if (!carry) throw new Error('Expected the paste lane to accept a carry action');
-        await act(async () => carry(draft));
-        expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`Keep these notes.\n\n${draft}`);
-        expect(lane.byClass('guided-brainstorm__transcript').textContent).toContain('Who is it for?');
-        if (round < 2) await lane.call('guided-brainstorm__entry-switch', 'onClick');
-      }
-      expect(lane.api.brainstormChat).not.toHaveBeenCalled();
-      expect(lane.api.startRun).not.toHaveBeenCalled();
-    } finally {
-      renderPaste.mockRestore();
-      await act(async () => lane.root.unmount());
+    for (let round = 0; round < 3; round += 1) {
+      await lane.settle();
+      const props: (Parameters<typeof rfcStepModule.RfcStep>[0]
+        & Pick<GuidedBrainstormStepProps, 'hints' | 'onCarryDraft'>) | undefined = renderPaste.mock.lastCall?.[0];
+      expect(props).toMatchObject({ hints, locale: 'en' });
+      const carry = props?.onCarryDraft;
+      if (!carry) throw new Error('Expected the paste lane to accept a carry action');
+      await act(async () => carry(draft));
+      expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`Keep these notes.\n\n${draft}`);
+      expect(lane.byClass('guided-brainstorm__transcript').textContent).toContain('Who is it for?');
+      if (round < 2) await lane.call('guided-brainstorm__entry-switch', 'onClick');
     }
+    expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    expect(lane.api.startRun).not.toHaveBeenCalled();
+  });
+
+  test('passes the default-config flag straight to the launch bar', async () => {
+    const saved = pasteSession();
+    const renderLaunchBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(saved, { configIsDefault: true });
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+    await lane.settle();
+    expect(renderLaunchBar.mock.lastCall?.[0].configIsDefault).toBe(true);
+    await lane.rerender({ configIsDefault: false });
+    await lane.settle();
+    expect(renderLaunchBar.mock.lastCall?.[0].configIsDefault).toBe(false);
+  });
+
+  test('includes scenes in launchRequest only when non-empty and not a revision launch, and passes sceneModeOn from actual request', async () => {
+    const emptyScenes = {
+      backend_core: { review: [], execute: [] }, backend_bulk: { review: [], execute: [] },
+      frontend_core: { review: [], execute: [] }, frontend_bulk: { review: [], execute: [] },
+      copy_core: { review: [], execute: [] }, copy_bulk: { review: [], execute: [] },
+    };
+    const activeScenes = {
+      ...emptyScenes,
+      frontend_core: { review: ['claude_sub:claude-fable-5-2@high'], execute: ['claude_sub:claude-opus-5-5@high'] },
+    };
+
+    const withoutScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small);
+    expect('scenes' in withoutScenes).toBe(false);
+    const withEmptyScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small, null, undefined, emptyScenes);
+    expect('scenes' in withEmptyScenes).toBe(false);
+    const withActiveScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small, null, undefined, activeScenes);
+    expect(withActiveScenes.scenes).toEqual(activeScenes);
+
+    const saved = pasteSession();
+    const renderLaunchBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(saved, { sceneTable: activeScenes });
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+    await lane.settle();
+    expect(renderLaunchBar.mock.lastCall?.[0].sceneModeOn).toBe(true);
+
+    await lane.rerender({ sceneTable: null });
+    await lane.settle();
+    expect(renderLaunchBar.mock.lastCall?.[0].sceneModeOn).toBe(false);
+
+    // Revision launch (has replan parent + allowReplanLaunch) never includes scenes
+    const revSession = blankSession();
+    revSession.active_run_id = 'run-parent';
+    revSession.brainstorm.replan_contexts = { 'run-parent': { run_summary: 'stopped' } };
+    revSession.brainstorm.guided_entry = 'paste';
+    revSession.brainstorm.guided_pasted_rfc = RFC;
+    unmountAll();
+    renderLaunchBar.mockClear();
+    const revLane = await mount(revSession, { allowReplanLaunch: true, sceneTable: activeScenes });
+    revLane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+    await revLane.settle();
+    expect(renderLaunchBar.mock.lastCall?.[0].sceneModeOn).toBe(false);
+  });
+
+  test('the pause switch starts off on every visit, is not kept in the session, and sends pause_after_plan only when on', async () => {
+    const pauseSwitch = (lane: { byClass(name: string): TestNode }) =>
+      findNode(lane.byClass('guided-launch-bar__pause'), (node) => node.nodeName === 'INPUT')!;
+    const turnOn = async (lane: { byClass(name: string): TestNode }) => act(async () => {
+      (reactProps(pauseSwitch(lane)).onChange as (event: object) => void)({ currentTarget: { checked: true } });
+    });
+
+    const off = await mount(blankSession());
+    await off.paste();
+    expect(reactProps(pauseSwitch(off)).checked).toBe(false);
+    await off.launch();
+    expect(off.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({ pause_after_plan: expect.anything() }));
+
+    const lane = await mount(blankSession());
+    await lane.paste();
+    await turnOn(lane);
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(true);
+    await lane.settle();
+    expect(JSON.stringify(lane.state.session)).not.toContain('pause');
+    // Leaving the launch step and coming back starts with the switch off again.
+    await lane.remount();
+    await lane.settle(2);
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(false);
+    await turnOn(lane);
+    await lane.call('action-dock__primary', 'onClick');
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(true);
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rfc_markdown: RFC, pause_after_plan: true }));
+  });
+
+  test('a revision launch shows no pause switch and sends no pause_after_plan', async () => {
+    const revising = stoppedSession(RFC, { run_summary: 'Failed', failed_tasks: [], last_errors: {} });
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(revising, { allowReplanLaunch: true });
+    await lane.settle(2);
+    expect(renderBar.mock.lastCall?.[0].pauseAfterPlan).toBeNull();
+    expect(lane.find('guided-launch-bar__pause')).toBeUndefined();
+    await lane.launch();
+    expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({ pause_after_plan: expect.anything() }));
+  });
+
+  describe('repair escalation on the confirmation', () => {
+    const repairCopy = REPAIR_COPY.en;
+    const team = { roles: LINEUP.roles, model_overrides: {}, size: 'small' as const };
+    const start = { role: 'planner', provider: 'claude_sub', model: 'opus-x', effort: 'medium', speed: '' } as const;
+
+    function snapshotFor(allow: boolean, highest: 'high' | 'xhigh' = 'high', version = 1): RepairSnapshot {
+      const plan = (slots: RepairSnapshot['plans'][string]['slots']) => ({ slots, version, generated_at: 'now', authorization: {
+        workspace: '/repo', seats: [], allow_repair_effort_step_up: allow, escalate_role: '', lineup_digest: 'l',
+        scenes_digest: 's', exclusions: [] } });
+      return { version, workspace: { path: '/repo', generation: 1 }, allow_repair_effort_step_up: allow,
+        lineup_digest: 'l', scenes_digest: 's', plans: {
+          'task:critical_executor': plan([{ start, takeovers: [], fallbacks: [{ ...start, provider: 'claude_api' }],
+            upgrades: allow ? [{ target: { ...start, effort: highest }, role_takeover: false, capability_upgrade: true,
+              availability_fallback: false }] : [],
+            highest_effort: allow ? highest : 'medium', restriction: '', unavailable_reason: '', verified_capability: true }]),
+          'milestone:': plan([{ start: { ...start, model: 'sonnet-x', effort: '' }, upgrades: [], fallbacks: [],
+            takeovers: [{ target: { ...start, role: 'critical_executor', model: 'gpt-y', effort: 'high' }, role_takeover: true,
+              capability_upgrade: false, availability_fallback: false }],
+            highest_effort: '', restriction: 'locked', unavailable_reason: '', verified_capability: true }]),
+        } };
+    }
+
+    function repairApi(preview: RepairPreviewFetch) {
+      return { brainstormChat: vi.fn(), previewRepair: vi.fn(preview),
+        startRun: vi.fn(async (_payload: unknown): Promise<{ run_id: string }> => ({ run_id: 'run-42' })) };
+    }
+
+    type Lane = Awaited<ReturnType<typeof mount>>;
+    const repairSwitch = (lane: Lane) => findNode(lane.byClass('guided-launch-bar__repair'), (node) => node.nodeName === 'INPUT')!;
+    const toggle = (lane: Lane, checked: boolean) => act(async () => {
+      (reactProps(repairSwitch(lane)).onChange as (event: object) => void)({ currentTarget: { checked } });
+    });
+    const repairText = (lane: Lane) => lane.byClass('guided-launch-bar__repair').textContent;
+    const status = (lane: Lane) => reactProps(lane.byClass('guided-launch-bar__repair'))['data-repair-status'];
+    const confirmDisabled = (lane: Lane) => reactProps(lane.byClass('guided-launch-bar__confirm-start')).disabled;
+    async function open(lane: Lane) {
+      await lane.paste();
+      await lane.call('action-dock__primary', 'onClick');
+      await lane.settle();
+    }
+
+    test('starts off, shows the server path, and sends the snapshot the user saw without changing the team', async () => {
+      const api = repairApi(async (body) => ({ repair_snapshot: snapshotFor(body.allow_repair_effort_step_up === true) }));
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      expect(api.previewRepair).toHaveBeenCalledExactlyOnceWith({ lineup: team, allow_repair_effort_step_up: false },
+        expect.any(AbortSignal));
+      expect(reactProps(repairSwitch(lane)).checked).toBe(false);
+      expect(status(lane)).toBe('ready');
+      for (const shown of [repairCopy.stepUpOff, repairCopy.restrictions.locked, `${repairCopy.handTo} `, repairCopy.milestone,
+        'opus-x Medium', 'gpt-y High']) expect(repairText(lane)).toContain(shown);
+
+      const workflow = structuredClone(lane.state.session.workflow);
+      const saves = lane.services.saveGuidedSession.mock.calls.length;
+      await toggle(lane, true);
+      await lane.settle();
+      expect(api.previewRepair).toHaveBeenLastCalledWith({ lineup: team, allow_repair_effort_step_up: true }, expect.any(AbortSignal));
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      // Ticking the switch is not a team or project preference.
+      expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+      expect(lane.state.session.workflow).toEqual(workflow);
+
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledExactlyOnceWith({ rfc_markdown: RFC, mode: 'overnight', lineup: team, preset: null,
+        launch_request_id: 'paste-key', allow_repair_effort_step_up: true, repair_snapshot: snapshotFor(true) });
+      const persisted = lane.services.saveGuidedSession.mock.calls
+        .map(([patch]) => (patch.workflow as Record<string, unknown> | undefined)?.guided_pending_launch)
+        .find((value) => typeof value === 'string');
+      expect(JSON.parse(persisted as string)).toMatchObject({ launch_request_id: 'paste-key', allow_repair_effort_step_up: true,
+        repair_snapshot: snapshotFor(true) });
+      expect(lane.services.saveLastUsedLineup).toHaveBeenCalledOnce();
+      expect(JSON.stringify(lane.services.saveLastUsedLineup.mock.calls)).not.toContain('repair');
+    });
+
+    test('late and stale previews are dropped; a failed preview blocks only the switched-on launch', async () => {
+      const calls: { body: RepairPreviewRequest; signal: AbortSignal; resolve(value: { repair_snapshot: RepairSnapshot }): void;
+        reject(error: unknown): void }[] = [];
+      const api = repairApi((body, signal) => new Promise((resolve, reject) => { calls.push({ body, signal, resolve, reject }); }));
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      await toggle(lane, true);
+      expect(calls.map((call) => call.body.allow_repair_effort_step_up)).toEqual([false, true]);
+      expect(calls[0].signal.aborted).toBe(true);
+      expect(status(lane)).toBe('loading');
+      expect(confirmDisabled(lane)).toBe(true);
+      await act(async () => calls[1].resolve({ repair_snapshot: snapshotFor(true) }));
+      await act(async () => calls[0].resolve({ repair_snapshot: snapshotFor(false) }));
+      expect(status(lane)).toBe('ready');
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      expect(repairText(lane)).not.toContain(repairCopy.stepUpOff);
+      expect(reactProps(repairSwitch(lane)).checked).toBe(true);
+      expect(confirmDisabled(lane)).toBe(false);
+
+      // A replaced model makes the shown authorization stale before it can be sent.
+      const nextTeam = { ...team, model_overrides: { planner: 'opus-z@high' } };
+      const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+      try {
+        await lane.rerender({});
+        await act(async () => { renderBar.mock.lastCall![0].onUpgradesApplied!({ lineup: nextTeam }); });
+      } finally { renderBar.mockRestore(); }
+      expect(calls[2].body).toEqual({ lineup: expect.objectContaining({ model_overrides: nextTeam.model_overrides }),
+        allow_repair_effort_step_up: true });
+      expect(status(lane)).toBe('loading');
+      expect(confirmDisabled(lane)).toBe(true);
+      await act(async () => calls[2].reject(new ApiError(500, 'offline')));
+      expect(status(lane)).toBe('failed');
+      expect(repairText(lane)).toContain(repairCopy.failed);
+      expect(confirmDisabled(lane)).toBe(true);
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).not.toHaveBeenCalled();
+
+      // Turning the switch off continues on the current team even when the preview fails again.
+      await toggle(lane, false);
+      await act(async () => calls[3].reject(new ApiError(500, 'offline')));
+      expect(repairText(lane)).toContain(repairCopy.failedOff);
+      expect(confirmDisabled(lane)).toBe(false);
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledOnce();
+      const [sent] = api.startRun.mock.calls[0];
+      expect(sent).toMatchObject({ launch_request_id: 'paste-key', lineup: { model_overrides: nextTeam.model_overrides } });
+      expect(sent).not.toHaveProperty('repair_snapshot');
+      expect(sent).not.toHaveProperty('allow_repair_effort_step_up');
+    });
+
+    test('a 409 REPAIR_PLAN_CHANGED drops the stale authorization and needs a fresh confirmation', async () => {
+      let server = snapshotFor(true);
+      const api = repairApi(async () => ({ repair_snapshot: server }));
+      api.startRun.mockImplementationOnce(async () => {
+        server = snapshotFor(true, 'xhigh', 2);
+        throw new RepairPlanChangedError({ code: 'REPAIR_PLAN_CHANGED', repair_snapshot: server });
+      });
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      await toggle(lane, true);
+      await lane.settle();
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledOnce();
+      expect(lane.onLaunched).not.toHaveBeenCalled();
+      expect(lane.state.session.workflow).toMatchObject({ guided_pending_launch: null, launch_request_id: null });
+      expect(repairText(lane)).toContain(repairCopy.changed);
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x XHigh');
+      expect(reactProps(repairSwitch(lane)).checked).toBe(true);
+
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledTimes(2);
+      expect(api.startRun).toHaveBeenLastCalledWith(expect.objectContaining({ allow_repair_effort_step_up: true,
+        repair_snapshot: snapshotFor(true, 'xhigh', 2) }));
+      expect(lane.onLaunched).toHaveBeenCalledWith('run-42');
+    });
+
+    test('a replay after an uncertain start shows the saved choice and sends it unchanged without a new preview', async () => {
+      const pending = { rfc_markdown: RFC, mode: 'overnight' as const, lineup: team, preset: null, launch_request_id: 'saved-key',
+        allow_repair_effort_step_up: true, repair_snapshot: snapshotFor(true) };
+      const api = repairApi(async () => ({ repair_snapshot: snapshotFor(false) }));
+      api.startRun.mockRejectedValueOnce(new ApiError(0, 'timed out'));
+      const lane = await mount(pendingSession(pending), { api });
+      await lane.settle(2);
+      await lane.call('action-dock__primary', 'onClick');
+      expect(status(lane)).toBe('saved');
+      expect(reactProps(repairSwitch(lane))).toMatchObject({ checked: true, disabled: true });
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await lane.call('guided-launch-bar__confirm-start', 'onClick');
+        await lane.settle();
+      }
+      expect(api.startRun.mock.calls).toEqual([[pending], [pending]]);
+      expect(api.previewRepair).not.toHaveBeenCalled();
+    });
   });
 });
 

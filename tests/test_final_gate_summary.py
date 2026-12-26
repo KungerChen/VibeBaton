@@ -16,6 +16,7 @@ from unittest.mock import patch
 # An editable install can point at the main checkout rather than this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
@@ -28,7 +29,7 @@ NO_GATE_EN = (
     "All 3 milestone(s) passed AI reviews and are merged into 'dev'. "
     "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'."
 )
-NO_GATE_ZH = "全部 3 个里程碑已通过 AI 审校并合入 'dev'。本次运行没有运行任何机械门禁。等待 L0 终审合入 'main'"
+NO_GATE_ZH = "全部 3 个里程碑已通过 AI 评审并合并到 'dev'。本次运行没有运行任何机械门禁。等待你验收并合并到 'main'"
 WITH_GATES_EN = (
     "All 3 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
     "Ready for L0 final gate review before merging to 'main'."
@@ -79,25 +80,28 @@ class FinalGateSummaryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         config.write_text(json.dumps({
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"}
                       for role in ("critical_executor", "milestone_reviewer")},
         }), encoding="utf-8")
         store = fixture.open_db()
         engine = OrchestrationEngine(fixture.repo, HotReloadConfig(config), store)
 
-        async def invoke(*, role_name: str, workdir: Path, **_kwargs: object) -> tuple[CLIResult, str]:
+        async def invoke(
+            provider: object, *, extra_env: dict[str, str], workdir: Path, prompt: str, **_kwargs: object,
+        ) -> CLIResult:
+            role_name = extra_env["VIBEBATON_ROLE"]
             if role_name == "critical_executor":
                 (workdir / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
                 output = "Greeting written."
             else:
                 self.assertEqual(role_name, "milestone_reviewer")
-                output = json.dumps({"verdict": "PASS", "summary": "Reviewed the greeting."})
+                output = fx.pass_review(prompt, "Reviewed the greeting.")
             return CLIResult(status="ok", exit_code=0, stdout=output, stderr="", duration_sec=0,
-                             command=["fake"]), "fake:fake-model"
+                             command=["fake"])
 
         run_id = engine.create_run(rfc, plan_path=plan)
-        with patch.object(engine, "_invoke_role", side_effect=invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=invoke):
             status = await engine.execute_run(run_id)
         run = store.get_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, run["summary"])

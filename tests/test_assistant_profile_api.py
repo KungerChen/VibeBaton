@@ -58,7 +58,7 @@ class AssistantProfileApiTests(unittest.TestCase):
         status, payload = self.request("GET")
         self.assertEqual(status, 200)
         self.assertEqual(payload, {
-            "profile": asdict(DEFAULT_PROFILE("en")), "path_available": True, "scope": "local",
+            "profile": DEFAULT_PROFILE("en").to_dict(), "path_available": True, "scope": "local",
         })
         self.assertFalse(self.profile.exists())
 
@@ -90,6 +90,19 @@ class AssistantProfileApiTests(unittest.TestCase):
         }))
         self.assertEqual([path.name for path in self.local.iterdir()], [self.profile.name])
 
+    def test_the_persona_and_personalization_pages_do_not_erase_each_other(self) -> None:
+        persona = {"name": "Mira", "avatar": "default", "personality": "terse_operator", "traits": {"emoji": "less", "detail": "default"}}
+        about = {"call_me": "Lin", "about_me": "Backend developer", "instructions": "Answer in Chinese.\nShow commands first."}
+        self.assertEqual(self.request("PUT", body={**persona, **about})[0], 200)
+        status, payload = self.request("PUT", body={**persona, "personality": "candid_partner"})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["profile"], {**persona, **about, "personality": "candid_partner", "traits": {"emoji": "less"}})
+        status, payload = self.request("PUT", body={**persona, "instructions": ""})
+        self.assertNotIn("instructions", payload["profile"])
+        for bad in ({"traits": {"mood": "more"}}, {"traits": {"emoji": "max"}}, {"call_me": "a\nb"}, {"instructions": "x" * 2001}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.request("PUT", body={**persona, **bad})[0], 400)
+
     def test_each_out_of_bounds_field_is_rejected_without_writing(self) -> None:
         valid = {"name": "Mira", "avatar": "default", "personality": "concise_engineer"}
         cases = {
@@ -109,8 +122,8 @@ class AssistantProfileApiTests(unittest.TestCase):
 
     def test_get_falls_back_to_the_localized_default_for_corrupt_files(self) -> None:
         out_of_bounds = (
-            {**asdict(DEFAULT_PROFILE("en")), "name": "x" * 25},
-            {**asdict(DEFAULT_PROFILE("en")), "personality": "x" * 301},
+            {**DEFAULT_PROFILE("en").to_dict(), "name": "x" * 25},
+            {**DEFAULT_PROFILE("en").to_dict(), "personality": "x" * 301},
         )
         for raw in (b"{", b"\xff", b"[]", json.dumps({"name": "x"}).encode(),
                     *(json.dumps(profile).encode() for profile in out_of_bounds)):
@@ -118,7 +131,7 @@ class AssistantProfileApiTests(unittest.TestCase):
                 self.profile.write_bytes(raw)
                 status, payload = self.request("GET", "profile?lang=zh")
                 self.assertEqual(status, 200)
-                self.assertEqual(payload["profile"], asdict(DEFAULT_PROFILE("zh")))
+                self.assertEqual(payload["profile"], DEFAULT_PROFILE("zh").to_dict())
                 self.assertTrue(payload["path_available"])
                 self.assertEqual(self.profile.read_bytes(), raw)
 
@@ -143,7 +156,7 @@ class AssistantProfileApiTests(unittest.TestCase):
                 status, payload = self.request("GET", server=server)
                 self.assertEqual(status, 200)
                 self.assertFalse(payload["path_available"])
-                self.assertEqual(payload["profile"], asdict(DEFAULT_PROFILE("en")))
+                self.assertEqual(payload["profile"], DEFAULT_PROFILE("en").to_dict())
                 status, payload = self.request("PUT", body=valid, server=server)
                 self.assertEqual((status, payload["code"]), (409, "PROFILE_PATH_UNAVAILABLE"))
                 self.assertFalse(path.exists())
@@ -159,7 +172,7 @@ class AssistantProfileApiTests(unittest.TestCase):
             status, payload = self.request("GET", server=server)
             self.assertEqual(status, 200)
             self.assertFalse(payload["path_available"])
-            self.assertEqual(payload["profile"], asdict(DEFAULT_PROFILE("en")))
+            self.assertEqual(payload["profile"], DEFAULT_PROFILE("en").to_dict())
             status, payload = self.request(
                 "PUT", body={"name": "Mira", "avatar": "robot", "personality": "rigorous_architect"},
                 server=server,
@@ -183,7 +196,7 @@ class AssistantProfileApiTests(unittest.TestCase):
         status, payload = self.request("GET", server=server)
         self.assertEqual(status, 200)
         self.assertFalse(payload["path_available"])
-        self.assertEqual(payload["profile"], asdict(DEFAULT_PROFILE("en")))
+        self.assertEqual(payload["profile"], DEFAULT_PROFILE("en").to_dict())
         status, payload = self.request(
             "PUT", body={"name": "Mira", "avatar": "robot", "personality": "rigorous_architect"},
             server=server,

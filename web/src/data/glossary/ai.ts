@@ -14,7 +14,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A transformer-based neural network trained on large text corpora to predict the next token. VibeBaton treats each LLM as a provider behind a role (planner, executor, reviewer) and never accepts its output without the mechanical gate and an independent review.',
     proExplain_zh:
-      '基于 Transformer 架构、在大规模语料上训练以预测下一个 token 的神经网络。VibeBaton 把每个 LLM 视为某个角色（规划者、执行者、评审者）背后的供应方，且其输出必须经过机械门禁和独立评审才会被采纳。',
+      '基于 Transformer 架构、在大规模语料上训练以预测下一个 token 的神经网络。VibeBaton 把每个 LLM 视为某个角色（规划者、执行者、评审者）背后的服务商，且其输出必须经过机械门禁和独立评审才会被采纳。',
     related: ['token', 'model', 'prompt', 'hallucination', 'provider'],
   },
   {
@@ -96,7 +96,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A sampling parameter that scales the logits before the softmax, flattening (higher values) or sharpening (lower values, approaching greedy decoding) the next-token distribution; 0 is not guaranteed deterministic on every provider. VibeBaton pins a low temperature per role so two runs of the same task differ only where the code genuinely allows it.',
     proExplain_zh:
-      '一种采样参数，在 softmax 之前缩放 logits，从而拉平（值较高）或锐化（值较低，趋近贪心解码）下一个 token 的概率分布；并非所有供应方都能保证 0 时完全确定。VibeBaton 为每个角色固定低温度，使同一任务的两次运行只在代码本身允许的地方有差异。',
+      '一种采样参数，在 softmax 之前缩放 logits，从而拉平（值较高）或锐化（值较低，趋近贪心解码）下一个 token 的概率分布；并非所有服务商都能保证 0 时完全确定。VibeBaton 为每个角色固定低温度，使同一任务的两次运行只在代码本身允许的地方有差异。',
     related: ['inference', 'model', 'reasoning-effort', 'hallucination'],
   },
   {
@@ -112,7 +112,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Fluent, confident output that is not grounded in the input or the world, arising because the model optimizes for likely continuations rather than truth. VibeBaton counters it mechanically: executors must run a real verification command, reviewers compare the diff against the RFC, and the final gate re-runs checks instead of trusting a summary.',
     proExplain_zh:
-      '流畅而自信、却没有输入或事实依据的输出，根源在于模型优化的是“最可能的续写”而不是真实性。VibeBaton 用机械手段对抗它：执行者必须运行真实的验证命令，评审者将 diff 与 RFC 对照，终审门禁会重新运行检查，而不是相信一段总结。',
+      '流畅而自信、却没有输入或事实依据的输出，根源在于模型优化的是“最可能的续写”而不是真实性。VibeBaton 用机械手段对抗它：执行者必须运行真实的验证命令，评审者将 diff 与 RFC 对照，验收门禁会重新运行检查，而不是相信一段总结。',
     related: ['guardrails', 'evals', 'mechanical-gate', 'ai-review', 'llm'],
   },
   {
@@ -195,7 +195,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A provider-level control (low, medium, high, or a token budget for reasoning) that changes how many hidden reasoning tokens are generated before the visible answer. VibeBaton maps task tier to effort: routine tasks stay cheap and fast, while critical planning and review tasks may spend more.',
     proExplain_zh:
-      '供应方层面的控制项（低、中、高，或推理 token 预算），决定在可见答案之前生成多少隐藏推理 token。VibeBaton 将任务层级映射到推理档位：常规任务保持便宜和快速，关键的规划与评审任务则可以投入更多。',
+      '服务商层面的控制项（低、中、高，或推理 token 预算），决定在可见答案之前生成多少隐藏推理 token。VibeBaton 将任务层级映射到推理档位：常规任务保持便宜和快速，关键的规划与评审任务则可以投入更多。',
     related: ['inference', 'temperature', 'model-routing', 'critical-task'],
   },
   {
@@ -211,7 +211,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'The forward pass that turns input tokens into a probability distribution over the next token, repeated until a stop condition. VibeBaton calls inference through provider APIs or local CLI drivers, measures latency and token counts per call, and treats a timed-out inference as a failed attempt eligible for retry or fallback.',
     proExplain_zh:
-      '把输入 token 转换为下一个 token 概率分布的前向计算，并重复执行直到遇到停止条件。VibeBaton 通过供应方 API 或本地 CLI 驱动发起推理，逐次记录延迟和 token 数，并把超时的推理视为失败尝试，交给重试或回退处理。',
+      '把输入 token 转换为下一个 token 概率分布的前向计算，并重复执行直到遇到停止条件。VibeBaton 通过服务商 API 或本地 CLI 驱动发起推理，逐次记录延迟和 token 数，并把超时的推理视为失败尝试，交给重试或回退处理。',
     related: ['llm', 'token', 'latency', 'streaming', 'provider'],
   },
   {
@@ -328,7 +328,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Provider billing where a flat fee covers a quota of requests or compute over a period. VibeBaton records the billing kind for each provider account so budget checks compare against the right unit, and a quota-cooldown pauses work instead of failing when a plan allowance runs out.',
     proExplain_zh:
-      '供应方的一种计费方式：固定费用覆盖一段时间内的请求或计算额度。VibeBaton 会记录每个供应方账户的计费类型，使预算检查使用正确的单位；当套餐额度耗尽时，配额冷却会暂停工作，而不是直接让任务失败。',
+      '服务商的一种计费方式：固定费用覆盖一段时间内的请求或计算额度。VibeBaton 会记录每个服务商账户的计费类型，使预算检查使用正确的单位；当套餐额度耗尽时，配额冷却会暂停工作，而不是直接让任务失败。',
     related: ['api-key', 'provider', 'budget-profile', 'quota-cooldown', 'rate-limit'],
   },
   {
@@ -336,7 +336,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     term: 'API Key',
     category: 'ai',
     oneLiner_en: 'A secret string that identifies your account and authorizes calls to a provider API.',
-    oneLiner_zh: '标识你的账户并授权调用供应方接口的一串密钥。',
+    oneLiner_zh: '标识你的账户并授权调用服务商接口的一串密钥。',
     plainExplain_en:
       'Like a keycard for a building: it identifies you and gives you access, so anyone holding it can spend your account and see your data. Keep it out of the code and out of the repository, and rotate it if it ever gets printed in a log.',
     plainExplain_zh:
@@ -344,7 +344,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A bearer credential sent in headers or environment variables and scoped to a provider project. VibeBaton reads keys from environment variables or the OS credential store, never writes them to the RFC or logs, and records only masked fingerprints so a leaked key can be traced without exposing it.',
     proExplain_zh:
-      '通过请求头或环境变量发送、作用域限定到供应方项目的持有者凭证。VibeBaton 从环境变量或操作系统凭据存储读取密钥，绝不写入 RFC 或日志，只记录脱敏指纹，以便在密钥泄露时追溯而不暴露密钥本身。',
+      '通过请求头或环境变量发送、作用域限定到服务商项目的持有者凭证。VibeBaton 从环境变量或操作系统凭据存储读取密钥，绝不写入 RFC 或日志，只记录脱敏指纹，以便在密钥泄露时追溯而不暴露密钥本身。',
     related: ['provider', 'environment-variable', 'auth-error', 'permission-denied'],
   },
   {
@@ -361,7 +361,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A provider-side key-value cache keyed on an exact token prefix, usually billed at a fraction of normal input tokens on a hit and expiring after minutes. VibeBaton puts the system prompt and RFC context first and task-specific text last, so agents across a DAG share cache hits; the battle report separates cached and fresh input tokens.',
     proExplain_zh:
-      '供应方侧的键值缓存，按完全相同的 token 前缀命中，通常按正常输入 token 价格的一小部分计费，并在数分钟后过期。VibeBaton 把系统提示词和 RFC 背景放在最前、任务专属文字放在最后，使同一 DAG 中的多个智能体共享缓存命中；战报会区分缓存输入与新增输入 token。',
+      '服务商侧的键值缓存，按完全相同的 token 前缀命中，通常按正常输入 token 价格的一小部分计费，并在数分钟后过期。VibeBaton 把系统提示词和 RFC 背景放在最前、任务专属文字放在最后，使同一 DAG 中的多个智能体共享缓存命中；战报会区分缓存输入与新增输入 token。',
     related: ['token', 'input-tokens', 'context-window', 'latency', 'provider'],
   },
   {
@@ -377,7 +377,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Prompt tokens counted on each inference request, priced separately from output and usually the larger share of cost in agent loops. VibeBaton estimates them before dispatch, records actual counts per task, and charges cached input at the lower rate when the provider reports it.',
     proExplain_zh:
-      '每次推理请求中计入的提示词 token，与输出分别计价，在智能体循环中往往占总成本的大头。VibeBaton 在派发前估算用量，逐任务记录实际数量，并在供应方报告缓存命中时按较低单价计算缓存输入。',
+      '每次推理请求中计入的提示词 token，与输出分别计价，在智能体循环中往往占总成本的大头。VibeBaton 在派发前估算用量，逐任务记录实际数量，并在服务商报告缓存命中时按较低单价计算缓存输入。',
     related: ['token', 'output-tokens', 'context-window', 'prompt-caching', 'budget-profile'],
   },
   {
@@ -389,7 +389,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     plainExplain_en:
       'Writing is slower and more expensive than reading. Output tokens are produced one at a time, so they dominate latency, and providers often charge several times the input rate. Asking for a concise diff or a short report is both faster and cheaper.',
     plainExplain_zh:
-      '写比读更慢也更贵。输出 token 是一个一个生成的，因此主导了延迟，供应方的收费常常是输入单价的数倍。要求模型给出简洁的 diff 或简短报告，既快又省钱。',
+      '写比读更慢也更贵。输出 token 是一个一个生成的，因此主导了延迟，服务商的收费常常是输入单价的数倍。要求模型给出简洁的 diff 或简短报告，既快又省钱。',
     proExplain_en:
       'Generated tokens, including hidden reasoning tokens on models that bill them, bounded by the max-output setting. VibeBaton caps output per role, asks for patches and structured summaries instead of essays, and sums output tokens per task to compare cost against the budget profile.',
     proExplain_zh:
@@ -427,7 +427,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Constrained decoding or a validated response schema (JSON Schema, typed tool arguments) where the provider guarantees the shape or the client rejects and retries. VibeBaton requires planner and reviewer replies to match a schema, so the engine can schedule tasks and read verdicts without brittle text parsing.',
     proExplain_zh:
-      '约束解码或经过校验的响应 schema（JSON Schema、带类型的工具参数），由供应方保证结构，或由客户端拒绝并重试。VibeBaton 要求规划者和评审者的回复符合 schema，使引擎无需脆弱的文本解析就能调度任务、读取结论。',
+      '约束解码或经过校验的响应 schema（JSON Schema、带类型的工具参数），由服务商保证结构，或由客户端拒绝并重试。VibeBaton 要求规划者和评审者的回复符合 schema，使引擎无需脆弱的文本解析就能调度任务、读取结论。',
     related: ['json-mode', 'json', 'schema', 'tool-call', 'guardrails'],
   },
   {
@@ -435,7 +435,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     term: 'JSON mode',
     category: 'ai',
     oneLiner_en: 'A provider setting that asks the model to reply with valid JSON.',
-    oneLiner_zh: '供应方提供的一种设置，要求模型以合法 JSON 回复。',
+    oneLiner_zh: '服务商提供的一种设置，要求模型以合法 JSON 回复。',
     plainExplain_en:
       'It is a step stronger than a polite instruction: the model is told, by a setting, to produce JSON that parses. That is useful for data exchange, but JSON mode alone may not enforce your exact fields, so checking against a schema is still wise.',
     plainExplain_zh:
@@ -510,7 +510,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A policy mapping task tier, role, and budget profile to a provider and model, with health and quota checks before dispatch. VibeBaton routes routine tasks to budget models and critical tasks to stronger ones, and falls through a fallback chain when a provider is rate-limited or down.',
     proExplain_zh:
-      '把任务层级、角色和预算方案映射到供应方与模型的策略，并在派发前检查健康状态和配额。VibeBaton 将常规任务路由到经济模型、关键任务路由到更强的模型，并在供应方限流或故障时沿回退链降级。',
+      '把任务层级、角色和预算方案映射到服务商与模型的策略，并在派发前检查健康状态和配额。VibeBaton 将常规任务路由到经济模型、关键任务路由到更强的模型，并在服务商限流或故障时沿回退链降级。',
     related: ['model', 'budget-profile', 'fallback-chain', 'routine-task', 'critical-task'],
   },
   {
@@ -611,7 +611,7 @@ export const AI_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'An approval gate in an otherwise automated pipeline, triggered by risk tier or policy. VibeBaton sends critical tasks and final-gate merges to the waiting-human state, presents the diff and gate evidence, and resumes only after an explicit sign-off from the operator.',
     proExplain_zh:
-      '在整体自动化的流程中，由风险层级或策略触发的审批门禁。VibeBaton 会把关键任务和终审门禁合并送入等待人工状态，展示 diff 与门禁证据，只有在操作者明确签核后才继续。',
+      '在整体自动化的流程中，由风险层级或策略触发的审批门禁。VibeBaton 会把关键任务和验收门禁合并送入等待人工状态，展示 diff 与门禁证据，只有在操作者明确签核后才继续。',
     related: ['final-gate', 'sign-off', 'waiting-human', 'critical-task', 'mechanical-gate'],
   },
   {

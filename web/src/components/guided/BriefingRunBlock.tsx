@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import type {
+  BatonApiClient,
   BriefingCounts,
   BriefingRunDigest,
   GateReceipt,
   InboxItem,
-  RunHandoffsResponse,
 } from '../../api/client';
 import {
   formatLiveEventMessage,
@@ -15,7 +15,10 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
+import { decisionReasonNotice } from './GuidedDecisionModal';
 import './GuidedSignOffPanel.css';
 
 export interface ApprovalActivityCounts {
@@ -62,67 +65,73 @@ const approvalActivityCopy = {
     receiptUnavailable: 'Milestone gate receipt unavailable',
   },
   zh: {
-    title: '审批记录', deferrals: '范围挂账', openDeferrals: '未销账的范围挂账',
+    title: '审批记录', deferrals: '范围缺口', openDeferrals: '待补齐的范围缺口',
     decisionsResolved: '已处理的裁决',
     sourceTask: '来源任务', milestone: '里程碑', criteria: '验收条款',
-    pending: '待销账', closed: '已销账', viewReceipt: '查看里程碑门禁回执',
-    loading: '正在读取范围挂账', unavailable: '无法读取范围挂账',
+    pending: '待补齐', closed: '已补齐', viewReceipt: '查看里程碑门禁回执',
+    loading: '正在读取范围缺口', unavailable: '无法读取范围缺口',
     receiptUnavailable: '里程碑门禁回执不可用',
   },
 } satisfies Record<Locale, Record<string, string>>;
 
-async function getStudioJson<T>(path: string): Promise<T> {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
-}
-
-function useScopeDeferrals(runId: string, revision: number | string, hasHistory: boolean, loadReceipts: boolean) {
+function useScopeDeferrals(
+  runId: string,
+  revision: number | string,
+  hasHistory: boolean,
+  loadReceipts: boolean,
+  client?: BatonApiClient,
+  workspaceKey?: string,
+) {
   const [history, setHistory] = useState<{
     runId: string;
     revision: number | string;
+    workspaceKey?: string;
     deferrals: ScopeDeferral[] | null;
     receipts: readonly GateReceipt[];
   }>();
   useEffect(() => {
-    if (!hasHistory) return;
+    if (!hasHistory || !client) return;
     let current = true;
-    const id = encodeURIComponent(runId);
     void (async () => {
       try {
         // The overview digest is cursor-relative and caps its notable events. The run query is complete.
-        const response = await getStudioJson<ScopeDeferralsResponse>(`/api/briefing?run_id=${id}`);
+        const response = await client.getBriefingRun<ScopeDeferralsResponse>(runId);
         if (!current) return;
         if (response.run_id !== runId || !Array.isArray(response.scope_deferrals)) throw new Error('Invalid scope deferrals');
         const deferrals = response.scope_deferrals;
         const handoffs = loadReceipts && deferrals.some((item) => item.gate_receipt_event_id !== null)
-          ? await getStudioJson<RunHandoffsResponse>(`/api/runs/${id}/handoffs`).catch(() => null)
+          ? await client.getRunHandoffs(runId).catch(() => null)
           : null;
+        if (!current) return;
         const receipts = handoffs?.run_id === runId ? handoffs.receipts ?? [] : [];
-        if (current) setHistory({ runId, revision, deferrals, receipts });
+        setHistory({ runId, revision, workspaceKey, deferrals, receipts });
       } catch {
-        if (current) setHistory({ runId, revision, deferrals: null, receipts: [] });
+        if (current) setHistory({ runId, revision, workspaceKey, deferrals: null, receipts: [] });
       }
     })();
     return () => { current = false; };
-  }, [runId, revision, hasHistory, loadReceipts]);
-  return history?.runId === runId && history.revision === revision ? history : undefined;
+  }, [runId, revision, hasHistory, loadReceipts, client, workspaceKey]);
+  return history?.runId === runId && history.revision === revision && history.workspaceKey === workspaceKey
+    ? history
+    : undefined;
 }
 
 /** Cursor-relative activity in the briefing, full-run activity on sign-off. */
-export function ApprovalActivity({ runId, counts, revision, locale, receipts: suppliedReceipts }: {
+export function ApprovalActivity({ runId, counts, revision, locale, receipts: suppliedReceipts, client, workspaceKey }: {
   runId: string;
   counts: ApprovalActivityCounts;
   revision: number | string;
   locale: Locale;
   receipts?: readonly GateReceipt[] | null;
+  client?: BatonApiClient;
+  workspaceKey?: string;
 }) {
   const copy = approvalActivityCopy[locale];
   const policy = MESSAGES[locale].approvalPolicy;
   const briefing = MESSAGES[locale].guided.briefing;
   const id = useId();
   const hasHistory = counts.scope_deferred !== undefined || (counts.open_scope_deferrals ?? 0) > 0;
-  const history = useScopeDeferrals(runId, revision, hasHistory, suppliedReceipts === undefined);
+  const history = useScopeDeferrals(runId, revision, hasHistory, suppliedReceipts === undefined, client, workspaceKey);
   const deferrals = history?.deferrals;
   const receipts = suppliedReceipts ?? history?.receipts ?? [];
   const receiptMilestones = new Map(deferrals?.filter((item) => item.resolved_event_id !== null)
@@ -175,7 +184,9 @@ export function ApprovalActivity({ runId, counts, revision, locale, receipts: su
                     {item.milestone_id && <span>{copy.milestone} <code>{item.milestone_id}</code></span>}
                   </p>
                   {item.criterion_refs.length > 0 && <p>{copy.criteria} {item.criterion_refs.join(', ')}</p>}
-                  {item.items.map(({ missing_behavior }, index) => missing_behavior && <p key={index}>{missing_behavior}</p>)}
+                  {item.items.map(({ missing_behavior }, index) => missing_behavior && (
+                    <MarkdownAuto key={index} text={missing_behavior} locale={locale} />
+                  ))}
                   {receipt ? (
                     <a className="approval-activity__receipt-link" href={`#${encodeURIComponent(receiptId(receipt.event_id))}`}
                       data-deferral-receipt={receipt.event_id} onClick={(event) => {
@@ -205,6 +216,15 @@ export function ApprovalActivity({ runId, counts, revision, locale, receipts: su
     </section>
   );
 }
+
+const INTERVENTION_CATEGORIES = [
+  'decision',
+  'failure_action',
+  'run_control',
+  'outcome',
+  'policy',
+  'scope_extension',
+] as const;
 
 type BriefingCountKey = keyof BriefingCounts | 'plan_lint_warnings';
 
@@ -285,6 +305,8 @@ export interface BriefingRunBlockProps {
   run: PolicyBriefingDigest;
   cursorEventId: number;
   locale: Locale;
+  client?: BatonApiClient;
+  workspaceKey?: string;
   onOpenRun(runId: string, stage: 'build' | 'signoff'): void;
   onOpenItem(item: InboxItem): void;
   onMarkRead(runId: string): void | Promise<void>;
@@ -294,6 +316,8 @@ export function BriefingRunBlock({
   run,
   cursorEventId,
   locale,
+  client,
+  workspaceKey,
   onOpenRun,
   onOpenItem,
   onMarkRead,
@@ -301,8 +325,28 @@ export function BriefingRunBlock({
   const copy = MESSAGES[locale].guided.briefing;
   const inboxCopy = MESSAGES[locale].guided.inbox;
   const limitsCopy = MESSAGES[locale].guided.limits;
+  const signOffCopy = MESSAGES[locale].guided.signOff;
   const statusLabel = MESSAGES[locale].inspector.runStatuses[run.status] ?? run.status;
   const hasApprovalCounts = run.policy_auto_handled !== undefined;
+  const interventions = run.human_interventions;
+  const interventionLabels: Record<(typeof INTERVENTION_CATEGORIES)[number], string> = {
+    decision: signOffCopy.interventionDecision,
+    failure_action: signOffCopy.interventionFailureAction,
+    run_control: signOffCopy.interventionRunControl,
+    outcome: signOffCopy.interventionOutcome,
+    policy: signOffCopy.interventionPolicy,
+    scope_extension: signOffCopy.interventionScopeExtension,
+  };
+  const interventionBreakdown = interventions
+    ? INTERVENTION_CATEGORIES
+      .filter((category) => interventions.by_category[category] > 0)
+      .map((category) => `${interventionLabels[category]} ${interventions.by_category[category]}`)
+      .join(' · ') || (interventions.total === 0 ? signOffCopy.interventionNone : '')
+    : '';
+  const interventionSummary = interventions
+    ? `${copy.humanInterventions(interventions.total)}${interventionBreakdown ? (locale === 'zh' ? `（${interventionBreakdown}）` : ` (${interventionBreakdown})`) : ''}`
+      + ` · ${signOffCopy.interventionExcludesNote}`
+    : null;
 
   return (
     <section className="overnight-briefing__run" data-briefing-run={run.run_id}>
@@ -326,6 +370,12 @@ export function BriefingRunBlock({
         </p>
       )}
 
+      {interventions && (
+        <p className="overnight-briefing__note" data-briefing-human-interventions={interventions.total}>
+          {interventionSummary}
+        </p>
+      )}
+
       <dl className="approval-activity__counts">
         {[...COUNT_KEYS, ...FAILURE_COUNT_KEYS.filter((key) => (run.counts[key] ?? 0) > 0)].map((key) => {
           const value = run.counts[key];
@@ -342,7 +392,7 @@ export function BriefingRunBlock({
         })}
       </dl>
 
-      <ApprovalActivity runId={run.run_id} revision={run.last_event_id} locale={locale} counts={{
+      <ApprovalActivity runId={run.run_id} revision={run.last_event_id} locale={locale} client={client} workspaceKey={workspaceKey} counts={{
         human_approvals: run.human_approvals,
         policy_auto_handled: run.policy_auto_handled,
         open_scope_deferrals: run.open_scope_deferrals,
@@ -363,7 +413,8 @@ export function BriefingRunBlock({
                 event.type === 'gate_failed' ? 'gate_receipt' : event.type,
                 locale,
               );
-              const rawTrimmed = event.message.trim();
+              const environmentError = event.environment_error;
+              const rawTrimmed = environmentError ? '' : event.message.trim();
               let message = '';
               if (rawTrimmed) {
                 const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale, event.limit);
@@ -383,7 +434,9 @@ export function BriefingRunBlock({
                       );
                     })()}
                     <Badge variant={notableBadgeVariant(event.type)}>{eventLabel}</Badge>
-                    {event.type === 'gate_failed' && event.exit_code !== null && (
+                    {environmentError ? (
+                      <span data-gate-environment-error="true">{copy.couldNotRun(environmentError)}</span>
+                    ) : event.type === 'gate_failed' && event.exit_code !== null && (
                       <span>{copy.exitCode(event.exit_code)}</span>
                     )}
                   </div>
@@ -393,7 +446,7 @@ export function BriefingRunBlock({
                       {event.task_id && <code>{event.task_id}</code>}
                     </div>
                   )}
-                  {message && <p className="overnight-briefing__message">{message}</p>}
+                  {message && <MarkdownAuto className="overnight-briefing__message" text={message} locale={locale} />}
                 </li>
               );
             })}
@@ -419,6 +472,7 @@ export function BriefingRunBlock({
                   : stage === 'signoff'
                     ? inboxCopy.targetSignOff
                     : inboxCopy.targetRun;
+              const reasonNotice = item.limit ? null : decisionReasonNotice(item, locale);
               return (
                 <Button
                   className="overnight-briefing__waiting-item"
@@ -433,10 +487,18 @@ export function BriefingRunBlock({
                     </Badge>
                     <span>{target}</span>
                   </span>
-                  <span className="overnight-briefing__waiting-message">
-                    {item.limit
-                      ? limitPauseNotice(item.limit, locale) ?? item.message
-                      : localizeFinalGateSummary(item.message, locale)}
+                  <span className="overnight-briefing__waiting-message"
+                    data-auth-expired={reasonNotice?.reason === 'auth_expired' ? 'true' : undefined}
+                    data-gate-environment-error={reasonNotice?.reason === 'gate_environment_error' ? 'true' : undefined}>
+                    <MarkdownInline
+                      text={reasonNotice
+                        ? reasonNotice.text
+                        : item.limit
+                          ? limitPauseNotice(item.limit, locale) ?? item.message
+                          : localizeFinalGateSummary(item.message, locale)}
+                      locale={locale}
+                      disableLinks
+                    />
                   </span>
                 </Button>
               );

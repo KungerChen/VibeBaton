@@ -1,0 +1,1073 @@
+{
+  "config": "baton.toml",
+  "extra": "[limits]\nmax_invocations = 1",
+  "exit": 1,
+  "steps": [
+    {
+      "stage": "launch",
+      "run_id": "root",
+      "parent_run_id": null,
+      "status": "PAUSED",
+      "last_event": 13,
+      "tasks": {
+        "T1": "PENDING"
+      },
+      "milestones": {
+        "M1": "RUNNING"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 1,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 3,
+        "baseline_event_id": 0,
+        "usage": {
+          "invocations": 1,
+          "model_duration_sec": 3.0,
+          "model_minutes": 0.05,
+          "reported_cost_usd": 0.25,
+          "unreported_cost_invocations": 0
+        },
+        "reached": {
+          "limit": "max_invocations",
+          "limit_value": 1,
+          "measured_value": 1,
+          "unit": "invocations"
+        },
+        "limit_pause": {
+          "event_id": 12,
+          "created_at": 12.0,
+          "message": "Run limit reached: 1 of 1 model invocations used.",
+          "limit": "max_invocations",
+          "limit_value": 1,
+          "measured_value": 1,
+          "unit": "invocations",
+          "limits": {
+            "max_invocations": 1,
+            "max_model_minutes": 0.0,
+            "max_reported_cost_usd": 0.0
+          },
+          "usage": {
+            "invocations": 1,
+            "model_duration_sec": 3.0,
+            "model_minutes": 0.05,
+            "reported_cost_usd": 0.25,
+            "unreported_cost_invocations": 0
+          },
+          "baseline_event_id": 0
+        }
+      }
+    },
+    {
+      "stage": "resume",
+      "run_id": "root",
+      "parent_run_id": null,
+      "status": "FAILED",
+      "last_event": 24,
+      "tasks": {
+        "T1": "FAILED"
+      },
+      "milestones": {
+        "M1": "FAILED"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 9,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 14,
+        "baseline_event_id": 14,
+        "usage": {
+          "invocations": 2,
+          "model_duration_sec": 3.5,
+          "model_minutes": 0.0583,
+          "reported_cost_usd": 0.0,
+          "unreported_cost_invocations": 2
+        },
+        "reached": null,
+        "limit_pause": null
+      }
+    },
+    {
+      "stage": "superseded",
+      "run_id": "root",
+      "parent_run_id": null,
+      "status": "SUPERSEDED",
+      "last_event": 25,
+      "tasks": {
+        "T1": "FAILED"
+      },
+      "milestones": {
+        "M1": "FAILED"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 9,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 14,
+        "baseline_event_id": 14,
+        "usage": {
+          "invocations": 2,
+          "model_duration_sec": 3.5,
+          "model_minutes": 0.0583,
+          "reported_cost_usd": 0.0,
+          "unreported_cost_invocations": 2
+        },
+        "reached": null,
+        "limit_pause": null
+      }
+    },
+    {
+      "stage": "plan_signoff",
+      "run_id": "revision",
+      "parent_run_id": "root",
+      "status": "WAITING_HUMAN",
+      "last_event": 36,
+      "tasks": {
+        "T1": "PENDING"
+      },
+      "milestones": {
+        "M1": "PENDING"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 9,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 29,
+        "baseline_event_id": 0,
+        "usage": {
+          "invocations": 1,
+          "model_duration_sec": 3.0,
+          "model_minutes": 0.05,
+          "reported_cost_usd": 0.25,
+          "unreported_cost_invocations": 0
+        },
+        "reached": null,
+        "limit_pause": null
+      }
+    },
+    {
+      "stage": "approved",
+      "run_id": "revision",
+      "parent_run_id": "root",
+      "status": "RUNNING",
+      "last_event": 37,
+      "tasks": {
+        "T1": "PENDING"
+      },
+      "milestones": {
+        "M1": "PENDING"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 9,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 29,
+        "baseline_event_id": 0,
+        "usage": {
+          "invocations": 1,
+          "model_duration_sec": 3.0,
+          "model_minutes": 0.05,
+          "reported_cost_usd": 0.25,
+          "unreported_cost_invocations": 0
+        },
+        "reached": null,
+        "limit_pause": null
+      }
+    },
+    {
+      "stage": "auth_expired",
+      "run_id": "revision",
+      "parent_run_id": "root",
+      "status": "WAITING_HUMAN",
+      "last_event": 46,
+      "tasks": {
+        "T1": "WAITING_HUMAN"
+      },
+      "milestones": {
+        "M1": "RUNNING"
+      },
+      "auto_apply": 0,
+      "limits": {
+        "had_limits_event": true,
+        "limits": {
+          "max_invocations": 9,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "limits_event_id": 38,
+        "baseline_event_id": 0,
+        "usage": {
+          "invocations": 2,
+          "model_duration_sec": 3.5,
+          "model_minutes": 0.0583,
+          "reported_cost_usd": 0.25,
+          "unreported_cost_invocations": 1
+        },
+        "reached": null,
+        "limit_pause": null
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "run_created",
+      "actor": "engine",
+      "message": "Run created in overnight mode",
+      "created_at": 1.0,
+      "payload": {
+        "repair_contract": 1
+      }
+    },
+    {
+      "id": 2,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "approval_policy_updated",
+      "actor": "engine",
+      "message": "",
+      "created_at": 2.0,
+      "payload": {
+        "gates": [
+          "milestone_amendment",
+          "final_merge"
+        ],
+        "preset": "smart_guard",
+        "version": 1,
+        "scope": "run_baseline",
+        "source": "project_default"
+      }
+    },
+    {
+      "id": 3,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "limits_in_force",
+      "actor": "engine",
+      "message": "Run limits in force: max_invocations=1, max_model_minutes=0, max_reported_cost_usd=0",
+      "created_at": 3.0,
+      "payload": {
+        "max_invocations": 1,
+        "max_model_minutes": 0.0,
+        "max_reported_cost_usd": 0.0,
+        "reason": "start"
+      }
+    },
+    {
+      "id": 4,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_invoked",
+      "actor": "tactical_planner:opus@high",
+      "message": "Invoking tactical_planner (claude_sub/opus@high)",
+      "created_at": 4.0,
+      "payload": {
+        "artifact_key": "plan_attempt_1"
+      }
+    },
+    {
+      "id": 5,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_completed",
+      "actor": "tactical_planner:opus@high",
+      "message": "Completed tactical_planner (claude_sub/opus@high) in 3.0s (ok)",
+      "created_at": 5.0,
+      "payload": {
+        "role": "tactical_planner",
+        "provider": "claude_sub",
+        "model": "opus@high",
+        "duration_sec": 3.0,
+        "status": "ok",
+        "exit_code": 0,
+        "cost_usd": 0.25
+      }
+    },
+    {
+      "id": 6,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_registered",
+      "actor": "engine",
+      "message": "Registered 1 milestone(s) and 1 task(s)",
+      "created_at": 6.0,
+      "payload": {}
+    },
+    {
+      "id": 7,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_generated",
+      "actor": "claude_sub:opus@high",
+      "message": "Plan saved to <repo>/.baton/runs/root/01_PLAN.dag.json",
+      "created_at": 7.0,
+      "payload": {}
+    },
+    {
+      "id": 8,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_lint_reported",
+      "actor": "engine",
+      "message": "",
+      "created_at": 8.0,
+      "payload": {
+        "version": 1,
+        "plan_sha256": "9f4626ff0cd66939a4193a17350c9abd2b2315a249e5e35eafd20d49d91d9d3d",
+        "findings": [
+          {
+            "check": "criterion_unbound",
+            "severity": "info",
+            "milestone_id": null,
+            "task_id": null,
+            "criterion_id": "AC-1",
+            "subjects": [],
+            "detail": "The criterion has no command binding."
+          }
+        ],
+        "undetermined": [],
+        "counts": {
+          "warning": 0,
+          "info": 1,
+          "undetermined": 0
+        }
+      }
+    },
+    {
+      "id": 9,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "merge_branches",
+      "actor": "engine",
+      "message": "",
+      "created_at": 9.0,
+      "payload": {
+        "base": "main",
+        "result": "baton/runs/root"
+      }
+    },
+    {
+      "id": 10,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "repair_authorization",
+      "actor": "engine",
+      "message": "",
+      "created_at": 10.0,
+      "payload": {
+        "$ref": "repair_authorization.json"
+      }
+    },
+    {
+      "id": 11,
+      "run_id": "root",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "task_allocated",
+      "actor": "engine",
+      "message": "Allocated T1 to codex_sub:gpt-6.2-sol@max",
+      "created_at": 11.0,
+      "payload": {
+        "task_id": "T1",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max",
+        "reason": "Confirmed task execution seat",
+        "budget_profile": "balanced",
+        "pinned": false
+      }
+    },
+    {
+      "id": 12,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "limit_reached",
+      "actor": "engine",
+      "message": "Run limit reached: 1 of 1 model invocations used.",
+      "created_at": 12.0,
+      "payload": {
+        "limit": "max_invocations",
+        "limit_value": 1,
+        "measured_value": 1,
+        "unit": "invocations",
+        "limits": {
+          "max_invocations": 1,
+          "max_model_minutes": 0.0,
+          "max_reported_cost_usd": 0.0
+        },
+        "usage": {
+          "invocations": 1,
+          "model_duration_sec": 3.0,
+          "model_minutes": 0.05,
+          "reported_cost_usd": 0.25,
+          "unreported_cost_invocations": 0
+        },
+        "baseline_event_id": 0,
+        "role": "critical_executor",
+        "task_id": "T1",
+        "milestone_id": "M1"
+      }
+    },
+    {
+      "id": 13,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "human_attention_required",
+      "actor": "engine",
+      "message": "Run limit reached: 1 of 1 model invocations used.",
+      "created_at": 13.0,
+      "payload": {
+        "category": "paused",
+        "severity": "warning",
+        "title": "Run limit reached",
+        "message": "Run limit reached: 1 of 1 model invocations used.",
+        "action_hint": "Resume the run to grant one more allowance, or change the limit in Settings.",
+        "channels": [],
+        "limit": "max_invocations",
+        "limit_value": 1,
+        "measured_value": 1,
+        "unit": "invocations"
+      }
+    },
+    {
+      "id": 14,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "limits_in_force",
+      "actor": "engine",
+      "message": "Run limits in force: max_invocations=9, max_model_minutes=0, max_reported_cost_usd=0",
+      "created_at": 14.0,
+      "payload": {
+        "max_invocations": 9,
+        "max_model_minutes": 0.0,
+        "max_reported_cost_usd": 0.0,
+        "reason": "resume"
+      }
+    },
+    {
+      "id": 15,
+      "run_id": "root",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "task_allocated",
+      "actor": "engine",
+      "message": "Allocated T1 to codex_sub:gpt-6.2-sol@max",
+      "created_at": 15.0,
+      "payload": {
+        "task_id": "T1",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max",
+        "reason": "Confirmed task execution seat",
+        "budget_profile": "balanced",
+        "pinned": false
+      }
+    },
+    {
+      "id": 16,
+      "run_id": "root",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "role_invoked",
+      "actor": "critical_executor:gpt-6.2-sol@max",
+      "message": "Invoking critical_executor (codex_sub/gpt-6.2-sol@max)",
+      "created_at": 16.0,
+      "payload": {
+        "call_id": "<call_id-16>",
+        "purpose": "task_execute",
+        "artifact_key": "T1_exec_2",
+        "node_kind": "task",
+        "target_id": "T1",
+        "selection_source": "lineup",
+        "cycle": 0,
+        "role": "critical_executor",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max"
+      }
+    },
+    {
+      "id": 17,
+      "run_id": "root",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "role_completed",
+      "actor": "critical_executor:gpt-6.2-sol@max",
+      "message": "Completed critical_executor (codex_sub/gpt-6.2-sol@max) in 1.5s (error)",
+      "created_at": 17.0,
+      "payload": {
+        "call_id": "<call_id-16>",
+        "purpose": "task_execute",
+        "artifact_key": "T1_exec_2",
+        "node_kind": "task",
+        "target_id": "T1",
+        "selection_source": "lineup",
+        "cycle": 0,
+        "role": "critical_executor",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max",
+        "duration_sec": 1.5,
+        "status": "error",
+        "exit_code": 1
+      }
+    },
+    {
+      "id": 18,
+      "run_id": "root",
+      "task_id": "T1",
+      "milestone_id": null,
+      "kind": "task_exec_error",
+      "actor": "codex_sub:gpt-6.2-sol@max",
+      "message": "CLI execution failed (error): connection reset",
+      "created_at": 18.0,
+      "payload": {}
+    },
+    {
+      "id": 19,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": "M1",
+      "kind": "handoff_worktree_prepared",
+      "actor": "engine",
+      "message": "Prepared takeover worktree for M1 at <repo>/.baton/worktrees/root/takeover-m1",
+      "created_at": 19.0,
+      "payload": {
+        "milestone_id": "M1",
+        "branch_name": "milestone/root-m1",
+        "worktree_path": "<repo>/.baton/worktrees/root/takeover-m1",
+        "baseline_sha": "<initial-sha>",
+        "failure_epoch": 0
+      }
+    },
+    {
+      "id": 20,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": "M1",
+      "kind": "human_attention_required",
+      "actor": "engine",
+      "message": "Milestone M1 failed.",
+      "created_at": 20.0,
+      "payload": {
+        "category": "failed",
+        "severity": "error",
+        "title": "Milestone failed",
+        "message": "Milestone M1 failed.",
+        "action_hint": "Inspect the milestone and its tasks in Studio.",
+        "channels": []
+      }
+    },
+    {
+      "id": 21,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "failure_diagnosis_started",
+      "actor": "engine",
+      "message": "Failure diagnosis diagnosis_1 started with agy_sub:gemini-4-carbon@medium",
+      "created_at": 21.0,
+      "payload": {
+        "diagnosis_id": "diagnosis_1",
+        "trigger": "auto",
+        "target": "agy_sub:gemini-4-carbon@medium",
+        "failure_epoch": 0
+      }
+    },
+    {
+      "id": 22,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_invoked",
+      "actor": "failure_diagnostician:gemini-4-carbon@medium",
+      "message": "Invoking failure_diagnostician (agy_sub/gemini-4-carbon@medium)",
+      "created_at": 22.0,
+      "payload": {
+        "artifact_key": "diagnosis_1"
+      }
+    },
+    {
+      "id": 23,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_completed",
+      "actor": "failure_diagnostician:gemini-4-carbon@medium",
+      "message": "Completed failure_diagnostician (agy_sub/gemini-4-carbon@medium) in 2.0s (ok)",
+      "created_at": 23.0,
+      "payload": {
+        "role": "failure_diagnostician",
+        "provider": "agy_sub",
+        "model": "gemini-4-carbon@medium",
+        "duration_sec": 2.0,
+        "status": "ok",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": 24,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "failure_diagnosis_completed",
+      "actor": "engine",
+      "message": "Failure diagnosis diagnosis_1: transient",
+      "created_at": 24.0,
+      "payload": {
+        "diagnosis_id": "diagnosis_1",
+        "category": "transient",
+        "recommended_action": {
+          "kind": "retry",
+          "task_id": null,
+          "add_paths": [],
+          "gate_timeout_sec": null,
+          "note": "Retry once."
+        },
+        "root_cause": "Connection reset",
+        "heterogeneous": true,
+        "report_path": "diagnosis/diagnosis_1/report.md",
+        "failure_epoch": 0,
+        "superseded": false,
+        "target": "agy_sub:gemini-4-carbon@medium"
+      }
+    },
+    {
+      "id": 25,
+      "run_id": "root",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "run_stopped_for_replan",
+      "actor": "human",
+      "message": "Stopped for replan",
+      "created_at": 25.0,
+      "payload": {}
+    },
+    {
+      "id": 26,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "run_created",
+      "actor": "engine",
+      "message": "Run created in overnight mode",
+      "created_at": 26.0,
+      "payload": {
+        "repair_contract": 1
+      }
+    },
+    {
+      "id": 27,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "approval_policy_updated",
+      "actor": "engine",
+      "message": "",
+      "created_at": 27.0,
+      "payload": {
+        "gates": [
+          "milestone_amendment",
+          "final_merge"
+        ],
+        "preset": "smart_guard",
+        "version": 1,
+        "scope": "run_baseline",
+        "source": "lineage_inherited"
+      }
+    },
+    {
+      "id": 28,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "guided_launch_selection",
+      "actor": "engine",
+      "message": "",
+      "created_at": 28.0,
+      "payload": {
+        "pause_after_plan": true,
+        "approval_policy": {
+          "gates": [
+            "milestone_amendment",
+            "final_merge"
+          ],
+          "preset": "smart_guard"
+        }
+      }
+    },
+    {
+      "id": 29,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "limits_in_force",
+      "actor": "engine",
+      "message": "Run limits in force: max_invocations=9, max_model_minutes=0, max_reported_cost_usd=0",
+      "created_at": 29.0,
+      "payload": {
+        "max_invocations": 9,
+        "max_model_minutes": 0.0,
+        "max_reported_cost_usd": 0.0,
+        "reason": "start"
+      }
+    },
+    {
+      "id": 30,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_invoked",
+      "actor": "tactical_planner:opus@high",
+      "message": "Invoking tactical_planner (claude_sub/opus@high)",
+      "created_at": 30.0,
+      "payload": {
+        "artifact_key": "plan_attempt_1"
+      }
+    },
+    {
+      "id": 31,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "role_completed",
+      "actor": "tactical_planner:opus@high",
+      "message": "Completed tactical_planner (claude_sub/opus@high) in 3.0s (ok)",
+      "created_at": 31.0,
+      "payload": {
+        "role": "tactical_planner",
+        "provider": "claude_sub",
+        "model": "opus@high",
+        "duration_sec": 3.0,
+        "status": "ok",
+        "exit_code": 0,
+        "cost_usd": 0.25
+      }
+    },
+    {
+      "id": 32,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_registered",
+      "actor": "engine",
+      "message": "Registered 1 milestone(s) and 1 task(s)",
+      "created_at": 32.0,
+      "payload": {}
+    },
+    {
+      "id": 33,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_generated",
+      "actor": "claude_sub:opus@high",
+      "message": "Plan saved to <repo>/.baton/runs/revision/01_PLAN.dag.json",
+      "created_at": 33.0,
+      "payload": {}
+    },
+    {
+      "id": 34,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "plan_lint_reported",
+      "actor": "engine",
+      "message": "",
+      "created_at": 34.0,
+      "payload": {
+        "version": 1,
+        "plan_sha256": "9f4626ff0cd66939a4193a17350c9abd2b2315a249e5e35eafd20d49d91d9d3d",
+        "findings": [
+          {
+            "check": "criterion_unbound",
+            "severity": "info",
+            "milestone_id": null,
+            "task_id": null,
+            "criterion_id": "AC-1",
+            "subjects": [],
+            "detail": "The criterion has no command binding."
+          }
+        ],
+        "undetermined": [],
+        "counts": {
+          "warning": 0,
+          "info": 1,
+          "undetermined": 0
+        }
+      }
+    },
+    {
+      "id": 35,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "waiting_human_decision",
+      "actor": "engine",
+      "message": "The plan is ready: 1 milestone, 1 task. Adjust node models if needed, then confirm to start.",
+      "created_at": 35.0,
+      "payload": {
+        "decision_id": "<decision_id-35>",
+        "run_id": "revision",
+        "decision_kind": "plan_signoff",
+        "milestone_id": null,
+        "task_id": null,
+        "candidate_sha": null,
+        "policy_version": 1,
+        "status": "open",
+        "created_at": 35.0,
+        "consumed_at": null,
+        "source": "engine"
+      }
+    },
+    {
+      "id": 36,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "human_attention_required",
+      "actor": "engine",
+      "message": "The plan is ready: 1 milestone, 1 task. Adjust node models if needed, then confirm to start.",
+      "created_at": 36.0,
+      "payload": {
+        "category": "waiting_human",
+        "severity": "warning",
+        "title": "Plan signoff required",
+        "message": "The plan is ready: 1 milestone, 1 task. Adjust node models if needed, then confirm to start.",
+        "action_hint": "Adjust node models in Studio, then approve to start.",
+        "channels": [],
+        "decision_kind": "plan_signoff"
+      }
+    },
+    {
+      "id": 37,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "human_decision",
+      "actor": "human",
+      "message": "Resolved with 'approve': ",
+      "created_at": 37.0,
+      "payload": {
+        "decision_id": "<decision_id-35>",
+        "run_id": "revision",
+        "decision_kind": "plan_signoff",
+        "milestone_id": null,
+        "task_id": null,
+        "candidate_sha": null,
+        "policy_version": 1,
+        "status": "consumed",
+        "created_at": 35.0,
+        "consumed_at": 37.0,
+        "source": "human",
+        "decision": "approve",
+        "note": "",
+        "at": 37.0
+      }
+    },
+    {
+      "id": 38,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "limits_in_force",
+      "actor": "engine",
+      "message": "Run limits in force: max_invocations=9, max_model_minutes=0, max_reported_cost_usd=0",
+      "created_at": 38.0,
+      "payload": {
+        "max_invocations": 9,
+        "max_model_minutes": 0.0,
+        "max_reported_cost_usd": 0.0,
+        "reason": "resume"
+      }
+    },
+    {
+      "id": 39,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "merge_branches",
+      "actor": "engine",
+      "message": "",
+      "created_at": 39.0,
+      "payload": {
+        "base": "main",
+        "result": "baton/runs/revision"
+      }
+    },
+    {
+      "id": 40,
+      "run_id": "revision",
+      "task_id": null,
+      "milestone_id": null,
+      "kind": "repair_authorization",
+      "actor": "engine",
+      "message": "",
+      "created_at": 40.0,
+      "payload": {
+        "$ref": "repair_authorization.json"
+      }
+    },
+    {
+      "id": 41,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "task_allocated",
+      "actor": "engine",
+      "message": "Allocated T1 to codex_sub:gpt-6.2-sol@max",
+      "created_at": 41.0,
+      "payload": {
+        "task_id": "T1",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max",
+        "reason": "Confirmed task execution seat",
+        "budget_profile": "balanced",
+        "pinned": false
+      }
+    },
+    {
+      "id": 42,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "role_invoked",
+      "actor": "critical_executor:gpt-6.2-sol@max",
+      "message": "Invoking critical_executor (codex_sub/gpt-6.2-sol@max)",
+      "created_at": 42.0,
+      "payload": {
+        "call_id": "<call_id-42>",
+        "purpose": "task_execute",
+        "artifact_key": "T1_exec_1",
+        "node_kind": "task",
+        "target_id": "T1",
+        "selection_source": "lineup",
+        "cycle": 0,
+        "role": "critical_executor",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max"
+      }
+    },
+    {
+      "id": 43,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "role_completed",
+      "actor": "critical_executor:gpt-6.2-sol@max",
+      "message": "Completed critical_executor (codex_sub/gpt-6.2-sol@max) in 0.5s (auth_failed)",
+      "created_at": 43.0,
+      "payload": {
+        "call_id": "<call_id-42>",
+        "purpose": "task_execute",
+        "artifact_key": "T1_exec_1",
+        "node_kind": "task",
+        "target_id": "T1",
+        "selection_source": "lineup",
+        "cycle": 0,
+        "role": "critical_executor",
+        "provider": "codex_sub",
+        "model": "gpt-6.2-sol@max",
+        "duration_sec": 0.5,
+        "status": "auth_failed",
+        "exit_code": 1
+      }
+    },
+    {
+      "id": 44,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "provider_auth_expired",
+      "actor": "codex_sub",
+      "message": "Provider authentication expired for codex_sub. Run `codex login`, then approve to continue.",
+      "created_at": 44.0,
+      "payload": {
+        "reason": "auth_expired",
+        "provider": "codex_sub",
+        "login_cmd": "codex login",
+        "api_key_env": null
+      }
+    },
+    {
+      "id": 45,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "waiting_human_decision",
+      "actor": "engine",
+      "message": "Provider authentication expired for codex_sub. Run `codex login`, then approve to continue.",
+      "created_at": 45.0,
+      "payload": {
+        "decision_id": "<decision_id-45>",
+        "run_id": "revision",
+        "decision_kind": "general",
+        "milestone_id": "M1",
+        "task_id": "T1",
+        "candidate_sha": null,
+        "policy_version": 1,
+        "status": "open",
+        "created_at": 45.0,
+        "consumed_at": null,
+        "source": "engine",
+        "reason": "auth_expired",
+        "provider": "codex_sub",
+        "login_cmd": "codex login",
+        "api_key_env": null
+      }
+    },
+    {
+      "id": 46,
+      "run_id": "revision",
+      "task_id": "T1",
+      "milestone_id": "M1",
+      "kind": "human_attention_required",
+      "actor": "engine",
+      "message": "Provider authentication expired for codex_sub. Run `codex login`, then approve to continue.",
+      "created_at": 46.0,
+      "payload": {
+        "category": "waiting_human",
+        "severity": "warning",
+        "title": "Human decision required",
+        "message": "Provider authentication expired for codex_sub. Run `codex login`, then approve to continue.",
+        "action_hint": "Review and resolve the blocker in Studio.",
+        "channels": [],
+        "reason": "auth_expired",
+        "provider": "codex_sub",
+        "login_cmd": "codex login",
+        "api_key_env": null
+      }
+    }
+  ]
+}

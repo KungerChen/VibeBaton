@@ -6,14 +6,15 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from tests.test_web_server import WebServerTestCase
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import PanelMemberConfig, PanelSettings, ProviderConfig
+from vibebaton.config import BatonConfig, PanelMemberConfig, PanelSettings, ProviderConfig
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.model_catalog import BUNDLED_MODELS, ensure_resolved
 from vibebaton.panel import panel_plan
 from vibebaton.web_server import _CanvasRequestHandler
-from vibebaton.workflow_recommend import ProviderReadiness, ReadinessSnapshot
+from vibebaton.workflow_recommend import ReadinessSnapshot
 
 RFC = "# Service status\n\nKeep the existing health API.\n"
 PROVIDER = "gemini_http"
@@ -21,7 +22,7 @@ A, B, C, D = "gemini-4-carbon", "gemini-4-neon", "gemini-2.5-pro", "gemini-4-hyd
 SYNTHESIZER = {"provider": PROVIDER, "model": f"{B}@medium"}
 
 
-def ready_panel(models: tuple[str, ...]) -> ReadinessSnapshot:
+def ready_panel(cfg: BatonConfig, models: tuple[str, ...]) -> ReadinessSnapshot:
     panel = PanelSettings(
         enabled=True, synthesizer_provider=SYNTHESIZER["provider"], synthesizer_model=SYNTHESIZER["model"],
         members=[
@@ -31,7 +32,7 @@ def ready_panel(models: tuple[str, ...]) -> ReadinessSnapshot:
     )
     plan = panel_plan(panel, "auto", None)
     return ReadinessSnapshot(
-        providers=(ProviderReadiness(PROVIDER, "http", True, True),),
+        providers=make_readiness_snapshot(cfg).providers,
         panelist_providers=(PROVIDER,), synthesizer_provider=PROVIDER,
         panel_members=tuple({key: member[key] for key in ("id", "perspective", "provider", "model")}
                             for member in plan["members"]),
@@ -64,11 +65,12 @@ class CrossReviewFullstackTest(WebServerTestCase):
     def test_latest_confirmed_snapshot_is_required_before_consultation(self) -> None:
         teams = [(A, A, B), (A, B, C), (A, B, D)]
         two, three, changed = [expected_snapshot(team, calls) for team, calls in zip(teams, (6, 7, 7), strict=True)]
-        readiness = [ready_panel(team) for team in teams]
+        readiness = [ready_panel(self.server.loader.current, team) for team in teams]
         request = {"mode": "panel", "rfc_markdown": RFC, "cross_review": True, "launch_request_id": "cross-review-consent"}
         dispatcher = AsyncMock(side_effect=fake_provider)
 
         with (
+            all_ready_host(),
             patch.object(_CanvasRequestHandler, "_readiness", side_effect=[*readiness, readiness[-1]]),
             patch("vibebaton.engine.invoke_provider", dispatcher),
         ):

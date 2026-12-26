@@ -1,0 +1,9 @@
+{"type": "system", "subtype": "init", "cwd": "C:\\work", "model": "claude-haiku-5-5", "session_id": "session-1"}
+{"type": "assistant", "message": {"model": "claude-haiku-5-5", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "C:\\work\\note.txt"}, "caller": {"type": "direct"}}], "usage": {"input_tokens": 2, "cache_creation_input_tokens": 13490, "cache_read_input_tokens": 29583, "output_tokens": 17}}, "session_id": "session-1"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": 1797063000}, "session_id": "session-1"}
+{"type": "system", "subtype": "task_summary", "detail": "Reading note.txt", "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_1", "type": "tool_result", "content": "1\tThe password of the day is banana.\n2\t"}]}, "session_id": "session-1"}
+{"type": "assistant", "message": {"model": "claude-haiku-5-5", "role": "assistant", "content": [{"type": "text", "text": "The file note.txt contains one line: \"The password of the day is banana.\""}], "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2674, "cache_read_input_tokens": 43073, "output_tokens": 3}}, "session_id": "session-1"}
+{"type": "system", "subtype": "post_turn_summary", "status_category": "completed", "status_detail": "note.txt read; it says the password of the day is banana", "session_id": "session-1"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "The file note.txt contains one line: \"The password of the day is banana.\"", "duration_ms": 5677, "num_turns": 2, "total_cost_usd": 0.00401826, "stop_reason": "end_turn", "usage": {"input_tokens": 4, "cache_creation_input_tokens": 16164, "cache_read_input_tokens": 72656, "output_tokens": 117}, "session_id": "session-1"}
+{"type": "system", "subtype": "task_summary", "detail": null, "session_id": "session-1"}

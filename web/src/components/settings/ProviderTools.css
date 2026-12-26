@@ -1,0 +1,304 @@
+.provider-tools {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.provider-card__details .settings-card { margin-top: 0.5rem; }
+/* One line per provider until it is opened. */
+.provider-card:not(:has(> details[open])) .guided-setup__meta { display: none; }
+#settings-credentials { margin-top: 0.75rem; }
+
+.provider-tools__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.provider-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.provider-card {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+}
+
+.provider-card[data-provider-ready='true'] {
+  border-color: var(--border-strong);
+}
+
+.provider-card__driver-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.provider-card__driver-list > .guided-setup__driver {
+  padding: 0;
+  border-bottom: 0;
+}
+
+/* The card states one status of its own, so the shared row's pill would repeat or contradict it. */
+.provider-card .guided-setup__pill {
+  display: none;
+}
+
+.provider-card__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem 1.5rem;
+  min-width: 0;
+}
+
+.provider-card__verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.provider-card__verdict > [aria-live] {
+  max-width: 20rem;
+  text-align: end;
+}
+
+.provider-card__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__status[data-provider-status='failed'] {
+  color: var(--status-failed);
+}
+
+.provider-card__status[data-provider-status='unknown'] {
+  color: var(--muted-foreground);
+}
+
+.provider-card__hint {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.provider-card__details > summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.provider-card__details[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.provider-card__details > * + .provider-card__keys,
+.provider-card__details > * + .provider-card__channels {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 40rem) {
+  .provider-card__main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .provider-card__verdict {
+    justify-content: flex-start;
+  }
+
+  .provider-card__verdict > [aria-live] {
+    text-align: start;
+  }
+}
+
+.provider-card__standalone-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.provider-card__name {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__id {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__key-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  min-width: 0;
+}
+
+.provider-card__key-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__channels {
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  min-width: 0;
+}
+
+.provider-card__channel-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  min-width: 0;
+}
+
+.provider-card__channel-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.provider-card__popover {
+  width: min(26rem, calc(100vw - 2rem));
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.provider-card__popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.provider-card__popover-title {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__models-list {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.provider-card__model-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--divider);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__model-row:first-child {
+  border-top: 0;
+}
+
+.provider-card__model-meta {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.provider-card__model-label {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.provider-card__model-id {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__model-window {
+  flex: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-card__empty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.provider-tools__missing > summary { padding: 0.5rem 0.25rem; color: var(--muted-foreground); cursor: pointer; }
+.provider-tools__missing > .provider-cards { margin-top: 0.5rem; }

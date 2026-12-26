@@ -8,20 +8,26 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
+from vibebaton.rfc_checker import extract_verification_commands, with_request
 from vibebaton.schemas import RunStatus
-from vibebaton.workflow_recommend import build_readiness_snapshot, recommend_workflow
+from vibebaton.workflow_recommend import SHIPPED_ROLE_SPECS, build_readiness_snapshot, recommend_workflow
 
 
 class TestGuidedSessionApi(GuidedApiTestCase):
@@ -54,6 +60,23 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.addCleanup(self.scan_patch.stop)
         self.enterContext(patch.dict(os.environ, {name: "" for name in brainstorm.OFFLINE_ENV_VARS}))
 
+    def test_session_limit_rejects_partial_update_and_protects_existing_oversize_file(self) -> None:
+        status, _ = self.put_session({"brainstorm": {"has_online_draft": True, "latest_rfc_draft": "x" * 1100000}})
+        self.assertEqual(status, 200)
+        path = self.repo / ".baton/guided/session.json"
+        saved = path.read_bytes()
+        self.assertEqual(self.put_session({"brainstorm": {
+            "messages": [{"role": "user", "content": "y" * 1000000}]}})[0], 400)
+        self.assertEqual(path.read_bytes(), saved)
+        oversized = saved + b" " * 1100000
+        path.write_bytes(oversized)
+        self.assertEqual(self.put_session({"open_drawer": None})[0], 500)
+        self.assertEqual(path.read_bytes(), oversized)
+        self.assertEqual(self._post("/api/guided/session/reset", {})[0], 200)
+        reset_doc = guided_session.load_session(self.repo)
+        self.assertGreaterEqual(reset_doc["revision"], 1)
+        self.assertEqual(reset_doc, {**guided_session.default_session(), "revision": reset_doc["revision"]})
+
     def put_session(self, update: dict) -> tuple[int, dict]:
         status, _, body = self.send_json("/api/guided/session", {"session": update}, method="PUT")
         return status, body
@@ -85,6 +108,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
+        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
+        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
 
     def test_session_partial_update_restart_reset_and_workspace_scope(self) -> None:
@@ -123,6 +148,22 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertIsNone(body["session"]["active_run_id"])
         self.assertIsNotNone(self.store.get_run(run_id))
 
+    def test_stale_blueprint_cannot_use_another_workspace_or_remember_its_team(self) -> None:
+        source = self._get("/api/guided/session")[1]["workspace"]
+        other = self.repo / "other"
+        other.mkdir()
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(other)})[0], 200)
+        with patch.object(web_server.rfc_format, "format_rfc", return_value={}) as fmt, \
+                patch.object(brainstorm, "propose_criterion_bindings", return_value={}) as bindings:
+            for route, payload in (("guided/recommend", {"rfc_markdown": self.RFC}),
+                                   ("guided/propose-bindings", {"rfc_markdown": self.RFC}),
+                                   ("rfc/format", {"markdown": self.RFC}), ("lineup-profiles/last-used", self.lineup())):
+                with self.subTest(route=route):
+                    status, body = self._post("/api/" + route, {**payload, "expected_workspace": source})
+                    self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+            fmt.assert_not_called()
+            bindings.assert_not_called()
+
     def test_panel_missing_synthesizer_credentials_creates_nothing(self) -> None:
         # A panel the user wrote is used as written, so its unready synthesizer still refuses the launch.
         # (The shipped members are no longer used as written; see the next test.)
@@ -145,7 +186,10 @@ class TestGuidedSessionApi(GuidedApiTestCase):
     def test_shipped_panel_with_an_unready_synthesizer_picks_ready_models_instead(self) -> None:
         claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
         claude["status"] = "installed_unauthenticated"
-        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
+        status, body = self._post("/api/runs/start", {
+            "mode": "panel", "rfc_markdown": self.RFC,
+            "model_overrides": {"tactical_planner": "codex_sub:gpt-6.2-sol@high"},
+        })
         self.assertEqual(status, 201, body)
         recorded = [json.loads(e["payload_json"]) for e in self.store.get_events(body["run_id"], limit=-1)
                     if e["kind"] == "guided_launch_selection"]
@@ -154,6 +198,20 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         used = {panel["synthesizer_provider"], *(m["provider"] for m in panel["members"])}
         self.assertNotIn("claude_sub", used)
         self.assertEqual(len(panel["members"]), 3)
+
+    def test_ready_panel_still_requires_a_ready_tactical_planner(self) -> None:
+        claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
+        claude["status"] = "installed_unauthenticated"
+        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body["code"], "LAUNCH_PREFLIGHT")
+        self.assertEqual(body["codes"], ["role_provider_not_ready"])
+        self.assertEqual(body["not_ready"], [{
+            "role": "tactical_planner", "provider": "claude_sub", "reason": "not_authenticated",
+            "login_cmd": "claude auth login", "api_key_env": None,
+        }])
+        self.assertEqual(self.store.list_runs(), [])
+        self.assertEqual(self.spawn_calls, [])
 
     def _planned_specialists(self) -> list[dict]:
         snapshot = build_readiness_snapshot(self.repo, self.server.loader.current, self.credentials_path)
@@ -268,6 +326,45 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(offline["retryable"])
         self.assertEqual(offline["rfc_markdown"], original)
 
+    def test_restart_clears_only_the_visible_conversation_in_its_workspace(self) -> None:
+        route = "/api/guided/session/reset/brainstorm"
+        source = self._get("/api/guided/session")[1]["workspace"]
+        request = {"expected_workspace": source, "active_run_id": None}
+        draft = {"messages": self.MESSAGE, "latest_rfc_draft": self.RFC, "has_online_draft": True,
+                 "guided_carried_draft_token": "rfc:1234567890abcdef",
+                 "guided_pasted_rfc": "# Also pasted", "guided_input": "unsent", "selected_l0_model": "codex_sub:model"}
+        kept = {"guided_input": "hidden", "guided_carried_draft_token": "rfc:abcdef1234567890"}
+        status, body = self.put_session({"active_stage": "blueprint", "brainstorm": draft,
+                                         "workflow": {"lineup": self.lineup()}, "kept_draft": kept})
+        self.assertEqual(status, 200, body)
+        before = body["session"]
+        self.assertEqual(before["kept_draft"], kept)
+        self.assertEqual(before["brainstorm"]["guided_carried_draft_token"], draft["guided_carried_draft_token"])
+        self.assertEqual(self._post(route, request)[0], 400)
+        request["brainstorm"] = before["brainstorm"]
+        self.assertEqual(self.put_session({"brainstorm": {"has_online_draft": False}})[0], 400)
+        self.assertEqual(self._post(route, {**request, "active_run_id": "other"})[0], 409)
+        self.assertEqual(self._post(route, {**request, "expected_workspace": {**source, "generation": 99}})[0], 409)
+        self.assertEqual(self.get_session(), before)
+        self.assertEqual(self._post(route, request)[0], 200)
+        after = self.get_session()
+        for key in ("workflow", "active_stage", "kept_draft"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["brainstorm"]["selected_l0_model"], draft["selected_l0_model"])
+        self.assertNotIn("guided_carried_draft_token", after["brainstorm"])
+        for key in ("messages", "latest_rfc_draft", "has_online_draft", "guided_pasted_rfc", "guided_input"):
+            self.assertFalse(after["brainstorm"].get(key))
+        self.assertEqual(self.put_session({"brainstorm": {"guided_input": "new"}})[0], 200)
+        self.assertEqual(self._post(route, request)[0], 409)
+        self.assertEqual(self.put_session({"active_stage": "build", "active_run_id": "running"})[0], 200)
+        running = {**request, "active_run_id": "running", "brainstorm": self.get_session()["brainstorm"]}
+        self.assertEqual(self._post(route, running)[0], 409)
+        self.assertEqual(self.put_session({"active_stage": "blueprint"})[0], 200)
+        with patch.object(self.server.store, "get_run", return_value={"status": "RUNNING"}) as read:
+            self.assertEqual(self._post(route, running)[0], 409)
+            read.assert_called_once_with("running", recover_stale=False)
+        self.assertEqual(self.get_session()["brainstorm"]["guided_input"], "new")
+
     def test_recommendation_estimates_size_and_starts_from_the_setup_team(self) -> None:
         def runner(prompt: str) -> tuple[str, str, str]:
             guide = {"question": "", "options": [], "checklist": []}  # no size from the model
@@ -337,36 +434,57 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(session["brainstorm"]["has_online_draft"])
         self.assertEqual(session["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
 
-    def test_session_remains_accessible_during_live_turn(self) -> None:
+    def _interleave_chat(self, edit: Callable[[], tuple[int, dict]], *, readiness: bool = False,
+                         fail: bool = False) -> tuple[dict, tuple[int, dict]]:
+        """Write from a second client while the model or the readiness scan is still running."""
         entered, release = threading.Event(), threading.Event()
-        initial = "# Existing online draft\n"
-        self.assertEqual(self.put_session({"brainstorm": {
-            "latest_rfc_draft": initial, "has_online_draft": True,
-            "selected_l0_model": "codex_sub:old-model",
-        }})[0], 200)
+        original = web_server._CanvasRequestHandler._readiness
 
-        def runner(_: str) -> tuple[str, str, str]:
+        def block() -> None:
             entered.set()
             if not release.wait(10):
-                raise RuntimeError("test did not release dispatcher")
-            return "codex_sub", "new-model", f"Ready.\n````rfc\n{self.RFC}````\n"
+                raise RuntimeError("test did not release the in-flight request")
 
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             ThreadPoolExecutor(max_workers=3) as pool:
+        def runner(_: str) -> tuple[str, str, str]:
+            if not readiness:
+                block()
+            if fail:
+                raise RuntimeError("model failed")
+            return "codex_sub", "new-model", f"Ready.\n````rfc\n{self.LEAN_RFC if readiness else self.RFC}````\n"
+
+        def scan(handler, repo=None, config=None):
+            block()
+            return original(handler, repo, config)
+
+        with (
+            patch.object(brainstorm, "_provider_dispatch", return_value=runner),
+            patch.object(web_server._CanvasRequestHandler, "_readiness", scan) if readiness else nullcontext(),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
             turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
             try:
-                self.assertTrue(entered.wait(5), "model dispatch did not start")
-                restored = pool.submit(self.get_session).result(timeout=5)
-                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], initial)
-                status, body = pool.submit(self.put_session, {
-                    "active_stage": "build", "active_run_id": "new-run",
-                    "workflow": {"mode": "overnight", "preset": "starter_2tier"},
-                    "brainstorm": {"selected_l0_model": "codex_sub:new-selection"},
-                }).result(timeout=5)
+                self.assertTrue(entered.wait(5), "readiness scan did not start" if readiness else "model dispatch did not start")
+                status, body = pool.submit(edit).result(timeout=5)
                 self.assertEqual(status, 200, body)
             finally:
                 release.set()
-            status, body = turn.result(timeout=5)
+            return body["session"], turn.result(timeout=5)
+
+    def test_session_remains_accessible_during_live_turn(self) -> None:
+        initial = "# Existing online draft\n"
+        self.assertEqual(self.put_session({"brainstorm": {
+            "latest_rfc_draft": initial, "has_online_draft": True, "selected_l0_model": "codex_sub:old-model",
+        }})[0], 200)
+
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], initial)
+            return self.put_session({
+                "active_stage": "build", "active_run_id": "new-run",
+                "workflow": {"mode": "overnight", "preset": "starter_2tier"},
+                "brainstorm": {"selected_l0_model": "codex_sub:new-selection"},
+            })
+
+        _, (status, body) = self._interleave_chat(edit)
         self.assertEqual(status, 200, body)
         saved = self.get_session()
         self.assertEqual(saved["workflow"]["preset"], "starter_2tier")
@@ -376,125 +494,55 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(saved["brainstorm"]["has_online_draft"])
 
     def test_session_remains_accessible_during_readiness_scan(self) -> None:
-        entered, release = threading.Event(), threading.Event()
-        original = web_server._CanvasRequestHandler._readiness
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
+            return self.put_session({"workflow": {"preset": "starter_2tier"}})
 
-        def slow_readiness(handler: object, repo: object = None, config: object = None) -> object:
-            entered.set()
-            if not release.wait(10):
-                raise RuntimeError("test did not release readiness scan")
-            return original(handler, repo, config)
-
-        def runner(_: str) -> tuple[str, str, str]:
-            return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
-
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
-             ThreadPoolExecutor(max_workers=3) as pool:
-            turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-            try:
-                self.assertTrue(entered.wait(5), "readiness scan did not start")
-                restored = pool.submit(self.get_session).result(timeout=5)
-                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
-                status, body = pool.submit(self.put_session, {"workflow": {"preset": "starter_2tier"}}).result(timeout=5)
-                self.assertEqual(status, 200, body)
-            finally:
-                release.set()
-            status, body = turn.result(timeout=5)
+        _, (status, body) = self._interleave_chat(edit, readiness=True)
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["workflow"]["preset"], "starter_2tier")
 
     def test_new_online_draft_wins_over_an_in_flight_turn(self) -> None:
+        def edit():
+            return self.put_session({"brainstorm": {
+                "latest_rfc_draft": "# Newer online draft\n", "has_online_draft": True,
+                "messages": [{"role": "assistant", "content": "Newer conversation"}],
+            }})
+
         for successful in (False, True):
             with self.subTest(successful=successful):
                 self._post("/api/guided/session/reset", {})
-                entered, release = threading.Event(), threading.Event()
-
-                def runner(_: str) -> tuple[str, str, str]:
-                    entered.set()
-                    if not release.wait(10):
-                        raise RuntimeError("test did not release dispatcher")
-                    if not successful:
-                        raise RuntimeError("model failed")
-                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
-
-                with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-                    try:
-                        self.assertTrue(entered.wait(5))
-                        status, body = pool.submit(self.put_session, {"brainstorm": {
-                            "latest_rfc_draft": "# Newer online draft\n",
-                            "has_online_draft": True,
-                            "messages": [{"role": "assistant", "content": "Newer conversation"}],
-                        }}).result(timeout=5)
-                        self.assertEqual(status, 200, body)
-                        newer = body["session"]
-                    finally:
-                        release.set()
-                    status, body = turn.result(timeout=5)
+                newer, (status, body) = self._interleave_chat(edit, fail=not successful)
                 self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
                 self.assertEqual(self.get_session(), newer)
 
     def test_changes_during_readiness_scan_invalidate_the_old_response(self) -> None:
+        def edit():
+            self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
+            if reset:
+                return self._post("/api/guided/session/reset", {})
+            return self.put_session({"brainstorm": {"latest_rfc_draft": "# Edited while scanning\n"}})
+
         for reset in (False, True):
             with self.subTest(reset=reset):
                 self._post("/api/guided/session/reset", {})
-                entered, release = threading.Event(), threading.Event()
-                original = web_server._CanvasRequestHandler._readiness
-
-                def slow_readiness(handler: object, repo: object = None, config: object = None) -> object:
-                    entered.set()
-                    if not release.wait(10):
-                        raise RuntimeError("test did not release readiness scan")
-                    return original(handler, repo, config)
-
-                def runner(_: str) -> tuple[str, str, str]:
-                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
-
-                with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-                     patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-                    try:
-                        self.assertTrue(entered.wait(5))
-                        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
-                        if reset:
-                            status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
-                        else:
-                            status, body = pool.submit(self.put_session, {"brainstorm": {
-                                "latest_rfc_draft": "# Edited while scanning\n",
-                            }}).result(timeout=5)
-                        self.assertEqual(status, 200, body)
-                        newer = body["session"]
-                    finally:
-                        release.set()
-                    status, body = turn.result(timeout=5)
+                newer, (status, body) = self._interleave_chat(edit, readiness=True)
                 self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
                 self.assertEqual(self.get_session(), newer)
 
     def test_reset_cancels_in_flight_turn_even_for_an_empty_session(self) -> None:
-        entered, release = threading.Event(), threading.Event()
+        def restart():
+            loaded = self._get("/api/guided/session")[1]
+            return self._post("/api/guided/session/reset/brainstorm", {
+                "expected_workspace": loaded["workspace"], "active_run_id": None,
+                "brainstorm": loaded["session"]["brainstorm"],
+            })
 
-        def runner(_: str) -> tuple[str, str, str]:
-            entered.set()
-            if not release.wait(10):
-                raise RuntimeError("test did not release dispatcher")
-            return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
-
-        with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
-             ThreadPoolExecutor(max_workers=2) as pool:
-            turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
-            try:
-                self.assertTrue(entered.wait(5))
-                status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
-                self.assertEqual(status, 200, body)
-                reset_session = body["session"]
-            finally:
-                release.set()
-            status, body = turn.result(timeout=5)
-        self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
-        self.assertEqual(self.get_session(), reset_session)
+        for edit in (lambda: self._post("/api/guided/session/reset", {}), restart):
+            with self.subTest(scope=edit.__name__):
+                reset, (status, body) = self._interleave_chat(edit)
+                self.assertEqual((status, body["code"]), (409, "BRAINSTORM_SESSION_CHANGED"))
+                self.assertEqual(self.get_session(), reset)
 
     def test_explicit_legacy_l0_override_takes_precedence_over_saved_selection(self) -> None:
         seen: list[dict | None] = []
@@ -680,10 +728,17 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         })
         self.assertEqual(status, 201, body)
         (default_selection,) = self.selections(body["run_id"])
+        # Without a confirmation the server saves the fixed-effort repair baseline it rebuilt itself.
+        baseline = default_selection.get("repair_snapshot")
         self.assertEqual(default_selection, {
+            "subscription_only": False,
             "lineup": selection["lineup"], "preset": "starter_2tier",
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+            "allow_repair_effort_step_up": False, "repair_snapshot": baseline,
         })
+        self.assertIsInstance(baseline, dict)
+        self.assertIs(baseline["allow_repair_effort_step_up"], False)
+        self.assertEqual(baseline["workspace"], selection["repair_snapshot"]["workspace"])
 
     def test_revision_child_inherits_the_lean_flow_choice(self) -> None:
         lineup = {**self.lineup(), "size": "small"}
@@ -698,7 +753,13 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 status, body = self._post(f"/api/runs/{parent}/finalize", {"action": "revise", "note": "Fix it"})
                 self.assertEqual(status, 200, body)
                 child = body["revision_run_id"]
-                self.assertEqual(self.selections(child), self.selections(parent))
+                # The child keeps the parent's choices but not its repair confirmation (RFC section 3).
+                (parent_selection,) = self.selections(parent)
+                self.assertIs(parent_selection["allow_repair_effort_step_up"], False)
+                self.assertIn("repair_snapshot", parent_selection)
+                inherited = {k: v for k, v in parent_selection.items()
+                             if k not in ("allow_repair_effort_step_up", "repair_snapshot")}
+                self.assertEqual(self.selections(child), [inherited])
                 self.store.update_run_status(child, RunStatus.FAILED)  # free the repository for the next case
 
     def test_recommendation_reports_the_flow_the_launch_will_use(self) -> None:
@@ -777,7 +838,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             status, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC})
         self.assertEqual((status, body["code"]), (500, "READINESS_UNAVAILABLE"))
 
-    def test_budget_refresh_uses_the_saved_team_and_the_chat_size(self) -> None:
+    def test_refresh_starts_from_the_setup_team_and_uses_the_chat_size(self) -> None:
         (self.repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
         setup = self.lineup()
         setup.pop("size", None)
@@ -795,7 +856,115 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         recommendation = body["recommendation"]
         self.assertEqual((recommendation["size"], recommendation["flow"]), ("medium", "full"))
         self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
-        self.assertEqual(recommendation["lineup"], {**saved, "size": "medium"})
+        self.assertEqual(recommendation["lineup"], {**setup, "size": "medium"})
+
+        def refreshed(size: str) -> dict:
+            return self._post("/api/guided/recommend", {
+                "rfc_markdown": self.LEAN_RFC, "size": size, "keep_team": True})[1]["recommendation"]["lineup"]
+
+        # A page that shows the team already keeps it, whatever the size is by now and whatever other tools do.
+        saved = recommendation["lineup"]
+        self.put_session({"workflow": {"lineup": saved}})
+        for tools in (("agy", "claude", "codex", "dsh"), ("agy", "claude", "codex", "dsh", "opencode")):
+            self.scan = example_scan(tools)
+            for size in ("small", "medium", "large"):
+                self.assertEqual(refreshed(size), {**saved, "size": size})
+        self.put_session({"active_stage": "build"})  # a phone revised an older run, and this is its team now
+        self.assertEqual(refreshed("medium")["model_overrides"], setup["model_overrides"])
+        self.put_session({"active_stage": "blueprint"})
+        self.scan = example_scan(("agy", "claude", "dsh"))
+        for size in ("medium", "small"):
+            stand_in = refreshed(size)
+            self.assertNotIn("codex_sub", stand_in["roles"].values())
+            self.put_session({"workflow": {"lineup": stand_in}})  # the page saves the team it shows
+        self.scan = example_scan(tools)
+        self.assertEqual(refreshed("medium")["model_overrides"], setup["model_overrides"])  # its tool is back
+        self.put_session({"workflow": {"lineup": {**saved, "remembered": None}}})
+        self.send_json("/api/config/budget", {"budget_profile": "eco"}, method="PUT")
+        self.assertEqual(refreshed("medium")["budget"], "eco")
+
+    def test_a_role_chosen_in_settings_counts_here_and_until_it_is_put_back(self) -> None:
+        """设置里的选择只在推荐时盖上去：改回来就恢复，也不会跟着「上次的阵容」去别的项目。"""
+        role, model = "micro_orchestrator", "claude-opus-5-5@high"
+        setup = self.lineup()
+        default = self.server.loader.current.roles[role]
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                before = {**deepcopy(setup), "customized": remembered}
+                if remembered:
+                    before["model_overrides"]["bulk_worker"] = "claude_sub:claude-opus-5-5@low"
+                    before["roles"]["bulk_worker"] = "claude_sub"
+                self.put_session({"workflow": {"guided_selected_lineup": json.dumps(before), "lineup": {"customized": False}}})
+                shown = []
+                for provider, chosen in (("claude_sub", model), (default.provider, default.model)):
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": chosen}, method="PUT")
+                    self.assertEqual(status, 200, body)
+                    _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium", "keep_team": True})
+                    shown.append(body["recommendation"]["lineup"])
+                    self.put_session({"workflow": {"lineup": shown[-1]}})  # the page saves the team it shows
+                    again = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small", "keep_team": True})[1]
+                    self.assertEqual(again["recommendation"]["lineup"]["model_overrides"], shown[-1]["model_overrides"])
+                self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
+                self.assertEqual(shown[1]["model_overrides"], before["model_overrides"])
+                launched = {key: shown[0][key] for key in ("roles", "model_overrides")}
+                status, body = self._post("/api/lineup-profiles/last-used", launched)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body["last_used"]["model_overrides"], before["model_overrides"])
+                self.assertEqual(body["last_used"]["roles"], before["roles"])
+
+    def test_a_reviewer_that_made_way_for_the_settings_is_not_remembered(self) -> None:
+        """设置里的写代码模型把推荐的评审换掉了，这个评审也只属于本项目。"""
+        plain = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})[1]["recommendation"]["lineup"]
+        provider, _, model = plain["model_overrides"]["milestone_reviewer"].partition(":")
+        self.send_json("/api/config/roles/critical_executor", {"provider": provider, "model": model}, method="PUT")
+        shown = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "medium"})[1]["recommendation"]["lineup"]
+        self.assertNotEqual(shown["model_overrides"]["milestone_reviewer"], plain["model_overrides"]["milestone_reviewer"])
+        shown["model_overrides"]["bulk_worker"] = "codex_sub:gpt-6.2-sol@low"  # changed by hand on the launch card
+        shown["roles"]["bulk_worker"] = "codex_sub"
+        launched = {key: shown[key] for key in ("roles", "model_overrides")}
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
+        self.assertEqual(body["last_used"]["model_overrides"],
+                         plain["model_overrides"] | {"bulk_worker": "codex_sub:gpt-6.2-sol@low"})
+        # The same model with Fast in the settings: launched without it, it is still theirs.
+        self.put_session({"workflow": {"guided_settings_roles": {
+            "bulk_worker": {"codex_sub:gpt-6.2-sol@low+fast": plain["model_overrides"]["bulk_worker"]}}}})
+        _, body = self._post("/api/lineup-profiles/last-used", launched)
+        self.assertEqual(body["last_used"]["model_overrides"], plain["model_overrides"])
+
+    def test_a_role_goes_back_to_its_default_as_it_was_shipped(self) -> None:
+        """界面只能选具体型号和档位，写不出模板里的原文；按原文存回去，才重新跟着推荐走。旧项目没有新渠道，就用旧模板的原文。"""
+        text = self.config_path.read_text(encoding="utf-8")
+        older = re.sub(r"(?ms)^\[providers\.(opencode_cli|agy_sub|gemini_sub)\]$.*?(?=^\[)", "", text)  # as v1.2.0 had it
+        for new, old in (('"opencode_cli"', '"dsh_opencode"'), ('"agy_sub"', '"host_native"'),
+                         ('"gemini-4-carbon@medium"', '"gemini-4-neon-high"'), ('"gpt-6.2-sol@high"', '"gpt-6.2-astra@xhigh"')):
+            older = older.replace(f"= {new}", f"= {old}")
+        for config, kept in ((text, ()), (older, ("brainstorm_and_final_gate", "bulk_worker"))):
+            self.config_path.write_text(config, encoding="utf-8")
+            self.server.loader.reload(force=True)
+            body = self._get("/api/config/roles")[1]
+            self.assertEqual(body["role_defaults"], {  # nothing was changed yet, so there is nothing to put back
+                name: f"{role['provider']}:{role['model']}" for name, role in body["roles"].items()})
+            for role, specs in SHIPPED_ROLE_SPECS.items():
+                with self.subTest(role, older=bool(kept)):
+                    self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@low"}, method="PUT")
+                    default = self._get("/api/config/roles")[1]["role_defaults"][role]
+                    self.assertEqual(default, specs[role in kept])
+                    provider, _, model = default.partition(":")
+                    status, _, body = self.send_json(f"/api/config/roles/{role}", {"provider": provider, "model": model}, method="PUT")
+                    self.assertEqual((status, body["role"]["provider"], body["role"]["model"]), (200, provider, model))
+
+    def test_the_architect_chosen_in_settings_is_the_automatic_pick(self) -> None:
+        role, spec = "brainstorm_and_final_gate", "claude_sub:claude-opus-5-5@high"
+        self.put_session({"brainstorm": {"selected_l0_model": self._get("/api/guided/l0-models")[1]["auto_selected"]}})
+        self.send_json(f"/api/config/roles/{role}", {"provider": "claude_sub", "model": "claude-opus-5-5@high"}, method="PUT")
+        self.assertEqual(self._get("/api/guided/l0-models")[1]["auto_selected"], spec)
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertEqual(body["recommendation"]["lineup"]["model_overrides"][role], spec)
+        self.assertIn("project_roles_kept", body["recommendation"]["explanation_codes"])
+        # A revision runs its parent's team, so nothing there may say that the settings count.
+        self.put_session({"active_run_id": "run-1", "brainstorm": {"replan_contexts": {"run-1": "{}"}}})
+        _, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC, "size": "small"})
+        self.assertNotIn("project_roles_kept", body["recommendation"]["explanation_codes"])
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({
@@ -844,6 +1013,85 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((status, replay["run_id"]), (200, failed["run_id"]))
         self.assertEqual(self.get_session()["active_run_id"], failed["run_id"])
         self.assertEqual(len(self.spawn_calls), 1)
+        self.store.update_run_status(failed["run_id"], RunStatus.COMPLETED)
+        self._post("/api/guided/session/reset", {})
+        for patch_data in ({"workflow": {"launch_request_id": "next"}},
+                           {"workflow": {"launch_request_id": None}, "brainstorm": {"guided_input": "new draft"}}):
+            self.assertEqual(self.put_session({"active_stage": "blueprint", **patch_data})[0], 200)
+            current = self.get_session()
+            status, replay = self._post("/api/runs/start", {"launch_request_id": "recover-session"})
+            self.assertEqual((status, replay["run_id"], self.get_session()), (200, failed["run_id"], current))
+
+    def test_words_that_an_older_version_left_out_of_the_editor_still_count(self) -> None:
+        """v1.4.0 退回时没把意见写进编辑器。升级后直接启动，原样的规范要带上这句意见。"""
+        run_id = self.launch()
+        for words, in_editor in (("Red.", False), ("Blue.", True)):
+            with self.subTest(in_editor=in_editor):
+                self.settle(run_id)
+                spec = Path(self.store.get_run(run_id)["rfc_snapshot_path"])
+                self.put_session({"brainstorm": {"guided_revision": json.dumps(
+                    {"run_id": run_id, "requested_changes": words, **({"in_editor": True} if in_editor else {})})}})
+                status, body = self._post(f"/api/runs/{run_id}/request-changes", {
+                    "note": f"{words}\n\nRevised blueprint:\n\n{spec.read_text(encoding='utf-8')}"})
+                self.assertEqual(status, 200, body)
+                run_id = body["revision_run_id"]
+                text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual(f"> {words}" in text, not in_editor)
+
+    def test_line_notes_changed_in_the_chat_box_do_not_override_the_revised_blueprint(self) -> None:
+        """退回蓝图后用户在对话框里把行批注改掉了，启动时不能再把旧批注拼回子运行规范末尾。"""
+        compiled = (Path(__file__).parent / "fixtures/signoff_annotations/compiled.md").read_text(encoding="utf-8").strip()
+        rewritten = self.RFC.replace("# Health endpoint", "# Health endpoint, quiet")
+        run_id = self.launch()
+        for label, entry, content, kept in (
+            ("changed in chat", "chat", "Do not greet anybody by name.", False),
+            ("one changed", "chat", compiled.replace("Keep this helper", "Move this helper"), True),
+            ("kept in chat", "chat", f"Fix.\n\n{compiled}", True),
+            ("rfc editor", "paste", "Earlier turn.", True),
+        ):
+            with self.subTest(label=label):
+                self.settle(run_id)
+                self.put_session({"brainstorm": {
+                    "guided_entry": entry,
+                    "messages": [{"role": "user", "content": content}, {"role": "assistant", "content": compiled}],
+                    "guided_revision": json.dumps({
+                        "run_id": run_id, "requested_changes": "Fix.", "line_annotations": compiled, "in_editor": True,
+                    }),
+                }})
+                status, body = self._post(f"/api/runs/{run_id}/request-changes", {
+                    "note": f"Fix.\n\n{compiled}\n\nRevised blueprint:\n\n{rewritten}"})
+                self.assertEqual(status, 200, body)
+                run_id = body["revision_run_id"]
+                text = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual("## Line annotations" in text, kept)
+                if label == "one changed":
+                    self.assertNotIn("Keep this helper", text)
+                    self.assertEqual(text.count("### Note on "), 4)
+
+    def test_replan_restores_only_real_escaped_annotations_without_changing_the_launch_event(self) -> None:
+        text = "See Revised blueprint: here.\nRevised blueprint:\n\n## Example"
+        notes = f"## Line annotations\n\n### Note on x.py:1 (new)\n\n```text\n{text}\n```"
+        request = "Mention ## Line annotations in the docs.\n```md"
+        run_id = self.launch()
+        for legacy in (False, True):
+            self.settle(run_id)
+            saved = {"run_id": run_id, "requested_changes": request, "line_annotations": notes, "in_editor": True}
+            status, _ = self.put_session({"brainstorm": {
+                "guided_revision": json.dumps(saved), "guided_entry": "chat",
+                "messages": [{"role": "user", "content": request + "\n\n" + notes}],
+            }})
+            self.assertEqual(status, 200)
+            marker = "Revised blueprint:"
+            wire = notes.replace(marker, marker + " ") if legacy else notes.replace(marker + "\n", marker + " \n")
+            note = f"{request}\n\n{wire}\n\n{marker}\n\n{self.LEAN_RFC}"
+            status, body = self._post(f"/api/runs/{run_id}/request-changes", {"note": note})
+            self.assertEqual(status, 200, body)
+            self.assertIn(notes, Path(body["revisions_path"]).read_text(encoding="utf-8"))
+            self.assertIn(note, [event["message"] for event in self.store.get_events(run_id, limit=-1)])
+            run_id = body["revision_run_id"]
+            spec = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+            self.assertEqual(spec, with_request(self.LEAN_RFC, notes))
+            self.assertEqual(extract_verification_commands(spec), extract_verification_commands(self.LEAN_RFC))
 
     def test_revision_revalidates_parent_lineup_and_rollback_updates_stage(self) -> None:
         first = self.launch()
@@ -866,6 +1114,88 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         status, body = self._post(f"/api/runs/{child}/rollback", {"mode": "revert_revision"})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.get_session()["active_stage"], "signoff")
+
+    def test_a_revision_runs_the_team_taken_for_it(self) -> None:
+        """修订时从工作流实验室换了阵容，就按卡片上的跑：套餐锁照样管着，评审规则按新阵容重新核对。"""
+        plain = self.lineup()
+        parent = self._post("/api/runs/start", {"rfc_markdown": self.RFC, "lineup": plain, "subscription_only": True})[1]["run_id"]
+        self.settle(parent)
+        for role, spec, expected in (("milestone_reviewer", "gemini_http:gemini-4-neon@high", (409, "LAUNCH_PREFLIGHT", 1)),  # metered
+                                     ("bulk_worker", "opencode_cli:deepseek-v4.1-flash@max", (409, "LAUNCH_PREFLIGHT", 1)),  # signed out
+                                     ("critical_executor", "claude_sub:claude-opus-5-5@high", (200, None, 2))):
+            team = {"roles": plain["roles"] | {role: spec.partition(":")[0]}, "model_overrides": plain["model_overrides"] | {role: spec}}
+            status, body = self._post(f"/api/runs/{parent}/request-changes", {"note": "Fix it", "lineup": team})
+            self.assertEqual((status, body.get("code"), len(self.store.list_runs())), expected, body)
+        child = body["revision_run_id"]
+        for models in (json.loads(self.store.get_run(child)["model_overrides_json"]), self.get_session()["workflow"]["lineup"]["model_overrides"]):
+            self.assertEqual(models, team["model_overrides"])
+        before, after = (self.store.load_review_separation_snapshot(run_id) for run_id in (parent, child))
+        self.assertEqual((after[0], after[1].exec_models - before[1].exec_models), (before[0], {"claude-opus-5-5"}))
+
+    def test_a_replan_starts_from_all_the_run_was_held_to(self) -> None:
+        """只写在意见或批注里的要求没有经过草稿，退回蓝图时也要还给用户。"""
+        def asked(note: str) -> str:  # quoted, so that nothing in it reads as the spec's own
+            return "\n\n# Requested changes\n" + "".join("\n" + f"> {line}".rstrip() for line in note.splitlines())
+
+        blueprint = self.RFC.replace("# Health endpoint", "# Health endpoint, shorter")
+        lines = "## Line annotations\n\n### Note on app.py:3 (new)\n\n```text\nRename this.\n```"
+        checks = "**Tests**\n1. Log it.\n\n```bash\ngit log -1\n```"
+        compiled = (Path(__file__).parent / "fixtures/signoff_annotations/compiled.md").read_text(encoding="utf-8").strip()
+        rewritten = f"Shorter.\n\nRevised blueprint:\n\n{blueprint}"
+        replaced = blueprint.rstrip() + asked("Blue.") + "\n"
+        for name, entry, notes, expected in (
+            ("asked for on the phone", "chat", ["Red."], self.RFC.rstrip() + asked("Red.") + "\n"),
+            ("a note with a check of its own", "chat", [checks], self.RFC.rstrip() + asked(checks) + "\n"),
+            ("rewritten by the model", "chat", [rewritten], blueprint),
+            ("notes on lines", "chat", [f"{rewritten}\n\n{lines}"], f"{blueprint}\n\n{lines}\n"),
+            ("notes on lines, sent before the blueprint", "chat", [f"Shorter.\n\n{compiled}\n\nRevised blueprint:\n\n{blueprint}"],
+             blueprint.rstrip() + asked(compiled) + "\n"),
+            ("asked for after a rewrite", "chat", [rewritten, "Red.", "Blue."],
+             blueprint.rstrip() + asked("Red.") + asked("Blue.") + "\n"),
+            ("pasted", "paste", ["Red.", rewritten, "Blue."], replaced),
+            ("run by v1.4.0", "chat", [rewritten, "Blue."], replaced),
+            ("run by v1.4.0, pasted, so no model wrote the note in", "paste", [rewritten, "Blue."],
+             blueprint.rstrip() + asked("Shorter.") + asked("Blue.") + "\n"),
+            ("the same words twice", "paste", ["Red.", f"Red.\n\nRevised blueprint:\n\n{self.RFC.rstrip()}{asked('Red.')}\n\n{checks}"],
+             self.RFC.rstrip() + asked("Red.") + f"\n\n{checks}\n"),
+            ("a note that only looks like a blueprint", "chat", ["Shorter. Revised blueprint:", "Red."],
+             self.RFC.rstrip() + asked("Shorter. Revised blueprint:") + asked("Red.") + "\n"),
+        ):
+            with self.subTest(name):
+                self._post("/api/guided/session/reset", {})
+                run_id = self.launch(name)
+                for note in notes:
+                    self.settle(run_id)
+                    status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "revise", "note": note})
+                    self.assertEqual(status, 200, body)
+                    before, run_id = run_id, body["revision_run_id"]
+                    if name.startswith("run by v1.4.0"):  # it put the spec before, the note and the blueprint into one text
+                        old, new = (Path(self.store.get_run(item)["rfc_snapshot_path"]) for item in (before, run_id))
+                        new.write_text(f"{old.read_text(encoding='utf-8').rstrip()}\n\n## Requested changes\n\n{note}\n", encoding="utf-8")
+                self.settle(run_id)
+                revision = {"run_id": run_id, "prior_rfc": self.RFC, "requested_changes": "Next."}  # saved by the page
+                self.put_session({"brainstorm": {
+                    "latest_rfc_draft": self.RFC, "guided_pasted_rfc": self.RFC, "guided_entry": entry,
+                    "guided_revision": json.dumps(revision)}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                draft = self.get_session()["brainstorm"]
+                self.assertEqual(draft["latest_rfc_draft"], expected)
+                # The model of the chat gets the words from the box, and an editor has to show them.
+                self.assertEqual(draft["guided_input"], "Next.")
+                self.assertEqual(draft["guided_pasted_rfc"], expected.rstrip() + asked("Next.") + "\n")
+                self.assertEqual(json.loads(draft["guided_revision"]), {**revision, "prior_rfc": expected, "in_editor": True})
+                own = ["git log -1"] if name == "the same words twice" else []  # there the blueprint itself names it
+                held = Path(self.store.get_run(run_id)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                self.assertEqual([extract_verification_commands(text) for text in (expected, held)], [own, own])
+                self.put_session({"brainstorm": {"latest_rfc_draft": "# Rewritten since\n"}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})  # sent again after a lost reply
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], "# Rewritten since\n")
+                if name.startswith("run by v1.4.0"):
+                    continue  # the text it ran with is not this one
+                same = expected + "\n"  # the page matches its saved reply to the exact text
+                self.put_session({"active_stage": "signoff", "brainstorm": {"latest_rfc_draft": same, "guided_pasted_rfc": same}})
+                self._post(f"/api/runs/{run_id}/stop-and-replan", {})
+                self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], same)
 
     def test_corrupt_parent_overrides_reject_revision_without_starting_child(self) -> None:
         status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC})
@@ -892,6 +1222,176 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((status, replay["run_id"]), (200, run_id))
         self.assertEqual(self.get_session(), session)
         self.assertEqual(len(self.spawn_calls), 1)
+
+    def test_a_plan_that_was_never_started_survives_the_revision_of_another_run(self) -> None:
+        """手机让旧运行返修时，电脑上还没发车的下一份计划要留着，开始新会话就能接着写。"""
+        plan = self.RFC.replace("Health endpoint", "Payment page")
+        for name, written, sent_back in (
+            ("chat", {"latest_rfc_draft": plan, "has_online_draft": True, "messages": self.MESSAGE}, True),
+            ("editor", {"guided_entry": "paste", "guided_pasted_rfc": plan}, False),
+            ("not sent yet", {"guided_input": "Next, a payment page."}, True),
+            ("same title", {"guided_input": "Health endpoint"}, True),
+            ("same plan", {"latest_rfc_draft": self.RFC, "guided_input": "New requirement"}, False),
+        ):
+            with self.subTest(name):
+                first = self.launch(name)
+                self.settle(first)
+                self.put_session({"brainstorm": {"latest_rfc_draft": self.RFC}})  # as the page starts it
+                self._post("/api/guided/session/reset", {})
+                after_first_reset = self.get_session()
+                self.assertEqual(after_first_reset, {**guided_session.default_session(), "revision": after_first_reset["revision"]})
+                self.put_session({"active_stage": "blueprint", "brainstorm": written})
+                _, body = self._post(f"/api/runs/{first}/finalize", {"action": "revise", "note": "Red."})
+                child = body["revision_run_id"]
+                self.settle(child)
+                if sent_back:
+                    written["guided_revision"] = json.dumps({"run_id": child, "prior_rfc": plan, "requested_changes": "Blue."})
+                    self.put_session({"brainstorm": written})
+                    self._post(f"/api/runs/{child}/stop-and-replan", {})
+                    draft = self.get_session()["brainstorm"]
+                    held = Path(self.store.get_run(child)["rfc_snapshot_path"]).read_text(encoding="utf-8")
+                    self.assertEqual((draft["latest_rfc_draft"], draft["guided_input"], draft["messages"]), (held, "Blue.", []))
+                else:
+                    self.store.update_run_status(child, RunStatus.COMPLETED)
+                self._post("/api/guided/session/reset", {})
+                self.assertEqual(self.get_session()["brainstorm"], {**guided_session.default_session()["brainstorm"], **written})
+                self._post("/api/guided/session/reset", {})
+                after_final_reset = self.get_session()
+                self.assertEqual(after_final_reset, {**guided_session.default_session(), "revision": after_final_reset["revision"]})
+
+    def test_going_back_keeps_a_draft_that_ran_as_it_is(self) -> None:
+        """规范里写着和附言一样的标记，或者旧的粘贴内容还留着，退回时都以跑过的规范为准。"""
+        example = "\n## Notes\n\n```text\n\n## Requested changes\n\nwords\n\nRevised blueprint:\n\n# New\n```\n"
+        status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC + example, "lineup": self.lineup()})
+        self.assertEqual(status, 201, body)
+        self.settle(body["run_id"])
+        self.put_session({"brainstorm": {"latest_rfc_draft": self.RFC + example, "guided_pasted_rfc": "# My first notes"}})
+        self._post(f"/api/runs/{body['run_id']}/stop-and-replan", {})
+        draft = self.get_session()["brainstorm"]
+        self.assertEqual((draft["latest_rfc_draft"], draft["guided_pasted_rfc"]), (self.RFC + example,) * 2)
+
+    def test_going_back_reads_the_spec_of_the_run_when_the_one_before_it_is_gone(self) -> None:
+        first = self.launch("first")
+        self.settle(first)
+        _, body = self._post(f"/api/runs/{first}/finalize", {"action": "revise", "note": "Red."})
+        self.settle(body["revision_run_id"])
+        held = Path(self.store.get_run(body["revision_run_id"])["rfc_snapshot_path"]).read_text(encoding="utf-8")
+        for name in ("rfc_snapshot_path", "rfc_path"):
+            Path(self.store.get_run(first)[name]).unlink(missing_ok=True)
+        self._post(f"/api/runs/{body['revision_run_id']}/stop-and-replan", {})
+        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], held)
+
+    def test_conditional_put_rejects_stale_revision_and_preserves_other_window_draft(self) -> None:
+        draft_a = self.RFC.replace("Health endpoint", "Health endpoint - Window A")
+        draft_b = self.RFC.replace("Health endpoint", "Health endpoint - Window B")
+        lineup = self.lineup()
+        status, snap = self._get("/api/guided/session")
+        self.assertEqual(status, 200)
+        ws, rev0 = snap["workspace"], snap["session"]["revision"]
+
+        # Window B saves Draft B at expected_revision=rev0 -> rev0 + 1.
+        s_b, _, body_b = self.send_json(
+            "/api/guided/session",
+            {
+                "expected_workspace": ws,
+                "expected_revision": rev0,
+                "session": {"brainstorm": {"guided_entry": "paste", "guided_pasted_rfc": draft_b}},
+            },
+            method="PUT",
+        )
+        self.assertEqual(s_b, 200)
+        rev1 = body_b["session"]["revision"]
+        self.assertEqual(rev1, rev0 + 1)
+
+        # Window A tries atomic launch-freeze with stale expected_revision=rev0 -> 409 SESSION_CONFLICT.
+        pending_a = json.dumps({
+            "launch_request_id": "key-window-a", "rfc_markdown": draft_a,
+            "mode": "overnight", "lineup": lineup, "preset": None,
+        })
+        s_a, _, body_a = self.send_json(
+            "/api/guided/session",
+            {
+                "expected_workspace": ws,
+                "expected_revision": rev0,
+                "session": {
+                    "brainstorm": {"latest_rfc_draft": draft_a, "guided_pasted_rfc": draft_a},
+                    "workflow": {"launch_request_id": "key-window-a", "guided_pending_launch": pending_a},
+                },
+            },
+            method="PUT",
+        )
+        self.assertEqual(s_a, 409)
+        self.assertEqual(body_a["code"], "SESSION_CONFLICT")
+        self.assertEqual(body_a["current_revision"], rev1)
+        self.assertEqual(body_a["session"]["brainstorm"]["guided_pasted_rfc"], draft_b)
+        # Disk still holds Window B's draft and has no clobbered pending launch.
+        current = self.get_session()
+        self.assertEqual(current["revision"], rev1)
+        self.assertEqual(current["brainstorm"]["guided_pasted_rfc"], draft_b)
+        self.assertIsNone(current["workflow"].get("guided_pending_launch"))
+
+    def test_dual_window_launch_freeze_rejects_second_writer_even_without_expected_revision(self) -> None:
+        draft_a = self.RFC.replace("Health endpoint", "Health endpoint - Window A")
+        draft_b = self.RFC.replace("Health endpoint", "Health endpoint - Window B")
+        lineup = self.lineup()
+        ws = self._get("/api/guided/session")[1]["workspace"]
+
+        pending_b = json.dumps({
+            "launch_request_id": "key-B", "rfc_markdown": draft_b,
+            "mode": "overnight", "lineup": lineup, "preset": None,
+        })
+        s_b, _, body_b = self.send_json(
+            "/api/guided/session",
+            {"expected_workspace": ws, "expected_revision": 0,
+             "session": {"workflow": {"launch_request_id": "key-B", "guided_pending_launch": pending_b}}},
+            method="PUT",
+        )
+        self.assertEqual(s_b, 200)
+        rev1 = body_b["session"]["revision"]
+
+        # Even a legacy caller omitting expected_revision cannot overwrite a different pending launch.
+        pending_a = json.dumps({
+            "launch_request_id": "key-A", "rfc_markdown": draft_a,
+            "mode": "overnight", "lineup": lineup, "preset": None,
+        })
+        s_a, _, body_a = self.send_json(
+            "/api/guided/session",
+            {"expected_workspace": ws, "session": {"workflow": {"guided_pending_launch": pending_a}}},
+            method="PUT",
+        )
+        self.assertEqual(s_a, 409)
+        self.assertEqual(body_a["code"], "SESSION_CONFLICT")
+        self.assertEqual(body_a["current_revision"], rev1)
+        self.assertEqual(json.loads(self.get_session()["workflow"]["guided_pending_launch"])["launch_request_id"], "key-B")
+
+        # Window B's idempotent replay of POST /api/runs/start succeeds even after revision advances.
+        with patch.object(self.server.RequestHandlerClass, "_spawn_run_daemon", return_value=4242):
+            s1, _, r1 = self.send_json(
+                "/api/runs/start",
+                {"expected_workspace": ws, "launch_request_id": "key-B",
+                 "rfc_markdown": draft_b, "mode": "overnight", "lineup": lineup, "preset": None},
+                method="POST",
+            )
+            self.assertEqual(s1, 201, r1)
+            self.assertGreater(r1["session_revision"], rev1)
+            s2, _, r2 = self.send_json(
+                "/api/runs/start",
+                {"expected_workspace": ws, "launch_request_id": "key-B",
+                 "rfc_markdown": draft_b, "mode": "overnight", "lineup": lineup, "preset": None},
+                method="POST",
+            )
+            self.assertEqual(s2, 200, r2)
+            self.assertTrue(r2["reused"])
+            self.assertEqual(r2["run_id"], r1["run_id"])
+
+    def test_invalid_expected_revision_returns_400(self) -> None:
+        for bad in (-1, True, "0"):
+            status, _, _ = self.send_json(
+                "/api/guided/session",
+                {"expected_revision": bad, "session": {"active_stage": "blueprint"}},
+                method="PUT",
+            )
+            self.assertEqual(status, 400)
 
 
 if __name__ == "__main__":

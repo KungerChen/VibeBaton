@@ -20,6 +20,12 @@
   font-weight: var(--fw-strong);
 }
 
+.approval-policy-picker__description {
+  margin: 0 0 8px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
 .approval-policy-picker__options {
   display: grid;
   gap: 4px;

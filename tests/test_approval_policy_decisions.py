@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import tempfile
 import threading
@@ -14,28 +13,23 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     deskpilot_plan,
     events_of_kind,
     fixture_git,
-    make_deskpilot_repo,
     stub_executor,
     stub_reviewer,
 )
+from tests.approval_policy_helpers import ApprovalEngineCase, _FIRST_CASE, _NEW_CASE, _PASS, rerun_roles
 from vibebaton.approval_policy import resolve_launch_policy
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
-from vibebaton.db import ActiveRunError, DecisionConflictError, DecisionKind, ResolveDecisionResult, StateStore
-from vibebaton.engine import OrchestrationEngine
+from vibebaton.db import ActiveRunError, DecisionConflictError, DecisionKind, ResolveDecisionResult, RunDecision, StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 
 _TASKS = ("M1-T01", "M1-T02", "M1-T03", "M1-T04")
-_PASS = {"verdict": "PASS", "summary": "The workbook case meets its contract."}
-_AMENDMENT = {"verdict": "PLAN_AMENDMENT", "summary": "Changing the adapter requires separate approval."}
-_FIRST_CASE = '{"worksheet_names": ["Summary"], "calculation_mode": "auto"}'
-_NEW_CASE = '{"worksheet_names": ["Summary", "Data"], "calculation_mode": "auto"}'
 
 
 class DecisionTransactionsTests(unittest.TestCase):
@@ -58,6 +52,24 @@ class DecisionTransactionsTests(unittest.TestCase):
         return [task["status"] for task in self.store.get_tasks(self.run_id)]
 
     def test_approve_same_kind_keeps_merge_conflict_and_general_waiting(self) -> None:
+        self._check_same_kind_approval(legacy=False)
+
+    def test_legacy_same_kind_approval_keeps_original_event_order(self) -> None:
+        fx.legacy_sample(self.store, self.run_id)
+        self._check_same_kind_approval(legacy=True)
+
+    def test_one_card_cannot_also_approve_a_legacy_sibling(self) -> None:
+        self.open("general")
+        self.store.update_task(self.run_id, _TASKS[1], status=TaskStatus.WAITING_HUMAN)
+        result = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertFalse(result["should_start_daemon"])
+        self.assertEqual(result["run_status"], RunStatus.WAITING_HUMAN)
+        self.assertEqual(self.task_statuses()[:2], [TaskStatus.PENDING, TaskStatus.WAITING_HUMAN])
+        remaining = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertTrue(remaining["should_start_daemon"])
+        self.assertEqual(self.task_statuses()[1], TaskStatus.PENDING)
+
+    def _check_same_kind_approval(self, *, legacy: bool) -> None:
         chosen = self.open("task_scope_amendment")
         conflict = self.open("merge_conflict", _TASKS[1], sha="b" * 40)
         sibling = self.open("task_scope_amendment", _TASKS[2], sha="c" * 40)
@@ -88,8 +100,13 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(updated["payload"]["scope"], "run_ephemeral")
         self.assertEqual(updated["payload"]["version"], initial["payload"]["version"] + 1)
         self.assertEqual(updated["payload"]["gates"], ["milestone_amendment", "milestone_signoff", "final_merge"])
-        self.assertLess(human["id"], updated["id"])
-        self.assertLess(updated["id"], automatic["id"])
+        if legacy:
+            self.assertLess(human["id"], updated["id"])
+            self.assertLess(updated["id"], automatic["id"])
+        else:
+            # Version 1 binds pending decisions to the revised policy before consuming either one.
+            self.assertLess(updated["id"], human["id"])
+            self.assertLess(human["id"], automatic["id"])
         self.assertEqual((automatic["actor"], automatic["task_id"]), ("engine", _TASKS[2]))
         self.assertEqual(automatic["payload"]["decision_id"], sibling)
         self.assertEqual(automatic["payload"]["source"], "policy")
@@ -222,18 +239,47 @@ class DecisionTransactionsTests(unittest.TestCase):
                 self.assertEqual(self.store.get_events(self.run_id, limit=-1), before)
 
     def test_approval_during_executor_cleanup_keeps_daemon_stopped(self) -> None:
-        chosen = self.open("task_scope_amendment")
+        self._check_approval_during_cleanup(self.open("task_scope_amendment"), _TASKS[0], crashed=False)
+
+    def test_answered_wait_recovers_if_the_executor_crashes_before_release(self) -> None:
+        self._check_approval_during_cleanup(self.open("task_scope_amendment"), _TASKS[0], crashed=True)
+
+    def test_answered_wait_after_policy_change_ignores_a_rejected_signoff(self) -> None:
+        self._check_approval_during_cleanup(self._open_task_after_rejected_signoff(), "T", crashed=True)
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def _check_approval_during_cleanup(self, chosen: str, task_id: str, *, crashed: bool) -> None:
         token = self.store.claim_run_execution(self.run_id)
-        try:
+        self.addCleanup(self.store.release_run_execution, self.run_id, token)
+        with patch("vibebaton.db.time.time", return_value=1_900_000_000):
             result = self.store.resolve_decision(self.run_id, "approve", decision_id=chosen)
             self.assertEqual(result, {
                 "run_status": RunStatus.WAITING_HUMAN, "remaining_open_decisions": 0, "should_start_daemon": False,
             })
-            self.assertEqual(self.task_statuses()[0], TaskStatus.PENDING)
-        finally:
+            self.assertEqual(self.store.get_task(self.run_id, task_id)["status"], TaskStatus.PENDING)
+        self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.WAITING_HUMAN)
+        if crashed:
+            self.store.set_waiting_human_prompt(self.run_id, "Late summary")
+            with patch("vibebaton.db._is_lock_token_alive", return_value=False):
+                self.assertFalse(self.store.has_run_executor(self.run_id))
+        else:
             self.store.release_run_execution(self.run_id, token)
-        self.store.resume_run(self.run_id)
+        self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.PAUSED)
+        self.assertEqual(len(self.events("executor_recovered")), int(crashed))
+        self.store.resume_run(self.run_id, manual_request="Continue")
         self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.RUNNING)
+
+    def test_dead_executor_keeps_a_wait_for_another_task_without_a_decision_record(self) -> None:
+        chosen = self.open("task_scope_amendment")
+        self.store.claim_run_execution(self.run_id)
+        self.store.update_task(self.run_id, _TASKS[1], status=TaskStatus.WAITING_HUMAN)
+        self.store.resolve_decision(self.run_id, "approve", decision_id=chosen)
+        self.assertFalse(self.store.list_open_decisions(self.run_id))
+        with patch("vibebaton.db._is_lock_token_alive", return_value=False):
+            self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.store.has_run_executor(self.run_id))
+        self.assertEqual(self.task_statuses()[1], TaskStatus.WAITING_HUMAN)
+        self.assertFalse(self.events("executor_recovered"))
 
     def test_approval_preserves_manual_pause_and_stop_request(self) -> None:
         chosen = self.open("task_scope_amendment")
@@ -251,21 +297,62 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(stopping, paused)
         self.assertTrue(self.store.is_stop_requested(self.run_id))
 
-    def test_rejected_signoff_can_open_a_new_decision_on_resume(self) -> None:
+    def _reject_signoff(self) -> tuple[str, RunDecision]:
         sha = "a" * 40
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.PASSED)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                         (TaskStatus.PASSED.value, self.run_id, "M1"))
         self.store.log_event(self.run_id, "milestone_passed", milestone_id="M1", payload={"commit_sha": sha})
         self.assertTrue(self.store.wait_for_milestone_signoff(self.run_id, "M1", "Review M1", commit_sha=sha))
         first, = self.store.list_open_decisions(self.run_id)
         rejected = self.store.resolve_decision(self.run_id, "reject", decision_id=first["decision_id"])
         self.assertEqual(rejected["run_status"], RunStatus.PAUSED)
         self.assertEqual(self.events("milestone_signoff_recorded"), [])
+        return sha, first
 
+    def _open_task_after_rejected_signoff(self) -> str:
+        self._reject_signoff()
+        self.store.append_policy_baseline(self.run_id, ["final_merge"], 1, "skip-signoff")
+        self.store.resume_run(self.run_id, manual_request="Continue")
+        self.store.register_plan(self.run_id, PlanDAG("v1", "M", [
+            MilestoneSpec("M1", "Cases"), MilestoneSpec("M2", "Next", tasks=[TaskSpec("T", "Following")])]))
+        return self.store.open_decision(self.run_id, "general", "M2", "T", None)
+
+    def test_task_approval_is_not_blocked_by_a_rejected_signoff(self) -> None:
+        self._open_task_after_rejected_signoff()
+        result = self.store.record_human_decision(self.run_id, "approve", task_id="T", require_single=True)
+        self.assertTrue(result["should_start_daemon"])
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def test_run_level_approval_of_one_task_does_not_sign_a_rejected_milestone(self) -> None:
+        self._open_task_after_rejected_signoff()
+        result = self.store.record_human_decision(self.run_id, "approve", require_single=True)
+        self.assertTrue(result["should_start_daemon"])
+        self.assertFalse(self.store.list_open_decisions(self.run_id))
+        self.assertFalse(self.events("milestone_signoff_recorded"))
+
+    def test_legacy_and_unmatched_signoff_records_still_block_task_approval(self) -> None:
+        _, first = self._reject_signoff()
+        other = self.store.create_run(self.root / "other", self.root / "RFC.md")
+        for run, milestone, details in (
+            (self.run_id, "M1", {}), (self.run_id, "M1", {"decision_id": "missing"}),
+            (self.run_id, "M2", first), (other, "M1", first),
+        ):
+            with self.subTest(run=run, milestone=milestone, decision=details.get("decision_id")):
+                self.store.log_event(run, "waiting_human_decision", milestone_id=milestone,
+                                     payload={**details, "decision_kind": "milestone_signoff"})
+                with self.assertRaisesRegex(ValueError, "Milestone signoff"):
+                    self.store.record_human_decision(run, "approve", task_id="T", require_single=True)
+
+    def test_rejected_signoff_can_open_a_new_decision_on_resume(self) -> None:
+        sha, first = self._reject_signoff()
         self.store.resume_run(self.run_id)
         self.assertTrue(self.store.wait_for_milestone_signoff(self.run_id, "M1", "Review M1", commit_sha=sha))
         second, = self.store.list_open_decisions(self.run_id)
         self.assertNotEqual(second["decision_id"], first["decision_id"])
         self.assertEqual((second["task_id"], second["candidate_sha"]), (None, sha))
+        with self.store._connect() as conn:
+            self.assertIsNotNone(self.store._pending_milestone_signoff(conn, self.run_id))
         self.assertTrue(self.store.resolve_decision(self.run_id, "approve", decision_id=second["decision_id"])["should_start_daemon"])
         recorded, = self.events("milestone_signoff_recorded")
         self.assertEqual(recorded["payload"]["decision_id"], second["decision_id"])
@@ -289,39 +376,12 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(StateStore(self.store.db_path).resolve_decision(self.run_id, "approve", idempotency_key="migrated"), result)
 
 
-class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.repo = make_deskpilot_repo(tmp)
-        self.config = self.repo / ".baton" / "baton.toml"
-        self.db_path = self.repo / ".baton" / "state.sqlite"
-        self.reopen_engine()
-
-    def reopen_engine(self) -> None:
-        self.store = StateStore(self.db_path)
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-
-    def start(self, plan: PlanDAG) -> str:
-        plan_path = self.repo / ".baton" / "plan.json"
-        plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        policy = resolve_launch_policy("overnight", "step_by_step", ())
-        return self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
-
-    def task_receipts(self, run_id: str) -> list[dict]:
-        return [event for event in events_of_kind(self.store, run_id, "gate_receipt") if event["payload"]["scope"] == "task"]
-
+class DecisionEngineTests(ApprovalEngineCase):
     async def test_approved_task_rebuilds_in_a_fresh_worktree_and_records_a_new_gate(self) -> None:
         plan = deskpilot_plan()
         task, = plan.milestones[0].tasks
         run_id = self.start(plan)
-        worker = stub_executor({DESKPILOT_CASE: _FIRST_CASE}, {DESKPILOT_CASE: _NEW_CASE})
-        reviewer = stub_reviewer(_AMENDMENT, _PASS)
-        milestone_review = stub_reviewer(_PASS)
-
-        async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:
-            return await {
-                "bulk_worker": worker, "micro_orchestrator": reviewer, "milestone_reviewer": milestone_review,
-            }[role_name](**kwargs)
+        worker, reviewer, invoke = rerun_roles()
 
         with patch.object(self.engine, "_invoke_role", side_effect=invoke):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
@@ -359,7 +419,7 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original, first_gate)
         self.assertEqual(fresh_gate["payload"]["command"], task.verify_cmd)
         self.assertEqual(fresh_gate["payload"]["exit_code"], 0)
-        approved, = events_of_kind(self.store, run_id, "human_decision")
+        approved, = self.events(run_id, "human_decision")
         self.assertLess(approved["id"], fresh_gate["id"])
         new_sha = fresh_gate["payload"]["candidate_sha"]
         self.assertNotEqual(new_sha, first_sha)
@@ -402,12 +462,12 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
 
         waiting, = self.store.list_open_decisions(run_id)
-        event, = events_of_kind(self.store, run_id, "waiting_human_decision")
+        event, = self.events(run_id, "waiting_human_decision")
         self.assertEqual(event["payload"], waiting)
         self.assertEqual((waiting["decision_kind"], waiting["milestone_id"], waiting["task_id"]), (
             "merge_conflict", "M1", second.id,
         ))
-        second_gate, = [event for event in self.task_receipts(run_id) if event["task_id"] == second.id]
+        second_gate, = self.task_receipts(run_id, second.id)
         self.assertEqual(waiting["candidate_sha"], second_gate["payload"]["candidate_sha"])
         self.assertEqual(self.store.get_task(run_id, first.id)["status"], TaskStatus.PASSED)
         self.assertEqual(self.store.get_task(run_id, second.id)["status"], TaskStatus.WAITING_HUMAN)
@@ -425,5 +485,5 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
         waiting, = self.store.list_open_decisions(run_id)
         self.assertEqual((waiting["decision_kind"], waiting["milestone_id"], waiting["task_id"]), ("general", "M1", task.id))
         self.assertIsNone(waiting["candidate_sha"])
-        event, = events_of_kind(self.store, run_id, "waiting_human_decision")
+        event, = self.events(run_id, "waiting_human_decision")
         self.assertEqual(event["payload"], waiting)

@@ -22,6 +22,10 @@ _NOTICE = {
     "zh": "有一条动作提议格式不对，已忽略",
     "en": "One action proposal was malformed and ignored",
 }
+_UNAVAILABLE_NOTICE = {
+    "zh": "有一项操作现在不能执行，没有生成确认卡",
+    "en": "One proposed action is not available now, so no confirmation card was created",
+}
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _CLOSING_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
@@ -33,11 +37,17 @@ class ActionBlock(TypedDict, total=False):
     boundary: str
     open_view: str
     navigate_now: bool
+    questions: list[object]
 
 
 def light_notice(language: str) -> str:
     """Return the fixed one-line notice for a dropped proposal."""
     return _NOTICE["zh" if language == "zh" else "en"]
+
+
+def unavailable_notice(language: str) -> str:
+    """Return the fixed one-line notice for a well-formed proposal that Studio refused."""
+    return _UNAVAILABLE_NOTICE["zh" if language == "zh" else "en"]
 
 
 def _proposal(payload: object) -> ActionBlock | None:
@@ -49,6 +59,7 @@ def _proposal(payload: object) -> ActionBlock | None:
         "action" in payload or "params" in payload,
         "boundary" in payload,
         "open_view" in payload,
+        any(key in payload for key in ("questions", "ask_user", "question")),
     )
     if sum(families) != 1:
         return None
@@ -62,6 +73,18 @@ def _proposal(payload: object) -> ActionBlock | None:
     if families[1]:
         boundary = payload["boundary"]
         return {"boundary": boundary} if isinstance(boundary, str) else None
+    if families[3]:
+        # Exactly one protocol key; besides the descriptive "summary", extra top-level
+        # fields (multi_select, hidden, workspace_*) would bypass propose_question().
+        keys = [key for key in ("questions", "ask_user", "question") if key in payload]
+        if len(keys) != 1 or set(payload) - {keys[0], "summary"}:
+            return None
+        raw = payload[keys[0]]
+        if isinstance(raw, dict):
+            if set(raw) != {"questions"}:
+                return None
+            raw = raw["questions"]
+        return {"questions": raw} if isinstance(raw, list) else None
     view = payload["open_view"]
     if not isinstance(view, str):
         return None

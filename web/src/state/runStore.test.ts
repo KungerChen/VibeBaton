@@ -1,6 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { deferred } from '../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 import { createRunStore, useRunStore, type RunStore, type RunStoreClient, type RunStoreState } from './runStore';
 
@@ -30,13 +31,6 @@ class FakeEventSource {
       listener({ data: JSON.stringify(payload) } as MessageEvent<string>);
     }
   }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
 }
 
 function snapshot(id: string, status = 'RUNNING', events: Record<string, unknown>[] = []): LiveRunSnapshot {
@@ -85,12 +79,20 @@ function setup() {
   return { store, client, onError, onSnapshot, onStreamSnapshot, sources, source };
 }
 
+function connected(initial?: LiveRunSnapshot, { timed = false } = {}) {
+  if (timed) vi.useFakeTimers();
+  const fixture = setup();
+  onTestFinished(() => { fixture.store.disconnect(); if (timed) vi.useRealTimers(); });
+  fixture.store.connect();
+  if (initial) fixture.source().emit('snapshot', initial);
+  return fixture;
+}
+
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('runStore stream', () => {
   test('adopts the first stream snapshot with the latest 200 events and hands it to the app', async () => {
-    const { store, onSnapshot, onStreamSnapshot, source, client } = setup();
-    store.connect();
+    const { store, onSnapshot, onStreamSnapshot, source, client } = connected();
     expect(client.streamUrl).toHaveBeenCalledOnce();
     expect(source().url).toBe('/api/runs/stream');
     const events = Array.from({ length: 250 }, (_, index) => event(index + 1));
@@ -112,9 +114,7 @@ describe('runStore stream', () => {
   });
 
   test('appends a stream event to the viewed run once by id and skips events of other runs', () => {
-    const { store, source } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1', 'RUNNING', [event(1, 'run-1'), event(2, 'run-1')]));
+    const { store, source } = connected(snapshot('run-1', 'RUNNING', [event(1, 'run-1'), event(2, 'run-1')]));
 
     source().emit('event', event(3, 'run-1'));
     source().emit('event', event(3, 'run-1'));
@@ -126,9 +126,7 @@ describe('runStore stream', () => {
   });
 
   test('keeps only the latest 200 events when single events arrive', () => {
-    const { store, source } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1', 'RUNNING', Array.from({ length: 200 }, (_, index) => event(index + 1, 'run-1'))));
+    const { store, source } = connected(snapshot('run-1', 'RUNNING', Array.from({ length: 200 }, (_, index) => event(index + 1, 'run-1'))));
     source().emit('event', event(201, 'run-1'));
 
     const events = store.getState().snapshot?.events ?? [];
@@ -138,9 +136,7 @@ describe('runStore stream', () => {
   });
 
   test('reports a malformed snapshot and keeps the viewed run', () => {
-    const { store, source, onError } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1'));
+    const { store, source, onError } = connected(snapshot('run-1'));
     source().emit('snapshot', { run: 'nope' });
 
     expect(onError).toHaveBeenCalledOnce();
@@ -148,8 +144,7 @@ describe('runStore stream', () => {
   });
 
   test('refreshes the recent runs when the latest run or its status changes', async () => {
-    const { store, source, client } = setup();
-    store.connect();
+    const { store, source, client } = connected();
     await flush();
     expect(client.listRuns).toHaveBeenCalledTimes(1);
     source().emit('snapshot', snapshot('run-1'));
@@ -161,9 +156,51 @@ describe('runStore stream', () => {
     expect(client.listRuns).toHaveBeenCalledTimes(4);
   });
 
-  test('sets reconnecting on an error and clears it on open or on the next message', () => {
-    const { store, source } = setup();
+  test.each(['stream', 'pinned'])('refreshes history only for archive changes on a paused %s run', async (mode) => {
+    const id = 'run-1';
+    const paused = (n: number, updated_at: number, archived_at: number | null) => ({
+      ...snapshot(id, 'PAUSED', [event(n)]), run: { id, status: 'PAUSED', updated_at, archived_at },
+    });
+    const initial = mode === 'stream' ? paused(1, 10, null) : snapshot('latest');
+    const { store, source, client } = connected(initial, { timed: true });
+    const deliver = async (next: LiveRunSnapshot) => {
+      if (mode === 'stream') source().emit('snapshot', next);
+      else client.getRun.mockResolvedValueOnce(next);
+      await vi.advanceTimersByTimeAsync(3000);
+    };
+    if (mode === 'pinned') {
+      client.getRun.mockResolvedValueOnce(paused(1, 10, null));
+      await store.selectRun(id, true);
+    }
+    const row = { ...runsList[0], status: 'PAUSED' };
+    client.listRuns.mockClear().mockResolvedValueOnce([{ ...row, archived_at: 20 }]).mockResolvedValue([{ ...row, archived_at: null }]);
+    await deliver(paused(2, 20, 20));
+    expect(store.getState().recentRuns[0]?.archived_at).toBe(20);
+    await deliver(paused(3, 21, 20));
+    await deliver(paused(3, 19, null));
+    expect(client.listRuns).toHaveBeenCalledTimes(1);
+    await deliver(paused(3, 22, null));
+    expect(store.getState().recentRuns[0]?.archived_at).toBeNull();
+    await deliver(paused(2, 20, 20));
+    expect(client.listRuns).toHaveBeenCalledTimes(2);
+  });
+
+  test('a late history read cannot undo a newer pause in the list', async () => {
+    const { store, source, client } = setup();
+    const slow = deferred<RunListItem[]>();
+    const paused = [{ ...runsList[0], status: 'PAUSED', elapsed_sec: 35 }];
+    client.listRuns.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(paused);
     store.connect();
+    source().emit('snapshot', snapshot('run-1', 'PAUSED'));
+    await flush();
+    slow.resolve(runsList);
+    await flush();
+    store.disconnect();
+    expect(store.getState().recentRuns).toEqual(paused);
+  });
+
+  test('sets reconnecting on an error and clears it on open or on the next message', () => {
+    const { store, source } = connected();
     expect(store.getState().reconnecting).toBe(false);
     source().onerror?.();
     expect(store.getState().reconnecting).toBe(true);
@@ -178,9 +215,7 @@ describe('runStore stream', () => {
   });
 
   test('stops receiving after disconnect, opens only one event source, and reset clears the state', () => {
-    const { store, source, sources } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1', 'RUNNING', [event(1, 'run-1')]));
+    const { store, source, sources } = connected(snapshot('run-1', 'RUNNING', [event(1, 'run-1')]));
     const before = store.getState();
     store.disconnect();
 
@@ -213,11 +248,123 @@ describe('runStore stream', () => {
   });
 });
 
+describe('runStore returning to a visible page', () => {
+  let fixture: ReturnType<typeof setup>;
+  const visible = (visibilityState: 'hidden' | 'visible') => {
+    Object.assign(document, { visibilityState });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const returnToPage = () => { visible('hidden'); visible('visible'); };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    fixture = setup();
+    fixture.store.connect();
+    fixture.source().emit('snapshot', snapshot('latest', 'FAILED'));
+  });
+  afterEach(() => { fixture.store.disconnect(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  test.each(['FAILED', 'READY_FOR_FINAL_GATE'])('refreshes the pinned %s run once without adding timer reads', async status => {
+    const { store, client } = fixture;
+    returnToPage();
+    expect(client.getRun).not.toHaveBeenCalled();
+    const archived = status === 'FAILED';
+    const run = (value: boolean) => ({ ...snapshot('old', status), run: { id: 'old', status, archived_at: value ? 5 : null } });
+    client.getRun.mockResolvedValueOnce(run(archived)).mockResolvedValue(run(!archived));
+    await store.selectRun('old', true);
+    client.listRuns.mockClear();
+    visible('visible');
+    visible('hidden');
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(client.getRun).toHaveBeenCalledOnce();
+    visible('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    visible('visible');
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(client.getRun).toHaveBeenCalledTimes(2);
+    expect(store.getState().snapshot).toEqual(run(!archived));
+    expect(client.listRuns).toHaveBeenCalledOnce();
+    returnToPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getRun).toHaveBeenCalledTimes(3);
+    expect(client.listRuns).toHaveBeenCalledOnce();
+  });
+
+  test.each(['latest', 'workspace', 'disconnect'])('ignores a late foreground read after %s', async change => {
+    const { store, client, source } = fixture;
+    const slow = deferred<LiveRunSnapshot>();
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED')).mockReturnValueOnce(slow.promise);
+    await store.selectRun('old', true);
+    returnToPage();
+    returnToPage();
+    expect(client.getRun).toHaveBeenCalledTimes(2);
+    if (change === 'latest') source().emit('snapshot', snapshot('old', 'READY_FOR_FINAL_GATE'));
+    else if (change === 'workspace') {
+      store.reset();
+      store.connect();
+      source().emit('snapshot', snapshot('newest'));
+      await store.selectRun('old', true);
+    } else store.disconnect();
+    const held = store.getState().snapshot;
+    client.getRun.mockClear();
+    returnToPage();
+    slow.resolve(snapshot('old', 'COMPLETED'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getRun).not.toHaveBeenCalled();
+    expect(store.getState().snapshot).toBe(held);
+  });
+
+  test('an older selection still polling cannot block a foreground refresh or replace it later', async () => {
+    const { store, client } = fixture;
+    await store.selectRun('active', true);
+    const poll = deferred<LiveRunSnapshot>();
+    client.getRun.mockReturnValueOnce(poll.promise);
+    returnToPage();
+    expect(client.getRun).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3000);
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED')).mockResolvedValueOnce(snapshot('old', 'COMPLETED'));
+    await store.selectRun('old', true);
+    returnToPage();
+    poll.resolve(snapshot('active', 'PAUSED'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().snapshot).toEqual(snapshot('old', 'COMPLETED'));
+  });
+});
+
 describe('runStore follow latest', () => {
+  test('updates a retried earlier run while SSE remains on a newer failed run', async () => {
+    const { store, client } = connected(snapshot('new', 'FAILED'), { timed: true });
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED'));
+    await store.selectRun('old');
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(client.getRun).toHaveBeenCalledTimes(1);
+    await store.changeRun('old', 'retry');
+    client.getRun.mockResolvedValueOnce(snapshot('old', 'READY_FOR_FINAL_GATE'));
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(store.getState().snapshot?.run?.status).toBe('READY_FOR_FINAL_GATE');
+    expect(store.getState().latestRunId).toBe('new');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(client.getRun).toHaveBeenCalledTimes(3);
+  });
+
+  test('a delayed historical poll cannot replace another selection or update after disconnect', async () => {
+    const { store, client } = connected(snapshot('latest', 'FAILED'), { timed: true });
+    await store.selectRun('old');
+    const waiting = deferred<LiveRunSnapshot>();
+    client.getRun.mockReturnValueOnce(waiting.promise);
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(client.getRun).toHaveBeenCalledTimes(2);
+    await store.selectRun('next');
+    waiting.resolve(snapshot('old', 'COMPLETED'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(store.getState().snapshot?.run?.id).toBe('next');
+    store.disconnect();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(client.getRun).toHaveBeenCalledTimes(3);
+  });
+
   test('moves to a newer run while following the latest run', () => {
-    const { store, source } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1'));
+    const { store, source } = connected(snapshot('run-1'));
     source().emit('snapshot', snapshot('run-2'));
 
     expect(store.getState().selectedRunId).toBe('run-2');
@@ -225,9 +372,7 @@ describe('runStore follow latest', () => {
   });
 
   test('opening an older run turns following off so other runs only move the latest run', async () => {
-    const { store, source, client } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-2'));
+    const { store, source, client } = connected(snapshot('run-2'));
     await store.selectRun('run-1');
 
     expect(client.getRun).toHaveBeenCalledWith('run-1');
@@ -248,9 +393,7 @@ describe('runStore follow latest', () => {
   });
 
   test('back to latest returns to the latest run and follows again', async () => {
-    const { store, source, client } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-2'));
+    const { store, source, client } = connected(snapshot('run-2'));
     await store.selectRun('run-1');
     source().emit('snapshot', snapshot('run-3'));
 
@@ -264,9 +407,7 @@ describe('runStore follow latest', () => {
   });
 
   test('selecting the latest run keeps following on', async () => {
-    const { store, source } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-2'));
+    const { store, source } = connected(snapshot('run-2'));
     await store.selectRun('run-2');
     expect(store.getState().followLatest).toBe(true);
     source().emit('snapshot', snapshot('run-3'));
@@ -274,9 +415,7 @@ describe('runStore follow latest', () => {
   });
 
   test('a just-launched run is not replaced by the previous latest run before the stream reports it', async () => {
-    const { store, source, client } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-old'));
+    const { store, source, client } = connected(snapshot('run-old'));
     await store.selectRun('run-older');
     expect(store.getState().followLatest).toBe(false);
 
@@ -303,9 +442,7 @@ describe('runStore follow latest', () => {
   });
 
   test('ignores events while another run is being loaded', async () => {
-    const { store, source, client } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1', 'RUNNING', [event(1, 'run-1')]));
+    const { store, source, client } = connected(snapshot('run-1', 'RUNNING', [event(1, 'run-1')]));
     const pending = deferred<LiveRunSnapshot>();
     client.getRun.mockReturnValueOnce(pending.promise);
     const selecting = store.selectRun('run-0');
@@ -392,9 +529,7 @@ describe('runStore requests', () => {
   });
 
   test('invalidates a slow in-flight loadRun when SSE advances to a newer run while following latest', async () => {
-    const { store, source, client } = setup();
-    store.connect();
-    source().emit('snapshot', snapshot('run-1', 'RUNNING'));
+    const { store, source, client } = connected(snapshot('run-1', 'RUNNING'));
 
     const slowRun1 = deferred<LiveRunSnapshot>();
     client.getRun.mockReturnValueOnce(slowRun1.promise);
@@ -435,6 +570,46 @@ describe('runStore requests', () => {
     expect(client.getLatestRun).not.toHaveBeenCalled();
     expect(store.getState().selectedRunId).toBe('run-1');
     expect(store.getState().snapshot?.run?.id).toBe('run-1');
+  });
+
+  test.each([true, false])('an older read cannot undo a status-only update (has events: %s)', async (hasEvents) => {
+    const { store, source, client, onSnapshot } = setup();
+    const base = snapshot('run-1', 'WAITING_HUMAN', hasEvents ? [event(8)] : []);
+    const waiting = { ...base, run: { ...base.run, updated_at: 10 } };
+    const stopped = { ...base, run: { ...base.run, updated_at: 20, status: 'SUPERSEDED' } };
+    store.connect();
+    source().emit('snapshot', waiting);
+    const stale = deferred<LiveRunSnapshot>();
+    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const refreshing = store.refresh();
+    source().emit('snapshot', stopped);
+    stale.resolve(waiting);
+    await refreshing;
+    expect(store.getState().snapshot).toEqual(stopped);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    // Without an update time the ordering is unknown. Keep accepting legacy snapshots.
+    source().emit('snapshot', base);
+    expect(store.getState().snapshot).toEqual(base);
+    store.disconnect();
+  });
+
+  test('reset switches to an older same-id run in another workspace and ignores the old request', async () => {
+    const { store, source, client } = setup();
+    const run = (repo_path: string, updated_at: number) => ({
+      ...snapshot('shared', 'RUNNING', [event(1)]), run: { id: 'shared', repo_path, status: 'RUNNING', updated_at },
+    });
+    store.connect();
+    source().emit('snapshot', run('/a', 20));
+    const stale = deferred<LiveRunSnapshot>();
+    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const refreshing = store.refresh();
+    store.reset();
+    store.connect();
+    source().emit('snapshot', run('/b', 10));
+    stale.resolve(run('/a', 21));
+    await refreshing;
+    expect(store.getState().snapshot).toEqual(run('/b', 10));
+    store.disconnect();
   });
 
   test('a full read of the same run that the server answered before the latest pushed snapshot does not replace it', async () => {

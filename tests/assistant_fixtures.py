@@ -369,7 +369,7 @@ def _model_response(request: object) -> MockResponse:
         facts = {call_id: message.get("content") for message in after_question
                  if message.get("role") == "tool" and isinstance(call_id := message.get("tool_call_id"), str)}
         if facts or not payload.get("tools"):
-            answer = _answer_from_facts(facts, viewed_run=run_id)
+            answer = _answer_from_facts(facts or _object(question.get("current_view_facts")), viewed_run=run_id)
         else:
             run_args = {"run_id": run_id}
             task_id = view.get("task_id")

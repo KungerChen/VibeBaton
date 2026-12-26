@@ -1,11 +1,13 @@
 import { LoaderCircle } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
-import type { BatonApiClient } from '../../api/client';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { BatonApiClient, GraphValidateReviewSeparation } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { DoctorRoleRequest, DoctorRoleResult, WorkflowEdge, WorkflowNode } from '../../types/graph';
+import { reviewSeparationForNode, type LabReviewSeparation } from '../lab/useLabState';
 import { resolveDoctorTarget, serializeModelPin } from '../nodes/readiness';
 import type { NodeDoctorProps, LabInspectorProps } from '../types';
+import { Badge, type BadgeProps } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Input, Label } from '../ui/input';
@@ -92,25 +94,32 @@ function formatDoctorInstallHint(result: DoctorRoleResult, dshHint: string): str
   return result.install_hint;
 }
 
-function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps, 'onDoctorResult'> & {
+function DoctorControl({ mode, client, request, onDoctorResult }: Pick<NodeDoctorProps, 'onDoctorResult'> & Pick<LabInspectorProps, 'mode'> & {
   client: Pick<BatonApiClient, 'doctorRole'>;
   request: DoctorRoleRequest;
 }) {
   const { messages: { nodeReadiness } } = useI18n();
   const [feedback, setFeedback] = useState<DoctorFeedback | null>(null);
+  const requestSeqRef = useRef(0);
   const pending = feedback?.state === 'pending';
   const result = feedback?.state === 'result' ? feedback.result : null;
   const visibleInstallHint = result ? formatDoctorInstallHint(result, nodeReadiness.dshInstallHint) : '';
 
   useEffect(() => {
+    requestSeqRef.current += 1;
     setFeedback(null);
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [client, request.provider, request.role, request.model]);
 
   async function runDoctor() {
+    const requestSeq = ++requestSeqRef.current;
     const sequence = ++doctorSequence;
     setFeedback({ state: 'pending' });
     try {
       const result = await probeDoctorRole(client, request);
+      if (requestSeqRef.current !== requestSeq) return;
       if (!result) {
         setFeedback({ state: 'timeout' });
         return;
@@ -120,6 +129,7 @@ function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps
       if (provider) onDoctorResult({ ...result, provider }, sequence, usesRoleProvider ? request.role : undefined);
       setFeedback({ state: 'result', result });
     } catch (error) {
+      if (requestSeqRef.current !== requestSeq) return;
       setFeedback({ state: 'error', detail: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -133,7 +143,7 @@ function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps
         aria-busy={pending}
         onClick={() => void runDoctor()}
       >
-        {pending && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
+        {pending && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
         {nodeReadiness.doctorButton}
       </Button>
       <div role="status" className="grid gap-1 break-words text-xs text-muted-foreground empty:hidden">
@@ -146,6 +156,7 @@ function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps
             {!result.ok && visibleInstallHint && (
               <span><strong className="text-foreground">{nodeReadiness.installHint}</strong> · {visibleInstallHint}</span>
             )}
+            {mode === 'demo' && <span>{nodeReadiness.demoResultNote}</span>}
           </>
         )}
         {feedback?.state === 'timeout' && nodeReadiness.doctorTimeout}
@@ -159,10 +170,57 @@ type NodeEditorProps = Pick<LabInspectorProps, 'mode' | 'onUpdateNode' | 'onToas
   client: Pick<BatonApiClient, 'doctorRole'>;
   node: WorkflowNode;
   providerListId: string;
+  reviewSeparation?: LabReviewSeparation | null;
 };
 
+type ReviewSeparationStatus = GraphValidateReviewSeparation['nodes'][number]['status'];
+const REVIEW_NODE_TYPES = new Set(['gate_node', 'merge_node', 'router_node', 'reviewer_node']);
+const REVIEW_STATUS_VARIANT: Record<ReviewSeparationStatus, BadgeProps['variant']> = {
+  unrestricted: 'outline',
+  unknown: 'waiting',
+  conflict: 'failed',
+  ok: 'passed',
+};
+
+function ReviewSeparationPanel({ nodeId, reviewSeparation }: {
+  nodeId: string;
+  reviewSeparation: LabReviewSeparation;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.lab.reviewSeparation;
+  const entry = reviewSeparation.evaluated
+    ? reviewSeparation.nodes.find(({ node_id }) => node_id === nodeId)
+    : undefined;
+  return (
+    <div className="grid gap-1.5 rounded-xl border border-border bg-muted/30 p-3" data-review-separation>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-text-strong">{copy.title}</span>
+        <Badge variant={!reviewSeparation.evaluated ? 'outline' : entry ? REVIEW_STATUS_VARIANT[entry.status] : 'outline'}>
+          {!reviewSeparation.evaluated ? copy.notEvaluated : entry ? copy[entry.status] : copy.unknown}
+        </Badge>
+      </div>
+      {reviewSeparation.evaluated && (
+        <div className="grid gap-1">
+          <span className="text-xs text-muted-foreground">{copy.upstreamWriters}</span>
+          {entry && entry.upstream_writers.length > 0 ? (
+            <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
+              {entry.upstream_writers.map((writer) => (
+                <li key={writer} className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-strong">
+                  {writer}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function NodeEditor({
-  node, mode, client, providerListId, onUpdateNode, doctorTargets, onDoctorResult,
+  node, mode, client, providerListId, onUpdateNode, doctorTargets, onDoctorResult, reviewSeparation,
 }: NodeEditorProps) {
   const { messages } = useI18n();
   const pinId = useId();
@@ -178,6 +236,8 @@ export function NodeEditor({
   const target = resolveDoctorTarget({ ...modelFields, pinned: isPinned, assigned_model: assignedModel }, doctorTargets);
   const { request } = target;
   const hasLoopField = type === 'gate_node' || type === 'reviewer_node' || maxLoops !== undefined;
+  const showsReviewSeparation = REVIEW_NODE_TYPES.has(type) || role === 'milestone_reviewer';
+  const resolvedReviewSeparation = reviewSeparation ?? reviewSeparationForNode(node) ?? { evaluated: false };
 
   function updateModel(patch: Pick<DoctorRoleRequest, 'provider' | 'model'>) {
     const next = resolveDoctorTarget({
@@ -238,7 +298,6 @@ export function NodeEditor({
               id={pinId}
               checked={isPinned}
               disabled={!isPinned && !request.model}
-              className="motion-reduce:transition-none motion-reduce:[&>span]:transition-none"
               onCheckedChange={(checked) => onUpdateNode(id, serializeModelPin(checked, {
                 provider: target.provider,
                 model: request.model,
@@ -246,6 +305,7 @@ export function NodeEditor({
             />
           </div>
           <DoctorControl
+            mode={mode}
             client={client}
             request={request}
             onDoctorResult={onDoctorResult}
@@ -257,6 +317,12 @@ export function NodeEditor({
               type="number"
               value={typeof maxLoops === 'number' ? maxLoops : undefined}
               onCommit={(value) => onUpdateNode(id, { max_loops: value })}
+            />
+          )}
+          {showsReviewSeparation && (
+            <ReviewSeparationPanel
+              nodeId={id}
+              reviewSeparation={resolvedReviewSeparation}
             />
           )}
           <p className="m-0 text-xs leading-snug text-muted-foreground">
@@ -284,12 +350,14 @@ export function EdgeEditor({ edge, onUpdateEdge }: Pick<LabInspectorProps, 'onUp
           <EditableField
             name="sourceHandle"
             label={messages.inspector.fields.sourceHandle}
+            placeholder={messages.inspector.fields.sourceHandlePlaceholder}
             value={sourceHandle}
             onCommit={(value) => onUpdateEdge(id, { sourceHandle: value || undefined })}
           />
           <EditableField
             name="targetHandle"
             label={messages.inspector.fields.targetHandle}
+            placeholder={messages.inspector.fields.targetHandlePlaceholder}
             value={targetHandle}
             onCommit={(value) => onUpdateEdge(id, { targetHandle: value || undefined })}
           />

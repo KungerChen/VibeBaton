@@ -2,7 +2,9 @@ import type { EvidenceCriterion, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
 import { engineeringText, needsTranslation, type Translations } from './engineeringText';
+import { gateResult } from './gateReceipt';
 import type { SignOffSummary } from './GuidedSignOffPanel';
+import { isCompletedTask } from './signOffLineage';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
 
@@ -25,10 +27,6 @@ export interface SignOffOutcome {
   untranslated: string[];
 }
 
-export function isCompletedTask(status: unknown): boolean {
-  return status === 'PASSED' || status === 'COMPLETED';
-}
-
 /** `keepLines` keeps the line breaks a Markdown summary needs for its headings and lists. */
 function plainText(value: string, keepLines = false): string {
   const text = value
@@ -38,9 +36,11 @@ function plainText(value: string, keepLines = false): string {
     .replace(/\bexit_code(?:\s*[:=]\s*-?\d+)?\b|\bgate_receipt\b/gi, '')
     .replace(/\([\s,，;；]*\)|（[\s,，;；]*）/g, '')
     .replace(/[^\S\n]+([.。,，!?！？])/g, '$1');
+  // A one-line title is shown as plain text, so Markdown emphasis would appear as literal asterisks.
   return keepLines
     ? text.replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
-    : text.replace(/\s+([.。,，!?！？])/g, '$1').replace(/\s+/g, ' ').trim();
+    : text.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+      .replace(/\s+([.。,，!?！？])/g, '$1').replace(/\s+/g, ' ').trim();
 }
 
 function taskReason(status: string, copy: OutcomeCopy): string {
@@ -57,8 +57,10 @@ function taskReason(status: string, copy: OutcomeCopy): string {
 
 function criterionReason(criterion: EvidenceCriterion, copy: OutcomeCopy): string | undefined {
   if (criterion.state === 'receipt') {
-    if (criterion.result === 'failed') return copy.checkFailed;
-    if (criterion.result === 'passed' && criterion.receipts.some((receipt) => receipt.exit_code === 0 && receipt.passed)) return;
+    if (criterion.result === 'environment_error') return copy.checkEnvironmentError;
+    const result = gateResult(criterion.receipts);
+    if (criterion.result === 'failed' || result === 'failed') return copy.checkFailed;
+    if (criterion.result === 'passed' && result === 'passed') return;
   }
   if (criterion.state === 'files_only') return copy.filesOnly;
   if (criterion.state === 'bound_not_run') return copy.boundNotRun;

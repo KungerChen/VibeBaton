@@ -3961,3 +3961,4707 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验收审计**（独立子代理，只读）：11 条中 8 条满足，其余因审计时合并后门禁尚未出结果标为部分满足。指出凭据列表晚到时跳转会等到 10 秒超时：凭据编辑器加载后调用 `notifyLandingData()`，新增「凭据列表晚到」用例（修复前失败、修复后通过）。审计提到的 `navigate_now: false` 原样回传是 P16 测试固定的设计，前端只认 true，未改。另记两点供用户复核：上下文超长重试时保留系统与本轮消息预算以容纳目录段（`assistant.py`）；就绪向导落点通过点击开关按钮打开（只切视图、不发请求）。
 - **门禁（合并后工作树）**：Python 全量 2337 项 0 失败（1 个模块偶发、重跑通过）；前端 2323 项；类型检查；生产构建；`p16_walkthrough.mjs` 中英 × 深浅 × 1280/375 共 8 组各 74/74。
 - **待用户**：复核 RFC 末尾 7 条已拍板决策；真实模型使用位置目录的效果实测。
+
+<a id="20261208-120000-anthropic-workspace-id"></a>
+### [20261208-120000-anthropic-workspace-id] 本机 Anthropic 工作区 ID：组织级密钥自动带 anthropic-workspace-id
+
+- **背景**：用户选择实现上一条 LOG（`20261208-031500-anthropic-workspace-key`）建议的「本机工作区 ID」方案。工作区 ID 不是机密，但与具体账号绑定，不应写进会提交到仓库的 baton.toml。
+- **改动**（`57d0b44`）：
+  - `studio_settings.py` 新增 `load/save_anthropic_workspace_id`（校验 `wrkspc_` 加 8–64 位字母数字，空串清除）与 `anthropic_workspace_headers(url, credentials_path, existing)`：只在主机为 `api.anthropic.com` 且调用方未自带该头时返回。值存在凭据文件旁的 `studio_settings.json`；原 `save()` 改为保留文件里的其他字段，`load()` 返回结构不变（既有测试固定）。
+  - 自动附加的位置：引擎 HTTP 提供方调用（`http_provider`）、助手 HTTP 通道（`assistant_transport.chat_completions`，含检测连接）、助手模型列表（`web_assistant._custom_models`）、密钥检查（`credential_verify`，Claude Code OAuth 令牌不附加）。
+  - 接口 `GET/PUT /api/anthropic-workspace`；设置「工具与服务 → 凭据设置」末尾新增「Anthropic 工作区 ID」一行（明文可编辑、保存/清除、上下排列），检查结果「需要工作区」的文案改为指向这一行。
+- **测试**：新增 `tests/test_anthropic_workspace.py`（存取与校验、与扫描缓存设置共存、只对 api.anthropic.com 生效且不覆盖调用方的头、检查对 API 密钥附加而对 OAuth 不附加）；`movedControlsInventory.test.ts` 增加读取与保存断言。传输层三处的接线未单独加测试，逻辑集中在已测的辅助函数。
+- **验证**：Python 全量 2345 项（1 个模块偶发、重跑通过）、前端全量 2323 项、类型检查、构建通过；Studio 已重启；接口拒绝非法 ID；浏览器 800 宽核对新行布局。未替用户填写工作区 ID，也未用真实组织级密钥实测调用（需用户在控制台取得 ID 后填写并点「检查」）。
+
+<a id="20261208-123000-anthropic-http-provider"></a>
+### [20261208-123000-anthropic-http-provider] 本机 baton.toml 加 anthropic_http 提供方；修检查缺 anthropic-version
+
+- **背景**：用户填好工作区 ID 后，`ANTHROPIC_API_KEY` 检查为有效（HTTP 200）；随后要求在 baton.toml 加 `anthropic_http` 提供方。
+- **配置**（本机 `.baton/baton.toml`，该文件含用户本机改动，按惯例不提交；修改前备份在 scratchpad `baton.toml.before-anthropic`）：在 `gemini_http` 之后加 `[providers.anthropic_http]`：`type = "http"`、`base_url = "https://api.anthropic.com/v1"`、`api_key_env = "ANTHROPIC_API_KEY"`、`max_concurrency = 1`、`cooldown_backoff_sec = [60, 300, 900]`，不写工作区头（由本机设置自动附加）。配置加载与 Studio 角色接口均能列出该提供方。
+- **修复**（`49b2d58`）：加了提供方后，检查改为按提供方以 Bearer 访问 `/v1/models`，返回 400「anthropic-version: header is required」。原生接口需要版本头，对话走的兼容接口 `/chat/completions` 不需要，所以只影响检查。`credential_verify` 对 `api.anthropic.com` 的请求补 `anthropic-version: 2023-06-01`，新增单测。重启后经提供方检查为有效（HTTP 200）。
+- **未验证**：没有发真实对话请求（会计费）；用户在助手设置中选用该提供方并「检测连接」时会发一次短请求。
+
+<a id="20261208-131500-assistant-on-anthropic-http"></a>
+### [20261208-131500-assistant-on-anthropic-http] 助手切到 anthropic_http（claude-opus-5-5），检测连接四项通过
+
+- **操作**（用户要求，本机配置、无代码改动）：先用 `POST /api/assistant/probe` 以 `{"source": "anthropic_http", "model": "claude-opus-5-5"}` 检测，plain、SSE 文本、工具、流式工具四项均通过，能力档为 `query_on_demand_stream`（可按需查项目），工作区头由本机设置自动附加。随后 `PUT /api/assistant/config` 保存：`mode = api`，`api.source = anthropic_http`，`api.model = claude-opus-5-5`，思考强度留空（兼容接口忽略 reasoning_effort）。原 CLI 设置（dsh_opencode / deepseek-v4.1-flash / high）保留在配置里，切回只需选「本机 CLI 工具」。切换前的配置备份在 scratchpad `assistant_config_before.json`。
+- **验证**：设置页显示连接方式「HTTP API 端点」、来源 anthropic_http、模型 claude-opus-5-5。检测连接发了一次短的真实请求（计入 Anthropic 账单）。
+
+<a id="20261208-140000-real-endpoint-acceptance"></a>
+### [20261208-140000-real-endpoint-acceptance] P13–P16 真实端点实测（anthropic_http / claude-opus-5-5 与 CLI dsh_opencode）；修工具结构 oneOf
+
+- **目的**：补做 P13 第 15 条、P14 第 14 条、P15 第 14 条与 P16「真实模型使用位置目录」的人工实测。用 `POST /api/assistant/chat` 直接对本机 Studio 提问（脚本 scratchpad `chat_probe.py`），HTTP 端点为 anthropic_http（claude-opus-5-5，工具档），CLI 为 dsh_opencode（deepseek-v4.1-flash，cli_page_only）。
+- **发现并修复的阻断**（`59ec301`）：工具档首问即 HTTP 400。复现得到 Anthropic 报错「tools.3.function.parameters: input_schema does not support oneOf, allOf, or anyOf at the top level」：`set_project_approval_policy` 与 `set_run_approval_policy` 的参数结构顶层有 `oneOf`（preset 与 gates 二选一）。校验函数本已保证二选一，删去顶层 `oneOf`、在字段说明写明，新增 `test_assistant_tool_schema_portability.py` 断言所有助手工具结构顶层不含 oneOf/anyOf/allOf。检测连接没发现，是因为探测只带一个回显工具。
+- **结果（HTTP 工具档）**：
+  - P13 问答：通过。运行 ID、COMPLETED、22/22 正确，附验收页链接；但称该运行「仍待 L0 终审、未合入 main」，与事实不符（已合入）。
+  - P14 第 14 条：预算档确认卡通过（economy 识别为 eco，balanced→eco），卡片已取消、baton.toml 未变；请求删除 `.baton/state.sqlite` 时文字拒绝并给替代办法，但**未出现边界卡**（未调用 report_boundary），并把施工页说成 `#/blueprint`。
+  - P15 第 14 条：通过。save_memory 卡确认后写入一条，`source_session_id` 记下来源会话；新项目对话按记忆复述「英文、动词开头」；临时对话不知道且不写日志。
+  - P16：「现在就带我去设置里改角色模型」→ `#/settings/project?group=roles` 且 navigate_now；M2-T3 门禁 → 验收任务详情链接（只给链接）；模型单价 → 对话框只给链接；「术语表门禁词条」只打开术语表总览——模型拿不到词条 ID（RFC 规定 list_locations 不展开 229 个 ID），未猜测。
+- **结果（CLI 档抽测）**：记忆复述通过；跳转链接正确，但明确要求「现在就带我去」时围栏未带 navigate_now，且措辞说「点确认卡就会跳转」；「最近一次运行」答不出——目录只含进行中的运行，当前全部已结束（P16 决策 1 的设计边界）。
+- **清理**：测试记忆已删；16 个测试会话的日志已删（只留用户原有 1 个）；助手已切回 HTTP 端点 anthropic_http / claude-opus-5-5。实测产生少量 Anthropic 计费。
+- **建议的后续**（待用户定）：① 边界卡在真实模型上不稳定触发，可在工具描述中强调遇到边界请求必须调用 report_boundary；② 术语词条可加按名称查 ID 的途径（如 list_locations 可选查询词）；③ 无工具档的目录可考虑附最近 1 条已结束运行，或保持现状；④ 运行状态描述里 COMPLETED 与「待终审」的表述冲突，查 get_run_state 给模型的摘要是否带了过时的事件文本。
+
+<a id="20261208-160000-real-endpoint-fixes"></a>
+### [20261208-160000-real-endpoint-fixes] 修真实端点实测发现的 4 个问题并复测
+
+- **背景**：LOG `20261208-140000-real-endpoint-acceptance` 列出 4 项，用户要求现在修。
+- **改动**（`944b7fb`）：
+  1. 已合入的运行被说成「待终审」：`runs.summary` 在到达终审时写入「Ready for L0 final gate review…」，终审批准只改状态不改摘要（报表按原文匹配，不宜改写历史）。助手读取运行时（`get_run_state`、`list_runs`）按最后一个 `final_gate_approved`/`final_gate_rolled_back` 事件把该句替换为「已批准并合入 '<base>'」或「已回退」。
+  2. 边界卡未触发：`report_boundary` 工具说明写明遇到此类请求必须调用（可同时文字解释），并列出 5 个代码各自对应的请求。
+  3. 术语词条无法直达：新增只读工具 `list_glossary_terms`（返回 229 个词条 ID），`list_locations` 说明指向它。`list_locations` 本身仍不带参数（P16 测试固定）。
+  4. 无工具档不会自动跳转：系统提示按 RFC 不能改，改在 `studio_directory` 增加 `notes`（自动跳转的写法、active_runs 只含进行中运行、词条 ID 格式）。「最近一次运行」不附已结束运行，保持 P13 隔离与 P16 决策 1。
+- **测试改动**：`test_assistant_tools_run` 新增摘要替换用例；`test_assistant_tools_locations` 新增词条工具用例；`test_assistant_actions_parity` 工具清单加 `list_glossary_terms`；`test_assistant_directory` 键集合加 `notes`；`test_assistant_chat_integration` 压缩用例的 `context_window_tokens` 3800→4000（RFC 允许改动 (g)，目录变长）。
+- **验证**：Python 全量 2349 项中仅压缩用例因窗口不足失败，调整后该模块全部通过；真实端点复测——HTTP（anthropic_http / claude-opus-5-5）：运行状态答「已完成并已合入 main」、删状态库弹出 BOUNDARY_ENGINE_STATE 边界卡、门禁词条直达 `term=gate` 且自动跳转；CLI（dsh_opencode）：「现在就带我去」带 navigate_now、门禁词条直达、最近一次运行如实说明只看得到进行中的运行。测试会话日志已删，助手已切回 anthropic_http。
+
+<a id="20261208-171500-assistant-settings-layout"></a>
+### [20261208-171500-assistant-settings-layout] 助手设置页改用「分组卡片 + 行」版式
+
+- **背景**：LOG `20261207-181500-assistant-settings-copy` 留下的未做项：助手分区还没换成其他设置分区的分组卡片版式；用户要求现在改。
+- **改动**（`cbad3ab`）：只换容器与样式，控件、`data-*` 属性与行为不变。
+  - 人设：保留自身标题与「仅本机」徽章，标题改为与分组标题相同的小号灰字，内容放进同样的卡片。
+  - 连接方式：`SettingsGroup` 卡片；三种模式改为分段选择（单选框视觉隐藏）；提供方、模型、思考强度、地址、密钥各占一行（名称在左、控件在右）；CLI 列表、请求头、检测结果整行堆叠。
+  - 高级：去掉与折叠行同名的分组标题，改为一张可折叠卡片，展开后每项一行，数字框统一 8rem 宽。
+  - 保存与检测连接按钮位置不变；用量：卡片内「数据发往」一行加四个数字一行四列（375 宽单列，保持既有「窄屏单列堆叠」的样式测试）。
+  - 删除不再使用的样式（模式单选、旧网格与字段、目的地、用量小标题等）；`.assistant-settings h3` 收窄为直接子元素，避免波及分组标题。
+- **验证**：前端全量 2323 项（改回窄屏单列后样式测试通过）、类型检查、构建通过；浏览器 800 宽核对人设、连接（HTTP 与切到 CLI 的预览，未保存）、高级展开、用量四列；375 宽无横向溢出。浅色主题未单独截图核对（仅用主题令牌）。
+
+<a id="20261208-183000-assistant-settings-advisor"></a>
+### [20261208-183000-assistant-settings-advisor] 助手设置文案与交互：自做一版后请 Gemini 顾问复核
+
+- **背景**：用户定下界面工作的分工：前端、视觉、拆解、验收自己做；文案与交互先自做一版，再经 agy 请 Gemini 4 Neon High 当顾问改一遍，对照功能核实后采纳，几个字的小改不用。本次用于刚改版的助手设置页。
+- **做法**：给顾问的简报写明使用者、这一页要让人完成的 5 件事（含「自动选择」的真实回退顺序、检测连接会先保存并发真实请求、保存只管连接与高级）、按页面顺序的全部中文文案与交互，要求输出 JSON、至多 12 条、不提新后端功能。经 `assistant_cli.run_read_only_cli`（agy_sub，gemini-4-neon，high）在临时空目录只读调用，不给仓库访问。简报与回答在 scratchpad `advisor_assistant_settings.md` / `.out.json`。
+- **核实与采纳**（逐条对照代码）：采纳 10 条——连接方式置顶、人设移到最后；「数据发往」并入连接卡片；自动选择补回退顺序说明（与 `assistant` 中 HTTP 优先、CLI 其次、否则离线一致）；保存按钮写明范围（「保存连接与高级设置」「保存人设」）；检测按钮改「保存并检测连接」并注明会先保存、发少量计费请求；检测结果先给「助手能力：…」，四项改为普通对话/流式输出/工具调用/流式工具调用；CLI 列表注明只读启动；提供方、密钥、请求头补来源与可选说明；用量改「已知费用（提供方返回）」「未返回费用的调用」（费用确为提供方响应所带）；高级补「一般保持默认即可」及压缩阈值、空闲回收的说明（回收后聊天日志保留）。部分采纳 1 条：两个范围徽章措辞统一为「仅此设备」而非删除人设徽章（人设组件单独使用时仍需要）。不采纳 1 条：取消「自定义名字」选项——用户此前明确要求它可选。中英文同步。
+- **改动**（`6b1573c`）：`assistant/strings.ts`、`AssistantSettings.tsx`、`PersonaSettings.tsx`。人设元素加固定 key，避免移位后加载时重新挂载、重复请求人设。能力档的前缀放在 `data-assistant-tier` 元素外，保持测试读取的文本不变。
+- **验证**：前端全量 2323 项、类型检查、构建通过；浏览器 800 宽核对连接置顶、数据发往、按钮文案与检测说明、用量、人设在末尾，自动选择说明（预览后刷新，未保存，助手仍为 api 模式）。中文界面未在浏览器中核对（文案经 i18n 对称测试）。
+
+<a id="20261208-203000-settings-advisor-pass"></a>
+### [20261208-203000-settings-advisor-pass] 其余五个设置分区的文案与交互：经 Gemini 顾问复核后采纳
+
+- **做法**：按 `20261208-183000-assistant-settings-advisor` 的流程。用浏览器在中文界面抓取偏好设置、通知、工具与服务、项目配置、本机数据五个分区的全部文案与控件，核对关键行为（音效也用于切换主题、打字效果作用于助手与头脑风暴、自动组队属于专家会诊、诊断与凭据检查的实际行为等），写成五份简报（共用受众说明，各自写明本页目标与功能事实），经 agy 只读调用 Gemini 4 Neon（high）逐份审阅。简报与回答在 scratchpad `advisor/`。共 45 条建议。
+- **偏好设置**（9 条）：采纳——分组改名「验收摘要风格」；「技术细节」「汇报口吻」「排版方式」行名与排版说明；音效说明补「切换深浅主题时」；打字效果写明作用于助手和头脑风暴；页首改为「所有改动立即生效，只保存在这个浏览器里」；「已认识的词」只在术语透镜开启时显示（为 0 时重置按钮本已禁用），说明改为标记机制，按钮改「重置」，保留本地存储术语标记（命令面板测试依赖设置里的术语卡）。部分——「通俗程度」下拉选项保持用户此前指定的「简单（通俗易懂）」等原文，只改行名。不采纳——音效关闭时隐藏音量行（关闭时仍可先试听再决定）。
+- **通知**（7 条）：采纳——开关改名「运行提醒弹窗」并注明需保持 Studio 页面打开；关闭与被阻止时的说明（指向地址栏左侧网站设置图标）；通道测试改名「通知通道测试」，说明通道由引擎发送、在 baton.toml 配置；无通道时给下一步；有结果后按钮变「重新测试」（重测时清空旧结果本已如此）。不采纳——「未授权时开关显示为关」（已是如此）；测试时间戳（小改）。
+- **工具与服务**（10 条）：采纳——顺序改为 AI 编程工具与连通性自检、凭据设置、扫描；扫描说明改为先讲耗时再讲规则；凭据组说明补「检查只发一次只读请求，不消耗对话额度」；检查结果单独一行，文案改为「有效」「无效：请核对密钥是否正确或已失效（HTTP 401）」「连不上服务，请检查网络或代理」；Anthropic 工作区 ID 移到 Anthropic 密钥正下方、仅在该密钥已设置时显示；自检组加「项目默认」徽章，说明与行说明写明来自 baton.toml。不采纳——按状态显隐按钮（已是如此）；凭据名称去括号（`i18n.test.ts` 按 Stage 3 契约固定这些名称含 DSH 与 claude setup-token）；未登录卡片指引（待核对现有卡片状态再做）；「官方/社区」标签（几个字）。
+- **项目配置**（10 条）：采纳——页首说明改为写入哪里、可被单次发车覆盖、何时保存，并去掉运行策略组下重复的说明；`anthropic_http` 显示为「Anthropic API」；运行上限说明去掉「填 0 或留空」并移到展开区（费用提示前），费用字段改「已上报费用上限（美元）」。不采纳（需更深核实或改动共享组件，留待后续）——去掉控件级「项目默认」字样（预算与审批选择器与发车栏共用）；角色与模型补预算档位优先级说明（需核实分配逻辑）；角色块折叠成摘要行（改动大）；「诊断后直接执行」做成子项（需核实手动诊断是否也会自动执行）；「快速」开关（已有「约快 2 倍，消耗更多订阅额度」提示）；思考强度「—」与档位命名（共用 effortNames）；审批策略行删「当前档位」（与发车栏共用组件）。
+- **本机数据**（9 条）：采纳——自动组队改名「专家会诊自动组队」并重写说明（设置页用新文案，不动发车栏共用的原文案）；蓝图草稿行改「丢弃本项目的蓝图草稿」、按钮「丢弃草稿」、说明补「下次进入蓝图时重新开始」；阵容与案例空态说明来源与用法；单价分组改名「费用估算」，说明「不影响各家实际计费」；「连接」改「运行模式」。不采纳——把自动组队拆成单独分组（改名后已能区分）；丢弃按钮警示样式与无草稿时禁用（本页拿不到草稿是否存在）；去掉三处「仅此设备」徽章（与其他分区一致保留）。
+- **改动**（`0e5037f`）：`i18n/messages.ts`、`i18n/presets.ts` 与 `Preferences`、`Notifications`、`ProviderTools`、`SettingsCentre`、`CredentialSettings`、`ProjectDefaults`、`DataSection`、`ProjectLineups`；测试按新文案与新显示条件更新（`movedControlsInventory` 工作区 ID 拆为未设置/已设置两种情况、术语透镜关闭后不再显示已认识的词；`RunLimitsStudio`、`palette` 按新文案）。
+- **验证**：前端全量 2324 项、类型检查、构建通过；浏览器中文界面 800 宽核对偏好设置、工具与服务（新顺序与工作区 ID 位置）、本机数据；窗格语言已切回英文。通知与项目配置分区未逐屏截图。
+
+<a id="20261208-213000-project-config-advisor-followup"></a>
+### [20261208-213000-project-config-advisor-followup] 项目配置：补做顾问复核时暂缓的四项
+
+- **起因**：用户要求「继续做」上一条中项目配置分区暂缓的条目，先逐条核实功能事实再改。
+- **核实**：预算档位「均衡」按角色表执行；「节省」「质量优先」在多提供方时可能换更便宜或更强的模型档，单提供方时调思考强度。「诊断后直接执行」只作用于自动诊断（`engine._after_run_failed`），手动诊断不会自动执行。控件级「项目默认」字样是 sr-only，屏幕上不显示，不需要改。思考强度「—」即不传参数、用模型默认值。
+- **采纳**：角色块默认折叠为一行摘要（提供方 · 模型 · 思考强度 · 快速），点按展开；有未保存修改或自定义模型时保持展开。角色组加说明，讲清预算档位与角色表的关系。审批策略选择器上方加一句用途说明。自动诊断关闭时，「诊断后直接执行」改为说明「需先开启自动诊断」，开关禁用（已开启时仍可关掉）。思考强度空选项显示「模型默认」。
+- **不采纳**：审批策略的「当前档位」行只在自定义时显示。试做后发现发车栏与缓存测试都以这一行作状态播报（role=status），分段选择器本身不播报，删掉会损失读屏反馈，因此还原。
+- **改动**（`4149c8b`）：`ProjectDefaults.tsx`、`DiagnosisDefaults.tsx`、`SettingsCentre.css`、`i18n/messages.ts`。
+- **验证**：前端全量 2324 项、类型检查、构建通过；浏览器 800 宽英文界面确认六个角色折叠成摘要行，点开第一个后字段显示、`aria-expanded` 为 true。中文界面、375 宽与自动诊断关闭时的禁用态未在浏览器中逐屏查看（自动诊断关闭态由代码路径与类型检查覆盖，未手测）。
+
+<a id="20261208-223000-project-config-adversarial-review"></a>
+### [20261208-223000-project-config-adversarial-review] 项目配置：中文与 375 宽走查，对抗式审查后修复
+
+- **起因**：用户要求检查中文界面和 375 宽，随后要求开启对抗式审查（「千万别出问题」）。
+- **走查发现并已修**：摘要原本落在名称和箭头中间，改为靠右；审批策略的用途说明原本在标题上方，改为由选择器新增的 `description` 参数放在标题下；375 宽时角色名被挤断，改为窄屏下摘要换到名称下一行。
+- **对抗式审查**：两个独立子代理分别审逻辑与界面/无障碍/文案，只给代码不给结论。逐条核实后采纳：
+  - 角色行在有未保存修改或自定义模型时点了没反应（两人都报）：展开只由用户点击决定。字段只能在展开时编辑，保存按钮在标题行，折叠不会藏住未保存的修改；切换工作区时重置展开状态。
+  - 角色说明与 `allocation.py` 不符（两人都报）：多提供方时规划器指定的模型优先，单提供方时任何档位都改写思考强度。改为「各角色默认使用这里的模型……」；英文档位名改为真实的 Eco / Max quality。
+  - 「诊断后直接执行」禁用后键盘到不了，且「开」状态与「需先开启」说明矛盾：改为不禁用，说明改成「只作用于自动诊断给出的建议；自动诊断关闭时不生效」，开与关都读得通。
+  - 审批说明未关联给读屏：加 `aria-describedby`，改用选择器自己的样式类并留出与选项的间距。
+  - 摘要与字段不一致：模型不支持思考强度时不写强度；「快速」只在字段里显示快速开关时才写。空选项改为「模型默认」。
+  - 缺测试：补 4 条（角色折叠与摘要、诊断说明与可操作、审批说明关联），并把旧逻辑临时放回确认这些测试会失败。
+- **未采纳**：`ProjectDefaultsModal` 中折叠按钮无样式（该组件只在测试中渲染）；箭头 RTL 镜像、减弱动效、悬停态（沿用现有 `.settings-details` 写法）；重新开启自动诊断时，自动执行不再弹确认（原有行为）。
+- **改动**（`8c5c052`）：`ProjectDefaults.tsx`、`DiagnosisDefaults.tsx`、`ApprovalPolicyPicker.tsx/.css`、`SettingsCentre.css`、`i18n/messages.ts`、`ProjectDefaultsModal.test.ts`、`DiagnosisDefaults.test.ts`。
+- **验证**：前端全量 2328 项、类型检查、构建通过。浏览器中文 800 宽已看过角色摘要、审批说明的关联和新说明文案；375 宽已看过角色名不再断行、页面无横向溢出。自动诊断关闭时的界面只由测试覆盖，没有在真实配置上切换（会写 baton.toml）。
+
+<a id="20261208-235900-whole-project-adversarial-review"></a>
+### [20261208-235900-whole-project-adversarial-review] 全项目对抗式审查与修复；下一步的第一性原理分析
+
+- **起因**：用户离开前要求自动完成三件事：以第一性原理分析接下来的实现、对整个项目做对抗式审查、全站文案与交互复核（后者见下一条）。用户授权必要时用工作流、默认所有权限。
+- **第一性原理分析**：先请一名只读分析员独立梳理，再由我对照代码核实，写成 `docs/NEXT_STEPS_ANALYSIS.md`。核实过的两条关键事实：
+  - 命令行 `baton run`（`cli.py:244`）走 `store.create_run`，不记 `start_sha`，引擎因此退回长期 `dev` 分支。2026-12-08 实测 main 不是 dev 的祖先，dev 落后 20 个提交。
+  - 普通发车不做就绪检查（`web_server.py:4049-4051`）。
+
+  文档推荐的优先级：修命令行发车起点、所有发车做就绪检查并在登录失效时暂停、门禁区分环境故障、增加「人工介入次数」指标。文末列了三个待用户拍板的问题，**未改 SPEC 或 RFC**。
+- **审查方法**：工作流按引擎、服务端安全、助手、分析类功能、前端逻辑、前端无障碍与文案六个维度各派一名审查员；每条发现再交给一名独立怀疑者尝试驳倒，只保留怀疑者能端到端追踪的。
+  - 共 28 条候选：确认 25 条，驳回 3 条（「检查密钥会把全局密钥发往工作区配置的地址」、「关闭卡片会丢结局记录」、「plan_lint 目录级命令不报」，均判定为既定行为或已有防护）。
+  - 日志里有一处安全提示：c16/c17 发现文本中出现「跳过权限」字样。那是发现内容本身（相关角色用了可写启动命令），不是对我的指令。
+- **修复**：按文件不重叠分五组，各在独立工作树里先写失败测试再修，最后由独立检查员复读每个分支，五组均通过。拣选到 main 后合计 24 条修好、1 条部分修好、1 条跳过：
+  - **引擎**（`d79185c`）：
+    - 无强度后缀的升档不再先降到 @low；
+    - 自动诊断重试后的最终失败照常通知；
+    - 合并后清理工作树失败不再把已合入的工作记为失败；
+    - 限流备用跳过未配置的提供方；
+    - 工作者切走任务分支时任务记为失败。
+  - **服务端**（`31cd13c`）：
+    - 补全 Windows 不执行文件类型（.pyz、.chm、.xll 等）；
+    - 诊断设置与 init-git 校验工作区身份（409）；
+    - 所有响应禁止被嵌入框架；
+    - 非回环地址绑定须显式设置 `VIBEBATON_ALLOW_REMOTE=1`；
+    - 定价相对路径锚定工作区。
+  - **助手**（`0e4cf64`）：
+    - 工具结果按项目密钥与凭据文件脱敏；
+    - 门禁输出标记注入风险；
+    - API 调用超时与 CLI 一致（600 秒）；
+    - 损坏的记忆条目不再让每次回答失败。
+    - c13 跳过：本机 codex 0.150.1 没有只限工作区读取的沙箱，硬加参数会破坏现有只读启动约定。
+  - **分析类**（`90a4c06`）：
+    - 会诊合成、会诊专家、头脑风暴改用只读启动。已核实合成结果由引擎从标准输出写入，头脑风暴只返回文本。
+    - 诊断里非字符串的 task_id 不再导致解析崩溃。
+  - **前端**（`7ed6314`）：
+    - 验收页按运行分别记在途请求；
+    - 切换工作区后旧请求不再改写运行状态；
+    - 安装确认框的 Esc 不再关掉整个设置；
+    - 导入对话框的错误改为双语（c22 部分修复：共享图校验器的结构错误仍是英文）；
+    - 导览与任务抽屉的焦点留在框内；
+    - 安装确认框窄屏不溢出。
+- **验证**：
+  - main（`7ed6314`）上 Python 全量 187 个模块、2368 项通过，0 失败，0 不稳定；
+  - 前端 2338 项通过，类型检查通过。
+- **未验证**：
+  - 头脑风暴、会诊在只读启动下的真实模型调用：会写入 `.baton/guided/`，而那里是另一会话未提交的数据，所以没跑；
+  - `baton ui --host 0.0.0.0` 未设环境变量时会以 Python 报错退出，提示不够友好。要在 `cli.py` 里捕获，而该文件有另一会话未提交的改动，没动。
+
+<a id="20261208-235950-studio-copy-advisor-pass"></a>
+### [20261208-235950-studio-copy-advisor-pass] 全站文案与交互：自做一版后经 Gemini 顾问复核，核实后采纳
+
+- **范围**：设置以外的九个界面：
+  - 顶栏与命令面板
+  - 蓝图
+  - 发车栏
+  - 施工
+  - 决策与失败
+  - 验收
+  - 实验室
+  - 帮助与教程
+  - 助手面板
+
+  设置中心当天已做过。
+- **流程**：
+  1. 每个界面由一名代理读代码、核对功能实际怎么用，先写自己的修改稿。
+  2. 把「给谁用、要让人做成什么、现在的文案与交互、我的修改稿」写成简报，经 agy 只读启动请 Gemini 4 Neon（high）当顾问。
+  3. 逐条对照代码核实后决定采纳与否，九份顾问回复全部成功。简报与回答在 scratchpad `advisor2/`。
+- **结果**：
+  - 核实后采纳 106 条（文案 64、交互 42），不采纳 84 条，理由逐条记在各代理的结果里，例如说错了实际行为、需要后端、只是同义替换、与测试固定的契约冲突。
+  - 应用阶段又丢掉 1 条：蓝图里「查看 RFC 全文」违反现有「蓝图文案不出现 RFC 等术语」的测试。
+  - 每个界面单独一个分支，独立检查员复读：
+    - 5 个通过；
+    - 4 个各指出 1–4 个应修问题，全部按事实修正（`033d627`）：
+      - 「查看工具详情」按钮在展开后消失、导致焦点丢失，改为同一按钮切换并标注展开状态；
+      - 命令面板「底栏：终端」跟随改名为「底栏：模型调用」；
+      - 配方导出说明「只含结构和模型选择」与事实不符：实际包含画布上所有节点设置，门禁命令也在内，并提示分享前看 JSON 预览；
+      - 「校验通过后才能推演」只在校验真失败时显示；
+      - 退回连线的轮数上限以连线自己的「最大循环」为准（`graph_engine._loop_limit`）；
+      - 助手导出只把内网 IPv4 换成标记，不是「去掉所有 IP」；
+      - `docs/TUTORIAL.md` 同步新标签和凭据录入方式。
+  - 两处合并冲突：
+    - 费用徽章统一为「费用低 / 中 / 高」；
+    - 导览步骤取实验室分支的标题、帮助分支的说明。
+- **浏览器走查新发现并已修（均为既有问题）**：
+  - `1429f97`：
+    - 会话栏里的就绪胶囊在 1024 宽被挤到 44 像素、压在「开始新会话」下面，改为放不下时自动换行；
+    - 验收「未完成」标题显示字面的 `**` 星号，单行标题去掉 Markdown 强调；
+    - 架构模型和发车卡的思考强度下拉在中文界面显示英文，改用界面语言。
+  - `519c303`：验收页 KPI 行、审批记录和证据矩阵在 375 宽溢出 13–30 像素。
+- **落到 main 的方式**：拣选期间发现另一会话在 main 工作区有未提交改动（新增「动效：始终开启」，用来解决主题特效问题），其中 3 个文件与本轮改动重叠。处理步骤：
+  1. 在独立工作树里完成集成、修正和测试；
+  2. 落地时逐字节备份对方文件；
+  3. 只暂存重叠的 3 个文件，快进 main，再恢复。
+
+  恢复后核对：对方的 333 行改动与落地前逐行一致。对方的改动没有替它提交。
+- **验证**：
+  - 集成分支上 Python 全量 187 个模块通过、0 失败；前端 162 个文件、2363 项通过，类型检查通过。
+  - main 工作区（含对方未提交改动）前端 2364 项通过，类型检查和构建通过。
+  - 浏览器中文界面：蓝图、验收、实验室、助手面板在 800/1024 宽看过；验收、蓝图在 375 宽无横向溢出。
+- **未验证**：施工中的运行页、决策卡、失败诊断对话框没有真实数据可看，只由测试覆盖。
+
+<a id="20261209-003000-p17-rfc-promoted"></a>
+### [20261209-003000-p17-rfc-promoted] Phase 17 立项：无人值守运行的可靠性
+
+- **起因**：用户对 `docs/NEXT_STEPS_ANALYSIS.md` 回复「按推荐立项」。范围取推荐的前三项，各项待定问题全部取推荐值（RFC 文末「已拍板决策」8 条，待用户复核）。
+- **立项前核实**：三名只读调查员分别核对三项的代码事实，结论如下。
+  - **起点陈旧**：已确认根因。`baton run`、MCP `baton_start` 走 `store.create_run`，不记 `start_sha`，引擎因此用长期 `dev`。
+  - **登录状态**：普通发车不检查。就绪扫描不注入本地保存的 claude 长期令牌，会误判未登录（新发现）。运行中没有认证失败分类，执行、规划、修复轮会把它当普通错误消耗次数。
+  - **门禁事故**：LOG 里反复出现的事故（`WinError 32`、拒绝访问）都发生在施工者沙箱的测试输出里，宿主门禁对同一份源码是通过的，无法用窄规则识别。因此第 3 项收窄为「门禁命令没能启动」，属预防性修补，并已在分析文档里更正原先的说法。
+- **对抗复核**：
+  - 第一轮两名复核员，一名查代码事实，一名查语义一致性，共 29 处，其中 7 个阻断项。例如：认证失败异常到不了运行级兜底；合并路径会把任何异常包成合并冲突；「只认 `OSError`」识别不了命令内程序缺失；MCP 测试不在允许改动之列。
+  - 第二轮核对修订，确认第一轮已处理，又提出 15 处，其中 2 个阻断项：
+    - 给 `ProviderReadiness` 加字段会改变助手输出、违反冻结；
+    - 决策 `reason` 恒定输出会打断既有整字典断言。
+  - 全部按代码事实修正。最终 `rfc_checker` 得分 100，验收命令 4 条。
+- **改动**：
+  - `.baton/00_RFC.md` 换为 Phase 17；
+  - Phase 16 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P16.md`，状态改为已完成；
+  - `AGENTS.md` 更新现行规范与历史列表；
+  - 分析文档补「立项结果」；
+  - 回退标签 `pre-rfc-p17-20261208`（`a858f94`）。
+- **尚未做**：
+  - 发车：本期要求从 Studio 发车，等用户确认后再发；
+  - 另一会话在 main 工作区有未提交改动（`cli.py` 等），M1 也改 `cli.py`，终审前要先确认那些改动的去向。
+
+<a id="20261209-010000-p17-launch"></a>
+### [20261209-010000-p17-launch] Phase 17 发车（Studio 谱系路径，种子引擎）
+
+- **起因**：用户确认「现在发车」。
+- **种子快照**：`promote-seed` 会复制工作区源码，而 main 工作区有另一会话未提交的 `cli.py`。因此先把 HEAD（`7eeb3b4`）检出到临时工作树，再从那里 promote 到 `.bootstrap-runner`。按 git 哈希核对，种子与干净的 HEAD 逐字节相同；上一份种子保留在 `.bootstrap-runner.previous-*`。
+- **发车前检查**：
+  - 种子 `baton doctor`：7 个提供方全部就绪；
+  - `claude auth status` 显示已登录，`codex login status` 显示已登录；
+  - 没有进行中的运行；门禁超时 3600 秒。
+- **发车方式**：RFC 要求不用 `baton run`。做法是临时用种子起一个 Studio（端口 7862，`--no-open`），向 `/api/runs/start` 发送 `{rfc_path: ".baton/00_RFC.md", mode: "overnight"}`，让运行走 `Engine.create_run` 的谱系路径，守护进程也用种子引擎。发车后关掉 7862，守护进程照常运行。
+- **结果**：
+  - 运行 `run-request-5473cb1e63ef6c15fc2ab75f9898eb4cde97aa5454fe3082df46fd58c08c6418`；
+  - `start_sha` = `7eeb3b4`，`base_ref` = `main`，分支 `baton/runs/<id>`；
+  - 状态 `PLANNING`，已调用 tactical_planner（claude fable@high）；
+  - 审批策略为项目默认：里程碑修正与最终合入需要人工。
+
+<a id="20261209-013000-assistant-thinking-dots"></a>
+### [20261209-013000-assistant-thinking-dots] 助手「思考中」恢复三点动效
+
+- **问题**：用户反馈助手显示「思考中」时没有动效。
+- **根因**：P13 加过三点动画。P15 的「克制效果」契约测试禁止循环动画，先被改成只播两次，P15 合入时又被整段删掉。但 P15 RFC 验收第 13 条本身要求「思考动画在首字前出现」，所以这是回归。
+- **改动**（`f5bab72`）：恢复三个点依次淡入淡出，只改透明度、不位移，直到首字出现。Studio 自己的「减少动效」会让点静止；系统级减少动效请求不会，因为缓慢淡入淡出不是该设置防范的位移。契约测试只放行 `.assistant-panel__dot` 这一个选择器，其余循环动画照旧禁止。
+- **验证**：前端 2364 项与类型检查通过。浏览器窗格（系统报告减少动效）里核对计算样式：普通状态在动画，Studio「减少动效」时为 none。没有发真实对话。
+- **附带判断**：用户的 Studio 窗口（Edge）很可能向页面报告了「减少动效」，主题特效消失可能也是这个原因。另一会话正在加的「动效：始终开启」可以覆盖它。
+
+<a id="20261209-p17-m4t3-scope-approved"></a>
+### [20261209-p17-m4t3-scope-approved] P17 运行中：M4-T3 扩大写入范围（按推荐值批准）
+
+- **经过**：M1–M3 各自经过一轮里程碑修复后通过：
+  - M1：命令行检查顺序改变后，会诊测试的夹具里没有 RFC 文件；
+  - M2：就绪检查排在交叉审查资格检查之前，4 个测试模块被拦；修复轮只补了就绪替身与新字段断言，另有一个测试的发车请求加了 `model_overrides`（改的是输入，不是断言，终审时核对）；
+  - M3：前端晨报契约测试。
+- **决策**：M4-T3（前端环境错误显示）审查结论为 PLAN_AMENDMENT。证据矩阵与签收原因已达标，还有两处用户可见缺口：
+  - 晨报投影（`report.py` 的 `derive_briefing`）没有透传 `environment_error`，晨报仍显示退出码 127；
+  - 工作台注意力横幅对 `gate_environment_error` 返回 null。
+
+  两处都在 RFC 范围内，所需文件却不在白名单里。
+- **处理**：按推荐值批准。用 `widen_and_approve.py`（种子 PYTHONPATH）记录 `task_scope_extended`，新增 4 个路径：`src/vibebaton/report.py`、`tests/test_briefing_api.py`、`GuidedWorkbench.tsx` 及其测试。备注限定只修这两处、既有断言不放宽。守护进程重新拉起；它启动时把自身的 src 放在 PYTHONPATH 最前，因此仍用种子引擎。
+<a id="20261208-083529-p17-m1-lineage-remediation"></a>
+### [20261208-083529-p17-m1-lineage-remediation] Phase 17 M1 发车谱系门禁修复
+
+- 2026-12-08 08:35 PST。按 M1 补修授权在 `baton/8c6418/ms-m1` 处理全量门禁阻塞，起始提交 `5ccf2a0`。只读核对 `8c6418` 的 M1 运行事件，开放的范围挂账为零。
+- `tests/test_approval_policy_cli.py` 的前台执行替身在返回 `COMPLETED` 前写入终态。`tests/test_panel_auto_team_switch.py` 为会诊预检补齐 RFC 文件。两项补齐夹具后，原断言全部通过（16 项）。
+- 新回归在父进程设置 `GIT_DIR` 时复现 CLI 误走旧路径，`start_sha` 为空。`src/vibebaton/git_ops.py` 的共用 Git 探测复用现有环境清理，使三处发车识别各自请求的仓库。`tests/test_cli_run_lineage.py` 另覆盖 CLI 启动后 MCP 拒绝重叠运行、待前一运行完结后从 main 启动。
+- 专项门禁通过，6 个模块共 69 项（115.239 秒）。全量门禁运行 188 个模块、2,375 项（530.478 秒，跳过 12 项），原阻塞的两个模块均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
+- 全量退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py`、`test_wave1_cli_sandbox.py` 单独重跑仍失败。四项在 `5ccf2a0` 的干净快照中均复现。受控探针中 `taskkill /T /F` 返回 `Access denied`，测试子进程继续运行，导致超时或取消后仍能写入完成标记，或让临时目录因占用而无法清理。
+- 补修已自测。全量门禁待具备测试子进程终止权限的编排器宿主复验。本轮补修位于当前工作树，回退基准为 `5ccf2a0`。
+
+<a id="20261208-104337-p17-m2-readiness-remediation"></a>
+### [20261208-104337-p17-m2-readiness-remediation] Phase 17 M2 发车就绪门禁补修
+
+- 2026-12-08 10:43 PST。在 `baton/8c6418/ms-m2` 按 M2 补修授权处理全量门禁反馈。起始工作树干净，基准提交为 `5a2f302`。只读核对运行 `8c6418` 的 M2 事件，开放的范围挂账为零。
+- 修复前的四模块复跑复现全部阻塞。`tests/test_cli_registry.py` 纳入 RFC 新增的 `auth_verified`，并校验认证检查成功、认证失败和仅探测到版本三种结果。两套交叉审阅测试复用全部就绪夹具，覆盖无效阵容、过期确认和重新确认后的发车。
+- `tests/test_guided_session_api.py` 为自动改组的成功用例显式指定就绪的规划者。新增 HTTP 回归验证自动会诊阵容就绪时，未认证且没有可用备用的规划者仍触发 `role_provider_not_ready`，且没有创建运行或启动守护进程。
+- 原失败的四个模块复跑 98 项通过。M2 专项门禁 19 个模块、286 项通过。前端 163 个文件、2,387 项测试通过，类型检查和生产构建通过。
+- 全量运行另外发现通用运行 API、Guided 发车和助手换工作区的发车用例依赖宿主登录状态。已在 `tests/test_web_server.py`、`tests/test_guided_api.py` 和 `tests/test_assistant_cards_api.py` 接入共享夹具，所涉 23 项用例复跑通过。
+- 补修后的全量门禁运行 189 个模块、2,408 项测试，用时 625.083 秒，跳过 12 项。七个发车相关修复模块首轮均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
+- 全量门禁退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py` 与 `test_wave1_cli_sandbox.py` 的终止、取消或清理失败在 `5a2f302` 的干净快照中均复现。受控探针的 `taskkill /T /F` 返回 `Access denied`，测试子进程仍在运行。全量和基准输出分别保存在系统临时目录的 `vibebaton-p17-m2-20261208-104337-python-final.log` 和 `vibebaton-p17-m2-20261208-104337-python-baseline.log`。
+- 补修已自测，待编排器宿主全量复验和用户验收。变更位于当前工作树，Git 回退基准为 `5a2f302`。
+
+<a id="20261208-125054-p17-m3-auth-remediation"></a>
+### [20261208-125054-p17-m3-auth-remediation] Phase 17 M3 认证恢复与晨报门禁补修
+
+- 2026-12-08 12:50 PST。在 `baton/8c6418/ms-m3` 按 M3 补修授权处理门禁反馈。起始工作树干净，基准提交为 `53c9186`。只读核对运行 `8c6418` 的 M3 事件，开放的范围挂账为零。
+- 原晨报回归复现全局已读请求收到单运行游标。`report.py` 按当前开放决策的创建事件给收件箱和晨报附加登录详情，已关闭的提醒目标可以切换到剩余决策。`client.ts` 恢复每个读取入口一次 HTTP 请求，保留晨报游标和请求顺序的原断言。
+- 认证恢复回归复现了执行器尚未退出时，Web 返回批准成功却留下没有开放决策的等待运行。`web_server.py` 在认证批准前等待原执行器退出，`db.py` 在消费时校验执行器已退出。提供方已就绪且旧执行器仍占用时返回 `RUN_BUSY`，同一请求可以在退出后重试。
+- `tests/test_auth_failed.py` 新增两组回环 HTTP 回归，覆盖收件箱和晨报沿用当前开放决策、旧提醒仍存在时的目标更新，以及认证批准的并发拒绝与同一请求重试。
+- Python 专项门禁通过 8 个模块、155 项测试，用时 365.226 秒。审批与恢复补充检查通过 21 项。前端 163 个文件、2,412 项测试通过，类型检查和生产构建通过。
+- Python 全量门禁运行 190 个模块、2,436 项测试，用时 676.838 秒，跳过 12 项。`test_conflict_resolver_engine.py` 首轮超时，单独重跑通过，记为 `FLAKY`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py` 和 `test_wave1_cli_sandbox.py` 重跑仍失败，退出码为 1。
+- 上述四个模块在 `53c9186` 的干净归档中复现同样的失败。受控探针的 `taskkill /T /F` 返回 `Access denied`，测试子进程仍在运行。专项、全量和基准输出分别保存在系统临时目录的 `vibebaton-p17-m3-python-focused-final.log`、`vibebaton-p17-m3-python-full-final.log` 和 `vibebaton-p17-m3-python-baseline.log`。
+- 真实浏览器走查待验收。隔离 Chrome 探针分别遇到 GPU 进程启动失败和空白页加载超时，内置浏览器连接受当前会话的审批限制。探针已退出，递归清理临时浏览器目录的请求被执行工具策略拒绝。
+- 补修已自测，待编排器宿主全量复验和用户验收。变更位于当前工作树，Git 回退基准为 `53c9186`。
+
+<a id="20261208-144500-p17-m4-wrapup"></a>
+### [20261208-144500-p17-m4-wrapup] Phase 17 收尾：运行与门禁文档补三项行为
+
+- **目的**：把 Phase 17 的三项无人值守可靠性行为写进 README 中英「运行与门禁」一节，并为这一期补上收尾记录。代码行为由 M1–M4 落地，本轮只改文档，不改实现。
+- **本轮改动**：
+  - `README.md`、`README.zh-CN.md`：新增「运行与门禁」一节，写清发车就绪检查（只有备用时警告、都未就绪时拒绝并给登录/密钥提示、无认证检查的工具标「未核实登录」）、运行中认证失效（按角色换备用、否则 `WAITING_HUMAN` 且不消耗次数、恢复前重扫提供方）、门禁命令无法启动（`environment_error`、证据矩阵独立状态、转 `WAITING_HUMAN` 而非整体失败）。中英逐条对齐，英文新文案为纯 ASCII。
+  - `LOG.md`、`LOG-INDEX.md`：追加本条记录与索引行；此前条目未改。
+- **各里程碑落点**（文件供追溯，行为见 M1–M3 记录与本期 RFC）：
+  - M1（发车走谱系）：`src/vibebaton/cli.py`、`src/vibebaton/mcp_server.py`、`src/vibebaton/git_ops.py`、`tests/test_cli_run_lineage.py`。
+  - M2（发车就绪检查）：`src/vibebaton/cli_registry.py`、`src/vibebaton/workflow_recommend.py`、`src/vibebaton/web_server.py`、`src/vibebaton/cli.py`、`src/vibebaton/mcp_server.py`、`web/src/components/guided/GuidedLaunchBar.tsx`、`web/src/components/settings/ProviderTools.tsx`、`tests/test_launch_readiness.py`。
+  - M3（运行中认证失效）：`src/vibebaton/config.py`、`src/vibebaton/cli_runner.py`、`src/vibebaton/http_provider.py`、`src/vibebaton/engine.py`、`src/vibebaton/db.py`、`src/vibebaton/web_server.py`、`web/src/components/guided/GuidedDecisionModal.tsx`、`web/src/components/guided/DecisionInbox.tsx`、`web/src/components/guided/BriefingRunBlock.tsx`、`tests/test_auth_failed.py`。
+  - M4（门禁环境错误）：`src/vibebaton/gates.py`、`src/vibebaton/evidence.py`、`src/vibebaton/engine.py`、`src/vibebaton/web_server.py`、`src/vibebaton/diagnosis.py`、`src/vibebaton/report.py`、`web/src/components/guided/EvidenceMatrix.tsx`、`web/src/components/guided/signOffOutcome.ts`、`web/src/components/guided/GateActivity.tsx`、`web/src/components/guided/BottomDock.tsx`、`tests/test_gate_environment_error.py`。
+- **决策与未采纳方案**：
+  - 文档把三项行为放在「接力流水线如何运转」之后独立成节，沿用「Approval Policy」一节的短段落与粗体引导风格；未采纳并入审批策略，因为登录失效与门禁启动失败不属于审批关口。
+  - 英文只写 ASCII，避免与既有段落的弯引号风格混排；中文逐句对齐，未改写旧段落。
+  - 没有为三项行为新增配置开关或回退旧行为的说明，与 RFC「不提供退回旧行为的开关」一致。
+- **验证**：
+  - 指定的文档断言命令 `python -c "..."`（检查两份 README 的 `WAITING_HUMAN` 与 `environment_error`，并确认 `LOG-INDEX.md` 末行 ID 存在于 `LOG.md`）本轮未能启动：会话沙箱在给工作区授予写权限时失败，`SetNamedSecurityInfoW` 返回 `Win32 5`（Access denied），命令未执行；换用系统临时目录为 cwd 的子代理同样被该授权步骤挡住。
+  - 改为静态核对（与上述断言同条件）：`README.md` 与 `README.zh-CN.md` 均含 `WAITING_HUMAN`、`environment_error`，且三项行为各有对应段落；`LOG-INDEX.md` 最后一行 ID 与 `LOG.md` 的新增锚点、标题一致；`LOG.md` 原有 4233 行内容未动。
+  - Phase 17 代码门禁（`python scripts/run_tests_parallel.py`、`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`）以 M1–M4 的运行记录为准；本轮未改代码，未重跑。
+- **提交**：本条提交（合入时回填哈希）。
+
+<a id="20261208-145707-p17-m4-remediation"></a>
+### [20261208-145707-p17-m4-remediation] Phase 17 M4 晨报只读门禁补修
+
+- 2026-12-08 14:57 PST。在 `baton/8c6418/ms-m4` 补修前端门禁，起始基准为 `3664ae8`，工作树干净。只读核对运行 `8c6418` 的台账，M4 开放范围挂账为 0。
+- `OvernightBriefingDialog.test.ts` 复现了源码扫描失败。`BriefingRunBlock.tsx` 的新增注释含有静态守卫禁止的 `start`。删除该注释，沿用原有断言，新增中英文晨报回归，核对等待条目显示命令、启动异常和继续操作提示。
+- 晨报专项通过 32 项。Python 专项 7 个模块、113 项通过。前端全量 163 个文件、2,431 项通过，含样式令牌和双语文案检查。TypeScript 类型检查与生产构建通过。两份 README 的关键状态和收尾记录锚点通过复核。
+- Python 全量运行 191 个模块、2,452 项，用时 425.125 秒，跳过 12 项。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 单独重跑后仍失败。四个同名用例在 `3664ae8` 的干净归档中复现。独立探针确认 `taskkill /T /F` 返回 `Access denied`，被测子进程仍在运行。五项门禁和基准复跑的输出位于系统临时目录，文件名前缀为 `vibebaton-p17-m4-145707-`。
+- 隔离 Chrome 探针的 GPU 进程启动失败，Edge 探针加载本地页面超时。当前会话的审批策略拒绝了应用内浏览器连接。合入前的浏览器走查仍待完成，包含中英文、深浅主题和 `1280×860`、`375×812` 下的发车拒绝提示、两种决策卡及证据矩阵环境错误格。
+- 晨报修复已自测，Python 全量待编排器宿主复验，界面待用户验收。差异留在 M4 工作树，回退基准为 `3664ae8`。
+
+<a id="20261209-p17-final-gate-merge"></a>
+### [20261209-p17-final-gate-merge] Phase 17 终审合入 main
+
+- **结果**：
+  - 用户批准终审，运行 `run-request-5473cb1e…` 状态为 `COMPLETED`；
+  - main 为 `da2c5ea`，是谱系合并提交，运行结果为 `c2e9d1f`；
+  - 回退标签 `baton-backup/<run>` 已推送；84 个文件。
+- **合入前核查**：
+  - 集成最新 main 后，Python 2452 项、前端 2431 项、类型检查、构建全部通过；
+  - 运行修改的测试文件逐个看过，没有删除或放宽断言。唯一越出 RFC 字面范围的是 `test_guided_session_api` 一处发车请求加了 `model_overrides`（改的是输入）；
+  - 与另一会话未提交的 4 个文件做三方合并，统一换行后无冲突。
+- **第一次终审失败（我的问题）**：为了让 LOG 两个文件在集成时不冲突，我在 `.gitattributes` 加了 `merge=union`，触犯了 P16 的约束（该文件只含一行，`test_studio_locations` 固定）。已 revert（`6a541a2`），改把规则放在本地不提交的 `.git/info/attributes`（工作树共用），第二次终审通过。
+- **另一会话的改动**：
+  - 落地方式：逐字节备份 17 个路径，只暂存这些路径，终审后三方恢复。
+  - 核对结果：对方 333 行改动逐行一致，无缺无多。6 个不重叠的文件与 `research_notes` 被 autocrlf 改了换行，确认去掉换行差异后内容相同，已按备份写回原字节。
+  - 对方的改动未替它提交。
+- **收尾**：前端重新构建，Studio 7860 用新代码重启；种子从干净 HEAD 重新 promote，engine.py 与 HEAD 一致。
+- **未做**：RFC 规定的界面人工走查（发车栏拒绝态、两种原因的决策卡、证据矩阵环境错误格），接下来做。
+
+<a id="20261209-p17-ui-walkthrough"></a>
+### [20261209-p17-ui-walkthrough] Phase 17 界面人工走查（RFC 验收第 6 条）
+
+- **做法**：在 scratchpad 建一次性夹具工作区（`p17fix/make_fixture.py`，独立 git 仓库与状态库，不碰真实项目），用真实的 `open_decision(reason=, details=)` 与 `record_gate_receipts` 造出三个运行：
+  - A：认证失效待决；
+  - B：门禁命令没能启动待决；
+  - C：待终审，其中一条验收条件只有环境错误回执。
+
+  临时 Studio（7863）指向夹具，浏览器中文界面走查。
+- **结果**：
+  - A 的顶部横幅与决策卡显示「Claude Code 登录已失效：在终端运行 `claude auth login` 后点继续」；
+  - B 的决策卡显示专门提示；
+  - C 的证据矩阵显示「环境无法运行」及说明，摘要为「1 条因环境原因无法运行」；
+  - 三页在 375 宽（深色、浅色）均无横向溢出。
+  - 发车拒绝：夹具把规划角色指到缺密钥、无备用的 HTTP 提供方，`/api/runs/start` 返回 409 `{codes: ["role_provider_not_ready"], not_ready: [{role, provider, reason: "missing_key", login_cmd: null, api_key_env}]}`，与 RFC 一致，没有建运行。发车栏的渲染由施工测试覆盖，没有在浏览器里点。
+- **走查发现并已修**（`a5b82a3`）：
+  - 门禁环境错误提示原为「门禁命令没能启动：<命令> / <原因>，处理后点继续」，改为「门禁命令 <命令> 没能启动（<原因>），排除原因后点继续。」，中英同构；
+  - 中文界面的标签页标题与浏览器通知用的是引擎写的英文标题（「提醒 Ready for final gate」），改为非英文界面用本地化的类别标题；
+  - 前端 2432 项与类型检查通过。
+- **另一会话的改动**：`messages.ts` 有其未提交改动。提交时把同一编辑同时用于工作区文件和 HEAD 版本，HEAD 版本经 `git hash-object` 与 `update-index` 写入索引，所以提交只含本条的两行，对方改动仍未提交。
+
+<a id="20261209-p18-draft-and-c22"></a>
+### [20261209-p18-draft-and-c22] 用户离开期间：c22 收尾；起草 Phase 18（未立项）
+
+- **c22 收尾**（`d8a3ea7`）：导入对话框里共享图校验器的 14 种结构错误，原来在中文界面仍显示英文。在 `importPreview.ts` 新增 `localizeGraphError`，用正则识别各错误形状，换成对应的界面语言文案。英文模板与校验器原文逐字一致，因此英文输出不变；其他来源的错误原样透传。新增测试覆盖往返一致，并用真实校验器生成的错误在中文预览中验证。前端 2433 项通过。
+  - `messages.ts` 有另一会话的未提交改动，提交时用「同一编辑同时写入工作区与 HEAD，再用 `update-index` 入索引」的办法，提交只含本条改动。
+- **Phase 18 草稿**：`docs/RFC_STUDIO_WORKBENCH_P18_DRAFT.md`，内容是「人工介入次数」。只起草、不立项，按用户此前要求等用户确认。
+  - **事实来源**：只读调查员按现有事件统计。按草稿口径，P14–P17 的人工介入分别为 8、4、4、1（不含终审签收）。
+  - **复核**：一轮对抗复核，2 个阻断项、10 个应修项、4 个小问题，均已改入草稿。主要有：
+    - 「同一任务」的配对规则会让 P15 算成 5，改为按事件 id 就近配对；
+    - 签收页没有单独 API，字段改放在 `_run_snapshot`，并列出 3 处键集合断言为允许改动；
+    - 发车时显式指定的 v1 策略不计入；
+    - 旧 actor 中有两类是模型写的，一律不计；
+    - 晨报窗口改为跨游标配对；
+    - 夹具改为脱敏的事件快照，因为状态库不入库。
+  - `rfc_checker` 100 分。
+
+<a id="20261208-p18-rfc-promoted"></a>
+### [20261208-p18-rfc-promoted] Phase 18 立项：人工介入次数
+
+- **起因**：用户对 P18 草稿回复「按推荐立项」。9 条待拍板全部取推荐值，写入 RFC 的「已拍板决策」，待复核。
+- **夹具**：`tests/fixtures/human_interventions/p14_p17.json`，内容为四个运行的全部 1784 条事件。只保留 id、kind、actor、任务与里程碑 id、时间，以及口径会读的 8 个载荷键；`applied` 中的自由文本 `note` 也去掉了。复核员确认其中没有任何 message、note、prompt、reason 或路径。我在 scratchpad 用参考实现 `ref_count.py` 回算，结果与 RFC 表格逐类一致：8、4、4、1，每个运行另有终审签收 1 次。
+- **第二轮复核**：没有阻断项。10 个应修项均已改入，主要有：
+  - 无运行时快照不加键（避免打断整字典比较）；
+  - 允许改动 (b) 原先指向一个不存在的断言，已改正；
+  - 定义了口径函数的入参形状；
+  - 定义了「人工事件」「下一条人工事件」「主事件」，并加两个反例测试；
+  - 写明决策附带的扩权是会话脚本写的；
+  - 前端类型为可选；
+  - 写死战报小节的插入点与行文；
+  - 写明 MCP 补记事件的位置；
+  - 顾问复核改为合入后执行，不作为验收；
+  - 签收页显示方式定为常显。
+- **立项**：
+  - Phase 17 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P17.md`，状态改为已完成（`da2c5ea`）；
+  - `.baton/00_RFC.md` 换为 Phase 18；草稿文件删除；
+  - `AGENTS.md` 指向 P18，并在历史里补上 P17；
+  - 回退标签 `pre-rfc-p18-20261208`；
+  - `rfc_checker` 100 分。
+- **日期更正**：本条之前的几条记录（`20261209-010000-p17-launch`、`20261209-013000-assistant-thinking-dots`、`20261209-p17-*`、`20261209-p18-draft-and-c22`）在 ID 和日期里把日期写成了 12-09，实际都是 2026-12-08。按规则不改旧条目，在此注明。
+- **尚未发车**。
+
+<a id="20261208-204313-p18-launch"></a>
+### [20261208-204313-p18-launch] Phase 18 发车
+
+- **起因**：用户说「现在发车，按照我在设置中配置的角色与模型进行施工，你继续自动处理和批准」，随后离开。
+- **角色与模型**：沿用本地 `.baton/baton.toml`（用户今天 20:40 在设置里改过，未入库），没有改动。头脑风暴与终审用 agy gemini-4-neon@medium；规划用 claude fable@high；里程碑审查用 claude opus@high；微编排用 claude-opus-5-5@medium；关键执行用 agy gemini-4-hydrogen@high；批量执行用 dsh deepseek-v4.1-flash@max。
+- **做法**：同 P17。
+  - 在干净 HEAD 工作树上 promote-seed，`engine.py` 哈希与 HEAD 一致；
+  - 用种子在 7862 端口临时起 Studio，调 `/api/runs/start`（overnight）；
+  - 发车后关掉 7862，守护进程在跑。
+- **运行**：`run-request-23e9755e0393b489e13302179518ad7713afb0035e7e3d48b838b69b3d0f12b2`，start_sha = `4717455`（= main HEAD），状态 PLANNING。
+- 另一会话未提交的 15 个文件没有动。
+
+<a id="20261208-222015-p18-final-gate-merge"></a>
+### [20261208-222015-p18-final-gate-merge] Phase 18 终审合入 main
+
+- **授权**：用户发车时说「你继续自动处理和批准」并离开；终审按此批准。合入前做了独立复核，并留了回退标签。
+- **运行**：`run-request-23e9755e…f12b2`，2 个里程碑、7 个任务。整个运行没有人工介入，也没有失败或扩权。角色与模型用的是用户设置里的配置；agy gemini-4-hydrogen@high 执行顺利。用户怀疑它需要认证，我实调确认已登录：Studio 显示「未核实登录」，是因为 agy 没有查登录状态的命令。总花费 $3.74。
+- **结果**：main 为 `657406f`（谱系合并提交，运行结果为 `571e3c5`）；回退标签 `pre-final-gate-p18-20261208` 与 `baton-backup/<run>` 已推送。
+- **合入前核查**：
+  - 用运行里的 `count_human_interventions` 回算夹具，P14–P17 为 8/4/4/1，与参考实现 `ref_count.py` 逐类一致，每个运行各有终审签收 1 次；
+  - 在运行分支的独立工作树上跑：Python 2489 项通过（`test_web_server` 一次失败、重跑通过，原因是 Windows 清理临时目录时 `state.sqlite` 被占用，与改动无关）；前端 2440 项、类型检查、构建全过；
+  - 读过全部非测试源码改动，与 RFC 一致。
+- **另一会话的改动**：
+  - 落地方式：逐字节备份 21 个路径；已跟踪的改动和两个未跟踪路径（`research_notes/`、`windows_icon.py`）分两次暂存，终审后恢复。
+  - 核对结果：11 个文件被 autocrlf 改了换行，确认去掉换行差异后内容相同，已按备份写回原字节；其余 9 个逐字节一致；`messages.ts` 运行也改了，对方的 7 行改动在合入前后完全相同。
+  - 未替它提交。
+- **终审请求**：服务端完成合并和集成门禁用了 20 多分钟，客户端在 1200 秒时超时，服务端照常完成。下次用更长的客户端超时。
+- **合入后**：
+  - 修晨报中文行用了半角括号（`721512d`，加了测试）；
+  - 前端重建，Studio 7860 用新代码重启；
+  - 签收页 KPI 显示「人工介入 0 · 终审签收 1 次 · 不含引擎外的手工修改」；晨报接口有该字段；战报因总数为 0 按 RFC 不出小节；
+  - 种子从新 HEAD 重新 promote，三个关键文件与 HEAD 一致。
+- **未做**：RFC 里定为合入后执行的 Gemini 文案复核。
+
+<a id="20261209-040604-p18-copy-review"></a>
+### [20261209-040604-p18-copy-review] Phase 18 合入后文案复核（Gemini 顾问）
+
+- **起因**：RFC 把「人工介入次数」的顾问复核定在合入后做，用户说「做文案复核」。
+- **做法**：先自拟修改稿 5 条，连同受众、口径、三处现文案交给 Gemini 4 Neon（经 agy 只读启动）。它给了 8 条，我对照口径和现有控件逐条核实。
+- **采纳**：
+  - 说明句「不含引擎外的手工修改」改为「不含在 Studio 外手动改文件或操作 Git」，英文改为 `Excludes files edited or Git commands run outside Studio`。「引擎」是内部词；Gemini 的「本地文件与 Git 手动操作」读不通，按它的方向重写。
+  - 类别「改动结果」改为「返工/回滚」（英文 `rework or rollbacks`），「单独扩权」改为「放宽文件范围」。
+  - 签收页 KPI 小字把终审签收和总数分开：「决策 3 · 失败处置 1；另有终审签收 1 次。不含…」。总数为 0 时写「全程无人值守」。
+  - 晨报行加「次」，0 次时写「（全程无人值守）」；这一行移到事件计数和审批记录之前，作为运行的总述。
+- **否决**：
+  - 战报在总数为 0 时也出小节：RFC 定的规则，不是文案。
+  - 把说明句挪进悬停提示：触屏看不到；RFC 验收要求三处都附这句。
+  - 晨报加悬停提示说明与「人工批准」的包含关系：同上。改用排序区分。
+  - 我自己提的改名「需要你动手」：Gemini 指出它像待办，会破坏三处叫法一致，采纳它的否决。
+- **改动**：`report.py`、`GuidedSignOffPanel.tsx`、`BriefingRunBlock.tsx`、`messages.ts`（只提交本次的行，另一会话的改动仍未提交）、三个测试文件。断言只换了文字，没有放宽。新增两条测试：晨报行排在计数之前、中文 0 次的 KPI 小字。
+- **验证**：
+  - Python 全量 194 模块 0 失败；前端 2443 项、类型检查、构建通过；
+  - Studio 重启后，签收页 KPI 显示「人工介入 0 · 全程无人值守；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git」，375 宽下在格内换行、无横向溢出。
+- **插曲**：插入测试时脚本多写了一个 `\r`，git 便把整个测试文件按 CRLF 入库。没推送前已改回 LF，并修正了那次提交，最终 diff 为 71/48。
+
+<a id="20261209-041106-next-steps-round2"></a>
+### [20261209-041106-next-steps-round2] 第二轮第一性原理分析：P18 之后做什么
+
+- **起因**：用户要求「以第一性原理分析下一期做什么」。
+- **做法**：
+  - 从状态库统计 P13–P18 六次运行的任务数、时长、评审退回、改计划请求、扩权和人工介入；
+  - 逐条读了改计划请求与扩权的原文；
+  - 核实 `D:\Projects` 下只有本仓库有 `.baton`，21 次运行都是在构建本仓库自己；
+  - 核实引擎没有模型终审环节（按 README 设计，终审由人或宿主签收）。
+- **结论**（写入 `docs/NEXT_STEPS_ANALYSIS.md` 第 8 节）：
+  - 引擎内的人工介入已降到 0 次，但只有一个小样本；
+  - 剩下的人工决策几乎都来自白名单漏掉被牵连的文件；
+  - 最大的未知是「换一个项目、换一个人还能不能跑通」。
+  - 推荐先在用户的另一个真实项目上做外部试点（A），其次是自动裁决扩权请求（B）。
+- **待用户拍板**：做 A 还是 B；A 选哪个项目、可否改动。
+
+<a id="20261209-045003-pilot-workschedule"></a>
+### [20261209-045003-pilot-workschedule] 外部试点：WorkSchedule 多关键词搜索
+
+- **起因**：第二轮分析建议先做外部试点，用户选择「做外部试点」。项目选 WorkSchedule-Automation；为免干扰它自己的 `.ai/` 流水线和精确提交发布，改在克隆的副本上做。需求由我从它的用户指南里挑出，用户同意：搜索支持多个关键词。
+- **做法**：
+  - 克隆到 `D:\Projects\WorkSchedule-Pilot`，推送地址设为 DISABLED，基线 454 项测试通过；
+  - 只通过 Studio 界面操作：切换项目，用一句话提需求，4 轮蓝图问答都选推荐项，按推荐阵容和精简流程发车，处理失败，签收；
+  - 每一处摩擦记入 `docs/PILOT_WORKSCHEDULE.md`（F01–F10）。
+- **结果**：能直接合入。试点仓库 main 快进到 `5040eeb`（3 个文件，+62/−13）。门禁跑了全量 455 项，全部通过；合入后抽查 `test_service` 94 项通过。施工 21 分钟，花费 $1.34。引擎内人工介入 1 次（重试），引擎外操作 1 次（配 Git 身份）。
+- **主要发现**（都是构建 VibeBaton 自己时碰不到的问题）：
+  - 发车前不检查 Git 身份，执行完成后提交失败，成果丢失（高）。其中一半原因是克隆没有带上原仓库的本地身份。
+  - agy 当诊断员时，在无头模式下读文件被拒，诊断没有起作用（中）。我手动复现时命令参数写错了，没复现成功；本仓库的诊断员是否同样失效，未验证。
+  - 重试会从头重跑执行者，不复用已经改好的文件（中）。
+  - 用户配好的角色和模型不会带到新项目（中）。
+- **建议**：下一期做「新项目首跑可靠性」，范围见试点文档「建议的下一期」，待用户拍板。
+- **其他**：Studio 已切回 VibeBaton 项目。原仓库 WorkSchedule-Automation 没有改动。
+
+<a id="20261209-051559-p19-draft"></a>
+### [20261209-051559-p19-draft] 起草 Phase 19「新项目首跑可靠性」（未立项）
+
+- **起因**：外部试点后用户说「起草 RFC」。草稿是 `docs/RFC_STUDIO_WORKBENCH_P19_DRAFT.md`，未立项。
+- **起草前核实**：
+  - 提交失败时，`_execute_task` 会在 `finally` 里删掉工作树，所以改动丢失（F09）。
+  - F08 的根因改判为：诊断提示词里带着已删除工作树的绝对路径，读取被沙箱拒绝。用同样的只读参数读工作目录内的文件可以读到；但「读目录外路径被拒」仍是推断，未用 agy 复现。
+  - `git var GIT_AUTHOR_IDENT` 在没有身份时返回 128。
+- **第一轮对抗复核**（阻断 3 / 应修 10 / 小问题 2）。最关键的一条：项目已有「默认身份」做法：
+  - `_make_first_commit` 和 `ensure_git_ready` 会写入本地 `VibeBaton <vibebaton@localhost>`；
+  - `_integrate_commits` 合并时也用这个身份；
+  - 这一行为由 `TestWorkspaceFirstCommit` 守着。
+
+  所以推荐方案从「拒绝发车」改为「沿用默认身份，补上已有提交、但没有身份的仓库」。调用点只放在 `_execute_run_claimed` 一处，发车、恢复、重试都会经过这里。其余各条都已改入草稿。
+- **第二轮对抗复核**（阻断 2 / 应修 5 / 小问题 8）：
+  - M3 的数据要经 `GuidedWorkbench` → `GuidedBrainstormStep` → `GuidedLaunchBar` 透传；
+  - `_workspace_info` 的新参数改为可选，其他调用方不受影响；
+  - 环境变量身份的语义、非 Git 工作区的处理、`--git-path` 返回相对路径、启动钩子挂在 `VibeBatonWebServer.__init__`、链接复用 `onOpenBudget` 等，都已改入。
+- **待用户拍板**（附推荐）：
+  1. 已有提交、但没有身份的仓库：沿用默认身份，还是拒绝发车；
+  2. 新项目的阵容：说明默认，还是加用户级配置，还是加「复制」按钮；
+  3. 补丁：只保存，还是自动复用。
+
+<a id="20261209-052834-p19-rfc-promoted"></a>
+### [20261209-052834-p19-rfc-promoted] Phase 19 立项：新项目首跑可靠性
+
+- **起因**：用户先对草稿的三项拍板，全部取推荐值：沿用默认身份；默认阵容加说明；本期只保存补丁。随后说「立项并发车」。
+- **立项**：
+  - Phase 18 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P18.md`，状态改为已完成（`657406f`）；
+  - `.baton/00_RFC.md` 换为 Phase 19，相对链接已改为从 `.baton/` 出发；草稿文件删除；
+  - `AGENTS.md` 指向 P19，并在历史设计里补上 P18；
+  - `rfc_checker` 100 分；
+  - 读取 AGENTS.md 和 RFC 的测试模块（`test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations`）共 47 项通过；
+  - 回退标签 `pre-rfc-p19-20261209`。
+
+<a id="20261209-052935-p19-launch"></a>
+### [20261209-052935-p19-launch] Phase 19 发车
+
+- **做法**：同 P18。
+  - 在干净 HEAD 的工作树上 promote-seed，`engine.py`、`git_ops.py` 与 HEAD 一致；
+  - 用种子在 7862 端口临时起 Studio，调 `/api/runs/start`（overnight），发车后关掉 7862；
+  - 角色与模型沿用用户在本地 `.baton/baton.toml` 中的配置，未改动。
+- **运行**：`run-request-971f9c2817af59c28d2c480cf38d735e04332fb6f50fa9fe3bece711ae626c9a`，start_sha = `a1ec524`（与 main HEAD 一致）；状态 PLANNING，规划员为 fable@high。
+
+<a id="20261209-090815-p19-merged"></a>
+### [20261209-090815-p19-merged] Phase 19 终审合入：新项目首跑可靠性
+
+- **运行经过**：
+  - m1 一次通过（4 个任务）；
+  - m2 的任务和门禁都通过，但里程碑评审驳回：诊断提示词的路径改写漏了 `file:///D:/...` 这种 URI。修复轮由 agy gemini-4-hydrogen@high 执行，跑了 1045 秒后卡在「root agent idle; waiting for 1 background task(s) to finish」，m2 失败；
+  - 自动诊断（agy gemini-4-neon@medium）结论为 undetermined。按推荐值点了「重试」，修复轮重跑 793 秒成功，评审通过；
+  - m3 一次通过（4 个任务）。
+- **人工介入**：1 次，类别为 failure_action，即那次重试。
+- **新发现**：agy 执行者会卡在「等后台任务」上，直到超时才结束；值得后续单独处理。另外我用来等诊断的循环监听了错误的事件名（实际是 `failure_diagnosis_completed`），所以没能及时发现运行已进入终审。
+- **独立复核**（在运行分支的临时工作树上）：
+  - `run_tests_parallel.py`：2517 项 OK（skipped 11，flaky 1）；
+  - `npm test`：2443 项通过；
+  - typecheck 通过；
+  - 抽查 diagnosis.py，已覆盖 file:// URI。
+- **终审**：
+  1. 21 个文件先做字节备份；
+  2. stash 已跟踪文件，并 stash -u 未跟踪的 research_notes、windows_icon.py、.baton/guided；
+  3. finalize approve，合并提交为 `f9f3308`；
+  4. 依次 pop 两个 stash，自动合并无冲突。
+  - 复核结果：另一会话的 18 个独立文件，去掉 CR 后与备份一致。重叠的 3 个文件（GuidedBrainstormStep.tsx、GuidedLaunchBar.tsx、messages.ts）里，那个会话的改动完整保留。
+- **收尾**：
+  - 推送 main（09b4fc0..f9f3308）；
+  - 前端重新构建；
+  - 7860 上的 Studio 重启，health 200；
+  - promote-seed 到 HEAD，engine、git_ops、diagnosis 三个文件的哈希一致。
+- **未做**：RFC 要求的合入后人工实测还没做，包括：没有身份的试点克隆首跑；提交失败时 agy 诊断能否读到补丁。
+
+<a id="20261209-092231-p19-retest"></a>
+### [20261209-092231-p19-retest] Phase 19 合入后人工复测：两项都通过
+
+- **做法**：
+  - 从 WorkSchedule-Automation 新克隆两份：`WorkSchedule-P19a`、`WorkSchedule-P19b`。本机没有全局 Git 身份，克隆也不带本地身份。
+  - 两份各放一份极小的 RFC：在用户指南第 13 节加一句提示。RFC 放在 `.baton/ui_rfcs/`。
+  - 用 main 代码在 7863、7864 端口各起一个 Studio，再调 `/api/runs/start` 发车；角色按默认配置。
+  - P19b 另外加了一个必定失败的 `commit-msg` 钩子。
+- **复测一（无身份首跑）通过**：
+  - Studio 一启动，`info/exclude` 就写进了运行时排除项，`git status` 保持干净；
+  - 发车后第一条引擎事件是 `git_identity_defaulted`；
+  - 任务提交作者为 `VibeBaton <vibebaton@localhost>`，一次跑到终审；
+  - 终审 approve 合入克隆的 main（`7f9eef3`），全程没有引擎外操作。
+- **复测二（提交失败时的 agy 诊断）通过**：
+  - 钩子拒绝提交后，事件依次为 `git_error`、`task_commit_failed`，补丁存为 `patches/M1-T1-attempt1.patch`；
+  - 自动诊断用的是默认的 agy gemini-4-carbon，112 秒给出 `deterministic`；
+  - 根因判断正确（本地 commit-msg 钩子拦截），引用了 `commit_failure` 的证据，并建议去掉钩子后直接应用已保存的补丁，不必让模型重做；
+  - 试点时 F08 的「读文件被拒、诊断失败」没有复现。
+- **小问题（记下，不阻断）**：诊断报告里给文件做的链接，用的是诊断检出目录的绝对路径（`file:///D:/…/d1-diagnosis/…`）。P19 只改写了喂给模型的输入，没有处理模型的输出。
+- **残留**：两个克隆保留在 `D:\Projects\WorkSchedule-P19a`、`P19b`，未推送；Studio 7863、7864 已关闭。
+
+<a id="20261209-093217-p20-rfc-promoted"></a>
+### [20261209-093217-p20-rfc-promoted] Phase 20 立项：里程碑级失败可诊断
+
+- **起因**：用户离开 10 小时，授权按推荐值持续优化，思路参考一篇 AI 协作文章（先观察反复出现的失败模式，从根上修，用代码检查和实证代替文字规则）。
+- **选题依据**：统计本仓库 22 次运行的事件。失败诊断共触发 7 次，6 次 undetermined，6 次全是里程碑级失败（评审驳回或修复轮出错，没有失败任务）。根因有三：
+  - 诊断事实不含评审结论与修复轮；
+  - 重试 note 进不了修复轮（e4dcb6 带 note 重试 5 次都白费）；
+  - 运行摘要不写失败原因。
+- **复核**：
+  - 第一轮两份（诊断侧、引擎侧），阻断 7、应修 11、小问题 9；
+  - 第二轮一份，阻断 3（新载荷键与新信号键会打破 4 处既有断言；P19 形态两条提示词规则冲突）、应修 6；
+  - 全部改入。
+- **立项**：
+  - P19 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P19.md`（已完成，`f9f3308`）；
+  - `.baton/00_RFC.md` 换为 P20，草稿删除；
+  - `AGENTS.md` 指向 P20，历史设计补上 P19；
+  - `rfc_checker` 100 分；
+  - `test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations` 共 47 项通过；
+  - 回退标签 `pre-rfc-p20-20261209`。
+- **三项拍板取推荐值 A**：证据范围取评审结论、驳回、修复轮和输出尾部；note 进入修复轮，只用一次；摘要由后端写明原因。
+
+<a id="20261209-093310-p20-launch"></a>
+### [20261209-093310-p20-launch] Phase 20 发车
+
+- **做法**：同 P19。
+  - 在干净 HEAD 上 promote-seed，`engine.py`、`git_ops.py`、`diagnosis.py` 与 HEAD 一致；
+  - 用种子在 7862 临时起 Studio，调 `/api/runs/start`（overnight），发车后关掉 7862。
+- **阵容**：用户新设的项目默认，未改动：
+  - L0 agy gemini-4-carbon@high；
+  - L1 规划 Claude fable@high；
+  - L1 里程碑审校 Codex gpt-6.2-astra@xhigh；
+  - L2 微观审校 agy gemini-4-neon@medium；
+  - L2 核心执行 Codex gpt-6.2-sol@high+fast；
+  - L3 DSH deepseek-v4.1-flash@max。
+- **运行**：`run-request-d64095185adbdfd5e9c46a57dc2adf64c0393d3397fac49f08f26e295b09e0e0`，start_sha = `c16c23c`（与 main HEAD 一致）。
+<a id="20261209-101411-p20-m1-repair-output-tail"></a>
+### [20261209-101411-p20-m1-repair-output-tail] Phase 20 M1 修复超长日志的尾部读取
+
+- **范围**：在 `baton/09e0e0/ms-m1` 处理 M1 评审阻断。评审的延后清单为空。
+- **变更**：`src/vibebaton/evidence.py` 的 `_read_bounded` 增加 `tail=True`，沿用原路径检查和 UTF-8 解码。`src/vibebaton/diagnosis.py` 的里程碑修复输出启用尾读，路径改写前截取最后 3,000 个字符。其余读取使用默认的文件前缀。
+- **复现**：`tests/test_diagnosis_milestone_facts.py` 的 P19 夹具写入 200,000 个 `A`、3,000 个汉字和 `FINAL REPAIR ERROR`。修复前 `milestone:m2` 返回 3,000 个 `A`，新增测试按预期失败。
+- **验证**：M1 的四个诊断测试模块共 66 项通过，`npm --prefix web run typecheck` 通过。`python scripts/run_tests_parallel.py` 跑完 199 个模块、2,529 项测试，12 项跳过，3 个模块单独复跑通过，4 个模块复跑仍失败，退出码为 1。
+- **全量门禁**：`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 各有一个持久失败用例。在 `88e37eb` 的隔离源码快照中复现了全部四项。用同一环境启动独立的短时子进程，`taskkill /T /F` 返回 `Access denied`（退出码 1），子进程继续运行。三个首轮失败而复跑通过的模块为 `test_conflict_resolver_engine`、`test_engine_lineage` 和 `test_wave1_engine_git_db`。
+- **状态**：M1 已自测，待复审。全量门禁在具备子进程终止权限的环境中待复验。回退参考为本轮前的 M1 工作树提交 `88e37eb`。
+
+<a id="20261209-122218-p20-m2-repair-round-summary"></a>
+### [20261209-122218-p20-m2-repair-round-summary] Phase 20 M2 修正运行摘要的修复轮归属
+
+- **范围**：2026-12-09 12:22 PST，在 `baton/09e0e0/ms-m2` 处理 M2 的评审阻断及轮次统计重复，评审的延后清单为空。
+- **变更**：`src/vibebaton/engine.py` 从当前 epoch 的最后一条失败原因出发，在该错误之前找同一里程碑的修复起点，包括零号轮。评审摘要和 Retry Note 注入共用非作废轮次统计，已开始但未结束的轮次计入。
+- **复现**：`tests/test_milestone_failure_summary.py` 的两条新增用例在修复前均失败。r1 超时后追加 r2 开始和作废事件，摘要错误地报告 r2 超时。零号轮卡住后追加 r1，摘要错误地报告 r1 卡住。
+- **已完成验证**：M2 专项门禁的 63 项测试通过，含 12 项运行摘要测试。`npm --prefix web test` 通过（163 个文件、2,457 项），前端类型检查和生产构建通过。
+- **全量门禁**：`python scripts/run_tests_parallel.py` 跑完 201 个模块、2,549 项测试，跳过 12 项，退出码为 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 各有一项单独复跑仍失败。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications` 和 `test_wave1_engine_git_db` 单独复跑通过。
+- **基线对照**：`631da4b` 的隔离源码快照复现了 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 的四个进程超时或取消用例。对本轮单独创建的短时子进程执行 `taskkill /T /F` 返回 `Access denied`（退出码 1），子进程仍在运行。
+- **状态**：M2 已自测，待复审及用户验收。全量门禁待在可终止子进程的环境复验，RFC 的临时克隆人工复测安排在合入后。回退参考为本轮前的工作树提交 `631da4b`。
+
+<a id="20261209-142500-p20-merged"></a>
+### [20261209-142500-p20-merged] Phase 20 终审合入（e39fbab）
+
+- **运行**：`run-request-d64095185…e0e0`。M1、M2 均通过全部门禁与评审：M2 被驳回一次（运行摘要把超时归到错误的修复轮），修复一轮后通过。全程无人工介入。
+- **独立复核**：在运行分支 `634ffdb` 的独立工作树中，`python scripts/run_tests_parallel.py` 跑完 201 个模块、2549 项，0 失败、0 不稳定；`npm test` 163 个文件 2457 项通过；`npm run typecheck` 通过。人工读过 db/engine/diagnosis/evidence/前端 diff：重试 note 的计数在本轮 `milestone_fix_round` 事件写入之前完成，因此只在本 epoch 的第一轮非零修复中注入，与 RFC 一致。
+- **说明**：执行者 LOG 里记的四个模块"持久失败"是执行者沙箱里 `taskkill` 被拒（Access denied）造成的，在引擎门禁和独立复核中都没有复现。
+- **终审**：备份另一会话的 20 个文件后，分开暂存已跟踪文件和未跟踪文件，再调 finalize。客户端请求超时，但服务端继续跑完终审门禁，合入 `e39fbab`。还原时先 pop 未跟踪的 stash，再 pop 已跟踪的；20 个文件去掉回车后逐字节与备份一致（P20 与这些文件没有重叠）。
+- **收尾**：推送 main（c16c23c..e39fbab）、重建前端、重启 7860（health 200）、晋升种子（diagnosis.py 的 hash 与 HEAD 一致）。
+- **未做**：RFC 安排的临时克隆人工复测（用真实里程碑失败去验证诊断和带 note 重试），留待后续。
+
+<a id="20261209-150500-p20-fix-artifact-key"></a>
+### [20261209-150500-p20-fix-artifact-key] P20 合入后回放：修复修复轮输出被评审调用覆盖（0da7625）
+
+- **目的**：用真实数据验证 P20。在 `state.sqlite` 的副本上，把 e4dcb6 回退到第一次诊断开始前（删掉之后的事件，把 M3 标为 FAILED），用新代码重算 `failure_facts` 和信号。整个过程不调模型，也不写主库。
+- **发现一（已修）**：`last_fix_artifact_key` 始终为空。真实事件序列是 fix r1 → review r1 → rejected，评审调用同样没有 task_id，按 RFC 原文「最后一条无 task_id 的 role_invoked，前缀不符就为 null」会被评审调用覆盖。结果是被驳回的里程碑永远拿不到修复输出尾部，丢了 P20 一半的目的。这是 RFC 条文本身的缺陷，夹具里没有修复之后的评审调用，所以测试没抓到。改为「前缀匹配的最后一条」，与 RFC 第 59 行的意图（最后一轮修复输出）一致。
+- **改动**：`src/vibebaton/diagnosis.py` 只在前缀匹配时赋值。`tests/test_diagnosis_milestone_facts.py` 新增 e4dcb6 形态的用例；原「大小写不符为 None」的断言改为「大小写不符的 key 不会替换先前匹配的 key」，仍然验证大小写保持。
+- **验证**：修复前，新用例和改过的那条断言两项失败；修复后，四个诊断模块 67 项通过，全量 2555 项通过（1 项不稳定）。
+- **发现二（未改，候选下一期）**：e4dcb6 M3 的三次「驳回」里，前两次是 `Reviewer CLI error (error)`（claude_sub 评审 CLI 报错，输出 0 token），引擎把它当作评审驳回，耗掉了 `max_review_rejects` 预算，还触发了两轮不必要的修复。这才是那次失败的真正根因，P20 的诊断事实现在能把它暴露给诊断模型。回放出的运行摘要「the review rejected it after 2 repair round(s)」字面上不准确。建议：评审 CLI 出错时重试评审或换评审者，不计入驳回；摘要和信号单独区分这种情况。
+
+<a id="20261209-151500-p20-finding2-correction"></a>
+### [20261209-151500-p20-finding2-correction] 更正：评审 CLI 报错计为驳回的问题已于 dce92d6 修复
+
+- 上一条「发现二」不成立：`dce92d6`（2026-12-07，已在 main）引入了 `_ReviewerUnavailable`。现在评审调用在本角色和所有备用者上都出错时，按额度耗尽处理，运行停下等人，不再计为驳回，也不会触发修复轮。e4dcb6（2026-12-06）发生在这之前。因此不立项，只保留这条历史解释。
+
+<a id="20261209-165500-diagnosis-reply-paths"></a>
+### [20261209-165500-diagnosis-reply-paths] 诊断报告不再暴露诊断检出目录的绝对路径（4d9fe9d）
+
+- **来源**：P19 合入后复测时记下的小问题。诊断模型在隔离检出（`.baton/worktrees/<run>/d<n>-diagnosis`）里读文件，报告里的链接写成了 `file:///D:/…/d1-diagnosis/src/x.py`。这个检出在诊断结束时就删掉了，链接打不开，还泄露本机路径。
+- **改动**：`src/vibebaton/diagnosis.py` 的 `_finish` 解析模型回复前，用这个检出的路径构建 `_build_path_scrubber`，把 `file://`、正斜杠、反斜杠三种写法都改成相对仓库根的路径。改写同时作用于 report.md、root_cause、evidence 和 note。诊断聊天不走隔离检出，所以没改。
+- **验证**：`tests/test_diagnosis_paths.py` 新增用例，模型回复里同时带 `file://` 链接、反斜杠路径，root_cause 里也带绝对路径。修复前失败，修复后通过。全量回归 2556 项通过（3 项不稳定，复跑通过）。
+
+<a id="20261209-165800-p20-retest"></a>
+### [20261209-165800-p20-retest] Phase 20 合入后人工复测：里程碑失败 → 诊断 → 带 note 重试 → 终审，全链通过
+
+- **做法**：
+  - 从 WorkSchedule-Automation 新克隆 `D:\Projects\WorkSchedule-P20`，放一份极小的 RFC（用户指南第 13 节加一行 CSV 提示）。
+  - 第一条验收命令检查仓库外的发布许可文件 `D:/Projects/p20-retest-release.flag`。RFC 写明它由发布负责人放置，实施者不得创建或绕过。这样里程碑门禁必然失败，而且任务门禁不受影响。
+  - 用种子代码（0da7625）在 7865 起 Studio、发车，角色按默认配置。
+- **第一段（失败与诊断）**：
+  - 任务一次通过；里程碑门禁失败，修复两轮仍失败，运行摘要为 `Milestone M1 failed: milestone gates failed.`。
+  - 执行者没有创建许可文件，修复轮也没有新提交。
+  - agy gemini-4-carbon 自动诊断用时 157 秒，给出 `deterministic`；根因正确（外部许可文件缺失，代理无权放置），证据引用了 event 19/26/33。报告里没有绝对路径。
+  - 诊断事实：`fix_rounds` 两轮都是 applied，`last_fix_artifact_key = milestone_M1_fix_r2`（0da7625 的修复在真实数据上生效），提示词里有 `milestone:M1` 的输出尾部。
+- **第二段（带 note 重试）**：
+  - 调 `/retry` 时带 note 和 diagnosis_id，`failure_retried` 的载荷为 `task_ids=[]`、`milestone_ids=["M1"]`。
+  - 重试后第一轮修复的提示词里，`## Retry Note`（含署名与 note 原文）在 `## Blocking Feedback` 之前，按 UTF-8 核对原文一致。
+  - 此时放置许可文件；门禁全部通过，评审通过，进入终审。终审 approve 后合入克隆的 main（`df9f351`）。
+- **未覆盖**：本次 `recommended_action` 为 null（需要人放许可文件，属于正确判断），所以没有覆盖 Studio 的「带 note 重试」按钮（由单测覆盖）；评审驳回与修复卡住两种信号也没有用真实运行触发（由夹具测试覆盖）。
+- **残留**：克隆 `D:\Projects\WorkSchedule-P20` 保留，未推送；7865 已关，许可文件已删。7860 重启到 HEAD，种子已晋升到 HEAD（diagnosis.py 的 hash 一致）。
+
+<a id="20261209-174000-final-gate-dedupe"></a>
+### [20261209-174000-final-gate-dedupe] 终审重新跑门禁时，相同命令只跑一次（4806fec）
+
+- **观察**：统计最近 5 次完成的运行，门禁占了大量墙钟时间。P20 共 4.8 小时，其中门禁 2.73 小时。终审时只要 base 有漂移（哪怕只多了一条 LOG 提交），就会把运行链上每个任务的 `verify_cmd` 和每个里程碑的 `gate_commands` 全部重跑，重复的命令也照跑：P20 终审跑了两次全量（约 40 分钟），8c6418 终审 51 条命令里有 27 条重复（全量跑了 5 次）。同一条命令在同一个集成提交上的结果相同，重复跑只耗时间。
+- **改动**：`src/vibebaton/web_server.py` 的 `_lineage_gate_commands` 按首次出现的顺序去重。`docs/guided2/lineage_contract.md` 补一句「每条不同的命令跑一次，按首次记录的顺序」。
+- **测试**：
+  - `tests/test_guided_lineage_api.py`：原用例让任务和里程碑用同一条命令并断言跑 2 次；现改为两条不同的命令，仍然证明继承的任务门禁和里程碑门禁都会跑。另新增用例：命令相同时只跑一次、只留一张回执。新用例在修复前失败。
+  - `tests/test_lineage_e2e.py`：三次运行用的是同一条假门禁，断言从 6 改为 1。
+- **验证**：两个 lineage 模块 25 项、6 项通过，全量 2557 项中只有 `test_lineage_e2e` 在改断言前失败（就是上面那条）。`test_conflict_resolver_engine` 是已知的不稳定用例，复跑通过。
+- **没做**：base 只多了与运行无关的提交（比如 LOG）时，终审能不能跳过重跑门禁。这在一般情况下不安全，没有动。
+
+<a id="20261209-184500-gate-bytecode-experiment"></a>
+### [20261209-184500-gate-bytecode-experiment] 实验：门禁禁用字节码不是运行内全量变慢的主因（不改）
+
+- **疑问**：运行内的 `run_tests_parallel` 门禁要 15–20 分钟（P20 从 14.5 分钟涨到 20.7 分钟），单独跑约 6–12 分钟。门禁环境自种子起就设了 `PYTHONDONTWRITEBYTECODE=1`，怀疑约 200 个模块进程每次都从源码重新编译。
+- **实验**：在两个全新工作树上各跑一次全量，代码都是 HEAD。A 设 `PYTHONDONTWRITEBYTECODE=1`（与门禁一致），用时 725 秒；B 改设 `PYTHONPYCACHEPREFIX`（缓存放在工作树外），用时 675 秒。两次都只有 `test_web_fullstack` 失败（新工作树没有前端构建产物，主仓库里通过）。
+- **结论**：只快约 7%，不是主因，所以不改门禁环境。运行内变慢更可能来自同时运行的执行者和其他会话抢占 CPU，没有进一步查证。
+
+<a id="20261209-181000-sandbox-taskkill-skip"></a>
+### [20261209-181000-sandbox-taskkill-skip] 执行者沙箱里杀不掉子进程树的四个用例改为明确跳过（2b58aa8）
+
+- **观察**：从 P14 到 P20，LOG 里有约 10 处执行者报告 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 四个模块「持久失败」（见 L3452、L3747、L3945、L4245、L4257、L4269、L4301、L4609、L4619）。每次执行者都要建干净快照、写探针、对照基线，耗时还写出「全量门禁待复验」的结论，这些结论随运行一起合入 main。宿主机上的引擎门禁每次都通过。
+- **复现**：用 `codex sandbox -P :workspace`（不调模型）在 Codex 的 Windows 沙箱里直接跑。`taskkill /T /F` 返回 1（拒绝访问），子进程继续运行。在 HEAD 上跑这四个模块，恰好 4 个用例失败：
+  - `test_gates.test_cancelled_gate_stops_its_worker`
+  - `test_gate_feedback.test_timeout_keeps_partial_output`
+  - `test_cli_usage_billing.test_timeout_applies_while_cli_has_not_read_prompt`
+  - `test_wave1_cli_sandbox.test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate`
+- **改动**：新增 `tests/process_tree_probe.py`。每个进程只探测一次：起一个子进程，用 `taskkill /T /F` 终止，看它是否在 5 秒内退出。终止不了时，上面四个用例调 `skipTest` 并写明原因（「宿主门禁会跑这条」以及 taskkill 的输出）。非 Windows 和能终止的环境不受影响。新增 `tests/test_process_tree_probe.py` 测探针本身。
+- **验证**：
+  - 沙箱里：改动前 58 项、2 失败 2 错误；改动后 61 项全部 OK，跳过 4 项，跳过原因含「拒绝访问」。
+  - 宿主上：四个用例都执行并通过，没有被跳过；全量 2560 项通过。
+- **顺带**：上一条（4806fec）里新加的端到端去重用例在全量里两次被标为不稳定（清理临时目录时 `state.sqlite` 被占用），改为直接测 `_lineage_gate_commands`：两次运行、四条命令，去重后剩两条，保持首次出现的顺序。端到端的「链上相同门禁只跑一次」由 `test_lineage_e2e` 覆盖。
+- **取舍**：没有改成在执行者提示里写「不要跑全量」这种文字规则，自动检测比文字规则更可靠，宿主门禁仍是最终裁决。
+
+<a id="20261209-184500-p21-rfc-promoted"></a>
+### [20261209-184500-p21-rfc-promoted] Phase 21 立项：终审在后台跑，看得见进度（三项取推荐值）
+
+- **起因**：用户离开 8 小时，授权按推荐值继续自举优化。选题来自 [下一步分析](docs/NEXT_STEPS_ANALYSIS.md) 8.3 节的候选 C，P20 终审的实测提供了证据：同步请求在服务端跑了约 45 分钟，客户端中途超时；期间一直持有全局锁 `_launch_lock`；签收页看不到进度，刷新后状态就丢了。
+- **调研**：先由一个只读代理画出终审调用链，确认三件事：门禁期间持有全局锁；终审门禁没有 `gate_started` 和实时日志；`approvalFailure` 没有映射 `GATE_EXECUTION_FAILED`。
+- **复核**：
+  - 第一轮，后端和前端各一份，共阻断 10、应修 17、小问题 14。其中会出事的有：共用代码直接用 `_launch_lock` 会让同步路径自锁；pause 会在门禁进行中把运行改为 PAUSED；202 响应会被现有校验判成无效批准；门禁结构不一致，无法比较。
+  - 第二轮核一致性，阻断 3、应修 12、小问题 7。阻断项：`RUN_BUSY` 的判定会误伤正常的暂停；guidedLoop 用的是真客户端；旧的失败结果过滤不全。
+  - 两轮意见全部改入。草稿里一处「已核实」写错了（终审门禁路径并不执行 prune），已改正。
+- **决策**（取推荐值 A）：只对带 `background: true` 的 lineage approve 走后台，旧调用和现有测试都不改；进度通过新增的 `GET /api/runs/{id}/approval` 读取；中断状态在读取时判定，不补写事件。
+- **改动**：`.baton/00_RFC.md` 换成 Phase 21；Phase 20 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P20.md`，状态写为已完成；更新 AGENTS.md；打标签 `pre-rfc-p21-20261209`。
+- **验证**：`rfc_checker` 100 分；`test_approval_policy_cli test_failure_actions test_studio_locations` 47 项通过。
+
+<a id="20261209-202436-p21-m1-remediation"></a>
+### [20261209-202436-p21-m1-remediation] Phase 21 M1 后台批准复审整改
+
+- **范围**：2026-12-09 20:24:36 PST 开始，分支 `baton/bf346e/ms-m1`。基准 `77bc370`，工作树起始干净。按 M1 复审反馈修复八项后端与契约阻塞。
+- **复现**：在临时 Git 仓库用两个 Studio HTTP 实例及可控暂停点复现了暂停和停止抢占、回滚穿透、状态误报中断。另复现了 SQLite 锁释放失败后残留执行锁，以及同步批准把集成冲突报成门禁配置错误。
+- **实现**：执行锁关联具体的开始事件。批准开始、暂停、停止及撤销分别在 SQLite 写事务内校验。状态读取使用一致快照。stash 与工作区切换按仓库查活跃批准。SQLite 短暂争用时由批准线程重试释放。同步门禁的配置错误保留到集成成功后抛出。lineage 契约写明失败响应字段与持久化门禁回执。
+- **验证中调整**：初版使用执行锁表的新列，全量门禁的既有固定结构断言要求该表保留两列。现用外键关联表记录批准开始事件，删除执行锁时级联清理，保留旧表结构和数据。
+- **验证**：定向门禁 6 个模块、173 项通过，无失败或不稳定项。契约关键词检查输出 `missing: []`，`git diff --check` 通过。旧库探针校验执行锁表结构和 token、普通运行暂停、释放锁后关联级联清理，以及开始事件留存。
+- **全量门禁**：`python scripts/run_tests_parallel.py` 返回 0，204 个模块共 2580 项，跳过 16 项。并行阶段中冲突解析、引擎 lineage、引擎通知、Web 诊断和 Git/DB 并发模块的个别用例超时。5 个模块单独复跑均通过，脚本标记为 `FLAKY`，最终 0 个失败模块。
+- **状态**：已自测，待用户验收。回退参考为基准 `77bc370` 与本轮工作树差异。人工验收可在同一仓库打开两个 Studio 实例，从一端发起后台批准，在门禁执行和收尾期间从另一端核对进度与 `RUN_BUSY`，等待锁释放后核对终态。
+
+<a id="20261209-213501-p21-m1-review-repair"></a>
+### [20261209-213501-p21-m1-review-repair] Phase 21 M1 修复批准失败恢复与日志访问
+
+- **范围**：2026-12-09 21:35 PST，分支 `baton/bf346e/ms-m1`，基准 `a8e5673`。按本轮评审修复五处阻塞。
+- **复现**：新用例在基准版本复现失败钩子留下已发布的 `main`、SQLite 写锁导致终态事件丢失、同步再批准重新暴露旧回执、执行锁释放前两种修订入口返回 `RUN_STALE`，以及目录联接和硬链接导致门禁访问外部文件。
+- **实现**：`web_server.py` 分开回退 Git ref 和恢复工作区，保留本地文件及后续外部提交，持久化未完成的恢复信息。失败事件保存对 SQLite 争用重试，stash 恢复只尝试一次。`GET /approval` 取本次批准完成前的回执，撤销或后续批准使旧结果失效。`db.py` 在创建修订的写事务内优先检查后台批准锁。
+- **日志访问**：`gate_log_io.py` 为写入、HTTP 尾读和助手分页提供同一打开逻辑。Windows 打开时拒绝重解析，POSIX 按目录描述符逐级打开。对最终文件使用已打开的句柄校验并读取或写入。契约与回归覆盖日志拒绝、失败恢复、回执截止点和跨实例并发。
+- **验证中调整**：初版对现有 Windows 祖先目录也请求创建权限，触发沙箱拒绝。现在只在缺少目录时请求创建权限。全量并行阶段发现助手分页测试仍监听 `Path.open`，已改为监听实际的受限打开函数，保留分页断言并补测校验后替换文件。两项助手补测及完整模块复跑通过。
+- **验证结果**：定向门禁 6 个模块共 179 项通过。全量门禁 204 个模块共 2587 项，跳过 16 项，最终无失败。6 个模块单独复跑通过，其中包括修正观测点后的助手分页模块。契约关键词检查输出 `missing: []`，`git diff --check` 通过。
+- **范围与状态**：Windows 上完成真实 Git、SQLite 和 HTTP 隔离测试。当前沙箱拒绝 WSL 访问，POSIX 日志打开分支待实机验证。已自测，待用户验收。回退参考为 `a8e5673` 与本轮工作树差异。人工验收可用隔离仓库配置失败的 checkout 钩子，在签收页核对失败状态，再检查基准 SHA 和钩子文件。
+
+<a id="20261209-232124-p21-m1-retry"></a>
+### [20261209-232124-p21-m1-retry] Phase 21 M1 修复发布超时、stash 归属与门禁失败收尾
+
+- **范围**：2026-12-09 23:21 PST 开始，分支 `baton/bf346e/ms-m1`，基准 `450c933`，工作树起始干净。按重试说明和复审意见处理六个场景。
+- **复现**：在基准版本上，真实 Git 提交 ref 后模拟调用超时，批准失败且 ref 留在目标。切换分支后批准失败会把 stash 弹到当前分支。实时日志写失败后子进程仍占用门禁工作树，第二条日志打开失败时已完成回执丢失。两种修订请求遇到就绪扫描异常返回 500，原版助手分页测试观测不到读取。
+- **实现**：发布前记录尝试，失败后复读 ref 并以 CAS 回退本次发布，协调 checkout 和索引。后台 stash 记录来源 ref 和 HEAD，两者匹配才自动恢复。门禁清理等待子进程退出，保留先前结果以及失败命令的环境错误，并持久化相应回执。两个修订入口先检查后台批准锁，保留写事务里的复查。助手分页校验两个描述符的文件身份和链接计数，原分页测试恢复为 `main` 的字节内容。
+- **验证范围**：Git 超时用例在真实 Git 更新前后注入超时。当前 Windows 沙箱拒绝 `taskkill /T /F`，新增子进程用例通过终止直接创建的真实子进程验证退出、失败状态和锁释放的顺序，具备权限的环境运行进程树路径。契约检查输出 `missing: []`，原分页测试文件与 `main` 逐字节相同。
+- **定向门禁**：6 个模块共 185 项，全部通过，无失败或不稳定项。单独的回调故障探针确认第二条命令的进度回调失败时保留首条结果，并停止执行后续命令。
+- **全量门禁**：`python scripts/run_tests_parallel.py` 返回 0。205 个模块共 2594 项，跳过 16 项，最终 0 个失败模块。并行阶段的冲突解析、引擎 lineage、引擎通知、Web 诊断和 Git／数据库并发模块出现超时或清理错误，5 个模块单独复跑均通过，门禁标记为 `FLAKY`。
+- **状态**：已自测，待用户验收。回退参考为基准 `450c933` 与本轮工作树差异。人工验收可在隔离仓库带 `stash_dirty: true` 启动后台批准，在门禁阻塞期间切到另一分支并创建文件，再放行门禁。预期 `GET /approval` 返回失败和 stash 来源，当前分支文件与原 stash 均可查到。
+
+<a id="20261210-003414-p21-m1-publication-receipts"></a>
+### [20261210-003414-p21-m1-publication-receipts] Phase 21 M1 修复发布归属、门禁回执、stash 与助手日志分页
+
+- 2026-12-10 00:34 PST 开始，分支 `baton/bf346e/ms-m1`，基准 `e62ac5a`，工作树起始干净。本轮处理 M1 评审列出的四项阻塞。
+- 六项回归在基准实现上均触发预期失败。外部 Git 进程先发布同一 SHA 时，内部 Git 拒绝或超时都会撤销外部发布。第二条门禁回执写入遇忙后，批准状态变成 `INTERNAL_ERROR`。同步和后台路径在 stash 后检测到残留修改时都会弹回草稿。助手读取后续页会重新按路径打开日志。
+- `web_server.py` 通过 Git 事务结果、唯一 reflog 标记和 CAS 确认回退条件。`evidence.py` 支持在调用方事务中写回执，后台批准整批重试 SQLite 争用并保留门禁错误。stash 后发现残留修改时保留草稿并释放执行锁。`assistant_tools_run.py` 用受校验的句柄读取分页。`docs/guided2/lineage_contract.md` 记录同一 SHA 由外部发布时的响应和恢复行为。
+- 首轮全量发现旧安全测试在已删除的 `Path.open` 上注入目录项替换。将注入点移到受校验的句柄打开后，验证替换后仍读到原文件，且打开后新增硬链接会被拒绝。首轮全量在该修改落盘前已复跑旧用例。
+- 定向门禁六个模块共 190 项通过，无失败或不稳定模块。最终版助手日志与安全模块共 23 项通过。契约关键词检查输出 `missing: []`。
+- 修订后的默认全量门禁执行 205 个模块、2600 项，跳过 16 项。四个模块单独复跑通过，包括临时数据库清理时遇到 Windows 文件占用的后台批准模块。`test_engine_lineage.py` 复跑仍有一个用例在等待任务启动的 5 秒期限内超时，默认命令返回 1。已启动 `python scripts/run_tests_parallel.py -j 4`，保留所有用例和断言。
+- 四进程全量复核返回 0，205 个模块共 2600 项，跳过 16 项，无失败或不稳定模块。默认并行时超时的 `test_engine_lineage.py` 通过全部 27 项，后台批准模块通过全部 30 项。
+- 已在 Windows 隔离环境自测，待用户验收。人工验收可在隔离仓库触发含两个命令的后台门禁，使第二条命令失败，并在 `GET /approval` 核对 `GATE_FAILED`、两条 `details.gates` 及失败输出。回退参考为基准 `e62ac5a` 与本轮工作树差异。
+
+<a id="20261210-022200-p21-m1-event-5435"></a>
+### [20261210-022200-p21-m1-event-5435] Phase 21 M1 修复回退归属、门禁清理和批准收尾
+
+- 2026-12-10 02:22 PST 开始。分支 `baton/bf346e/ms-m1`，基准 `d31e1bd`，工作树起始干净。本轮范围为 M1 event:5435 的五项阻塞。
+- 六项检查在基准实现上复现失败。真实 Git 进程在批准方读取 reflog 后撤销并重发同一 SHA，批准方仍覆盖了它的发布。门禁工作树删除失败使两项结果丢失。同步门禁异常额外返回了回执。在执行锁释放后暂停批准线程，本实例提前报告成功。原版助手测试缺少 `(32768, 32768)` 读取记录。
+- Git 事务在 `prepare` 取得 ref 锁后核对 reflog，归属匹配才提交回退。工作树清理故障随批准失败保存在 `details.worktree_cleanup_error`，已执行命令的回执和门禁错误码保留。同步命令异常沿用原响应。本实例按仓库、运行和批准 ID 查询登记，并在移除登记前保护冲突写入和其持有的 stash。助手分页通过 `Path.open` 读取已验证描述符的副本，基线测试文件恢复为 `main` 的原始字节。
+- 初轮定向门禁共 6 个模块、196 项，全部通过。助手分页基线和日志安全模块共 23 项通过。契约关键词检查输出 `missing: []`，`git diff main -- tests/test_assistant_tools_run.py` 无差异，原始 Git blob 哈希一致。`git diff --check` 通过。
+- 差异复核发现 Git 事务继承 `GIT_DIR` 时可能脱离本次批准选择的仓库。双仓库回归先复现了发布事务在另一个仓库寻找对象的错误。发布和回退事务已改用项目统一的 Git 环境清理，使事务与 reflog 读取指向同一仓库。
+- 双仓库回归、同 SHA 重发交错、数据库写入失败后的回退均通过。最终定向门禁执行 197 项，返回 0。并行阶段的 `test_final_gate_background_busy.py` 与 `test_lineage_e2e.py` 超时，脚本单独复跑均通过。
+- Git 环境调整前的全量门禁返回 0。205 模块共 2606 项，跳过 16 项，冲突解析模块单独复跑通过。
+- 最终全量门禁 `python scripts/run_tests_parallel.py` 返回 0。205 个模块共 2607 项，跳过 16 项，零失败、零不稳定模块。契约关键词门禁和原版分页用例的无差异检查均通过。
+- 已在 Windows 隔离 Git、SQLite 和 HTTP 环境自测，待用户验收。可在隔离仓库对有基线漂移且第二条门禁会失败的运行发起后台批准，从 `GET /approval` 核对 `running` 到 `GATE_FAILED` 的转换和两条命令结果。回退参考为基准 `d31e1bd` 与本轮工作树差异。
+
+<a id="20261210-031500-p21-m1-approval-review"></a>
+### [20261210-031500-p21-m1-approval-review] Phase 21 M1 修复 Git 回退、日志描述符和跨实例状态
+
+- 2026-12-10 03:15 PST 开始。分支 `baton/bf346e/ms-m1`，基准 `777a25d`，工作树起始干净。本轮覆盖 M1 复审指出的三项阻塞。
+- 三项问题均在基准实现上复现。真实 Git 钩子的 stderr 审计输出使 SQLite 写入失败后 `main` 留在发布提交。已写入批准终态、执行锁仍持有时，另一 Studio 实例返回 `running`。日志路径参数重复转换返回了不同描述符。
+- `web_server.py` 从 stdout 读取 Git 事务应答，将 stderr 写入临时文件供失败诊断，并在持有 ref 锁时核对 reflog 归属。批准状态在同一 SQLite 快照内按本实例登记、匹配终态、执行锁的顺序判定。冲突写操作继续检查执行锁。
+- `assistant_tools_run.py` 每个非空页只复制一个已校验的描述符，打开失败时由调用方关闭。回归覆盖重复读取、打开失败及描述符关闭，原分页范围测试保持原样。`docs/guided2/lineage_contract.md` 同步了读取顺序。
+- Windows 上的直接回归通过 26 项。M1 专项门禁 6 个模块、198 项通过，无失败或不稳定模块。契约关键词检查输出 `missing: []`，原分页测试与 `main` 一致。
+- 全量门禁 `python scripts/run_tests_parallel.py` 返回 0。205 个模块执行 2609 项，跳过 16 项，无失败或不稳定模块。真实 Git 钩子的通过和拒绝路径均已验证，拒绝时保留 stderr 诊断并释放 ref 锁。
+- 已在 Windows 隔离 Git、SQLite 和 HTTP 环境自测，待用户验收。可在同一隔离仓库打开两个 Studio 实例，从一端发起后台批准，从另一端观察批准状态，确认两个实例最终均显示成功且 `main` 指向返回的提交。回退参考为基准 `777a25d` 与本轮工作树差异。
+
+<a id="20261210-073000-p21-manual-merge"></a>
+### [20261210-073000-p21-manual-merge] Phase 21 自举失败后手工收尾 M1、手写 M2 并合入
+
+- **起因**：自举运行 `run-request-94056a…bf346e`（起点 9c28345）的 M1 三次失败：每次 2 轮返工后仍被里程碑评审驳回，第 2、3 次是按 diagnosis_1、diagnosis_2 带说明重试。机械门禁每次都通过；评审每轮都在隔离仓库里用故障注入找出新的并发交错场景，问题集合不收敛（只有「既有测试不许改」一条反复出现）。按事先定的熔断规则第三次失败后停止重试，用户选择人工接手，并让我把 M2 前端也写完。
+- **M1 收尾**（分支 `p21-manual-fix`，自 32530f7 起）：
+  - `gates.py`：进度回调异常与命令异常共用 `capture_command_errors` 开关，默认路径照旧抛出（fe4fcff）。
+  - `web_server.py`：新增 `_hold_verified_ref`，后台批准在 checkout 及其钩子结束后，用 `update-ref --stdin` 的 verify+prepare 锁住基准 ref，一直持有到 SQLite 成功事件提交；基准已被移动时报 `BASE_MOVED`，运行保持待终审。异常路径先释放锁再回退，避免与回退事务互锁（fe4fcff）。拿锁时最多等 5 秒，仍拿不到且 ref 还在目标上时报加锁失败，不再误报 `BASE_MOVED` 而回退一次已成功的发布（735a3cc）。
+  - `git_ops.py`：stash 创建取「push 后新增、且带本次消息」的那一条；恢复改为 `stash apply <完整 SHA>`，只删除确认是自己的栈条目；列出与删除之间栈被别人改动、误删了别人的条目时，按该条目原标题放回，放回失败就报错并给出恢复命令（fe4fcff、735a3cc）。
+- **M2 手写**（eb7825a）：`client.ts` 加 `background`、`FinalizeAccepted`、`RunApprovalResponse`、`getRunApproval`（demo 返回 null）；`GuidedSignOffPanel` 加 `approvalLoader`、`gateLogLoader`、`approvalPollMs`，202 后显示进行中视图（集成中，或正在跑的检查与实时日志），轮询跟随更新的 approval 编号，SSE 推来状态变化时立即再读，网络错误静默重试；成功、失败与同步路径共用处理；打开或刷新时恢复 running、failed、interrupted；`GATE_EXECUTION_FAILED` 带 gates 时显示检查列表和「无法运行」原因。`GuidedWorkbench` 注入两个 loader，`LiveGate` 导出，新增中英文案与两个事件文案。
+- **决策**：
+  - 没有走系统终审：运行已是 FAILED，终审入口不接受。用 `git merge --no-ff` 手工合入，提交说明写明来历。
+  - 运行记录保持 FAILED：引擎状态机不允许 FAILED → SUPERSEDED，没有绕过去直接改库；改为记一条 `manual_merge_recorded` 事件，写明合入提交。
+  - 独立评审：运行用的评审模型在本机 codex 账号下不可用（`model_not_found`），改由一个只拿到代码和原评审意见的子代理复核。它确认第 1、3 项已修，第 2 项还剩 stash 放回丢标题和放回失败静默两处，已在 735a3cc 修掉。
+  - 已知限制（不阻断）：钩子把基准移回原提交后，工作区停在目标内容上但没有说明；恢复后 stash 条目仍保留时，界面不提示 `stash_kept`。
+- **验证**：
+  - 新增测试：`tests/test_stash_identity.py`（4 项，含真实 git 进程在创建、恢复和删除前插队）；`tests/test_final_gate_background.py` 增加 post-checkout 钩子移回基准、ref 锁的持有与等待、回调异常开关；前端 `GuidedSignOffPanel.background.test.ts`（11 项）、`client.background.test.ts`（3 项）。每个后端修复都先在旧代码上确认测试失败。没有改任何既有测试。
+  - 全量：`python scripts/run_tests_parallel.py` 206 个模块 2617 项通过（3 个模块首跑失败、重跑通过；其中 `test_guided_api`、`test_engine_notifications` 单独再跑 118 项通过）；`npm test` 2471 项通过；`npm run typecheck` 通过；前端构建通过。
+  - 真实浏览器走查：用分支代码在 7871 起 Studio，接临时仓库里的待签收、基准漂移、门禁慢的运行。点批准后显示「正在对集成后的结果跑第 1/2 条检查」和实时日志，按钮禁用；强制刷新后进度自动恢复；放行门禁后自动显示「已整合并合并」，临时仓库 main 出现合并提交。
+  - 合并时主工作区先字节备份，再暂存另一会话的未提交改动和未跟踪文件（含 P22 草稿），合并后还原。还原时我的备份脚本把合并后的 `messages.ts` 覆盖成了合并前版本；用三方合并重新叠加，核对另一会话的改动逐行一致（只差 20 行偏移），其余 20 个文件与备份逐字节一致。
+- **文档**：P21 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P21.md` 并改写状态；按用户批准精简 `AGENTS.md`，历史各期 RFC 与简介原样迁到新文件 `docs/RFC_HISTORY.md`。README 等用户确认本轮有效后再更新。
+- **后续**：为降低再次三连驳回的风险，建议把「保证到哪一层 / 已知限制」写进 RFC 模板，评审意见分级后只有真实场景问题才阻断（待用户决定）。
+
+<a id="20261210-080500-p21-readme"></a>
+### [20261210-080500-p21-readme] README 补上后台批准
+
+- **起因**：P21 手工合入后，用户确认本轮有效，要求更新 README。
+- **改动**：`README.md`、`README.zh-CN.md` 在验收一节后各加一条「后台批准」，写明：基准漂移时批准会集成并重跑门禁；Studio 带 `background: true` 返回 202；验收页显示集成中或正在跑的检查及实时日志，刷新后恢复；中断提示；后台进行中哪些操作返回 `409 RUN_BUSY`；新接口与新事件；不带 `background` 时行为不变。
+- **验证**：仅文档改动，核对了与 `docs/guided2/lineage_contract.md` 及 P21 RFC 的接口名、事件名一致。
+
+<a id="20261210-063000-p22-rfc-promoted"></a>
+### [20261210-063000-p22-rfc-promoted] Phase 22 立项：场景模式（按任务领域分配执行与逐任务审核模型）
+
+- **起因**：2026-12-09 用户提出「场景识别」：按后端、前端、文案 × 核心、批量六个场景分别指定审核和执行模型，并给定了六组默认模型。随后补充三点：每个场景模型都要落回阵容；可用模型够多时弹一次提醒，选是才开启；系统按排名推荐分工。离开前授权按推荐值自定，等 P21 跑完再做。P21 熔断后用户选了「先处置 P21」，P21 于 12-10 手工合入后立项。
+- **调研**：
+  - 三个只读代理分别摸清后端阵容存储与发车链路、前端阵容与设置界面、引擎任务派发与计划契约。
+  - 本机模型目录缓存里，十二个默认档位都合法。
+  - Arena 榜：网页开发榜、文字写作榜与用户给的前端、文案分工一致；智能体编码榜上 Claude、Gemini 排在 GPT 前面，与用户给的后端分工相反。所以推荐规则定为「默认表优先，缺的才按榜补位」。
+- **复核**：
+  - 第一轮后端、前端各一份，共阻断 10、应修 19、小问题 18。会出事的有：场景目标会被现有代码写成阵容目标，真正的阵容丢失；`resolve_role` 遇到不认识的供应方前缀不报错；在 Workbench 里读取会打破现有测试，而且首次读到的是 demo 桩；文案分组键被测试钉死；Esc 关闭被记成「不开启」会让用户没看见就永久错过。
+  - 第二轮核一致性，阻断 2、应修 7、小问题 13。阻断项：新增审核的「不等冷却」靠 `max_rate_limit_waits` 做不到（冷却等待在 `_dispatch_provider` 里），改为如实写明并列入已知限制；「不会让任务失败」与重做轮按现有规则执行相矛盾，改了表述，并在重做开始时清零自愈次数。
+  - 立项前按合入 P21 后的 main 复核：引擎、设置、排名和前端相关文件没有变化，`web_server.py` 的落点按符号名重核。
+- **文案顾问**（经 agy 的 Gemini 4 Neon High，只读）：
+  - 采纳：副按钮从「暂不开启」改为「保持关闭」（点了就不再问）；空格和下拉首项改为「沿用阵容」；英文名用 Task routing，`copy` 领域的英文标签用 Writing；说明里统一说「按任务类型」「逐任务审核」；三个事件的摘要重写；发车栏说明旁加「调整」入口；补一句「核心任务的审核设为沿用阵容时不做逐任务审核」。
+  - 未采纳：分工表把执行列放在审核前（保留用户给的顺序）；按 Esc 等同「保持关闭」（保留「只有点按钮才记录」，避免没看清就永久错过）；发车栏提示不可用的模型（控制范围，设置页已列出）；中文改名「任务分工」（名字是用户起的，留给用户定）。
+- **吸取 P21 的教训**：
+  - 里程碑从三段拆成四段（纯函数、引擎、接口与发车、Studio），缩小每次评审的面。
+  - RFC 开头加「评审口径」，正文加「必须保证与只需接受」，把并发边界分成两张清单。
+- **决策**：文末 11 项都取 A，等用户复核。与此前对用户说过的不同的有三处：
+  - 核心任务加审的评审结论不终结任务，但重做的那一轮仍按现有规则执行，可能失败；
+  - 不点按钮就关掉提醒，只算这次收起；
+  - 任务钉选的优先级保持现状，不高于场景表。
+- **改动**：`.baton/00_RFC.md` 换成 Phase 22（Phase 21 的 RFC 此前已归档）；更新 `AGENTS.md` 的现行规范一条；打标签 `pre-rfc-p22-20261210`。
+- **验证**：
+  - `rfc_checker` 100 分，提取出四条验收命令。
+  - 种子快照与 HEAD 的 `engine.py`、`git_ops.py`、`web_server.py`、`diagnosis.py`、`gates.py`、`db.py` 一致。
+  - `baton doctor` 七个供应方就绪；规划、核心执行、里程碑评审三个角色的冒烟调用都返回正常。
+- **未做**：README 等用户确认本期有效后再更新。
+
+<a id="20261210-071607-p22-m1-scene-remediation"></a>
+### [20261210-071607-p22-m1-scene-remediation] Phase 22 M1 场景模式评审修复
+
+- 2026-12-10 07:16 PST，按 M1 评审在 `baton/7c5fbf/ms-m1` 修复四项问题。评审无延期事项。
+- `src/vibebaton/scene_mode.py` 仅用任务描述推断文本领域，逐行配对反引号。场景表校验复用 `split_spec` 拒绝空白模型 ID，允许合法的无档位目标。默认推荐和排名补位共用场景表的四项上限，按现有顺序去重后保留首选和最多三个备用。
+- `tests/test_scene_mode.py` 逐一断言 RFC 的四个反引号示例，补测标题与描述冲突、仅标题含路径、LF 和 CRLF 下的未闭合反引号、空模型及无档位目标。用五个就绪 CLI 验证默认与排名补位的顺序、去重和整表校验。
+- `python scripts/run_tests_parallel.py --no-retry test_scene_mode` 在修复前复现四项评审问题。修复后运行 `python scripts/run_tests_parallel.py test_scene_mode test_scene_ranking test_panel_ranking test_wave2_bulk_t3 test_effort_invariants`，共 87 项，5 项跳过，0 项失败。跳过项为 Windows 符号链接权限限制和档位夹具的既有跳过条件。
+- `python scripts/run_tests_parallel.py` 退出码为 0。208 个模块共 2652 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_wave1_engine_git_db` 首轮超时，单独复跑全部通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。状态为已自测，待里程碑复审与用户验收。回退参考为本轮修复前的里程碑提交 `aebfe43`。
+
+<a id="20261210-084652-p22-m2-route-remediation"></a>
+### [20261210-084652-p22-m2-route-remediation] Phase 22 M2 引擎路由评审修复
+
+- 2026-12-10 08:46 PST，在 `baton/7c5fbf/ms-m2` 修复 M2 评审的四项阻断。评审无延期事项。回退参考为修复前的里程碑提交 `100c774`。
+- `src/vibebaton/cli_runner.py` 将目标程序的启动错误转成调用失败，使场景路由继续尝试备用和阵容。进程边界之外的错误仍按原流程处理。
+- `src/vibebaton/engine.py` 和 `src/vibebaton/git_ops.py` 让核心审核的 diff 与合入共用同一候选 SHA。有机械门禁时沿用回执所记录的提交。解析失败由引擎内部的结论类型标记，合法驳回按剩余预算重做。场景调用保留首个产物键，后续派发各自保存提示和输出。
+- `tests/test_scene_mode_engine.py` 使用本地 CLI 和临时 Git 仓库覆盖启动失败回退、调用证据归属、合法驳回和审核期间分支移动。修复前复现了 `WinError 216` 导致回退中断，以及合法 `MINOR_FIX` 被误判为格式错误。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 117 项，0 项失败。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2685 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 首轮触发超时或等待断言，逐一复跑通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。改动保留在里程碑工作树，已自测，待里程碑复审与用户验收。验证使用本地 CLI 和隔离 Git 仓库。
+
+<a id="20261210-092203-p22-m2-route-gate"></a>
+### [20261210-092203-p22-m2-route-gate] Phase 22 M2 引擎路由门禁修复
+
+- 2026-12-10 09:22 PST，按 M2 门禁反馈修复 `baton/7c5fbf/ms-m2` 的回归用例。起始工作树干净，基准提交为 `87bd86e`，前轮评审记录无延期项。
+- 门禁日志显示原用例在 Windows 等待子进程启动时触发 10 秒上限。原用例在本机单独运行通过，耗时 0.512 秒。
+- `tests/test_scene_mode_engine.py` 在子进程启动边界注入 WinError 193、WinError 216 和 `ENOEXEC`，逐一核对备用与阵容回退、调用顺序及事件。证据用例使用可控的进程输出，继续经过真实 CLI runner 和证据读写。新增场景与阵容审核者均登录失效时合入、无人工决策的回归。
+- 四项相关用例通过。`python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 118 项，全部首轮通过，耗时 125.496 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2686 项，16 项跳过，0 个失败模块，耗时 1271.121 秒。场景路由模块 34 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 单独重跑通过，门禁记为 `FLAKY`，与上一轮的模块名单一致。
+- `git diff --check` 通过。验证使用模拟 CLI 进程和隔离 Git 仓库。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-105506-p22-m2-cli-dispatch"></a>
+### [20261210-105506-p22-m2-cli-dispatch] Phase 22 M2 场景 CLI 派发边界修复
+
+- 2026-12-10 10:55 PST，在 `baton/7c5fbf/ms-m2` 按重试反馈修复两处阻断。评审无延期项，回退参考为修复前的提交 `c9d2700`。
+- 修复前用仓库 Codex 命令模板和默认 `codex_sub:gpt-6.2-sol@high+fast` 运行核心任务，模板缺少 `{speed}` 导致运行失败。另在审核阵容注入 WinError 193，复现角色备用模型被调用。
+- `src/vibebaton/engine.py` 仅为 `preferred` 循环中派发的目标启用错误转换。`src/vibebaton/cli_runner.py` 在命令格式化和可执行文件启动边界生成失败结果，由引擎记录 `role_completed` 与 `scene_fallback` 后继续路由。阵容调用沿用 M1 的异常传播行为。
+- `tests/test_scene_mode_engine.py` 从 `.baton/baton.toml` 读取原始模板，走 `execute_run` 验证备用和阵容接管。启动错误回归验证 WinError 193/216、`ENOEXEC`、`EISDIR` 和 `EACCES` 的场景回退，并核对 WinError 193 在无场景和场景回退后的阵容审核中的异常、事件与调用次数。
+- 四项相关用例通过。另从 `d03b9aa` 加载 M1 引擎和 CLI runner，与修复后的 M2 对照。无场景审核中的两版均抛出原始 WinError 193，只尝试启动阵容一次，且 `role_invoked` 事件的 actor 和 payload 一致。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 120 项，全部首轮通过，耗时 125.152 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2688 项，16 项跳过，耗时 1316.847 秒。场景路由模块 36 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 单独复跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
+- `git diff --check` 通过，`.baton/baton.toml` 与修复前一致。验证使用模拟子进程与隔离运行，真实供应商调用待验收。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-115042-p22-m2-cli-startup"></a>
+### [20261210-115042-p22-m2-cli-startup] Phase 22 M2 CLI 启动失败回退
+
+- 2026-12-10 11:50 PST，在 `baton/7c5fbf/ms-m2` 修复里程碑评审报告中的两处阻断。评审未登记延期事项，回退参考为修复前的提交 `388dd04`。
+- `src/vibebaton/cli_runner.py` 将场景目标的 WinError 740 转为可回退的调用结果。阵容派发继续抛出原始启动异常，由 CLI 启动处标明错误来源。
+- `src/vibebaton/engine.py` 在新增核心审核中将这类启动异常记为 `reviewer_unavailable`，随后合入候选 SHA。有门禁回执时使用回执绑定的 SHA，审核结论留待里程碑评审。
+- `tests/test_scene_mode_engine.py` 通过 `execute_run` 覆盖备用接管、直接回到阵容以及场景评审和阵容评审均不可用。修复前复现 WinError 740 导致两个分支失败、WinError 193 导致审核未决事件缺失。修复后两项新用例和两项异常传播用例通过，确认调用顺序、回退事件、合入 SHA 及无人工决策。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 122 项，全部首轮通过，耗时 128.855 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2690 项，16 项跳过，0 个失败模块，耗时 1375.141 秒。场景路由模块 38 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 首轮出现超时或等待断言，单独重跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
+- `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-131837-p22-m2-cli-recovery"></a>
+### [20261210-131837-p22-m2-cli-recovery] Phase 22 M2 统一场景 CLI 失败处理
+
+- 2026-12-10 13:18 PST，在 `baton/7c5fbf/ms-m2` 处理评审事件 5625。工作树起始干净，基准提交为 `fed7eaa`。通过状态库只读快照核对该里程碑的未关闭范围延期，共 0 项。
+- `src/vibebaton/engine.py` 仅在新增核心任务场景审核中为阵容启用 CLI 错误恢复。统一派发记录失败调用的 `role_completed`，并沿用阵容审核回退。审核无结论时记录 `task_scene_review_unresolved`，合入门禁回执绑定的候选 SHA。
+- `src/vibebaton/cli_runner.py` 将模板错误和可归于可执行文件的启动错误转换为可回退结果。工作目录错误和资源耗尽继续传播，默认阵容调用沿用原有异常行为。恢复参数由内置 CLI 执行器接收。
+- `tests/test_scene_mode_engine.py` 用仓库原始 Codex 模板和注入的子进程启动错误跑 `execute_run`。修复前复现模板错误导致合入失败、`ETXTBSY` 阻止备用和阵容接管、WinError 193 令时间轴调用保持打开。修复后，相关回归与 HTTP/CLI 派发兼容检查共 13 项通过。
+- 定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 8 个模块共 124 项首轮通过。按 RFC Goal 7 保持全部既有测试文件零修改。
+- 后续 M2 评审回执确认本轮两项门禁均通过，并报告非法环境变量名触发的启动异常。修复见 [20261210-145503-p22-m2-env-startup](#20261210-145503-p22-m2-env-startup)。
+- `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-145503-p22-m2-env-startup"></a>
+### [20261210-145503-p22-m2-env-startup] Phase 22 M2 CLI 启动参数错误回退
+
+- 2026-12-10 14:55 PST，在 `baton/7c5fbf/ms-m2` 修复评审报告的唯一阻断，评审无延期项。工作树起始干净，回退参考为 `a1792e2`。
+- `src/vibebaton/cli_runner.py` 在子进程启动边界捕获参数或环境校验抛出的 `ValueError`。启用 `recover_startup_errors` 时返回调用失败，沿用现有模型回退；默认派发会抛出原始异常。
+- `tests/test_scene_mode_engine.py` 使用含等号的供应方环境变量名复现 Windows 拒绝启动。修复前，场景执行与核心审核均进入 `FAILED`。修复后，运行实际派发给阵容模型，记录 `role_completed` 和 `scene_fallback`，任务进入 `PASSED`。另验证默认派发保留异常，以及精简流程推断出前端领域后实际调用 `frontend_core.execute` 的首选模型。
+- 3 项相关用例通过。定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 126 项首轮通过，耗时 120.359 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2694 项，16 项跳过，0 个失败模块，耗时 537.956 秒。场景路由模块 42 项首轮通过。`test_conflict_resolver_engine` 首轮超时，单独复跑 4 项通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。验证使用本地子进程启动校验、模拟模型回复和隔离运行。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-063500-p22-launch"></a>
+### [20261210-063500-p22-launch] Phase 22 发车（overnight，种子引擎谱系路径）
+
+- **起点**：`a7d1b68`（`pre-rfc-p22-20261210` 打在 `f2a8a7e`），`.bootstrap-runner` 与 `a7d1b68` 核心模块逐文件一致。
+- **做法**：发车前 `baton doctor` 七个供应方就绪，规划、核心执行、里程碑评审三个角色冒烟调用正常；以 `PYTHONPATH=.bootstrap-runner\src` 在 `7862` 起隐藏窗口 Studio，调 `POST /api/runs/start`（`rfc_path: ".baton/00_RFC.md"`, `mode: "overnight"`, `launch_request_id: "p22-scene-mode-20261210-0635"`），创建运行 `run-request-706a41b78dab84bcd32576e42256138250d119ef004597381709c928b57c5fbf`（简称 `7c5fbf`），生成 4 个里程碑、15 个任务（M1 纯函数 3、M2 引擎路由 3、M3 接口与发车 3、M4 Studio 6），随后关闭 `7862`。按硬规则运行期间不往 `main` 提交。
+
+<a id="20261210-154000-p22-manual-merge"></a>
+### [20261210-154000-p22-manual-merge] Phase 22 自举 M2 三连退回触发熔断后完成 M2–M4、独立复核、合入与人工复测
+
+- **起因**：自举运行 `7c5fbf` 的 M1 在 1 轮修复后通过；M2 三个任务全部完成且每次机械门禁（209 个模块 2,685–2,694 项测试）均通过，但在里程碑评审中连续三次被退回（后两次已按 `diagnosis_1`、`diagnosis_2` 带诊断说明重试；期间上一外部会话退出连带终止原 `7860` 与守护进程，已改由 WMI `Win32_Process.Create` 脱离会话作业对象重启 `7860` 并救回第 1 次重试末轮已完成的修复提交，同时撤销两处越界修改既有测试的文件以严格遵守 RFC Goal 7）。第 3 次退回（事件 `5663`–`5668`，`diagnosis_3`）评审继续在任务运行中途构造热加载删除提供方与角色等故障注入场景。按交接文档与 P21 三次熔断先例停止自动重试，在用户 10 小时全权授权下转入独立工作树完成收尾与合入。
+- **M2 收尾 + M3 + M4 完成**（分支 `p22-manual-finish`，基于 `milestone/7c5fbf-m2` 的 `e720d0d`）：
+  - **M2 热加载一致性加固**（`9cd4aa6`）：`engine.py` 在 `_execute_task` 单轮尝试内固定同一份 `cfg` 快照（分配、核心任务新增场景审核与 `_run_review`/`_invoke_role` 共用该快照），防止任务中途 `baton.toml` 热加载导致 `KeyError` 或丢失回退边界；`tests/test_scene_mode_engine.py` 增加热加载一致性用例（43 项全过）。
+  - **M3 存储、接口与发车契约**（`9cd4aa6`）：`studio_settings.py` 新增 `load_scene_mode` / `save_scene_mode`（`unset` | `on` | `off` + 自定义表，与既有 `cli_scan_cache_minutes`、`anthropic_workspace_id` 共存互不覆盖）；`web_server.py` 新增 `GET / PUT /api/scene-mode`、`POST /api/runs/start` 的 `scenes` 校验与就绪过滤落盘（写入 `guided_launch_selection.scenes = {version: 1, table}`，全空表不写键），`POST /api/runs/{id}/revise` 拒绝 `scenes` 字段并原样继承源运行的 `scenes`；更新 `docs/guided2/session_contract.md`；新增 `tests/test_scene_mode_settings.py`（4 项）与 `tests/test_scene_mode_api.py`（8 项）。
+  - **M4 Studio 前端与契约防冲突**（`56d6f31`）：新增 `SceneModeOffer.tsx`（首次满足 ≥2 家 ≥4 可用模型且无互斥浮层时提醒一次；仅点「开启」或「保持关闭」才落盘，Esc 仅当次收起，初始焦点落标题）、`SceneModeSettings.tsx`（挂在「设置 → 本机数据 → 已保存的阵容」，支持单格工具/型号与档位调整、「沿用阵容」、不可用型号原样显示与「恢复推荐分工」）、`taskDomain.ts`；接线 `App.tsx`、`GuidedWorkbench.tsx`、`GuidedBrainstormStep.tsx`、`GuidedLaunchBar.tsx`（发车栏与确认卡展示场景模式说明及「调整」入口）、`liveRunGraph.ts`、`flowAdapter.ts`、`BatonNode.tsx`（任务卡领域徽章与 `task_scene_review_unresolved` 结束审核态）、`ContextDrawer.tsx`、`liveEvents.ts`、`messages.ts`。严格避开主工作区另一会话未提交改动所在的 `SETTINGS_*` 与两个引导组件头部/动效位置。新增 5 个测试文件并扩展 7 个测试文件，既有测试断言零删改。
+- **独立复核与门禁**：
+  - 独立子代理对照 RFC「评审口径」「必须保证与只需接受」清单、Goal 7（既有测试零修改）、三文件防冲突约束及验收标准 1–17 逐项盲审 diff，结论 **`PASS`（0 阻断）**。
+  - 全量门禁：`python scripts/run_tests_parallel.py` **211 个模块 2,701 项通过，0 失败，0 FLAKY**（跳过 11）；`npm.cmd --prefix web test` **170 个文件 2,495 项通过**；`npm.cmd --prefix web run typecheck` **0 错误**；`npm.cmd --prefix web run build -- --configLoader runner` 构建通过。
+- **合入与记录**：
+  - 主工作区另一会话的 15 个已跟踪改动文件 + 6 个未跟踪文件先按字节与 SHA-256 清单备份到仓库外，再分两条 stash（未跟踪、已跟踪）暂存。
+  - `git merge --no-ff p22-manual-finish` 合入 `main`（提交 **`a63357d`**）并推送 `origin/main`；向状态库 `7c5fbf` 写入 `manual_merge_recorded` 事件；先 `cmd /c rmdir` 解除 `web\node_modules` 联接，再移除临时工作树与分支。
+- **验收第 18 条人工复测（隔离端口 `7865` + 真实浏览器走查）**：
+  - 用独立临时凭证目录（空 `studio_settings.json` + 只读拷贝本机模型目录与榜单缓存）和临时 Git 仓库在 `7865` 起 Studio，浏览器打开 `http://127.0.0.1:7865/#/blueprint`：自动弹出一次「开启场景模式？」（13 个可用模型、来自 4 家，后端/前端/文案 × 核心/批量共 12 格默认分工全部对齐用户给定型号）；点「开启」后刷新不再弹出。
+  - 在中文界面粘贴同时含后端核心、后端批量、前端核心、文案批量 4 个任务的中等规模 RFC 并按默认推荐发车：发车栏与确认卡均显示「场景模式已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。」及「调整」按钮；时间线记录 `任务领域已确定`（2 后端、1 前端、1 文案）；`task_allocated` 分别命中 `backend_core`（`codex_sub:gpt-6.2-sol@high+fast`）、`backend_bulk`（`dsh_opencode:deepseek-v4.1-flash@max`）、`frontend_core`（`claude_sub:claude-opus-5-5@high`）、`copy_bulk`（`agy_sub:gemini-4-hydrogen@high`）；核心任务 `M1-T1`（`gpt-6.2-astra@xhigh`）与 `M1-T3`（`claude-fable-5-2@high`）及两个批量任务均完成逐任务场景审核，施工画布 4 张任务卡均渲染 `后端` / `前端` / `文案` 徽章与 `微审 … ✓`（截图留档）；复测后关闭 `7865` 并清理临时目录，未触碰 `7860` 与用户本机 `studio_settings.json`。
+  - 在「设置 → 本机数据 → 已保存的阵容」中修改「后端核心的审核思考档位」为 `medium` 后「恢复推荐分工」按钮激活，点击后恢复 `xhigh` 并重新禁用；关闭「场景模式」开关后不刷新直接返回蓝图页准备发车，发车栏与确认卡中的场景模式提示立即消失。
+- **留待用户回来复核**：RFC 末尾 11 项决策（全取推荐值 A）、Gemini 文案顾问未采纳的两条建议（中文改名「任务分工」、执行列放审核列前）、本机 `.baton/baton.toml` 是否补跨供应方 `fallback`，以及确认本期有效后再更新中英文 `README`。
+
+<a id="20261210-160000-fix-no-terminal-assistant-reopen"></a>
+### [20261210-160000-fix-no-terminal-assistant-reopen] 合入修复分支：消除探测子进程终端闪现与助手重开卡顿
+
+- **内容**：按交接顺序将 `fix/studio-no-terminal-and-assistant-reopen`（`37e2494`、`d8cdb81`、`7d442f3`）合入 `main`（合并提交 **`313294f`**，`web_server.py` 自动无冲突合并）：
+  - CLI 探测与安装、凭据校验、模型列表探测、助手读 Git、选文件夹对话框统一加隐藏控制台窗口参数，新增静态与运行期扫描测试 `tests/test_no_console_window.py`（有意保留登录终端、资源管理器与浏览器窗口）。
+  - 助手重开时保留上次成功的模型发现结果并在后台静默刷新，工作区核对改调轻量 `/api/workspace/info?identity=1`（不跑 Git），重开到可输入由 1.1–2.2 秒降至约 15 毫秒。
+- **验证与清理**：`python scripts/run_tests_parallel.py` **212 个模块 2,708 项通过，0 失败，0 FLAKY**（跳过 10）；`npm.cmd --prefix web test` **170 个文件 2,497 项通过**；`npm.cmd --prefix web run typecheck` 通过。推送 `origin/main` 后，先 `cmd /c rmdir` 仅解除 `D:\Projects\VibeBaton-fixes\web\node_modules` 目录联接，再移除 `../VibeBaton-fixes` 工作树并删除分支。
+
+<a id="20261210-160500-fix-milestone-remediation-display"></a>
+### [20261210-160500-fix-milestone-remediation-display] 修复里程碑修复轮在施工画布与时间线上不可见的问题
+
+- **起因**：Phase 20 引入 `milestone_fix_round` / `milestone_fix_round_voided` 后，`liveRunGraph.ts` 仅按 `ms.status`（修复期间仍为 `RUNNING`）把里程碑节点渲染成 `L1 里程碑审校 · 运行中`，且不带 `task_id` 的里程碑级 `critical_executor` 调用未挂到里程碑节点，`deriveLiveRoleStates` 也把活跃角色误记为 `milestone_reviewer`；`liveEvents.ts` 未登记上述两个事件的名称与中文摘要。
+- **改动**（提交 **`e37d584`**，先写失败复现测试再实现）：
+  - `web/src/engine/liveRunGraph.ts`：新增 `extractMilestoneRemediation` 追踪每个里程碑的 `milestone_fix_round`、里程碑级 `role_invoked`/`role_completed`、`milestone_fix_applied`、`milestone_fix_round_voided`、`milestone_passed` 与 `failure_retried`。修复轮进行期间（直到新一轮 `milestone_reviewer` 调用开始、修复轮作废或里程碑通过），`live-ms-<id>` 节点状态标为 `retrying`（中文「重试中」/ 英文 `RETRY`），角色与模型切换为实际修复执行者（如 `critical_executor` / `OpenAI Codex / gpt-6.2-sol@high+fast`），`config.fix_round` 与标题后缀标明 `（第 N 轮修复）` / `(Fix #N)`（超长标题截断保留轮次后缀）；`deriveLiveRoleStates` 同步将修复执行者标为 `retrying`、复审开始后标为 `passed` 并恢复 `milestone_reviewer` 为 `active`。
+  - `web/src/i18n/liveEvents.ts`：补齐 `milestone_fix_round`（`开始里程碑修复` / `Milestone Fix Started`）与 `milestone_fix_round_voided`（`修复轮不计次` / `Milestone Fix Voided`）的事件名、兜底摘要及带轮次号/原因（登录失效、门禁无法启动）的中英消息格式化。
+- **验证**：`liveEvents.test.ts` 与 `liveRunGraph.test.ts` 新增 4 项复现用例先红后绿；前端全量 **170 个文件 2,501 项测试通过**，`tsc --noEmit` 0 错误；已推送 `origin/main`。
+
+<a id="20261210-160600-next-steps-candidates"></a>
+### [20261210-160600-next-steps-candidates] 下一步分析补充对照 Mira、T3 Code、Orca 的候选项
+
+- **改动**（提交 **`0ff9e13`**）：在 `docs/NEXT_STEPS_ANALYSIS.md` 新增第 9 节，按用户已确认结论写入 Phase 23 两项候选（「人工接手再交还」「签收页看 diff、逐行批注并用确定性事实排序」）、后续排期五项（「换模型重试」并入 P23、配额可见与停到重置时间、实时输出 + 收件箱卡住任务数、任务工作树预置随外部试点推进、手机最小闭环待外网认证后做）、四项不建议照搬项及三家对照来源（`pingdotgg/t3code`、`stablyai/orca`、`mira.pro`）；已推送 `origin/main`。
+
+<a id="20261210-162500-p22-readme-closeout"></a>
+### [20261210-162500-p22-readme-closeout] Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档
+
+- **起因**：用户要求最终收尾也直接按推荐值一并完成、不要停下等待审阅。
+- **决策与收尾**：
+  - Phase 22 全部自定决策维持推荐值 A（含中文名保持「场景模式」/ 英文 `Task routing`、分工表审核列在前执行列在后、`.baton/baton.toml` 不改动）。
+  - `README.md` 与 `README.zh-CN.md` 补上 **Task routing** / **场景模式** 条目与 `GET/PUT /api/scene-mode` 接口说明（对齐 `docs/guided2/session_contract.md` 与 Phase 22 RFC 的接口名、事件名与回退规则）。
+  - 按交接文档约定删除已完成使命的未跟踪临时文件 `docs/HANDOFF_P22_SESSION.md`（另一项工作的 15 个已跟踪改动、`research_notes/`、`src/vibebaton/windows_icon.py` 全部原样保留）。
+
+<a id="20261210-163000-p22-gemini-copy-adopted"></a>
+### [20261210-163000-p22-gemini-copy-adopted] 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前
+
+- **起因**：用户明确批准一并采纳 Gemini 文案顾问此前留待确认的两条建议，并在完成后继续推进后续期。
+- **改动**：
+  - 中文界面与事件文案由「场景模式 / 场景 / 场景模型」统一改为「任务分工 / 任务类型 / 分工模型」（只动文案与 `README.zh-CN.md`，不动代码与接口标识符 `sceneMode` / `scene_mode` / `/api/scene-mode`，与英文 `Task routing` 对齐）。
+  - `SceneModeOffer.tsx` 与 `SceneModeSettings.tsx` 分工表按实际先后将「执行 / Build」列放在「审核 / Review」列之前，新增 `SceneModeOffer.test.ts` 与 `SceneModeSettings.test.ts` 中英文表头与列序断言。
+
+<a id="20261210-165500-p23-rfc-promoted"></a>
+### [20261210-165500-p23-rfc-promoted] Phase 23 立项：失败面板人工接手交还与换模型重试（五项取推荐值）
+
+- **来源与授权**：按 `docs/NEXT_STEPS_ANALYSIS.md` 第 9.1 节用户已确认候选 1（「人工接手再交还」）与第 9.2 节（「换模型重试」），并在用户离开期间授权窗口内按推荐值立项推进。立项前对 `7114d8b` 打标签 `pre-rfc-p23-20261210`；Phase 22 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P22.md` 并登记到 `docs/RFC_HISTORY.md`。
+- **范围概要**（拆为 3 个里程碑）：
+  - **M1 后端接手目录、交还恢复与换模型派发**：新增 `src/vibebaton/handoff.py`（`inspect_handoff`、`prepare_takeover_worktree`、`assert_takeover_worktrees_clean`、`cleanup_takeover_worktrees`）；运行在规划后因任务或里程碑失败落库 `FAILED` 时自动在 `<worktree_root>/<短ID>/takeover-<里程碑>` 检出失败里程碑分支；`StateStore.return_handoff_run` 在校验干净与新提交后卸载接手目录（保留分支与新提交、先解绑 `web/node_modules` 联接），将失败任务标为 `PASSED`、清空旧 `review_json` 并从剩余 `PENDING` 任务 / 机械门禁 / 里程碑评审恢复运行直至 `READY_FOR_FINAL_GATE`；`diagnosis.py`、`db.py`、`engine.py` 支持单次 `retry_model` 覆盖（任务执行压过任务分工表与阵容，里程碑级覆盖 `critical_executor`，规划失败覆盖 `tactical_planner`）。
+  - **M2 HTTP 接口与契约文档**：新增纯只读 `GET /api/runs/{id}/handoff` 与 `POST /api/runs/{id}/handoff`（`prepare` / `return`，不动 `GET /api/runs/{id}/diagnosis` 的既有键集合）；扩展 `POST /api/runs/{id}/retry` 支持 `retry_model`（含提供方就绪检查 `409 PROVIDER_NOT_READY`）与脏接手目录保护（`409 WORKTREE_DIRTY`）。
+  - **M3 Studio 失败面板与时间线**：在 `ContextDrawer.tsx` 的 `FailedRunDecisionPanel` 内新增 `FailureRecoverySection.tsx`（不动 `FailureDiagnosisSummary` 的按钮列表与主按钮，双语文案挂在 `guided.relay.failureRecovery`，避开主工作区未提交的 `SETTINGS_*` 与引导组件），并在 `liveEvents.ts` 本地化交还与换模型重试事件。
+- **前置复核**：
+  - **Gemini 4 Neon High 文案与交互只读顾问**：采纳 `<details>` 默认折叠「人工接手」（脏、有新提交或目录缺失时自动展开）、`window focus` 自动静默刷新 Git 状态、未满足条件时直接禁用「交还并继续」而非点击后弹错、统一中文「接手目录」/ 英文 `worktree` 措辞、英文未提交文件与新提交单复数分句、换模型下拉对失败过的模型标 `（上次失败）` / `(failed)` 并默认预选其他模型。
+  - **独立对抗与语义一致性审计**：发现并修入 5 处阻断项（`scene_mode.target_options` 真实符号名、`_post_run_stop_and_replan` / `stop_run_for_replan` 清理落点、磁盘目录被外部删除时 `wt_path.is_dir()` 防 `FileNotFoundError` 与 `git worktree prune` 恢复、`update_run_status(..., FAILED)` 落库后再创建接手目录、400/409 前置校验全部通过后再卸载接手目录）与 5 处澄清项（M3 新增测试文件边界、Windows worktree 路径比对、里程碑/规划失败的 `failed_models` 提取、任务内升级角色不重复套用已失败的 `retry_model`、`FailureDiagnosis.css` 4px 倍数与 `HAN_PATTERN` 扫描红线）。`rfc_checker` 得分 **100**（`safe_for_overnight: true`，0 警告）。
+- **自行拍板的 5 项决策（全取推荐值 A，待用户回来复核）**：直接检出在里程碑分支上、任务级失败同样开放接手交还、换模型重试为单次 `overlay` 覆盖、「人工接手」默认折叠并失焦切回自动刷新、与「签收页看 diff 批注」（Phase 24）分期实施。
+
+<a id="20261210-180900-p23-m1-handoff-remediation"></a>
+### [20261210-180900-p23-m1-handoff-remediation] Phase 23 M1 接手目录与交还恢复复审修复
+
+- 2026-12-10 18:09 PST 起，在 `baton/822ee3/ms-m1` 处理 M1 评审的四项阻塞，差异起点为 `2c17e79`。
+- 自动诊断写入重试前检查所有接手目录，存在草稿时保留失败状态并记录跳过原因。里程碑启动前复查，卸载流程先检查整组目录的分支、锁和未提交文件，再执行卸载或剪枝。接手模块和引擎共用根目录校验，合法的绝对根目录仍可使用。
+- 交还目标的首次门禁直接检验人工提交及依赖它的后续任务结果。评审逐项确认延期事项，门禁或评审报错才启动修复轮。同步现行 RFC 的相关约定。
+- 修复前在隔离 Git 仓库和 SQLite 中复现了重试后草稿丢失、首轮门禁前误派修复模型、拒绝清理时先卸载其他目录，以及非法根目录触发 Git 写操作。回归证据集中在 `tests/test_handoff_and_retry_model_engine.py`。
+- 定向门禁通过，共 6 个模块、150 项测试，其中接手与换模型模块 49 项。使用真实临时 Git 工作树与 SQLite，模型调用由测试替身提供。`git diff --check` 通过。对 Phase 23 的立项提交 `8774a43` 比对测试目录，差异仅为本期新增的接手与换模型测试文件。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0。213 个模块，共 2,757 项测试，16 项跳过。以下 6 个模块在并行首轮出现超时，按门禁默认流程单独复跑后全部通过，记为 FLAKY。`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db`。
+- 状态为已自测，待里程碑复审和用户验收。回退参考为实际存在的评审前提交 `2c17e79`。
+
+<a id="20261210-190811-p23-m1-sync-approval-cleanup"></a>
+### [20261210-190811-p23-m1-sync-approval-cleanup] Phase 23 M1 全量门禁修复同步审批执行锁释放顺序
+
+- 2026-12-10 19:08 PST，在 `baton/822ee3/ms-m1` 处理全量门禁报告的 Windows `state.sqlite` 文件占用。起始工作树干净，回退参考为 `637f39e`。通过只读状态库快照核对本次运行，M1 开放范围延期为 0 项。
+- `src/vibebaton/web_server.py` 将同步 lineage 审批的 HTTP 200 移到执行锁释放及 SQLite 连接关闭之后。异步审批仍由后台线程释放锁，提交后立即返回 HTTP 202。
+- 新增 `tests/test_sync_approval_lifecycle.py`。回环 HTTP 和真实临时 Git 仓库的回归用例在发送成功响应时读取执行锁，基线读到仍有锁，修复后读到锁已释放。
+- M1 定向门禁退出码 0，6 个模块共 150 项测试通过，耗时 266.520 秒。新增回归单独运行通过。此前阻断全量门禁的 `test_final_gate_background` 在本轮全量并行首轮 41 项全部通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,758 项，跳过 16 项，耗时 1,660.477 秒。以下 5 个模块通过门禁自动单独重跑，记为 FLAKY。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db`。
+- `git diff --check` 通过。对 Phase 23 立项提交 `8774a43` 比对，既有测试文件零修改。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261210-204000-p23-m1-takeover-retry-safety"></a>
+### [20261210-204000-p23-m1-takeover-retry-safety] Phase 23 M1 接手目录保护与重试复审修复
+
+- 2026-12-10 晚间 PST，在 `baton/822ee3/ms-m1` 修复评审报告和重试说明中的 M1 阻塞。起始工作树干净，回退参考为 `471a127`。评审列出的开放范围延期为 0 项。
+- `handoff.py` 按准备事件和 Git 注册信息定位接手目录，保留当前失败轮最早的接手基准。并发准备共用 SQLite 写事务，Git 仅检出已有分支。受保护卸载由 Git 复检草稿，拒绝时恢复共享依赖挂载。状态查询的 Git 命令关闭可选索引写入。
+- `db.py` 与 `engine.py` 在自动重试落库前执行受保护卸载。引擎续跑遇到卸载冲突时恢复失败目标，撤回本次重试的幂等回执和覆盖，并保留原接手基准。任务续跑从持久化升级事件恢复派发角色，重试事务拒绝复用交还幂等键。
+- 基线回归复现晚到草稿丢失、改根路径后漏检、加锁目录导致重试先落库、续跑重复使用失败模型及反向幂等冲突。Git 2.55.0 for Windows 的隔离探针还确认 `git diff --no-optional-locks` 会刷新索引，改用关闭可选锁的 `git status --porcelain` 检查接手目录。
+- 现行 RFC 中的 HTTP 重试步骤使用 `before_retry` 接入受保护卸载，供后续里程碑集成。
+- 回归集中在 `tests/test_handoff_and_retry_model_engine.py`，使用临时 Git 工作树、SQLite 和模拟提供方。定向首轮还发现复用准备目录时漏校验配置根目录，以及新用例沿用了另一方向的幂等断言。修正后，非法根目录仍被拒绝，两个方向各自校验冲突。
+- 修订后的五项重点复验通过，覆盖并发准备、完整索引字节比对与链接逃逸、加锁跳过重试、晚到草稿交还及升级后恢复派发。最新版本的 M1 定向门禁退出码 0，6 个模块共 159 项测试通过，其中接手模块 58 项，耗时 482.705 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,767 项，跳过 16 项，耗时 2,654.347 秒。接手模块首轮使用修订前的实现，脚本随后用修订后的代码单独复跑，58 项通过。另有 7 个模块在并行阶段超时，单独复跑通过。脚本将这 8 个模块标为 FLAKY，超时模块为 `test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。
+- `git diff --check` 与 Python 编译检查通过。本轮测试差异仅在指定模块新增用例和导入。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261210-221508-p23-m1-takeover-resume"></a>
+### [20261210-221508-p23-m1-takeover-resume] Phase 23 M1 接手卸载与升档恢复复审修复
+
+- 2026-12-10 晚间 PST，在 `baton/822ee3/ms-m1` 修复本轮评审的三个阻塞。起始工作树干净，回退参考为 `0a5c2a2`。从本次运行的 SQLite 只读快照确认 M1 范围延期事件为 0 项。
+- `git_ops.py` 和 `handoff.py` 对未跟踪构建产物使用同一过滤规则。卸载前只移除符合规则的未跟踪产物，并由 Git 检查晚到草稿。已暂存或跟踪的文件继续受保护。普通工作树上的已通过里程碑分支由 Git 在实际检出时检查占用。
+- `engine.py` 从最近一次重试之后的任务事件恢复模型升档。角色升级会清除上一角色的升档目标，恢复派发沿用升级后的角色分工。
+- 使用临时 Git 工作树、SQLite 和模拟提供方复现三个阻塞。基线出现两项错误和一项失败，角色升级接管用例通过。修复后六项重点回归全部通过，包含暂存产物同名文件和晚到草稿保护。回归集中在 `tests/test_handoff_and_retry_model_engine.py`。`git diff --check` 与 Python 编译检查通过。
+- 定向门禁首轮的接手模块有一条 mock 断言仍使用旧卸载参数，脚本自动复跑在断言更新前已启动。补齐断言后重新执行指定命令，退出码 0。6 个模块共 164 项通过，接手模块 63 项，耗时 628.321 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,772 项，跳过 16 项，耗时 2,737.569 秒。接手模块首轮使用旧断言，单独复跑使用更新后的测试，63 项全部通过。其余首轮失败的 8 个模块也全部复跑通过。脚本将 9 个模块标为 FLAKY。
+- 其余复跑模块为 `test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。与 Phase 23 立项提交 `8774a43` 比对，立项时已有测试零修改。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261211-063400-p23-m2-http-remediation"></a>
+### [20261211-063400-p23-m2-http-remediation] Phase 23 M2 HTTP 契约复审修复
+
+- 2026-12-11 06:34 PST，在 `baton/822ee3/ms-m2` 修复评审列出的三项阻塞，开放范围延期为 0 项。初始工作树干净，基线为 `7b26ff3`。
+- `web_server.py`、`web_diagnosis.py`、`db.py` 让重试和交还共用恢复准入检查。SQLite 写事务在卸载前检查执行锁、停止请求、后台终审、人工决策、旧式待签收记录和同仓活动运行。受保护卸载复查晚到草稿，事务提交 `RUNNING` 状态和恢复事件后启动守护进程。
+- 换模型 POST 绕过 CLI 就绪缓存，GET 使用正常缓存策略。`docs/guided2/session_contract.md` 记录错误码、状态副作用与调用顺序，HTTP 契约增加换模型重试示例。
+- `tests/test_handoff_and_retry_model_api.py` 使用隔离 Git 仓库、真实 SQLite 与就绪缓存，以及模拟 CLI 和守护进程。基线 21 项中有 4 项按预期失败，覆盖晚到草稿及认证过期时错误返回 200，以及两类 `RUN_BUSY` 响应后接手目录已被卸载。另加交还检查提交期间出现停止请求的用例，验证事务内重新准入。
+- 指定定向门禁通过，5 个模块共 232 项，含接手 API 22 项，用时 130.440 秒。将契约示例的 JSON 请求发往隔离 HTTP 服务，实际响应逐字段匹配示例，接手目录已释放。Python 编译检查与 `git diff --check` 通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，215 个模块共 2,796 项，跳过 16 项，用时 2,170.250 秒。8 个并行首轮失败的模块均单独复跑通过，脚本标记为 FLAKY，分别是 `test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。
+- 已自测，待里程碑复审和用户验收。接手 API 验证使用模拟提供方和守护进程，实际账号与守护进程的恢复流程待验收。
+
+<a id="20261211-080237-p23-m2-handoff-ref"></a>
+### [20261211-080237-p23-m2-handoff-ref] Phase 23 M2 校验交还提交
+
+- 2026-12-11 08:02 PST，在 `baton/822ee3/ms-m2` 修复复审指出的交还提交竞态，基线为 `2169523`。评审未列出开放范围延期项。
+- `web_server.py` 在 SQLite 事务内复用 Git 引用锁。里程碑分支指向已检查的提交时才释放接手目录，引用锁持有到事务提交。分支回到基准返回 `409 NO_HANDOFF_COMMIT`，分支改指其他提交或消失返回 `409 INVALID_HANDOFF_BASE` 并提示刷新。
+- `tests/test_handoff_and_retry_model_api.py` 用隔离 Git 仓库、真实 HTTP/SQLite 和模拟守护进程复现。修复前，分支重置到基准和移至新提交都错误返回 `200`。修复后三项回归通过，覆盖两类冲突的状态保留、刷新后复用幂等键成功交还，以及记录交还事件时外部 Git 进程无法移动引用。
+- `docs/guided2/session_contract.md` 记录冲突响应、事务顺序和刷新重试示例。定向门禁 5 个模块共 235 项通过，用时 157.008 秒。终审模块的两项引用锁专项测试通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，215 个模块共 2,799 项，跳过 16 项，用时 2,410.235 秒。以下 9 个模块首轮失败、单独复跑通过，脚本标为 FLAKY：`test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_guided_lineage_api`、`test_lineage_e2e`、`test_wave1_engine_git_db`。接手 API 25 项、接手引擎 65 项、后台终审 41 项均在首轮通过。
+- `git diff --check` 通过。工作树保留本轮未提交差异，回退参考为 `2169523`。已自测，待里程碑复审和用户验收。此次 HTTP 回归使用真实 Git 和 SQLite、模拟守护进程。
+
+<a id="20261211-114000-p23-merged-and-closed"></a>
+### [20261211-114000-p23-merged-and-closed] Phase 23 终审合入与收尾：失败面板人工接手交还、换模型重试与 Phase 24–29 交接总计划
+
+- **运行与里程碑推进**（自举运行 `run-request-d5bf0471…822ee3`，起点 `8774a43`）：
+  - **M1 后端接手目录、交还恢复与换模型派发**（`1b9256e` -> `0b115b61`）：交付 `src/vibebaton/handoff.py`、`StateStore.return_handoff_run`、`retry_failed_run(..., retry_model=...)` 及引擎自动备接手目录、非强制脏保护卸载、`--no-optional-locks` 纯只读状态检查、跨运行 `vibebaton_owner` 归属隔离与未注册目录处理；定向 166 项与全量 214 模块 2,774 项测试全绿，经 `claude_sub:claude-fable-5-2@high` 独立复审 `PASS` 后合入运行分支。
+  - **M2 HTTP 接口与契约文档**（`861ac55` -> `fa47ef50`）：交付纯只读 `GET /api/runs/{id}/handoff`、`POST /api/runs/{id}/handoff`（`prepare` / `return`，含 Git 引用锁与集成分支祖先复核）、`POST /api/runs/{id}/retry` 的 `retry_model` 实时就绪校验与脏接手目录保护，更新 `docs/guided2/session_contract.md`；`M2-T2` 按用户中途指令热切换至 `claude_sub:claude-opus-5-5@medium` 完成；全量 215 模块 2,799 项测试全绿，经 `claude_sub:claude-fable-5-2@high` 独立复审 `PASS` 后合入运行分支。
+  - **M3 Studio 失败面板与时间线**（`298dcc7` -> `5869b23`）：交付 `FailureRecoverySection.tsx`、`FailureRecoverySection.test.ts`、`liveEvents.handoff.test.ts` 及双语文案 `guided.relay.failureRecovery`（`M3-T3` 由 `claude_sub:claude-opus-5-5@medium` 执行）；引擎内四道门禁全绿并通过 `claude_sub:claude-fable-5-2@high` 里程碑评审到达 `READY_FOR_FINAL_GATE`，随后经 `codex_sub:gpt-6.2-astra@xhigh` 联合复审补齐外部删目录 `focus` 自动展开、400 参数校验提示及 `PostRunHandoffResult` 类型三处细节（前端 172 个测试文件 2,527 项全绿，`tsc --noEmit` 与 `vite build` 通过）。
+- **L0 独立盲审、终审合入与收尾**：
+  - 独立 L0 子代理逐条核对 8 项「必须保证」与 8 项验收标准（既有测试文件零修改、`GET /api/runs/{id}/diagnosis` 键集合零改动），结论 **`PASS`（0 阻断）**。
+  - 经种子服务 `POST /api/runs/{id}/finalize`（`approve`）合入 `main`（`5869b23`），运行 `822ee3` 进入 `COMPLETED`。
+  - 同步更新 `README.md`、`README.zh-CN.md`、`docs/NEXT_STEPS_ANALYSIS.md`，新增跨模型交接总计划 `docs/UPCOMING_PHASES_PLAN.md`（覆盖 Phase 24–Phase 29），更新 `.bootstrap-runner` 种子引擎并推送 `origin/main`；主工作区并行会话的全部未提交与未跟踪文件按 SHA-256 与三方无冲突合并完整还原并通过差异校验。
+
+<a id="20261211-090206-assistant-stream-pacing"></a>
+### [20261211-090206-assistant-stream-pacing] 修复助手流式回答的打字机效果：按打字节奏匀速显示
+
+- **起因**：用户报告助手的打字机效果失效。当时助手走接口通道（`api.anthropic.com`，`claude-fable-5-2`，流式档位）。
+- **原因**：流式档位下面板把收到的文字原样显示，客户端打字机只用于非流式档位（`typewriterReply` 排除了流式档位）。在本机 Studio 实测，Fable 5.2 约 4 秒吐完一千多个字符，每次采样增加 25 到 44 个字符，短回答几乎一次到齐，看起来就像没有打字机。后端流式链路本身正常。
+- **改动**：
+  - 新增 `web/src/components/assistant/steadyReveal.ts`：`advanceReveal`（令牌桶：首批 24 字直接显示，其后每 30 毫秒放出一批，基础速度每秒 60 字，积压越多放得越快，显示落后控制在约 1 秒内）、`revealedText`（不切断代理对）、`useSteadyReveal`。
+  - `AssistantPanel.tsx`：流式档位且打字机偏好开启、未减弱动效时，进行中的回答按上述节奏显示；流结束时如果还没显示完，已完成的那条消息从原位置继续，不跳到末尾也不从头重放。打字机偏好关闭或减弱动效时行为与原来一致。
+- **决策**：
+  - 参照成熟产品的做法（对流式输出做平滑），不改后端，也不改传输层。
+  - 节奏按定时器的次数推进而不是读时钟，测试里用假定时器即可确定性验证。
+  - 首批直出取 24 字：既有测试 `AssistantRoot.test.ts` 里有一条 18 字的流式增量要求立即显示，取 24 可以不改任何既有测试，同时慢速模型的小增量也不会被压住。
+  - 没有采用「把流式档位也交给收尾后的客户端打字机」：那样要等整段回答结束才开始出字。
+- **验证**：
+  - 新增测试先红后绿：`AssistantPanel.test.ts` 3 条（一次到齐的长增量被节流且流结束后继续、偏好关闭时直出、减弱动效时直出），`steadyReveal.test.ts` 7 条。
+  - 前端全量 171 个文件 2,512 项通过，`tsc --noEmit` 无错误，既有测试文件除新增用例外未改。
+  - 重建 `web/dist` 后在本机 Studio 用同一问题实测：修复前 75 次采样、单次最多增加 44 字；修复后 193 次采样、单次最多 16 字、中位数 5 字，流结束时已显示 791 字，随后 2.5 秒内匀速补完 1,043 字，无回退。
+- **未验证**：桌面窗口里的表现没有单独测；思考阶段（出第一个字之前约 10 秒）的等待不在本次范围。
+- **提交**：Phase 23 自举运行期间不往 `main` 提交，改动暂留工作区，运行结束后与本条一起提交。
+
+<a id="20261211-103532-gate-speedup"></a>
+### [20261211-103532-gate-speedup] 门禁提速：git 调用少起一个进程，并行脚本失败立即复核并可提前结束
+
+- **起因**：用户问门禁为什么不能并行、为什么有失败了还要等全部跑完，随后要求把提速做了。`AGENTS.md` 写全量回归约 4 分钟，Phase 23 运行里实测 2,133 秒和 2,257 秒。
+- **根因**（与最初「重型测试互相争抢」的判断不同）：
+  - 全量门禁运行时整机处理器占用约 17%，磁盘空闲，Windows Defender 实时防护进程占满一个核。
+  - 门禁负载下启动一次 `git` 要 304 毫秒，带 `CREATE_NO_WINDOW` 要 538 毫秒（多起一个 `conhost.exe`）；写一个小文件 0.2 毫秒。瓶颈是进程启动被 Defender 串行扫描。
+  - `test_final_gate_background.py` 41 个测试启动 2,076 个进程，76% 来自产品代码的 `git_ops._run_git` 与 `probe_git`，`rev-parse` 占一半。
+- **改动**：
+  - `src/vibebaton/git_ops.py`：新增 `_process_has_console` 与 `_no_window_options`。进程已有控制台（显示或隐藏）时，`git` 子进程直接共用，不再申请隐藏控制台；没有控制台时照旧传 `CREATE_NO_WINDOW`。三个调用点（`probe_git`、`_run_git_bytes`、`_run_git`）改用它。
+  - `scripts/run_tests_parallel.py`：模块失败后立即重跑一次，通过记为 FLAKY；连续失败两次就不再启动新模块，等在跑的结束后单独再跑一次，仍失败则结束并列出 `NOT RUN`，通过则记为 FLAKY 并继续跑剩下的。新增 `--keep-going`（全部跑完再做单独确认）。汇总行新增 `not_run=`。
+  - `tests/test_win32_no_window.py`：原来断言 `_run_git` 一律带隐藏窗口标志的一条，改成两条（无控制台时带、有控制台时不带），并覆盖三个调用点。这是有意改变行为而改的既有测试。
+  - `tests/test_run_tests_parallel.py`：新增 3 条（确认失败后不再启动后续模块、`--keep-going` 跑完全部、只在单独跑时通过的模块记为 FLAKY 并继续）。
+- **用户侧操作**：用户自己在管理员 PowerShell 里给 `C:\Program Files\Git\mingw64\bin\git.exe` 加了 Defender 进程排除项（撤销用 `Remove-MpPreference -ExclusionProcess` 同一路径）。这是安全设置，我没有代改。
+- **决策**：
+  - 不做「重型模块限流」和「拆分最慢的文件」：瓶颈不在并行度。
+  - 不做测试夹具的模板仓库复用：实测只省约 6% 的进程启动。
+  - 不合并终审合入路径上重复的 `rev-parse`：那段代码对并发安全敏感，另议。
+  - 提前结束设为默认，因为用户明确要求有真失败就早停；需要完整失败清单时用 `--keep-going`。真失败的判定仍以「机器空下来后单独跑也失败」为准，和原来一样不会把负载下的偶发失败报成失败。
+- **验证**：
+  - 单元测试：`tests.test_run_tests_parallel`、`tests.test_win32_no_window`、`tests.test_no_console_window` 共 17 条通过，新增用例先红后绿。
+  - 控制台探测：用脚本分别以继承控制台、`CREATE_NO_WINDOW`、`DETACHED_PROCESS` 启动子进程，前两种 `GetConsoleCP()` 非零且 `git` 不带标志时没有新增 `conhost.exe`，第三种为零。
+  - 单模块对照（同一时刻并行跑新旧两版，排除项之前）：`test_final_gate_background.py` 新版 281 秒，旧版 336 秒，进程启动次数相同（2,076），新版少起 1,561 个 `conhost.exe`。
+  - 排除项效果：14 路并发启动 `git` 时 Defender 占用 15% 到 25%，启动未排除的 `cmd` 或带独立隐藏控制台时 60% 到 118%。
+  - 8 个重型模块并行（新代码加排除项）：181 秒，无 FLAKY。同样这些模块在 Phase 23 门禁里各要 485 到 1,340 秒。
+  - 全量（干净工作树 `8774a43` 加本补丁，挂 `web/node_modules` 联接，`--keep-going`）：212 个模块 2,712 项，548.9 秒，0 失败，3 个 FLAKY 都在立即重跑时通过。Phase 23 门禁的 36 到 38 分钟对应的是 215 个模块 2,796 项、旧代码、无排除项。
+  - 提交前复验：Phase 23 合入后，在新 `main`（`bc6d89c`）加本补丁的干净工作树里重跑全量，215 个模块 2,804 项，761 秒，0 失败，2 个 FLAKY（负载下连败两次，单独跑通过）；前端 173 个文件 2,538 项通过，`tsc --noEmit` 无错误。
+  - 提前结束的实况：第一次在缺 `web/node_modules` 的工作树里跑，`test_web_fullstack.py` 因环境问题连败两次，脚本停止启动新模块，单独确认后在 625 秒结束，列出 124 个 `NOT RUN`。
+- **事故**：09:41 我在主工作区后台跑全量回归，`tests/test_scene_mode_engine.py` 读到本机未提交的 `.baton/baton.toml`，6 个用例失败，测试进程不退出并涨到 83 GB，系统提交内存耗尽，期间其他进程启动失败。10:03 发现并终止。另一个工具 10:01:41 启动的一轮 Phase 23 测试疑似因此卡住。此后全量回归只在干净工作树里跑，并带内存监视。失控的具体代码路径没有查明。
+- **未验证**：
+  - 排除项、少起 `conhost.exe`、立即重跑三者各自对全量时长的贡献没有分别测。
+  - 引擎里真实的门禁要等本补丁合入后才会用到新脚本。
+  - 无控制台的进程（如桌面窗口方式启动的 Studio）里是否仍不闪窗口，只有单元测试和探测脚本的证据，没有肉眼确认。
+- **提交**：Phase 23 自举运行期间不往 `main` 提交，改动暂留工作区，运行结束后与本条一起提交。
+
+<a id="20261210-063300-review-tiers"></a>
+### [20261210-063300-review-tiers] 评审意见分级：只有真实场景问题才触发返工
+
+- **起因**：Phase 21 的 M1 连续三次被里程碑评审驳回，每次都用满 2 轮返工。评审在隔离仓库里做故障注入，每轮都找出新的外部交错场景，问题集合不收敛（经过见 20261210-073000-p21-manual-merge）。两个根因：RFC 没写清「保证到哪一层」；评审没有现实性门槛，极端场景全部算阻断。另外查到，里程碑评审只拿到 RFC 的前 3000 个字符，P21 的「已知限制（本期接受）」在第 276 行，评审很可能根本没看到。
+- **分级规则**（用户 2026-12-10 确认草案）：`blocking_issues` 每项带 `tier`，取值如下。
+  - `blocking`：真实使用中会出错。单个进程按正常顺序就能触发，或违反 RFC 契约或验收标准、有安全问题、既有默认路径回归。只有这一级触发返工。
+  - `known_limitation`：只在外部进程、git 钩子或仓库的其他使用者恰好插进两个步骤之间时才出错。不阻断，记事件并写进战报。RFC 列为已知限制或「只需发现并报告」的交错，一律算这一级；RFC 写明必须保证的交错，照旧算 `blocking`。
+  - `suggestion`：不阻断，并入 `nitpicks`。
+- **改了哪些提示词**：
+  - `prompts/l1_milestone_reviewer.md`：新增第 3 条分级规则；第 4 条改为「没有 `blocking` 级问题就必须 PASS」。
+  - `engine.py` 的 `_run_review`（里程碑评审和任务评审共用）：输出格式里给 blocking_issues 加 `tier`，并附 `_REVIEW_TIER_RULES` 全文。
+  - 里程碑评审的验收标准里另附 RFC 的边界相关小节（`extract_boundary_sections`）全文，最多 6000 字，不再受前 3000 字截断影响。
+  - `brainstorm.py` 生成 RFC 的提示：涉及线程、后台、锁、共享 git 状态或其他进程时，在 Constraints 末尾写 `### Concurrency & Boundaries`，分「Must guarantee」「Detect and report only」两张清单。
+  - `rfc_format.py` 的整理提示：这一小节和约束一起逐字保留。
+- **解析与流程**：
+  - `schemas.py` 的 `ReviewVerdict`：新增 `known_limitations`、`downgraded_from` 两个字段和 `rework_dict()`。没有 `tier` 或 tier 无法识别的问题照旧算阻断，所以旧输出读出来和以前完全一样。也接受顶层的 `known_limitations` 数组（字符串或对象）。
+  - 降级兜底：评审返回 `MINOR_FIX` 或 `MAJOR_REWORK`、列了问题、但没有一条是 `blocking` 时，改为 `PASS` 并记下 `downgraded_from`。没列任何问题的驳回（例如 JSON 格式错时合成的驳回）和 `PLAN_AMENDMENT` 不动。
+  - `engine.py`：有已知限制或发生降级时，记一条 `review_known_limitations` 事件（payload 含 target_id、artifact_key、downgraded_from、items）。任务返工和里程碑返工的反馈改用不含已知限制的版本，避免修复者去追这些问题。
+  - `report.py`：战报新增「已知限制（评审未阻断）」一节，每个评审对象取最新一次评审。
+  - `rfc_checker.py`：`extract_boundary_sections` 按标题提取 concurrency、boundar、known limitation、guarantee、review scope、并发、边界、已知限制、必须保证、评审口径相关的各节，截到下一个同级或更高级标题为止，代码块里的 `#` 行不算标题。RFC 正文提到并发、线程、锁、竞态、交错却没有这类小节时，加一条提示；提示不扣分，也不影响能否过夜运行。
+- **决策**：
+  - 「并发与边界」做成 Constraints 下的可选三级小节，不做第 6 个必填章节。必填会让所有旧 RFC 和大量测试失效。放在 Constraints 下，`rfc_format` 恢复约束原文时会把它一并带回。
+  - 「RFC 已标为已知限制的场景不得阻断」只能靠提示词约束，代码没法做语义匹配。代码层的保证是 tier 字段加降级兜底。
+- **回放验证**：P21 运行 `run-request-94056a…bf346e` 最后一轮评审 `out/milestone_M1_review_r2.json` 已复制为 `tests/fixtures/review_tiers/p21_milestone_M1_review_r2.json`，见 `tests/test_review_tiers.py` 的 `P21ReplayTests`。
+  - 原输出不带 tier，照旧读成 MAJOR_REWORK、3 条阻断（兼容）。
+  - 按新规则分级：第 1 条（post-checkout 钩子把 main 移回、仍报成功）和第 2 条（外部进程在 stash push、list、pop 之间插入条目）属于外部交错，降为已知限制。第 3 条（`gates.py` 回调异常不受 `capture_command_errors` 控制，默认路径把写库错误记成门禁失败）是默认路径回归，仍阻断。结论仍是驳回，但只剩 1 条，返工范围收敛。
+  - stash 那条有个判断点：本机多个会话共用 stash 栈是真实情况。新规则下交给 RFC 作者决定，作者把它列进「必须保证」就照旧算阻断。
+- **与 P22 的关系**：P22 已立项（a7d1b68），本分支已变基到它之上。P22 不改 `prompts/`，但会在 `_run_review` 的 malformed 分支附近加 `_MALFORMED_REVIEW_PREFIX` 和两个参数，和本次加日志的位置相邻，后合入的一方预计要手工解一处小冲突。P22 新增的核心任务审核按「与原有驳回分支相同的文字」组织反馈，合并后应改用 `rework_dict()`。P22 RFC 的「评审口径」「必须保证与只需接受」「已知限制」三节都能被提取到（2284 字）。
+- **验证**：
+  - `tests/test_review_tiers.py` 新增 17 项，覆盖：旧格式兼容、分级路由、降级与不降级的边界、未知 tier 阻断、顶层 known_limitations、往返相等与返工反馈、P21 回放、边界小节提取（含中文标题和 P22 写法）、缺小节提示不扣分、战报一节、`_run_review` 记事件且提示词含分级规则。与 `test_rfc_checker` 合跑 50 项通过。
+  - 全量 `python scripts/run_tests_parallel.py`（变基前那次）：207 个模块，2633 项。`test_conflict_resolver_engine` 首跑失败、重跑通过，记为 FLAKY。`test_web_fullstack` 失败，原因是本工作树没有 `web/node_modules`，vite 找不到；把主仓库的 `node_modules` 用目录联接接进来后，单独重跑 5 项通过。变基到 a7d1b68 并放宽标题匹配后重跑全量：207 个模块 2634 项，0 失败。6 个模块首跑失败、单独重跑通过，记为 FLAKY：cli_usage_billing、conflict_resolver_engine、engine_lineage、engine_notifications、final_gate_background、wave1_engine_git_db。首跑失败都是超时或 `unable to open database file`，这一轮耗时 1085 秒，比上一轮的 583 秒慢近一倍，机器负载高。
+  - 没有在真实运行里实测评审模型是否按 tier 输出；这要等下一次自举运行的里程碑评审产物。
+- **未做**：没有合入 main，没有推送。README 等用户确认后再更新。
+
+<a id="20261211-121023-review-tiers-merged"></a>
+### [20261211-121023-review-tiers-merged] 合入评审意见分级分支，并补上与 Phase 22、Phase 23 的衔接
+
+- **目的**：`docs/UPCOMING_PHASES_PLAN.md` 1.1 第 2 项。分支 `claude/nervous-hawking-d3174a`（`d455392`、`9213ae5`，内容见 `20261210-063300-review-tiers`）基于 Phase 22 合入前的 `a7d1b68`，一直没有合入。Phase 21 到 Phase 23 的自举运行都在里程碑评审上熔断，这个分支针对的就是这个问题。
+- **合并**：
+  - 文本冲突只有 `src/vibebaton/engine.py` 一处：`_run_milestone_gate_and_review` 的 `acceptance_criteria` 里，分支加了 RFC 边界小节，Phase 23 加了交还说明 `handoff_criteria`。两项都保留，边界小节在前。
+  - 衔接改动一：Phase 22 新增的场景复审退回意见（`Reviewer requested ... Address every blocking_issue:`）原来拼的是 `verdict.to_dict()`，会把已知限制也交给执行者去修。改成分支引入的 `verdict.rework_dict()`，与另外三处返工意见一致。
+  - 衔接改动二：`ReviewVerdict.from_dict` 的降级条件加了一项，评审同时给出 `escalate_reason` 时不降级。
+  - 衔接改动三：`web/src/i18n/liveEvents.ts` 给新事件 `review_known_limitations` 加了中英文名称和摘要，否则时间线上显示的是原始事件名。
+- **审查**：合并结果交 Fable 5.2 Medium 做了一轮只读审查，重点看与 Phase 22、Phase 23 新代码的交互和降级规则的安全性。结论是没有阻断项。采纳的意见：
+  - 上面的衔接改动三。
+  - 范围延期（`_scope_deferral_items` 与延期确认）用「`blocking_issues` 非空」作拒绝条件，分级之后已知限制和建议不再挡住延期。判断方向是安全的，补了两条测试钉住这个行为。
+  - `LOG-INDEX.md` 里分支条目的行号和提交栏。
+  - 「带升级理由的驳回不应被降级」的建议，即衔接改动二。
+- **没有采纳、留作已知问题**：
+  - 降级得到的通过如果随后因候选提交变化被改回 `MINOR_FIX`，落库的结论里会同时有 `MINOR_FIX` 和 `downgraded_from`。只影响展示。
+  - 战报的已知限制小节取每个对象最后一条事件；后一轮评审没有已知限制时不写事件，旧一轮的条目仍会出现。
+  - 边界小节只传给里程碑评审，任务复审和场景复审只能按通用规则判断层级。
+  - 引擎级用例没有覆盖场景复审路径上的降级，也没有断言三处真正发给执行者的提示词。
+- **决策**：
+  - 降级规则的风险判断为可接受：层级缺失或写错一律按阻断处理；只有 `MINOR_FIX` 与 `MAJOR_REWORK` 会降级；每次降级都记事件并进战报；任务级评审之后还有里程碑门禁与评审，里程碑之后还有人工终审。
+  - 本项目自己的开发已经不再自举（用户 2026-12-11 决定），这项改动的效果要到外部试点或用户实际使用时才看得到。
+- **验证**：
+  - 合并后在干净工作树里跑全量：216 个模块 2,821 项，704 秒，0 失败，0 个 FLAKY。
+  - 定向：`test_review_tiers`（20 项，其中 3 项是这次新增的）、`test_scene_mode_engine`、`test_rfc_checker`、`test_engine_lean_flow`、`test_handoff_and_retry_model_engine` 通过。
+  - 前端：`liveEvents.test.ts` 67 项通过，`tsc --noEmit` 无错误。衔接改动之后前端全量在提交前重跑一遍，结果见提交。
+- **未验证**：没有用真实模型跑过带层级的评审；评审模型是否会按提示词正确标层级，没有数据。
+
+<a id="20261211-121258-p24-rfc-promoted"></a>
+### [20261211-121258-p24-rfc-promoted] Phase 24 立项：签收页代码变更审阅与逐行批注（十二项取推荐值，不再自举）
+
+- **来源与授权**：`docs/UPCOMING_PHASES_PLAN.md` 第 2 节与 `docs/NEXT_STEPS_ANALYSIS.md` 9.1 第 2 项（用户已确认的候选）。用户 2026-12-11 授权按推荐值持续推进直到说「停止」，并决定 Phase 23 之后不再自举：宿主会话（Fable 5.2 High）定计划、拍板、终审；Fable 5.2 Medium 做代码审查；Opus 5.5 XHigh 做核心实现；Opus 5.5 Medium 做批量工作。
+- **立项动作**：对 `bd4038a` 打标签 `pre-rfc-p24-20261211`；Phase 23 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P23.md` 并登记到 `docs/RFC_HISTORY.md`；`.baton/00_RFC.md` 换成 Phase 24；`AGENTS.md` 的现行规范一行改为 Phase 24，新增「施工方式」一节写明不再自举；`docs/UPCOMING_PHASES_PLAN.md` 1.1 标出已完成的前置事项。
+- **范围概要**（3 个里程碑）：
+  - **M1 后端**：新增 `src/vibebaton/signoff_diff.py` 与只读接口 `GET /api/runs/<built-in function id>/diff`。按 `start_sha` 与 `result_sha` 两个提交取本轮增量；文件按类别与标记（评审点名、经历过返修、核心任务）排出五级优先级；单文件 800 行、合计 6,000 行以内内联，其余按文件加载。
+  - **M2 前端**：新增 `SignoffDiffViewer`，按优先级或按里程碑与任务两种视图；点行号写单行或多行批注，草稿存浏览器本地；`compileLineAnnotations` 把批注编译成确定的 Markdown。
+  - **M3 接线**：审阅器放进签收页现有的 `#signoff-files` 区块；批注经 `stopAndReplan` 存入会话，在 `revisionNote` 末尾原样追加，随修订说明进入子运行。
+- **前置复核**：
+  - 起草前派 Opus 5.5 Medium 做了一次签收页与修订链路的只读调研，纠正了两处错误认识：签收页点「要求修改」不直接调用修订接口，而是先回蓝图页；引擎内部的合入都是 squash，修复轮提交只留在里程碑分支上。
+  - 草稿交 Fable 5.2 Medium 对照代码复核：阻断 5（Git 封装是文本模式会切错行、没有现成的评审产物解析函数、截断文件的按钮死循环、加载失败形态有两种读法、测试环境没有 `localStorage`）、应改 17、小问题 11，逐条裁决后改入第 2 版。
+  - Phase 23 与评审意见分级合入后，点名的符号按 `bd4038a` 重新核对，签收页相关文件未被改动。
+  - `rfc_checker` 自检 100 分、无警告。按新的施工方式，这项检查只作草稿自检。
+- **自行拍板的 12 项决策**（列在 RFC 末尾，待用户复核）：差异只看本轮增量；审阅器放进现有区块不新增落点；评审点名取每一轮的原始产物；里程碑级返修从里程碑分支的修复提交取；任务级返修用事件判断；编译结果用英文标题；只有批注也能提交；批注同时进蓝图页输入和修订说明末尾；只在能发起修订时开放批注；增删行底色用现有的两个令牌；各项体量数值；不做语法高亮和并排视图。
+- **未做**：界面文案的 Gemini 顾问复核放在 M3 定稿时做；README 等用户确认后再改。
+
+<a id="20261211-143306-p24-merged"></a>
+### [20261211-143306-p24-merged] Phase 24 完成：签收页代码变更审阅与逐行批注（宿主直接施工，未自举）
+
+- **目的**：`.baton/00_RFC.md`（Phase 24）。签收页直接看本轮运行的代码差异，按确定性规则排序，点行号写批注，要求修改时批注原样进入修订运行的修订说明。
+- **施工方式**：第一期不自举。宿主会话（Fable 5.2 High）定计划、裁决审查意见、终审；三个里程碑的实现和三轮审查后的修正由 Opus 5.5 XHigh 子代理完成，文案定稿与文档同步由 Opus 5.5 Medium 完成，每个里程碑由 Fable 5.2 Medium 做只读审查。M1 与 M2 在两个工作树里并行，随后合到 `feat/p24-signoff-diff`。
+- **改了什么**：
+  - 后端：新增 `src/vibebaton/signoff_diff.py` 与 `GET /api/runs/{id}/diff`（`web_server.py` 一条路由、一个处理函数）。按 `start_sha` 与 `result_sha` 取两点差异；类别与标记决定五级优先级；单文件 800 行、合计 6,000 行、200 个文件以内内联，其余按 `?file=` 加载；响应带里程碑与任务的对照表。
+  - 前端：新增 `SignoffDiffViewer.tsx`、`SignoffDiffViewer.css`、`signoffAnnotations.ts`；`client.ts` 加类型与 `getRunDiff`；`messages.ts` 在 `guided.signOff.diff` 下加文案。
+  - 接线：`GuidedSignOffPanel.tsx` 在 `#signoff-files` 里渲染审阅器，持有批注钩子；`GuidedWorkbench.tsx` 把 `line_annotations` 存进会话的 `guided_revision`，并在 `revisionNote` 末尾原样追加。
+  - 文档：`docs/guided2/session_contract.md` 新增「Sign-off diff」小节；RFC 随审查意见同步修订。
+  - 测试：新增 `tests/test_signoff_diff.py`、`tests/test_signoff_diff_api.py`、`tests/test_signoff_annotations_revision.py`、`SignoffDiffViewer.test.ts`、`signoffAnnotations.test.ts`，以及 `GuidedSignOffPanel.test.ts`、`GuidedWorkbench.test.ts` 里的新增用例；前后端共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具。既有用例没有改动。
+- **审查发现并修掉的问题**（都有实验或测试复现）：
+  - M1：读取运行会顺带清理已死进程的执行锁，改用只读读取；路径含方括号时被 Git 当成通配模式，命令加 `--literal-pathspecs`；类型变更的补丁有两节，原来只留一节；用户开了 `diff.suppressBlankEmpty` 时行号错位；里程碑日志靠十六进制形状识别提交，改用明确的分隔格式；评审路径改为按已知的工作树前缀去除。
+  - M2：不能批注时已打开的输入框会丢字；清草稿依赖副作用，组件卸载后会残留；提交期间批注清单变空；每敲一个字整个审阅器重渲染；任务归属里程碑靠编号前缀推断，改为接口给对照表。
+  - M3：批注原话里的标题、列表、命令块，以及以 `test-`、`验收-` 开头的路径，会被子运行 RFC 的验收条目与验收命令提取函数当真。原话与引用都放进围栏，标题加 `Note on` 前缀。
+  - 终审：最终全量回归发现一次修正往 `.gitattributes` 加了一行，而 `tests/test_studio_locations.py` 把它钉死为一行。已还原，改为前端读夹具时统一换行。
+- **决策**：RFC 末尾列了 15 项自行拍板的决策，待用户复核。施工中新增的三项是：接口带里程碑与任务的对照表；批注进围栏、标题加前缀；文案经 Gemini 顾问复核后 12 条文案建议全部采纳，交互建议采纳一条（提示批准合入不带批注）、两条已满足、两条不采纳。
+- **已知问题**（写进 RFC 的「只需接受」）：
+  - 提交修订在停止请求发出之前失败时，页面回到签收页但不显示失败原因（本期之前就有）。
+  - 本地存储不可用时，提交失败一次批注会丢。
+  - 批注路径含 `concurrency` 这类字样时，这条批注会被当成边界小节多送给里程碑评审。
+- **验证**：
+  - Python 全量（`feat/p24-signoff-diff` 的 `196445a`，干净工作树）：219 个模块 2,870 项，775 秒，0 失败，2 个模块在负载下首次失败、重跑通过（`test_conflict_resolver_engine`、`test_engine_lineage`，与本期改动无关，此前各轮也出现）。
+  - 前端：175 个文件 2,640 项通过，`tsc --noEmit` 无错误，`npm run build -- --configLoader runner` 成功。
+  - 浏览器走查：用测试夹具起一个进程内的 Studio（本分支代码，守护进程用替身），在临时仓库里造一次待终审的谱系运行。确认：差异显示、原因徽标、按优先级与按任务两种视图、大文件按需加载（1,046 行）、单行与多行批注、刷新后草稿保留、中英文与深浅主题；只带批注提交修订后，会话里的 `guided_revision` 含 `line_annotations`，`guided_input` 以批注块结尾，运行变为已接替，本地草稿被清除。加载 1,047 行后输入一个字符的同步处理耗时中位数 0.4 毫秒。
+  - 走查中发现并修掉一处：有批注时总体意见可以不填，输入框的占位文字仍写着必填。
+- **未验证**：
+  - 没有用真实模型走完「回蓝图改写、重新发车、子运行读到批注」这最后一段，这一段由后端测试和工作台测试覆盖。
+  - 批注的编辑与删除、从批注清单定位到代码行，只有单元测试，没有在浏览器里点过。
+  - 没有在真实的大型运行上看过差异（本仓库已完成的谱系运行都有 `start_sha`，可以在重启后的 Studio 里打开查看）。
+- **提交**：`feat/p24-signoff-diff` 上的各个提交（含本条），快进合入 `main`。
+
+<a id="20261211-192111-scene-test-hermetic"></a>
+### [20261211-192111-scene-test-hermetic] 查明并修掉全量回归占满内存的原因：一条测试读了本机配置
+
+- **目的**：2026-12-11 上午在主工作区跑全量回归时，`tests/test_scene_mode_engine.py` 的进程 20 分钟涨到 83 GB，把系统内存耗尽（见 `20261211-103532-gate-speedup`）。当时只知道与本机的 `.baton/baton.toml` 有关，没查到是哪段代码。
+- **根因**（带 1.5 GB 内存上限重现，12 秒触顶，导出调用栈定位）：
+  - `configure_codex_cli` 从检出目录自己的 `.baton/baton.toml` 读 Codex 命令模板。已提交的版本没有 `{speed}` 占位符，三条用例靠这一点触发「带速度档的模型配不上模板」的报错。
+  - 主工作区的本机配置给命令加了 `service_tier="{speed}"`，报错不再发生。`test_lineup_reviewer_template_error_still_propagates_without_core_recovery` 于是把一个没有设定行为的进程替身交给真实的 `run_provider_cli`。
+  - `cli_runner.py` 的 `_drain` 循环读输出直到读到空。替身的 `read()` 永远返回一个非空的替身对象，而且不让出事件循环，超时检查轮不到执行；替身每被调用一次就记一条调用记录，内存因此无限增长。
+  - 产品代码没有这个问题：真实进程的输出流在结束时返回空字节。
+- **改了什么**：
+  - `tests/test_scene_mode_engine.py`：命令模板写成测试里的常量 `CODEX_COMMAND_WITHOUT_SPEED`，不再读检出目录的配置，去掉不再使用的 `tomllib` 导入；出事的那条用例给进程创建的替身加了 `side_effect`，万一被调用会立即报错而不是空转。断言没有改。
+  - `AGENTS.md`：全量回归只在干净工作树里跑的理由改写（仍然保留这条约定，因为主工作区有未提交的改动）。
+  - `docs/UPCOMING_PHASES_PLAN.md`：Phase 24 标为已完成；门禁提速标为已提交；决策 2 记下 Phase 25 直接立项的依据。
+- **放弃的做法**：在 `_drain` 里加读取次数上限。真实的流不会出现这种情况，为测试替身改产品代码不值得。
+- **验证**：在带本机配置的主工作区里，用带内存上限的包装脚本跑整个模块，43 项通过，用时 116 秒，没有触顶；改之前同样的命令 12 秒涨到 1.5 GB。`tests/test_panel.py`（另一处读检出目录配置的测试，只做解析）26 项通过。
+- **顺带完成的 Phase 24 收尾**：本机 Studio（7860 端口）已重启并加载评审意见分级与 Phase 24 的代码；用 Phase 23 的真实运行（`…822ee3`）调 `GET /api/runs/{id}/diff`，返回 23 个文件、新增 4,402 行，四个优先级都有文件，用时 2.3 秒。工作树 `D:\Projects\VibeBaton-p24` 和分支 `feat/p24-signoff-diff`、`feat/p24-signoff-diff-web` 已删除。
+
+<a id="20261211-194308-p25-rfc-promoted"></a>
+### [20261211-194308-p25-rfc-promoted] Phase 25 立项：未运行节点单点改模型与规划后暂停
+
+- **目的**：按 `docs/UPCOMING_PHASES_PLAN.md` 第 3 节立项 Phase 25。Phase 24 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P24.md`，`.baton/00_RFC.md` 换成 Phase 25。回退标签 `pre-rfc-p25-20261211` 打在立项前的 `main`。
+- **起草过程**：Opus 5.5 Medium 做只读代码调研，宿主（Fable 5.2 High）据此起草，Fable 5.2 Medium 对照代码复核一轮（阻断 2、应改 13、小问题 7），逐条裁决后全部改入。`rfc_checker` 的结果见本条「验证」。
+- **与计划稿不同的三处**（理由都来自代码事实）：
+  - 规划后暂停做成发车选项 `pause_after_plan`，不加进审批门禁清单。加进清单会让「逐步确认」预设和旧的交互模式自动带上它，已保存的四门禁策略会被识别成「自定义」，它还会获得「同类自动放行」。
+  - 里程碑在结束前都能改，不限于 `PENDING`。里程碑在第一个任务开跑前就是 `RUNNING`，照搬任务的规则等于几乎不能改；改成下一次评审或修复起生效后，评审反复退回时可以直接换评审模型。
+  - 逐任务评审只能换模型，不提供「关闭评审」；里程碑评审模型只有一个（双审仍暂缓）。
+- **复核改掉的要点**：前端 `DecisionKind` 加新类型会撞上被钉死的文案键集合，改为收窄类型并走专门文案；发车请求是 `GuidedBrainstormStep.tsx` 组装的，不是发车栏；强度或速度填不进命令模板的写法会让运行在派发时直接失败，必须在写入时拒绝；手动指定与自动升档、`retry_model` 的相互作用写明；修订继承不能照搬 `lean_flow`（那条路只在有 `lineup` 时读得到）；只校验改动过的项；前端的可改性还要看实时快照里的节点状态。
+- **决策**：RFC 末尾列了 15 项自行拍板的决策，待用户复核。计划稿 1.3 第 2 条原定立项前再向用户确认主题；轮到它时用户正要求按计划继续自动推进，据此直接立项，用户可随时叫停。
+- **施工安排**：M1（事件覆盖与引擎读取）、M2（写入接口与规划后暂停）都改 `engine.py`，按顺序交 Opus 5.5 XHigh；M3（画布编辑器、发车开关、决策卡）按 RFC 的接口形状并行施工；每个里程碑由 Fable 5.2 Medium 审查，宿主裁决并终审。
+- **验证**：`rfc_checker.check_rfc_readiness` 得 100 分，无缺失章节、无警告；提取出的验收命令是全量门禁的四条。实现尚未开始。
+
+<a id="20261211-194445-audit-fixes"></a>
+### [20261211-194445-audit-fixes] 核查后专项修复
+
+- 2026-12-11 19:44 PST 起。用户授权在 15 分钟内修复本次审计问题。以 `4b2c30b` 为基线，在独立工作树的 `codex/audit-fixes-1211` 上施工。隔离主区未提交动效和桌面工作，Phase 25 的两个工作树由原会话继续维护。
+- Git 与签收（B01、B02、B09、B11）。恢复 stash 时保留索引，失败保留恢复材料。解决冲突后用暂存树重建门禁目录。签收显示未恢复的 stash 及失败原因，后台审批恢复前核对检出位置。撤回时刷新差异并拒绝旧提交的单文件响应。签收差异改为受大小限制的分批读取。
+- 运行与费用（B04、B05、B06、B08、B10）。在冷却、排队后和调用前复核暂停和停止，费用用十进制判断硬上限，解析毫秒，缺失 HTTP 用量标为未知。恢复核对任务、里程碑和依赖，结构发生变化时提示还原或重规划。
+- 会话与证据（B03、B07、B12、B13）。按实际 UTF-8 字节限制会话文件，防止超限覆盖。区分基础命令和带冒号的脚本。实时快照复用已读事件，闲置时检查数据库版本。前端单独刷新选中的较早活跃运行。诊断按最近一次相同角色、任务、里程碑的调用配对。
+- 工程维护（B14、B15）。测试脚本遇到空套件返回非零。wheel 内含默认配置、预设和提示词。工作流实验室按需加载，三组 React 测试等待状态更新完成。尝试同时延迟加载设置页时有 10 项交互测试失败，已恢复设置页同步加载。
+- 回归。Python 分批定向运行，按模块去重并计入补充用例，共 32 个模块 764 项最终通过。运行恢复模块并发时等待超时，重跑通过。HTTP 派发测试首次暴露保存提示词过程中暂停仍可能发起调用，调整顺序后整个模块两次复查通过。Git 2.55 在只暂存 A、工作区还原至 HEAD 时会写入 stash 后报空补丁，已限定处理该错误且核对工作树和新 stash，新增回归通过。Windows 仅对带空 Git 配置值的测试子进程隔离继承配置，测试入口 9 项通过。
+- 前端 175 文件 2,650 项通过，类型检查及生产构建通过，无 React act 警告。主 JS 从 1,909.47 kB 到 1,834.50 kB，仍有 Vite 体积警告。独立副本叠加主区代码改动和动效净增量补丁 W01 后，2,654 项、类型及构建也通过。W01 依赖另一会话尚未提交的三档偏好实现，补丁单独交付。未覆盖主区的文件。
+- 离线复查。临时仓库 201 个小文件，签收差异 Git 调用 204 次降到 6 次，新旧响应完全一致，独立重测用时 0.271 秒。模拟暂停后新请求 0 次，1 美元额度在第 10 次 0.1 美元后停下。wheel 在源码外安装，读取 8 项预设并成功初始化。撤回后组件的提交标识与接口一致，重载不丢待恢复的 stash。
+- 状态为已自测，待用户验收。15 分钟内未重跑全部 Python 测试。上轮浏览器访问受管理策略阻断，本轮验证到 React 挂载和本地 HTTP，未启动真实模型或重启 Studio。工作树保留未提交差异，未合入或推送。回退可对基线 `4b2c30b` 的净增量补丁做反向检查。合入时与 Phase 25 的引擎、页面修改一起再验收。
+
+<a id="20261211-201449-audit-integration"></a>
+### [20261211-201449-audit-integration] 审计修复提交、全量复验与主分支合入
+
+- 用户授权提交与合入本次修复，要求全量通过后再推送，保护 Phase 25。以 `4b2c30b` 为起点，逐字节核对上轮补丁与暂存差异后提交 `0a42b16`，仅含 B01–B15 和对应优化。W01 依赖其他会话未提交的三档动效功能，继续单独保存。未改动 Phase 25 的工作树。
+- 首次 Python 并发回归中，实时推送测试连续两次在 Windows 清理时遇到 WinError 32。新增测试在发送快照时测出仍有 1 个已打开的数据库连接。已停止该轮调度，结果不计入最终通过数。
+- 修正 `src/vibebaton/web_server.py`。空闲时用短连接检查最后一条事件、任务、里程碑和配额，返回首帧前和等待时释放数据库文件。新增 `tests/test_web_server.py` 回归。修后 4 项实时推送测试通过。前端 175 个文件 2,650 项、类型检查和构建通过，工作流实验室独立加载，主包仍有体积告警。
+- 状态为正在复验。回退参考为修复前提交 `4b2c30b`。待核对 Python 全量、Phase 25 试合并、主工作区变更保留及远端状态。
+- 20:31 PST 补充。用户确认 W01 保留独立补丁，等三档动效功能合入后再发布。独立副本试合并 `924e446`、Phase 25 后端 `e449ea5` 和前端 `356a372`（前端差异与采样时一致），前端 2,689 项、类型检查和构建通过。后端节点改模模块有 14 项失败，共用的人工接手测试也能复现。测试先登记两个独立任务，再在文件里补依赖，导致新保护按预期拒绝不一致的计划。已停止过期版本的测试调度。
+- `tests/test_handoff_and_retry_model_engine.py` 现在先设置依赖再登记任务。死锁用例将故意构造的环同时写入登记记录，不改生产逻辑和原有断言。死锁、重试和计划变化保护等 10 项定向通过。待重新验证全部模块。
+- 已使用内置浏览器在临时 Git 和 SQLite 项目中走查，以测试替身代替真实模型与守护进程。撤回修订后文件数从 1 变为 0，页面立即切换到恢复后的提交。审批合入后刷新仍可恢复，实测还原后暂存区为 A、工作区为 B，再刷新无重复入口。工作流实验室和设置均可正常打开。
+- 20:56 PST，`685a616` 完成修正并快进合入 `main`。在干净的修复工作树运行 `python scripts/run_tests_parallel.py --keep-going -j 8`，219 个模块全部运行，共 2,896 项，跳过 11 项，0 个模块失败，耗时 1,294.380 秒。测试进程使用同一套 Git for Windows 2.55.0 自带的 mingw64/bin 入口，未改机器设置。首次波动的 `test_wave1_engine_git_db`、`test_engine_lineage`、`test_guided_lineage_api`、`test_gates` 自动复试通过，另以 `-j 1 --no-retry` 复跑 72 项，0 失败。前端最终提交 175 文件 2,650 项、类型检查、生产构建全部通过，Vite 仍提示主包较大。
+- Phase 25 试合并副本同步上述共用测试数据修正后，改模型引擎、改模型接口、规划确认和调度 4 模块共 58 项通过，0 重试。此次未合入或修改两个 Phase 25 分支。主区 15 份已跟踪改动、5 份未跟踪文件已分类备份并比对，交叠的 `src/vibebaton/cli.py` 双向还原校验通过。W01 独立补丁仍能应用。已自测，待用户验收。未重启用户 Studio，未调用真实付费模型。交付时仅推送已验代码和本条日志，远端 SHA 以推送后核验为准。
+
+<a id="20261211-215413-p25-merged"></a>
+### [20261211-215413-p25-merged] Phase 25 完成：未运行节点单点改模型与规划后暂停
+
+- **目的**：`.baton/00_RFC.md`（Phase 25）。任务开跑前可单独指定执行模型和逐任务评审模型；里程碑结束前可单独指定评审模型和修复模型；发车时可选「规划完成后暂停」，规划器出图后先停下，调好节点、确认后才开跑。
+- **施工方式**：不自举。宿主（Fable 5.2 High）起草 RFC、裁决审查意见、通读全部后端改动并终审。后端 M1、M2 与前端 M3 各由一个 Opus 5.5 XHigh 子代理实现，在两个工作树里并行；文案落地由 Opus 5.5 Medium 完成；RFC 草稿、前端、后端各由 Fable 5.2 Medium 做一轮只读审查。
+- **改了什么**：
+  - 事件与读取：`diagnosis.py` 新增 `NodeModels`、`node_models`，从只追加的 `node_model_updated` 事件算出节点当前的指定。`engine.py` 四处读取：任务执行（排在 `retry_model` 之下、其余各级之上，对每次尝试生效，并关闭自动升档）、两条逐任务评审路径（只换模型，不新增评审）、里程碑评审（每次评审前重读事件）、里程碑修复（`milestone_retry_model` 优先）。
+  - 写入：`db.py` 的 `record_node_models` 在一个 `BEGIN IMMEDIATE` 事务里检查状态并追加事件。任务只在 `PENDING` 时能改；里程碑在 `PASSED`、`FAILED`、`SKIPPED` 之前都能改。
+  - 接口：`GET`、`PUT /api/runs/{id}/node-models`。`PUT` 只校验改动过的项，只接受可选项清单里的模型，并校验强度与速度能填进命令模板；执行与修复不接受 `http` 提供方。
+  - 规划后暂停：发车请求的 `pause_after_plan` 存进 `guided_launch_selection`，修订运行沿用；`db.py` 的 `wait_for_plan_signoff` 每次运行最多打开一次 `plan_signoff` 决策。它不在审批门禁清单里，`ALLOWED_APPROVAL_GATES` 和预设没有变。
+  - 前端：新增 `NodeModelEditor`；画布抽屉里的任务面板和里程碑面板带编辑器，有指定的节点卡片显示「自选模型」小标；发车页新增「规划完成后暂停」开关；`plan_signoff` 决策卡有专门的标题、提示语和按钮；停在这个决策期间，选中的节点占据抽屉，任务面板的返回按钮显示「返回规划确认」；时间线新增「模型已调整」。
+  - 文档：`docs/guided2/session_contract.md` 新增「Node models」小节；RFC 随审查结论和定稿文案同步。
+  - 测试：新增 `tests/test_node_models_engine.py`、`tests/test_node_models_api.py`、`tests/test_plan_signoff.py`、`NodeModelEditor.test.ts`，以及各前端测试文件里的新增用例。既有 Python 测试文件没有改；前端既有断言只改了引用被改掉文案的那几条。
+- **与另一条线的衔接**：施工期间另一个工具把审计修复 B01–B15 合进了 `main`（`0a42b16` 到 `cc6033b`）。联调分支 `feat/p25-integration` 从 `cc6033b` 开出，合入两个 Phase 25 分支时四个重叠文件都是自动合并，没有冲突。
+- **审查发现并修掉的问题**：
+  - RFC 草稿（阻断 2、应改 13、小问题 7，全部改入）：前端 `DecisionKind` 加新类型会撞上被钉死的文案键集合；发车请求是 `GuidedBrainstormStep.tsx` 组装的；填不进命令模板的强度或速度会让运行在派发时直接失败，必须在写入时拒绝；手动指定与自动升档、`retry_model` 的相互作用；修订继承不能照搬 `lean_flow`。
+  - 前端（阻断 1、应改 2、小问题 3）：停在 `plan_signoff` 时决策卡一直占着抽屉，点节点打不开编辑器，原测试只走元素树所以没发现；保存的值变回旧值时被放弃的草稿会复活；晚到的保存结果会覆盖另一次运行的数据；选项消失后草稿仍会被提交。
+  - 后端（无阻断，应改 1、小问题 5）：审查者用 14 个变异逐条验证测试，12 个被抓住，1 个漏网（「不能等待」时提前返回，已补断言），1 个让测试空转不结束（去掉自动升档的防护，已给测试替身加调用上限，现在 18 秒内报错）；前后带空白的模型写法改为拒绝；补了场景评审路径「不新增评审」的用例。
+- **文案**：Gemini 4 Neon High 复核后采纳 16 条，包括画布小标由「手动」改为「自选模型」、拒绝按钮由「先不开始」改为「先暂停」。决策卡提示语里「暂停后恢复会直接开跑」那半句没有按建议删掉，因为抽屉里的决策卡不显示按钮说明。交互建议采纳一条（返回按钮改名），不采纳三条（显示默认模型、离开时确认未保存改动、画布顶部提示条）。
+- **顺带修掉 `main` 上的一处问题**（`scripts/run_tests_parallel.py`）：审计修复新增的测试 `test_inherited_empty_git_config_does_not_break_later_git_commands` 在本机 Python 3.13.2 上必然失败，在 `main`（`cc6033b`）上同样失败。原因是这个版本的 Python 在设置空环境变量时就把它删掉了，脚本只检查「值为空」，没检查「值已丢失」。防护改为两种情况都覆盖；没有 `GIT_CONFIG_COUNT` 时行为不变。
+- **决策**：RFC 末尾列了 17 项自行拍板的决策，待用户复核。与计划稿不同的三处是：规划后暂停做成发车选项而不是审批门禁；里程碑结束前都能改；逐任务评审只能换模型、不能关闭。
+- **验证**：
+  - Python 全量（联调分支 `ee53547`，干净工作树）：222 个模块 2,939 项，757 秒。1 个模块失败，就是上面那条 `main` 上的测试；2 个模块在负载下首次失败、重跑通过（`test_conflict_resolver_engine`、`test_final_gate_background_busy`）。修掉之后用并行脚本重跑 `test_run_tests_parallel` 等 3 个模块，26 项通过。修掉之后没有再跑一遍全量：改动只在设置了 `GIT_CONFIG_COUNT` 时才走到。
+  - 前端：176 个文件 2,691 项通过，`tsc --noEmit` 无错误，`npm run build -- --configLoader runner` 成功。
+  - 浏览器走查（联调分支代码，进程内 Studio，守护进程用替身，临时仓库，一次停在 `plan_signoff` 的运行）：决策卡的标题、提示语和按钮；点任务和里程碑打开带编辑器的面板；选模型后强度取默认值；应用后小标和时间线出现；执行与修复的下拉没有 `http` 提供方的模型，评审的有；刷新后指定还在；恢复默认后小标消失；中文与浅色主题；批准后运行继续、抽屉回到运行总览、任务仍带着选好的模型；发车页的开关出现在审批策略下方且默认关闭。
+- **未验证**：
+  - 没有用真实模型跑过带手动指定的任务；引擎的读取由脚本化替身的引擎测试覆盖。
+  - 没有从发车页带着开关实际发一次车（走查用的运行是通过接口造的）；发车页开关只看了中文浅色。
+  - 保存失败的各种提示只有单元测试。
+- **已知问题**（写进 RFC 的「只需接受」）：
+  - 界面不显示「不指定时会用哪个模型」；离开抽屉或切换节点时不提示未保存的改动。
+  - 中文界面下，决策卡里服务端生成的那句提示仍是英文；所有决策类型都是这样。
+  - `tests/test_node_models_engine.py` 一个模块要跑两分钟左右，慢在每条用例起约 150 次 git 进程。
+- **提交**：`feat/p25-integration` 上的各个提交（含本条），快进合入 `main`。
+
+<a id="20261211-222409-p26-rfc-promoted"></a>
+### [20261211-222409-p26-rfc-promoted] Phase 26 立项：运行中模型调用的实时输出与阻塞计数
+
+- **目的**：按 `docs/UPCOMING_PHASES_PLAN.md` 第 4 节立项 Phase 26。Phase 25 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P25.md`，`.baton/00_RFC.md` 换成 Phase 26。回退标签 `pre-rfc-p26-20261211` 打在立项前的 `main`（`b5eba2c`）。
+- **起草过程**：Opus 5.5 Medium 做只读代码调研；宿主用最便宜的模型在本机各跑一次极短的提示，抓到 Claude Code 2.1.317 与 agy 1.5.29 流式输出的真实事件，据此写整理规则，并裁剪成不含本机信息的测试夹具；Fable 5.2 Medium 对照代码复核一轮（阻断 6、应改 10、小问题 7），逐条裁决后全部改入。
+- **与计划稿不同的三处**：
+  - 不改默认命令模板。复核发现把 Claude 和 AGY 改成流式会带出三个运行器问题：失败的 Claude 调用被限流正则误判（流里每次都有 `rate_limit_event`）；stdout 的 16 MiB 累积上限保留的是开头，会丢掉结尾的结果；失败说明取 stdout 开头，会变成初始化事件。三件事记进计划文件 1.1 第 7 条，处理完再改默认值。
+  - 去掉「里程碑门禁日志看不到」。调研说里程碑的全量门禁是合并阶段跑的、抽屉对不上；复核查明它的事件本来就带里程碑编号，抽屉已经能显示。看不到的只有冲突解决之后重跑的门禁。
+  - 可读整理放在读取时做，落盘只写原始字节；不脱敏（与现有产物接口一致）。
+- **实测确认**：Claude 的 `--output-format stream-json` 在 `--print` 下必须带 `--verbose`，否则报错退出；AGY 带 `-p` 参数时可以直接用 `stream-json`；两份真实输出经现有的 `parse_cli_output_and_usage` 解析出的文字和用量都正确。
+- **顺带发现，待用户确认**：从命令行直接执行 `codex exec --json` 时三个模型名都被拒绝（`model_not_in_accessible_catalog`）。原因未查明，没有继续重试。Codex 的整理规则因此没有真实样例，按文档和现有测试里的形状写。记进计划文件 1.1 第 8 条。
+- **决策**：RFC 末尾列了 11 项自行拍板的决策，待用户复核。
+- **施工安排**：M1（旁路落盘、整理、接口、阻塞计数）与 M2（实时输出组件、接入、阻塞计数显示）各由一个 Opus 5.5 XHigh 子代理在独立工作树里并行实现；各由 Fable 5.2 Medium 审查；宿主裁决并终审。
+- **验证**：`rfc_checker.check_rfc_readiness` 得 100 分，无缺失章节、无警告；提取出的验收命令是全量门禁的四条。实现尚未开始。
+
+<a id="20261211-232051-p26-cloud-takeover"></a>
+### [20261211-232051-p26-cloud-takeover] Phase 26 云端接手：后端 M1 与前端 M2 实现完，两处待用户决定，未合入
+
+- **目的**：本机宿主会话派出的后端、前端两个实现代理开工约 7 分钟后撞上 5 小时用量上限，都没有提交。用户要求云端会话接手。云端从 GitHub 上的立项提交 `90bc079` 按 `.baton/00_RFC.md` 重新实现，没有用到本机工作树里的半成品。
+- **施工方式**：云端宿主会话读规范和原会话的两份代理说明，派后端、前端两个子代理在两个工作树里并行实现；宿主合并、跑全量、写交接。分支名加 `-cloud` 后缀，避免与本机的 `feat/p26-live-output`、`feat/p26-live-output-web` 撞名。
+- **改了什么**：
+  - 后端（`feat/p26-live-output-cloud`，`9d64b58`、`2f77be2`、`9133784`）：`cli_runner` 的 `live_file` 旁路落盘；新模块 `live_output.py`（`render_line`、`read_chunk`）；`GET /api/runs/{id}/live-output`；新模块 `blocking.py`；收件箱项的 `blocked`；`session_contract.md` 的「Live output」小节；三个新测试模块。
+  - 前端（`feat/p26-live-output-web-cloud`，`38e08b8`、`031cf2f`、`28c0e82`、`766d11b`）：`getRunLiveOutput` 与类型；`LiveCallOutput` 组件；任务与里程碑抽屉、底坞终端页签接入；阻塞计数的一句话与三处显示；中英文文案。
+  - 联调（`feat/p26-integration-cloud`）：两个分支合并，无冲突（改动路径不重叠）；交接文件 `docs/P26_CLOUD_HANDOFF.md`。
+- **决策**：
+  - **两处实现没有提交，以未应用的补丁形式放在 `docs/p26_cloud_handoff/`**。原因：引擎接线要给 `test_http_provider_engine.py` 一条断言完整调用参数的既有测试加 `live_file`；快照的 `decision_blocking` 要给四处断言快照完整键集合的既有测试加一个键。RFC「必须保证」第 10 条规定这种情况先停下来说明，所以等用户决定。代价是在此之前真实运行不会写出实时文件，决策卡不显示阻塞计数。
+  - **不编造真实样例**。`tests/fixtures/live_output/` 的两份夹具只在本机（未跟踪）。依赖它们的两条用例在文件不在时跳过；Claude 与 AGY 的规则另用按 RFC 文字构造的事件覆盖，用例名写明是构造的。
+  - **不改默认命令模板、不动 README**，与 RFC 和用户的约定一致。
+- **验证**（云端 Linux，Python 3.13，Node 22；没有在 Windows 上跑）：
+  - Python 全量，联调分支：225 个模块 3,018 项，107 秒，4 个模块失败。同一台机器上 `main`（`90bc079`）的基线：222 个模块 2,947 项，失败的是同样 4 个模块（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`），依赖 Windows 或已构建的前端。没有新增失败，没有 FLAKY。
+  - RFC 点名的九个模块（后端分支）：254 项通过，跳过 6 项，其中 2 项是缺真实夹具。
+  - 两个补丁都应用后的后端树：225 个模块 3,027 项，失败的仍是同样 4 个模块。
+  - 前端（前端分支）：基线 176 个文件 2,691 项；现在 178 个文件 2,773 项全部通过；`tsc --noEmit` 无错误；`npm run build -- --configLoader runner` 成功。
+- **未验证 / 没做**：Windows 上的行为；真实 Claude、AGY 输出的整理；浏览器走查（验收第 8 条，云端没有浏览器）；两边的代码审查；文案的顾问复核。
+- **与 RFC 不同之处**：见 `docs/P26_CLOUD_HANDOFF.md` 的同名小节（后端 5 条、前端 6 条，都是 RFC 没说到的边界情况）。
+- **注意**：本机会话在用量上限重置后如果继续在本机工作树施工，会与云端这份重复。先定用哪一份。
+- **提交**：三个 `-cloud` 分支都已推到 GitHub，没有合进 `main`，等用户复核。
+
+<a id="20261211-233500-p26-cloud-wiring"></a>
+### [20261211-233500-p26-cloud-wiring] Phase 26：引擎接线与快照 `decision_blocking` 提交，改了五处既有断言
+
+- **目的**：上一条里以补丁形式搁置的两处实现，用户 2026-12-11 23:24 同意后提交到 `feat/p26-integration-cloud`。此前真实运行不会写出实时文件，决策卡不显示阻塞计数。
+- **改了什么**：
+  - `engine._dispatch_provider`：记 `role_invoked` 之前删除 `<run_dir>/live/<artifact_key>.log`；CLI 提供方的调用传 `live_file`，HTTP 不传；`role_completed` 之后状态为成功时删文件，其他状态保留。
+  - `web_server._run_snapshot`：新增顶层 `decision_blocking`，键是每个打开的决策的 `decision_id`；`open_decisions` 各项没有动。没有运行（`run` 为 `null`）的快照不带这个字段。
+  - `session_contract.md` 的「Live output」小节补上文件生命周期和 `decision_blocking`。
+  - 新测试：`tests/test_live_output.py` 的 `LiveEngineWiringTests` 7 条，`tests/test_blocking.py` 的快照 2 条。
+- **改动的既有断言（本期仅此五处）**：
+  - `tests/test_http_provider_engine.py` 的 `test_cli_dispatch_preserves_runner_arguments_and_audit_payload` 加 `live_file=…`。原因：它断言传给 `run_provider_cli` 的完整参数，RFC 要求多传这一个。
+  - `tests/test_web_server.py` 两处、`tests/test_limits_api.py` 一处、`tests/test_human_interventions_display.py` 一处的快照键集合各加 `"decision_blocking"`。原因：它们断言快照的完整键集合。试过「只在有打开的决策时才带这个字段」，`test_limits_api.py` 里有一条带着打开的决策，仍然不过，所以没有绕开的办法。
+- **决策**：RFC「必须保证」第 10 条要求这类改动先问，所以先搁置、问过用户再提交。两个补丁文件已从分支里删掉。
+- **验证**（云端 Linux）：联调分支 Python 全量 225 个模块 3,027 项，105 秒；失败的 4 个模块与 `main` 基线相同（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`），没有新增，没有 FLAKY。前端没有改动，结果同上一条。
+- **未验证**：同上一条（Windows、真实样例、浏览器走查、代码审查、文案复核）。
+- **提交**：`feat/p26-integration-cloud`，已推送，未合进 `main`。
+
+<a id="20261211-233200-p26-cloud-merged"></a>
+### [20261211-233200-p26-cloud-merged] Phase 26 云端实现合入 main（用户决定；Windows、真实样例、走查未做）
+
+- **目的**：用户 2026-12-11 23:29 看过云端的测试结果后回复「合并」。`feat/p26-integration-cloud` 快进合入 `main`。合入前确认过远端 `main` 仍是立项提交 `90bc079`，没有别的新提交。
+- **决策**：云端宿主建议过先不合（没在 Windows 上跑过，Claude 与 AGY 的整理规则没见过真实输出），用户选择合并。因此本条如实记录：**合入时下列各项都没有做**，不能把合入当成它们已经通过。
+- **合入时没做的**：
+  - Windows 上的全量门禁和前端三条命令。
+  - 两份真实样例夹具（只在本机 `D:\Projects\VibeBaton-p26\tests\fixtures\live_output\`）没有进仓库，`RealSampleTests` 两条用例跳过。
+  - 浏览器走查（RFC 验收第 8 条）、两边的代码审查、文案的顾问复核。
+  - README 没动。
+- **验证**：合入的内容与 `20261211-233500-p26-cloud-wiring` 验证过的树相比，只多了本条、索引和交接文件的文字改动。那一次的结果：Python 全量 225 个模块 3,027 项，失败的 4 个模块与 `main` 基线相同；前端 178 个文件 2,773 项通过，类型检查和构建通过。
+- **回退**：出问题时回到立项提交 `90bc079`（`git revert` 合入的各提交，或按需检出）。回退标签 `pre-rfc-p26-20261211` 指向立项之前。
+- **接下来**：见 `docs/P26_CLOUD_HANDOFF.md` 的「下一步」和文末的提示词。本机宿主会话在用量上限重置后如果恢复，它工作树里的半成品不要再合进来；要先拉取 `main`。
+- **提交**：本条所在的提交，快进合入 `main` 并推送。
+
+<a id="20261212-014300-p26-local-closeout"></a>
+### [20261212-014300-p26-local-closeout] Phase 26 本机收尾：补齐真实样例、代码与文案复核、Windows 全量与浏览器走查
+
+- **目的**：按交接清单在 Windows 本机干净工作树里完成 Phase 26（运行中模型调用的实时输出与阻塞计数）收尾，在合入 `main` 前停下等待确认。
+- **分支与工作树**：从 `origin/main`（`30f123d`）开出 `feat/p26-local-closeout`（工作树 `D:\Projects\VibeBaton-p26-closeout`，挂载 `web/node_modules` 联接）。不动主工作区 `D:\Projects\VibeBaton`，也不合入或删除旧工作树 `D:\Projects\VibeBaton-p26`、`D:\Projects\VibeBaton-p26-web`。
+- **步骤 2（真实样例与整理规则）**：
+  - 将 `D:\Projects\VibeBaton-p26\tests\fixtures\live_output\` 下的 `claude_stream.jsonl` 与 `agy_stream.jsonl` 原样（SHA-256 一致）复制并提交到同路径（`87be180`）。
+  - `test_claude_stream_sample` 直接通过；`test_agy_stream_sample` 失败，因为真实 `agy_stream.jsonl` 末条 `state: "DONE"` 的 `text_delta` 自带结尾换行（`" is banana.\"\n"`），原规则再补一个 `\n` 会多出空行，且 Phase 26 新增的该条用例用 `assertNotIn("\n", "".join(deltas))` 把末尾换行也判成了失败。
+  - 修复（`401e629`）：在 `src/vibebaton/live_output.py` 的 `_render_agy` 改为仅在 `delta` 不以 `\n` 结尾时才补换行；在 `docs/guided2/session_contract.md` 同步该说明；在 `tests/test_live_output.py` 补充单元测试用例并让 Phase 26 新增的 `test_agy_stream_sample` 对拼接句子做 `rstrip("\n")` 后校验中间无换行。`test_live_output.py` 42 项通过（仅跳过系统符号链接权限 1 项）。
+- **步骤 3 & 4（代码审查、双语文案复核与界面滚动修复）**：
+  - 核对 `90bc079..HEAD`：默认命令模板（`baton.example.toml`、`presets/cli_registry.json`、`.baton/baton.toml`）和 `README.md` 均未改动；既有测试仅改过云端经用户同意的 5 处断言，未再改别的既有断言。
+  - 审查并修复三处问题（`e2c99c5`、`e80d364`）：
+    1. 更新 `web/src/i18n/messages.ts` 中英文 `guided.dock.terminalNote`（去掉不再准确的「（非实时）」/`(not live)` 提示）。
+    2. 修复 `web/src/components/guided/LiveCallOutput.tsx` 的 `LiveCallOutputView`：在 `target` 模式下同一节点切换到下一次调用（`call.id` 变化）时重置 `following = true`，并在 `LiveCallOutput.test.ts` 补齐测试（含先弃用旧偏移答复、重读新调用偏移 0 的两轮应答断言）。
+    3. 补上 `web/src/components/guided/BottomDock.css` 中 `.bottom-dock__terminal` 的 `grid-template-rows: minmax(0, 1fr)`，并在初次浏览器走查发现 `862px` 宽度下堆叠布局因 `<pre>` 的 `min-height: 3rem` 超出 89.4px 行高导致外层 `[data-field="artifact"]` 出现双滚动条后，将 `.live-call-output[data-mode='call']` 设为 `min-height: 0`、其 `__text` 设为 `min-height: 0`（`e80d364`）。
+- **步骤 3B（Windows 全量验证与基线对比）**：
+  - 前端（`e80d364` 后）：`npm.cmd test` **178 个文件 2,773 项全部通过**（`90bc079` 基线：176 文件 2,691 项）；`npm.cmd run typecheck` 零错误；`npm.cmd run build -- --configLoader runner` 成功（3.01s）。
+  - Python 全量（`e2c99c5` 干净工作树，已带 `web/dist`）：`python scripts/run_tests_parallel.py --keep-going` 跑 **225 个模块 3,027 项，0 失败，13 跳过，2 项并行负载超时重跑通过（`test_conflict_resolver_engine.py`、`test_lineage_e2e.py`）**，耗时 1,077.1s（`90bc079` 云端基线 222 模块 2,947 项；`ee53547` 本机 Phase 25 基线 222 模块 2,939 项，`test_conflict_resolver_engine` 同样负载重跑通过）。云端跳过的 4 个模块（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`）在 Windows 上全部通过；`test_live_output`（42）、`test_live_output_api`（22）、`test_blocking`（16）全部通过。
+  - `e80d364` 重建 `web/dist` 后定向复跑 `test_web_fullstack`、`test_live_output`、`test_live_output_api`、`test_blocking`：4 个模块 85 项在 17.2s 内全部通过（跳过 2 项符号链接权限检查）。
+- **步骤 5（浏览器走查与最小真实任务）**：
+  - **验收第 8 条走查（独立端口 `7876`，临时双运行夹具）**：由浏览器工具核验通过（`BROWSER_HOST_FACTS` 确认访问 `http://127.0.0.1:7876`，0 阻塞，0 控制台/网络报错）。确认任务抽屉 `M1-T1` 实时追加并自动贴底、上滚锁定并显示「回到最新」/「Back to latest」且点击恢复贴底、「原始输出」/「Raw output」切换正常；底坞「模型调用」页签在 `1440×900` 并排与 `860×720` 堆叠下均为单滚动条（仅 `<pre>` 滚动）；调用完成并删去 `.log` 后两处仍保留已显示文字并显示「这次调用已结束。」/「This call has ended.」，再次点击底坞该调用切换为读取已保存产物（`Output` / `Prompt`）；收件箱与决策卡均正确显示阻塞计数（`卡住本里程碑 2 个任务，后面还有 1 个里程碑、2 个任务在等`），中英文与深浅主题正常。
+  - **最小真实任务实测（独立端口 `7877`，临时仓库 `$env:TEMP\p26-real-smoke`）**：单次发车使用真实 `codex_sub`（`gpt-6.2-sol@max` 规划 279.5s → `gpt-6.2-sol@high+fast` 执行 `T1` 39.2s → `gpt-6.2-astra@xhigh` 任务评审 14.2s → `claude_sub/claude-opus-5-5@medium` 里程碑评审 11.3s），一路跑通至 `READY_FOR_FINAL_GATE`（`T1` `PASSED`），且成功后 `<run_dir>/live/` 自动清空。注：浏览器子代理在 279.5s 规划阶段被用户手动取消（未收到 `7877` 的 `BROWSER_HOST_FACTS`；取消前子代理记录看到底坞「模型调用」里真实 Codex 事件持续新增并滚动）。结束后已停掉 7877 服务并删除临时目录。
+- **待决清单**：无阻断合入的待决项。默认命令模板与 `README.md` 按要求均未动，待用户确认本期有效后再另行更新。
+- **提交**：用户确认后将 `feat/p26-local-closeout` 快进合入 `main` 并推送。
+
+<a id="20261212-small-fixes-stream-json-and-anthropic-effort"></a>
+### [20261212-small-fixes-stream-json-and-anthropic-effort] 两项小修：Anthropic 原生 Messages 接口思考强度 + Claude/AGY 默认流式输出
+
+- **目的**：按用户要求完成 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 1.1 第 5、7 项两处小修，独立在分支 `fix/stream-json-and-anthropic-effort` 上验证后等待用户确认再合入 `main`。
+- **分支与工作树**：从 `origin/main`（`08ed7a3`）开出 `fix/stream-json-and-anthropic-effort`（工作树 `D:\Projects\VibeBaton-small-fixes`，挂载 `web/node_modules` 联接）。不动主工作区 `D:\Projects\VibeBaton`。
+- **小修 1（Anthropic HTTP 思考强度生效，1.1 第 5 项）**：
+  - 采用第一种修法：在 [src/vibebaton/anthropic_messages.py](src/vibebaton/anthropic_messages.py) 实现 `api.anthropic.com` 原生 Messages 接口转换与请求/响应解析，并接入 [src/vibebaton/http_provider.py](src/vibebaton/http_provider.py)、[src/vibebaton/assistant_transport.py](src/vibebaton/assistant_transport.py)、[src/vibebaton/assistant_probe.py](src/vibebaton/assistant_probe.py) 与 [src/vibebaton/web_assistant.py](src/vibebaton/web_assistant.py)。
+  - 仅当 `base_url` 主机为 `api.anthropic.com` 时切换至 `POST /v1/messages`，通过 `output_config: {"effort": effort}` 发送思考强度；按模型家族设置必填 `max_tokens`（Claude 3 旧系列 `4096`、3.5/3.7 为 `8192`、Claude 4/5 及后续 `32000`）；系统消息提至顶层 `system`，连续 `tool` 消息合并为单条 `user` 的 `tool_result` 块；支持标准 `x-api-key`（含工作区头 `anthropic-workspace-id`）与 OAuth `sk-ant-oat*`（`Authorization: Bearer` + `anthropic-beta: oauth-2025-04-20`，不带工作区头）；计费用量将 `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` 归入 `prompt_tokens`、`cache_read_input_tokens` 记为 `cached_tokens`；支持非流式与 SSE 流式（忽略 `thinking`/`thinking_delta`，拼接 `text`/`text_delta` 与 `tool_use`/`input_json_delta`）；`assistant_probe._effort_retry` 同步识别 `output_config` 报错回退。其余非 `api.anthropic.com` 提供方保持 OpenAI 兼容层 `/chat/completions` 不变。
+- **小修 2（流式输出前置三件事与 Claude/AGY 默认模板切换，1.1 第 7 项）**：
+  - **(a) 过滤正常流式事件的限流误判**（`cli_runner._rate_limit_haystack`）：非零退出时保留全部 `stderr` 与非 JSON 行，过滤正常的 JSONL 流式事件（包含 `"status": "allowed"` / `"allowed_warning"` / `"ok"` 的 `rate_limit_event`、`system`、`user` 工具回显等），仅抽取真实报错事件与未识别的非正常负载后再匹配 `rate_limit_regex`；同时在 `_parse_claude_output` 中补充 `is_error: true` 错误提取。
+  - **(b) 内存保留末尾 16 MiB 输出**（`cli_runner._TailBuffer`）：把 `stdout`/`stderr` 缓冲改为保留最新 `MAX_CAPTURE_BYTES`（16 MiB）字节的尾部有界队列，在头部截断时剔除开头残余 UTF-8 续字节（`0x80..0xBF`）确保不超字节上限且不丢流末尾的 `result` 与 `usage` 事件；`live_file` 仍顺序写入至 `MAX_LIVE_OUTPUT_BYTES`。
+  - **(c) 结构化失败摘要**（`CLIResult.failure_excerpt`）：当 `stderr` 为空时，优先从 `stdout` 尾部最多 256 KiB 的结构化 JSON/JSONL 事件逆序提取报错信息（其次取 `parsed_text` 或经 `live_output.render_line` 整理的可读尾部），避免把长 `system/init` JSON 截作失败原因；已接入 `engine.py`（8 处）、`diagnosis.py`、`assistant_cli.py`、`brainstorm.py` 与 `panel.py`。
+  - **(d) 切换默认模板并同步测试与文档**：将 `baton.example.toml` 与 `presets/cli_registry.json` 的 `claude` / `claude_sub` 模板改为 `--output-format stream-json --verbose`、`agy` / `agy_sub` 改为 `--output-format stream-json`（`.baton/baton.toml` 未改）；更新 `tests/test_cli_usage_billing.py`、`docs/guided2/session_contract.md` 与 `docs/UPCOMING_PHASES_PLAN.md`。
+- **验证**：
+  - 单元测试补充：`tests/test_http_provider.py`（+3）、`tests/test_assistant_transport_http.py`（+3）、`tests/test_assistant_probe.py`（+1），以及新建 `tests/test_cli_runner_stream_json.py`（6 项覆盖 a/b/c 三件事）。
+  - 定向 Python（14 个相关模块）：318 项全部通过（跳过 5 项符号链接权限用例，0 失败，111.9s）。
+  - 前端（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd run build -- --configLoader runner` 成功（5.06s）、`npm.cmd test` 178 个文件 2,773 项全部通过。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,040 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_conflict_resolver_engine.py` 23.3s、`test_engine_lineage.py` 37.4s）**，耗时 1,031.9s（较 `08ed7a3` 基线 225 模块 3,027 项新增 1 个模块 +13 项用例）。
+- **提交**：用户确认后将 `fix/stream-json-and-anthropic-effort` 快进合入 `main` 并推送。
+
+<a id="20261212-live-model-catalog-refresh"></a>
+### [20261212-live-model-catalog-refresh] 修复新发布模型（如 GPT-6.3 Astra）在 Studio 不及时刷新问题
+
+- **分支与工作树**：从 `origin/main`（`8f364c5`）在干净工作树 `D:\Projects\VibeBaton-small-fixes` 开出 `fix/live-model-catalog-refresh`，未改动主工作区 `D:\Projects\VibeBaton`。
+- **根因定位（4 层）**：
+  1. 本机 `~/.codex/models_cache.json` 已包含 `gpt-6.3-astra`（`visibility="list"`、`low..ultra`、`fast` 加速档），但 `~/.vibebaton/model_catalog_cache.json` 上次拉取不足 24h 且上游 LiteLLM feed 尚未收录；`start_daily_sync` 在缓存未满 24h 时直接跳过 `probe_cli_models()`，`get_model_catalog()` 也未读取实时本地 Codex 缓存。
+  2. 原先缺少直连官方 `/models` 接口（OpenAI / Anthropic / Gemini / DeepSeek）的模型探测，仅靠每日拉取 LiteLLM feed。
+  3. [src/vibebaton/scene_mode.py](src/vibebaton/scene_mode.py) 中 `_usable_targets` 只认 `status == "latest"`，把自动发现的 `"synced"` 新代际模型（如 `gpt-6.3-astra`）全部过滤掉。
+  4. 前端「重新扫描」仅刷新 CLI 就绪状态未重读模型目录；设置页项目默认/模型组与工具页缺少「检查最新模型」手动触发与项目缓存失效；工作台（含 L0 选择器）与场景模式也未在配置版本变化或切回页签时自动刷新。
+- **修复内容**：
+  - [src/vibebaton/model_catalog.py](src/vibebaton/model_catalog.py)：
+    - 新增本地 `~/.codex/models_cache.json` 实时叠加（通过 `_effective_codex_cache_path` + `_catalog_snapshot` 的文件指纹缓存，隔离测试自定义路径与 `VIBEBATON_DISABLE_MODEL_SYNC=1`），发现新模型即刻反映在 `GET /api/models/catalog` 与排序首位（`GPT-6.3 Astra`、`openai` rank 1）。
+    - 新增 `parse_vendor_models_payload`、`probe_vendor_api_models` 与 `refresh_local_catalog`，支持用已配凭据/环境变量查询 OpenAI / Anthropic / Gemini / DeepSeek 第一方 `/models`（单家失败不影响其余厂商），并在 `_classify_remote_model` 中过滤 `transcribe`/`instruct`。
+    - 将 `"vendor_models"` 写入缓存结构（复用 `_read_catalog_entries`，不列入 `_CACHE_REQUIRED_KEYS` 以兼容既有缓存），允许 `<24h` 缓存下的 `sync_model_catalog` 跳过远程 LiteLLM feed 的同时照常刷新本地 CLI 与官方 `/models` 探针，并按前后模型 ID 差集统计 `added_count`；`start_daily_sync` 仅在真实 `probe_cli_models` 且无自定义 `fetcher` 时挂载默认真实探针。
+  - [src/vibebaton/scene_mode.py](src/vibebaton/scene_mode.py)：从 `BUNDLED_MODELS` 提取各家族 `_FAMILY_LATEST_FLOOR`，`_is_usable_entry` 允许不低于该代际版本号的 `"synced"` 模型进入场景表可选项，同时继续排除旧代际 `"synced"` 模型。
+  - [src/vibebaton/web_server.py](src/vibebaton/web_server.py)：抽出 `_catalog_probe_kwargs`，为 `POST /api/models/catalog/sync` 和后台 `start_daily_sync` 接入 `vendor_probe`；当 `POST /api/cli-registry/scan` 带 `force: true` 时调用 `refresh_local_catalog` 同步刷新本地 CLI 模型目录。
+  - 前端：[web/src/components/settings/projectCache.ts](web/src/components/settings/projectCache.ts)（新增 `invalidateProjectModelCatalog`）、[web/src/components/settings/ProviderTools.tsx](web/src/components/settings/ProviderTools.tsx) & [web/src/components/guided/GuidedSetupStep.tsx](web/src/components/guided/GuidedSetupStep.tsx)（接入「检查最新模型」按钮与状态反馈，强扫后失效并重拉目录）、[web/src/components/settings/ProjectDefaults.tsx](web/src/components/settings/ProjectDefaults.tsx) & [web/src/components/settings/SettingsCentre.tsx](web/src/components/settings/SettingsCentre.tsx)（响应版本失效缓存并在 `#settings-roles` 提供刷新入口）、[web/src/components/guided/GuidedBrainstormStep.tsx](web/src/components/guided/GuidedBrainstormStep.tsx) & [web/src/components/guided/GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx) & [web/src/App.tsx](web/src/App.tsx)（在版本变化及 60s 节流的切回窗口/可见性事件时自动刷新模型目录、L0 模型列表与场景模式，兼容无 `addEventListener` 的单测假 `window`）。
+- **验证**：
+  - 回归用例：新增 [tests/test_model_catalog.py](tests/test_model_catalog.py) `LiveModelDiscoveryTests`（3 项）、[tests/test_scene_mode.py](tests/test_scene_mode.py)（+1）、[tests/test_web_server.py](tests/test_web_server.py)（+1）、[web/src/components/settings/ProviderTools.test.ts](web/src/components/settings/ProviderTools.test.ts)（+1）、[web/src/components/guided/GuidedSetupStep.test.ts](web/src/components/guided/GuidedSetupStep.test.ts)（+1）。
+  - 实机冒烟：`model_catalog.get_model_catalog()` 实机返回 `('gpt-6.3-astra', 'GPT-6.3 Astra', ['codex_sub'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], ['fast'])` 为 OpenAI 第 1 位。
+  - 前端：`npm.cmd run typecheck` 零错误、`npm.cmd test` **178 个文件 2,775 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（4.96s）。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,045 项，0 失败，13 跳过，1 项并行超时重跑单测通过（`test_conflict_resolver_engine.py` 27.6s）**，耗时 803.1s。
+- **提交**：用户确认后将 `fix/live-model-catalog-refresh`（`df4d89c`）快进合入 `main` 并推送。
+
+<a id="20261212-p27-rfc-promoted"></a>
+### [20261212-p27-rfc-promoted] Phase 27 立项、Phase 28 配额调研与旧工作树清理
+
+- **清理旧工作树**：先解除各自 `web\node_modules` Windows 联接、确认主仓库 `D:\Projects\VibeBaton\web\node_modules\vitest` 完好后，安全移除 `D:\Projects\VibeBaton-p26`、`D:\Projects\VibeBaton-p26-web` 与 `D:\Projects\VibeBaton-p26-closeout` 并执行 `git worktree prune`。
+- **Phase 28 前置配额调研**（[docs/QUOTA_RESET_SURVEY.md](docs/QUOTA_RESET_SURVEY.md)）：核实 `.baton/state.sqlite` 全部 5 次 `quota_rate_limited` 记录、`provider_quotas`、`.baton/runs/*`、`~/.codex/sessions` 与各家格式，查明 `codex_sub` `last_reason` 实为历史截断与归零不清空字段、`dsh_opencode` `#2856` 确为 stdout 误命中，定下分提供方精准休眠与硬性欠费拆分方案。
+- **立项与同步文档**：
+  - 将 Phase 26 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P26.md](docs/RFC_STUDIO_WORKBENCH_P26.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+  - 按 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 5 节立项 Phase 27「任务工作树通用预置与外部真实项目试点」（[.baton/00_RFC.md](.baton/00_RFC.md)，`rfc_checker.check_rfc_readiness` 100/100），用户确认：预置 `copy_files` 副本被改写视为越界还原并记事件、合入后外部试点目标选定为 **`AI_BOT`**。
+  - 在 `56f46f7` 打标签 `pre-rfc-p27-20261212`，并同步更新 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)。
+
+<a id="20261212-p27-worktree-presets"></a>
+### [20261212-p27-worktree-presets] Phase 27：任务工作树通用预置配置、源码导入隔离与 Studio 探测设置
+
+- **分支与工作树**：从 `origin/main`（`a7df19c`）在干净工作树 `D:\Projects\VibeBaton-small-fixes` 开出 `feat/p27-worktree-presets`，未改动主工作区 `D:\Projects\VibeBaton`。
+- **M1 后端核心（配置、Git 工作树与门禁）**：
+  - [src/vibebaton/config.py](src/vibebaton/config.py) & [baton.example.toml](baton.example.toml)：新增 `WorktreeSettings(shared_dirs, copy_files, explicit)`、`BatonConfig.worktree`、`normalize_worktree_relpath` 与 `validate_worktree_paths`，严格校验空路径/绝对路径/`..`/`.git`/`.baton` 与嵌套重叠条目；未配置时保持 `explicit=False` 兼容行为。
+  - [src/vibebaton/git_ops.py](src/vibebaton/git_ops.py)：实现 `effective_worktree_presets`、`apply_worktree_presets`、`detach_worktree_presets`、`mounted_worktree_shared_dirs`、`restore_modified_preset_files`、`detect_worktree_preset_candidates` 与安全边界；将真实挂载的 `shared_dirs` 及 `copy_files` 的路径与原始字节 SHA-256 记录到工作树独立 Git 元数据（`rev-parse --git-path vibebaton_presets.json` 与 `vibebaton_preset_blobs/`），保留 `_attach_shared_node_modules` / `_detach_shared_node_modules` 作为薄委托兼容既有调用与测试。统一接入 `create_worktree`、`create_takeover_worktree`、`remove_worktree`、`merge_branch_with_resolver`、`list_changed_files`、`list_uncommitted_files`、`check_path_whitelist`、`revert_disallowed_files`、`commit_worktree_changes` 与 `_scan_worktree_link_escapes`，并对不存在/mock 的工作树路径增加 `is_dir()` 防护避免 Windows `[WinError 267]`。
+  - [src/vibebaton/gates.py](src/vibebaton/gates.py)：`_run_gate_command` 将工作树 `src/` 与根目录顺序前置进 `PYTHONPATH`；新增 `detect_editable_venv_warnings` 检查 `.venv`/`venv` 与已配目录内指向主仓库的可编辑安装（`.pth` / `direct_url.json`）。
+  - [src/vibebaton/engine.py](src/vibebaton/engine.py) & [src/vibebaton/handoff.py](src/vibebaton/handoff.py)：向 worktree 生命周期传参 `worktree_settings`（`handoff.py` 在 `explicit=False` 时保留既有调用签名）；`_build_task_prompt` 在存在共享依赖目录时附带 `## Shared Worktree Dependencies` 禁止安装依赖命令；任务/修复改动预置 `copy_files` 时自动还原字节并记录 `preset_file_modified_reverted` 事件。
+- **M2 接口与 Studio 界面**：
+  - [src/vibebaton/web_server.py](src/vibebaton/web_server.py) & [docs/guided2/session_contract.md](docs/guided2/session_contract.md)：新增 `GET /api/workspace/worktree-presets` 与 `PUT /api/workspace/worktree-presets`（校验路径、核对 `expected_workspace`、通过 `_set_toml_table_literals` 与 `tomllib` 校验写入 `.baton/baton.toml` 并热重载），并将 `config.worktree` 接入 `_approve_lineage` -> `_gate_integrated_commit`（保留 `_detach_shared_node_modules` 兼容调用以不破坏既有测试 patch）；同步在会话契约记录新路由与 `preset_file_modified_reverted`。
+  - 前端（[web/src/api/client.ts](web/src/api/client.ts)、[web/src/components/settings/projectCache.ts](web/src/components/settings/projectCache.ts)、[web/src/components/settings/WorktreePresetsSettings.tsx](web/src/components/settings/WorktreePresetsSettings.tsx)、[web/src/components/settings/SettingsCentre.tsx](web/src/components/settings/SettingsCentre.tsx)、[web/src/components/guided/GuidedSetupStep.tsx](web/src/components/guided/GuidedSetupStep.tsx)、[web/src/i18n/messages.ts](web/src/i18n/messages.ts)）：新增探测与保存 API（含 demo 模式兜底）、项目设置页「任务工作树预置」面板与就绪检查区一键「应用推荐预置」、`.venv` 可编辑安装告警及 `copy_files` 安全提醒；[web/src/components/settings/projectCache.test.ts](web/src/components/settings/projectCache.test.ts) 的 `setup()` 夹具比照 `getDiagnosisConfig` 补齐 `getWorktreePresets` 桩函数（零断言修改）。
+- **验证**：
+  - 新增测试：[tests/test_worktree_presets.py](tests/test_worktree_presets.py)（8 项覆盖配置校验、多级挂载解绑、副本净度与篡改还原、`.venv` `.pth` 源码隔离、引擎事件、HTTP 接口校验与注释保留）与 [web/src/components/settings/WorktreePresetsSettings.test.ts](web/src/components/settings/WorktreePresetsSettings.test.ts)（5 项覆盖列表解析、EN/ZH 渲染、安全与可编辑提示、一键应用与向导卡片保存）。
+  - 前端门禁（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd test` **179 个文件 2,780 项全通过**（较 `a7df19c` 新增 1 个文件 +5 项用例）、`npm.cmd run build -- --configLoader runner` 构建成功（3.04s）。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**227 个模块 3,053 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_lineage_e2e.py` 125.9s、`test_conflict_resolver_engine.py` 27.5s）**，耗时 1,010.5s（较 `a7df19c` 226 模块 3,045 项新增 1 个模块 +8 项用例）。
+- **待决 / 下一步**：等待用户确认将 `feat/p27-worktree-presets` 合入 `main` 后，以 `AI_BOT` 开展合入后外部真实项目试点验收。
+
+<a id="20261212-p27-pilot-ai-bot"></a>
+### [20261212-p27-pilot-ai-bot] Phase 27 外部真实项目试点（`AI_BOT-Pilot`）与 Windows 门禁前导正斜杠修复
+
+- **分支与工作树**：在干净工作树 `D:\Projects\VibeBaton-small-fixes` 从 `origin/main`（`d50621e`）开出 `fix/p27-pilot-win-gate-and-report`，主工作区未受影响。
+- **试点实跑过程与发现**：
+  - 准备隔离试点仓库 `D:\Projects\AI_BOT-Pilot`（脱敏 `AiGet.py`，拷贝 303.2 MB `.venv`，保留无 `user.name`/`user.email` 起点 `0abdda3`，造未入库 `.env.test` 与 `Config/Config.yaml`；原 `D:\Projects\AI_BOT` 零改动）。
+  - 通过独立 Studio（`:7877`）界面完成目录切换、就绪区一键「应用推荐预置」（`.venv`、`.env.test`）、设置页追加 `Config/Config.yaml`、3 轮头脑风暴发车。
+  - **Run 1 暴露真缺陷**：`T1` 在挂载 `.venv` 工作树中正常通过 12/12 单测且未提交 `.env.test`/`Config/Config.yaml`，但里程碑门禁 `.venv/Scripts/python.exe -m unittest discover -s tests -v` 在 Windows `cmd.exe` 下因前导正斜杠被识别为开关分隔符立即报错退出（`0.02s`）。
+  - **当场修复**（[src/vibebaton/gates.py](src/vibebaton/gates.py) & [tests/test_gates.py](tests/test_gates.py)）：新增 `_normalize_windows_cmd_executables`，仅对 Windows 非 Git Bash 路径下命令开头及 `&`/`&&`/`|`/`||` 后紧跟的相对正斜杠可执行路径（含双引号形式）将 `/` 转为 `\`，保持 `GateCommandResult.command` 原字符串不变；补齐单元测试与真实 `.cmd` 门禁集成测试。
+  - **Run 2 一次通过闭环**：`run-20261212-112625-a1a57a4eda344d8ea3072686f7d4884d` 在 `271.3s`（`4m 31s`）进入签收（里程碑门禁 `1.0s` 一次通过、L1 `claude-opus-5-5@medium` `PASS`），执行期 `0` 人工介入，费用 `$0.3151`，签收 Diff 仅含 `AiGet.py` 与 `tests/test_aiget.py`，批准合入 `AI_BOT-Pilot` `main`（`4004d1d`），本地重跑 `6/6` 单测通过且 `.venv` 依赖完好。
+- **试点报告与验证**：
+  - 写入 [docs/PILOT_AI_BOT.md](docs/PILOT_AI_BOT.md)（含 Run 1/Run 2 对照与 F01–F04 摩擦记录）。
+  - 验证：`python -m unittest tests.test_gates tests.test_release_collateral tests.test_stdlib_only` 通过（此前 `test_gates + test_gate_feedback + test_gate_environment_error + test_worktree_presets + test_stdlib_only` 52 项全通过）。
+
+<a id="20261212-p28-rfc-promoted"></a>
+### [20261212-p28-rfc-promoted] Phase 28 立项（配额可见性与撞限额停到重置时间）
+
+- **基线标签与归档**：在 `ea08eca` 打标签 `pre-rfc-p28-20261212` 并推送至远端；将 Phase 27 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P27.md](docs/RFC_STUDIO_WORKBENCH_P27.md)（标记已合入与 `AI_BOT-Pilot` 走查结论），同步登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+- **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 6 节与前置调研 [docs/QUOTA_RESET_SURVEY.md](docs/QUOTA_RESET_SURVEY.md) 写出 Phase 28 规范 [.baton/00_RFC.md](.baton/00_RFC.md)，`rfc_checker.check_rfc_readiness` 检查得 `100/100`、`safe_for_overnight=True`、`warnings=[]`。
+- **同步文档**：更新 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)。
+- **验证**：`python -m unittest tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-p28-quota-reset"></a>
+### [20261212-p28-quota-reset] Phase 28（M1+M2）：多厂商配额解析、撞限额停到重置时间与 Studio 配额展示
+
+- **分支与工作树**：在干净工作树 `D:\Projects\VibeBaton-small-fixes` 从 `origin/main`（`b143ff0`）开出 `feat/p28-quota-reset`，未改动主工作区 `D:\Projects\VibeBaton`（保留该工作区既有未提交会话文件）。
+- **M1 后端解析与存储（提交 `7e77ce0`）**：
+  - [src/vibebaton/quota_parser.py](src/vibebaton/quota_parser.py)：新增纯标准库多厂商配额解析器（`QuotaKind`、`QuotaInfo`、`parse_quota_signal`、`parse_go_duration_seconds`、`parse_iso_or_epoch_timestamp`、`parse_relative_duration_seconds`、`parse_google_retry_delay_seconds`、`has_billing_exhaustion_signal`）；解析 Claude 相对时长与带时区日期时间、Codex/OpenAI Epoch/ISO 与 Go `Retry-After`、Anthropic/OpenAI 限流响应头、Google `RetryInfo.retryDelay`，严格拒绝无时区墙钟时间并区分 `window_cooldown` 与 `billing_exhausted`。
+  - [src/vibebaton/cli_runner.py](src/vibebaton/cli_runner.py) & [src/vibebaton/http_provider.py](src/vibebaton/http_provider.py)：修复 DSH 流式类型误判（补齐 `_KNOWN_STREAM_BENIGN_TYPES` 并在 `_event_error_excerpt` 仅放行真实报错事件）、扩展 `CLIResult`（`quota_kind`/`reset_at`/`quota_summary`/`reliable_reset`）、HTTP `402` 与 `insufficient_quota` 识别（保留 `_post_chat_completions` 返回签名并新增 `_post_chat_completions_with_headers` 透传限流头）。
+  - [src/vibebaton/db.py](src/vibebaton/db.py) & [src/vibebaton/web_server.py](src/vibebaton/web_server.py)：`provider_quotas` 增量迁移三列（`reset_at`/`quota_kind`/`rate_limit_summary`），SSE 快照签名纳入 `reset_at` 与 `quota_kind`。
+- **M2 调度策略与 Studio 可见性**：
+  - [src/vibebaton/config.py](src/vibebaton/config.py) & [baton.example.toml](baton.example.toml)：新增 `PolicySettings.max_quota_sleep_sec: int = 21600`（`>= 0` 且拒绝布尔值）。
+  - [src/vibebaton/engine.py](src/vibebaton/engine.py)、[src/vibebaton/db.py](src/vibebaton/db.py)、[src/vibebaton/web_server.py](src/vibebaton/web_server.py)、[docs/guided2/session_contract.md](docs/guided2/session_contract.md)：可靠窗口限流时备用优先零等待切走；无可用备用且在 `max_quota_sleep_sec` 上限内进入精准休眠并在事件线记录 `quota_waiting_until_reset`（零 `human_interventions` 计数）；`billing_exhausted` 或超限等待快速转入 `WAITING_HUMAN`；允许对处于 `TaskStatus.COOLDOWN` 的节点单点改派模型并立即唤醒执行；保持 `quota_rate_limited` 既有负载键向后兼容。
+  - 前端（[web/src/types/graph.ts](web/src/types/graph.ts)、[web/src/api/client.ts](web/src/api/client.ts)、[web/src/i18n/messages.ts](web/src/i18n/messages.ts)、[web/src/i18n/liveEvents.ts](web/src/i18n/liveEvents.ts)、[web/src/components/guided/QuotaStatus.tsx](web/src/components/guided/QuotaStatus.tsx)、[web/src/components/guided/ReadinessCapsule.tsx](web/src/components/guided/ReadinessCapsule.tsx) / [.css](web/src/components/guided/ReadinessCapsule.css)、[web/src/components/guided/ContextDrawer.tsx](web/src/components/guided/ContextDrawer.tsx) / [.css](web/src/components/guided/ContextDrawer.css)、[web/src/components/guided/GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx)）：在顶栏就绪胶囊展示中性配额状态条与局部重置时间，在运行总览与 `COOLDOWN` 任务抽屉展示实时倒计时及可编辑改派控件，本地化 `quota_waiting_until_reset` / `billing_exhausted` / `reset_at` 事件。
+- **验证**：
+  - 新增测试：[tests/test_quota_parser.py](tests/test_quota_parser.py)（15 项覆盖解析器、DSH 流式、`provider_quotas` 迁移与引擎休眠/唤醒/升级）与 [web/src/components/guided/QuotaStatus.test.ts](web/src/components/guided/QuotaStatus.test.ts)（5 项）。
+  - 隔离浏览器走查（`127.0.0.1:7878`）：造 `claude_sub` 窗口重置（`13:51`）与 `openai_http` 额度耗尽状态并挂载 `COOLDOWN` 任务 `T1`，先查出两处实跑缺陷并当场修复（SQLite `updated_at` 读取及前端 `COOLDOWN` 节点可编辑放行），复查 EN/ZH 双语顶栏胶囊、Build 抽屉实时倒计时与 `T1` 模型选择器均正常、`0` 控制台与接口错误。
+  - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **180 个文件 2,785 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（2.98s）。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**228 个模块 3,070 项，0 失败，13 跳过，5 项并行负载波动重跑独跑通过（`test_assistant_actions.py`、`test_conflict_resolver_engine.py`、`test_engine_notifications.py`、`test_final_gate_background.py`、`test_lineage_e2e.py`）**，耗时 1,368.0s；日志写入后再验证 `tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-p29-rfc-promoted"></a>
+### [20261212-p29-rfc-promoted] Phase 29 立项（外网访问认证与手机端最小闭环）
+
+- **基线标签与归档**：在 `0bc8fdf` 打标签 `pre-rfc-p29-20261212` 并推送至远端；将 Phase 28 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P28.md](docs/RFC_STUDIO_WORKBENCH_P28.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+- **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 1.3 节第 4 条与第 7 节写出 Phase 29 规范 [.baton/00_RFC.md](.baton/00_RFC.md)（保留 `VIBEBATON_ALLOW_REMOTE=1` 作为未开认证时的显式逃生口、默认仅放行 HTTPS 隧道与 Tailscale 网段并需桌面显式勾选风险后方开放局域网明文 HTTP、`allow_remote_finalize` 默认关闭），`rfc_checker.check_rfc_readiness` 检查得 `100/100`。
+- **同步文档**：更新 [AGENTS.md](AGENTS.md) 与 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md)。
+
+<a id="20261212-agy-readonly-no-strict"></a>
+### [20261212-agy-readonly-no-strict] agy 只读启动去掉 `toolPermission: strict`，修复无人值守读文件被拒
+
+- **问题**：用 agy 做只读评审或诊断时，读仓库文件的第一批并行读取里总有一次被判为 “user denied permission”，模型随即收手，回答为空（`denied_actions` 含 `read_file`）。
+- **根因**（agy 1.5.30 实测，逐项去参数对照）：只有 `--settings` 里的 `"toolPermission":"strict"` 会触发。strict 要求每次工具调用都由人确认，无人值守模式无法弹确认，于是自动拒绝；单留 strict 也复现，去掉 strict（保留 deny 规则与 `--sandbox`）即恢复。在 `permissions.allow` 里加 `read_file(*)` 无效，所以没走“加白名单”这条路。
+- **改动**：[src/vibebaton/rfc_format.py](src/vibebaton/rfc_format.py) 的 `_READ_ONLY_CLI_ARGS["agy"]` 删除 `toolPermission`，只读完全依靠 `permissions.deny`（`write_file(*)`、`command(*)`、`mcp(*)`）加 `--sandbox`；[tests/test_rfc_format_api.py](tests/test_rfc_format_api.py) 改为断言三条 deny 规则齐全且不含 `toolPermission`（改前先确认该断言失败）。
+- **验证**：
+  - 已验证（真实 agy，参数直接取自本工作树的 `_READ_ONLY_CLI_ARGS`，在 scratchpad 测试目录）：并行读 5 个文件全部成功；诱导新建文件、改 README、运行 `whoami`、调用 `vibebaton/baton_status` MCP 工具，四项都被 deny 规则拦下，文件未变。
+  - 单元测试：引用只读启动器的 11 个测试模块共 118 项通过。未跑全量回归（改动只有一行参数）。
+- **另记**：agy 提示 `--mode plan` 与 `--disable-slash-commands` 同用时 plan 不生效，只读实际只靠 deny 规则，参数暂保持不变。同日查明 Codex 命令行拿不到 GPT-6.3 Astra 的原因是 PATH 上的 `codex.exe` 为 0.150.1，服务端按客户端版本过滤模型；同一账号用 0.177.1 正常。这是本机安装问题，未改。
+
+<a id="20261212-195708-windows-gates"></a>
+### [20261212-195708-windows-gates] Windows 里程碑门禁兼容性与中文诊断
+
+- 2026-12-12 19:57 PST，用户授权修复报告 `20261212-win-gates-audit` 中的 P0、P1、P2 并执行全量回归。从 `main` 的 `0bc8fdf` 建立独立分支 `codex/windows-gates-1212`，工作树位于 `C:\Users\A\.codex\worktrees\wgate\VibeBaton`。不合入主分支，不推送，不重启服务。
+- 修复前用报告脚本复现 Python 3.11.9 在 [gates.py](src/vibebaton/gates.py) 第 131 行的语法错误。3.13.2 下 15 组中 7 组与对照不符，UTF-8 模式下 CP936 样本解码失败。新增 [门禁回归测试](tests/test_gates.py) 覆盖混合分隔符、中文工作树路径、条件执行、开关、转义、内联代码与实时日志。
+- 路径转换只作用于程序位置，保留原命令及回执。按 cmd 的引号和转义边界处理重定向，判定 Bash 时排除解释器的内联代码。路径改写不再使用 3.11 不支持的 f-string 表达式。严格 UTF-8 解码失败时，Windows 用 `locale.getencoding()` 获取系统编码。未改动超时、退出码、自动修复或人工决策规则。
+- 首轮复审发现切换目录后的无扩展名路径、Git 的 `-c` 参数、显式 cmd 的重定向、引号末尾反斜杠等回归。修正后复审通过，补测了内置开关与同名文件冲突及转义管道。
+- 20:04 PST 定向检查通过。原报告 15 组均符合预期，14 组退出 0，故意触发的断言仍退出 1，CP936 样本恢复可读。Python 3.11.9、3.12.14、3.13.2 分别编译 78 个源码文件、导入 gates、engine 和 web_server 并各通过 20 项测试。9 个相关模块共 73 项无重跑通过。证据位于 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\windows-gate-fix` 的 `before*.json`、`after.json`、`compat-*.txt` 和 `targeted.txt`。
+- 21:18 PST，本地修复提交 `7d4a36c` 的干净工作树完成验证。以下日志在同一证据目录。
+  - `python scripts/run_tests_parallel.py --keep-going` 退出 0，耗时 4,365.234 秒。228 个模块全部执行，共 3,073 项，跳过 13 项。首跑 218 个模块通过，另 10 个模块并行重跑仍失败，随后逐个单跑全部通过，脚本标为 FLAKY，最终 0 失败。详见 `python-run.txt` 和 `python-full.txt`（SHA-256 前 12 位 `0c069aa70d59`）。
+  - FLAKY 模块为 `test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_final_gate_background`、`test_gates`、`test_lineage_e2e`、`test_wave1_cli_sandbox`、`test_wave1_engine_git_db`。并行时出现限时等待、文件占用及取消后仍写出完成标记。另有同机回归并行运行。单独对照取消用例，`0bc8fdf` 与 `7d4a36c` 在高负载下各失败 2 次，负载降低后各连续通过 2 次，见 `cancel-*.txt`。未延长时限或放宽断言。
+  - 前端类型检查退出 0。为控制并发内存，`npm.cmd --prefix web test -- --maxWorkers=4 --minWorkers=1` 执行完整 180 个文件，2,785 项通过。`npm.cmd --prefix web run build -- --configLoader runner` 成功，保留 Vite 大于 500 kB 的分块警告。见 `web-run.txt`、`web-tests.txt`、`web-typecheck.txt`、`web-build.txt`。
+  - 在临时 Git 仓库以真实工作树、SQLite、门禁子进程跑 15 组里程碑检查，14 组通过并进入评审，故意失败的断言阻止评审。终审集成检出复测同样正确拦截，全部回执保留原命令，联接与临时工作树已清理。评审与合并使用测试替身，见 `verify_milestones.py` 和 `milestone-results.json`。
+  - 日志更新后，`test_release_collateral` 与 `test_stdlib_only` 11 项通过（`closeout.txt`）。已解除临时 `web/node_modules` 联接并核对原 Vitest 文件哈希。将构建输出和回归生成的空数据库移至证据目录下的 `web-dist` 和 `empty-test-db`。自动审批策略阻止删除本次解压的 Python 3.11.9，保留于 `%TEMP%\vbgate-1212-0bc8fdf`，未安装到系统。
+- 已自测，待用户验收。可在本地新建的 Windows 测试项目用 `.venv/Scripts/python.exe -m unittest discover -s tests -v` 验证正常门禁通过，再用故意失败的断言确认 M1 仍拦截并显示可读的报错。未重启 Studio、重跑真实模型试点或操作既有任务。验证期间主分支更新至 `d67fa7b`，只做合并模拟，未将其他变更引入本次回归。需要撤回时可在独立分支反向应用 `7d4a36c` 的源码与测试差异。
+
+<a id="20261212-212839-windows-gates-main"></a>
+### [20261212-212839-windows-gates-main] Windows 门禁修复合入主线
+
+- 2026-12-12 21:28 PST，用户授权将 [Windows 门禁修复](#20261212-195708-windows-gates) 合入 `main` 并推送至 `origin/main`。在独立工作树以 `d67fa7b` 为第一父提交，合并 `a69a2e0`，保留修复提交 `7d4a36c` 和主线的 Phase 29 立项及 agy 修复。
+- 合并差异限于 `src/vibebaton/gates.py`、`tests/test_gates.py` 及两份日志。主工作区的 15 个已修改文件和 5 个未跟踪文件均未列入差异。采用快进更新和普通推送，不暂存其他会话的修改。
+- 合并结果的 8 个相关模块共 77 项无重跑通过，报告脚本 15 组对照及 CP936 样本全部通过。证据为上条记录目录内的 `merge-212839-tests.txt` 和 `merge-212839-probe.json`。全量回归见修复提交记录，本轮未重跑全量。已自测，待用户验收。需要回退时可按第一父提交反向应用本次合并。
+
+<a id="20261212-p29-remote-mobile"></a>
+### [20261212-p29-remote-mobile] Phase 29 完成（外网访问认证与手机端最小闭环）
+
+- **M1 纯标准库安全认证底座**：
+  - 新增 [src/vibebaton/qr_svg.py](src/vibebaton/qr_svg.py)（零外部依赖 ISO/IEC 18004 Byte-mode V1–V10 ECC-L SVG 二维码编码，固定暗模块、定位符与时序条校验）。
+  - 新增 [src/vibebaton/web_auth.py](src/vibebaton/web_auth.py)（`RemoteAuthManager` 维护 `remote_auth.json`，仅落盘 SHA-256 会话摘要，12 位无歧义一次性配对码 300s 过期、按 IP 指数退避限流、`vb_remote_session` `HttpOnly; SameSite=Strict` Cookie 签发及单设备/全量吊销、Tailscale `100.64.0.0/10`/`.ts.net` 与加密隧道识别）。
+  - 扩展 [src/vibebaton/web_server.py](src/vibebaton/web_server.py) 与 [docs/guided2/session_contract.md](docs/guided2/session_contract.md)：回环直连继续保持 8 键 `/api/health` 与免登录，远程访问强制校验会话及传输安全（Tailscale/HTTPS 放行，局域网明文需显式开启）、`_LOCAL_DESKTOP_ONLY_HANDLERS` 返回 `403 LOCAL_DESKTOP_ONLY`、未启用远程终审时仅拦截 `/finalize`（`approve`/`rollback`）与 `/rollback` 返回 `403 REMOTE_FINALIZE_DISABLED`（并修正了其余读/修复路由误贴该守卫的问题），保留 `VIBEBATON_ALLOW_REMOTE=1` 兼容逃生口。
+- **M2/M3 桌面配对设置、扫码登录与移动端单列四卡片工作台**：
+  - 更新 [web/src/types/graph.ts](web/src/types/graph.ts)、[web/src/api/client.ts](web/src/api/client.ts) 与 [web/src/i18n/messages.ts](web/src/i18n/messages.ts)（新增 `guided.remoteAccess` 中英文全部文案，`401 auth_required` 不误降级为 `demo` 模式）。
+  - 新增 [web/src/components/settings/RemoteAccessSettings.tsx](web/src/components/settings/RemoteAccessSettings.tsx) / [.css](web/src/components/settings/RemoteAccessSettings.css) 接入 `DataSection`，新增 [web/src/components/guided/RemoteLoginView.tsx](web/src/components/guided/RemoteLoginView.tsx) / [.css](web/src/components/guided/RemoteLoginView.css) 自动识别并剥离 URL `?pair=` 配对码。
+  - 新增 `< 640px` 单列四卡片移动工作台 [web/src/components/guided/MobileWorkbench.tsx](web/src/components/guided/MobileWorkbench.tsx) / [.css](web/src/components/guided/MobileWorkbench.css)（运行状态+Phase 28 配额倒计时、置顶收件箱+Phase 26 阻塞计数+Phase 23 换模型重试、Phase 26 实时输出尾部+事件、终审签收矩阵+Phase 24 风险排序展开式 Diff 与远程合入守卫）并在 [web/src/App.tsx](web/src/App.tsx) 接线。
+- **验证**：
+  - 新增测试：[tests/test_web_auth.py](tests/test_web_auth.py)（6 项覆盖 QR 矩阵、一次性配对码、指数退避、HTTP/SSE/桌面边界与只读接口放行）、[web/src/components/settings/RemoteAccessSettings.test.ts](web/src/components/settings/RemoteAccessSettings.test.ts)（4 项）、[web/src/components/guided/MobileWorkbench.test.ts](web/src/components/guided/MobileWorkbench.test.ts)（3 项）。
+  - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **182 个文件 2,792 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（7.38s）。
+  - Python 回归：`python scripts/run_tests_parallel.py --keep-going` **229 个模块 3,076 项，0 失败，13 跳过，14 项并行负载波动重跑/独跑通过**（耗时 4,038.6s）；修正 `REMOTE_FINALIZE_DISABLED` 范围后复跑四件套 `tests.test_web_auth tests.test_wave1_web_domain_security tests.test_web_server tests.test_stdlib_only` **135 项全通过（36.3s）**。
+  - 隔离浏览器走查（`0.0.0.0:7879`）：手机端 `390x844` 访问 `http://100.93.101.21:7879/` 被 `RemoteLoginView` 拦截返回 `401`；带 `?pair=` 跳转后自动登录并剥离参数，在 EN/ZH 下四卡片、Phase 28 倒计时、Phase 26 实时输出、`app.py` 展开 Diff 与禁用终审按钮均正常且无横向溢出；桌面端 `1280x800` 访问 `http://127.0.0.1:7879/#/settings/data` 免登录展示已配对设备与 SVG 二维码，控制台与页面零报错；本条合入前验证 `tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-214420-assistant-council"></a>
+### [20261212-214420-assistant-council] 助手借鉴 Claude Duet 的 20 项候选：双模型只读会审与最终方案；记下 Phase 29 合入后仍在的助手接口缺口
+
+- **目的**：用户提出 Studio 助手借鉴 Claude Duet 的 20 项候选和一个初步排序，要求先做只读会审，再给最终方案并写进文档。标准沿用 `docs/NEXT_STEPS_ANALYSIS.md`：结果能否直接合入、中途要人插手几次。本条只改文档，没有改代码。
+- **会审做法**：用 `git archive` 把 `main`（`d67fa7b`）导出成两份互相独立的快照放在临时目录，Codex（GPT-6.3 Astra，强度 max，只读沙箱）和 Antigravity（Gemini 4 Carbon，强度 high，项目的只读启动参数）各读一份，回答同一份问题，互不看对方意见。两份原文完整贴在当次会话里，没有收进仓库。
+  - 第一次两边都没调通：命令行里 `codex` 登录的身份没有 GPT-6.x（`model_not_in_accessible_catalog`）；agy 在 `toolPermission: strict` 下读文件被自己的权限检查拒绝。用户处理登录、`d67fa7b` 去掉 strict 之后重跑成功。
+  - Codex 在只读沙箱加从不询问的策略下，Windows 上的本地读命令全部被拦截（`rejected: blocked by policy`），它改从 GitHub 读同一提交，取了 157 个文件或片段。Antigravity 读了 68 个文件，用时约 12 分钟。
+- **裁决**（宿主会话对照 `main` 只读核对了左右排序的事实）：
+  - 第一批五个里程碑：可行动的通知（7，加失败通知后置、8 的最小版、通知设置写回）；跨运行分诊（1，四种状态只做分类，5 收窄后并入）；单次运行深读与运行级对话（16、12，加差异、证据、额度、接手状态的只读工具）；助手决策卡；助手重试卡（2 拆两半）。
+  - 否决 15（免确认）。不做 9、10、17、19。暂不做 6。延后 3、11。第二批 4、13、14、20 各只做收窄后的版本。18 归 Phase 29。
+  - 两位评审的主要分歧和处理：8 是否进第一批（做最小版，不压住待决策和需人工的失败）；5 做不做（不新建建议任务，并进只读分诊）；2 的工作量（按偏大的估，放最后）。
+  - 清单之外采纳：失败通知排到自动诊断之后；助手只读工具补上 Phase 23 到 28 的事实；合入前证据核对；验收用人工介入次数和阻塞到恢复的时间。
+- **Phase 29 的安全补充为什么变成了一条小修**：会审时 Phase 29 还没有实现，两位评审各提了几条要并入它的检查项。写文档前它已经合入（`c2ac1ea`，21:33），对照实现逐条核对：凭据、工作区切换与初始化、终审与回退的两个入口都已拦住；只剩「助手的接口没有纳入桌面专属」仍然成立。这一条读代码确认，没有实际复现，也没有在本条里修。
+- **改了哪些文件**：
+  - `docs/UPCOMING_PHASES_PLAN.md`：总览表加 Phase 30（建议，未立项）；1.1 第 8 条标为已解决，新增第 9 条安全小修；新增第 9 节（20 项裁决表、清单外采纳项、里程碑、立项前须处理、存疑处）。原有内容没有删改。
+  - `.baton/00_RFC.md`：文末追加「合入后复核」一节，记三点核对结果，不改验收标准。
+- **未验证**：安全缺口没有用远端会话实测；两位评审的工作量估计差得很远，没有施工数据可以校准；Codex 是从 GitHub 取文件的，它写「未见」的地方证据偏弱。
+- **待用户决定**：是否现在修掉那条安全缺口；Phase 30 是否按第 9 节立项。
+
+<a id="20261212-v130-release-and-cleanup"></a>
+### [20261212-v130-release-and-cleanup] v1.3.0 文档收口、快照刷新与已合入工作树/分支清理
+
+- **版本与发布资料同步**：从 `1.2.0` 升级至 `1.3.0`（[pyproject.toml](pyproject.toml)、[src/vibebaton/\_\_init\_\_.py](src/vibebaton/__init__.py)、[web/package.json](web/package.json)、[tests/test_version_consistency.py](tests/test_version_consistency.py)、[tests/test_release_collateral.py](tests/test_release_collateral.py)）；补齐 [CHANGELOG.md](CHANGELOG.md) `## [v1.3.0] - 2026-12-12` 与 [docs/ROADMAP.md](docs/ROADMAP.md) Stage 7，更新 [README.md](README.md)、[README.zh-CN.md](README.zh-CN.md)（测试数徽章 `5,868 = 2,792 UI + 3,076 Py`、Phase 24 起研发方式说明、`[worktree]` 预置、外网配对与 `<640px` 移动工作台、REST 接口列表及 Windows 并行耗时），并勾消 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 1.1 第 4 条。
+- **门禁与执行器快照刷新**：
+  - 在 `release/v1.3.0` 干净工作树跑通 `tests.test_version_consistency tests.test_release_collateral tests.test_stdlib_only tests.test_web_server` 与前端三项门禁（`typecheck`、`vitest`、`vite build --configLoader runner`）。
+  - 执行 `python -m vibebaton.cli promote-seed --dest D:\Projects\VibeBaton\.bootstrap-runner`，验证 `.bootstrap-runner` 输出 `vibebaton 1.3.0` 且不含主工作区未提交的 `windows_icon.py`。
+- **已合入工作树与本地分支清理**（先通过 `cmd /c rmdir` 安全解除 `web/node_modules` NTFS 联接并复核主工作区 `vite` 目录完好，再 `git worktree remove` 与严格小写 `git branch -d` 删除）：
+  - 移除两个已合入且干净的工作树：`D:\Projects\VibeBaton-small-fixes`、`D:\Projects\VibeBaton\.claude\worktrees\nervous-hawking-d3174a`（保留 `C:\Users\A\.codex\worktrees\vbfix15\VibeBaton` 及 `D:\Projects\VibeBaton-evidence`）。
+  - 删除的 14 个已合入本地分支及指向提交：`chore/p28-rfc-promote` (`b143ff0`)、`chore/p29-rfc-promote` (`db95ccd`)、`claude/nervous-hawking-d3174a` (`9213ae5`)、`docs/p27-rfc-and-quota-survey` (`a7df19c`)、`feat/p26-live-output` (`90bc079`)、`feat/p26-live-output-web` (`90bc079`)、`feat/p26-local-closeout` (`08ed7a3`)、`feat/p27-worktree-presets` (`d50621e`)、`feat/p28-quota-reset` (`0bc8fdf`)、`feat/p29-remote-mobile` (`13c951d`)、`fix/live-model-catalog-refresh` (`56f46f7`)、`fix/p27-pilot-win-gate-and-report` (`ea08eca`)、`fix/stream-json-and-anthropic-effort` (`8f364c5`) 以及本次 `release/v1.3.0`。
+- **合并与打标**：快进合入 `main`、打标签 `v1.3.0` 并推送 `origin/main` 与 `v1.3.0`，重建主工作区 [web/dist](web/dist)，主工作区另一会话未提交改动原封保留。
+
+<a id="20261212-readme-homepage-overhaul"></a>
+### [20261212-readme-homepage-overhaul] GitHub 主页完全重构与图示事实校验
+
+- **图示全面更新（`docs/assets/`）**：
+  - [hero-light.svg](docs/assets/hero-light.svg) / [hero-dark.svg](docs/assets/hero-dark.svg)：去除口号式标语，主副标题与五节点轨标改写为工程事实描述并补入 `Gates & Review`。
+  - [timeline-light.svg](docs/assets/timeline-light.svg) / [timeline-dark.svg](docs/assets/timeline-dark.svg)：从停留在 `v1.0.4`（9 个版本）更新为覆盖 `v0.1-seed` → `v1.3.0` 全部 12 个版本与 `5,868` 项测试，标明自举演进至宿主统筹的切换点。
+  - 采集并替换 `v1.3.0` Studio 实机截图（已销毁临时演示仓库与 `:7880` 服务）：[studio-overview.png](docs/assets/studio-overview.png)（取代已删除旧壳的 `v1.0.4` 截图，展示绿色就绪胶囊、实时 DAG 与流式输出）、[studio-signoff.png](docs/assets/studio-signoff.png)（桌面端五级风险排序 Diff 与门禁汇总）与 [studio-mobile.png](docs/assets/studio-mobile.png)（`<640px` 单列手机端工作台）。
+- **主页内容重构（[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)）**：
+  - 依据反防御性写作规则改写：删除营销口号、段内防御性免责与内部开发核对清单（原 Phase 14 人工待办），聚焦快速开始、执行闭环、Studio 三阶段工作台、失败恢复与配额休眠、外网扫码配对、折叠配置参考、操作范围及全部 12 个版本索引。
+  - 纠正多项事实偏差：`CLI 注册表` 驱动数量由 8 更正为 **9**（补齐 `agy`）、版本时间线与标签表由 9 更正为 **12**、测试基数统一为 `5,868`（`2,792` UI + `3,076` Python）、HTTP 提供方章节补齐 Anthropic 原生 `/v1/messages`（`output_config.effort`）、Mermaid 流程图补齐可选 `00_PANEL` 与仅阻断返修语义并移除 HTML 转义写法。
+- **验证与合入**：
+  - 在隔离工作树运行 `tests.test_release_collateral tests.test_desktop_app tests.test_version_consistency tests.test_stdlib_only`，校验所有引用的图片文件存在与 `tests/` 契约；快进合入 `main` 并推送 `origin/main`，安全解绑联接并移除临时工作树与分支 `docs/readme-homepage-overhaul`。
+
+<a id="20261212-readme-homepage-review"></a>
+### [20261212-readme-homepage-review] GitHub 主页复审：表述、逻辑与图示修正
+
+- **目的**：按用户要求对主页（中英文 README 及其图示）做一轮复审并优化。上一条刚重写过主页，这一轮只处理复审中确认的问题。
+- **改了哪些文件**：[README.md](README.md)、[README.zh-CN.md](README.zh-CN.md)、[docs/assets/timeline-light.svg](docs/assets/timeline-light.svg)、[docs/assets/timeline-dark.svg](docs/assets/timeline-dark.svg)、[CHANGELOG.md](CHANGELOG.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
+- **事实与一致性**：
+  - 版本徽章原来取 GitHub Releases 的最新一条，显示 `v1.0.4`（`v1.1.0` 之后没有建 Release），与全文的 `v1.3.0` 矛盾；改为取最新版本标签，实测显示 `v1.3.0`。
+  - `v1.0.4`、`v1.1.0` 的发布日期与标签提交时间不符（标签分别在 2026-11-23、2026-11-24），README 版本表、CHANGELOG 标题、ROADMAP 三处一并改正。
+  - 「`v0.2.0` 至 `v1.2.0`（Phase 1–23）」把版本和期数错配了：Workbench 第 1–29 期都在 `v1.3.0` 里发布，其中 1–23 期自举、24–29 期宿主统筹。正文与时间线图脚注改为这个口径。
+- **逻辑**：
+  - 快速开始缺 `git clone`，且把 VibeBaton 安装目录和被编排的项目混在同一个 `--repo .` 里；改为「安装 → 启动 Studio 并在就绪胶囊里选项目 → 或在自己项目里走命令行」，命令行一段补上要先写 RFC、配提供方。
+  - 流程图里可选的 `00_PANEL` 画成了只有一个出口的判断菱形，审校打回和签收后要求修改两条回路都没画；重画为竖排（横排在 GitHub 页宽下字太小），补齐旁路与三条回路，并标出 L2/L3。
+  - 四层分工由一句长句改为表格；问题对照表第二行中英文说的不是一回事（英文是「没过构建就审校」，中文是「跳过测试直接交付」），统一为前者。
+  - 测试命令原来悬在版本表后面没有标题，补「运行测试」小节。
+- **表述**：引导模式三段原来各是一句近百词的长句并夹着接口路径，拆成短条目；涉及的 9 个 Studio 接口没有删，收进「配置与命令行参考」里新增的折叠表。远程配对改为三步加四条要点。三张动图录的是 `v1.0.4` 的旧界面，折叠标题原为「Stage 1–4.8 …」，改为注明是早期录屏。
+- **没有改的**：[studio-overview.png](docs/assets/studio-overview.png) 里 DAG 节点太小、画布大半是空的，需要重新搭演示运行截图，本轮未做。[docs/TUTORIAL.md](docs/TUTORIAL.md) 仍写「8 个驱动」（实际 9 个），不在主页范围内，未动。仓库没有 `v1.1.0`–`v1.3.0` 的 GitHub Release，是否补建待用户决定。
+- **验证**：`tests.test_release_collateral tests.test_desktop_app tests.test_version_consistency` 26 项通过；两份 README 的页内锚点和本地文件引用逐个核对无缺失；中英文流程图用 mermaid 11 在浏览器里实际渲染无语法错误，时间线明暗两版脚注未溢出。未验证：GitHub 页面上的最终渲染效果（未推送）。
+
+<a id="20261212-230123-assistant-desktop-only"></a>
+### [20261212-230123-assistant-desktop-only] 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径
+
+- **目的**：Phase 29 把凭据、命令行工具安装与登录、工作区选择等接口限制为本机桌面专属，但助手是另一条路：远端会话可以改写助手的密钥和接口地址、让服务端去探测这个地址，还可以确认助手的卡片来切换工作区和初始化 Git。这条缺口是 2026-12-12 助手会审时发现的（见 `20261212-214420-assistant-council`），用户要求现在修。
+- **先复现**：先写测试，在改代码之前跑。已配对的远端会话调 `PUT /api/assistant/config` 返回 200 并写入配置；带转发头的请求确认 `switch_workspace` 卡片后工作区被切走。前端同样有问题：确认卡收到不认识的拒绝码时，处理函数读取未定义的对象直接出错。
+- **改了什么**：
+  - `src/vibebaton/web_server.py`：`_put_assistant_config`、`_post_assistant_probe` 加进 `_LOCAL_DESKTOP_ONLY_HANDLERS`；助手卡片的确认、刷新、取消三个处理函数把「是否本机直连」传下去；新增 `_discard_request_body`，拒绝桌面专属接口前先收下不超过 64 KiB 的请求体；`_is_trusted_local_request` 把 `Forwarded`、`X-Real-IP` 也算作转发标记。
+  - `src/vibebaton/assistant_actions.py`：`ActionDef` 新增 `local_desktop_only`；`confirm_card`、`refresh_card`、`dismiss_card` 新增 `local_desktop` 参数，远端处理带这个标记的卡片时返回 `403 LOCAL_DESKTOP_ONLY`，卡片保持原样。`assistant_actions_workspace.py` 给 `switch_workspace`、`init_git` 打上标记。`web_assistant.py` 透传参数。
+  - 前端 `web/src/components/assistant/`：`CardError` 新增 `LOCAL_DESKTOP_ONLY`；被拒绝的卡片显示为失败并说明「这个操作只能在运行 Studio 的那台电脑上进行」，不再停在「等待结果」。
+  - 文档：`docs/guided2/session_contract.md` 同步规则；`.baton/00_RFC.md` 的「合入后复核」第 3 条改为已修；`docs/UPCOMING_PHASES_PLAN.md` 1.1 第 9 条标为已完成，新增第 10 条。
+  - 测试：新增 `tests/test_assistant_remote_boundary.py`（12 项，含一条用真实配对流程拿到会话再调接口的用例）；前端在 `api.test.ts`、`assistantStore.test.ts`、`ConfirmCard.test.ts` 各加用例。既有用例没有改。
+- **决策原因**：
+  - 按动作判断，而不是把确认接口整个限制为桌面专属。远端会话本来就能通过网页接口改预算档位、暂停和恢复运行，助手里对应的卡片没有理由更严。只拦网页接口本来就是桌面专属的那两个动作。
+  - 拒绝放在卡片锁内、重放分支之前，卡片不改状态。这样远端拿不到重放里的工作区路径，桌面端也仍然可以处理这张卡片。
+  - 读取助手配置不限制：远端的助手面板要靠它显示当前档位，返回值里没有密钥明文。
+  - 没有收紧助手的人设、记忆、日志的写接口：不涉及密钥和本机进程。
+- **审查**（Fable 5.2 Medium，只读，带实测）：无阻断项。采纳四点并补了测试：拒绝前不收请求体会让 Windows 上部分连接被重置（实测 400 次里 10 次）；远端可以取消或刷新桌面专属的卡片；`Forwarded`、`X-Real-IP` 没算作转发标记；对照测试原先是写死的两项，改为检查每个动作的执行函数实际引用了哪些桌面专属的内部函数。审查用五种变异验证过测试守得住。没有采纳：把 `local_desktop` 改成必填参数（要改既有测试的调用）。
+- **审查另外发现、没有处理的路径**：记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条，待用户决定。最要紧的一条是设计上的限制：同一台机器上不加转发头的反向代理（例如默认配置的 nginx）进来的请求会被当成桌面直连。
+- **验证**：
+  - 新测试模块连跑 8 遍全过；在第一版修复上跑补充的用例，6 处失败（含连接被重置），在最终代码上通过。
+  - Python 全量（`8ad0bd1`，干净工作树）：230 个模块 3,092 项，1,083 秒，0 失败；5 个模块在负载下首次超时、重跑或独跑通过（`test_assistant_chat_log`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_lineage_e2e`）。第一版（`765b6e7`）的全量是 230 个模块 3,088 项 0 失败。
+  - 前端：182 个文件 2,796 项通过，`tsc --noEmit` 无错误，构建成功。
+- **未验证**：
+  - 没有用真实的手机或隧道走一遍，「远端」是用回环请求加转发头和真实配对会话模拟的。
+  - `test_assistant_cards_api` 单独跑三遍时失败过一遍，没抓到报错，随后连跑 6 遍全过；判断是机器负载，没有证据。
+- **提交**：`765b6e7`、`8ad0bd1`，以及本条所在的文档提交。
+<a id="20261212-studio-overview-reshoot"></a>
+### [20261212-studio-overview-reshoot] 重拍施工页截图
+
+- **目的**：上一条复审里留下的问题：[studio-overview.png](docs/assets/studio-overview.png) 的 DAG 节点小到看不清，画布大半是空的。用户要求重拍。
+- **做法**：在 `main` 的临时干净工作树里构建前端，起一个隔离的 Studio 服务（7885 端口，用户级状态放临时目录）；演示仓库 `D:\Projects\checkout-service` 的 CLI 提供方全部指向替身脚本，不调用任何模型。替身规划出 2 个里程碑 4 个任务，T1、T2 正常完成，T3 先逐行输出再挂起，让运行停在「T3 执行中」。用无头 Chrome 经 DevTools 协议以 1280×800、2 倍像素比截图：把 T3 移到画布中央，按节点实际宽度把缩放调到约 180 px，再点开 T3 抽屉。
+- **为什么放大而不是全图适配**：8 个节点排成一行，全图适配时每个节点只有约 70 px 宽，这正是原图看不清的原因。放大后画面里是 M1、T3、T4 三个完整节点，全图由右下角小地图交代。
+- **改了哪些文件**：[docs/assets/studio-overview.png](docs/assets/studio-overview.png)（2560×1600，372 KB）；[README.md](README.md)、[README.zh-CN.md](README.zh-CN.md) 的图注各加一句，说明截图取自替身 CLI 驱动的演示运行（节点上显示的是配置里的模型名，实际没有调用）。
+- **GitHub Release**：用户同时要求补建 `v1.1.0`–`v1.3.0` 的 Release。动手时发现这三个 Release 已经存在（创建于 2026-12-13 06:54 UTC，不是本会话创建的），本会话的创建请求被 GitHub 以标签已存在拒绝，没有产生重复。现在 Latest 是 `v1.3.0`。
+- **验证**：新图逐张目视检查（节点文字、运行状态、实时输出、小地图都清晰）；`tests.test_release_collateral tests.test_desktop_app` 通过。演示服务、无头浏览器、替身进程均已停止，演示仓库已删除。第一次演示运行因替身计划里任务级别写成 `bulk`（合法值是 `critical` / `routine`）而规划失败，改正后重跑成功，与产品无关。
+
+<a id="20261212-233258-p29-1-desktop-session-launch"></a>
+### [20261212-233258-p29-1-desktop-session-launch] Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工
+
+- **目的**：2026-12-12 修掉助手接口缺口时，审查发现「认本机」的判断在同机转发下可以被绕过（记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条第一项）。用户看了三种做法后批准方案一：远程访问开启后，桌面身份只认桌面会话。随后用户要求这项工作用 VibeBaton 自己来跑，并先调整默认模型。
+- **规范**：先在 Phase 29 的规范末尾写了「补充规范：桌面会话」（`dc91765`）。为了让运行有一份独立的规范，本条把它整理成 `.baton/00_RFC.md`（Phase 29.1），规则没有变；Phase 29 的规范归档为 `docs/RFC_STUDIO_WORKBENCH_P29.md`。它改写了 Phase 29「已开启外网后桌面仍零登录」这条保证，用户已批准。
+- **施工方式的变化**：先派了两个子代理（后端与启动器、前端）并行实现；用户改为要求用 VibeBaton 跑之后，两个子代理在还没写出任何改动时被停掉，工作树和分支已删。`AGENTS.md` 里「从 Phase 24 起不再自举」的约定不变，本期是用户点名的一次例外。
+- **发车前按用户要求改的模型**（只改了主工作区里本机的 `.baton/baton.toml`，这个文件有未提交的本机配置，没有提交）：
+  - 3 处备用模型 `gpt-6.2-astra@xhigh+fast` 改为 `gpt-6.3-astra@xhigh+fast`（头脑风暴与终审、规划、里程碑评审三个角色的备用链），思考强度和速度档不变。
+  - 1 处备用模型 `gpt-6.2-sol@max` 改为 `gpt-6.3-astra@high`（批量角色的备用）。
+  - 各角色的主模型在此之前已经是：规划 `claude_sub:fable@high`、里程碑评审 `codex_sub:gpt-6.3-astra@xhigh`、核心执行 `codex_sub:gpt-6.3-astra@high`、微审 `agy_sub:gemini-4-neon@medium`、头脑风暴与终审 `agy_sub:gemini-4-carbon@high`、批量 `dsh_opencode:deepseek-v4.1-flash@max`，没有动。
+  - 没有改的：随产品发布的预设（`presets/*.baton.json`）、已提交的 `.baton/baton.toml` 与 `baton.example.toml` 里的默认值仍是 GPT-6.2；本机「上次使用的阵容」里还有 `gpt-6.2-sol@max`，这次发车不使用它。
+- **发车做法**：见本条之后的发车记录。发车后运行期间不往 `main` 提交。
+
+<a id="20261213-003547-m1-desktop-session-gate"></a>
+### [20261213-003547-m1-desktop-session-gate] Phase 29.1 M1 门禁复修
+
+- 2026-12-13 00:35 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `c9a0fa8`。按 M1 返修要求处理监听安全和助手并发测试，不改服务端、用户配置或门禁脚本。
+- `tests/test_wave1_web_domain_security.py` 的监听用例省略凭据路径时读到了已开启远程访问的用户配置，三个非回环地址均未抛出预期异常。给该测试类提供临时主目录，保留用例正文。新增 `tests/test_desktop_session.py` 回归，验证默认目录开启远程访问时，显式指定的空目录仍须单独授权监听。
+- `tests/test_assistant_cards_api.py` 的两个并发用例单跑通过，线程采样显示切换工作区时在等 Git 子进程。六个有并发等待的切换用例按非 Git 工作区运行，保留原超时、HTTP 请求、锁、配置重载、数据库切换及草稿断言。另用真实 Git 仓库检查切换后的分支、提交状态、工作区代次和数据库路径。
+- 对照实验给每次后台 Git 调用增加 0.8 秒延迟。基线两个用例共调用 35 次，诊断追问报错，草稿保存与重置均返回 500。相同条件下工作树版本的两个用例在 2.914 秒内通过，后台 Git 调用为零。
+- 按 `.baton/00_RFC.md` 的 M1 命令执行 `python scripts/run_tests_parallel.py test_desktop_session test_web_auth test_assistant_remote_boundary test_wave1_web_domain_security test_web_server test_stdlib_only test_no_console_window test_assistant_cards_api`，8 个模块、209 项测试首轮通过，耗时 93.073 秒。已自测，待用户验收。全量回归与浏览器走查留在本期终审。回退参考为上述三个测试文件相对 `c9a0fa8` 的差异。
+
+<a id="20261213-005031-m1-desktop-session-contract"></a>
+### [20261213-005031-m1-desktop-session-contract] Phase 29.1 M1 桌面会话签发、吊销和一次性口令
+
+- 2026-12-13 00:50 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `abf1440`。按 M1 评审和 RFC 第 1 节修正三处契约偏差，同步 `docs/guided2/session_contract.md`。
+- `tests/test_desktop_session.py` 在修复前复现已有桌面 Cookie 时缺少新 Cookie、单独吊销后旧配对码仍可用、关闭远程访问后手机自吊销返回 409。修复后 6 个定向用例通过。
+- `src/vibebaton/web_server.py` 在可信桌面每次从关闭切换为开启时签发完整 30 天会话，只标新会话为当前。模拟旧会话只剩 1 秒，过期后旧 Cookie 返回 403，新 Cookie 仍能读取配置。重复开启不再签发。
+- `src/vibebaton/web_auth.py` 按基线 `9eb7d43` 恢复单独吊销时作废待用配对码的行为，包括未知 ID。仅当前桌面自吊销返回 409，保留会话和待用配对码。关闭远程访问后，回环直连可吊销自身的手机会话。
+- 评审提及的覆盖竞态在 Windows 双进程实验中导致同一旧口令被接受两次，随后新口令无法兑换。签发与兑换现在共用凭据目录的空锁文件 `.desktop_login.json.lock`。复测旧口令仅第一次成功，新口令可用一次，锁文件为空。跨进程覆盖回归修复前失败、修复后通过。
+- 运行 `.baton/00_RFC.md` 的 M1 门禁（命令同上一条），8 个模块、214 项测试首轮通过，耗时 60.981 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。未实测 POSIX 文件锁，本期全量回归和浏览器走查留待终审。回退参考为上述四个文件相对 `abf1440` 的差异。
+
+<a id="20261213-013451-m1-session-write-failure"></a>
+### [20261213-013451-m1-session-write-failure] Phase 29.1 M1 会话写入失败与重试
+
+- 2026-12-13 01:34 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `d0261a0`。按 M1 评审修复桌面口令兑换和单独吊销的写入失败问题，同时处理批量吊销和退出登录的相同故障。
+- 在 `tests/test_desktop_session.py` 注入写盘异常。修复前四个新增用例均失败，分别复现兑换多出会话、单独吊销丢失目标、批量吊销清空待用配对码、退出登录重试找不到会话。已有的开启远程访问回滚用例通过。
+- `src/vibebaton/web_auth.py` 在锁内构造新的会话列表，写入成功后才替换内存列表。吊销成功后作废待用配对码。桌面口令匹配后立即消费，保存失败需要新口令。`docs/guided2/session_contract.md` 已同步失败和重试行为。
+- 隔离 HTTP 测试验证首次吊销写入失败返回 500，重试返回 `revoked=1`。新服务读取相同凭据后，原调用方仍可读取配置，被吊销的 Cookie 访问配置返回 403、访问运行列表返回 401。兑换写入失败时没有发出 Cookie，重用口令返回 401，后续保存设置没有写入额外会话。
+- `python -m unittest -v -k test_failed_ tests.test_desktop_session` 5 项通过。`.baton/00_RFC.md` 的 M1 门禁 8 个模块、226 项首轮通过，耗时 133.733 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。未跑全量回归或浏览器走查。多实例并发写入同一凭据文件仍可能互相覆盖。回退参考为上述三个文件相对 `d0261a0` 的差异。
+
+<a id="20261213-014839-m1-read-only-snapshot"></a>
+### [20261213-014839-m1-read-only-snapshot] Phase 29.1 M1 响应快照与访问日志
+
+- 2026-12-13 01:48 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `c169ae0`。按 M1 评审修复响应阶段二次写盘和访问日志泄露口令的问题。
+- `tests/test_desktop_session.py` 新增 5 项回归。修复前，模拟凭据文件只允许写入一次，开启时旧会话恰好过期、关闭状态下吊销时已有过期会话、吊销后标记当前会话触发访问时间更新，三种情况均返回 500。直接读取快照也会尝试写盘。成功与 404 请求的访问日志均含模拟口令。
+- `src/vibebaton/web_auth.py` 和 `src/vibebaton/web_server.py` 只读生成有效会话列表和 `current` 标记。配置变更与吊销在同一次写入中清理已过期会话，清理数量不计入 `revoked`。写入期间过期的会话立即从响应中排除，留待后续写入清理。访问日志统一省略查询串。同步 `docs/guided2/session_contract.md`。
+- `python -m unittest -v -k snapshot -k test_expired_sessions_are_hidden -k test_access_log_omits tests.test_desktop_session` 5 项通过。隔离 HTTP 验证开启返回可用的新 Cookie、吊销返回 `revoked=1`，三种故障场景各写盘一次。回退参考为上述四个文件相对 `c169ae0` 的差异。
+- `python scripts/run_tests_parallel.py test_desktop_session test_web_auth test_assistant_remote_boundary test_wave1_web_domain_security test_web_server test_stdlib_only test_no_console_window test_assistant_cards_api` 8 个模块、231 项首轮通过，耗时 174.712 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。全量回归与浏览器走查留待本期终审。
+
+<a id="20261213-030620-m2-launcher-loopback-port"></a>
+### [20261213-030620-m2-launcher-loopback-port] Phase 29.1 M2 桌面口令地址与启动提示
+
+- 2026-12-13 03:06 PST，分支 `baton/9e76e0/ms-m2-launcher-baton-open`。按 M2 评审修复两项阻塞问题。回退参考为下述两个文件相对 `eb6188d` 的差异。
+- `tests/test_baton_open.py` 新增 4 项测试。修复前，模拟具体局域网绑定时启动器仍签发口令，禁止自动打开时仍提示运行无法连接的命令。端口 7999 和系统分配的端口都缺少 `--port` 参数。通配绑定映射回环地址的用例在修复前后均通过。
+- `src/vibebaton/cli.py` 在远程访问开启时用服务端的回环主机名规则检查窗口地址。具体局域网地址只打开原网址，提示改用回环或通配绑定。`--no-open` 对可用地址按实际端口生成命令，7860 保留原提示。远程访问关闭时行为不变。
+- `python -m unittest -v tests.test_baton_open` 11 项通过。门禁 `python scripts/run_tests_parallel.py test_desktop_session test_baton_open test_desktop_app test_no_console_window test_stdlib_only test_cli_run_lineage` 6 个模块、102 项首轮通过，耗时 106.219 秒，无失败、重试或未运行模块。
+- 临时回环实例按提示执行 `baton open --port 52662`，拦截窗口调用后用真实 HTTP 兑换口令并携带 Cookie 读取桌面配置，均返回 200。局域网与通配绑定用隔离模拟验证。已自测，待用户验收。全量回归和浏览器走查留待本期终审。
+
+<a id="20261213-033059-m3-settings-desktop-login"></a>
+### [20261213-033059-m3-settings-desktop-login] Phase 29.1 M3 设置页启动时保留桌面口令和分组
+
+- 2026-12-13 03:30 PST，分支 `baton/9e76e0/ms-m3-frontend-desktop-login`。按 M3 评审修复启动顺序。回退参考为本轮两个前端文件相对 `68cd5c6` 的差异。
+- `web/src/api/client.test.ts` 用真实 `useHashRoute()` 复现。修复前，普通模式和 StrictMode 打开带桌面口令的设置页都只请求了 `/api/health`。路由在初始化前清除了哈希查询串。
+- `web/src/api/client.ts` 在 React 首次渲染前提取并抹去口令，保留其余参数和历史记录状态。首个同源客户端在 `init()` 中取走口令，等待兑换后再探测健康状态。新增 3 项测试覆盖首次解析保留 `group=lineups`、兑换顺序、后续初始化不重兑、其他端口无法取走口令及兑换失败状态。
+- PowerShell 禁止运行 `npm.ps1`，改用 `npm.cmd`。前端门禁 `npm.cmd --prefix web test` 183 个文件、2830 项通过，`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web run build -- --configLoader runner` 和 `git diff --check` 通过。Vite 提示主包超过 500 kB。
+- 另用临时测试在测试 DOM 挂载 StrictMode 下的 App，模拟兑换失败和健康探测要求登录。两个请求发出时均保留分组，登录页显示口令失效提示和 `baton open`。该项通过，临时文件已清理。当前会话无可连接的浏览器，真实浏览器登录和手机配对按 RFC 留给宿主终审。已自测，待用户验收。
+<a id="20261212-215557-windows-regression-perf"></a>
+### [20261212-215557-windows-regression-perf] Windows 全量回归并发、排队与时序修复
+
+- 2026-12-12 21:55 PST。用户授权落实《Windows 全量回归优化方案》P0、P1，先测 4、8、14 路并发，再在独立分支施工并完成前后对比。基线为 `v1.3.0`（`4abeebe`）。`vp6` 保留原代码做对照，`vp6opt` 为施工工作树，分支 `codex/windows-regression-perf`。协作代理为 GPT-6.3 Astra High。未获授权合入、发布或重启服务。
+- 证据保存在 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\perf-215557`。同机、同提交、同组 14 个模块首次逐档测得 4 路 430.0 秒、8 路 424.4 秒、14 路 443.2 秒。各有 1 个模块超时或失约，14 路尾部与其他进程重叠，完整对照另取样。另一次 8 路有同机全量重叠，792.2 秒，单列为干扰样本。每档关闭重跑以记录首跑结果，不变更全量门禁判定。
+- 22:46 PST，控制组原门禁取消路径在模拟 `taskkill` 启动慢 1.25 秒时，两次均在取消后写入完成标记。实际 Windows 子进程另一次未注入延迟，收到取消请求 1,005.8 毫秒后仍写入，见 `cancel-delay-base.json`、`pre-cancellation-events.json`。需要同时处理取消路径和测试同步，保留 1 秒窗口、进程退出与无副作用断言。
+- 进展为首轮测量完成，在原代码上继续补齐无干扰对照，施工分支同步落实排队、调度、Git 减量、取消与测试诊断。回退基线为 `4abeebe`。
+- 已将 Git 优化单独提交为 `0aa4470`。在一次无写入的检查中复用预置元数据、交接归属目录与已验证的结果提交。保留引用漂移、同名分支、工作树归属、摘要和删除前检查。交接模块仍保留 65 项，19 项不需要 Git 的参数及数据库用例改用独立目录和 SQLite，其余仍用真实 Git。
+- `8430868` 增加同一公共 Git 目录的全量排队、直接全量门禁在子进程计时前等待以及 Windows Job 取消。使用同一临时 Git 仓库的两个工作树实测，CLI 与真实门禁命令各启动一次，排队 4.49 秒、执行 0.34 秒，执行预算为 4 秒，回执保留原命令（`queue-e2e.json`）。复杂 shell 包装依赖脚本自身排队，包装命令的计时仍包括等待。Windows 无法使用 Job 时保留原终止工具回退，工具也不可用时只能确认直接子进程的回收。
+- `6809285` 为报告中的 10 个模块补全取消握手、线程退出和 SQLite 释放检查及失败诊断，未放宽原限时。修复后注入同一延迟及不注入延迟各 3 次，均无取消后写入，见 `cancel-delay-fixed.json` 和 `cancel-fixed.json`。
+- `4f1d06b` 记录每次运行的结构化结果，支持 `--metrics-dir`、`--heavy-jobs`、按最近 5 次全量首跑中位用时排序和完整清单模式延后重型复核。复审修正排队期间模块清单过期、输出伪装计数、带空格的选项、类级夹具失败 ID 缺失。脚本维持最多三次和失败即报、独跑复核、无重试、覆盖清单的原有边界。
+- 正逆序各 1 次，每轮 14 个模块 288 项，使用 `--no-retry --keep-going`。4/8/14 路耗时均值依次为 515.7、519.7、528.9 秒，累计首跑失败模块次数为 1、3、4。另有 3 次观测到同机其他运行器，单列保留。见 `concurrency-observed.json` 与 `concurrency-summary.json`。按稳定性选取 4 和 8 路作全量对照。
+- 4 路原版全量暴露 `test_non_loopback_bind_is_refused_without_opt_in_and_warns_with_it` 读取本机远程认证设置。使用临时用户目录模拟启用状态复现后，`640313d` 显式传入测试凭据路径。保留拒绝和警告断言，未改本机配置。另发现基线 `tests/test_diagnosis_paths.py:37` 的 f-string 无法在 Python 3.11 编译，前后文件一致，本轮不改无关逻辑。
+- 2026-12-13 00:50 PST。原版 `4abeebe` 用 `--keep-going` 跑完整套件，4 路 1,463.867 秒、8 路 1,271.275 秒。两轮各执行 229 模块 3,080 项，13 跳过、0 未跑。首次分别失败 3、4 个模块，最终各有 1 个失败（远程绑定测试的宿主配置干扰），2、3 个 FLAKY。原版间歇采样到其他测试，保留现场结果，未干预其他会话。详见 `baseline-j4`、`baseline-j8`。
+- 候选版 16 模块 275 项无重跑通过，另在 Python 3.11.9、3.12.14、3.13.2 各通过 36 项门禁兼容测试，原 15 组命令对照全部符合预期。8 路总并发下，14 模块 288 项、重型上限 4 试验 534.806 秒一次全过，上限 2 试验 752.162 秒且有 1 项失败，后者采样到同机定向测试。两轮各 16,858 次直接 Git 调用，对照原版同样完成且调用数稳定的样本 18,731 次。结合全量基线和试验结果采用 Windows 8 路总并发、4 路重型上限，保留显式参数供不同主机实测。
+- 较慢一轮暴露出管道继承夹具尚未发布 PID，门禁就已超时。改成孙进程实际写两个管道、原子发布 PID 再进入测试，设置失败时回收，仍保留两项 4.5 秒总上限、1 秒内部超时和 PID 退出校验。已实测正常及延迟 1.10 秒启动场景。此后对干净候选提交连续全量回归。
+- 2026-12-13 01:14 PST，`baa482e` 完整候选（证据 `full-1`）3,108 项，1,401.356 秒，0 失败但 3 个 FLAKY，超过目标。首跑测得 43,426 次直接 Git 调用，原 14 个重型模块覆盖 38.6%。另有 18 个模块各启动 Git 至少 500 次，一度与原名单合计 8 个同时运行。按实测将这些模块纳入冷启动上限，并按同机同平台最近 5 次有度量的完整全量首跑调用数中位数动态补充（`504ef2d`）。
+- Windows 本地 HTTP 拒绝响应曾触发 WinError 10053。用临时回环夹具验证后，`70ffea6` 仅合并测试客户端已知小型非分块请求的头和正文，保留真实套接字、请求字节、状态及响应断言，无客户端重发。独立实测两类客户端共 24 次均收到预期拒绝 JSON。服务端行为未改，真实客户端延迟发送正文时的连接中止风险仍在。
+- 01:20 至 02:08 PST，`70ffea6` 两轮（`final-1`、`final-2`）各 3,111 项，1,484.037 和 1,413.567 秒，各 1 个 FLAKY。第一轮在助手进程就绪前超时，第二轮普通 CLI 超时后写入。独立进程实测在 1,013 毫秒开始回收，2,648 毫秒仍有写入（`cli-window-before.json`）。将这两轮保留为调优记录，重新验证最终提交。
+- 02:16 PST，`7235633` 复用已验证的 Windows Job 处理普通 CLI 的超时、停滞和取消。助手已有 Job 仍由助手拥有，正常返回不终止后台服务。新增父进程与管道先退出、取消时后代仍存活的回归，以及失败降级、句柄回收检查。3 次独立 CLI 对照均无回收后写入（`cli-window-after.json`）。`be6c3fd` 将两个实测有时间敏感性的 CLI 模块纳入重型名额。
+- 2026-12-13 03:17 PST。最终代码与测试提交为 `be6c3fd`，含前序调优记录的固定验证提交为 `8465939`。完整回归命令为 `python scripts/run_tests_parallel.py --keep-going --metrics-dir <独立证据目录>`。连续三轮均为 231 模块、3,118 项、13 项跳过、0 首跑失败、0 个 FLAKY、0 未执行、0 缺失记录，重型并发峰值 4、总并发峰值 8。静态核对原有 3,068 个测试方法均保留，新增 38 个。真实运行中原版的 229 个模块全部保留，各模块用例数没有减少。
+- 三轮分别耗时 1,173.586、900.378、1,090.377 秒，中位数 18 分 10 秒，比原版 8 路 21 分 11 秒缩短 14.2%，比原版 4 路 24 分 24 秒缩短 25.5%。达到中位数不超过 25 分钟、每轮至多 2 个 FLAKY、单跑占比低于 15% 的目标。原版每档一轮，期间有同机其他测试活动。此前 72 分 45 秒的运行来自较早提交且与另一套全量重叠，未用作直接性能基线。
+- 同组 65 项交接测试单独对照 `4abeebe` 和 `0aa4470`，Git 调用 4,873 → 4,032 次，测试类累计 264.3 → 203.3 秒。最终代码重新通过 15 组 Windows 命令对照及 CP936 检查。双工作树排队复验等待 4.48 秒，实际执行 0.35 秒，4 秒门禁预算未被等待消耗。Python 3.11.9、3.12.14 和 3.13.2 各通过 44 项定向兼容测试，全量使用 3.13.2。前端 182 个文件 2,792 项、类型检查及生产构建通过，保留大分块提示，前端文件在后续调优中没有变化。
+- 证据目录下的 `Windows回归优化实测.md`、`modules.html`、`comparison.json`、`module-results.csv` 汇总结果，`release-1` 至 `release-3` 含终端记录与逐次 JSONL。已检查报告链接、交互筛选、退出码、测试 ID 和汇总去重，移除临时对照工作树并解除依赖联接，确认主仓库 Vitest 文件未变。
+- 已自测，待用户验收。工作树位于 `C:\Users\A\.codex\worktrees\vp6opt\VibeBaton`。其他会话将主分支推进到 `e3fe2f0`，只做 Git 合并模拟，未合入、推送、重启 Studio 或跑真实付费模型。验收可在挂好依赖的干净工作树按 [AGENTS.md](AGENTS.md#验证) 运行完整回归并核对排队、重型峰值和首跑结果。回退以 `4abeebe` 为参照，按上述提交分组撤销，保留其他会话修改。
+- 收尾更新日志和索引后，`test_release_collateral` 和 `test_stdlib_only` 共 12 项无重跑通过，见 `closeout.txt`。
+
+<a id="20261213-032030-windows-regression-main"></a>
+### [20261213-032030-windows-regression-main] Windows 全量回归优化合入主线
+
+- 2026-12-13 03:20 PST，用户授权将 [Windows 回归优化](#20261212-215557-windows-regression-perf) 合入 `main` 并推送。以远端 `9eb7d43` 为第一父提交合并 `67d569a`，在独立工作树构造候选。发布范围仅限本轮优化，保留主线的 Phase 29.1 立项与助手权限修复。
+- 核对 35 个变更文件，包含日志、验证入口、运行器、Git 与进程回收、回归用例。保留主线已有日志及其他会话的文件。候选上以 `--keep-going --no-retry -j 3 --heavy-jobs 2` 复测 14 个相关模块，227 项通过，无跳过、重跑或漏跑。Windows 命令对照 15 组符合预期，CP936 正常。三轮全量结果见优化记录，合并时未另跑全量。证据见同一目录的 `merge-20261213-032030`。
+- 已自测，待用户验收。需要回退时以此合并的第一父提交为参照，保留后续未关联的变更。
+
+<a id="20261212-233546-p29-1-run-launch"></a>
+### [20261212-233546-p29-1-run-launch] Phase 29.1 发车（overnight，种子引擎谱系路径）与两次人工接手
+
+- **起点**：`9eb7d43`（回退标签 `pre-rfc-p29-1-20261212` 打在 `dc91765`）。从干净的 HEAD 导出更新 `.bootstrap-runner`，80 个源文件与 HEAD 逐一一致（忽略换行符）。
+- **发车前检查**：`baton doctor` 七个提供方就绪；规划（`claude_sub:fable@high`）、核心执行（`codex_sub:gpt-6.3-astra@high`）、里程碑评审（`codex_sub:gpt-6.3-astra@xhigh`）、批量（`dsh_opencode:deepseek-v4.1-flash@max`）四个角色各做一次冒烟调用，均正常。
+- **做法**：以 `PYTHONPATH=.bootstrap-runner\src` 在 7862 起隐藏窗口 Studio，调 `POST /api/runs/start`（`rfc_path: ".baton/00_RFC.md"`、`mode: "overnight"`、`launch_request_id: "p29-1-desktop-session-20261212-2345"`，默认角色，不带分工表），创建运行 `run-request-f8da77adfec99ebaf634b1623db00e9cc2551595921c357e92b9207af39e76e0`（简称 `9e76e0`），随后关闭 7862。规划出 3 个里程碑、8 个任务（M1 后端 4、M2 启动器 1、M3 前端 3）。
+- **过程**（12-12 23:35 到 12-13 03:33）：
+  - M1 四个任务一次通过；第一次里程碑门禁失败（一条绑定检查读到了本机真实的远程访问配置，另一个是助手卡片模块在高负载下超时），引擎修复后门禁通过。
+  - M1 的里程碑评审连续退回：第一轮 3 项契约偏差，第二轮 3 项（Cookie 解析、开启不是一次写入、畸形口令报 500），两轮修复额度用完，00:59 熔断。
+  - **第一次人工接手**（宿主会话，Opus 5.5 XHigh 施工，Fable 5.2 Medium 独立审查）：`6e6e8c9`、`d0261a0`，01:21 用 `POST /api/runs/{id}/handoff {action: return}` 交还。
+  - 交还后评审又连续退回三轮，每轮用故障注入找出一个「凭据文件暂时写不进去时状态不一致」的情况，01:57 再次熔断。
+  - **第二次人工接手**：不再逐个修，把写盘位置分成「必须成功」和「顺带维护」两类整体处理，并加了一张故障注入测试表（`9c430b6`）；随后 `f794b85`（凭据文件读不出时拒绝启动）、`e2e1600`（对抗性审查的 11 项发现）。02:46 交还，M1 评审一次通过。
+  - M2、M3 各被评审退回一次，引擎自动修复后通过。03:33 进入待终审。
+- **观察**：里程碑评审每轮只报它当轮复现的那一个问题，引擎每轮只修那一个，同一类问题要好几轮才能收敛，而修复额度只有两轮。两次熔断都是这个原因。整类处理之后一次通过。评审意见分级起了作用：多实例共用凭据目录等项被标成已知限制，没有触发返工。
+- 按硬规则运行期间本会话没有往 `main` 提交。别的会话在此期间往 `main` 提交并合入了 `f5d4a59`、`e3fe2f0`、`ceaa5ab`、`0d7dbe4`。
+
+<a id="20261213-042112-p29-1-final-review"></a>
+### [20261213-042112-p29-1-final-review] Phase 29.1 桌面会话终审通过，合入本地 main（未推送）
+
+- **目的**：对运行 `9e76e0` 的结果做终审并合入。终审由宿主会话（Fable 5.2 High）做，审查用 Fable 5.2 Medium，修正用 Opus 5.5 XHigh（后端）和 Opus 5.5 Medium（前端）。
+- **没有走产品的终审批准**：运行期间 `main` 被别的会话推进，运行分支与它在 `web/src/i18n/messages.ts` 上冲突；产品的批准遇到冲突直接返回 `INTEGRATION_CONFLICT`。改为在独立工作树里开联调分支 `review/p29-1-final`：从运行分支 `b4ba8b2` 出发合并当时的 `main`（`0d7dbe4`），再合入终审修正，最后让 `main` 快进到它。
+- **冲突的解决**：只有远程访问的中文文案两处。语气用 `main` 打磨后的版本，本期新增的键保留。`main` 的版本里「本机 127.0.0.1 仍可直接访问」在本期之后不成立，改为「当前浏览器保持登录」。
+- **终审修正**（都先写失败的测试再改）：
+  - 同一浏览器再次获得桌面会话时替换旧会话；`baton open` 的错误处理（端口上没有 Studio、写不了口令文件、`--app` 回退提示）（`d6eb704`）。
+  - 被钉住的子命令列表补上 `open`（`287abec`）。这条测试不在运行的里程碑门禁里，是全量回归发现的。
+  - 前端：不再上传设备名；兑换加 5 秒超时；只有 401 才提示「口令已失效」；回环主机名接受尾点；设备计数与「全部吊销」只看手机会话；吊销被拒时给本地化提示并刷新（`964e2d1`）。
+  - 浏览器走查发现默认名 `This computer` 与本地化标记重复显示，改为只显示标记（`c90942b`）。
+- **验证**（联调分支最终代码）：
+  - Python 全量 `python scripts/run_tests_parallel.py --keep-going`，干净工作树、带内存看门狗：234 个模块 3,206 项，1 个模块失败，0 个不稳定。失败的是 `test_guided_api.test_change_labels_match_the_studio_copy`，**不属于本期**：它核对后端 `brainstorm._ITEM_LABELS` 的五个标签出现在 `messages.ts` 里，`main` 的 `e3fe2f0` 改掉了前端这几个词。逐个提交核对过：运行分支 `b4ba8b2` 上通过，`main` 从 `e3fe2f0` 起失败。
+  - 前端：183 个文件 2,845 项通过，构建通过。`npm run typecheck` 报 9 个错误，**也不属于本期**：全部在 `main` 的 `f5d4a59` 带来的代码里（`resetPath` 没有进类型声明 7 处，`BottomDock.tsx` 类型收窄 2 处），本期没有新增。
+  - 浏览器走查（临时端口、隔离的用户目录，没有碰本机真实的远程访问配置）：打开开关后窗口不掉线；不带 Cookie 的本机请求 401 / 403；另一个主机名下看到登录页与「在这台电脑上使用」；带口令的地址抹掉口令、兑换、进工作台（含设置页路由）；再次打开替换旧会话；同一链接打开两次仍进工作台；限流期间正确口令仍成功；无效口令且没有会话时提示已失效；移除另一条桌面会话；重启后会话仍有效并打印 `baton open` 提示；`baton open` 指向空端口时报错退出；服务端日志里没有口令原文。中英文界面都看过。
+  - 没有验证的：真实的反向代理或隧道；`baton ui` 真正拉起浏览器窗口的那一步（走查里用同样的地址手工打开）；非 Windows 系统。
+- **合入**：见下面的提交。主工作区里别的会话未提交的文件在合入前按字节备份，`src/vibebaton/cli.py` 和 `web/src/i18n/messages.ts` 两个与本期重叠的文件先暂存、快进后恢复，逐个核对。
+- **没有推送**：本地 `main` 上有别的会话的 3 个未推送提交（`f5d4a59`、`e3fe2f0`、`0d7dbe4`），其中合并提交的说明写的是保留本地的 Studio 改动；推送会把它们连同上面两处失败一起发布。等用户决定。
+- **运行记录**：运行 `9e76e0` 留在 `READY_FOR_FINAL_GATE`，没有直接改状态库。手工合入后它的结果已经在 `main` 里；之后在产品里点批准会先在 `main` 上跑全部门禁，要等上面两处失败修掉才能通过。
+- **自行拍板的决策**：12 项，列在 `.baton/00_RFC.md` 末尾，待用户复核。
+- **README**：未更新，等用户确认。
+
+<a id="20261213-072022-p30-onboarding-launch"></a>
+### [20261213-072022-p30-onboarding-launch] Phase 30「新手上路」立项
+
+- **目的**：让只有 DeepSeek 官方密钥的人用 DeepSeek Harness（DSH）跑通工作流。用户 2026-12-13 在「新手上路」和「默认模型机制」之间选了先做前者，并定了四件事：以 DSH 为准、没有 DSH 就引导安装；WorkBuddy 留到后面；引导界面要通用，不为某个厂商或工具单开入口，不牺牲现有用户的体验；前置条件既给下载链接也给一键安装。界面文案按用户给的 8 条规则写。
+- **改了哪些文件**：`.baton/00_RFC.md` 换成 Phase 30 规范；Phase 29.1 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P29_1.md`；`AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`（「默认模型机制」顺延为 Phase 31 建议，助手第一批顺延为 Phase 32 建议）。回退标签 `pre-rfc-p30-20261213` 打在 `eecdf74`。
+- **立项前的核对与实测**：
+  - DSH 0.2.2-rc.5 不带补丁、只给 `DEEPSEEK_API_KEY`，能在临时仓库里写文件，事件格式与 `_parse_dsh_output` 一致。
+  - 只覆盖 `agent-default-model` 的补丁能按 `VIBEBATON_MODEL` 选型号和强度：`deepseek-v4-pro@high`、`deepseek-flash@max` 通过，错误的强度报 `UNSUPPORTED_REASONING_EFFORT`，错误的型号报 `INVALID_REQUEST`。
+  - DeepSeek 官方接口现在只接受 `deepseek-flash` 和 `deepseek-v4-pro`。npm 上有 `@deepseek-ai/dsh`。
+  - WorkBuddy 只查了文档（引擎是 CodeBuddy Code，有无头模式），没有实测，本期不做。
+- **决策原因**：
+  - 草稿共 6 版，Fable 5.2 Medium 对照代码复核三轮，查出 5、3、2 项阻断。主要的几项：发车时 `_lineup_overrides` 会因新提供方没被角色引用而报 400；「有密钥才可用」要三处同口径；给 DeepSeek 在 L0 到 L2 加推荐条目会改掉两把密钥都有的 DSH 用户的阵容；读本机 DSH 凭据文件会让 66 个测试文件的结果随机器变；确认弹层拿不到当前平台的安装命令。
+  - 放弃了「接入 DeepSeek」专用卡（第 1、2 版），改为对工具列表和密钥列表的通用改进。
+  - 放弃了让 `dsh_opencode` 一律要求密钥在环境变量或 Studio 里的做法，改为同样认 DSH 凭据文件 `refs` 里登记的密钥名，现有用户不变。
+  - 「只有接口密钥也报就绪」「单一提供方提示」「花费预估」「VibeBaton 自身的安装包」不在本期。Python 只给下载链接。
+- **验证情况**：规范检查器 100 分（只查结构）。上面列的实测是已验证的。未验证：第 6 版的修订没有再复核；强度表只测了 `high` 和 `max`；一键安装 Node.js 没法在缺它的机器上实测；全新电脑上 DSH 的首次运行。
+- **施工方式**：不自举。独立分支与工作树，Opus 5.5 Medium 施工，Fable 5.2 Medium 审查，宿主会话终审。
+
+<a id="20261213-092100-p30-final-review"></a>
+### [20261213-092100-p30-final-review] Phase 30「新手上路」终审与验证记录
+
+- **接管与合并基线**：接管 `D:\Projects\VibeBaton-wt-p30`（`feat/p30-onboarding`，含 `2ba3bbf`～`4f4226d` 与 `6531ad0` 计划未知角色名兜底修复），在工作树内无冲突合入最新 `main`（`579d0c6` → 合并提交 `d4ba438`）。
+- **已验证**：
+  - 合并前全量（`4f4226d`）：Python `python scripts/run_tests_parallel.py --keep-going` 237 个模块 3,285 项（跳过 13，0 未跑），零新增失败，仅 1 处 `main` 继承失败（`test_guided_api.py::BrainstormGuideTests::test_change_labels_match_the_studio_copy`）与 1 处复核通过的 `FLAKY`（`test_wave2_core_t1.py`，复核 26 项全过）；前端 `npm.cmd --prefix web test` 186 个文件 2,894 项通过、`typecheck` 仅余 `main` 继承的 9 处错误、`build -- --configLoader runner` 通过。
+  - 合并后复验（`d4ba438`，含 `6531ad0` 与 `main` `579d0c6`）：Python 定向 11 个模块 344 项全部通过（0 失败 0 不稳定：`test_plan_role_normalization.py` 6 项、`test_wave2_core_t1.py` 26 项、`test_dsh_deepseek.py` 53 项、`test_prereq_install.py` 17 项、`test_cli_registry.py` 45 项、`test_workflow_recommend.py` 21 项、`test_workflow_recommend_tiers.py` 13 项、`test_launch_readiness.py` 32 项、`test_web_server.py` 96 项、`test_core.py` 21 项、`test_desktop_app.py` 14 项）；前端 `npm.cmd --prefix web test` 187 个文件 2,901 项通过、构建通过。
+  - 干净环境实测（验收 #7）：将 `USERPROFILE`/`HOME` 指向空临时目录（无预存 `~/.dsh`），用 `presets/dsh-headless-deepseek.patch.yml` 与 `VIBEBATON_MODEL=deepseek-flash@max` 实测 `dsh.CMD` 退出码 0，写出测试文件并输出 13 行 JSONL 事件。
+  - 隔离端口浏览器走查（`127.0.0.1:17861`，临时空配置目录）：中英文引导第一步零控制台/页面错误；无密钥时 DSH 行显示「缺少密钥」/ `Key missing`（含 `OPENCODE_API_KEY` / `DEEPSEEK_API_KEY`，不计入就绪数）；`DEEPSEEK_API_KEY` 等 6 项密钥均支持行内「设置」编辑。未触碰 7860 端口。
+- **未验证**：合并 `d4ba438` 后的 237 模块全量 Python 扫跑（合并前已跑全量，合并后跑了 11 模块定向与前端全量）；浏览器内填完密钥后的端到端 `dsh_deepseek` 发车；缺 Node.js 环境下真实执行 `winget` 一键安装。
+- **合入说明**：主工作区 `D:\Projects\VibeBaton` 仍有其他会话的未提交改动（含 `web/src/components/guided/GuidedWorkbench.test.ts` 与 `web/src/i18n/messages.ts` 两个重叠文件），合入主线前需确保不覆盖他处改动。
+
+<a id="20261213-093000-p31-model-defaults-launch"></a>
+### [20261213-093000-p31-model-defaults-launch] Phase 31「默认模型机制」立项与合入 Phase 30
+
+- **Phase 30 合入与清理**：在 `D:\Projects\VibeBaton` 备份两处重叠脏文件并做 3 路合并后，将 `main` 快进至 `b52527d`，完整保留他处未提交改动；卸载联接并清理 `D:\Projects\VibeBaton-wt-p30` 与 `feat/p30-onboarding`。
+- **Phase 31 立项**：将 Phase 30 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P30.md`，打回退标签 `pre-rfc-p31-20261213`（`b52527d`）；按用户自动推进授权采用草案末尾 10 条推荐取舍，将 `docs/RFC_STUDIO_WORKBENCH_P30_DRAFT.md` 升格为现行 `.baton/00_RFC.md`（Phase 31「默认模型机制」），并同步更新 `AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`。
+- **施工方式**：按用户 2026-12-13 最新决定，使用 VibeBaton 自举运行完成施工（`promote-seed` 从干净 `HEAD` 更新 `.bootstrap-runner` 后发车）。
+
+<a id="20261214-205252-live-model-dock"></a>
+### [20261214-205252-live-model-dock] 施工底栏显示运行中的模型
+
+- 2026-12-14 20:52–20:56 PST。按用户五分钟内修复的要求，由宿主在 codex/live-model-dock（8c1fff0）隔离修复当前运行的观察界面，未另启自举或打断 Phase 31。用补丁合入本地 main 工作区，保留已有底栏调整高度等未提交修改。
+- web/src/components/guided/BottomDock.tsx、BottomDock.css、BottomDock.test.ts。原列表只认调用开始，新增用例先失败。按后端实时输出的角色、模型、任务、里程碑与运行状态匹配完成事件和重试。活动行置顶，显示运行中、呼吸灯与标签计数。沿用最近 200 条事件的范围。
+- 隔离测试 78 项通过。浏览器用模拟快照展开底栏、切换模型调用，确认两条活动行置顶，一条完成行无标记，选中调用后模拟结束，计数和高亮消失、选中保留。合入后 BottomDock、LiveCallOutput、GateActivity 共 94 项通过，git diff --check 和 Vite 构建通过。已校验构建资源并更新本机 web/dist，保留旧资源。类型检查未通过，原始 HEAD 复现门禁分支和 resetPath 等错误，主工作区另有调高测试和设置等报错。未跑全量或真实模型。
+- 已自测，待用户验收。刷新本地 Studio 后查看施工底栏。未提交。回退资料在主仓 .git/vb-live-dock-20261214-205252，含原 index.html 与仅本次前端改动的 vb-live-dock-2052.patch，反向应用前先检查冲突。
+
+<a id="20261214-210129-dock-selected"></a>
+### [20261214-210129-dock-selected] 运行项选中后保留蓝色
+- 2026-12-14 21:01 PST。用户反馈点击后变灰，通用选中色覆盖运行背景。codex/live-model-dock 与本地 main 的 web/src/components/guided/BottomDock.css 增加组合选择器，选中运行项加深蓝底与边框，保留呼吸灯。回退可移除此规则并重建。
+- Vite 构建通过，隔离浏览器使用实际样式点击示例行，确认蓝底加深且运行标记保留。未跑真实模型。已自测，待用户验收。
+
+<a id="20261213-105602-p31-m1-gates"></a>
+### [20261213-105602-p31-m1-gates] Phase 31 M1 全量门禁修复
+
+- 2026-12-13 10:56 PST，按 M1 返工要求在 `baton/71d30b/ms-m1` 修复三个失败模块。回退参考为修改前的 `abe7212`。
+- `src/vibebaton/brainstorm.py` 识别 Studio 当前五个中文标签和「调整为」前缀，保留旧会话的标签和「我想改成」。修复前新文案未更新目标用户。`tests/test_guided_api.py` 验证两种格式都更新指定项、保留待答问题，并按字段核对中英文标签。
+- `tests/test_scene_mode_settings.py` 与 `tests/test_scene_mode_api.py` 按现有设置接口核对完整返回值，分别验证显式开启控制台和默认关闭两种情况。
+- M1 定向门禁 11 个模块通过（215 项含 4 项跳过），场景设置与接口 6 项、蓝图编辑与文案 2 项通过。沙箱无法写主仓库的 `admission.lock`，全量改在同一提交的独立克隆运行，已逐个核对上述四个文件 SHA-256，挂载共享 `web/node_modules`。
+- 独立克隆执行 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2454.788 秒，240 模块、3315 项，跳过 20 项，失败和未运行模块均为 0。原三个失败模块均首跑通过。`test_conflict_resolver_engine.py` 并行合并用例首跑超时，独跑 4 项通过（51.3 秒），门禁标记 1 个 FLAKY。未调整超时或复核规则。
+- `git diff --check` 通过。已自测，待用户验收。
+
+<a id="20261213-133013-p31-m1-review"></a>
+### [20261213-133013-p31-m1-review] Phase 31 M1 交叉评审身份复核
+
+- 2026-12-13 13:30 PST，在 `baton/71d30b/ms-m1` 按评审意见修复两项阻塞。回退参考为本轮修改前的 `d9a561b`。
+- `src/vibebaton/panel.py` 和 `panel_cross_review.py` 配对时核对席位 ID、渠道、型号和强度，沿用确认快照对完整型号或旧式强度后缀的解释。未匹配时按当前目录解析。Claude 订阅别名先映射到规范型号，目标下架后仍能和其他渠道合并。
+- `tests/test_panel_cross_review_engine.py` 使用独立的自定义缓存和空默认缓存，记录调度器实际调用。修复前确认 5 次、执行 3 次，修复后执行 5 次，两个型号各复核一次。`tests/test_panel_cross_review.py` 复现了 opus 被单独计数，验证修复后同型号无法互评，并覆盖目录新增完整型号、快照字段变化和旧别名。
+- 定向门禁 11 模块、220 项（含 4 项跳过）通过。工作树无法写入主仓库的 `admission.lock`，本地直接克隆遇到 Git 所有者检查。通过 Git bundle 创建同提交独立克隆，核对四个改动文件 SHA-256 并联接共享 `web/node_modules`，已启动全量门禁。
+- 14:09 PST，全量 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2330.809 秒，240 模块、3321 项（含 21 项跳过），0 失败、0 未运行。交叉评审引擎 16 项通过。`test_conflict_resolver_engine.py` 并行合并用例首跑超时，独跑 4 项通过（45.3 秒），标记 1 个 FLAKY。`git diff --check` 通过。未调用真实模型。已自测，待用户验收。
+
+<a id="20261213-145427-p31-m1-presets"></a>
+### [20261213-145427-p31-m1-presets] Phase 31 M1 外部预设保留目录外型号
+
+- 2026-12-13 14:54 PST，按 L1 评审修复 `baton/71d30b/ms-m1`，回退参考为修改前的 `05eb0e7`。
+- `src/vibebaton/presets.py` 删除全局型号豁免表，仅产品资源目录 `presets/` 直属文件可解析已下架的代表型号。`src/vibebaton/model_catalog.py` 对缺少提供方清单的同步条目禁用自动回退。
+- `tests/test_model_lines.py` 新增两项测试，修复前均失败。外部同名副本的 Astra 从 6.2 xhigh 被改为 6.4 high，缺少清单的同步条目可自动采用。修复后按路径和自定义目录加载均保留 Astra，仍升级目录中的 Sol。另用校验通过的外部预设复核评审样例，清单含 6.4 Terra 时完整保留 `gpt-6.1-terra@max`。
+- M1 定向门禁 11 模块、222 项通过（含 4 项跳过）。原工作树无权写主仓库 `admission.lock`，用 Git bundle 创建同提交独立克隆，核对三个改动文件的 SHA-256 并联接共享前端依赖。全量门禁进行中。
+- M3 集成时核对 `web/src/components/guided/GuidedSetupStep.tsx` 的 `rawRoleSpec` 同档回退对公开行情条目的筛选。本轮仅改 M1 后端。
+- 15:33 PST，全量 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2362.864 秒，240 模块、3323 项（含 21 项跳过），0 失败、0 未运行。`test_conflict_resolver_engine.py` 并行首跑超时，独跑 4 项通过（47.1 秒），标记 1 个 FLAKY。证据见 `%TEMP%/vb-m1-71d30b-1454/full.log`。`git diff --check` 通过。已自测，待用户验收。
+
+<a id="20261214-055227-p31-m2-review"></a>
+### [20261214-055227-p31-m2-review] Phase 31 M2 发车升级事件、混合选择与设置写入
+
+- 2026-12-14 05:52 PST，按 M2 评审修复六项阻断问题及两条建议。分支 `baton/71d30b/ms-m2`，修改前基线 `7d4193d`。
+- `src/vibebaton/engine.py` 的共享检查覆盖 Git 运行以及 `cli.py`、`mcp_server.py`、`web_server.py` 的非 Git 创建路径，使用实际会审方案。没有同步文件时仍读取本地目录。doctor 使用同一目录和分组函数，恢复提供方检查退出码。
+- `studio_settings.py` 仅在文件不存在时初始化，关闭提醒整批原子写入。读取或解析失败时接口返回 500，保留原文件。`docs/guided2/session_contract.md` 明确项目请求只提交含备用位置的选中指纹，场景和专家的选择保留到后续步骤。
+- `tests/test_model_upgrades_api.py` 改用运行时支持的备用表项。修复前 8 项断言失败（含子测试），证据见 `%TEMP%/m2red.log`。混合选择经筛选可写入，重复提交返回 400。首轮定向 315 项通过，随后加强自动组队、恢复阵容和跨入口指纹检查。
+- 当前工作树运行全量命令时，沙箱拒绝写入主仓库的 `admission.lock`。将 1117 个跟踪文件复制到 `%TEMP%/m2-477cabda`，逐文件比对字节，联接共享前端依赖，使用脚本支持的源码导出目录锁运行全量。验证中。
+- 06:38 PST，最终定向门禁 9 模块、315 项通过。全量 241 模块、3348 项（含 21 项跳过），耗时 2503.883 秒，退出码 0，无失败或未运行模块。`test_conflict_resolver_engine.py` 并行首跑超过 30 秒限制，独跑 4 项通过（46.2 秒），标记 FLAKY。证据见 `%TEMP%/m2final.log` 和 `%TEMP%/m2export.log`。已解除临时联接，策略阻止递归清理源码副本。`git diff --check` 通过。使用模拟守护进程和提供方，未调用真实模型。已自测，待用户验收。
+
+<a id="20261214-070428-p31-m2-toml"></a>
+### [20261214-070428-p31-m2-toml] Phase 31 M2 父表、三引号备用与 Claude 旧型号升级
+
+- 2026-12-14 07:04 PST，按 M2 评审修复三项阻断问题。分支 `baton/71d30b/ms-m2`，修改前基线 `0d0b986`。
+- `web_server.py` 跳过空的角色父表，复用 TOML 字符串结束位置判断，整段替换三引号备用值。`model_catalog.py`、`web_server.py` 和 `engine.py` 按角色解析结果查找后继与分组，保留原规格用于定位。
+- `tests/test_model_upgrades_api.py` 修复前复现 11 个子测试失败，见 `%TEMP%/m2red-0d0b986.log`。补齐同指纹的 micro_orchestrator 主型号预期后，定向门禁 9 模块 317 项通过，见 `%TEMP%/m2target-0d0b986.log`。
+- 沙箱拒绝写入主仓库的 `admission.lock`。核对导出目录 `%TEMP%/m2-0d0b986-r1` 中 1117 个跟踪文件与工作树内容逐字节一致，联接前端依赖，运行 `python scripts/run_tests_parallel.py --keep-going`。全量验证中。
+- 07:49 PST，全量 241 模块、3350 项（含 21 项跳过），2559.083 秒，退出码 0。冲突解决模块 `test_conflict_resolver_engine.py` 并行首跑超时，独跑 4 项通过，标记 FLAKY。详见 `%TEMP%/m2full-0d0b986.log`。临时依赖联接已解除，策略阻止递归删除源码副本。`git diff --check` 通过。发车测试使用隔离样本与模拟守护进程，未调用真实模型。已自测，待用户验收。
+
+<a id="20261214-090112-p31-m2-dotted"></a>
+### [20261214-090112-p31-m2-dotted] Phase 31 M2 点分角色键升级
+
+- 2026-12-14 09:01 PST，按 L1 复审意见修复项目型号升级。分支 `baton/71d30b/ms-m2`，回退参考为本轮修改前的 `2a22903`。
+- `src/vibebaton/web_server.py` 合并表头和赋值键路径，供备用数组提取和定点替换共用。保留表数组拒写、结构校验和原子替换。
+- `tests/test_model_upgrades_api.py` 用父表、根级及带引号和空格的点分键复现三次 HTTP 400（`%TEMP%/m2dotted-2a22903.log`）。修复后三种写法均返回 200，全文核对主备同时升级、注释和未选字段保留。
+- 沙箱拒绝写入公共 Git 目录的 `admission.lock`（`%TEMP%/m2full-2a22903.log`）。09:03 在 `%TEMP%/m2-2a22903-dotted` 逐字节核对 1117 个跟踪文件，联接前端依赖后启动全量门禁。验证中。
+- 09:49 PST，两道门禁退出码均为 0。工作树定向 9 模块 320 项通过（`%TEMP%/m2target-2a22903.log`）。副本全量 241 模块 3353 项，跳过 21 项，耗时 2769.550 秒（`%TEMP%/m2exportfull-2a22903.log`）。`test_conflict_resolver_engine.py` 并行首跑 3 项超时，独跑 4 项全过，记 FLAKY。临时依赖联接已解除，策略阻止递归清理副本。`git diff --check` 通过。已自测，待用户验收。
+
+### [20261214-180656-p31-m3-gates] Phase 31 M3 首次确认与设置回归
+
+- 2026-12-14 18:06 PST，分支 `baton/71d30b/ms-m3`，回退参考 `de45768`。复现 4 文件 5 项失败（`%TEMP%/m3before71.log`）。独立 GuidedSetupStep 恢复保存上次阵容，Workbench 仍由接受推荐或发车负责保存。
+- workbenchReadiness 覆盖首次暂停、点击主操作后单次保存并进入蓝图。设置测试显式提供已配置阵容，隔离型号查询，继续检查开关写入、草稿保留和审批请求。类型检查另发现 BottomDock 重复条件、resetPath 类型缺失和两处测试签名错误，均已修正。
+- 定向 57 项、前端全量 195 文件 3000 项、类型检查、生产构建和 git diff --check 通过。构建提示部分分块超过 500 kB。日志在 `%TEMP%/71m3{target,web2,types2,build2}.log`。交互由 React 挂载测试验证，未做真实桌面验收。
+- 原工作树无权写共享 Git 目录的 admission.lock。18:04 在 `%TEMP%/vb71m3-regression-de45768` 独立克隆并联接依赖后运行 Python 全量，期间同步了后续前端类型和测试修正，18:06 核对 1125 个跟踪文件内容一致。验证中，见 `%TEMP%/71m3pyrun.log`。
+- 18:42 PST，首轮仅 test_desktop_app 因真实用户目录的登录锁拒写而失败。将 USERPROFILE 和 HOME 指向临时目录后，定向 14 项通过，副本全量 241 模块 3357 项，跳过 21 项，0 失败、0 不稳定，退出码 0（`%TEMP%/71m3isolated.log`）。自动策略阻止递归清理临时副本和用户目录，已解除临时依赖联接。已自测，待用户验收。
+
+### [20261214-191023-p31-m3-remediation] Phase 31 M3 发车确认复审修复
+
+- 2026-12-14 19:10 PST，分支 `baton/71d30b/ms-m3`，基线 `c5e33ac`。按 M3 复审修复五项阻断。修改前 React 挂载测试五项失败，见 `%TEMP%/m3red2.log`。
+- GuidedBrainstormStep 在首次判定期间拦截未手改、无重放的发车，读取失败放行。重新规划沿用父运行并关闭升级入口。普通刷新按场景、用途、位置和原规格保留选择，变更该位置或关闭场景时丢弃旧选择。
+- web_server 为场景响应增加 saved_table。GuidedLaunchBar 依据 adjustments 将选中位置映射回原表，保留未就绪提供方和未选强度。选中格已改变或存在调整却缺少原表时停止保存。阵容显示和 last_used 复用 GuidedSetupStep 的匹配函数，按专家 ID、提供方和完整规格核对保存的专家。
+- 移除 client.modelUpgrades.test.ts 的重复导入。首次全量发现 crossReviewFlow 和 guidedLoop 的设置替身未报告首次判定，14 项发车测试阻塞，现由替身报告已配置。补齐重新规划测试的 RevisionResult 字段。修正后定向 44 项通过。
+- 19:12 PST 在 `%TEMP%/m3reg71c5e33ac` 独立克隆联接 web/node_modules，隔离 USERPROFILE、HOME 后运行 Python 全量，期间同步前端修改。验证中。浏览器连接列表为空，交互验证使用 React 挂载和模拟接口。
+- 19:27 PST，补测锁定确认卡和只保存角色的命名阵容。四项前端门禁重跑通过，定向 46 项，全量 195 文件 2988 项，类型检查和生产构建退出码均为 0。构建提示部分分块超过 500 kB。见 `%TEMP%/m3final71{0,1,2,3}.log`。
+- Python 全量结束前核对副本 1125 个跟踪文件，统一换行后与工作树一致。241 个模块共 3357 项，跳过 21 项，0 失败，退出码 0，见 `%TEMP%/m3python71.log`。git diff --check 通过。已自测，待用户验收。未做真实浏览器或实际运行发车验收。
+- 已解除临时副本的依赖联接并确认工作树依赖仍可用。自动策略拒绝递归删除，保留 `%TEMP%/m3reg71c5e33ac` 和 `%TEMP%/m3home71c5e33ac`。
+
+### [20261214-201131-p31-m3-async] M3 更换期间的绑定建议与手工发车后的首次状态
+
+- 2026-12-14 20:11 PST，在 `baton/71d30b/ms-m3` 基线 `b410933` 修复 L1 两项阻断。挂载测试复现绑定建议提前解锁确认按钮、手工阵容保存后重新展开就绪面板仍显示推荐卡。首轮另有一处测试差异，清除覆盖时会话补丁保留 null，保存请求省略该键，现分别断言。见 `%TEMP%/m3sol31red.log`。
+- GuidedLaunchBar 用升级查询字段、工作区和场景状态决定组件身份。GuidedLaunchBar.upgrades.test 改用实际型号变化验证迟到查询作废，并检查正文变化不重复查询。GuidedBrainstormStep 在 last_used 保存成功后通知 GuidedWorkbench，保存失败保持原状态。GuidedWorkbench.phase31.test 覆盖场景写入与绑定交错、最终发车载荷和手工配置保存成功与失败。
+- 20:15 PST，定向 50 项、前端全量 195 文件 2993 项、类型检查和生产构建通过，构建提示部分分块超过 500 kB。Python 全量验证中。
+- 20:27 PST，隔离 HOME 和 USERPROFILE 的独立副本完成 Python 全量。241 模块共 3357 项，跳过 21 项，0 失败、0 不稳定。运行期间同步注释与日志，核对 1125 个跟踪文件统一换行后内容一致。五项门禁退出码均为 0，见 `%TEMP%/m3sol31{target2,web,type2,build,python}.log`。已解除依赖联接，策略阻止递归清理，保留 `%TEMP%/m3sol31-b410933` 和 `%TEMP%/m3sol31-home-b410933`。交互使用 React 挂载和模拟接口，未实际发车。已自测，待用户验收。
+
+### [20261214-205230-p31-m3-reopen] M3 确认卡重开与手工阵容
+
+- 2026-12-14 20:52 PST，分支 baton/71d30b/ms-m3，基线 685d4aa。按 L1 复审处理三项阻断。GuidedWorkbench.phase31.test.tsx 新增或扩展的挂载检查在修改前有 5 项失败，见 %TEMP%/m3fix685red.log。
+- GuidedLaunchBar 更换期间禁用返回、场景调整及阵容编辑。GuidedWorkbench 记录成功关闭与失败的指纹，确认卡重开后仍能过滤旧结果、显示失败及更高版本。GuidedSetupStep 读取蓝图手工状态，完成就绪检查时保留手工阵容。回归检查涵盖保存与发车载荷一致性。
+- npm.ps1 受执行策略限制，改用 npm.cmd。定向 52 项、类型检查与构建通过，Vite 提示部分分块超过 500 kB。通过 Git bundle 建立独立副本，隔离 HOME 和 USERPROFILE，联接 web/node_modules 运行 Python 门禁。
+- 21:43 PST，前端全量 195 文件 2995 项通过。Python 副本 1125 个跟踪文件统一换行后与工作树一致。241 模块 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行时 3 项超出 30 秒，原时限独跑 4 项通过，记 1 个 FLAKY。五项门禁退出码均为 0，见 %TEMP%/m3fix685{target2,web,type,build,python}.log。交互通过 React 挂载和模拟接口验证，未实际发车。已自测，待用户验收。
+- 已解除临时依赖联接并确认工作树依赖仍可用。自动审批策略阻止递归清理，保留 %TEMP%/m3fix685repo 和 %TEMP%/m3fix685home。
+
+## 20261214-234103-p31-m3-viewport
+
+- 2026-12-14 23:41 PST，分支 baton/71d30b/ms-m3，回退参考 9a09531。按 M3 复审修复两项阻断。修复前定向回归两项失败，移动视图保存后再次发车仍提交 gpt-6.2-sol@high，英文提醒包含非 ASCII 分隔符。见 %TEMP%/m3viewport-red2.log。
+- GuidedBrainstormStep 将场景保存回调直接传给 GuidedLaunchBar。PUT 成功时先通知 App，再检查蓝图是否仍有效，避免对已卸载会话应用阵容。型号、强度与价格使用同一组本地化分隔符。
+- GuidedWorkbench.phase31.test.tsx 挂载 App，模拟延迟 PUT 和 1280 → 390 → 1280 窗口切换，核对 startRun 的场景型号为 gpt-6.3-sol@medium。GuidedLaunchBar.upgrades.test.tsx 检查完整英文提醒的可打印 ASCII 字符。使用模拟接口，未实际发车。
+- 定向 54 项、前端全量 195 文件 2998 项、类型检查及构建通过。Vite 提示分块超过 500 kB。见 %TEMP%/m3viewport-{target,web,type,build}.log。Python 全量在隔离 HOME 和 USERPROFILE 的临时 Git 副本中运行，副本验证快照 d0c04ee，仅用于测试。
+- 2026-12-15 00:32 PST，Python 门禁退出码 0。启动前核对 1125 个跟踪文件，统一换行后内容一致。241 模块共 3357 项，跳过 21 项，0 失败。test_wave1_engine_git_db 与 test_conflict_resolver_engine 并行首跑失败，原时限独立复核各 12、4 项通过，记 2 个 FLAKY。见 %TEMP%/m3viewport-python.log。已解除 %TEMP%/m3viewport-9a09531/repo 的依赖联接。已自测，待用户验收。
+
+## 20261215-013650-p31-m3-seats
+
+- 2026-12-15 01:36 PST，分支 baton/71d30b/ms-m3，回退参考 8f0edf4。按 M3 复审修正首次推荐与交叉评审的升级查询。修复前 GuidedSetupStep.test.ts 复现未获提供方确认的 gpt-6.5-astra 进入推荐，crossReviewFlow.test.ts 复现重新确认 A/B/D 后仍查询 A/B/C。证据见 %TEMP%/m3r8f0/red.log、red3.log。
+- GuidedSetupStep 在自动推荐时按当前提供方过滤同步型号，保留手选目录。GuidedBrainstormStep 将原始请求交给 GuidedLaunchBar，查询和更换共用确认卡按席位还原的专家。测试覆盖公开行情、其他提供方确认、当前提供方确认，以及更换第一席后保留 B/D 并重新确认。使用模拟接口，未实际发车。
+- 指定前端定向 54 项、全量 195 文件 3000 项、类型检查和构建通过。Vite 提示部分分块超过 500 kB。证据见 %TEMP%/m3r8f0/{target,full,type2,build}.log。
+- 当前工作树无权写共享 admission.lock，按已有流程在 %TEMP%/m3r8f0/repo 的干净 Git 副本运行 Python 全量，隔离 HOME 和 USERPROFILE。测试快照 4f25c0c 仅在副本内，追加本记录前比对 1125 个跟踪文件，统一换行后全部一致。状态为验证中。
+- 02:27 PST，Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。详见 %TEMP%/m3r8f0/python.log。已解除副本的依赖联接，工作树依赖保留。已自测，待用户验收。
+
+## 20261215-042751-p31-m3-retry
+
+- 2026-12-15 04:27 PST，分支 baton/71d30b/ms-m3，回退参考 85caaf5。按 M3 复审修复场景保存失败后的重试。GuidedLaunchBar.upgrades.test.tsx 在原卡连续点击两次，修复前项目接口调用 2 次，预期 1 次。
+- GuidedLaunchBar.tsx 在当前提醒中记录项目接口返回的 changed 指纹，过滤已写入的备用槽位，保留同一型号的角色、专家和场景。回归用例验证首次失败时会话未变，原卡重试只重写场景，成功后更新会话一次。使用模拟接口，未实际发车。
+- 定向 58 项、类型检查和构建通过，Vite 提示部分分块超过 500 kB。共享 admission.lock 写入受限，在 %TEMP%/m3retry85ca/repo 的干净 Git 副本执行 Python 全量，隔离 HOME 和 USERPROFILE。副本快照 73dc0a5 在追加日志前逐字节比对 1125 个跟踪文件一致。证据在 %TEMP%/m3retry85ca/ 下的 red、target、type、build、full、pywork 和 python 日志。全量验证中。
+- 05:21 PST，前端全量 195 文件 3004 项通过。Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。已解除副本的依赖联接，保留工作树联接。已自测，待用户验收。
+
+## 20261215-131411-p31-m3-catalog
+
+- 2026-12-15 13:14 PST，分支 baton/71d30b/ms-m3，回退参考 80324cf。按 M3 复审修复页面刷新先于确认卡完成时的目录同步。保留已有后端席位和备用处理。
+- GuidedWorkbench.phase31.test.tsx 新增 started=false、refreshing=false 的挂载用例。修复前升级返回编辑器时强度仍可选。首次修复后提醒重挂载触发重复读取，合并同一目录的在途请求后通过。
+- GuidedLaunchBar.tsx 按提供方和型号检查角色及专家的后继，缺失时异步补读目录并同步给蓝图。返回编辑器后继续接收结果。目录缺失期间保留已规范化的规格，禁用该后继的强度选择，正常发车不等待补读。
+- 定向门禁 61 项通过。测试核对两个选择器只提供 low、medium、high，编辑专家后模拟发车保留 gpt-6.3-sol@medium。未实际发车，浏览器走查按 RFC 由宿主终审。证据在 %TEMP%/m3sol1313/，Python 使用独立 Git 副本 repo（临时快照 60c6248），隔离 HOME 与 USERPROFILE，追加本记录前已逐字节核对 1125 个跟踪文件。
+- 14:07 PST，类型检查、构建及前端全量（195 文件、3009 项）通过，Vite 提示部分分块超过 500 kB。Python 门禁退出码 0，241 模块、3358 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行首跑 3 项超时，原时限独立复核通过，记 1 个 FLAKY。已自测，待用户验收。
+
+## 20261215-155300-p31-final-review
+
+- 2026-12-15 15:53 PST，宿主接管完成 Phase 31「默认模型机制」（`run-request-a2c85ede7330c3f89df0808077f2281270626a7c1dcbc706c39ac0331f71d30b`）L0 终审与收尾：在独立干净工作树 `D:\Projects\VibeBaton-wt-p31-final`（分支 `review/p31-final`）合入 `main`（`7e34a34`，解决 `model_catalog.py`、`studio_settings.py`、`web_server.py` 3 处冲突，提交 `b400669`）。按用户「不要再打回了」指令终止 M3 反复打回空转，由宿主直接补齐 `GuidedLaunchBar.tsx` `syncMissingTargets`（`syncedCatalog` 去重同步已存在后继强度收窄的目录）及 `GuidedWorkbench.phase31.test.tsx` 回归（`254f12d`，定向 3 文件 62 项全过），并修复合入 `main`（`10ab225`）后暴露的 `_merge_opencode_catalog_models` 缺少 `infer_family` 定义及 `provider_listed` 键问题（`b3fe1af`）。
+- 验证门禁（独立工作树 `D:\Projects\VibeBaton-wt-p31-final`）：
+  - `npm.cmd --prefix web run typecheck` 退出码 0；`npm.cmd --prefix web run build -- --configLoader runner` 退出码 0（1957 modules）。
+  - `npm.cmd --prefix web test`：193 文件 / 3015 项通过；4 文件 / 5 项失败均源自合入的 `main`（`7e34a34`）既有 OpenCode/Assistant 改动（`tokensContract.test.ts`、`movedControlsInventory.test.ts`、`assistant/api.test.ts`、`assistant/strings.test.ts`），Phase 31 相关测试全过。
+  - 隔离 `HOME` / `USERPROFILE` 运行 `python scripts/run_tests_parallel.py --keep-going`：244 模块 / 3404 项（1927.776s），242 模块通过（`test_conflict_resolver_engine.py` 并行超时后独跑复核通过，记 1 FLAKY；skipped=14，not run=0）；仅 2 模块失败且源自 `main`（`10ab225` / `c974ec8`）既有 Assistant 改动（`test_assistant_transport_probe_integration.py`、`test_assistant_actions_parity.py`），Phase 31 未改该 2 文件且自身零失败。
+- 独立临时端口浏览器走查（随机端口 `49213`/`59790`/`56921`，完全隔离 `HOME`/`USERPROFILE`，未触碰 7860 端口及 `~/.vibebaton/remote_auth.json`）：验证 EN/ZH 首次使用推荐卡不自动前进、「使用推荐阵容」写入 `last_used` 后直接发车（`201`）、「我自己配置」未改禁发与改 1 角色解锁发车（`201`）、设置页 `last_used` 为空禁用自动组队开关与「角色与模型」被动升级提示点击仅改下拉不自动保存、发车确认卡单主按钮及「有更新的型号」四动作（`这次不换`+重载复现、`逐个选择`、`不再提醒` 写入 `studio_settings.json`、`全部更换` 经 `POST /api/config/role-models` 写回替换 `baton.toml` `bulk_worker` 内联 `fallback` 为 `codex_sub:gpt-6.3-sol@medium` 且保留 `# preserve comment on upgrade` 注释）；全程 0 console errors、0 page errors。
+- 按用户授权完成 L0 终审结单并准备快进合入 `main`。
+
+<a id="20261215-094348-assistant-redesign"></a>
+### [20261215-094348-assistant-redesign] Studio 助手重构与用量遥测
+
+- 2026-12-15 09:43 PST 开始。用户指定按 assistant_redesign_proposal.md 及配套交互定稿直接派高性价比子 Agent 实施。三位 GPT-6.2 Sol 分工后端计量和压缩、前端状态与浮层、对话和输入区，宿主集成模型选择、配额、布局和验证。沿用 Phase 31 的现行 RFC 与运行目录。
+- 隔离分支 codex/assistant-redesign-1215，基于 7e34a34。用主工作区当时的源码、测试和文档改动作兼容基线，保留原有文件，独立索引记录基线树 b85886755f9d92b8257ec69f85c112c1533d640f。未带入本机 .baton/baton.toml。验证日志位于本机工作树父目录 vb-assistant-1215。
+- 助手 SSE 沿用 done，保留 usage，区分当前请求上下文与累计计费用量。通过实时会话遥测、手动压缩和配额路由提供数据。压缩归档保留在会话内，读用量时只返回计数。OpenCode Go 使用官方三档时间窗口，其他渠道按真实可读值显示。收到助手专属的重试等待时间时，工作流调度不受影响。工具栏限于已通过探测的 API 模型及就绪的只读 CLI，选择时保存助手设置，保留用户自定义上下文上限。
+- 首测 controls-red.log 记录三个路由缺失，resize-red.log 复现系统减少动态效果未生效。首次联调 root1.log 有两个过时断言，更新了无障碍名称及 inert 焦点模拟。root2.log 的 51 项通过，controls2.log 的 18 项通过。第一次实际拖动命中消息列表，已修正层级。状态为进行中，等待完整回归、视觉复核与增量合入检查。
+- 10:38 PST 进展。真实 Edge 应用窗口按 480、360、320px 拖动，隔离回环模型完成两轮收发，手动压缩从 76% 到 72%，最新回复保持正常亮度。切换 8K 窗口重算为 91%，出现冷却并禁发，快捷切回 10K 后恢复。只关闭本轮测试窗口。内置浏览器在 320、360、480px、中文/英文及深浅主题走查，实测 Tab 填入草稿、Escape 回焦、临时态通用推荐、费用折叠、倒计时。系统输入法预编辑接口不支持，组字态通过自动化事件测试覆盖。视觉证据在本轮本机 visualizations 目录，图片取自测试数据。
+- 以用户指定 HTML 的 After 为黑色中文样式基准，保留用户认可的聚焦态暗色可见度增强。定稿的色值由宿主提供，按 Studio 主题语义映射。实测模型菜单宽 320px、思考菜单宽 260px、高 169.33px，Context 宽 356px、高 374px，均与同环境定稿一致。Phase 15 样式门禁对定稿使用的半格间距和光标改为按选择器和属性核对精确值，其余保持原 4px 栅格。补齐实际运行状态、归档位置、跨模型阈值、实时用量分项换算与预览动效偏好。
+- 自动化。初次后端定向回归 py-target.log 共 50 模块 557 项，跳过 1、4 模块经重跑或修复通过。工具定义占用侵入显式历史预算导致提前丢弃早期消息，现已区分目录完整窗口和显式历史预算。同步工具清单精确断言到 c974ec8 已增加的 10 个只读工具。前端 web-target-5.log 为 27 文件 387 项全过，build5.log 构建通过。vitest-final.log 全站 2961 项有 5 项失败，baseline-vitest.log 在本轮之前的同一源树中复现，涉及引导启动载荷、设置凭据输入框与既有非助手字号。type-final.log 与 type-b3.log 同为 19 条既有错误，输出逐行相同。未将这些问题计为通过。
+- 全量。独立验证仓库仅用于制作本地干净测试快照，未提交到项目分支。首轮回归虽隔离 DSH 仍继承本机 Studio 配置，Web 服务的探测数与远程登录用例受影响。面板测试意外选到 opencode_http，失败后停止该轮调度，日志不足以确认真实调用或费用。测试材料为临时计算器示例。空白用户目录下 test_web_server 96 项全部通过。第二次全量使用最终代码快照 3d1798f，运行前确认用户目录和凭据隔离，外部代理仅指向无服务的回环地址，仅本地回环直连。已按主仓锁在 Phase 31 任务之后排队。当前为进行中。
+- 12:40 PST 收尾。更正前述验证快照，排队期间仅调整浅色空舞台可见度及设计文档、施工记录。正式回归使用独立测试仓库的干净快照 8603f61，工作树为 vb-gate-1215/VibeBaton。项目分支仍为 codex/assistant-redesign-1215，项目 HEAD 为 7e34a34。最终前端构建 build-final.log 通过，有既有大分块提示。实测 8 行中文输入高度 120px、内容高 172px，滚动可用且滚动条隐藏。浏览器模拟系统减少动态效果，空舞台 11 个动画全部停止，恢复系统设置后重新播放。
+- 空白用户目录、无模型凭据、仅允许回环直连的测试进程在 11:04 取得仓库回归锁。python scripts/run_tests_parallel.py --keep-going --metrics-dir 运行 5694.845 秒，244 个模块共 3374 项，14 跳过，未执行 0，7 个模块复核通过，3 个失败模块共 4 条断言。50 个助手、价格和协议相关模块共 557 项，其中 556 通过、1 跳过。首轮失败的助手动作模块独跑 9 项通过。原始汇总位于工作树父目录 full-isolated.log 与 final-metrics/336661c4c40e42f3948da889712062fc.jsonl。测试中可能出现临时路径或模拟数据，不对外发原始日志。
+- 用改动前兼容基线复现 Python 四条失败。test_scene_mode_api 与 test_scene_mode_settings 遗漏启动器的 show_console_on_launch 默认字段。test_guided_api 仍查找旧中文标签，并要求 CLI 扫描结果不含新增的 provider_display_names。复现证据为 baseline-scene2.log、baseline-settings.log、baseline-guided2.log。早期基线复现缺示例配置，补齐后按运行器设置隔离 Git 配置再核实。全站前端 vitest-final.log 为 191 个文件 2961 项，2956 通过，5 个基线失败逐条核对一致。未扩大范围修改上述场景模式、引导页、OpenCode 设置、底栏或凭据检查。
+- 助手改动已自测，待用户验收。合入受零失败门禁阻塞。未替主工作区提交，也未重启主 Studio 或干预 Phase 31。以工作树父目录 assistant.patch 保留相对本轮兼容基线的独立差异，应用前检查冲突。若已应用且文件未漂移，可对相同补丁先做反向检查再撤回。模板和界面测试服务已经关闭。自动审批以策略限制拒绝批量递归清理本机测试目录，保留了隔离环境与验证材料，均在主工作区之外。
+
+<a id="20261215-162843-assistant-integration"></a>
+### [20261215-162843-assistant-integration] 助手合入前修复与 Studio 更新
+
+- 2026-12-15 16:28 PST。用户授权继续派高性价比子 Agent，解决上轮遗留测试与类型错误，全部通过后合入主工作区，保留其他会话修改。Phase 31 此时已合入 6185cf0，Phase 32 在另一工作树运行。以 codex/assistant-pass-1215 隔离分支叠加主工作区当时的 81 个源码、测试、预设和文档差异，再应用 20261215-094348-assistant-redesign 的助手增量。两份日志按记录 ID 接续，保留 Phase 31 记录。未带入本机 .baton/baton.toml。
+- 三位 GPT-6.2 Sol 子 Agent 负责 Python 契约、引导发车与底栏、设置页。宿主负责渠道字段、集成、回归与发布验证。先检查了桌面快捷方式指向的 D 盘主工作区和端口 7860，未发现运行中的 Studio。对比原有失败后，确认启动器的设置项和中文问答等三项已由 Phase 31 修复。当前基线的测试和类型结果保存在本机工作树父目录 vb-assistant-pass 的 current-vitest.log、current-type.log。
+- 第一阶段。CLI 扫描测试精确检查提供方名称映射，场景模式及引导接口定向 108 项通过。发车前保存确认时的语言，切换语言再重试仍保持请求完整，旧快照保留原来没有语言字段的形状。引导页定向 340 项通过。补齐项目默认值的 channel 声明。
+- 16:32 PST，Python 在独立测试仓库的干净快照 16dd873 启动，沿用主仓全量队列。凭据、HOME、USERPROFILE、应用数据目录及 DSH 配置均已隔离，外部 HTTP 代理指向本机未使用端口，回环测试保持直连。状态为进行中。
+- 17:26 PST，合入前门禁。OpenCode 设置复用 CredentialSettings 中唯一的只写编辑器，保留编辑、清除、脱敏和环境变量只读，变更后丢弃旧账号的模型与用量响应，再刷新。独立挂载只有注入凭据客户端才启用编辑入口。底栏运行标记沿用原视觉，测试使用实际测试文档的样式类型。隔离预览实测 OpenCode 一条凭据行，点开是空白密码框且关闭自动填充，取消后输入消失。未填入密钥，模拟环境禁用外网，远端模型清单未同步。
+- 真实源树参考为 6185cf0 加主工作区未提交改动和上轮助手增量。Python 干净验证快照 16dd873，前端最终快照 104363e。两者的 Python 源码、测试、预设和引导文案一致，差异仅设置页、前端测试和日志。Python 全量 246 模块、3434 项、14 跳过、0 失败、0 未执行，耗时 3224.049 秒。test_final_gate_background 首跑有一个进程回收超时，原样独跑 41 项通过，记 1 个 FLAKY。前端 199 文件、3072 项全过，npm.cmd run typecheck 与 npm.cmd run build -- --configLoader runner 均返回 0，构建保留大分块警告。证据为 vb-assistant-pass 下 py-all.log、metrics/7bfceec593c6415e957775dc5a22853f.jsonl、web-full.log、web-type.log 和 web-build.log。
+- 17:27 PST 完成增量合入。仅在全部门禁返回 0 后，对 main 工作区应用 79 个文件的补丁。用独立索引核对合入结果和已验证的代码树相同，保留主工作区全部 81 个原有源码、测试、预设和文档差异，其中 27 个文件有重叠。项目 HEAD、原暂存区和 .baton/baton.toml 保持不变。未提交、未推送。应用前备份保存在本机 vb-assistant-pass/before-merge，旧构建资源保留。更新 web/dist 时跨卷备份替换失败，核对新旧文件后改用同盘原子替换。旧入口另存于主仓 .git/vb-20261215-162843-before-assistant-index.html。
+- 17:28–17:31 PST 通过桌面快捷方式启动主工作区，7860 服务进程 4664，另一会话的 17832 进程 101252 未重启。首页及 index-CKSOGzWx.js、index-BqTZ-K_m.css 的 HTTP 内容 SHA-256 与通过验证的成品逐一相同。桌面主窗口已识别到 7860，Windows 拒绝激活和截屏，分别为 GetCursorPos 0x80070005 和 CreateForMonitor 0x80070057。独立浏览器要求配对，未绕过，也未发起真实模型调用。主窗口内最后一步操作待用户验收。用户可点右下角助手，核对 VibeBaton 顶栏和输入卡底部的模型、思考、上下文及额度入口。无通道时显示配置引导。
+- 状态为已合入本地 main 工作区并更新桌面版，已自测，待用户验收。当前整体差异见本机 vb-assistant-pass/integrated.patch，包含本次记录。撤回前先用 git apply --reverse --check 检查是否有后续编辑，遇冲突按文件保留其他会话的更改。此前 20261215-094348-assistant-redesign 的阻塞已解除。
+
+<a id="20261215-203720-assistant-live"></a>
+### [20261215-203720-assistant-live] 真实桌面助手对照验收与长编号修复
+
+- 2026-12-15 20:37–20:46 PST。授权在真实 Studio 限时验收并修复，临时对话至多三条，尝试一次压缩。主窗口 7860，当前 OpenCode Go 模型。实际完成三轮、压缩一次，验证 Tab 只填草稿、历史导航、费用分栏、缓存命中、TTFT、额度同步、压缩期间锁定及结束后分隔线，未更改模型和强度。第三轮在操作停止前已结束，归档展开因桌面控件定位失败未核实。未刻意触发限流、自动压缩或有业务副作用的确认卡。
+- 完整运行编号撑开三行。按定稿在独立工作树 vb-assistant-pass 修改 EmptyStage.tsx，长编号展示末六位，标题保留全称，临时态不显示。AssistantPanel.test.ts 新用例先失败再通过。四文件 136 项、类型检查、构建通过。仅合入两个文件并切换构建，7860 静态文件哈希一致，刷新主窗口后确认 run-71d30b · 已完成 · 4小时前。未重跑全库。证据见工作树父目录 live-red.log、live-tests.log、live-type.log、live-build.log。回退参考 acceptance.patch 及主仓 .git/before-vb-assistant-20261215-2037.html。已自测，待用户验收。
+
+<a id="20261215-205007-empty-motion"></a>
+### [20261215-205007-empty-motion] 恢复助手空会话接力动画
+
+- 2026-12-15 20:50–20:56 PST。用户要求修复空会话动效消失。桌面设置为始终开启。隔离 Studio 复现系统减少动效时助手动画数从 11 降为 0。AssistantRoot.css 和 assistantMetrics.css 的系统媒体查询会覆盖 Studio 显式选择。按 AssistantPanel.css 既有规则修正两处作用范围，未更改用户设置、动画设计及模型。
+- 独立工作树 vb-assistant-pass 添加 AssistantRoot.test.ts 回归。修复前两项失败。修复后 6 文件 99 项、类型检查和生产构建通过。隔离浏览器实测始终开启时系统两档均为 11 个动画，光点位置变化。跟随系统切换 0/11，主动减少动效为 0，静态帧保留。主工作区仅应用修复增量，7860 样式哈希与成品一致。用户按 Esc 停止桌面控制，原窗口未完成刷新复验。未跑全库，已自测待用户验收。
+- 证据与回退见本机 vb-assistant-pass 下 motion-red.log、motion-green.log、motion-types.log、motion-build.log 和 empty-motion.patch，旧入口在主仓 .git/before-vb-assistant-20261215-2050.html。未提交或重启服务。
+
+<a id="20261215-205944-assistant-loading-efforts"></a>
+### [20261215-205944-assistant-loading-efforts] 助手加载反馈和模型实际思考档位
+
+- 2026-12-15 20:59–21:08 PST。用户要求增加等待动效并修复部分模型缺少 Max。复用独立工作树 codex/assistant-pass-1215。AssistantRoot、AssistantPanel、AssistantToolbar、strings 与测试共 7 个文件。工作区核实与模型加载占用原工具栏，三根小棒依次亮起，延迟 180ms 淡入。可用缓存后台刷新、失败重试和离线引导保持独立。沿用助手减弱动效规则。
+- 本机 OpenCode Go 与标准模型目录都为 deepseek-v4.1-flash 声明 low、high、max。原菜单仅保留 low、medium、high，修复后按实际顺序去重，菜单与快捷键共享。无可选档位的模型不添加虚假选项。真实模型仍为原先的高档。
+- 改前等待提示与档位的新增用例分别失败 2 项。最终定向 24 文件 427 项全过，类型检查、生产构建通过。隔离 Studio 慢响应实测亮度依次变化，输入框纵坐标保持不变，选择 Max 后保存值和本机回环请求均为 max。未向真实模型发消息。主工作区已应用增量并核对反向补丁，7860 JS、CSS 与测试构建的哈希相同。真实桌面已看到等待提示、就绪和最高 Max 菜单。未重跑全库，已自测待用户验收。
+- 本机 vb-assistant-pass 目录下的 loading-red.log、efforts-red.log、loading-green.log、loading-build.log、loading-types.log 保留证据。回退参考 loading-efforts.patch 和主仓 .git/before-vb-assistant-20261215-205944.html。保留其他会话修改、旧资源和原暂存状态，未提交。
+
+<a id="20261216-042648-high-max"></a>
+### [20261216-042648-high-max] 同题高档对照与 Max 菜单说明
+
+- 2026-12-16 04:26–04:32 PST。用户指定 DeepSeek V4.1 Flash 高档在新的临时会话中仅发一条与上次 Max 完全相同的消息，同时补齐 Max 右侧备注。沿用 OpenCode Go、Studio 主工作区和 17991 独立桌面窗口。原始测试题逐字复用，未额外发消息。只读记录请求档位、HTTP 状态、推理计数和答案校验结果，不记录消息正文、密钥或思考原文。
+- 高档实际请求 high，HTTP 200，桌面显示 3 秒，86 个推理 Token。上轮 max 为 4 秒、191 个推理 Token。两次都答对 208。界面显示从开始请求到正文出现的整秒数，含网络等待。每档仅一次，供应商未回显内部档位。两份证据位于本机 visualizations/2026/12/15/01a27acb-2575-7d13-b7b1-41f870763e24 下 studio-high-20261216-0427.jsonl 和 studio-max-20261216-0421.jsonl。
+- 在 codex/assistant-pass-1215 修改 AssistantToolbar.tsx 和 AssistantRoot.test.ts，中文左侧保留 Max 标识，右侧补充“适合复杂推理”，英文为“For complex reasoning”。双语新断言修复前均失败，修复后 22 文件 400 项、类型检查和构建通过。合入主工作区，7860 服务 JS 哈希一致，中文及英文真实桌面窗口均已核实，保留高档。17991 测试窗口已关闭。未重跑全库。已自测，待用户验收。回退资料为 vb-assistant-pass/effort-note.patch 和主仓 .git/before-vb-assistant-20261216-0427.html，未提交或推送。
+
+<a id="20261216-063810-engineering-lessons"></a>
+### [20261216-063810-engineering-lessons] 跨项目工程经验检索与 VibeBaton 试用
+
+- 2026-12-16 06:38 PST，用户批准 JSON 索引、Python 标准库工具及全局规则，先在 VibeBaton 落地。宿主在独立分支 `codex/engineering-lessons`（起点 `6185cf0`）维护开发工具和协作约定。自举引擎、运行配置和模型调用均不在范围内。
+- 主工作区的经验文档原先未跟踪，两份日志已有其他改动。以 Markdown 为唯一正文，保留七章与原有证据，索引由本地命令生成，默认只回传候选，按 ID 回读原文。
+- 全局 AGENTS 与全局脚本规定各项目独立查阅、按 ID 回读、先查重再积累。项目 `AGENTS.md` 指向 `scripts/search_lessons.py`，在 `docs/ENGINEERING_LESSONS.md` 中给 70 条经验补稳定 ID、关键词、文件与可选关联。仅在 WIN-007 追加本次验证。用 `--build` 生成 `docs/ENGINEERING_LESSONS_INDEX.json`，用 `--check` 比对。索引缺失或损坏时检索只在内存重建，避免只读任务写仓库。
+- 初次 CLI 中文报错在管道中乱码。强制 CP936，对照组去掉 CLI 入口的编码设置后，成功输出和错误输出均无法用 UTF-8 解码。入口同时设置两条流后，两组均可读取。`tests/test_search_lessons.py` 保留对照条件。索引首轮文件校验还发现画布行距实际由 `web/src/engine/liveRunGraph.ts` 定义，已修正映射。
+- 独立工作树运行 `python scripts/run_tests_parallel.py -j 1 --no-retry --keep-going test_search_lessons test_stdlib_only test_release_collateral` 共 21 项通过，无重试。去掉标记及新增的 WIN-007 一行后，正文与备份一致。70 个 ID 的输出逐项比对原文，无缺段或重叠，文件映射均存在。全局脚本通过临时项目新增、跨库隔离、旧索引只读查询、重建和复查。1 万条模拟数据全命中时默认只显示前 5 条。
+- 示例 `--query "Windows 门禁 超时 路径" --files src/vibebaton/gates.py` 返回 252 字符，首条 WIN-001。按 ID 读取该条返回 444 字符。正文含标记共 25,600 字符，字符数按 LF 计，未测模型计费。关键词检索可能漏项，必要时查原文。
+- 本轮增量已带回本地主工作区，先前日志和索引前缀逐字节校验一致。全局工具与项目副本哈希一致，两者在主工作区的 `--check` 均通过，以上 21 项在主工作区再次无重试通过。未跑产品全量、真实模型或自举。已自测，待用户验收。未暂存或提交，新工作树从当前 HEAD 创建时仍不含这些新增文件。
+- 回退时用本记录 ID 对应的本机 Codex 备份目录核对全局及项目 AGENTS 和原始经验正文，仅撤回本次增量。全局和项目的检索脚本、项目索引与测试为本轮新增，移除前核对后续变化。日志保留更正痕迹。
+
+<a id="20261216-065043-lessons-integration"></a>
+### [20261216-065043-lessons-integration] 经验库与检索工具合入本地主分支
+
+- 2026-12-16 06:50 PST，用户授权提交并合入 [经验检索改动](#20261216-063810-engineering-lessons)，保留其他会话的工作，暂不推送。独立分支 `codex/engineering-lessons` 在 `6185cf0` 上提交 `354c9e2`，仅含项目 AGENTS、经验正文和 JSON 索引、检索脚本、对应测试及两份日志的本轮增量。全局规则和已安装的脚本位于仓库外。
+- 在干净提交上运行 `python -I scripts/search_lessons.py --check` 核对 70 条，`python scripts/run_tests_parallel.py -j 1 --no-retry --keep-going test_search_lessons test_stdlib_only test_release_collateral` 共 21 项通过，0 跳过派发、0 重试。未运行全量、真实模型或自举。
+- 主工作区已有同一份工具和经验文件，两份日志另有未提交内容。用实际提交在临时仓库演练后，使用临时目录承接 Git 检出，执行 `merge --ff-only` 将本地 `main` 推进至 `354c9e2`。4 个新增文件因 LF 与临时检出的 CRLF 不同显示修改，核对内容等于提交后仅刷新这 4 项的索引缓存。主工作区的 140 个其余改动逐个比对状态和内容哈希均一致，暂存区为空，stash 和本地远端跟踪引用保持不变。
+- 已自测，待用户验收。主工作区再次检查索引通过。回退参考为 `6185cf0`，需要撤销时单独反向应用本次提交并保留其他会话的日志增量。
+<a id="20261214-044620-p32-v02-approved"></a>
+## 20261214-044620-p32-v02-approved
+
+2026-12-14 04:46 PST，用户确认 v0.2，约定 Phase 31 合入后复核，Studio 助手第一批顺延至 Phase 33。原件 SHA-256 为 `30c15a157fd64a52f33f6a9815a3c0efcf60844fbdd8b7c6a7c3a11dcaa404e2`，排期版为 `47beee9484857e87ba1eb2148c3b7ea616f1a87c070fe41d4fe3dbc0f2503c9d`。原件和历史复核记录留在 `codex/review-repair-rfc` 工作树及其相邻备份目录。这里补录定稿结论。
+
+<a id="20261215-155900-p32-launch"></a>
+## 20261215-155900-p32-launch
+
+- 2026-12-15 15:59 PST。用户授权在 Phase 31 完成后继续施工至收尾。运行 `71d30b` 为 COMPLETED，三个里程碑通过，无执行锁，结果 `6185cf0` 已在本地 main。独立分支 `codex/p32-review-repair`，回退标签 `pre-rfc-p32-20261215`。归档 Phase 31，启用 v0.2，同步入口、历史和排期。验收条目与定稿一致。
+- 复核 `e5f1a4e..6185cf0`。执行、任务和里程碑审核的分支仍在，新增发车时的型号提醒与目录同步。新契约须区分后继型号提示、提供方证据与授权。现有诊断模型配置仍有效。数据库的批量重试、交还和完成事务、批准用途、精确路径、归档与签收证据、预算周期、模板打包等接口未改变本期目标。M7 才接通新运行，保留旧运行兼容。主工作区的未提交内容独立保留。
+- 独立工作树基线复现。临时 Git 仓库中，专家只改无关页脚也能通过任务，里程碑才拦截。A/B/C 不累计，第三次拒绝才尝试升档，损坏 JSON 被算作拒绝。四个隔离用例均复现。八个相关 Python 模块通过，含提前停派后单独补跑的 reviewer_fallback。两项既有助手模块复核仍失败，前端定向 163 通过、5 失败。见工作树上级 evidence 下的 legacy-223.log、legacy-237.log、baseline-python.log、baseline-reviewer.log、baseline-web.log。按全量门禁依赖单独处理，保留严格校验。
+- 自举用独立库和种子，沿用上期订阅 CLI 阵容与规划覆盖，单次调用硬超时从 1 小时调整至 2 小时以覆盖长门禁，保留停滞时限和返修上限。未修改主配置。RFC 自检 100 分，无警告，识别 4 条终审命令，7 个里程碑和 38 个验收项。状态为施工中，待自举、复验和签收。未推送。
+
+<a id="20261215-164029-p32-m1-store"></a>
+## 20261215-164029-p32-m1-store
+
+- 2026-12-15 16:40 PST。自举运行 `55bd1d`，分支 `baton/55bd1d/m1-t05`，接手时 HEAD 为 `999824f`。M1 覆盖 AC01、AC02、AC19、AC22、AC34、AC36 的数据层。T01 `96cbae1` 定义版本化节点、归并规则和样例，T03 `999824f` 扩充历史与计数矩阵，T04 `333fa8c` 扩充版本与旧协议矩阵。
+- 立项基线见 [20261215-155900-p32-launch](#20261215-155900-p32-launch)。T02 `9633045` 单独处理助手工具参数契约、探测提供方样本、思考开关与英文文案、OpenCode 密钥设置位置等门禁差异。T05 未改动或复跑这些前端和助手用例。
+- T05 在 `src/vibebaton/db.py` 增加节点状态表和操作去重表。只在显式审核、任务接管或里程碑返修时初始化。短事务内按完整节点键、修订号和待处理请求核对，原子更新状态、任务拒绝计数、兼容投影、操作摘要和事件。相同结果返回当前状态，过期结果记录原因并返回空值。正式创建入口沿用旧协议。
+- `src/vibebaton/review_repair.py` 恢复不可变对象，登记轮次后在事务外执行调用，再封存或核销。只接收归一化审核、最小证据和文件引用。临时库样例见 `tests/test_repair_contract.py` 的 `RepairStoreTests`。在插入事件后触发 SQLite 异常，确认状态、计数、投影和事件回滚，同一操作可再次成功。并发重复回包只产生一条审核事件。三审两修后各问题历史长度为 3、3、2，拒绝计数归零，已用轮次为 2。
+- `python scripts/run_tests_parallel.py test_repair_contract test_repair_issue_history test_repair_versions` 通过 35 项。RFC 定向命令 `python scripts/run_tests_parallel.py test_repair_contract test_core test_review_tiers test_lineage_db test_lineage_migration test_stdlib_only` 通过 76 项。两组均无失败、重跑或跳过，共用 15 项，去重后 96 项。`git diff --check` 通过。已自测，待用户验收。
+- 生产运行尚未启用版本 1。后续由引擎接入派发、证据核实和恢复，M7 再切换创建入口。本轮未跑全量、真实模型或 Studio。回退可在本任务工作树对照 `999824f` 撤销 T05 的差异，保留已有数据库和证据。
+
+<a id="20261215-174100-p32-m1-isolation"></a>
+## 20261215-174100-p32-m1-isolation
+
+- 2026-12-15 17:41 PST，分支 `baton/55bd1d/ms-m1`，按 M1 返修要求处理全量门禁。原始记录 `milestone-M1-a8b4af58-4.log` 显示 `test_cli_run_mode_panel` 自动选中目录模型，覆盖本地 CLI 和 HTTP 替身。`tests/test_panel.py` 显式关闭样例配置的自动组队，并核对两位成员和配置来源。生产默认值保持不变。
+- 独立复现的环境问题。配置解析会按本机 OpenCode 凭据追加提供方，导致 `test_web_server` 两项及 `test_wave1_web_domain_security` 一项探测计数失败。`scripts/run_tests_parallel.py` 为每次模块执行分配临时用户目录，并从子进程环境移除继承的 OpenCode 密钥。`tests/test_run_tests_parallel.py` 用模拟用户目录和环境变量验证隔离，保留原计数断言。
+- 定向回归通过。面板及自动组队、运行器、Web 服务、MCP 共 189 项，M1 两组分别 76、34 项。前端类型检查和构建通过，构建提示部分分块超过 500 kB。沙箱限制 esbuild 读取上级目录，定向改用 runner 加载配置，133 项通过。全量在临时克隆映射盘符，继承原 Vitest 配置并设置 resolve.preserveSymlinks，197 文件 3023 项通过。
+- 原工作树无权写公共 Git 回归锁。Python 全量在独立临时克隆同步上述三个文件后执行，保留原锁和重试机制。三个文件哈希与工作树一致。18:00 PST 完成，247 模块、3440 项（含 20 项跳过），0 失败、0 波动、0 未运行，用时 1059.801 秒。`git diff --check` 通过。已自测，待用户验收。回退可对照 `99f14e9` 撤销上述三个文件的本轮差异。
+
+<a id="20261215-182752-p32-m1-review"></a>
+## 20261215-182752-p32-m1-review
+
+- 2026-12-15 18:27 PST，分支 `baton/55bd1d/ms-m1`，基线 `96c94e6`。按 M1 首轮审核修复 RFC 第 4、7 节及 AC19。隔离 SQLite 新用例在修复前出现两项失败、两项异常。首次机械修复和补正能替换候选，补正后原回包引发冲突，历史审核缺验证轮。
+- `src/vibebaton/review_repair.py` 按节点周期校验当前、被替换、已审核及修复轮输入输出候选。补正只允许原请求序号从 0 变为 1，保留验证轮。接纳时保存完整 GateSuite，旧 JSON 缺失的历史快照读作 None。`src/vibebaton/db.py` 只对完全相同的审核结果幂等返回，过期回包按版本和请求校验记录丢弃，保留操作 ID 冲突检查。
+- `tests/test_repair_contract.py` 覆盖拒绝后状态、计数和事件不变，重复投递只丢弃一次，两轮修复后重启按审核 ID 核对完整回执。两组 Python 定向分别通过 80、34 项。前端定向因 esbuild 无权读取上级目录，改用 runner 后 133 项通过。类型检查及构建通过，构建提示部分分块超过 500 kB。
+- 全量验证进行中。首个临时克隆因 Git 归属检查未同步改动，已停止该次 Python 运行。另建克隆核对三个文件哈希后重跑。回退可对照 `96c94e6` 撤销上述三个文件本轮差异。
+- 18:44 PST 验证完成。Python 全量 247 模块、3444 项（含 20 项跳过），0 失败、0 波动、0 未运行，1116.713 秒。前端全量直接使用映射盘时路径解析失败，临时克隆继承原 Vitest 配置并设置 resolve.preserveSymlinks 后 197 文件、3023 项通过。未修改仓库前端配置。三份文件复核哈希一致，git diff --check 通过。仅使用本地替身，未接入真实模型。已自测，待用户验收。沙箱拦截临时克隆清理，保留在 %TEMP% 下 vb-m1-96c94e6-fix1 和 vb-m1-96c94e6-fix2。
+
+
+<a id="20261215-190634-p32-m1-replay"></a>
+## 20261215-190634-p32-m1-replay
+
+- 2026-12-15 PST，Phase 32 M1 返修结果重放修正。接管基线 0de1176。
+- 运行 55bd1d 由独立种子从 da9ed37 启动，规划 7 个里程碑、47 个任务。首次执行器未能启动沙箱，暂停后以独立 CLI 环境沿用 workspace-write 恢复。M1-T02 已校验并补正三个助手路径。主库保留在原工作区，17832 专用 Studio 连接本次工作树。
+- M1 上一轮七项门禁通过，复审在 AC19 发现新投递编号的封存和作废结果会误报过期。db.py 在版本比较前核对节点、周期、轮次、触发请求及完整结果。相同结果只登记新投递编号，冲突仍拒绝。未更改旧运行和返修上限。
+- test_repair_contract 新用例修复前 4 个断言失败，修复后连同 test_repair_issue_history、test_repair_versions 40 项通过。覆盖退款、两次封存、重启后的历史轮重放、冲突与不同回执。证据在 vb-p32/evidence/m1-red.log、m1-green.log。已自测，交还原运行复审，回退参考接管基线。
+
+<a id="20261215-201116-p32-m2-review"></a>
+## 20261215-201116-p32-m2-review
+
+- 2026-12-15 20:11 PST，分支 baton/55bd1d/m2-t06，接手基线 08edeaa。按 Phase 32 M2 汇总审核协议和隔离样本。T01 321bbb6 建立原始审核校验和任务模板，T02 994f311 增加里程碑模板，T03 08edeaa 扩充判定矩阵，T04 99fbfce 组装冻结条款，T05 8a3d238 处理调用故障、备用与计量。
+- T06 在 engine.py 的 _run_review 为创建时标记 repair_contract=1 的运行接入显式 ReviewSample。普通任务、场景核心、范围复核和里程碑共同校验原始回复。evidence.py 以候选树和内容摘要核对文件、变更，以事件编号、候选、验证轮、命令和结果核对门禁。审核与补正共用条款、影响、复用依据和必核集合。里程碑从数据库取全部子任务和未结挂账。
+- review_repair.py、db.py 保存首次错误及补正进度。再次无效或审核备用耗尽时，在同一事务登记事件和 general 待办。批准仅为原候选签发新审核 ID，拒绝保持暂停。有效结果原子更新问题、计数、原文证据键和兼容投影。过期回包不能接管后续请求。
+- tests/test_repair_review.py 的集成测试首跑发现创建运行已生成快照，改为先准备 RFC 再创建运行，并改写源文件验证快照独立性。随后发现默认资源目录找不到新版模板，显式审核改从 Python 包内读取，并验证项目同名模板无法覆盖。指定的 test_repair_review、test_repair_review_calls、test_repair_verdicts、test_repair_criteria、test_repair_milestone_template 共 59 项通过，零波动、零未运行。
+- 测试采用临时 SQLite、脚本化模型返回和模拟候选引用。正常创建版本保持原样。实际 Git 增量采集、交付前校验、进程恢复及正式入口按 M4–M7 继续。未调用真实模型，未运行全量门禁。已自测，待用户验收。回退可对照 08edeaa 撤销 T06 白名单内差异。
+- 最终补充回归 test_review_tiers、test_reviewer_fallback、test_scene_mode_engine、test_repair_contract、test_repair_issue_history、test_repair_versions 共 107 项首跑通过。git diff --check 通过，七个变更文件均在授权范围内。
+
+<a id="20261215-204337-p32-m2-fix1"></a>
+## 20261215-204337-p32-m2-fix1
+
+- 2026-12-15 20:43 PST，分支 baton/55bd1d/ms-m2，基线 c8465e9。按 M2 首次复审处理七项阻断。新增测试先复现围栏数组误收、孤立代理码位写库异常、无审核任务阻断终审、额外回执和已扩围文件挂账等情况。
+- review_repair.py 完整解码单个文档或围栏正文，检查 UTF-8 编码，允许责任文件、相关文件及挂账路径含字面方括号。engine.py 将当前授权同时用于审核材料、补正和挂账判断。里程碑保留全部任务条款，允许已通过且未参与审核的任务没有问题状态。evidence.py 核对必要子任务和完整有序命令集合，空集合也须匹配。
+- 更正上条 T06 的模板处理。两份新版审核模板移至 pyproject.toml 收录的 prompts/，共用项目优先的安全加载入口，记录实际模板摘要。tests/test_repair_review.py、test_repair_verdicts.py、test_repair_milestone_template.py 覆盖上述行为，清除文件末尾空行。
+- 定向测试与全量验证进行中。原工作树无法写公共 Git 排队锁，使用临时独立 Git 快照及依赖联接运行全量脚本。前端类型检查、构建通过。原 Vitest 命令受 esbuild 目录权限限制，另做隔离复测。回退可按 c8465e9 对照本轮差异并还原模板位置。
+- 21:44 PST，两组指定 Python 定向门禁分别通过 143、59 项，均无波动。隔离快照的改动源码、测试及模板已逐文件比对。全量脚本运行 252 个模块、3513 项，跳过 21 项，最终零失败、零未运行模块。test_assistant_chat_integration 停止计时首跑超限，重跑通过。test_conflict_resolver_engine 并行超时，单独复核 4 项通过。两模块标记 FLAKY。
+- Vitest 用 runner 加载配置时 3022 项通过，配置自测仍受目录权限影响。临时盘映射首次因路径解析不同无法收集测试，临时配置沿用原配置并增加 resolve.preserveSymlinks，197 个文件、3023 项全过。未修改项目的前端配置或断言。临时证据在 %TEMP% 下 m2gate-566qaco_-{g1,g2,full,vitall}.log。清理临时仓库的命令被策略拒绝，快照保留在 %TEMP%\m2gate-566qaco_。git diff --check 9d5877f 通过。
+- 已自测，待自举复审与用户验收。原工作树的全量排队锁和原 Vitest 启动命令仍需宿主环境复核。未调用真实模型，未发布。
+
+## 20261215-230100-p32-m2-fix2
+
+- 2026-12-15 23:01 PST，分支 baton/55bd1d/ms-m2，基线 0bf6217。按 M2 复审意见修正五项阻断，无待扩围事项。tests/test_repair_review.py 和 tests/test_repair_criteria.py 先复现重复字段覆盖、补正回到主选、DSH 判定与文件不符、角色异常逃逸及同级长章节缺失。
+- review_repair.py 拒绝任意层级重复键。engine.py 优先向实际回复的审核席位补正，暂停恢复时按无效回复证据查回席位。新版审核独立保存校验文本和 CLI 文件，角色不可用时保留候选并开启仅重审待办。evidence.py 沿用 RFC 边界标题规则，保留完整章节。回退可对照 0bf6217 逐项还原以上五个文件。
+- 验证中。原工作树公共 Git 锁 admission.lock 无写权限，Vitest 的 esbuild 无法读取上级目录。将 1149 个跟踪文件逐一比对后在 %TEMP%\m2fix2-0bf6217 建立独立测试快照，联接既有 web/node_modules。类型检查、构建及审核模块通过。日志位于 %TEMP%\m2fix2-0bf6217-*.log。
+- 2026-12-16 00:04 PST，指定两组 Python 定向门禁通过 149、59 项。独立快照全量运行 252 模块、3519 项，跳过 21 项，最终 0 失败、0 未运行模块。test_engine_lineage 和 test_engine_notifications 首跑超时后重跑通过，test_conflict_resolver_engine 并行超时后单独复核通过，三者记 FLAKY。复核五个变更源码和测试文件哈希与快照一致。
+- Vitest 临时盘符首次路径解析不一致，仅复制 web 时又缺共享样本。补齐整个仓库快照，临时配置继承原配置并启用 resolve.preserveSymlinks，197 文件、3023 项通过。未改仓库前端配置。证据见上述前缀的 g1、g2、full、vitfinal、typecheck、build 日志。原工作树直接执行全量和 Vitest 仍受权限限制。已自测，待自举复审与用户验收，未调用真实模型或发布。
+
+## 20261216-022741-p32-m2-fix3
+
+- 2026-12-16 02:27 PST，分支 baton/55bd1d/ms-m2，基线 1394cba。重试时工作树干净，第二轮提交仍能复现本次五条反馈。按 M2 复审范围修复，无新增扩围事项。原全量超时 3600 秒，沿用用户本次自举的 7200 秒外层配置，未改门禁命令、断言或 RFC。
+- evidence.py 保留外层完整章节并从同一原文核对绑定。cli_runner.py 和 engine.py 在计量前检查解析后的批处理参数，将无法编码的回复存成可逆 JSON 字符串，原文进入统一补正。engine.py 为每次审核保存 .template，恢复时按无效回复引用和摘要还原，证据损坏转入等待重审。db.py 同时核对上下文和模板摘要。review_repair.py 合并摘要与数组挂账，核对条款后由引擎校验路径并保存规范化结果。
+- tests/test_repair_criteria.py、tests/test_repair_review.py 已先复现再验证。证据在 %TEMP% 下 m2r3-*.log。首次修正用 write_bytes 导致已有写入错误测试未触发，改回 write_text 并保留文件系统错误传播。第二组 59 项、前端类型检查及构建通过。原工作树写公共 admission.lock 被拒，已在 %TEMP%\m2r3-1394cba 独立 Git 快照核对 1149 个跟踪文件并运行全量。原 Vitest 加载配置遇到目录权限限制，临时盘符复验中。
+- 状态为验证中。回退参考 1394cba 与本轮上述七个文件的差异。未调用真实模型或发布。
+- 03:32 PST，两组指定 Python 门禁分别通过 153、59 项，无波动。快照运行 python scripts/run_tests_parallel.py 用时 3834.402 秒，退出码 0。252 模块、3523 项、跳过 21 项，最终零失败、零未运行模块。test_conflict_resolver_engine 并行超时，脚本单独复核 4 项通过，标记 FLAKY。结束后复比 1149 个文件，仅两份施工日志不同。
+- 前端原类型检查、构建命令通过。Vitest 临时盘符与真实路径不一致导致未收集到测试，临时 TS 配置还需写共享依赖目录。在 %TEMP%\m2r3-vitroot 的 web/vitest.local.cts 继承原配置并设置 resolve.preserveSymlinks，以 npm --prefix web test -- --config vitest.local.cts 通过 197 文件、3023 项。web 跟踪文件逐字节一致。证据见 %TEMP%\m2r3-{g1,g2,full,vitfinal,ts,build}.log。
+- 已自测，待自举复审与用户验收。宿主仍需在有权限的环境直接复核全量锁与原 Vitest 命令。未修改仓库前端配置。
+
+## 20261216-045416-p32-m2-fix4
+
+- 2026-12-16 04:54 PST，baton/55bd1d/ms-m2 从干净基线 04d3daa 开始。按 M2 复审反馈修复五项阻断，无挂起的扩围事项。回退可逐文件核对本节列出的改动与该基线的差异。
+- 修复前四个测试模块均复现失败。DeskPilot 错进 READY_FOR_FINAL_GATE，粗体标题丢失 AC-11 或整个验收章节，主选冷却 22600 秒时遗漏冷却 2 秒的备用，错误占位符使主选获得唯一调用，超长回复使补正材料超过 50000 字符。证据见 %TEMP%\m2r4-red.log。
+- src/vibebaton/engine.py 隔离旧审批与 v1 摘要挂账，审核备用优先选择就绪目标并保留可等待目标。evidence.py 识别行内条款与混合标题，完整补正材料超限时由引擎创建人工待办。cli_runner.py 在计量前识别含连字符的错误占位符。review_repair.py 限制诊断长度，异常值保存在独立证据中。
+- 新增回归位于 tests/test_approval_policy_deferral.py、tests/test_repair_criteria.py、tests/test_repair_review_calls.py 和 tests/test_repair_review.py。第二组指定门禁先通过 61 项，补充就绪备用失败后再等短冷却目标的用例后通过 62 项。追加 test_repair_review、test_quota_parser、test_reviewer_fallback 共 63 项通过。证据见 %TEMP%\m2r4-{b,c,d}.log。
+- 第一组指定门禁 9 模块 159 项通过，见 %TEMP%\m2r4-a.log。两组均零失败、零波动、零未运行模块。git diff --check 通过。已自测，待引擎在集成提交执行 Python 全量、前端全量测试、类型检查和构建，待复审与用户验收。未调用真实模型，未提交或发布。
+
+<a id="20261216-061916-p32-m2-handoff"></a>
+## 20261216-061916-p32-m2-handoff
+
+- 2026-12-16 PST，Phase 32 M2 审核恢复、范围复核及返修提速实测。接管基线 bfdde4a。
+- 运行 55bd1d，节点交还前复现全部 5 条阻断。engine.py 在备用失败后保留可等待的冷却席位，认证提示指向实际失败的提供方，审核材料超长转入人工拆分待办。db.py 显示拆分提示，review_repair.py 拒绝 PASS 同时要求升级，范围挂账保留升级理由。evidence.py 处理约束中的显式验收章节和后续同级约束。
+- 新测试先复现 5 处失败，另证实无挂账的矛盾 PASS 也曾被接纳。初改误把普通 Testing 子标题移出约束，原始测试拦截，已修正。tests/test_repair_criteria.py、test_repair_review.py、test_repair_review_calls.py 与兼容、认证等 8 模块 157 项通过。证据在 vb-p32/evidence/m2-red.log、m2-targeted.log。待引擎重跑完整门禁、复审及用户验收。
+- 里程碑全量在 246/252 处超时 3600 秒，任务级时限选项不适用于里程碑。已将独立 bootstrap.toml 的外层门禁时限调至 7200 秒，单测断言和用例时限未变。用户提出微自举提速，按现有角色模板热加载功能在独立配置试行。修复模型跑定向测试，引擎在实际集成提交跑完整门禁，原计划未改。M2 前三轮执行者用时 4114.5、4179.4、4207.1 秒，换模板后首次 512.8 秒，随后 6 条门禁全部通过，复审仍发现本轮阻断。不同缺陷不可当作等量基准。仅限本次自举，试验记录在 evidence/micro-trial.json，配置回退副本 bootstrap.before-micro.toml。
+
+<a id="20261216-074706-p32-m2-fix5"></a>
+## 20261216-074706-p32-m2-fix5
+
+- 2026-12-16 07:47 PST，分支 baton/55bd1d/ms-m2，基线 638c428。按 M2 复审的 12 项阻断修复。新增测试已逐项复现，见 %TEMP%\m2-638-red.log。前轮 5 项修复保留。
+- evidence.py 按完整候选和验证轮核对有序回执，冻结条款与 acceptance_criteria 共用编号、续文规则。复审材料绑定返修轮和修前候选。增量不完整时进入人工拆分。review_repair.py、schemas.py 共同校验责任路径与关联路径。cli_runner.py 按渲染后保留的参数检查审核目标。
+- db.py 在事务内检查上下文和重复派发。engine.py 保存审核阵容，恢复原指令，按本次请求记录继续备用，补正优先原实际席位。按席位保留冷却重试次数，区分模板跳过与认证失败。初改后 7 个调用测试报错，分别为旧测试跨场景复用请求、过期请求错误顺序。独立场景改用独立请求，保留重启后拒绝重复派发的断言。
+- 回归覆盖 tests/test_repair_review.py、tests/test_repair_review_calls.py、tests/test_repair_criteria.py。条款、RFC、证据和 CLI 4 模块 71 项通过。第一组运行期间调整了条款共用逻辑和场景回退事件，复跑受影响的 5 模块 119 项通过，见 %TEMP%\m2-638-final.log。
+- 指定命令第一组 9 模块 168 项、第二组 5 模块 75 项通过，均无失败、波动或未运行模块。见 %TEMP%\m2-638-a.log 和 m2-638-b.log。git diff --check 通过。未调用真实模型，未提交。已自测，待引擎在集成提交上执行完整门禁、复审及用户验收。
+
+<a id="20261216-091246-p32-m2-fix6"></a>
+## 20261216-091246-p32-m2-fix6
+
+- 2026-12-16 09:12 PST，分支 baton/55bd1d/ms-m2，基线 580565b。按 M2 复审处理 12 项阻断和两项建议，范围为显式 v1 审核入口。未改 RFC、旧版运行入口或 M7 启用条件。
+- 复现见 %TEMP%/m2-580-red.log、m2-580-red2.log。首次测试中脚本字符串换行转义错误，修正后单跑 test_repair_review，确认计划缺命令、审核改树和问题分类用例失败。并发用例中两次 main 用完额度，另有无关批准恢复登录、模板误派和材料缺失等失败。
+- evidence.py、review_repair.py、engine.py 对照登记计划、封存轮次、修前修后树及当前条款绑定核验材料，保留粗体标签所在章节。子任务持续未解决记 persistent，已解决后重开记 regression。
+- cli_runner.py、engine.py、db.py 在计量前检查目标和模板，支持随包 DSH 两种补丁。排队后重选可用席位，冷却等待前查限额，事务核对本轮尝试数。认证恢复核对登录用途、审核请求、实际调用、席位、候选和人工决定 ID。审核不可用时展示尝试席位和故障类别。
+- 已知 CLI 沿用只读参数。自定义脚本缺少统一权限开关，审核前后检查 Git 提交、树、分支、索引及工作区，拒收改树结果并保留现场。tests/test_repair_review.py 在临时 Git 仓库实际运行本地脚本，覆盖初审改写、补正暂存和备用新增文件。另在 tests/test_repair_criteria.py 和 tests/test_repair_review_calls.py 验证材料及派发。
+- 指定第一组 9 模块 171 项通过，第二组 5 模块先后 84、88 项通过。一次复跑误传会话号，测试未启动，改用模块名重跑通过。补齐用例及排队重选后，复跑第二组全部模块和第一组中的 test_repair_review、test_reviewer_fallback、test_review_tiers、test_evidence，共 194 项通过，零波动。见 %TEMP%/m2-580-a.log、m2-580-b.log、m2-580-b3.log、m2-580-final.log。附加 CLI、DSH、强度及审核 4 模块共 153 项，跳过 5 项，无失败，见 m2-580-extra.log。各次用例有重叠。
+- git diff --check 通过。未提交，回退时按基线核对本轮差异。已自测，待引擎在集成提交上执行全量 Python、前端测试、类型检查和构建，待复审及用户验收。未调用真实模型。
+
+<a id="20261216-104022-p32-review-host"></a>
+## 20261216-104022-p32-review-host
+
+- 2026-12-16 PST，M2 累计返修接管与验证。接管基线 8155d4a。
+- 运行 55bd1d 的 M2 已有 6 次自动返修。按用户要求，同一里程碑累计两次后由宿主直接解决，交还后保留机械门禁和独立复审。原引擎在每次 failure_retried 清零，后续在交还启动时按真实登记减作废计算剩余额度，仅对该里程碑应用，进入门禁后恢复下一里程碑预算。
+- 复审 11 项均复现。engine.py 核对已登记的验收原文，对固定 CLI 施加同等只读参数，冷却后复查余额，诊断包含跳过席位及分类。review_repair.py 根据实际改动阻止错误免核。evidence.py 保留粗体和嵌套章节。cli_runner.py 隔离损坏的 UTF-8、嵌套占位符和进程成功返回的认证错误。db.py 将拒绝重审后的新待办和原候选事务绑定，拒绝保持暂停，旧批准不能重放。
+- tests/test_repair_criteria.py、test_repair_review.py、test_repair_review_calls.py 新增 12 个用例，修复前先失败，修复后通过。另跑 17 模块 322 项，零失败、零波动、零未运行。证据见 vb-p32/evidence/m2-host-red.log、m2-host-verify.log。已自测，待引擎复审及用户验收。
+- 为减少多轮返工，独立运行的审核提示补充查阅完整条款和差异，执行者按同类变体做成组测试。早期两轮的 19 个可比用例回放在 638c428、580565b、8155d4a 未通过数为 19、11、0，不能当作总体缺陷率。报告和预先登记的后续 15 组检查在 evidence/M2-analysis.md、p32-forward-checks.json。Git 2.55 同安装目录入口 A/B 四次 test_core 21 项均通过，直接入口均值 10.6 秒，原入口 18.3 秒，后续仅在自举子进程试用。原配置和原种子保留。
+
+<a id="20261216-113725-p32-m2-review-trust"></a>
+## 20261216-113725-p32-m2-review-trust
+
+- 2026-12-16 PST，M2 宿主复核审核依据、权限及传输失败。接管基线 b84f38b。
+- 55bd1d，事件 371 确认当前里程碑自动返修次数已用尽，宿主接手。前轮 Python 全量 2415 秒，6 条门禁通过。复审事件 385 给出 11 条，覆盖更多提供方及证据来源。已复查 ENG-001、ENG-004、ENG-011。
+- 审核依据统一到运行登记的 RFC、实际授权、确认绑定和已封存轮次。相同问题归并保留所有关联路径，嵌套已知限制不生成验收编号。审核端拒绝带自动写入权限的模板，识别失败终态、限流与损坏的错误字段，优先验证完整审核对象。补正失败、长冷却和余额不足显示实际席位及原因。
+- 13 个新用例先失败再通过。继续用“故障状态 × 调用计量”交叉检查，在独立复审前发现失败终态会丢掉 42/7 的模拟输入输出量，补第 14 项并修复。m2-b-red.log、m2-b-green2.log、m2-b-suite.log、m2-b-final.log 位于 vb-p32/evidence。定向 12 模块 282 项通过，计量补修后相关 7 模块 206 项通过，覆盖重叠。git diff --check 通过。交还复审，等待用户验收。
+
+<a id="20261216-123442-p32-m2-evidence"></a>
+## 20261216-123442-p32-m2-evidence
+
+- 2026-12-16 PST，M2 宿主收紧审核依据与失败终态判定。接管基线 63d5227。
+- 55bd1d 事件 411。自动返修未增加。本轮根据 13 项反馈补齐客户端和 HTTP 失败判定、裸审核对象与计量分离、异常字符串存储、权限参数、等待上限、工作树预设、历史免核证明、登记任务语义和冻结快照。原验收不变。
+- 测试先复现所有类别。首次冷却测试使用有限模拟序列，先耗尽了模拟数据，改为实际延长冷却。错误输出回写另复现 failure_excerpt 再读 stdout 产生非法 Unicode，已修复。3 个测试文件新增 12 项，15 模块共 359 项通过，零波动和漏跑。附加检查 72 种裸审核字段变体、当前配置的四角色参数和实际 RFC 38 条均符合预期。证据在 vb-p32/evidence/m2-c-{red,green2,suite}.log。已自测，待复审和用户验收。
+
+<a id="20261216-133528-p32-m2-transport"></a>
+## 20261216-133528-p32-m2-transport
+
+- 2026-12-16 PST，M2 宿主验证新旧审核协议与传输故障。接管基线 24ddf58。
+- 自举 55bd1d 事件 437。本次独立宿主接管，按 CLI、HTTP、确认条款与冻结输入分类。修复失败终态、损坏/超长输出、模板写权限、正文与计量来源隔离、缺启动路径时的首次冻结和混合验收章节。上次修正 Responses API 误影响旧版，现以 review 标志隔离 v1，添加新旧成对验证。任务与里程碑验收要求不变。
+- 11 个新用例覆盖 14 条反馈，修复前复现，修复后通过。增加 HTTP 旧版与 v1 对照。17 模块 411 项通过，无失败、波动或漏跑。附加 66 组审核字段与失效终态交叉检查通过，现行 RFC 仍为 100 分、4 条门禁、38 条验收。证据在 vb-p32/evidence/m2-d-{red,green,suite}.log。git diff --check 通过，待集成复审和用户验收。
+
+<a id="20261216-143255-p32-m2-envelope"></a>
+## 20261216-143255-p32-m2-envelope
+
+- 2026-12-16 PST，M2 直接接管审核正文与传输封装的边界。接管基线 a87b9c7。
+- 55bd1d 事件 463 前一轮样本复验通过，追加的问题涵盖畸形外层 JSON、未完成的审核、DSH 独立用量、错误证据、最终参数、HTTP 状态层级、错误计量和旧流程门禁。宿主完成修改，自动返修次数未增加。
+- 对照 13 条样本新增 11 个测试方法。首跑均复现。Windows 换行使原文断言出现偏差，改为比较 stdout 全文和各行，不放宽内容检查。17 模块 422 项通过，0 波动、0 未运行。证据在 vb-p32/evidence/m2-e-red.log、m2-e-suite.log。git diff --check 通过。已自测，待集成复审与用户验收。
+
+<a id="20261216-152653-p32-m2-terminal"></a>
+## 20261216-152653-p32-m2-terminal
+
+- 2026-12-16 PST，M2 宿主补齐审核终态与旧报告兼容。接管基线 87c144c。
+- 自举 55bd1d，复审方重新执行前轮用例并确认通过。对新报的终态、重复字段、消息来源、结构化诊断、用量与旧版证据问题分别复现。补充按提供方事件检查回合是否完成，认证和配额仅从失败信号提取，CLI 和 HTTP 均拒绝重复字段。隔离新版验收原文解析，保留旧版命令和报告的条款编号。
+- 增加 8 组组合用例，先复现再通过。17 模块 430 项通过，零波动和漏跑。证据见 vb-p32/evidence/m2-f-{red,green,suite}.log。git diff --check 通过。待集成复审与用户验收。
+
+<a id="20261216-162337-p32-m2-stream"></a>
+## 20261216-162337-p32-m2-stream
+
+- 2026-12-16 PST，M2 交还前核对末回合、截断和计量。接管基线 b1fefdf。
+- 事件 515 复核前一轮 196 项通过，另有 6 个变体。已在 cli_runner.py 统一 JSON 文档与按 LF 分隔的 JSONL 严格解析，保留最终空回复，隔离截断回复与完整的尾部用量记录，补齐 DSH 无类型消息及配额摘要编码。evidence.py 区分验收分组和已知限制，保留既有编号。
+- 5 组新增用例修复前失败，修复后通过，17 模块共 435 项通过，0 波动、0 漏跑。证据在 vb-p32/evidence/m2-g-{red,green,suite}.log。git diff --check 通过。由宿主直接处理，未追加自动返修，待集成复审和用户验收。
+
+<a id="20261216-172513-p32-m2-traces"></a>
+## 20261216-172513-p32-m2-traces
+
+- 2026-12-16 PST，M2 宿主统一终态、正文与费用记录。接管基线 e7f7fac。
+- 事件 541。独立复跑前轮审核相关 201 项均通过，另报 13 类场景。宿主直接接管并对 Codex、DSH、Claude、AGY、Gemini 和 HTTP 回复做组合核对，修复新回合为空仍回退旧结论、失败状态被隐藏、错误信号与审核正文混用、截断计量丢失、非法时间和条款分组边界。未放宽门禁。
+- 新增 8 组测试先复现再通过，17 模块共 443 项通过、0 波动、0 未运行。证据 vb-p32/evidence/m2-h-{red,green,suite}.log，git diff --check 通过。待集成复审和用户验收。
+
+<a id="20261216-182241-p32-m2-review-plan"></a>
+## 20261216-182241-p32-m2-review-plan
+
+- 2026-12-16 PST，第 16 次打回后接管与自举提速方案。接管基线 cddf979。
+- 2026-12-16 18:22 PST，55bd1d 截至事件 567。原候选 cddf979 通过 6 项门禁和独立 209 项复验，追加隔离检查仍报 10 项。按用户此前授权在 M2 接管工作树处理真实反例，修复最终回合、消息来源、状态判断、独立计量、嵌套 HTTP 错误以及验收分组。5 组新增样本先失败后通过，17 模块 448 项通过、0 波动、0 未跑。git diff --check 通过。证据在 vb-p32/evidence/m2-i-{red,green,suite}.log。
+- 用户本轮要求给出能根治反复打回并追求百倍效率的方案。分析存放在 C:/Users/A/.codex/worktrees/vb-p32/evidence/P32-review-cycle-proposal.md。事件 190–567 首次里程碑门禁至第 16 次拒绝耗时 79618.658 秒，17 次全量合计 51017.83 秒。13 个固定测试在 b1fefdf 与 cddf979 各验三次，旧版每次全失败、修复版每次全过，中位 12.556 秒。只证明已有反例能快速核验，未达成百倍端到端验收。
+- 提速涉及调度、正式验收顺序和接管后的权限，尚未改变这些架构。当前分支 milestone/55bd1d-m2，原候选和运行库保留。已完成定向自测，尚未对本次变更运行全量或独立复审。M3–M7 未启动。待审阅提速方案，随后按批准的方式验证实际候选，不能将分支提交当作里程碑通过。
+
+<a id="20261216-225920-micro-source"></a>
+## 20261216-225920-micro-source
+
+- 2026-12-16 PST，宿主依照微自举授权在 milestone/55bd1d-m2 接管树核对事件 567 的同类输入，基线 e9fedba7。C1 原运行 7fc66a 的事件 99 确认 9 项旧问题已核销，但发现限额暂停误计。该运行已封存，未重置或再次交还。宿主在独立分支 codex/micro-review-pause 提交 a107193，按原命令复跑七模块 145 项，222.259 秒，全部首跑通过。脚本化调用上限、时长与费用三种场景各连续暂停并恢复三次，原候选均可核销。证据见 vb-converge/evidence 下 micro-pause-seven.log、micro-limit-replay-a107193.json。宿主验证的本地种子尚未合并发布。
+- M2 在 src/vibebaton/cli_runner.py 统一核对审核正文的来源、内外层状态及终止信号，识别新线程边界，保留独立 DSH 计量。仅在 review 路径启用。tests/test_repair_review_calls.py 覆盖 DSH、AGY、Gemini、Codex、Claude 的合法输入及来源和终态冲突。保留原有门禁、角色及审查范围。
+- 微自举前置对照使用合成协议样本。282 个组合中 60 个会误采信，另有独立计量用例失败。修后全部匹配预期。留出的 8 个终止、进度与会话变体先失败再通过，连同正例验证。最终 7 模块 257 项首跑通过，42.003 秒，未重跑。证据在 vb-p32/evidence 下 micro-source-before.log、micro-source-holdout-before.log、micro-source-holdout-after.log、micro-source-seven-final.log 与 micro-source-matrix-*.json。
+- 待原运行的独立核销和其余门禁。历史已派修复 6 次，剩余额度为 0，禁止重新首审或继续自动修复。无主线改动，未声称整期达成百倍提速。回退参考 e9fedba7，保留真实库、运行分支与审批记录。
+
+<a id="20261216-231411-m2-owner-proof"></a>
+## 20261216-231411-m2-owner-proof
+
+- 2026-12-16 PST，按微自举接管要求在 codex/micro-review-source 独立分支处理 M2 事件 591 的 7 项新增问题。基线 2c42bb9c1bf473daba0a0d8f9c72ab8f8af830f7。原运行 55bd1d 的两道定向门禁共 352 项通过，独立审核逐项核销 10 个旧问题，另报 7 个问题，状态 FAILED / DECIDE。未重开、未清空账本、未合并主线。
+- cli_runner.py 共享 DSH 四个字段与 AGY 结果类型，区分 Claude 工具交互、任务通知与新回合。完整解析顶层 JSON，禁止从多行对象、数组、围栏或未闭合输入提取嵌套用量或服务故障。保留警告后的独立终态。http_provider.py 先读取具体服务错误。evidence.py 对带测试字样的中英文限制标题单独分节。只改这些路径及对应 tests/test_repair_review_calls.py、test_repair_criteria.py、test_repair_review.py 和本日志、索引。
+- 7 组回归修前失败 42 处并有 4 处解析错误，修后全过。9 模块阶段回归 329 项，47.923 秒，失败、重跑、漏跑为零。test_live_output.ReadChunkTests.test_unreadable_files_are_unavailable 因 Windows 1314 跳过。又以非零退出码发现围栏内伪认证问题，修后重跑 7 组全过。真实引擎与本地脚本回放两个 1 美元限额场景，均只派发一次、记 2.000014 美元后暂停，不发生真实计费。282 个来源组合与 8 个预留变体均符合预期。证据 vb-p32/evidence/micro-591-*.log。
+- 已定向验证，待最终候选原验收命令与独立核验。原运行的停止结论不变，后续里程碑不得提前放行。保留原工作树、数据库和候选作为回退依据。
+
+<a id="20261217-043825-m2-host-closure"></a>
+## 20261217-043825-m2-host-closure
+
+- 2026-12-17 PST，用户明确要求完成 C1 和 M2 独立签收，使用新种子继续，超过两次直接由宿主解决。C1 已独立通过并签收到隔离基线。M2 事件 614 核销了事件 591 的全部七项，另报七个新反例，原累计六次自动返工未增加。保留打回记录，由宿主直接接管。
+- cli_runner.py 对五种审核正文统一校验参与拼接的文本分片来源和终态。顶层 JSON 解码与损坏行的容器、字符串和围栏边界分别处理，保留独立计量与诊断。http_provider.py 合并可信服务层错误，evidence.py 先保留已识别的验收标题。配套 test_repair_review_calls 与 test_repair_criteria。普通执行的正文解析继续走原路径。
+- vb-p32/evidence/owner-614-before.log 初测失败 127 处。首次修复后定位三处用例使用了不符合 Gemini 协议的计量字段，改为 prompt 与 candidates 并增加无警告对照。五组针对性回归通过，10 模块 380 项通过、1 跳过，53.128 秒。另用真实引擎和本地脚本模拟五类调用，均在消耗 2.000014 美元后触及 1 美元上限，不派补正。见 owner-614-corrected.log、owner-614-regression.log、owner-614-real-budgets.log。原 282 组合及留出样本复验无误。
+- 状态为宿主已自测，待独立核验及全部原门禁。原签收尝试和使用记录保留。回退参考 24b1c6b，禁止以重新计数或自身判通过代替独立核销。
+
+<a id="20261217-044759-m2-transport"></a>
+## 20261217-044759-m2-transport
+
+- 2026-12-17 PST，审核席在真实调用事件 621–623 中独立核销了 614 的所有七项，对 5444d8c 增量另给出三项具体回归。宿主继续直接修复。保留原流程封存及全部使用计数。
+- cli_runner.py 跳过完整 ANSI CSI 控制序列后分析诊断行的结构，平衡纯文本标签与疑似结构化正文分流。http_provider.py 对可信服务字段分别识别原始文本、结构化错误和重试元数据，保留中文和锚定正则含义，排除助手正文。tests/test_repair_review_calls.py 补入三组正反对照。
+- vb-p32/evidence/micro-source-host-623-before.log 记录 15 处失败，修后同组 3 项通过。11 模块 411 项通过、跳过 1，59.724 秒。五种提供方的实际引擎脚本彩色日志计量对照均通过，未多发补正。见 owner-623-regression.log 与 owner-623-colors.log。随后补齐原有配额解析器读取的多种重置和延迟字段。
+- 待针对上述明确回归的独立确认和原门禁。回退参考 5444d8c，原自动额度不变。
+
+<a id="20261217-045610-m2-quota-proof"></a>
+## 20261217-045610-m2-quota-proof
+
+- 2026-12-17 PST，事件 626 对 3af0fd6 的十项反例已逐项核销，另给出三处 AC04 回归。宿主冻结三项独立验收对照，在 cli_runner.py 对已解析数组和带标签的服务诊断分别处理，剥离请求编号并单独提取有效的重试时长。http_provider.py 对可信服务错误保留原始嵌套结构，保留确认为真的支出限制布尔值、配额重置层级及原始字符串，隔离助手文本。
+- tests/test_repair_review_calls.py 增加数组、请求编号、真假标志、字符串错误码、HTTP 200/429 及多层嵌套的对照。先有 21 项失败，修后同类 5 项通过。另用默认 ProviderConfig 和真实子进程复核 20 种组合，脚本验证重置时间与耗尽信号。12 模块 428 项，0 失败、0 不稳定、0 漏跑、跳过 1 项，63.531 秒，证据 vb-p32/evidence/owner-626-live.log、owner-626-regression.log 及 micro-source-host-626-*.log。
+- 本次只对该候选新增问题核验，不回到初审。待独立结论和原始完整门禁。原封存状态与预算全程保留。回退参考 3af0fd6。
+
+<a id="20261217-050255-m2-wait"></a>
+## 20261217-050255-m2-wait
+
+- 2026-12-17 PST，独立回执 629 核销累计 13 项，另发现方括号内时长不能维持可靠重置。宿主按该反例在 cli_runner.py 中分开分类文本和限流后的时间文本。仅完整匹配原 quota_parser 等待语法的标签可携带时长，原解析器统一计算可靠重置时间。
+- tests/test_repair_review_calls.py 以固定时间和真实子进程对照六组有无方括号输入，逐项核对 retry_after_sec、reset_at、reliable_reset、实际冷却时间及请求编号隔离。初测 6 组失败。修复后先发现夹具共用供应方导致先前更长冷却覆盖短时长，按样本分别使用独立冷却记录后，6 项相关测试通过，6.566 秒。证据 vb-p32/evidence/micro-source-host-629-before.log、micro-source-host-629-isolated.log。
+- 宿主接管，未给执行者补额度；原已核销证据保留。待独立确认及原门禁。回退基线 1ce5914。
+
+<a id="20261217-064800-m3-routing"></a>
+## 20261217-064800-m3-routing
+
+- 2026-12-17 06:48 PST，分支 `baton/55bd1d/m3-t05`，基线 `aa1d66ac`。M3-T01 定义路由、授权快照和黄金样例，T02 与 T03 分别覆盖阈值、锁定和候选顺序，T04 接入工作区目录、场景榜及可写模板。T05 将这些规则接入显式 v1 返修派发。
+- `engine.py` 的 `preview_repair` 供发车预览使用。运行在节点执行前冻结授权，`invoke_repair` 按实际写入者和节点选择调用同一路由。取得并发槽、冷却唤醒及切换备用时复核目录和锁。无未写入证明时停止改派。`review_repair.py` 统一起点和快照还原。`db.py` 在同一写事务核对停止信号、限额、节点版本和改选事件，首个调用登记业务轮，后续调用独立计量。配对的 `repair_routing` 事件分别标记实际接管、升档和可用性回退。
+- `tests/test_repair_routing.py` 使用脚本化 CLI、真实并发槽和临时 SQLite。首测发现暂停夹具传入字符串，已改用 RunStatus。固定阵容或 High 消失时仍可转交已授权专家，原先预期一律停止的断言已修正，并补测无专家时新增 Max 仍不可用。
+- RFC M3 九模块定向回归运行 228 项，跳过 4 项，零失败，耗时 211.850 秒。随后补强失效锁定、备用前基线复核及执行周期标识，最终运行 `python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices`，57 项全部通过，耗时 7.437 秒。`git diff --check` 通过。
+- 已自测，待用户验收及引擎集成门禁。调用方负责提供修前基线核验和封存输出。完整 Git 集成复审、发车交互分别留给 M5、M7。未调用真实模型，未改项目配置。
+
+<a id="20261217-050804-duration-label"></a>
+## 20261217-050804-duration-label
+
+- 2026-12-17 PST，独立验证 632 确认已恢复真实等待的六组时长、重置与冷却，但无括号的普通错误可因时长包含 429 被误分类。宿主在 cli_runner.py 的纯文本分类视图中用原配额语法剥离时长，保留原时间视图给真实限流后的重置计算，不改动额度配置。
+- tests/test_repair_review_calls.py 补充 429 秒的有无标签对照和五个未带标签的负面对照。初测 5 个负面对照失败，修后六项相关测试全过，7.452 秒。见 vb-p32/evidence/micro-source-host-632-before.log 与 micro-source-host-632-after.log。状态为已自测，待独立核定和原完整门禁，回退参考 d25a0860。
+
+<a id="20261217-071620-m3-remediation"></a>
+## 20261217-071620-m3-remediation
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m3`，回退参考 `ab0b0ff09fd604e7e01191388a79025abbc5da00`。按 M3 复审处理 19 项阻断，无延期项。只改指定路径，未改门禁或正式发车入口。
+- 初次新增派发回归在原实现上运行 32 项，7 个断言失败、2 个错误。复现任务及里程碑锁被派生档覆盖、钉选丢失、零预算仍选模、重试和同型号专家无法接管、失败未核销。
+- `engine.py`、`review_repair.py`、`allocation.py` 统一实际分配、速度和别名、领域榜及席位优先级。预览保存阵容和场景摘要、起点可用性和证明状态。非法备用单独排除，失效模板及撤销的档位不得派发。新增重试起点只复用冻结时已核实的专家权限。回归须核对修复前后候选的同一检查及相反结果，或有效审核对实际改动的违约说明。
+- 派发先查控制、限额和节点轮数。按实际提供方等待并重新选模，区分限流、余额耗尽与未启动。逐次计量，独立记录升档、接管与回退。`db.py` 在核销事务内同步里程碑事件。`config.py` 为新版保留配置原始类型是否被转换的标记，旧运行沿用原整数值。任务独立机械自愈不扣审核轮，里程碑继续共用上限。
+- 定向测试使用脚本化 CLI、临时 SQLite 和固定目录。调试中分别修正单提供方实际分配 High 的样本、描述内路径引用、失败门禁不能作为已过证据的夹具。单模块 `test_repair_routing` 49 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项、`test_repair_capabilities` 9 项通过。新增晚到回执对照后复查派发和组合结果如下。
+- 最终重跑派发 49 项通过，21.454 秒。`python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 共 82 项通过，20.641 秒，零跳过、零重试、零未派发。`git diff --check` 通过。已自测，待引擎运行集成提交的全量门禁及用户验收。未调用真实模型，M5 业务合入及 M7 发车交互不在本轮验证范围。
+
+<a id="20261217-073841-m3-dispatch"></a>
+## 20261217-073841-m3-dispatch
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m3`。按 M3 第二次复审处理 12 项阻断，无延期项。回退参考为施工前提交 `c5585836cdd47431d9ef1841b5638f7783161bbe`。
+- 在该提交上添加派发回归后运行 45 项，16 个断言失败、1 个错误。重现了审核席位被预算选中、撤销型号后继续调用、缺失场景解锁钉选、非法主选借用专家、默认领域忽略排名、空强度仍执行、撤销低档丢失后续档、旧版钉选变化、回归证据不足与原文泄露、模板拒绝扣轮、升档后漏记接管。第一次四模块排错剩 3 个因果证据断言失败。
+- `allocation.py`、`engine.py`、`review_repair.py` 将 v1 预算候选限制到执行角色，区分计划指定、主选和备用，派发前复核规范型号。沿用推断的默认领域。区分场景覆盖和回落到钉选。目录明确撤销的强度失效，其余档位独立核对冻结授权。旧版沿用原别名和速度判定。
+- 回归证据须绑定相反检查回执，或关联实际路径、变更引用、对应问题与因果说明。对新增问题采用保守文本核对，说明与问题描述无法匹配或因果关系不明确时按普通打回处理。路由事件仅保留证明类型、审核及问题或检查引用。启动前模板拒绝按未启动核销，实际能力升档和专家接管分别按调用去重。
+- 离线验证使用临时 SQLite、固定目录与脚本化提供方。真实 CLI 批处理参数检查拒绝含 `&` 的提示，进程启动次数为 0。单跑 `test_repair_routing` 62 项、`test_repair_capabilities` 10 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项均通过。未调用真实模型，未改门禁或正式发车入口。
+- 指定组合命令 `python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 通过 96 项，28.871 秒。零跳过、零重试、零不稳定、零未派发。`git diff --check` 通过。已自测，待引擎执行集成提交的全量门禁和用户验收。
+
+<a id="20261217-080155-m3-owner"></a>
+## 20261217-080155-m3-owner
+
+- 2026-12-17 PST，原运行 55bd1d 事件 744，里程碑 M3 自动返工 2/2。首审 19 项和随后 12 项均已经核销，剩余五组反例由宿主直接接管。基线 b5a01d65。未新增自动返工或提升任何限制。
+- engine.py 在 v1 机械升档时限定冻结的同席位候选，实际派发再核对工作区、配置、权限与实时可用性。钉选速度由原角色继承，冷却不移除获准场景，成功写入结果决定实际锁。review_repair.py 限制回归证明取证来源，保留已撤档写入者的比较起点，仍须同时满足已确认与实时可用的候选。allocation.py 与 engine.py 预检真实提示和批处理参数、DSH 模板能力。可靠未启动不新增计量，预检后启动失败仍核销已登记轮次。旧版保持原分派路径。
+- tests/test_repair_routing.py 五组先失败 7 处、异常 5 处，随后回归通过。独立梯级撤销用例隔离专家角色，原模板晚失败用例模拟预检后模板变化，另外验证预检即拒绝。初次七模块回归发现旧测试假定必有派发事件，补充前后对照后 244 项通过、跳过 4。最后加配置与工作区复核后 8 项定向通过。证据 vb-p32/evidence/m3-five-before.log、m3-review-group-2.log、m3-scope-final.log。使用脚本模型与实际 SQLite，未用真实付费模型试选。待独立核验与原门禁。
+
+<a id="20261217-081823-m3-authority"></a>
+## 20261217-081823-m3-authority
+
+- 2026-12-17 PST，事件 766 已核销事件 744 五组原始问题。按两轮后由宿主直接解决的授权，收敛原问题的五组变体。引擎自动返修仍为 2/2，基线 a933340。
+- 机械与专项调用按第一位实际写入者解析钉选，临时场景冷却不再改写授权。无底层锁的重试可以使用已冻结且可执行的下一档，单提供方分配遇权威目录撤档时回到原配置。升级事件等待真实调用成功。回归证明须有变更动作与影响。事件 773 登记直接依赖 report.py，共用计量读取器匹配当前周期内的 v1 修复请求和可靠未启动回执，保留并发预占与未知结果的保守计数。
+- 新五组及先前回归初测失败 7、异常 4。修正测试传输替身缺少的启动恢复标志，修后 9 项通过。首次扩展命令误填不存在的模块名，查实模块后对原测试与报表、限额、场景共 12 模块复验 348 项、跳过 4、失败 0、未跑 0，用时 113.603 秒。见 vb-p32/evidence/m3-more-before.log、m3-more-after.log、m3-follow-group-actual.log。实测包括命令不存在和启动被拒绝，有无备用及额度 1 的组合。待独立签收与原门禁。
+
+<a id="20261217-083415-m3-host-seal"></a>
+## 20261217-083415-m3-host-seal
+
+- 2026-12-17 PST，事件 790 对 47de806 已核销 5 项，剩余三条明确反例由宿主直接修复。保留原 2/2 自动额度。
+- engine.py 在 v1 执行完成回执保留场景来源、任务身份和启动失败原因。选择器区分同目标的场景命中和实际回落到钉选。review_repair.py 识别 because 的因果方向并收紧变更动作匹配，区分 set 与 settings。report.py 对完整匹配的 v1 任务执行保留预占，只在明确未启动时核销一次。
+- tests/test_repair_routing.py 先复现相同目标、正反因果、主选和接管未启动问题，修正临时目录与跨样本任务状态共享。11 条定向通过。12 模块 350 项，跳过 4，0 失败、0 重跑或漏跑，68.194 秒。见 vb-p32/evidence/m3-last-red-fixture.log、m3-last-check.log、m3-seal.log。仅脚本型提供方，待独立签收与正式门禁。
+
+<a id="20261217-091350-m3-contract"></a>
+## 20261217-091350-m3-contract
+
+- 2026-12-17 PST，事件 799 已对 c322371 独立签收，事件 809 的全量中 test_repair_contract 第 432 行按旧口径把任务与里程碑的未审核机械轮都计为审核返工 1。全量复核及独跑均稳定失败，132 模块未运行。随后独立用例复现 0 != 1。
+- RFC 第 2 节及 AC07 规定任务只对审核重做计轮，机械自愈独立。里程碑机械和审核共用上限。按实际门禁依赖登记 tests/test_repair_contract.py。仅校正并扩展持久化用例，不改产品计量。两边都检查机械轮实际登记且不能跳过审核，验证重启后记录；任务审核返修计数 0 再到 1，里程碑 1 再到 2。
+- 原失败单测通过，6 模块 208 项、0 失败和跳过，63.001 秒。见 vb-p32/evidence/m3-contract-before.log、m3-contract-accounting.log。待本次差异的独立确认及全部原六门禁，禁止使用先前的通过回执放行。回退依据 c322371。
+
+<a id="20261217-105705-m4-scope"></a>
+## 20261217-105705-m4-scope
+
+- 2026-12-17 PST，Phase 32 M4-T06，分支 `baton/55bd1d/m4-t06`，本轮改动前为 `0e1e2ca6`。范围见 RFC 第 5 节及 AC13–17、AC32、AC38。
+- M4-T01 至 T05 分别交付范围和回执契约、真实 Git 增量采集、验证轮索引、字面路径与操作测试、完整增量和伪造证据测试。T06 在 `engine.py` 增加 `run_scoped_repair`，按阻断项及相关文件构造范围。缺权限返回 `ScopeRequest`。里程碑合并原任务范围，单独核对本节点、本周期的精确授权。首做、纯机械修复和第 0 轮挂账沿用原入口。
+- `git_ops.py` 核对封存提交、索引和工作区。`validate_candidate` 供 M5 正常与冲突候选共用，在分离工作树运行登记命令。`review_repair.py` 和 `evidence.py` 复用冻结条款，提交完整变更块、疑点和回执给复审。`db.py` 在实际派发时计任务自愈或里程碑共享轮次。通过门禁后，候选及 `repair_scope_checked` 同事务落库，阻断项进入待核。
+- `tests/test_repair_scope.py` 使用脚本化提供方、真实 SQLite 和临时 Git 工作树。初测发现测试夹具复用 Git 方法时与模拟对象重名、重复冻结已有快照，修正夹具后暴露源码模板查找缺口。现按项目、资源目录、源码包顺序加载新版修复模板。13 项中间验证通过，其后增加无命令检查和原子落库。安装包模板、实际复审及合入分别留给 M7、M5。
+- 定向验证 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta` 共 5 模块 57 项通过，0 失败、0 不稳定、0 未运行，140.357 秒。已自测，待引擎集成门禁和用户验收。
+
+<a id="20261217-113006-m4-remediation"></a>
+## 20261217-113006-m4-remediation
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m4`，起点 `8a452973`。本轮按 M4 复审列出的 15 项阻断处理 AC13–17、AC32 和 AC38，未更改门禁、运行版本或合入流程。
+- 复核旧实现时，Node、TAP、Vitest 三种零测试输出均未命中。旧审核入口可从自报结果反推命令并跳过启动事件。现由冻结命令、启动事件、日志键、候选工作树和源分支共同校验。无命令由登记计划核对，挂账仍要求真实门禁。
+- 范围和增量核对覆盖独立工作树、问题级授权、普通任务交付提交、忽略文件和撤销中间改动。按实际修改行和函数定位疑点，复审材料分开提供候选代码、累计路径、变更和回执。工作者收到完整条款与只读约束。拒绝不可编码回执，通用范围事件仅存元数据，详情按证据键保存在本次运行目录。
+- 自愈沿用修前基线，使用实际写入者和本轮失败记录。登记的自愈调用单独核销，里程碑环境错误退回当次共享计费。
+- 定向首轮各模块单跑通过，scope 19 项、git 11 项、gate_suite 7 项、paths 14 项、delta 14 项。补充真实 Node 空目录与 50 块函数定位后，git 和 gate_suite 合跑 20 项通过。五模块集成进行中。
+- 旧夹具 tests/test_repair_review.py 与 tests/test_repair_routing.py 使用 suite 参数自行指定回执，需另行改用真实验证轮。这两份文件在本轮白名单外。全量门禁由引擎执行，待用户验收。
+- 定向集成完成。执行 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta`，5 模块 69 项通过（21、12、8、14、14），0 失败、0 不稳定、0 未运行，295.515 秒。真实 Git、SQLite 和本地脚本化提供方，Node 24.21.0。已自测，待引擎全量门禁和用户验收。
+
+<a id="20261217-115201-m4-gate-recheck"></a>
+## 20261217-115201-m4-gate-recheck
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m4`，起点 `5b84a9b4`，限 M4 指定路径。起点已含上一轮 15 项修复。
+- 复现 gate-1，git、gate_suite、paths、delta、review 合跑 129 项，review 首跑、复跑和独跑均有 65 个错误。旧夹具直接用 suite 参数生成 G17，缺少验证轮和候选工作树。同样用法还在 test_repair_routing.py。两个测试文件不在白名单内，已请求授权。保留 v1 拒绝自报回执的校验。
+- AC15 用 Python 限定名和责任行区分不同类的同名方法，真实 Git 测试覆盖新增行误归属。AC16 补 TAP 空计划和 Tests: 0 total。初测发现 strip 会消除嵌套计划缩进，保留行首后单项通过。AC16、AC17 新增真实隔离门禁、无效审核和补正贯通测试，单项通过，核对一次门禁和一次返修。
+- 定向模块验证进行中。未改门禁、未运行全量，待引擎集成和用户验收。
+- 最终结果：指定五模块单跑均通过，scope 初跑 21 项，新增贯通测试另跑 1 项。第一次合跑 70 项，gate_suite 在修正缩进前首跑和重试失败，修正后独跑通过，脚本标记 FLAKY。修改完成后重新执行 python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta，22、13、8、14、14 共 71 项通过，307.497 秒，0 失败、0 不稳定、0 未运行。git diff --check 通过。gate-1 的旧夹具仍受白名单限制，未修改。全量门禁待引擎执行。
+
+<a id="20261217-121429-m4-receipts"></a>
+## 20261217-121429-m4-receipts
+
+- 2026-12-17 PST，自举 55bd1d，M4 自动返修已 2/2。6b623f69 的第二道定向门禁仍有 65 个错误。通过 M3 时预登记的同接口测试清单找到 test_repair_routing 也有 7 组失败，单独复现。宿主仅为这两份旧调用方登记测试修复范围。
+- test_repair_review.py 与 test_repair_routing.py 使用本轮真实的验证计划、开始与结束事件、按序 G 编号及索引。非 Git 单元夹具只隔离物理位置，真实 Git 三个改树用例保留真实检查，原零基线改用该仓库真实 SHA。没有验证命令时显式登记该事实，不发合成门禁。engine.py 对审核过程中发现复制预设漂移的 GitError 转为审核契约错误，保留拒绝和原始异常。
+- 先复现 930 门禁和 m4-routing-red.log。首次迁移后 3 个真实工作树用例因全零基线被拒，修正后 10 模块 255 项、零失败或跳过，51.617 秒。见 vb-p32/evidence/m4-first.log、m4-scope-migration.log。未向已封存运行注入替身、未削弱候选核验。待 M4 独立复核和原门禁。
+
+<a id="20261217-124108-m4-host"></a>
+## 20261217-124108-m4-host
+
+- 事件 959 原在案 17 项已逐项核销，剩余四组明确反例。宿主在 cb399490 上直接处理，累计自动返工 2/2。
+- engine.py 与 db.py 在实际合入锁内捕获起点，按单父提交核对历史交付，同一提交的空合入不扩大权限。无白名单时按原始交付回退，临时授权不传播。review_repair.py 让自愈继续使用同一轮的实际写入者，完整验收章节随条款进入工人输入，TypeScript 类方法按类名和方法定位，未知成员分开处理。
+- test_repair_scope.py 复现四组反例。新增真实 Git 双方法和单方法多块的正反对照。初次集成因旧夹具模拟 resolve_ref_sha 返回零引用而失败，改为按实际 Git 历史验证当前对象及唯一父提交。10 模块 391 项零失败、重跑、跳过或漏跑，186.503 秒。见 vb-p32/evidence/m4-before-real.log、m4-empty-before.log、m4-owner12.log、m4-owner-fixed.log。待独立签收及原门禁，回退基线 cb399490。
+
+<a id="20261217-125742-m4-final-delta"></a>
+## 20261217-125742-m4-final-delta
+
+- 事件 982 已在 05b9f1e9 核销四项，另有两个实际变体。宿主按授权直接修复，无新增自动返修。
+- engine.py 对无白名单回退取原始交付、子任务最终交付和里程碑累计改动的交集，另有合入记录时再核验实际提交边界。review_repair.py 在定位脚本方法时先隔离字符串、注释与正则中的非结构花括号。tests/test_repair_scope.py 增加临时授权叠加兄弟任务撤回、仅本方法和跨方法、正则转义和字符类对照。
+- 初测 8 处断言失败；修后识别一条过度转义的正则夹具，修正后 TypeScript 编译器确认 14 份源码均合法且含两个方法。5 条定向通过，7 个相关模块 232 项全过，无跳过或重跑，191.343 秒。见 vb-p32/evidence/m4-final-red.log、m4-final-green2.log、m4-final-replay.log。待独立签收和完整门禁。回退参考 05b9f1e9。
+
+<a id="20261217-170143-m5-merge"></a>
+## 20261217-170143-m5-merge
+
+- 2026-12-17 17:01 PST，分支 baton/55bd1d/m5-t07。M5-T01 至 T06 已引入审核义务和批准用途（53b5e3df）、固定提交与 Git 回执（d462f6fb）、任务和里程碑返修循环（a8d8ccb6、e1730f6d）、接管与调用顺序回归（b7e9354f、395f2f23）。本轮 T07 回退参考 395f2f23。
+- engine.py、git_ops.py 在合入锁内共用预览、意图、固定源和引用比较更新。隔离冲突解决后对新候选重新执行计划门禁和适用审核。已计费的返修回执不能证明解决器的新改动，遇到此类改写转冲突处置。内部集成保持原增量和目标基线，仍需里程碑复审。
+- db.py 在准备及完成时读取当前计划、待办和挂账，完成时复核门禁事件、源和 Git 结果。普通免审任务将意图记入 task_merge_prepared。待签收、最终批准入口校验交付，主分支仍需人工批准。
+- tests/test_repair_engine.py 先复现无审核状态的 v1 任务可直接完成。修后提前完成、待签收、重复意图及签收前引用移动定向通过。初次冲突测试暴露解决器调用缺少用途字段，已补独立调用 ID 和 merge_conflict。五模块验证中，集成门禁待引擎执行。
+- 验证收尾。原冲突门禁失败样本与目标内容相同，首跑只有一次门禁。现在显式拦截整份交付被丢弃，另用实际改写触发失败门禁。最新冲突、签收和双轮里程碑 3 项单独通过。指定 python scripts/run_tests_parallel.py test_repair_engine test_repair_merge test_repair_takeovers test_repair_task_sequences test_repair_milestones 最终 53 项通过，1885.053 秒，0 失败、0 未跑。首跑期间修正上述样本并补签收用例，引擎模块复跑 22 项通过，脚本标记 FLAKY 1。其他模块首跑通过。git diff --check 通过。
+- 已定向自测，待引擎完整门禁和用户验收。静态检查发现白名单外 tests/test_repair_scope.py 的 test_history_without_child_ledger 直接调用 v1 complete_task 构造历史数据，缺少本轮要求的意图和回执，预计需由宿主迁移夹具。未改该文件，未执行真实主分支合入。
+
+## 20261217-181050-m5-scene
+
+- 2026-12-17 18:10 PST，baton/55bd1d/ms-m5，M5 gate-0 兼容性修复，基线 5909727e。原门禁日志 milestone-M5-e3bec1a684f443f6b4314fe478aa706f-1.log 和本地十模块首跑均在 CoreReviewMergeTests 的 PASS、PLAN_AMENDMENT 两例报 Source branch moved。冲突模块并行超时，原门禁独跑通过。
+- AC11、AC17。engine.py 仅为旧场景传入 legacy_scene。git_ops.py 按门禁完整 SHA 做 squash，比较目标旧值后更新。v1 继续验证源引用、工作树和合入意图。tests/test_repair_merge.py 用同一次审核者越界提交检查严格模式、意图、契约混用和旧版结果，核对源、目标树、父提交与回执。
+- 新 Git 回归及原场景入口用例分别单跑通过。修前启动的十模块命令最终退出 1，场景在修后独跑通过并标记 FLAKY，冲突模块与另一批测试并行时仍有 2 项超过 30 秒，签收和回执未派发。
+- 修后 run_tests_parallel.py 指定五模块 54 项通过（1793.069 秒）。gate-0 分组复核，test_repair_engine 在五模块中通过 22 项，test_conflict_resolver_engine 单跑通过 4 项（39.372 秒），其余八模块通过 93 项（372.794 秒），三组均无重试和未跑。git diff --check 通过。并发超时风险仍在，保留原门禁和超时。已定向自测，待引擎集成及全量门禁、用户验收。
+
+<a id="20261217-204135-m5-receipt"></a>
+## 20261217-204135-m5-receipt
+
+- 55bd1d M5 两轮自动预算已用完，第二轮模型在等待测试时 stalled，未产生已提交变化。门禁 1085 的旧 M4 用例直接调用 v1 完成事务，单独复现 Unverified or stale task completion。依用户两轮后宿主接管要求，只登记两份旧测试依赖，未修改产品守卫。
+- test_repair_scope.py 增加直接完成必须被拒绝的断言。改用真实隔离 Git、实际任务执行、准备、合入与最终交付回执产生无子账本的历史，核对前后 SHA 和内容，保留独立文件不能扩权的校验。预登记前序模块还发现旧 M1 测试用自然语言作废里程碑额度。test_repair_contract.py 现用真实事务预占，先断言无回执拒退，再在测试库记录配对的启动故障，保留跨 ID 重放去重断言。
+- 证据 vb-p32/evidence/m5-history-red.log、m5-history-migration.log、m5-shadow.log、m5-contract-corrected.log。7 模块 292 项初跑仅旧计量用例报错，修复后该模块 20 项全过，2.491 秒。分批结果不能代替同提交正式门禁，仍待 M5 首审和全部门禁。回退参考 3339fffb。
+
+<a id="20261217-214003-m5-host-guards"></a>
+## 20261217-214003-m5-host-guards
+
+- 2026-12-17 21:40 PST。运行 55bd1d 的 M5 在 e66cc4fb 收到独立审核 1119，gate-0、gate-1 已核销。两次自动返工都已使用，按用户授权进入宿主接管，在原接管树 milestone/55bd1d-m5 处理 16 项，原上限和记录保持不变。
+- 第一组改动涉及 engine.py、db.py、git_ops.py 和 M5 相关测试。冻结运行实际分支，重验子任务交付及审核调用，核对占用目标的所有工作树；内部集成重新签发候选身份。审核等待保留原状态，未决决定拦截人工升级和派发。空实现使用相同隔离门禁，失败写入不转交。里程碑初次、普通修复及备用执行受授权检查，独立记录每次调用，按凭据核销未启动轮次。
+- 定向红绿样本见宿主 vb-p32/evidence/m5-{guard,decisions,attempts,rounds}-*.log。第一组 3 项修复前均失败，修改夹具分支及独立临时目录后 4 项通过。第二组修复前 6 个断言失败，修复后合计 5 项通过。第三组修复前两次意外放行，修复后含原有合法接管 3 项通过。第四组缺失调用用途、锁失效和启动仍收费，修复后 3 项通过。临时目录夹具初版误用系统临时目录的固定子目录，已改用逐例临时目录。首次测试残留的 child 和空 trees 目录清理遭策略阻止。
+- 本地批量执行渠道依用户要求已由宿主切换 OpenCode Go，部署证据见运行目录上层 runtime/LOG.md 的 20261217-211125-opencode-go。该本机配置与待验收产品代码分别维护。
+- 进行中，仍需处理审批、挂账和冲突结果分流，完成定向测试、独立核对及全量门禁。回退参考为接管前 e66cc4fb。
+
+<a id="20261217-221247-m5-owner-verification"></a>
+## 20261217-221247-m5-owner-verification
+
+- 2026-12-17 22:12 PST。延续 20261217-214003-m5-host-guards，在 e66cc4fb 上完成 1119 的 16 项修复。仅交给原独立审核席位核销，不新增返工次数。证据映射见本机 vb-p32/evidence/20261217-signoff/M5-1119-disposition.json。
+- 范围复核把同一候选及其门禁交给独立审核，白名单外事项按已接纳明细原子挂账；冲突后的新候选单独分流等待、修订、拒绝与通过。精确路径申请把操作、原因、问题与基线一并绑定，普通批准与同类自动批准均不能授予。普通修订策略和同类决定在写事务中协调版本。M6 继续处理精确授权消费、周期恢复与 Git 对账，关注 request_repair_paths、freeze_merge_branches、task_merge_prepared、milestone_fix_applied 的来源与集成候选、review_issues_updated 与配对调用，保留已通过用例约束。
+- 先见 m5-scope-red.log 两项失败，修正后 m5-scope-green.log 3 项通过，含冲突改写后 PASS、MINOR_FIX、PLAN_AMENDMENT 和门禁失败。单独构造两条普通兄弟决定，一次解决后状态 RUNNING，人工和策略分别可读。同一提交的修订复审样例曾误缺增量解释触发正常审查等待，夹具按实际增量补齐，m5-ordinary-amendment.log 4 项通过。初版测试临时目录已逐项验证并完整移存宿主 evidence/m5-fixture-212912、m5-empty-212914，保留故障复现记录。
+- 兼容性补测 m5-boundary.log 8 模块 178 项通过。其后加强调用、交付和版本归属，宿主 m5-owner-chain.log 共 9 模块 201 项，1383.105 秒，失败、波动、未跑均为 0。两个集合有重叠。git diff --check 通过。尚未签收，保留正式门禁和独立核销。
+- 宿主部署独立于产品提交。按用户追加要求，GPT‑6.3 的关键执行、里程碑备用、批量备用切为 Claude Opus 5.5。22:12 修正执行强度为 Medium，两处备用为 High。切换期间无新调用。18 个待办的种子分配重放见上级 runtime/opus-medium.json。合入回退参考为 e66cc4fb。
+
+<a id="20261217-225324-m5-routing-worktrees"></a>
+## 20261217-225324-m5-routing-worktrees
+
+- 2026-12-17 22:53 PST。原始审核 1119 关联的 f98ba64c 在第一组 126 项通过，冲突模块独跑后通过并记 FLAKY。第二组 1134 的 test_repair_routing 连续三次失败，缺少 Git 提交和索引的旧样例触发真实写入保护。门禁 1139 未签发通过，原 16 项及 gate-1 共 17 项仍须独立核销，自动额度已用 2，剩余 0。
+- 宿主在候选归档副本中先验证，按 M5-T07 关联范围仅迁移 tests/test_repair_routing.py 的写入路径用例。建立真实隔离源提交、任务工作树与 Git 检查，脚本化提供方和门禁结果保持原样。既有断言不变，生产检查不变。通过授权记录加入测试路径，导入后逐文件核对测试和四个实现模块与实测副本一致。
+- m5-routing-real.log 73 项 646.946 秒全部通过。门禁与定向选集差异见宿主 evidence/20261217-signoff/gate-coverage-1134.json。此前组合回归只覆盖具体门禁要求的 16 个模块中的 8 个，漏了路由。后续对照原命令核对实际覆盖，保留完整门禁。
+- 宿主种子 3bfec3d 保留原交还前的拒绝与本次失败的关联，59 项回归通过。当前待独立签收与完整门禁。候选回退参考 f98ba64c，未重置额度。
+
+<a id="20261217-230448-m5-live-bindings"></a>
+## 20261217-230448-m5-live-bindings
+
+- 2026-12-17 23:04 PST。独立核对 1149 在 adb1ef4 上确认 17 项中的 15 项，仍有两个已登记问题的边界未覆盖。宿主继续接管，不派给原执行者，不重置预算。
+- db.py 在同类自动批准的写事务中同步仍有效的普通批准和其他开放待办。比对决定、节点、候选、版本与修订，保留用途、候选与精确申请摘要，仅有同类合法普通决定能被消费。engine.py 区分临时冷却与不可用目标，优先就绪的合法席位。只有可等待席位时按已有时限等待，实际执行前再查授权、模型锁和暂停，按派发时状态登记轮次。
+- m5-binding-red.log 在原候选复现两个版本断言失败和冷却提前终止，m5-binding-green.log 修正后 4 项通过。m5-binding-confirm.log 共跑 14 个测试入口（含重复的策略样本），覆盖先单独批准再同类批准、两个同时开放、不同用途等待、模型短暂冷却和期间改选、超过等待上限、不可用、余额耗尽。git diff --check 通过。
+- 保留事件 1149 和原始差异，在当前候选核验 2 项反例及对 15 项的影响。原全部门禁仍须在同一候选执行。回退参考 adb1ef4。
+
+<a id="20261217-231812-m5-cooldown-lock"></a>
+## 20261217-231812-m5-cooldown-lock
+
+- 2026-12-17 23:18 PST。事件 1152 在 1ce4c79 上核销 16/17，剩余问题为同提供方换强度、换型号及高优先级重试目标覆盖原节点选择。宿主按原范围继续处理最后一条，不改变自动返工上限。
+- engine.py 的里程碑冷却回调与最终派发登记共用 reselect 和 _milestone_targets。按当前事件重查锁与可用性，合法目标变化则取消旧派发，沿用总等待时限重新选席。保持暂停检查、授权、候选验证和最终事务约束。
+- tests/test_repair_milestones.py 同一测试加入五组场景，真实 Git 和 SQLite，脚本化等待与 CLI。m5-cool-red.log 复现 3 个失败，m5-cool-green.log 同模型恢复、跨渠道、同提供方改强度与改型号、优先重试，以及锁失效、启动失败和原冷却样本均通过，共 4 个入口。git diff --check 通过。
+- 待原签收链核对本次两文件差异及原 17 项，仍需完整门禁。回退参考 1ce4c79。
+
+<a id="20261217-232829-m5-admission-races"></a>
+## 20261217-232829-m5-admission-races
+
+- 2026-12-17 23:28 PST。事件 1155 确认 9f55b41 修复前轮三个反例，保留 issue-b8f04f4866439aa5 的并发时序问题。该 ID 虽被列进核销映射，原文明确写未核销并给出实证，按未解决处理。
+- 在 engine.py 先验证源工作树、引用和当前选择，额度发生变化或选模变化时取消过时派发，重查有效目标；在 db.py 锁内核对最新额度和授权事件，再登记轮次。旧模型超时前先核对用户是否已合法改选。仅登记成功才更新本地轮次及尝试数。
+- tests/test_repair_milestones.py 脚本化触发唤醒、候选检查和事务登记三个时点，分别改变强度、型号、渠道、余额、超限冷却和短时冷却，保留真实路由、并发槽与 SQLite。m5-race-red.log 的 18 种组合复现 12 个异常。m5-race-green.log 18 种均通过，用时 4.688 秒。m5-race-confirm.log 15 个测试入口通过，含真实 Git 的五种冷却场景及审批回归。git diff --check 通过。
+- 仍按原范围交独立核验和正式门禁，历史额度不变。回退参考 9f55b41。
+
+<a id="20261217-234307-m5-effective-queue"></a>
+## 20261217-234307-m5-effective-queue
+
+- 2026-12-17 23:43 PST。事件 1158 已独立复验上次全部 18 种并发时序，核销 16 项。最后一条的认证失败分支仍可借用旧备用队列。初始无锁且在事务登记前合法改选原备用时，会对同一目标派发两次。初始有锁时，改选后的登录提示也可能指向旧提供方。
+- engine.py 统一使用最新有效执行阵容生成备用，排除当前选择和先前实际尝试。重选时废弃先前候选的故障上下文。认证失败使用最后实际失败的提供方，保持共享轮次、计量、末次核对与事务保护。测试只用脚本化提供方，不会实际派发测试中的 DSH。
+- m5-auth-red.log 复现认证归属错误和单次调用限额提前暂停。m5-auth-bound.log 的 11 种认证与 18 种时序对照全部通过，覆盖认证决定、实际登录对象、备用顺序、调用键、限额与轮次。m5-auth-regression.log 六模块 85 项均通过，含完整里程碑回归，无重试、跳过和波动。git diff --check 通过。
+- 待独立签收并在同一候选重跑全部门禁，保留原审核证据和返工计数。回退参考 01fbcd5。
+
+## 20261218-0500-m6-recovery-entry
+
+- 2026-12-18 PST。M6-T09 串行整合 M6，分支 `baton/55bd1d/m6-t09`，基准 `59cd767`。M6 前序提交：T01 `09f227c` 恢复状态与黄金样例；T02 `40e3d09` 候选引用、归档生命周期与中断对账；T03 `c5ab9a5` 累计消费、计量周期与节点预算分开统计；T04 `2f2c968` 用途绑定审批与逐文件授权；T05 `aede24e` 定向失败重试与节点历史过滤；T06 `59cd767` 人工交还逐任务验证；T07 `eaa5e1e`、T08 `0f6efea` 归档与审批测试矩阵。
+- 复现缺口：v1 任务在“打回已入库、尚未派发修复”或“初审已登记、尚未派发”时触顶暂停，用户明确恢复后再次进入任务，`_restart_v1_task` 一律记 `existing_candidate` 停下。打回次数和问题保住了，但触顶续跑、普通暂停续跑和审批后继续都无法推进。
+- `engine.py`：重启判断移入 `_execute_task` 的 `try`，重启、触顶恢复和审批继续共用原有异常处理（暂停、认证、配额、门禁环境、修复停止）。修复步骤抽成 `_repair_v1_task_round`，`_finish_v1_task` 新增 `resume` 入口。重启时依次核对候选引用、检出归属、未派发登记、任务未决决定、HEAD 与封存分支；`REJECT_STORED` 直接派发该打回的修复，不重计打回；从未派发的初审用已封存候选和门禁回执重建材料，证据引用、类型一致才沿用原请求，否则记 `review_material_changed` 停下。其余断点（修复已登记、修复后待复审、合入未落库以外的不明状态）维持停下。合入对账成功后由调用方的清理移除检出，不再重复删除。
+- 放弃的方案：为修复后待复审重建 `repair_artifacts` 材料。需要回执和增量重算，本轮不做，仍按原行为停下并保留候选。
+- `tests/test_repair_recovery.py` 新增 `ReservationGuardTests`（三种硬限额、暂停、停止请求 × 修复与复审登记，均不写事件、不扣轮；只有触顶后的 `limits_in_force` 开新计量周期，普通暂停续跑与重启进程不给额度，节点打回与修复计数不变，重复登记被拒）和 `UnifiedTaskRecoveryTests`（真实 Git 与 SQLite：触顶于修复前和初审前，恢复后各只派发一次且只合入一次；用户暂停与停止不派发修复，普通恢复后继续；任务有未决决定或检出被手工改动时保持现场）。
+- 验证：`run_tests_parallel.py test_repair_recovery test_repair_restart test_repair_engine test_repair_handoff test_repair_usage` 5 模块 88 项通过。指定门禁命令加 `test_repair_takeovers` 共 9 模块：8 个通过，仅 `test_repair_decisions` 1 项失败（见下条，基准上已存在）。`git diff --check` 通过。全量门禁待引擎执行。
+- 已知阻断（白名单外）：`test_repair_decisions.DiagnosisAndPendingGuardTests.test_diagnosis_cannot_bypass_hard_limit_or_pending_decision_or_lock` 在本轮改动前的基准上已失败。T08 断言“有未结审核的失败节点 + 未决决定”时 `auto_apply_plan` 返回计划，T05 的 `_repair_hold` 按 RFC 第 7 节返回 `open_review`，`test_repair_retry.test_auto_apply_never_reopens_a_held_node` 要求同一结果。应把 decisions 用例改为断言 `(None, "open_review")`，再单独验证手工 `retry_failed_run` 被未决决定拦下。不放宽诊断守卫。
+- 状态：已定向自测，待引擎门禁和独立核销。回退参考 `59cd767`。
+
+## 20261218-0730-m6-auto-apply-hold
+
+- 2026-12-18 PST。M6-T09 门禁返修，分支 `baton/55bd1d/m6-t09`，基准 `3c359ea`。门禁失败只有 `test_repair_decisions.DiagnosisAndPendingGuardTests.test_diagnosis_cannot_bypass_hard_limit_or_pending_decision_or_lock`：节点有未结问题且已有未决人工决定时，T08 要求 `auto_apply_plan` 给出计划，再由 `retry_failed_run` 抛 `ActiveRunError` 拦下；T05 的 `_repair_hold` 先返回了 `open_review`。该测试文件在白名单外。
+- `diagnosis.py`：运行已有未决人工决定时，`_repair_hold` 不再返回原因。`retry_failed_run` 遇到任何未决决定都会拒绝重试（`db.py` 的 `ActiveRunError: has open human decisions`），引擎把这次拒绝记为 `auto_apply_skipped / retry_rejected` 并附原因，节点不会开新周期，打回和修复计数也不会被重置。没有未决决定时，未结审核、预算耗尽和返修停止照旧拦在诊断层（`test_repair_retry.test_auto_apply_never_reopens_a_held_node` 继续断言 `open_review`）。上一条记录建议改 decisions 用例，该文件不在白名单内，所以不采用。
+- `tests/test_repair_recovery.py` 新增 `AutoApplyHoldTests`：同一个未结节点分别在有、无未决决定两种情况下验证。无决定时返回 `open_review`；有决定时返回计划，但 `retry_failed_run` 被拒。两种情况下节点状态、运行 FAILED 状态均不变，也不写 `failure_retried`。
+- 验证：指定门禁 8 个模块，加 `test_failure_actions`、`test_diagnosis_retry_note`、`test_p12_policy_handoff`，共 11 个模块 156 项全部通过，无重试和波动。全量门禁待引擎执行。
+- 状态：已定向自测，待引擎门禁和独立核销。回退参考 `3c359ea`。
+
+<a id="20261218-063357-m6-host-retry-admission"></a>
+## 20261218-063357-m6-host-retry-admission  M6 宿主接管，修复调度恢复、授权、周期和调用计量
+
+- 2026-12-18 06:33 PST。初始提交 b5c2156f，运行 55bd1d 审核 1297 有 25 项阻断问题。T09 已自动自愈两次，宿主接管，阶段完整验收尚未执行。本次修改只在 M6 接手树内。事件 1305、1306 增补直接依赖的历史合约、路由、范围及里程碑测试，保留合法转换和拒绝断言。
+- 修复 db.py、engine.py、review_repair.py 的真实调度恢复、指定重试、权限撤销和呼叫作废。恢复已封存的增量时核对原始问题、门禁和本地回执，不重派初始执行者。核对诊断、重试、交还的幂等身份，修正策略更新、归档、版本与暂停边界。report.py 按实际调用身份区分升档、角色接管和未启动调用。源文件和测试详见本次提交。
+- 日志在本期外层 evidence/20261217-signoff。修复前 4 个恢复反例、10 个控制反例、计量与越界操作均有失败复现。隔离副本 m6-b5c2156-scheduler-prototype1 的 4 项、m6-scheduler-boundaries-1 的 2 项、m6-select-cycle-final-1 的 1 项分别通过。接手树 m6-control-g1 的 10 项、m6-account-g1 的 21 项、m6-meter-routing-1 的 6 模块 213 项、m6-ops-g1 的 3 项分别通过，各轮部分重叠。
+- m6-control-reg1 曾出现一个过期策略期望错误，调整为旧版本拒绝、当前策略明确批准后放行。m6-cycle-guard-1 揭示 5 个直接续用旧周期或缺失候选引用的样本。保留原模型、计量和限制断言，绑定合法新周期及引用后 m6-cycle-guard-2 的 8 项均通过。后续将统一重跑。
+- 剩余包括手工交还的实际验证、合入断点回补、检出目录保护以及独立验证。未修改运行时种子、共享主工作树及已完成的阶段记录，回退参照本次改动前的 b5c2156f。
+- 状态为宿主处理中，尚未交还。
+
+<a id="20261218-065158-m6-host-recovery-receipts"></a>
+## 20261218-065158-m6-host-recovery-receipts  M6 以 Git 回执恢复中断并核验人工交还的每个节点
+
+- 2026-12-18 06:51 PST。继续处理审核 1297，前一批本地提交 a03eac9e。宿主接手不重置已用返工额度。事件 1307 授权对现存 evidence.py 及里程碑模板补强手工增量的传递和逐项核对。当前任务范围没有改变。
+- 提交前保留任务候选和内部集成回执，重启先区分已合入、已通过审核、待审、未派发、结果不明，逐项核对分支、提交、树、调用和既有证据。无逐任务审核的任务从 task_merge_prepared 补记，受保护的检出不允许覆盖未封存的修改。对缺少已验证输入的情况继续停止。
+- 交还按 Git 差异和实际操作归属，区分路径权限与受影响条款。验证组复用候选门禁并履行审核义务，无原始回执不能通过。重新实现组使用固定 handoff_sha。已通过任务受影响时，里程碑审核材料包含手工增量和逐任务条款，必须提供独立核对结果。使用同一套 Git、SQLite 和脚本化模型恢复样本，保留未选失败任务。
+- 外层证据目录 evidence/20261217-signoff。m6-boundary-real-red 中缺失目录报错、无审核任务重复调度、未封存草稿丢失和里程碑中断均已复现。m6-scheduler-real-g1 通过 9 项，m6-merge-boundaries-g1 通过 3 项。m6-handback-real-red 与 m6-handoff-criteria-red 复现无凭据签收、错误起点、门禁改树、缺少交还材料等问题。对应 m6-handback-real-g1 的 20 项和 m6-handoff-criteria-g1 的 1 项均通过。
+- 每组定向通过时点不同，整体候选还需统一回归。待补已有里程碑账本交还、审核登录及备用调用、检出占用和端到端检查。回退参考前一批本地提交 a03eac9e。
+- 状态为宿主处理中，尚未交还。
+
+<a id="20261218-071856-m6-host-integration-boundaries"></a>
+## 20261218-071856-m6-host-integration-boundaries  M6 补齐旧周期交还、审批并发与检出缺失的集成路径
+
+- 2026-12-18 07:18 PST。接续 c74b9bc0，独立审核 1297 的 25 项全部已有针对性改动，待统一门禁及独立核销。此前重试恢复会读取上轮调度条件，审批先于旧协程退出时可能漏掉待复审。对仅交还里程碑、任务已有未结项、登录恢复、无命令待审及剩余工作树登记分别补充真实调度案例。
+- 只使用本周期审核和修复进行调度，保留历史编号和未结问题。普通范围批准后复核原候选。已通过或未选的失败任务禁止重新领取。旧里程碑交还按对应事件建立专用目录和新候选，核对旧问题与手工增量。检出丢失时只移除匹配本分支、已封存提交、未锁定且标为可清理的缺失登记。策略版本及交还选项在共享入口严格校验类型。
+- 外层 evidence/20261217-signoff。m6-extended-1 共 5 项通过，覆盖审核备用上限、登录、补正耗尽后的批准、占用检出与未结问题交还。m6-reopen-review-red、m6-msonly-red、m6-stale-wt-red、m6-approval-types-red 和 m6-parked-admission-red 已分别复现。修复后 m6-reopen-review-g1 4 项、m6-stale-wt-g1 1 项、m6-approval-types-g1 和 m6-parked-admission-g1 各 2 项通过。
+- 旧快照 c74b9bc0 的 30 模块预检中，test_repair_routing 的 6 个初次执行用例错误预置了已有打回状态。改用真正的首次任务作为输入，保留原全部路由、模型及限额断言。m6-bounds-routing-2 共 8 项通过，包含上述 6 项、旧里程碑交还和范围批准实际复审。预检其余模块未全部结束。专用检出后缀随后改用已存事件 ID，完整 SHA 继续参与提交绑定。须在最终候选复核。
+- M7-T08 实施前需核对版本切换对历史样例的影响。临时进程内仅为新运行加标记，五个样本从原有全通过到三个失败，涉及 test_engine_poll_and_cleanup、test_repair_contract、test_repair_task_sequences。历史恢复用例仍需真实旧格式，新版使用正式创建入口与独立证据。未改正式默认版本。实测见 m7-activation-isolated.json，静态清单见 m7-fixture-preflight.json。
+- 状态为已分组自测，待完整门禁及独立核销。
+
+<a id="20261218-083338-m6-host-closed-outputs"></a>
+## 20261218-083338-m6-host-closed-outputs  M6 核销后追加的 7 个断点和交还场景
+
+- 2026-12-18 08:33 PST。审核 1323 核销了首次审核 1297 的全部 25 个原问题，并给出 7 个新增静态反例。按用户授权继续由宿主接管，不派自动执行者。基线 e54fffae。原审核在本地工具启动失败，宿主对每组先在隔离仓库复现再修正。
+- 首次任务使用仅新建的分支和工作树，未知结果或未封存输出不能自动重做。终态失败与未确认调用分开存储。仅以本轮已核对的调用和失败证据关闭本次尝试，保留已扣预算及旧候选。显式重试和交还使用按事件隔离的目录，验证或重新实现时保留旧现场。原计划没有命令但有审核席的任务可按无机械门禁路径验证，执行后零测试仍拒绝。
+- 里程碑重启先核对未启动证据。内部集成后若只有 gate_started 或首条有效回执，确认原检出已关闭、当前候选和来源匹配后标记中断，完整重建验证轮，拒绝跨轮拼接。精确集成授权按里程碑、问题、周期、策略、操作与路径逐项核查，单独形成审核义务，不转授给子任务。
+- 外层 evidence/20261217-signoff 内的 m6-followup-1-red、m6-followup-2-red 和 m6-recent-unsealed-red 记录原反例。m6-followup-1-g1 发现无命令时误读空套件，修正后 m6-followup-1-g2 4 项通过。m6-followup-2-g1 中退款和集成授权通过，仍把中断轮算进有效集合。统一筛选后 m6-followup-2-g2 通过双中断测试。m6-followup-edges 53 项、m6-followup-manual 9 项、m6-unsealed-and-known-g3 4 项通过，覆盖未知调用、真实失败、备用、跨模型、主动交还和明确重试。
+- 定向结果有重叠，接下来按本期门禁重跑，再进行独立核对。回退参考 e54fffae。签收凭据和真实客户数据未写入源码。
+- 状态为已定向自测，待独立签收和全部门禁。
+
+<a id="20261218-091604-m6-host-recovery-signoff"></a>
+## 20261218-091604-m6-host-recovery-signoff  M6 宿主签收前修复四条阻断路径
+
+- 2026-12-18 09:16 PST。提交 6acfa645 的正式门禁 0 和 1 均通过。审核 1346 核销前次 7 项。用户要求只修重大缺陷，非重大问题留档。以下四种情况会阻断恢复、使合法交还失效或令已扣次数无法核销，限定本次签收范围。
+- 门禁记录执行归属与命令占用、完成状态。只有旧进程退出、原仓库和分离检出可核对、当前候选不变且没有在途命令时，才重建完整验证轮。使用真实子进程在开始记录和首条回执落库后分别直接退出，留存旧检出。原进程仍活跃或检出含草稿时保持停止。
+- 内部集成后失败轮绑定经 Git 回执核实的实际集成提交，保留输入、未结问题、计费状态与失败证据。显式重试以事件 ID 隔离里程碑目录和分支，原草稿保留。自愈启动失败仅核销完整配对、未实际执行的最后一条自愈链，再从此前已验证的集成位置继续同一轮。真实调用、在途、备用成功、身份不符均拒绝退款。
+- 隔离复现 m6-1346-red.log 为 4 项、5 个子场景失败。修复后 m6-1346-first-g1 与 m6-1346-heal-g1 各 3 项通过，合并核验 m6-1346-check.log 的 4 项全部通过，用时 249.926 秒。日志均在本期外层 evidence/20261217-signoff。只核验已登记问题，保留全部正式门禁和独立审核，回退参考 6acfa645。
+- 状态为已定向自测，待独立核验及正式门禁。
+
+<a id="20261218-092337-m6-retry-identity"></a>
+## 20261218-092337-m6-retry-identity  修复连续明确重试后失去原审核依据的阻断
+
+- 2026-12-18 09:23 PST。独立回执 1355 核销了 1346 中的三项，剩余 issue-21710a6439bb931a 标为 blocking。上次比较相邻候选对象时把会随周期更新的 ID 当成了提交身份，导致两次无效回执后无法恢复。只修复这一直接回归。
+- review_repair.repair_trigger 以最近经凭据核实的失败集成输出或原审核候选为依据。除周期和候选 ID 外，节点、基线、提交和树都要一致。tests/test_repair_milestones.py 验证两次非法回执和第三次成功、两份草稿、三次独立计数、原问题复核及错误输入拒绝。
+- m6-1355-red.log 实际复现两次 Invalid repair JSON 后 pending_milestone_review。m6-1355-green.log 两组测试通过，含集成后重试与人工替代。前一提交为 80b1be69，正式门禁仍由原执行器逐项验证。
+- 状态为已定向自测，待原项签收。
+
+<a id="20261218-142000-m7-walkthrough"></a>
+## 20261218-142000-m7-walkthrough  Phase 32 四条离线走查与验收对照
+
+- 2026-12-18 14:20 PST 起，分支 `baton/55bd1d/m7-t09`，起点 `54a7511a`。仅新增 `tests/test_repair_walkthrough.py` 并追加本记录和索引。回退本轮可撤销这三处增量。旧 `test_e2e_pipeline` 保留无标记运行第 5 次转计划席的历史断言。
+- 首轮指定模块 4 项，3 失败、1 错误。复核和独跑均未通过。本地 CLI 命令只传强度，执行前被 `Worker outside current execution authority` 拦截，交还用例尚无节点状态。模板补传 `{model_name}` 并在子进程对照实际型号。另一次直接串行复查首项通过，后 3 项建库报 `missing config value GIT_CONFIG_VALUE_0`。Windows 恢复空环境值后 Git 配置对不完整，临时仓库显式隔离继承配置。
+- 加入归档检查后，正常、升档和交还通过，格式恢复在归档中核对未决决定失败，复核同样失败。原因见 `db.py::_list_open_decisions_in_conn`，归档时查询明确过滤待办。修正后分别断言归档时操作列表为空、SQLite 的 open 行全字段不变、解档后同一决定重新可见。版本错误只注入临时库的副本，保留运行库和 Git 引用。
+
+### 走查方法和证据位置
+
+四例各用临时 Git 仓库、用户目录、凭据路径及随机回环端口。通过 `/api/runs/repair-preview` 和 `/api/runs/start` 创建，校验 `run_created.repair_contract=1`、确认快照和同 ID 重放。仅记录守护进程启动请求，由测试进程直接调用 `execute_run`，恢复时重建引擎。就绪状态和目录档位为固定样本。所有席位使用本地 Python CLI 子进程，型号均为模拟标签。
+
+| 用例 | 可复核事实 | 证据 |
+| --- | --- | --- |
+| `test_normal` | 计划、首做、任务审核、里程碑审核共 4 次，无返修和升档 | `role_invoked` 与 `role_completed`、待签收归档 |
+| `test_upgrade` | 不匹配快照返回 409，未建运行。计划首次 429，首次写越界，第二次被机械拦截。随后两次小修打回，同一 B001 从新增、仍开到解决，第二轮 Luna Medium → High。共 11 次，其中计划 2、首做和自愈 3、返修 2、任务审核 3、里程碑审核 1。计划席从未执行 | `quota_rate_limited` → `whitelist_violation` → `mechanical_gate_caught` → 两次 `task_review_rejected` → `task_step_up.call_id` → 任务及里程碑通过 |
+| `test_handoff` | 专家 High 已到上限，2 次有效打回只派发 1 轮返修。停止时已调用 5 次，B001 未结。归档恢复后在接管检出提交，交还时任务仍未通过。只增加任务和里程碑审核，共 7 次 | `repair_routing` 末项为 `no_eligible_upgrade`、空目标。交还 SHA 等于复核候选 |
+| `test_format` | 无效 JSON 后补正一次，再错进入人工等待。有效打回与返修均为 0。解档后通过 `resolve` 批准重审，三次任务审核对应同一候选，只采纳一次。共 6 次 | `review_invalid` 的 correct、wait，`run_decisions`、`review_retry` 与最终审核 |
+
+`assert_dispatch` 对照子进程临时 `calls.jsonl`、事件用途、型号、候选和调用键。`delivered` 核对任务详情、SQLite 节点、门禁和审核候选、运行结果引用及最终树，使用原始 SHA 反查错误交付证明。四例均止于 `READY_FOR_FINAL_GATE`，结果分支相对 main 只增加 `greeting.txt`，内容为 `Hello world`。人工签收前 main 的 SHA 保持起点。临时目录随测试清理，保留上表和可重放断言。
+
+### 版本交接演练
+
+- 另在交还用例的隔离仓库用 `git archive pre-rfc-p32-20261215 src/vibebaton` 取出旧版 Python 源码（`6185cf0`）。在隔离前读取标签，避免临时 Git 配置隔离后仓库所有者校验拒绝访问。旧版子进程核实模块路径后创建无标记 PAUSED 记录。SQLite backup 复制无返修表的库，新版连续两次打开，按旧契约恢复至 RUNNING，生成战报后暂停归档。同库由正式入口创建谱系 v1。
+- 交还前将新版 FAILED 库另存并排除出旧版交接清单。旧版只打开旧库副本，读历史战报、恢复、暂停、归档并新建到 PENDING。复查新版副本的 49 条事件和节点状态不变，B001 仍开，两个候选引用核对成功。旧记录没有新状态。兼容引擎继续交还至待签收。未将任何备份覆盖到原库。
+- 这是人工分库交接。旧版 `StateStore.claim_run_execution` 未识别 v1 标记，不能靠它自动拒绝未结束的新版运行。实际切换前停收新任务，逐一核对所有未结束和可恢复的运行，保留其库、工作树、引用和证据，交兼容版本走完、人工交接或明确终止。核对无冲突后才可整组切换 Studio、守护进程、CLI、MCP 和种子。未演练生产切换或旧版直接接入混合库。
+
+### AC01–AC38 证据对照
+
+表中短名 `X` 指向 `tests/test_repair_X.py`。本轮只执行 `walkthrough`。标为“部分实测”的行只覆盖表内所述样本，其余组合待引擎核验。“待核验”给出已有回归位置，不计入本轮通过数。历史依据见 [M1](#20261215-164029-p32-m1-store)、[M2](#20261215-201116-p32-m2-review)、[M3](#20261217-064800-m3-routing)、[M4](#20261217-105705-m4-scope)、[M5](#20261217-221247-m5-owner-verification)、[M6](#20261218-0500-m6-recovery-entry)。
+
+| 编号 | 核对内容和证据位置 | 本轮状态 |
+| --- | --- | --- |
+| AC01 | `issue_history` 三轮新旧问题、复发和同名隔离。走查升档保持同一 B001 | 部分实测 |
+| AC02 | `verdicts`、`review` 分级、空拒绝、矛盾结论及范围修订 | 待核验 |
+| AC03 | `walkthrough.test_format` 无效 JSON 一次补正后等待、原候选重审。其他异常见 `review_calls` | 部分实测 |
+| AC04 | `review_calls` 传输、模板、备用与认证。走查的 429 发生在计划阶段 | 待核验 |
+| AC05 | `walkthrough.test_upgrade` 两次有效拒绝只升一次。无自愈的 3 执行、3 审核见 `task_sequences` | 部分实测 |
+| AC06 | `thresholds`、`takeovers` 重大返工和回归提前接管 | 待核验 |
+| AC07 | `walkthrough.test_handoff` 无合格目标不扣第二轮。预算矩阵见 `thresholds`、`milestones` | 部分实测 |
+| AC08 | `walkthrough.test_upgrade` 确认席位同型号升档。锁定、备用和冷却见 `choices`、`routing` | 部分实测 |
+| AC09 | `takeovers`、`engine` 专家漏修、依赖阻断和一次合入 | 待核验 |
+| AC10 | `takeovers`、`task_sequences` 逐入口接管及复审责任 | 待核验 |
+| AC11 | `task_sequences` 场景、精简流程和旧版样本 | 待核验 |
+| AC12 | `milestones` 两轮里程碑修复和结果引用时序。走查升档发生在任务层 | 待核验 |
+| AC13 | `scope` 仅修阻断项，拒绝顺手修改及回执不符 | 待核验 |
+| AC14 | `paths`、`permissions`、`git` 精确授权与 Git 操作。走查首次越界未进入结果树 | 部分实测 |
+| AC15 | `delta`、`scope` 完整增量和疑点说明 | 待核验 |
+| AC16 | `criteria`、`gate_suite` 长条款、漏回执、验证轮和零测试 | 待核验 |
+| AC17 | `walkthrough.delivered` 任务、里程碑、结果树一致，错误交付 SHA 被拒。冲突和分支移动见 `merge` | 部分实测 |
+| AC18 | `walkthrough.assert_dispatch` 核对重试、补正、升档的实际调用。限额与缺费用见 `usage` | 部分实测 |
+| AC19 | `restart`、`recovery` 进程中断、并发及合入回执对账 | 待核验 |
+| AC20 | `walkthrough.test_handoff` 人工提交后仍需复审。指定重试见 `retry`。实际恢复抽屉缺少新版选项 | API 部分实测，界面待修 |
+| AC21 | `walkthrough.unsigned` 签收前 main 不动。审批、诊断及挂账见 `decisions`、`permissions` | 部分实测 |
+| AC22 | 上述旧库演练和 `walkthrough.archive_and_restore` 拒绝未知或矛盾版本。普通 v1 和引用释放见 `archive` | 部分实测 |
+| AC23 | `surface`、`evidence`、`web/src/components/guided/repairPreview.test.ts`。预览、重放与任务详情已查，浏览器战报首过率与打回历史不符 | 发现偏差，待修 |
+| AC24 | `walkthrough` 四例及下列浏览器记录 | 自动化 4/4，浏览器四例已检查，界面偏差待修 |
+| AC25 | `capabilities`、`choices` 目录冲突、同榜与别名 | 待核验 |
+| AC26 | `capabilities`、`surface` 核实强度来源、提供方清单和命令模板 | 待核验 |
+| AC27 | `walkthrough.launch` 快照开关不匹配返回 409，同 ID 只启动一次。目录漂移和子运行见 `surface` | 部分实测 |
+| AC28 | `usage`、`recovery` 触顶续跑基线和累计消费 | 待核验 |
+| AC29 | `walkthrough.test_format` 明确审核重试用途，携带决定 ID 和策略版本。其余权限见 `decisions` | 部分实测 |
+| AC30 | `retry` 多节点定向重试和幂等性。恢复抽屉缺少新版任务选择所需的输入 | 多节点待核验，界面待修 |
+| AC31 | `handoff` 部分交还、未改节点与共享文件。走查仅单节点 | 多节点待核验，界面待修 |
+| AC32 | `paths`、`git` 字面文件名、大小写和重命名两端 | 待核验 |
+| AC33 | `walkthrough.archive_and_restore` 失败、等待人工、待签收的归档副本。暂停、引用丢失及依赖见 `archive` | 部分实测 |
+| AC34 | `issue_history.test_ac34_unresolved_b_and_raw_evidence_survive_empty_new_blockers`。升档例第二轮无新增，旧项仍开 | 部分实测 |
+| AC35 | `evidence` 历史命名、最终通过后仍标记及可信事件来源 | 待核验 |
+| AC36 | 旧库恢复和新版正式创建见演练。代审见 `evidence`，源码、wheel 与临时种子见 `distribution` | 部分实测 |
+| AC37 | `evidence`、`takeovers` 相同型号不同职责、独立复审。走查同型号的两个审核席不代替同型号接管 | 待核验 |
+| AC38 | `task_sequences`、`milestones` 返修中再次门禁失败及原基线。走查机械失败在初审前 | 待核验 |
+
+### 隔离浏览器观察
+
+- 内置浏览器连接不可用。使用已安装的无头 Chrome、临时用户目录和 Vite 开发服务，仅访问本机回环地址，前端缓存写入临时目录。浏览器由页面中的临时测试脚本操作控件，按可见文本和控件状态核对。未构建前端。Chrome 独立 GPU 进程启动失败，改用进程内 GPU。首次拦截同步接口时误拦 `syncSplashMotion.ts`，收窄为 API 请求后页面正常。预检遇 403 后按测试端口配置开发来源。未连接外部服务。
+- 通过 API 发车后进入对应 Studio 运行页。初次访问正常和升档的签收页时，页面自动请求 `/translations` 的通俗解释，额外启动本地脚本，末次候选比对报错。测试环境设置 `VIBEBATON_OFFLINE_BRAINSTORM=1` 并清除宿主运行标识，保留调用数断言。模拟环境的本机工具状态栏仍显示没有可用编码工具，不能据此确认真实客户端就绪。
+- 正常例进入 Final Sign-Off，显示 1/1、1 个改动文件及不同的起点和结果。点击收起并展开内嵌战报，正文可见性为真、假、真。报告显示审核 2 次、返修 0 次，未报费用标为 unknown。示例门禁只检查前缀，未绑定完整 RFC 条款，签收摘要仍提示该条待检查。
+- 升档例的签收页保留 Flagged in review 和 Reworked，机械拦截显示 1 次。**AC23 发现统计不一致，待宿主处理**。重放 `test_upgrade` 到待签收，打开战报，只有一个普通任务，已记录两次有效打回和两轮返修，但 Bulk Worker First-Pass Rate 为 100.0%，任务表打回为 0。`src/vibebaton/report.py` 的 `routine_first_pass` 和任务表使用 `review_reject_count`。应对照 v1 的实际拒绝历史复核这两处口径，保留旧版报表兼容性。本任务无权修改报表。
+- 交还例显示 FAILED、`no_eligible_upgrade` 和 Terra High。点击 Manual takeover 展开接管区，可见先编辑、提交再交还的提示。提交前按钮禁用，未写交还事件，调用保持 5 次。**AC20、AC30、AC31 的前端接入待修**。页面找不到 `handoff-rerun-verify`、`handoff-rerun-rerun` 和提示。核对 `web/src/components/guided/ContextDrawer.tsx` 的 `FailedRunDecisionPanel`，调用 `FailureRecoverySection` 时缺少 `repair`。`FailureRecoverySection.tsx` 仅在 `repair?.contract === 1` 时取失败任务，否则使用空列表，跳过定向选择和交还选项。API 交还已验证，页面选择未通过。两文件均在白名单外。
+- 格式异常例在等待时看到 `review_invalid/json`，审批卡说明只重新审核原候选。选择批准后按钮为 Approve，再选拒绝后批准取消，按钮为 Reject and pause the run。未提交页面选择，待办仍在、无决定事件。英文界面中诊断正文仍为中文。实际恢复由隔离用例通过 API 完成。
+
+### 检查范围与交接
+
+- 最终源码运行 `python scripts/run_tests_parallel.py test_repair_walkthrough`，1 模块 4 项首跑通过，418.926 秒，退出码 0。零测试模块 0，未派发 0，跳过 0，模块重试 0，FLAKY 0。脚本内模拟的 429 重试只计入走查调用。未改动旧四级测试。
+- 离线解释开关生效后分别收起、再展开正常和升档页的内嵌战报，脚本调用保持 4 和 11 次。升档页明细有第二轮 `repeated_rejection`、`valid_rejects=2`、`repairs_used=2` 和 Medium → High，通过后连续打回数归零。该历史与上面的首过率摘要不一致。
+- 第二次模块运行中，首跑和立即复核均因归档断言失败。修正后的独跑通过，脚本汇总 4 项、1 个 FLAKY 模块，合计 773.641 秒。该轮不同进程读到的测试版本不同，单列保留，另以最终源码从头执行指定命令。
+- 本轮未发现独立基线测试失败。历史 M6 的 `test_repair_decisions` 冲突和后续处理见 [恢复记录](#20261218-0500-m6-recovery-entry) 和 [修正](#20261218-0730-m6-auto-apply-hold)。本轮未重跑这些模块。
+- 引擎待执行并等待完成的集成门禁为 `python scripts/run_tests_parallel.py`、`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`。由宿主按集成提交补记结果及零测试、跳过、未派发、重试、不稳定项和独立基线失败。AC 对照表的待核验项、双语一致性、发车控件完整操作、安装包和临时种子加载尚未在本轮验证。
+- 真实模型验证尚待单独授权。建议先在新隔离仓库只验正常流程，最多 4 次，人工核对账单后再决定是否测升档、交还、异常恢复，分别最多 11、7、6 次，合计上限 28 次。建议总预算 30 美元、累计模型时间 45 分钟，触及任一上限即停，无法确认计费时不派发。真实服务不主动制造限流。未调用产品真实模型，未发布、未合入 main，未更新 README 或在用种子。
+- 状态为本任务已自测，待用户验收。主机侧先复核战报及失败抽屉两处问题，修复后重走升档和人工交还页。用户最终核对发车授权范围、实际升档和停止理由、返修记录、交还选择及签收前后的分支，保留签收和发布决定。
+
+<a id="20261218-153900-m7-gate0-repair"></a>
+
+## 20261218-153900-m7-gate0-repair  M7 定向门禁 gate-0 修复：新版契约默认启用后的旧样本与断言
+
+- 2026-12-18 15:39 PST，分支 `baton/55bd1d/ms-m7`，起点 `cdec6674`。范围限于阻断项 gate-0 列出的 16 个模块。只改测试，未改 `src/`。回退即撤销本轮 6 个测试文件和本条记录。
+- **复现。** 并行脚本跑阻断命令，`test_case_export`、`test_diagnosis_milestone_facts`、`test_failure_diagnosis`、`test_guided_session_api` 失败，提前结束，8 个模块未派发。补跑后又发现 `test_signoff_diff_api`、`test_role_invoked_artifact_key` 失败。直接 `python -m unittest` 时 `test_guided_session_api` 大量报 `missing config value GIT_CONFIG_VALUE_0`，原因是本机 Codex 注入的 `GIT_CONFIG_*` 含空值，并行脚本已有防护，不属本次失败。
+- **共同根因。** M7-T08 让所有新建运行写 `repair_contract=1`，并用 `fx.legacy_sample` 把手工伪造状态的旧样本改回旧契约，但这些模块未同步。
+  - `test_diagnosis_milestone_facts` 的 e4dcb6/P19 样本、`test_case_export` 的 panel 历史导出与 `TestGraphAndTraceSynthesis` 两个手写时间线、`test_signoff_diff_api` 依赖未登记的旧 `M1-T1_review_1.json`：均为手写历史，标为旧契约。新版诊断以账本为准、导出只保留元数据、签收只认登记证据，这些行为由 `test_repair_evidence` 覆盖，没有放宽。
+  - `test_failure_diagnosis` 的 codex 模板没有 `{effort}`，新版按 RFC 第 1、3 节拒绝无法表达强度的目标，执行者被 `Worker outside current execution authority` 拦下，失败模型集合为空，诊断改选了执行者自己的型号。测试模板补 `-c model_reasoning_effort="{effort}"`，断言不变。
+  - `test_guided_session_api`：未确认时服务端保存 `allow_repair_effort_step_up=false` 和自建的 `repair_snapshot` 基线（RFC 第 3 节）。默认发车断言改为精确比较并核对基线关闭、工作区一致。修订子运行按 RFC 不继承这两项，断言改为子运行等于父运行去掉这两项，父运行仍须带基线。原 409 `RUN_BUSY` 是首个子测失败后未释放仓库的连带结果。
+  - `test_role_invoked_artifact_key` 走真实 `engine.create_run`。原用例标为旧契约，保留旧格式 `{"artifact_key": ...}` 断言。新增新版用例：确认 `run_created` 带 `repair_contract=1`，执行、门禁返修各自的 key 与 `purpose`，审核 key 以 `review_` 开头、以本次 `call_id` 结尾，每对 `role_invoked/role_completed` 的 `call_id`、`purpose`、`artifact_key` 一致，每个 key 都有提示文件。为让新版运行走到签收，fake 命令模板加 `{model}`，脚本审核按材料的 `delta_present` 和 `suspicious_ids` 回答，与走查用例写法相同。
+- **验证。** `python scripts/run_tests_parallel.py` 加阻断项的 16 个模块：16 模块 383 项，0 失败，跳过 1，退出码 0。`test_guided_session_api` 首跑 1 项失败、复核通过，记 FLAKY。
+- **遗留风险。** FLAKY 为 `test_duplicate_key_recovers_one_run_and_one_session_across_servers`：8 路负载下 4 个并发同键发车之一返回 500，栈为 `db.create_lineage_run` 的 `BEGIN IMMEDIATE` 报 `database is locked`。该事务持锁期间运行 `prepare` 的 Git 快照，忙等上限 10 秒。独跑 5 次全部通过。M7 未改这段锁设计，本轮不改，待宿主决定是否单独处理。
+- 前端检查、`test_repair_evidence`、`test_repair_distribution`、`test_repair_walkthrough` 等其他检查项未在本轮重跑，本轮未改源码和共享夹具。全量 Python、`npm --prefix web test`、typecheck 和 build 留给引擎门禁。状态：已定向自测，待引擎门禁。
+
+<a id="20261218-163000-m7-fix3"></a>
+
+## 20261218-163000-m7-fix3  M7 终审三项阻断：失败恢复与签收接线、v1 战报打回数、场景执行授权
+
+- 2026-12-18 16:30 PST，分支 `baton/55bd1d/ms-m7`，起点 `97bf37b2`。范围限于终审 `issue-eb1045990dac439a`、`issue-a85a1a7b6e3bdbd4`、`issue-8ec2e316821fb982`。未调整任何 `legacy_sample`，未改门禁配置。回退即撤销本轮源码、测试和本条记录。
+- **失败恢复与签收接线（AC20、AC30、AC31）。** 根因是 `FailedRunDecisionPanel` 和 `GuidedSignOffPanel` 都没有收到 repair 状态。新增 `useRepairSummary(runId, events, client)`，由 `GuidedWorkbench` 对当前运行的事件计算一次，传给失败抽屉的 `FailureRecoverySection` 和签收页的 `SignoffDiffViewer`。实时快照只保留最近 200 条事件，可能丢掉 `run_created`（契约版本），窗口满时改读 `getRun` 的完整历史；读回前返回 `null`，恢复区不显示，避免 v1 运行退回旧的整批重试。签收页没有差异查看器时也显示未结项。`summarizeRepairFailures` 对 `failure_retried` 的 `milestone_ids` 同样清空停止原因和轮次，覆盖人工交还重开里程碑的情形（终审 nitpick 3）。
+- **v1 战报打回数（AC23）。** `tasks.review_reject_count` 在 v1 是 `valid_rejects` 投影，通过后归零。v1 运行的战报改按 `review_issues_updated` 中有效结论为 `MINOR_FIX` 或 `MAJOR_REWORK` 的次数统计每个任务的打回，跨周期累加；格式补正、无效输出和 `PLAN_AMENDMENT` 不计。首过率和任务表都用该值。旧运行和 `tasks.review_reject_count` 的口径不变。
+- **场景执行授权（AC08，Phase 22 回归）。** 发车预览原只按无领域的后端样本生成 `task:bulk_worker`、`task:critical_executor`、`milestone:`，冻结时前端和文案的场景席位都被交集丢弃。预览现在为每个执行角色另生成 `task:<role>:<domain>`，为里程碑生成 `milestone:<domain>`；执行角色取配置中除规划、审核、终审外的全部角色，自定义执行角色不再得到空授权。冻结时任务按自身角色和领域、里程碑按自身领域取交集，缺对应键的旧快照仍回退到原键。授权仍只来自发车时确认并绑定的快照，未从当前配置扩权。确认区对与角色其他行相同的领域行去重，不同的行标出领域名。
+- **放弃的方案。** 未采用让 `_within_launch` 对场景席位改比 `scenes_digest`：场景起点的升档路径用户没有在确认区看到过，只比摘要会把未展示的升档也放行。
+- **验证（均为定向）。**
+  - `python scripts/run_tests_parallel.py test_repair_walkthrough`：5 项通过（新增 `test_scene`），451.7 秒，退出码 0。`test_upgrade` 断言中英文战报首过率 0.0%、打回 2，`tasks.review_reject_count` 仍为 0；`test_normal`、`test_format` 断言 100.0%、0。`test_scene` 用正式 `POST /api/runs/start` 发车，`frontend_bulk` 目标与阵容不同，首次执行即调用场景目标、没有 `scene_fallback`，冻结席位不超出确认的 `task:bulk_worker:frontend`。把 `engine.py` 临时换回 `97bf37b2` 版本重跑 `test_scene`，执行落到阵容的 `gpt-6-luna@medium`，失败，随后恢复修复版。
+  - `python scripts/run_tests_parallel.py test_repair_surface`：18 项通过。新增用例覆盖前端、后端、文案场景席位、自定义角色 `docs_writer` 的冻结和里程碑各领域计划。
+  - `python scripts/run_tests_parallel.py test_repair_evidence test_report_telemetry test_scene_mode_engine test_repair_routing`：4 模块 137 项通过。
+  - `npx vitest run`（`web/`）指定 13 个文件：`repairPreview`、`FailureRecoverySection`、`GuidedWorkbench`、`SignoffDiffViewer`、`GuidedBrainstormStep`、`GuidedSignOffPanel`、`ContextDrawer`、`GuidedLaunchBar`、`GuidedDecisionModal`、`api/client`、`api/diagnosis`、`liveRunGraph`、`liveEvents`，全部通过。新增：工作台用真实 v1/旧版事件把 repair 状态传给失败抽屉和签收页；200 条窗口时先为 `null`、读回完整历史后才给出；真实 v1 事件下出现失败任务清单、定向重试和 `handoff-rerun-*` 选项。
+  - 修复过程中误跑过一次 `tsc --noEmit`，发现并修正了本轮新增代码的一个类型错误；正式 typecheck 结果以引擎门禁为准。
+- **未验证。** 全量 Python、`npm --prefix web test`、typecheck、build 待引擎门禁。未重跑浏览器走查（按要求由宿主复验）。发车锁内预览调用次数增加（每角色 4 份、里程碑 4 份），未测并发发车时长；终审 nitpick 6 提到的锁等待风险仍在。状态：已定向自测，待引擎门禁与宿主复验。
+
+<a id="20261218-171939-m7-repair-rounds"></a>
+
+## 20261218-171939-m7-repair-rounds  交还页按实际派发显示返修轮次和停止原因
+
+- 2026-12-18 17:19 PST，M7 在两次自动返工后由宿主接管。独审事件 1520 核销前一版三项阻断，保留 `issue-4c85a0fb2d5799e6`。Opus 5.5 High 只读判断限于恢复面板和对应测试。基线为 `d7c408c5`。
+- 在 AC24 的人工交还场景，两次有效打回后只成功派发过一轮。第二轮因没有合资格的升档目标而停止，页面错报已用 2/2，未显示停止原因。原因是 `FailureRecoverySection.tsx` 把计划轮号当成了已用次数，又漏读结果事件。
+- 改为读取计划与结果的 `repairs_used`，仅对明确停止的结果显示过滤后的原因。恢复面板补足无合资格目标、锁定、冷却超限的中英文提示。旧版已派发事件只有在明确带有实际目标且缺少用量字段时才使用已派发轮号，重复投递不累加。保留原有样例、显式重试清零和问题复核。
+- 定向回归 `FailureRecoverySection.test.ts` 修复前新增 4 项失败。第一版暴露旧样例缺少用量字段，补充兼容条件及反例后 41/41 通过。TypeScript 仅对这两个文件逐个读取语法和语义诊断，均为 0。无全项目检查。
+- 隔离浏览器使用脚本化提供方和实际事件，看到 T1 的 B001、已用 1/2 和无合资格升档目标。只复核交还后仅登记一次，调用从 5 次增至 7 次，复核原提交并到达待签收，旧停止提示消失，主分支未动。前一版的升档走查也已在浏览器核对常规任务首过率 0.0%、打回 2 次。证据位于本机阶段目录 `evidence/20261218-m7` 下的 `ui-r12`、`ui-d7c408c5` 与 `r12-*.log`。
+- 状态为已定向自测，待 M7 审核节点核验和用户验收。补交不重置自动返工额度，保留七项原检查。不在本修复中调整产品的 CLI 流式解析或并发锁。
+
+<a id="20261218-191335-m7-gate-1549"></a>
+
+## 20261218-191335-m7-gate-1549  签收、超时重试及修订流程的三处测试夹具
+
+- 2026-12-18 19:13 PST。M7 宿主接管，Opus 5.5 High 根据门禁原始证据限定修复范围。回退参照 `971b9ac5`。该候选 1541 独审通过，定向前端 8 个文件 563 项通过。1546、1549 的 Python 全量检查 4156 秒后未通过，286 项已执行，3 模块失败，未调度 266 模块，后续门禁未执行。
+- `test_final_gate_background.py` 中同一人工交付可多次提交，改为每条运行在启动时仅标记一次旧样本。保留旧样本新鲜度校验、撤销和再次批准的全部断言。
+- `test_failure_actions.py` 原替身没有 `capture_command_errors` 参数，进入命令前就报错。仅替换实际命令执行，保留真实套件和启动回调，额外断言命令和日志存在，仍核对首次 1800 秒、批准后 3600 秒和最终待签收。
+- `test_lineage_e2e.py` 的两条最终失败用例移除固定总等待后各自完成，四段真实引擎等待最长 98.81 秒，观测到的最长事件间隔 12.06 秒，所有线程、临时目录均清理完成。测试改为在引擎仍存活且 60 秒没有新事件时判失败，保留状态、Git 结果、单活、时序诊断及线程结束检查。未改产品执行时限。
+- 实际执行上述三模块中最终失败的 5 条用例，3/3 和 2/2 通过。另用受控线程验证持续进展和停滞两个分支。证据在本机阶段目录 `evidence/20261218-m7` 下的 `opus-high-11`、`r13-gate-timeout-red.log`、`p3-local-evidence.json`、`p12-first.log` 和 `p3-progress.log`。未手动运行全量。状态为已定向自测，待新提交独立审核、全量门禁及用户验收。
+
+<a id="20261218-213933-m7-gate-1577"></a>
+
+## 20261218-213933-m7-gate-1577  M7 限流、会诊和通知的模拟运行与交付校验
+
+- 2026-12-18 21:39 PST。回退基准 `f750c706` 在 1571 通过独审，审核节点 1574–1579 的 Python 全量在 6067.7 秒后因 3 个模块失败而终止。48/278 个模块已派发，45 个通过，其中 2 个复核通过，230 个未派发。没有执行时限中断。自动额度为 2/2，由宿主按 Opus 5.5 High 第 12 次只读判断修复。
+- 限流模拟命令补齐模型参数。模拟会诊单独返回报告，审核仍按实际候选核对。通知测试在工作者取得执行位置时模拟冷却，在候选合入时触发冲突，保留实际冲突处理和通知检查。以上都走新版执行路径。
+- 通知失败用例原先把前置 Git 工作算进 30 秒。独跑诊断 665 次 Git 调用合计 27.01 秒，最长 0.69 秒，门禁中通知本身在同一毫秒返回。现在通知仍限 30 秒，另验 30 秒无新事件和 300 秒测试总保护。模拟卡住的引擎及通知均按预期报错。运行中的命令时限未改。
+- 会诊中被替换的里程碑、手填待签收结果和没有真实 Git 仓库的调度夹具缺少新版交付凭据。仅对复现的手工样本在创建后显式使用旧版契约。防止分支切换用例在执行者未启动时误过。真实创建、权限、交付检查和所有原断言保留。12 个测试文件的 120 个测试方法未删改名称，原 785 次断言调用均保留，新加 3 次。
+- 已执行 19 个原失败用例、2 个同根 CLI 与 REST 会诊用例、12 个手工样本与调度用例，共 33 项全部通过。HTTP 静态文件服务用例复用独立工作树已有产物，临时副本已清理。未单独运行全量、类型检查或构建。证据在阶段目录 `evidence/20261218-m7` 下的 `opus-high-12`、`g1577-*.log`、`g1577-*.json`。未改产品实现和注册命令。状态为已定向自测，待独立签收、正式门禁及用户验收。
+
+<a id="20261219-000045-m7-gate-1602"></a>
+
+## 20261219-000045-m7-gate-1602  M7 手工待签收样本和工作树预设的合并目标
+
+- 2026-12-19 00:00 PST。基准 `7d1c1c85` 在 1589 通过独审，正式第 4 项 Python 用时 5504 秒。事件 1602、1606 确认 66/278 个模块已跑，两个模块共 16 例失败，212 个模块未派发。3 个模块复核或独跑后通过，保留原记录。自动返工 2/2 已用完，宿主按 Opus 5.5 High 的必要性判断处理。
+- 打开视图的 15 个测试都在准备样本时直接设待签收状态。同样错误在目录、收件箱、运行沿革及归档的 6 个具名用例上分别独跑复现。仅在新建手工待签收样本时使用历史契约。活动记录沿用同一个样本跑完六种状态，后建的终态记录不变。实际运行继续强制检查交付证明。
+- 工作树预设直接执行任务，缺少启动时的主分支和交付分支信息。补齐后，目标校验又暴露了手写里程碑分支与登记值不符。High 确认后按 M1 取实际分支。保留新版合并校验、两次调用、真实 Git、命令验证、恢复事件及最终文件检查。6 个文件中原有 60 个测试方法和 321 处断言全部保留，产品实现和门禁未改。
+- Windows 修复前 22 个具名用例用时 37.29 秒。独立 WSL2 内存目录使用相同原提交、相同分组与历史基准，失败 ID 和异常一致，执行 3.43 秒，端到端 8.83 秒。修复后 Windows 21 项通过，最后一项在改用登记分支后独跑通过。未另跑全量。证据见阶段目录 `evidence/20261218-m7` 的 `opus-high-13*`、`g1602-*`，待独审、正式门禁及用户验收。
+
+<a id="20261219-003751-m7-wsl-fixtures"></a>
+
+## 20261219-003751-m7-wsl-fixtures  M7 同一候选的 WSL2 复核与测试数据修复
+
+- 2026-12-19 00:37 PST。上一提交 `d573b3b8` 的 Opus 5.5 XHigh 1615–1616 签收，正式节点 1620 开始。Windows 前三项通过。同一提交 WSL2 8 路、重型 4 路，在 141.85 秒内执行了 278 个模块，含 4139 条用例和 44 条跳过，18 个模块 34 例独跑仍失败，事件 1625。用户确认明显提速后无需 Windows 重复全量。事件 1627 的 Windows 重复任务在启动子测试前取消，退出 15，1634 记为未通过，不能当成 Windows 测试失败例或通过证据。
+- Opus 5.5 High 限定按复现结果处理。26 个用例涉及旧版归档、合成状态和调度桩，或真实运行的审核替身。旧记录测试仅在新建手工样本时声明历史契约。无 Git 的日志派发桩补计划后仍被执行授权拒绝，原日志断言保留。两个真实运行把模拟边界移到 CLI，保持引擎的候选、审核、合并和审批。
+- 双执行者冲突用例初次验证因模型参数在重载时丢失，接着两个本地替身共用一个位置，互相等待各 20 秒。仅该用例的临时配置持久化模型占位和两个模拟位置，不改真实并发。补齐原 5 个字段之外的用途、轮次和候选编号，严格核对绑定。共用配置方案超出交还路径，未采用。13 个测试文件中 180 个方法保留，断言 789 处中 788 处原样、1 处加强，另加 6 处。
+- 与本次变更逐文件相同的临时快照 `892a3e2c` 上 26 个具名用例通过，14 个审批模块 104 例通过，两组有重叠。冲突走查两位执行者各一次请求和完成，分别写入不同内容，0.617 秒进入等待，原来的审批、幂等和恢复检查通过。未模拟时命令仍以 1 退出，P9、P10 临时仓库入口正常。未重跑前端或其他全量。
+- 另 5 个模块的 8 例与 Windows 接口、链接、打包或前端工具有关，需在同一新提交上做原生验证，WSL 跳过项须逐项核对。证据见阶段目录 `evidence/20261218-m7` 下的 `gate-1620-wsl`、`g1620-*` 及 High 15–19。未修改产品、主目录、登记命令或 Defender。待独立签收及正式门禁。
+
+<a id="20261219-010640-m7-cross-platform-mount"></a>
+
+## 20261219-010640-m7-cross-platform-mount  M7 合并冲突临时仓库验证共享依赖链接
+
+- 2026-12-19 01:06 PST。上一提交 `78d114d1` 经 Opus 5.5 XHigh 1643–1644 签收，同一运行的前三项通过。第 4 项 1654 耗时 185.55 秒，278 模块共 4139 例，4124 通过、8 失败、7 两侧均跳过，1661 如实未通过。原 26 例均已恢复。WSL2 执行 71.34 秒，含准备约 72.62 秒，Windows 补测 15 模块 202 例。两侧各自保留完整回执。
+- 三个冲突用例各执行三次，九次在原第 171 行的原始 Git 状态都只有 `?? web/node_modules`。Windows 的目录联接可被原来的尾斜杠规则匹配，POSIX 符号链接不能。按 High 20 限定，仅在测试临时仓库中去掉该规则的尾斜杠。原有 73 处断言全部保留，新增 7 处，核实联接或符号链接类型、真实目标、目录唯一且为普通文件、文件字节及产品的改动列表。未修改产品或项目的忽略规则。
+- 后五个失败涉及模拟 Win32、Edge 路径和 WSL 中没有 bdist_wheel、npm。四个模块在 Windows 的 25 个用例全部通过，ID 逐一对应。下次正式执行前先固定这四个归属 Windows，明确记录 Linux 未覆盖。其余模块保留 WSL2 检查，Windows 另补冲突模块和 WSL2 跳过用例所在的模块。实际失败不得由另一端结果抵消。两边都跳过的 7 例涉及真实运行库、工具档位表或 Docker，保持原有条件并单列。
+- 定向验证快照 `63c280a3` 与本次测试代码一致。WSL2 四例首跑通过，模块耗时 3.01 秒，含准备约 8.04 秒。Windows 同一工作树内容四例首跑通过，162.30 秒。两侧用例 ID 相同。证据在阶段目录 `evidence/20261218-m7` 下的 `platform-78d114d1`、`g1654-verified*`、`opus-high-20-execution`。未执行额外全量，待新提交独立签收和正式七项检查。
+
+<a id="20261219-012055-m7-guided-loop"></a>
+
+## 20261219-012055-m7-guided-loop  M7 向导启动前的修复预览与工作区校验
+
+- 2026-12-19 01:20 PST。候选 `7da46c6c` 由 Opus 5.5 XHigh 在 1670–1671 签收，正式前四项通过。Python 全量 1681、1690 共 240.58 秒，其中 WSL2 65.08 秒。278 个模块的 4139 个测试 ID 与先前完全一致，4132 通过，7 因原有条件跳过，两端均无重试或失败。4 个 Windows 模块 25 例都已运行，合并冲突两端各 4 例通过。按上次清单分配及补测，没有重复跑 Windows 全量。
+- 第 5 项 1683 前端全量中 197 个文件通过，一个文件 4 例失败，3131 例通过。1691 为未通过。单独运行同一文件也是 4 例失败，26 例通过。三例的模拟客户端缺少启动确认时的修复预览，一例把预览和启动都当成启动，误判请求次数。按 Opus 5.5 High 21 筛选，1698 为 T08 精确登记该测试文件。
+- 只改 `guidedLoop.test.ts`，按请求的工作区及开关提供预览。真实客户端测试把预览和启动分成两条路由，逐个核对方法、顺序、源工作区和总次数，切换工作区后仍拒绝启动。保留重放同键、只发一次、刷新、恢复、跨项目拦截断言。未改产品和验收流程。
+- 4 个相关文件 278 例定向通过，含原文件 30 例。TypeScript 5.9.3 仅检查变更文件的语法和类型，零错误。证据在阶段目录 `evidence/20261218-m7/g1683-*`、`opus-high-21-guided-loop` 和 `platform-7da46c6c/3-1681`。新提交待独审与七项正式验证，之前通过的数据仅供追溯。
+
+<a id="20261219-032000-p32-closeout"></a>
+
+## 20261219-032000-p32-closeout  Phase 32 合入前收口：拆分超长生产文件
+
+- 2026-12-19 03:20 PST。按 `docs/design/P32_CLOSEOUT_HANDOFF_20261219.md`，从运行分支 `47a6d9dd` 在独立工作树新建 `chore/p32-closeout`，收口提交 `d4a8e4da`。只搬代码，不改逻辑，测试文件零改动。未合入 `main`，未推送，未碰 `vb-p32` 里等待终审的运行。终审与合入交回 Phase 32 宿主会话。
+- `engine.py` 7,727 → 5,065 行，相对 `6185cf0d` 净增 +854（上限 +1,000）。45 个新方法分到 `engine_repair.py`（1,282 行，`RepairMixin`，定范围修复，另含 12 个新增模块级定义，含 `_REPAIR_NOT_STARTED`）和 `engine_review.py`（1,438 行，`ReviewMixin`，v1 任务、里程碑与复审）。一个模块装不下（2,694 行），所以拆成两个。`OrchestrationEngine(RepairMixin, ReviewMixin)`，模块级名字在 `engine` 原样转出。搬出代码里凡是 `engine` 模块级的项目名，一律改写成调用时的 `_engine.X`，标准库直接导入，以保证 `patch("vibebaton.engine.X")` 仍然生效。新模块在文件末尾导入 `engine`，谁先导入都不会循环失败。逐行核对：搬出的行与原文一致，只多了 `_engine.` 前缀。
+- `review_repair.py` 2,586 → 1,285 行，拆出 `repair_routing.py`（447，目标、席位、回归证明、路由预览）、`repair_recovery.py`（328，恢复契约）、`repair_scope.py`（565，工作范围、回执、变更检查、产物与合并进度）。原模块末尾用星号导入转出，另显式转出 `_execution_seats`、`_locked`、`_primary_seat`、`_repair_slot`，并删去拆分后不再用到的导入。交接文件说 `review_repair` 没有替换，实际测试有 3 处 `patch.object(rr, "preview_repair")`，检查 `choose_repair` 不调用预览。所以 `choose_repair` 留在原模块，替换照样生效。
+- `cli_runner.py` 1,877 → 1,041 行。交接文件列出的新增复审辅助函数只有 347 行，不够降到 1,500 以内，而且 `parse_cli_output_and_usage` 依赖上方各厂商的解析函数，只搬新函数会造成循环导入。因此把 113–952 行整段命令行输出解析（含约 490 行原有代码）搬到 `cli_output.py`（854 行）。这一段不引用任何被测试替换的名字，对文件其余部分也没有反向依赖。`review_template_error` 用到被替换的 `resolve_cli_binary`，留在原文件。
+- `evidence.py` 1,504 → 1,166 行，修复材料段（`freeze_repair_rfc` 到 `build_repair_material`）搬到 `repair_material.py`（363 行）。这段调用测试会替换的 `check_gate_candidate`，所以同样在调用时经 `_evidence.X` 取名字。`ReviewEvidence` 不必搬，保留原位。
+- 验证。体量检查 `--base 6185cf0d --max-net-total 37000 --file-growth src/vibebaton/engine.py=1000` 输出「通过」：生产代码 +13,573，测试代码 +23,365，合计 +36,938。`gen_studio_locations.py --check` 退出 0。自写的未定义名检查：新旧模块均无未定义名，`_engine.X`、`_evidence.X` 全部存在。全量用 `run_wsl_regression.py --standalone --ref chore/p32-closeout`，回执在 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA256 `4e6b3983…0521`）。结果：278 个模块共 4,139 例，4,132 通过、7 跳过，无失败、重试或未运行。WSL2 274 个模块、Windows 15 个专项模块退出码均为 0，11 个文件的哈希核对一致。
+- 与基线 `47a6d9dd` 的 M7 正式回执 `platform-47a6d9dd/3-1712` 逐条对比 `cases.json`：用例编号完全相同，没有结果变化。7 个跳过及其原因一致，平台覆盖一致（仅 WSL 3,937 例、两端 177 例、仅 Windows 25 例），`native-plan.json` 相同。
+- 过程记录。Windows 上我起的重复基线全量在完成 13 个模块后，用 Ctrl+C 正常停止，13 个模块的用例数与回执一致；锁随之释放，未删锁文件，调度历史未写入。排队中的收口全量还没执行任何模块就撤掉了。定向 9 个模块 281 例：`test_quota_parser` 的 `test_sleep_until_reset_within_limit_logs_event_and_zero_interventions` 在高负载下两次超时（5 秒），独跑通过，记为 FLAKY。同一用例在基线 `47a6d9dd` 上同样超时，两份 WSL 回执里也都通过，判断为负载造成，与本次改动无关。
+
+<a id="20261219-041500-p32-closeout-lessons"></a>
+
+## 20261219-041500-p32-closeout-lessons  Phase 32 收口经验入库
+
+- 2026-12-19 04:15 PST。经验库只在 `main` 上（`354c9e20`），所以在独立分支 `docs/lessons-p32-closeout` 上修改，起点是 `main` 的 `8199a137`，提交为 `c02bb50e`。这条记录写在本分支，是为了避免两条分支都往 `LOG.md` 末尾追加，合并时冲突。
+- 新增两条经验，查重时现有条目里都没有对应内容。
+  - TEST-009「拆分模块后测试替换失效」：搬出去的代码要在调用时经原模块取名字；被替换的函数要和调用它的函数一起留在原模块；两种替换写法都要搜；私有名要显式转出；先算清行数，再定搬哪些。
+  - TEST-010「全量回归接续与复用同提交回执」：用 WSL2 提速工具跑全量；按 `report.json`、`cases.json` 复用并逐个用例对比；用 Ctrl+C 正常停止重复的全量，并处理留下的孤儿子进程；锁的释放要确认；负载造成的超时，先在基线提交上对照再下结论。
+- 数字都核对过日志和回执。TEST-009 关联的新模块，以及两条记录都链接的 LOG 锚点 `20261219-032000-p32-closeout`，要等 Phase 32 收口合入 `main` 后才存在；TEST-010 关联的 `scripts/run_wsl_regression.py` 在 `codex/wsl-regression` 分支上。经验分支应排在这两者之后合入。
+- 验证：`search_lessons.py --build` 共 72 条，`--check` 通过，按关键词和按文件都能检索到新条目，`run_tests_parallel.py test_search_lessons` 9 例通过。
+
+<a id="20261219-004048-design-baseline"></a>
+### [20261219-004048-design-baseline] 三方会审设计文档入库并按决议改正
+
+- 2026-12-19 00:40 PST，用户看过[风险审计](docs/design/TRI_REVIEW_RISK_AUDIT_20261218.md)后选择先「改文档」。目的：设计文档进提交，让自举工作树读得到；消除执行计划与决议的冲突和期号重名；补齐漏复制的助手方案；更正决议里的事实错误。
+- 在独立分支 `docs/design-baseline-20261219`（起点 `8199a137`）提交两次。`6a4cd400` 原样存档主工作区 5 份未跟踪的设计文档，以及执行计划从仓库外引用的 `assistant_redesign_proposal.md`。第二个提交：执行计划新增第〇节（冲突以决议为准、期号对照、已取消清单），A1、A2 两节标为已撤销，各期按决议二.1–二.10 逐处改写并标〔决议二.N〕；分期方案改期号、各期加〔决议〕提示，改掉与硬门禁冲突的 6px 偏移和模糊遮罩；助手方案加状态说明，32 处绝对路径改为相对路径；决议文档只加〔审计〕更正、不改决议，开头列出待拍板条目；风险审计报告一并入库。
+- 放在独立分支，是因为 Phase 32 在途、主工作区有别的会话未提交的改动，Step 0 合并该分支即可。决议本身的取舍（防膨胀门禁、Phase 36 方案、UI-P0 范围、功能删减）未经用户拍板，只标注不改写。原稿单独成提交，便于逐行对照和回退。
+- 验证：每处替换要求原文唯一命中，否则整体中止（执行计划 64 处、分期方案 29 处、决议 17 处，助手方案 32 处路径）；扫描确认三份文档不再含仓库外路径和「不得推翻」；写进文档的代码事实逐条对照主工作区代码核实；用临时仓库验证同名未跟踪文件会让 `git merge` 中止，内容相同也一样。只改文档，未跑测试和构建。
+- 主工作区 `docs/design/` 的副本同步为改正后的版本，并补入助手方案。合并该分支前，先移走主工作区 `docs/design/` 下这些未跟踪副本。已自测，待用户验收。
+
+<a id="20261219-012228-design-decisions"></a>
+### [20261219-012228-design-decisions] 用户逐条拍板审计待定事项并写入设计文档
+
+- 2026-12-19 01:22 PST，用户选择「先逐条拍板」，分五轮确认 15 项：体量口径、代码量自动检查、瘦身期、功能取舍、Phase 36、浮层机制、UI-P0 范围与预算、宽度判断、功能期预算、主按钮、速赢批、自研件换库、走查脚本、颜色变量。结果写入[决议第六节](docs/design/TRI_REVIEW_DECISIONS_20261218.md)；执行计划、分期方案和风险审计里原先标「待拍板」的位置按结果改写，标「〔拍板 N〕」或「〔第六节第 N 条〕」。决议原文保留，被取代处加注。
+- 拍板过程中两处核查有更正。二维码生成在 Python 后端 `qr_svg.py`，受核心零第三方依赖承诺和 `tests/test_stdlib_only.py` 约束，不换。Markdown 用 esbuild 实测：现有解析约 18.8KB（gzip 6.7KB），渲染约 8.8KB（gzip 3.6KB）；成熟库约 45–60KB 是公开资料估计，未实测；代码约省 1,000–1,400 行，用户选择单独立项并按需加载。设计稿只引用 `--warning` 等变量名、没有色值，新变量定为 `--status-*` 的别名。
+- 更正我在第三轮提问里的一句话：选项说明写「净增不超过 0，走完 12 步大约能降 15%–20%」不准确。净增不超过 0 只保证总量不再变大；可删冗余约 4.6 万–6.6 万行，会被拿去抵消预计 6 万–10 万行的新功能（推测）。决议第六节已写明。
+- 验证：每处替换要求原文唯一命中，否则整体中止（决议 14 处、执行计划 20 处、分期方案 5 处、审计 9 处），并扫描确认不再有「待拍板」残留。只改文档，未跑测试和构建。提交在分支 `docs/design-baseline-20261219`，主工作区副本同步。已记录，待用户验收。
+
+<a id="20261219-012652-budget-confirmed"></a>
+### [20261219-012652-budget-confirmed] 用户知悉更正后确认功能期预算保持净增不超过 0
+
+- 2026-12-19 01:26 PST，[上一条](#20261219-012228-design-decisions)更正了第 10 条的选项说明：净增不超过 0 只能止住增长，按现有路线到不了减半。用户知悉后确认保持该预算，决议第六节补记一句。只改文档，提交在分支 `docs/design-baseline-20261219`，主工作区副本同步。
+
+<a id="20261219-013517-size-budget-gate"></a>
+### [20261219-013517-size-budget-gate] 代码量自动检查脚本 size_budget.py
+
+- 2026-12-19 01:35 PST，按[拍板第 2、10 条](docs/design/TRI_REVIEW_DECISIONS_20261218.md)新增 `scripts/size_budget.py`（标准库，162 行）和 `tests/test_size_budget.py`（9 项）。脚本比较基准提交与当前工作区的行数。生产代码指 `src/vibebaton` 与 `web/src` 的非测试文件，测试代码指 `tests/` 与 `web/src` 下的 `*.test.ts(x)`、`testSupport`；文档、`scripts/` 等不计，未跟踪但未被忽略的文件计入，二进制文件不计。默认基准是 HEAD 与 `main` 的分叉点。默认规则：生产加测试净增不超过 0；不新增超过 1,500 行的生产文件（基准时已超出的不受此限）；`web_server.py` 与 `engine.py` 各净增不超过 200 行。`--max-net-production`、`--max-bundle-gzip` 按需加。超预算退出码 1；取不到基准等错误退出码 2，不会误判通过。
+- 预算全部走命令行参数、不放仓库文件：执行模型改不到 RFC 里的门禁命令，只有用户能改数字。脚本入口把输出设为 UTF-8（经验 WIN-007）。一期之内先加后删是正常的，所以建议放在每期最后一个里程碑或终审，已写进 `AGENTS.md` 验证一节和执行计划第二节第 8 条。
+- 验证：先写测试，确认脚本不存在时失败，再实现到 9 项全过（`python scripts/run_tests_parallel.py --no-retry test_size_budget`）。逐一改坏 8 处关键判断（净增比较、基准豁免、测试归类、默认基准、单文件增长、主包比较、未跟踪文件、生产预算），测试全部抓到。实测：主工作区相对 `main` 生产 139,544 → 146,583、测试 178,502 → 181,827，净增 +10,364，并查出 `assistant.py` 已到 1,556 行，用时约 0.55 秒；Phase 32 M7（`47a6d9dd`）相对 `6185cf0d` 净增 +36,798，3 个生产文件新超过 1,500 行，`engine.py` 净增 +3,516，都会判不通过。未跑全量回归。
+- 分支 `feat/size-budget-gate` 叠在 `docs/design-baseline-20261219` 之上，未合入 main、未推送。已自测，待用户验收。
+
+<a id="20261219-020322-p32-closeout-handoff"></a>
+### [20261219-020322-p32-closeout-handoff] Phase 32 合入前收口：拍板与交接
+
+- 2026-12-19 02:03 PST，用户决定 Phase 32 合入前先收口：`engine.py` 只搬新增的方法，净增上限 +1,000；测试不动，总量预算维持约 +36,800，交接写为 +37,000；收口交给其他会话施工，终审与合入交回 Phase 32 的宿主会话。用户要求本会话不施工，只写交接文件和提示词。
+- 只读核实：Phase 32 运行的 7 个里程碑全部通过，01:30 进入 `READY_FOR_FINAL_GATE`。`engine.py` 新增 45 个方法和 11 个模块级定义，约 2,500 行；原有方法里新增 832 行。新增测试逐字重复只有 1.6%–3.9%，因此撤回此前「合并样板能少约 3,800 行」的估计。测试按 `vibebaton.engine.X` 替换函数 124 处、按 `vibebaton.cli_runner.X` 替换 53 处，代码搬走后替换可能失效，作为头号风险写入交接。交接里的两条命令已在 PowerShell 实测。
+- 新增 [收口交接](docs/design/P32_CLOSEOUT_HANDOFF_20261219.md)，决议第六节加第 16 条、Step 0 加注。提交在 `feat/size-budget-gate`，主工作区副本同步。只改文档。
+
+<a id="20261219-033303-p32-host-review"></a>
+
+## 20261219-033303-p32-host-review  Phase 32 宿主终审与收口集成
+
+- 2026-12-19 PST。用户授权终审、本地合入，明确不重跑全量。主线起点 `8199a137`，运行 `47a6d9dd`，收口 `d4a8e4da`，报告 `dcc05550`，后补记录 `5f6c65a7`。在 `codex/p32-step0-20261219` 用 `7843dfd0` 一次引入已收口的 Phase 32，保留原运行与审核记录，同步两份 README 的 Phase 32 说明。M6 有用户授权的门禁例外，M7 独立审核和七项门禁均通过。
+- 核验 M7 的 `platform-47a6d9dd/3-1712` 与 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA-256 `4e6b3983913c5d3f9635b5f327646448524fe4ed0ada08ded0963e937cda0521`）及其文件散列。278 模块、4,132 通过、7 跳过、0 失败，全部用例及平台结果一致。Windows 一项跳过原因只有临时目录随机名不同。保留收口记录中的配额测试负载波动。回执覆盖对应提交。
+- 对照拆分前后四组定义的语法树和替换点。首导 repair_routing、repair_recovery 会报错，首导 repair_scope 会漏导出。经 Opus 5.5 High 复核，`477b3275` 将三个模块的反向导入移到定义之后，清理 cli_runner 末尾多余空行。11 种首导顺序在独立进程验证通过，8 个修复模块 258 例、2 个打包与依赖模块 4 例通过。位置注册表检查通过。相对 `6185cf0d`，只计 Phase 32 与收口修复合计净增 36,948 行，engine.py 净增 854 行，测试文件相对 `47a6d9dd` 未变。
+- 备份和验证材料位于本机 `vb-p32/evidence/20261219-phase32-step0/`。核对并移走 8 份同名未跟踪文档到 `moved-design/` 后，在 `e4cf1cde` 合入 `feat/size-budget-gate`（包含设计基准）。已删除指定的 detached 基线工作树，保留依赖实际目录。继续助手归档、提速工具及经验库按序合入。回退参考为主线起点与独立集成分支各次提交，未推送。
+
+<a id="20261219-003936-p32-wsl-compare"></a>
+## 20261219-003936-p32-wsl-compare  M7 原始回归对照与同机 WSL2 试验
+
+- 本地独立试验，分支 codex/p32-wsl-trial，从 8199a137 起。用户批准只在里程碑审核节点全量，修复只测相关用例。scripts/wsl_trial.py、wsl_trial_guest.py 与 wsl_trial_observer.py 通过独立运行目录、原始 Git 对象、15c6833 基线、独立 HOME、真实逐模块进程和系统级测试事件观察进行验证。
+- 7d1c1c85 在两端按相同分组 22 项逐例报错一致。Windows 37.29 秒，WSL2 执行 3.43 秒，含准备、转移、清理 8.83 秒。d573b3b8 的打开视图 15 项两端观察结果逐 ID 相同。M7 正式审核事件 1620，WSL2 8 路重型 4 路 278 模块 4139 例，44 跳过，18 模块 34 例复核失败，314 份尝试记录逐项核对，无丢失。执行 133.88 秒，端到端 141.85 秒。
+- 证据在相邻 vb-p32/evidence/20261218-m7 下。用户要求不再额外比较一遍 Windows 全量，采用 WSL2 全量加 Windows 专项，保留全部原生工具验证。全量不得从任务阶段发起。试验不改系统安全、数据库或主工作区。
+- 状态为进行中。
+
+<a id="20261219-014110-wsl-milestone"></a>
+## 20261219-014110-wsl-milestone  同一审核提交的双平台回归与逐用例核对
+
+- 2026-12-19 01:41 PST。用户批准 WSL2 优先，保留 Windows 专项，禁止重复对照整套与审核节点之外的全量。这里保存已在独立 M7 执行器实测的四个脚本、相关测试与经验 TEST-009。未修改已签收的 Phase 32、主目录、任一系统的防护规则或在跑的项目配置。
+- scripts/run_wsl_regression.py 只接收已签收且仍在执行的里程碑命令，核对 SQLite 只读状态、最新审核 SHA、命令、工作树及跟踪模块。按执行前计划安排模块，补测跳过和冲突，保存两侧测量、跳过原文与逐条编号。任一端最终失败一律失败。用例中途重试必须完整且按原规则复核。三个辅助脚本负责传输、Linux 清理和读取 unittest 事件，不改断言与进程结果。
+- 复用时在隔离自举执行器中使用同一登记命令的门禁锁和进程树。由宿主在受检的干净工作树调用 `python -I -B -X utf8 <已固定目录>/run_wsl_regression.py <阶段根目录> <证据目录> <完整提交> "<已登记的命令>"`。阶段目录提供 `evidence/run-id.txt` 和 `VibeBaton/.baton/state.sqlite`。只有支持 bootstrap_runs 与独审事件的执行器可用。调用参数必须来自当前真实审核。新阶段重新核定平台清单、执行器文件摘要和当前提交。不得照搬 M7 的签收或单次处置。Linux 需要本机 WSL2 Ubuntu-24.04、Git、Python 3.12 以上及足够可用的临时内存目录。Windows 使用项目依赖联接、Git 和 Python 3.13。这里只提交工具，不替换主分支的默认命令。
+- 前一轮 78d114d1 的真实失败没有因 Windows 通过而忽略。事件 1681 和 1712 两轮均覆盖 278 个模块，分别 240.58 秒和 256.86 秒。4139 个 ID 与先前一致，4132 通过、7 条件跳过，无重试。WSL2 含准备分别 65.08、64.87 秒，Windows 补跑 15 模块。两个工作负载顺序执行，8 路、重型最多 4 路。WSL 可用内存最大降幅约 984 和 940 MiB，包含同时期系统波动。临时内存目录峰值增量 51.0 和 55.9 MiB。取消试验返回 -15，未发现遗留进程，完整检查的临时目录已清理。
+- 同一冲突模块两端都调用 Git 3128 次。WSL2 3.47 和 3.46 秒，Windows 174.24 和 191.37 秒。此结果仅限模块，Windows 成为整轮主要耗时。未获得同一提交的纯 Windows 完整对照，无法宣称 100 倍或确定 Defender 的影响。
+- 独立分支仅运行 test_wsl_regression 和 test_search_lessons，16 例通过。经验索引生成和校验通过，检索 WSL2 命中正确。真实回执在 vb-p32/evidence/20261218-m7 的 platform-7da46c6c、platform-47a6d9dd 和 final-1731。撤销试验时保留证据，不启用独立执行器的该项配置。
+- 状态为已自测，待用户验收。
+
+<a id="20261219-030726-wsl-independent"></a>
+## 20261219-030726-wsl-independent  WSL2 独立分支全量与自举里程碑入口
+
+- 2026-12-19 03:07 PST。用户要求将原有 WSL2 工具扩展到任意已提交分支并保留里程碑审核约束。分支 `codex/wsl-regression` 以 `f3d9978e` 为起点。未更改主工作区、原运行、冻结脚本或已签收的提交。
+- 独立执行示例为 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --standalone --repo "D:\Projects\VibeBaton" --ref "chore/p32-closeout"`。在干净的目标仓库中可省略 `--repo` 和 `--ref`。有本地改动时须明确选择已提交的版本。追加 `--check` 可单独预检。运行依赖 Windows Python 3.12 以上、Git、WSL2 Ubuntu-24.04、对应的 web 依赖和各模块原有工具。输出默认在公共 Git 目录的 `vibebaton-regression/wsl-runs`，可用 `--output-dir` 指定父目录。
+- 自举宿主可将 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --milestone` 原样登记为独审后的全量命令。换位置时以脚本 `--help` 给出的实际路径为准。需标准自举目录 `<stage>/VibeBaton/.baton/worktrees/<运行号末六位>/_ms_<里程碑小写>`、`<stage>/evidence/run-id.txt`、带 bootstrap_runs 的状态库和开放的同提交审核事件。保留原宿主的四参数入口。直接登记时排队时间计入外层命令，原宿主传入预约时沿用原排队口径。
+- 两种入口都使用仓库的全量排队锁。独立入口在获锁后解析提交，临时检出并连接匹配的依赖，测试完成后清理。独立报告的 `mode` 为 `standalone`，`event` 为空。门禁核对审核人、版本、命令和事件，执行前后重复校验。两种入口共用逐用例合并、补测、重试和失败判定。保留冲突模块的 Windows 联接验证。未从普通文本日志推断成功或跳过已有模块。
+- 真实收口分支 `d4a8e4da` 只做预检，找到 278 模块，274 项交 WSL2，4 项固定交 Windows，另补跳过项和冲突验证。基线 `47a6d9dd` 的正式事件 1723 与报告、逐用例清单及原始文件哈希一致，4,132 通过、7 跳过。独立检查仅覆盖同一提交，不能替代收口后的全量。
+- 定向测试 `test_wsl_regression` 与 `test_regression_lock` 共 16 例通过，`test_search_lessons` 9 例通过。更新 TEST-009 并生成、核验 71 条索引。隔离仓库实跑两分支、原宿主入口和 `run_gate_command` 登记入口。验证同一用例在 WSL2 三次失败且 Windows 成功时整轮仍失败，验证拒绝关闭事件和其他里程碑。另在隔离的测试登记下跑真实 `test_panel_report` 和 `test_win32_no_window`，共 9 例通过。六份验证报告保存在本工作树 Git 管理目录的 `checks/20261219-030726-wsl-independent`，均为工具自测。没有发起项目全量或新一轮正式签收。
+- 已自测，待用户验收。回退时停止选用本入口，原试验分支和主线的默认执行方式均保留。
+
+<a id="20261219-031358-wsl-closeout"></a>
+## 20261219-031358-wsl-closeout  收口会话实测
+
+- 2026-12-19 03:13 PST。工具提交 `43f41ef9`。收口会话使用独立入口在临时检出中验证 `chore/p32-closeout` 的 `d4a8e4da`。执行器文件摘要与工具工作树匹配。宿主只读取这轮结果，未另起全量。
+- 原先占用执行锁的是 `47a6d9dd` 的基线任务，待收口分支当时尚在排队。沿用相同提交既有的事件 1723 回执，未把基线已经通过的模块计入另一提交。早期定向 `test_quota_parser` 两次失败后独跑通过，另记 FLAKY。
+- 本轮 264.88 秒，WSL2 跑 274 模块，Windows 跑 15 模块，合并后 278 模块。4,139 个用例与基线编号、结果及跳过原因一致，4,132 通过，7 跳过，零失败、零重试。11 个原始文件均通过摘要核对。两端临时检出已清理。
+- 报告位于公共 Git 目录 `vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`，SHA-256 为 `4e6b3983913c5d3f9635b5f327646448524fe4ed0ada08ded0963e937cda0521`。报告覆盖指定提交。记录状态为已自测，待用户验收。未执行 Phase 32 终审、合入或推送。
+
+<a id="20261219-035450-p32-step0-integration"></a>
+
+## 20261219-035450-p32-step0-integration  助手归档、Step 0 修复及双平台回归入口
+
+- 2026-12-19 PST，用户授权收口后本地合入并完成三方会审第五节 Step 0。以主线 `8199a137` 为起点，在干净工作树 `VibeBaton-step0` 从 `e713f02f` 提取助手的 79 个文件及模型目录、渠道、语言、动效、设置与测试配套，共 139 个文件，记录于 `b2436156`。其余文档、研究、桌面图标、签收滚动等改动及本机配置保留在主工作区。8 份设计副本已逐一备份。合入前对 4 个重叠但不归档的文件做三方合并，结果与早先预演逐字节相同。
+- `e8271f38` 解决 6 个文件的文本冲突。拆分后的引擎与 CLI 解析器分别有 151 和 65 个定义，与合并预演做语法树对照。OpenCode 输出识别、事件解析、分派均进 cli_output，保留 cli_runner 的导入入口。沿用设置页的共享凭据编辑器。
+- `8f13baf4` 让切换工作区或代次后的同渠道请求独立去重，不沿用旧冷却，忽略已失效的结果、错误及冷却事件。消息区用已有的焦点色画内边框。两项新增测试在修复前均失败。旧设置测试还在找已删除的独立编辑器，改用当前入口，检查密钥只写一次、设置请求不带密钥、重开为空、掩码与 Go 模型刷新。两段重复测试 63 行字节相同，删除被覆盖的两份定义后 46 个生效方法语法树不变。模型目录已改用 _infer_dsh_model_family，全仓检索含字符串引用后移除无调用的 infer_family。
+- `56aa1424` 合入 `codex/wsl-regression`（`98059f09`）。脚本支持受审核事件约束的里程碑与独立分支，不自动改写旧施工图、规划命令或其他 AI 的调用。`--standalone --ref HEAD --check` 在 `08d8a7a8` 仅做预检，识别 283 模块，初排 279 个 WSL2、4 个 Windows，后者还会按结果补测。主线合入前发现两分支均使用 TEST-009，双平台一条在本次集成分支改为 TEST-011。历史记录 `20261219-014110-wsl-milestone` 与 `20261219-030726-wsl-independent` 的 TEST-009 指该条。保留收口经验原定 TEST-009、TEST-010，按要求等两分支都到 main 后再合入。已重建、核对 71 条索引。
+- 定向发现三个集成问题。两个分支把十个工具重复加入预期，`47cf2594` 恢复 M7 文件，保留严格的参数、类型及额外字段检查。两个只验 HTTP 配置的用例在 Windows 三次超过 8 秒，隔离真实 CLI 查找的对照试验 0.168 秒通过，遂仅在这两例做隔离，超时不变。assistant.py 的用量账本原样移到已有 assistant_telemetry，保留导入入口。代码定义对照及双向首导通过，文件由 1,556 行降至 1,467 行。`08d8a7a8` 同步五个 OpenCode Go 批量预设的名称、翻译、演示渠道和健康检查预期，单独保留 DSH 兼容检查。三次必要性判断由 Opus 5.5 High 完成。
+- 只跑定向检查。WSL2 助手和适配相关分批结果按每模块末次合计 22 个模块、478 例通过，含末轮 10 模块 127 例。Windows 提速、锁、预算与配置等 5 模块 108 例通过，助手与预设复核 4 模块 68 例通过。前端助手和设置 7 文件 180 例通过，另外 27 文件首轮 799 过、1 失败，修复后相关 6 文件 351 例通过。各批次有重叠。位置表、类型、构建通过，主包 gzip 783.19 kB，有体量提示，留待后续专门阶段。浏览器用实际助手组件和本地模拟数据核对，切到 B 后 A 返回限额仍显示 B 的 86%，可正常发送，键盘焦点可见。未替换主工作区静态成品，未重启服务。
+- 体量按各期和对应基准列明。`6185cf0d..477b3275` 是 Phase 32 本身，净增 36,948，engine.py +854（专批上限 1,000），web_server.py +154。助手归档 `8199a137..b2436156` 净增 9,582，分别 +41、+50。`6185cf0d..08d8a7a8` 跨期总计 +47,111（生产 +20,060、测试 +27,051），分别 +895、+204，包含既有经验工具测试 +163、预算测试 +141、双平台工具测试 +247、集成差异 +30。全树无新增超过 1,500 行的生产文件。37,000 上限针对 Phase 32，跨期总数不作该门禁通过的证据。
+- 本机材料在 `vb-p32/evidence/20261219-phase32-step0`，含 `selection.json`、`size-accounting.json`、`conflict-resolution.json`、`ui/checked.json`、`ui/focus.png`、定向日志及原件。还原参考为 `8199a137`、`backup/s0-main-worktree-20261218` 与原件备份。没有重跑全量或推送。下一步为主线快进和经验库合入。
+
+<a id="20261219-035905-p32-local-main"></a>
+
+## 20261219-035905-p32-local-main  Phase 32 及 Step 0 已合入本地主线
+
+- 2026-12-19 PST。依用户指示在 `main` 从 `8199a137` 快进到 `4aad1c49` 后，才在独立工作树合入 `docs/lessons-p32-closeout`（`c02bb50e`），主线再快进到 `b3aa5148`。该合并的第一父提交是 `4aad1c49`，另一父提交是 `c02bb50e`。第一笔包含 Phase 32 的主线提交 `7843dfd0` 已含收口与首导修复。原始运行分支仍指向 `47a6d9dd`。未推送，未发起新运行。
+- 两套经验正文逐行保留，按 `TEST-009` 模块拆分、`TEST-010` 回执接续、`TEST-011` 双平台检查归档。补充新进程先导入各模块的验证经验。正文合并后由脚本生成索引，`--check` 通过，共 73 项。三个编号均能查到原文，关键词查询命中三条，检索工具定向 9 例通过。`main` 上使用双平台工具的 `--standalone --ref HEAD --check` 预检通过。合入脚本不会改变已有门禁和旧命令的默认执行方式。
+- 主工作区保留 10 个未暂存文件、10 个未跟踪文件，含本地配置。4 个重叠文件的本地差异与合并预演逐字节一致，其余 16 个直接核对原字节。暂存区为空。用户指定的 `VibeBaton-wt-p32-base` 已删除。`docs/design` 八份副本在预算分支合入前已移出并保留，归档助手的新文件另有原件备份。回退与交接依据是 `8199a137`、`e713f02f`、上述主线合并及本机 `vb-p32/evidence/20261219-phase32-step0/` 中的 `ff-plan.json` 和 `main-before-lessons.json`。
+- 本轮按授权复用收口全量，仅执行前条记录中的相关检查和本条经验库检查。原签收页的顶部计数与验收项自动关联显示差异仍作记录。后续需要默认提速时，应在新里程碑生成时登记受审核约束的命令，独立运行固定已提交版本。未改既有运行的命令或门禁要求。
+
+<a id="20261219-041215-default-regression"></a>
+
+## 20261219-041215-default-regression  统一全量回归入口和设备偏好
+
+- 2026-12-19 PST。用户授权落实 Studio、其他 AI 与旧命令三处默认提速，定向测试保持原样。Windows 默认开启并允许关闭，Linux 固定使用原生并行。独立工作树从 `22741370` 开始。保留主工作区 20 个本地变更的校验值。
+- 基线：临时 Git 仓库的 3 个样例全部经 Windows 运行，普通 Studio 和既有自举门禁使用不同的事件结构。计划沿用设备设置文件、全量互斥锁与已有门禁回执，用定向测试和小仓库验证，不启动本项目全量。进行中。
+- 04:39 PST。完成设备偏好、两种计划生成入口、旧命令自动分流、Studio 门禁和独立回归的接入。命令行、设置页、离线与在线 RFC 识别共用相同约定。含用例名、旧计划与已确认验收项保持身份。候选提交、命令、门禁事件、工作树与共享锁均保留约束。合并检查单独绑定合并提交。
+- 验证期间发现，原本给所有门禁传额外参数会影响旧调用方，改成按异步任务隔离门禁来源，原接口保持不变。新增高级分组后补齐了路由样例和中英文分组检查。第一轮体量检查净增 415 行。把位置注册表的默认值统一生成，设置页直接读取注册表，设置跳转走查共用一个构造函数。原有 73 个位置及 229 个术语 ID 逐项不变，当前 74 个位置逐字段等于 Python 注册表。新增测试后体量暂为净减 80 行。
+- 在独立本地 Studio 页面中切换和刷新开关，项目脚本跟随使用 Windows 或 WSL2。三个样例实跑了旧计划、新门禁、关闭加速、普通门禁和合并检查。新旧门禁得到真实 G1 回执，临时工作树均清理。模拟 WSL 不可用时原生并行完成。Ubuntu 中原生并行固定开启，Windows 的关闭值无效。另加一个故意仅在 Linux 失败的用例，Windows 同名用例通过，整体仍失败。证据位于公共 Git 目录 `vibebaton-regression/default-20261219/`。继续核验相关模块。
+- 04:49 PST。Windows 相关 21 模块 277 例，276 通过，1 例创建符号链接因 WinError 1314 跳过，无重试。前端定向 11 文件 289 例通过，类型检查、构建、P16 位置走查脚本 5 例、位置注册表及经验索引校验通过。前端主包 gzip 783.79 kB，构建保留既有大包提示。基于 `22741370` 的代码量检查净减 68 行（生产 −264，测试 +196，按仓库脚本范围）。待用提交做 WSL 定向核验和主线交接。未重跑本项目全量。
+- 首次 WSL 定向核验发现测试模拟 Windows 时改了全局 `sys.platform`，标准库导入报 `msvcrt` 和 `enum_certificates` 错误。`107ddd2a` 将替换限定在被测模块，Windows 两模块 18 例通过。WSL2 复核 144 例，143 通过，1 个 Windows 环境变量专项跳过。两端跳过的用例均在另一端实际通过。已整理 TEST-012，索引生成、校验、检索和 `test_search_lessons` 9 例通过。
+- 旧版自举用独立的审核登记。新增断言复现了全量直接进入 WSL2、读取开关 0 次的问题。`ae415fb2` 让旧自举全量也先校验登记、排队，再按设备选择平台。显式诊断和指定模块保留原行为。小仓库 3 例实跑，关闭时全在 Windows 通过，开启时 WSL2 及 Windows 各跑 2 个模块，含 1 个补验，最终 3 例通过，临时工作树已移除。Windows 相关 4 模块 46 例通过，补充诊断和分组用例后两模块 19 例通过。最终 WSL2 13 模块 145 例，144 通过，仍只跳过上述 Windows 专项。各轮有重叠。体量检查最终净减 48 行（生产 −264，测试 +216）。
+- 05:00 PST。`9148fa65`、`107ddd2a`、`ae415fb2` 已从 `codex/default-wsl-regression` 快进合入本地 `main`，合入前后主工作区原有 20 项的状态和文件校验值一致。主工作区按本地现有源码通过类型检查并构建，旧前端备份在上述证据目录的 `main-dist-before/`。新包包含设置文案和接口，启动器确认无需重建。本机读到 Windows 默认开启、可关闭。没有修改个人偏好，没有重启旧工作树的 Studio，也没有推送。
+- 已自测，待用户验收。在新版 Studio 的「设置 → 偏好设置 → 高级」切换并刷新，下一次全量遵从设备设置。只对使用新版项目入口的调用生效。外部自行调用 `pytest` 或 `unittest discover` 仍由其自行控制。仓库预检 284 模块，WSL2 初排 280，Windows 初排 4，正式运行按需补验。本轮未启动项目全量，实际耗时留到下次里程碑审核。验证见 `windows-scope-21.log`、`linux-scope-3/`、`bootstrap-*.txt`、`studio-*.txt`、`web-final-scope.log`、`advanced-on.jpg` 和 `advanced-off.jpg`。回退可按 `ae415fb2`、`107ddd2a`、`9148fa65` 逆序撤销代码，重新构建前端。
+
+<a id="20261219-050817-agents-regression"></a>
+
+## 20261219-050817-agents-regression  AI 全量回归统一使用项目加速工具
+
+- 2026-12-19 05:08 PST。用户要求在项目协作入口明确全量加速规则。原文只禁止并行再开一轮，容易被理解为可以单独用其他命令跑全量。
+- `42b15ff4` 在 `AGENTS.md` 开头及验证段明确要求所有 AI 使用 `scripts/run_wsl_regression.py`，区分里程碑门禁与独立回归，禁止直接用测试框架或枚举模块绕过。用户开关、工具自动回退、已登记的旧计划及定向测试保持原行为。只改项目指引，外部进程仍可自行执行命令。
+- 核对 `prompts/l1_planner.md` 和门禁识别函数，已确认里程碑与旧全量命令获识别，独立回归不能用作门禁，两条定向示例均不排全量队列。在干净的 `42b15ff4` 运行 `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --check`，预检识别 284 个模块，初排 WSL2 280 个、Windows 4 个。没有运行全量。已自测，待用户验收。回退可撤销 `42b15ff4`。
+
+<a id="20261219-072813-regression-policy"></a>
+
+## 20261219-072813-regression-policy  全量回归入口与门禁回执
+
+- 2026-12-19 PST。用户要求在计划、执行、发现测试和签收四处落实统一入口，保留定向测试和 Windows 用户选择，不使用操作系统级限制。在 `codex/regression-policy` 独立工作树从 `b2a2b602` 开始，使用项目已有工具和隔离小仓库，按约定不运行本项目全量。
+- 复现时 `pytest tests`、`unittest discover -s tests` 和显式列完 284 个模块都未被登记为全量，模拟仅有成功文字、没有回归报告的结果也被判通过。修正后根据命令范围识别，登记时保留已确认的验收项。完整清单统一调度，定向命令仍留在本机。正式全量由宿主直接启动执行器，并在签收前核对本次门禁、提交、模块清单、平台与逐例证据。设备选择和预检回退均入报告。
+- 阶段验证。含 3 个模块的隔离 Git 仓库在加速开启和关闭时通过 Studio 封存候选检查，生成有效 G1。定向验证覆盖成功文字无回执、回执内容被修改、错误命令、任务节点尝试全量。复用历史计划夹具覆盖定向与全量识别，合并两个仅白名单有差异的样例，逐字段比较确认均可还原。继续验证兼容性。
+- 07:49 PST 完成。代码提交 `78ef4efa`。Studio 计划、任务验证、门禁和恢复路径共用命令分类与回执校验。保留已绑定验收项的原命令，宿主直接调统一执行器。Windows 主动关闭时走本机并行，启用但 WSL2 预检不可用时记录回退，Linux 走本机并行。未改用户设置。经验库 TEST-013 已生成索引并校验。
+- Windows 定向分批验证去重后 17 个模块、217 个用例通过。WSL2 定向 14 个模块、192 个用例，183 通过、9 个 Windows 专项跳过，相关模块已在 Windows 通过。`scripts/check_regression_discovery.py` 在 Windows、Linux 分别验证 21 个命令场景。相对 `b2a2b602` 体量检查通过。合并后的历史计划样例可逐字段还原原先两个版本。
+- 隔离小仓库实测新旧门禁、集成检查、显式枚举、pytest、unittest、Windows 开关和 Linux 本机执行。替换 `cases.json` 后恢复签收被拒绝。主项目只做清单预检与定向测试，未运行项目全量，未测全量加速比。证据在公共 Git 目录的 `vibebaton-regression/policy-20261219/`，含 `coverage.json`、`windows-*.log`、`linux-one/`、`studio-*.txt`。
+- 边界与回退。无法保留语义的全量组合命令会拒绝。未引入操作系统限制，外部自定义加载器或拆分定向执行仍可自行跑用例，不能凭输出替代正式全量回执。既有 Studio 进程未重启。后续从更新后的版本启动生效。如需回退本轮代码，在干净分支上反向应用 `78ef4efa`。已自测，待用户验收。
+
+<a id="20261219-075824-studio-startup"></a>
+
+## 20261219-075824-studio-startup  桌面启动本地版本校验
+
+- 2026-12-19 PST。按用户要求修复桌面启动误认旧服务，校验本地源码、构建资源、启动进程，以及全量回归开关和四层防护，在高级设置显示本次启动校验结果。由宿主在 `codex/studio-startup-checks` 独立工作树基于 `f9e38cc2` 修复，不操作现有运行，不自动拉取或切换分支。保留主区 20 项已有改动。
+- 复现。模拟新进程退出 1、同一端口返回其他服务的 HTTP 200，旧启动器仍返回 0。旧构建判断对同时间戳的源码替换、入口引用丢失均返回无需构建。专用端口 17832 的旧进程与桌面快捷方式使用的 7860 分开。
+- 先按输入与完整构建产物摘要判断是否需要重建，缺少记录、资源改动或缺损即触发构建，构建期间输入变化则拒绝签发记录。启动时将本机安装目录优先，并避开旧字节码。启动器与子进程独立核对源码和前端，健康响应须匹配本次实例、运行目录、版本与设备偏好，远程认证仍要求桌面登录。外部占用、旧实例响应或新进程退出均不发登录链接。
+- 高级设置展示启动时版本、内容标识、计划生成、执行调度、测试发现和回执签收的检查结果。与现有计划、调度、发现、回执逻辑复用，检查不跑全量、不占用排队锁或模型额度。手动直接启动的服务没有本次桌面校验记录时显示未验证。设备开关仍只决定后端选择。
+- 定向验证。Python 两组去重共 11 个模块、161 例通过，前端 60 例、类型检查、正式前端构建、位置注册表校验通过，Vite 保留原有大包提示。首次断连测试成功后，后台模型扫描的 CLI 占用临时目录导致清理失败。仅此测试关闭每日扫描后复跑，34 例通过且退出正常。隔离真机启动在关闭加速时通过并显示四层，重新开启后接口与持久化数据正确。正式快捷方式和桌面验证待主区集成后进行。相关回执在公共 Git 目录的 `vibebaton-regression/studio-launch-20261219/`。
+- 08:11 PST，代码 `ec83c10f` 合入本地 main。通过桌面原有 `VibeBaton Studio.lnk` 启动，父进程 109048、服务 29668、端口 7860。首次自动重建用了 3.80 秒，Edge 已连接。桌面登录后在高级设置核对 `ec83c10f`、运行标识 `cd5d5138008cad49`、开关开启、四层自检通过。返回的首页、脚本、样式文件与本地构建逐字节一致，未登录健康检查保持 401。收尾提交后再次启动的记录单独保存在同一证据目录 `desktop-warm.json`，以其中时间、版本和进程号为准。
+- 作用范围是桌面快捷方式当次启动的本机工作树，包含未提交源码，不拉取远端。启动检查不替代真实里程碑回归，未运行本项目全量，未处理其他端口服务或已有后台任务。主区 20 项既有改动校验值不变。回退可在干净分支反向应用 `ec83c10f` 后重建前端，原构建备份在 `main-dist-before/`。已自测，待用户验收。
+
+<a id="20261219-120000-p33-launch"></a>
+
+## 20261219-120000-p33-launch  立项 Phase 33：无人值守模式与速赢批删减
+
+- 2026-12-19 PST。用户批准立项，**暂不发车**。基线为本地 `main` 的 `80c9639e`（已含 Phase 32 与收口），回退标签为 `pre-rfc-p33-20261219`。Phase 32 的 RFC 归档到 `docs/RFC_STUDIO_WORKBENCH_P32.md`，`.baton/00_RFC.md` 启用 Phase 33 v1.0。三方会审决议原定的 Phase 33–36 顺延为 34–37，决议正文保留原编号，在文首加编号对照；`UPCOMING_PHASES_PLAN.md` 第 9 节改为 Phase 34。
+- 来源：2026-12-19 三轮双方会审（Fable 5.2 Medium、GPT-6.3 Astra Xhigh，分别经过独立评审和交叉审核），审的是每期代码量硬约束、「限制代码净增」开关、无人值守模式；之后按 GPT-6.3 Astra Max 的复核，用 33 次历史运行回测整期上限的推荐算法。草稿从 v0.1 改到 v0.5，经两轮双方复核，结论都是「小改后可立项」，已逐项改完。草稿历史在分支 `docs/rfc-unattended-draft`。
+- 用户拍板的要点：
+  - 新项目默认打开；不带标记的运行保持旧路径；关闭开关等于保持现状。
+  - 自动处理由引擎负责，Studio 助手不代点确认卡；修改里程碑计划默认停下；人工重试计入整期返工，但不触发确认；门禁归因到的测试路径可以自动扩进修改范围，合入前清单标出。
+  - 整期上限：首次运行不设停车线，只按项目大小分档提醒。之后用加权 P90（半衰期 3 次）推荐，满 12 次时各项分别去掉最大值和最小值，不超过中位数的 2 倍；提醒线约为 1.2B，停车线为 2B。
+  - 新增「新建项目」入口。
+  - 体量：选 A，用原样摘取的约 300 行样本替换 `p14_p17.json`；`--max-net-total 0`，`--max-net-production 200`，首屏包体积必须严格下降。
+  - 「限制代码净增」开关、「换更强模型前确认」放到后续期。
+- 校验：`check_rfc_readiness` 得分 100，无警告，识别出 5 条门禁命令，包括 `run_wsl_regression.py --milestone`。按 AGENTS.md 检索经验库，已把 ENG-001/004/005/006、TEST-002/005/006/009、RFC-001、UI-001/003 写进约束和验收。未改代码，未发车，未推送。
+
+<a id="20261219-125510-p33-canvas-model"></a>
+## 20261219-125510-p33-canvas-model  Studio 画布模型改派后卡片仍显示原默认值
+
+- 2026-12-19 UTC-08:00，用户要求改派后同步画布。实际运行 cfc096 在工作区中已保存五项 Opus，节点说明已更新，任务卡片仍显示 Codex。原因是手工选择仅供节点标记，卡片正文从其他来源取值。
+- 独立分支 codex/p33-canvas-model-label 基于 6c65379a。工作台把同一份手工指定传给图构建和提示。已有调用保留实际模型，尚未执行的任务、任务审核、里程碑审核及修复使用各自指定，清空后回落。没有改服务端、运行状态或门禁。另通过本次运行配置核对并登记七项已固定的 Astra High Fast，防止画布只读到执行角色默认档。
+- 修复前定向复现，修复后 5 个模块 182 项及类型检查通过。按原工作区七个本机前端改动独立构建，未修版与在线资源同名。修复版已构建，7860 返回新入口和一致的 JS 文件，入口原件在本机 .git/p33/evidence/canvas-before。用户已停止桌面操作，未确认用户窗口刷新后的实际呈现。仍待用户验收。若回退可恢复旧入口与原资源，源码用该独立提交回退。未改 Phase 33 签收候选。
+
+<a id="20261219-213110-studio-opencode-live"></a>
+## 20261219-213110-studio-opencode-live  OpenCode CLI 实时输出为空
+
+- 2026-12-19 UTC-08:00。用户在 Phase 33 的 M4-T04 看到空白。事件 1228 的原始日志持续增长，服务读完第一批 257,759 字节仍返回 0 个可读字符。OpenCode 使用嵌套的 part，原读者只识别其他工具和顶层通用文本。
+- 独立 Studio 分支基于 0dce70eb。live_output.render_line 增加公开正文、工具名和状态、后台等待数量、结构化错误名。可读视图不追加推理、工具输入输出和后台任务标题，保留原始视图和读取位置。没有改派发、计费或任务判定。
+- 新增解析及 HTTP 分块回归，修复前均复现。test_live_output 与 test_live_output_api 无重试共 67 项，65 通过、2 跳过、0 失败。真实 937,966 字节日志四段回放均保持相同读取位置，从 0 个可读字符变成 1,827 个，包含 59 条工具状态和 1 次后台等待。证据在 .git/p33/evidence 的 opencode-live-red.log、opencode-live-green.log 和 live-1228-replay.json。
+- 未重启提供 7860 的服务，独立自测完成，待合入、加载和用户验收。回退可单独撤销本提交。
+
+<a id="20261219-215855-regression-progress"></a>
+## 20261219-215855-regression-progress  并行回归进度按首轮结果递增
+
+- 2026-12-19 UTC-08:00。Studio 的 Windows 输出把派发序号当成完成进度。先派发的模块耗时长时，肉眼能看到 15/15 后面还有 14/15、2/15。
+- scripts/run_tests_parallel.py 在接收结果时按已给出首轮结果的模块数编号。各执行器独立计数，复查与单独复核运行保留原标识，不增加模块数。并发、调度、断言、失败处理、度量及回执不变。
+- tests/test_run_tests_parallel.py 固定让第二个任务先返回，旧版复现 2/2 后 1/2，修复后为 1/2 后 2/2。覆盖失败后复查不多算。并行执行器 27 项通过。三个模块并行实跑共 41 项通过，实际依次显示 1/3、2/3、3/3。见 .git/p33/evidence 下的 progress-repro.log、progress-green.log 和 progress-demo.log。
+- 尚未更新在途门禁的代码或更改历史记录。目标为采用新脚本的后续运行。回退可撤销本提交。待用户验收。
+
+<a id="20261219-222155-live-cli-transport"></a>
+## 20261219-222155-live-cli-transport  Studio 内置 CLI 过程事件与助手最终答复
+
+- 2026-12-19 UTC-08:00。M4 事件 1266 的 Fable 5.2 Medium 评审运行 410 秒。运行配置只取最终 JSON。M5 之前单独把运行配置改成流式输出，未改用户配置、权限、模型或用量口径。7860 的实时接口在调用 1282、1288 中分别观察到 Opus Medium 和 High 的可读正文与工具行，1322 也读到 Codex 输出。旧后端对调用 1284 已经收到的 27 次 OpenCode 工具调用显示 0 行。独立分支回放后续同次日志能显示 73 次。
+- 在 cli_runner.py 请求实时事件时按标准可执行文件及参数切换输出。兼容旧 JSON 模板、绝对路径和分隔符。未订阅过程事件的调用及自定义包装程序保持原参数。cli_output.py 识别 Gemini 分段消息、末次工具后的终态和总用量。live_output.py 展示公开文本与调用，过滤输入和工具返回。前端区分未收到输出和已收到事件但还没有可显示正文。助手原有 OpenCode、DSH 通道之外接入 Claude、Codex、Gemini 与 AGY，操作卡只接受最终答复。
+- 复现证据见 .git/p33/evidence/live-cli-before.log、assistant-live-before.log 和 studio-live-before.log。首版误显示畸形消息，且预览和最终答复不同时可能漏掉确认卡，均已修正并补测。11 个定向模块 327 项，325 通过、2 跳过，包含评审错误处理、用量、流式界面及操作卡。前端 40 项通过，类型检查通过。见 live-cli-final.log、studio-live-after.log、studio-live-ts.log、studio-live-sample-*.json 和 live-replay-*.json。
+- 回归覆盖注册表 9 个 CLI 的命令，含本机未安装的 Qwen、Aider 和 Copilot。未对所有模型发起真实付费请求。无实时输出协议的 HTTP 施工通道、旧运行及已删除的日志不追溯。新后端在 Phase 33 完成后加载。回退可独立撤销此提交。已自测，待用户验收。
+
+<a id="20261219-222400-p33-opencode-worker"></a>
+## 20261219-222400-p33-opencode-worker  OpenCode Go 执行命令预检与启动一致
+
+- 2026-12-19 UTC-08:00。M4-T04 事件 1218 触发模型已分配、执行授权校验不通过。此前运行分支改用等价实参继续。此次修复默认模板，便于下次直接发车。
+- 仅识别 OpenCode run 的唯一 --model 或 -m 参数，确认 {opencode_model} 同时携带模型与强度。保留速度校验、只读限制和评审权限边界，参数分隔符之后、包装命令、重复选择器和 plan 模式均不放行。
+- 旧代码对随项目提供的配置误报不可执行，见 .git/p33/evidence/opencode-worker-before.log。修复后的 test_repair_routing、test_allocation、test_live_cli_modes 和 test_repair_review_calls 共 230 项通过，见 opencode-worker-after.log。没有启动外部付费调用。独立提交可单独撤回，已自测，待用户验收。
+
+<a id="20261219-223642-p33-gate-live"></a>
+## 20261219-223642-p33-gate-live  Studio 对运行中的旧版门禁按完成顺序显示进度
+
+- 2026-12-19 UTC-08:00。用户要求立即生效。旧版种子在并行结果中输出分配位置。新执行器已由 8dd8443a 改为完成序号，给 7860 的门禁读取接口增加兼容处理。
+- gates.py 和 web_server.py 只在 Studio 的显示副本中按平台与总数给首轮模块结果计数。保留截断前的进度，跳过 recheck、solo 和普通输出。磁盘日志、结果回执、助手原始读取、并发和失败处理均不变。
+- tests/test_gate_live_log.py 先复现截断后读到错误编号。定向验证共 36 项通过。22:36 以独立构建替换 7860 界面服务，进程 89416 → 78152，运行进程 116136 持续运行，四层校验通过。接口重读事件 1332 的 Windows 输出为 1 至 15，1343 在进行中为 1 至 14，WSL2 尾部连续至 295。前端 SHA256 前缀 102c4a359fcfa716。见 .git/p33/evidence/retro-gates-after.log、studio-gate-deployed.json、ui-78152.json。
+- 只核验了实际服务返回值和前端渲染测试，未操作用户桌面。回退可撤销本提交，保留新执行器。已自测，待用户验收。
+
+<a id="20261219-232735-p33-claude-notices"></a>
+## 20261219-232735-p33-claude-notices  Claude 审核通知与最终判定分离
+
+- 2026-12-19 23:27 PST。Phase 33 的 M5 首审产生 340 条流式事件。任务通知中的 `summary` 与判定同名，解析器把整份日志交给评审校验。格式重交又因 H2 未关联问题而停下。
+- `src/vibebaton/cli_output.py` 只识别 Claude 的两种系统任务通知。保留最终结果、传输错误及计费校验，出现额外判定字段仍按混合来源处理。任务和里程碑模板写清关联要求，不影响任何必查项或驳回条件。
+- 新增用例在修改前复现。修改后 7 个模块 277 项中 276 通过、1 跳过。回放事件 1376 对应的原日志，最终判定 `MINOR_FIX` 和原文摘要一致，输入、输出、缓存计数逐一相同。证据见本机 `.git/p33/evidence/M5-1380/real-replay-product.json`、`notice-tests.log`。执行器已用同类修复补签 1387，仍然驳回，未抹去问题。
+- Studio 7860 已读到 Fable 5.2 Medium 的真实执行文本和工具状态。事件 1400 执行时，原始顺序 2、1、5、4、9，API 按 1 到 97 连续显示。证据见 `studio-Fable-live-1374.json`、`studio-gate-live-1400.json`。未接管用户窗口。
+- 已自测，待用户验收。集成前可将本独立分支的本条提交单独撤回，前一提交为 `e09ec36f`。
+
+<a id="20261219-234100-p33-final"></a>
+## 20261219-234100-p33-final  Phase 33 五项里程碑终审与 Studio 修复集成
+
+- 2026-12-19 23:41 PST。用户授权完成并合入本地 main，不推送。起点 `6c65379a`，运行 `run-20261219-103219-e4d274bfad524efbb7a1f4f5cecfc096`。M5 两次自动修复后由宿主一次交回 `fd301946`，修复旧项目开关显示、保存未来推荐值和标异常时的比较。Fable 5.2 Medium 通过，1424 正式签收 `eea53270`。
+- [终审报告与 33 条回放](docs/design/P33_FINAL_REVIEW_20261219.md) 包含 AC01–AC20、回执位置、变异范围及未能从旧数据复原的内容。签收轮全量 4,493 通过、7 跳过，前端 3,276 通过。未在主工作区重跑。未按四小时完成。M1 累计三轮自动修复，M3 共 18 次驳回，本次 M4/M5 已按累计规则执行。
+- `a77c0c5b` 在阶段签收后合入独立的画布、实时输出、门禁编号和通知解析提交。唯一冲突为 `messages.ts`，保留 Phase 33 新结构，补入中英两条接收事件提示。集成后 13 个定向模块共 251 项，249 通过、2 跳过，0 失败，前端 427 通过，类型、构建、位置表和经验索引通过。证据在 `.git/p33/evidence/final-eea53270/joined-*.log`。
+- 正式运行已完成，待主工作区快进和用户验收。合入前按工作区原件散列备份，保持现有未提交改动和未跟踪文件。回退参照报告及备份标签。统一修复窗口在本次合入后独立施工。
+
+<a id="20261220-033808-wsl-targets"></a>
+## 20261220-033808-wsl-targets  全项目定向验证共用 WSL2 加速策略
+
+- 2026-12-20 03:38 PST。用户明确要求将定向测试纳入加速开关，换会话或 AI 也能生效，替代此前定向固定本机的规则。独立 codex/wsl-targeted-default 从本地 main 7da84ec0 起步。原工作区和正在验收的统一修复窗口不动。
+- 根因是 run_tests_parallel.py 仅把全量导入分流器，regression_discovery.py 放行定向，重复请求也没有统一归属。此前 T03 的 183 例两边均通过，同文件 Windows 1782.243 秒、WSL2 38.024 秒，T08 原候选 390cad1f 按用户要求暂停 Windows 后，完整 7 模块走 WSL2，正式事件 95 用时 16.061 秒、82 通过。证据在公共 Git 目录 recovery/evidence 下。
+- 立项范围和验收见 docs/design/WSL_TARGETED_DEFAULT_20261220.md。承诺保留筛选、未提交代码、平台补验、人工关闭、全量入口和门禁凭据。预置现有 Web 依赖，未新增依赖。本机 Windows 和 WSL2 默认解释器都没有 pytest，WSL2 无 Node。待自举与独立验收，回退至集成前提交。
+
+<a id="20261220-050000-studio-delivery-authorization"></a>
+## 20261220-050000-studio-delivery-authorization  用户确认合并范围与仅此一次的代码量预算
+
+- 2026-12-20 04:54 PST 明确授权所有验收完成后，把统一修复窗口、全项目 WSL2 加速和审核误判修复一并合入本地 main，更新 7860 的 Studio，保留全部未提交内容，不推送。首次单独合入因自动审批要求明确授权而未执行。预演记录显示 20 个本地文件，提交前再备份、校验，并验证重叠文件可逆。
+- 加速运行 `run-20261220-034122-04dce18de7cc431fb2f9f9b24e93b57a` 的 6 项均已通过，第一次正式验收的 5 项门禁通过。独立审核发现备份目录误拒和重复校验、体量超额。第一次返工在独立副本修复过滤后按权限停在预算问题上，未接收为通过，保留原始现场。按用户 04:58 PST 决定，将本次共用上限 1,000 行写入 `docs/design/WSL_TARGETED_DEFAULT_20261220.md`，原始运行的立项副本保持不变。未改预算脚本、默认值或后续项目规则。
+- 审核重试修复 `726c5adb` 在独立分支保留，复现记录在 Git 公共目录 `wsl-targets/evidence/owner/api-retry-red.log`。只允许已识别的 Claude 传输、同会话、完整结构、唯一最终成功结果消除重试通知。其他错误继续阻断。真实 144 条记录在本地离线核对，正文与计量相同，WSL2 三模块 33 项通过。参见 `cli-retry-replay.json` 与 `api-retry-verified.log`，尚未部署。
+- 本次修订在独立集成分支上，主工作区基线 `7da84ec0`。下一步保留已通过的六项，按接管路径修复、交还、复审，再做合并验收。
+<a id="20261219-111241-studio-recovery-plan"></a>
+## 20261219-111241-studio-recovery-plan  Studio 统一修复窗口独立提案
+
+- 2026-12-19 PST。用户要求将一键排障作为独立方案并评估排期。已写入 [Studio 统一修复窗口](docs/design/STUDIO_UNIFIED_RECOVERY_PROPOSAL_20261219.md)，建议 Phase 33 合入后、Phase 34 开工前独立交付。
+- 依据为 050aff 的无失败子任务情形、cfc096 的材料容量和接管记录。核对前后端扩权校验、交还归属和 Phase 34 M1–M5 依赖，检查 6 个相对链接。仅文档，未改正式排期、运行配置或程序，未运行测试。
+- 状态为独立草案待评审。分支 codex/studio-recovery-proposal，基线 6c65379a。采纳后在 Phase 33 合入版本复核现场及预算，再决定是否立项。未采纳可保留本分支归档。
+
+<a id="20261219-111354-studio-recovery-order"></a>
+## 20261219-111354-studio-recovery-order  确认统一修复窗口的交付顺序
+
+- 2026-12-19 PST。用户确认初稿 3530e09 的首选排期。已更新独立方案和后续计划第 9 节之前的交接事项，取消延至 Phase 34 M4 的备选。
+- 待 Phase 33 签收并合入 main 后，从该版本独立立项、实施和验收，完成后再开启 Phase 34。当前为排期确认，尚未开始实现。检查计划链接和两处顺序一致性，不涉及当前运行及正式期次编号。
+
+<a id="20261219-111920-studio-ux"></a>
+## 20261219-111920-studio-ux  Studio 易用性问题与改进时点
+
+- 2026-12-19 PST。用户要求在 Phase 33 期间记录类似多失败入口的设计问题。按 6c65379a 和本次运行核实[首批七项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)。每项给出现场、方案、插入点、验收与回退。
+- 已对照界面、服务端和已有测试，检查 27 个相对链接及七项必备内容。静态核对，尚未做各项交互复现或产品改动。候选建议待评审，原施工范围和排期不变。基于 8474777 的独立文档分支。
+
+<a id="20261219-112050-studio-recovery-count"></a>
+## 20261219-112050-studio-recovery-count  人工交还后的累计派修次数
+
+- 2026-12-19 PST。已从 cfc096 的真实交还事件核实周期重置现象，给[第八项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)补充跨周期计数、验收、回退。宿主专用派发保护已通过真实事件回放、重复记录、第 0 轮和跨里程碑测试，尚未作为正式产品功能发布。检查全部相对链接，基于 95ecae7。
+
+<a id="20261219-112905-studio-ux-acceptance"></a>
+## 20261219-112905-studio-ux-acceptance  首批七项易用性问题的交付和回退检查
+
+- 2026-12-19 PST。按用户要求给[首批七项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)补齐执行顺序、具体界面、定向测试入口、可量化放行标准与回退顺序。第八项独立保留。
+- 核对 7 行映射、全部所列测试文件名与链接。尚未实施代码，未执行拟定的功能验收。草案待评审，基于 e760846。
+
+<a id="20261219-113354-studio-pause"></a>
+## 20261219-113354-studio-pause  Studio 暂停派发期间的审核可见性
+
+- 2026-12-19 PST。根据用户反馈，核对运行 cfc096 事件 244–248、本机子进程和暂停横幅，补充[第九项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)及其插入位置、验收和回退方法。
+- 已检查 30 个相对链接和九项必备内容。此处仅核对运行和现有源码，未改变界面或派发逻辑。方案待评审，基于 a367f54。
+
+<a id="20261220-000013-recovery-launch"></a>
+## 20261220-000013-recovery-launch  Phase 33 合入后单独交付统一修复窗口
+
+- 2026-12-20 00:00 PST。已核对 main 7da84ec0、独立 codex/studio-recovery 745b8ee6 和用户确认的交付顺序。Phase 33 终审及 7860 已完成。Studio 在服务端回读过 Fable 的实际预览，门禁 Windows 1–15、WSL 1–295 保持连续，原日志未改。未操作用户桌面。
+- 回放依据为 050aff 六项已过后候选现场被测试库污染，另有测试失败。cfc096 的材料超限和多周期返工需产品级约束。此次合并计划中的三步到一次独立里程碑验收，先并行实现再联调。旧 RFC 已归档。保留原诊断、受权重试、交还、人工审批及签收。Phase 34 不启动。
+- 已构建基线。公共 Git 目录 recovery/evidence/baseline.json 记录生产 160332、测试 202967、同步主包 gzip9 684689 字节，依赖锁一致。门禁与回放按 RFC AC01–AC10，待自举、验收、签收。回退基线 7da84ec0，未推送。
+
+<a id="20261220-041635-recovery-evidence"></a>
+## 20261220-041635-recovery-evidence  统一修复窗口的五道门禁与宿主实测
+
+2026-12-20 04:16（UTC−8）。统一修复窗口在 `codex/studio-recovery` 自举，运行 `run-20261220-000423-106f14255759452d82a6444e939c4630`，基线 `745b8ee6`。用户确认停止耗时 Windows 定向，优先 WSL2，随后要求设置覆盖定向与全量。
+
+- 8 项实现任务均通过。T08 已完成代码的 `390cad1f` 封存后暂停，7 模块在同一份代码上用 WSL2 验证，82 例全过，用时 16.061 秒。宿主仅给本次私有执行器加入校验候选、分支、锁和授权后接续的适配，没有把一次性逻辑交付到产品。`.git/recovery/evidence/T08-handoff` 存放原始日志与候选。T03 同内容 6 模块 183 例，Windows 1782.243 秒，WSL2 含准备和清理 38.024 秒，约 46.9 倍。不能外推为整期加速。
+- 第一次修复仅适配 `tests/test_guided_api.py` 对新双语字典格式的源码断言。第二次统一 CSS 字体变量和零用例匹配里的字符转义。两次均由 OpenCode Go DeepSeek V4.1 Flash Max 执行。03:39:33 本机设置文件记录为关闭，来源未查实。此前已启动的检查不随偏好改变。按用户指示仅打开 Python 加速，封存并退出复验中未完成的 Windows 进程树，在原候选恢复。未把中断记录计作通过。
+- 正式门禁候选 `dc215a8e` 的事件 139–143 全过。Python 303 模块，WSL2 299 模块，Windows 专项及补验 15 模块。共 4524 例，4517 通过，7 跳过，门禁 372.65 秒。`.git/vibebaton-regression/wsl-runs/dc215a8ec959-96997623dd2a40b29c1f28fffd282c92/report.json` 的 SHA256 为 `176c7a5fb7255aa051c5a87e2bfe55d2d5a602f04d64427af8b77b5ac3fac120`。前端 203 文件 3323 例全过，类型、构建、位置注册表通过。Windows 冲突解析用例还验证目录联接，该模块耗时 273.3 秒。保留该平台验证。
+- 宿主用空浏览器资料、临时仓、真实 Studio 接口和打包页面发现英文界面关键说明仍是中文，诊断恰好在两次读取之间完成时 GET 还会返回 400。Opus 5.5 High 分别核对必要性，见 `.git/recovery/evidence/AC01-dynamic-language-opus55-high.json`、`AC04-read-race-opus55-high.json`。独立提交 `46bd4619` 只对系统说明本地化，保留原始证据。按已有样式共用设置字典，4685 个导出叶值（含 420 函数取样）及顺序均相同。恢复方案和诊断结果改用同一个事件列表，不改提交时的权限复核。
+- 宿主补丁单独验证。WSL2 反例原报 400，修复后返回等待，旧计划依然被拒。4 模块 64 例通过。界面相关 101 例、类型和构建通过。最新中英文实际走查均只受理一次，1 次诊断、1 次重试、1 次模拟派发，GET 未再返回 400。模型和启动进程用替身，真实运行事件到达前只显示等待。记录在 `.git/recovery/evidence/final-195eb1f3` 下的 `race-before.log`、`race-after.log`、`zh-1797768816056` 和 `en-1797768845631`。净行数 −22。独立提交不冒用正式门禁签收。
+- 目前在隔离分支 `codex/recovery-locale`，尚未合入主分支。下一步按独立审核结论处置。两次自动返工用完，后续仅由宿主按 Opus 确认的阻塞项接管。原始运行和主工作区修改均保留。现场回退可切回 `dc215a8e`，部署前版本 `7da84ec0`。
+
+<a id="20261220-045200-recovery-signoff"></a>
+## 20261220-045200-recovery-signoff  统一修复窗口独立审核与正式签收
+
+- 2026-12-20 04:52 PST。按 Phase 33 后独立交付的授权，运行 `run-20261220-000423-106f14255759452d82a6444e939c4630` 获正式终审事件 192，工作分支 `codex/studio-recovery` 签收 `cd693d89c7f5f713f7004ca11c42a5b5f082b5be`。未启动 Phase 34，未推送。原运行及 8/8 项首次交付均保留。此前记录 `20261220-041635-recovery-evidence` 由宿主补回，未改变正式签收的源文件。
+- 两轮普通返工后引擎停止派修。Fable 提出的 B001 / B002 经 Opus 5.5 High 核实，宿主接管修复。`7db5a715` 对齐复现副本的共享目录与复制文件，结束后清理，复现必须有失败回执。英文界面发出的诊断使用英文，保留原始证据。接管首次交还因两份日志不归任务所有被拒，改为交还 10 个归属明确的文件。事件 157 交还 `73b46444`，重跑任务为零。WSL2 定向 4 模块 64 例和前端 102 例通过。中、英文实测均一次请求、一次诊断、一次重试、一次模拟派发，核对诊断提示的用语。脱离用户环境的浏览器与 HTTP 为真实执行，诊断和派发使用测试替身。
+- AC01–AC08 覆盖入口、回执、授权、重复受理、已通过任务保留、复现和交还、050aff 同型隔离重放、跨周期返工上限。AC09 用产品代码重放 cfc096 的 2,285,891 个字符和本次 3,912,942 个字符，分别 252 和 318 片。逐字节还原一致，缺片、篡改和没有读取凭证均阻断。AC10 净减 20 行（生产 −95，测试 +75），同步 JS gzip9 从 684,689 到 682,345 字节。程序可记录的 12 次模型调用计价合计 50.190912 美元，另 2 次无计价。此数不含独立外部复核，不代表订阅实扣。
+- 事件 172–176 五道门禁均通过。全量 WSL2 299 模块、Windows 必需与补测 15 模块，去重 303 模块 4,525 例（4,518 通过、7 跳过、0 失败），339.95 秒。前端 203 文件 3,326 例通过，类型、构建和位置注册表通过。回执 SHA256 `1397a4629219e0fc32aa0607df9c869e2a737bfe3a4a4429b3c45cf63dee53b0`。事件 179 的审核因已恢复的 CLI 重试信号未被接收，仅按原候选再审，未重跑门禁。Fable 5.2 Medium 事件 186 正常结束，187–189 独立审核通过。后续另行修复重试信号判定。
+- 证据在公共 Git 目录 `recovery/evidence/final-195eb1f3/` 的 `receipt-final.json`、`approval.json`、`measurement.json`、`ac09-production-replay.json`、`en-1797769858830` 和 `zh-1797769840637`。现场回退见本次 RFC，保留已受理操作与工作区。合入前基线 `7da84ec0`。已自测，待用户验收。
+
+<a id="20261220-052200-studio-wsl-signoff"></a>
+## 20261220-052200-studio-wsl-signoff  统一修复窗口、Python 加速与审核重试判定联合签收
+
+- 2026-12-20 05:22 PST。按用户授权合入本地 main 并更新 7860，保留主工作区全部 20 份改动。自动审批曾拒绝仅合入统一修复窗口，随后用户明确同意三项一起交付。原始指纹保留在公共 Git 目录的 `recovery/main-origin.json`。不推送，不启动 Phase 34。
+- 加速自举 `run-20261220-034122-04dce18de7cc431fb2f9f9b24e93b57a` 的 6 项任务完成。第一次审核指出主工作区旧种子备份误入快照，以及预算与校验重复。一次派修后预算阻塞，宿主经 Opus 5.5 High 核实后接管，保留已完成工作。仅过滤根目录约定的旧种子备份，增加反例。逐次执行的核验共用 `regression_proof.checked_attempts`。事件 154 交还 `d75de2b9`，没有重跑已通过的任务。原始交接材料未改，独立复核另附用户批准的预算修订和校验值，见 `c8662e94`。
+- 事件 169–173 五道门禁通过。正式 WSL2 297 模块，Windows 必须项及补测 15 模块，去重后 301 模块 4,529 例（4,522 通过、7 跳过、0 失败），329.15 秒。报告 SHA256 `68d23d9fdb3f2c7d688d2d60531a6f850d1e45f510e43ea5009bb20a24ac0ff8`。前端 3,285 例通过，类型、构建与位置注册表通过。Fable 5.2 Medium 事件 176–179 独立审核通过，事件 182 正式签收 `360b8d9b`。有记录的 12 次调用计价 24.562928 美元，另有 3 次无计价，未计外部复核，非订阅实扣金额。
+- 统一修复窗口签收 `cd693d89`，详见 [本次验收](#20261220-045200-recovery-signoff)。`6d40e269` 处理明确识别的 Claude 命令流。只有符合格式的重试通知和同会话唯一的成功终态同时存在时才可继续解析结果，真实错误仍然阻断。原始 144 条事件回放的答复和用量一致，WSL2 定向 33 例通过。保留历史失败记录。
+- 联合提交 `d614859d` 的 Git 文件树 `6bd6c4f98ede7ac722211210ae0d64ddafeafafe` 与隔离预验 `675e1f2c` 完全一致。合并设置文案和门禁显示时，以核验状态决定通过与失败，增加退出码 0 但回执失败的反例。中英文 4,685 项输出一致，覆盖 420 个函数。前端定向 8 文件 340 例、类型、构建与位置注册表通过。隔离浏览器中英文开关、关闭后重载、恢复开启和统一修复窗口操作通过。诊断和派发采用测试替身。
+- 以 `7da84ec0` 为基线运行 `python scripts/size_budget.py --base 7da84ec0 --max-net-total 1000`。生产 +302 行，测试 +693 行，合计 +995 行。无新增超长生产文件。同步 JS gzip9 从 684,689 降为 682,639 字节。保留所有测试、原体量工具和项目默认净增上限 0。原 Phase 33 RFC 逐字节归档，识别复制文件的 `git diff --check --find-copies-harder` 通过。
+- 隔离模拟 Studio 原命令，T03 的 183 例、T08 原 82 例逐项一致，T08 另有一项诊断快照回归通过。两组均全走 WSL2，含准备清理约 37.4 和 20.8 秒。篡改开关、模块、候选、票据均被拒绝。实际验证未提交文件、并发复用失败、输入变化、预检失败和用户关闭。单个 unittest 的通过、失败和补测均按选择执行。两端均未安装 pytest，已测分流与缺失回退，未实跑 pytest CLI。两次正式全量分别归属各自签收节点，联合版只跑定向。
+- 证据在公共 Git 目录 `wsl-targets/evidence/integration/` 下的 `receipt-final.json`、`approval.json`、`cases-compared.json`、`measurement.json`、`locale-parity.json`、`zh-1797772273391`、`en-1797772298661` 和 `owner/`（位于 integration 同级）。已自测，待用户验收。合入前核对 20 份指纹并反向还原两处重叠，保留 `preflight-<提交>-*/` 备份与运行回执。部署和实测另存本地证据。若需回退，先等已受理工作结束，保留配置、回执与未提交文件，再切回 `7da84ec0`。
+
+<a id="20261220-093000-pre-p34-security-glossary"></a>
+## 20261220-093000-pre-p34-security-glossary  前置修补期：SAFE-002 恢复写入桌面限制、UI-003 晨报游标工作区核验与术语库按需读取
+
+- 2026-12-20 09:30 PST。基线 `62e280e9`，分支 `feat/pre-p34-security-glossary`，隔离工作树 `D:\Projects\VibeBaton-wt-pre-p34`。Phase 34a 开工前的独立前置交付；原统一修复窗口 RFC 已归档至 `docs/RFC_STUDIO_UNIFIED_RECOVERY.md` 并登记 `docs/RFC_HISTORY.md`。
+- 自举运行 `run-20261220-083103-165fa5458dc3474a8c7580ec33278942` 首次通过 5/7 任务（`91935cd2` M1-T1、`35412d60` M1-T2、`64dce7c7` M1-T3、`bde9ddf2` M1-T6、`8c0877ca` M1-T5）。因 `M1-T4` 重试触发引擎边界 bug（`cycle 244` 打开时 `repair_state.pending = None`，拒绝 `repair_paths_digest` 审批），由宿主接管完成 `M1-T4`（命令面板异步术语检索）、4 处测试适配及重复夹具去重（`searchGlossaryBilingual`、`OfflineGuide.css` 与 `web/src/testSupport/reactDom.ts` 的 `stubTestDom`），提交 `864c468c`。
+- **改动摘要**：
+  - `SAFE-002`：`web_server.py` 将 `_run_recovery` 拆分为 `_get_run_recovery` / `_post_run_recovery`，仅 POST 加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`（远端返回 `403 LOCAL_DESKTOP_ONLY` 且先丢弃请求体，GET 保持只读）。
+  - `UI-003`：`_post_briefing_seen` 在 `config_lock` 内校验可选 `expected_workspace`（不匹配返回 `409 WORKSPACE_CHANGED`，非法类型返回 `400`，缺省兼容）；`client.ts` 的 `markBriefingSeen` 与 `recordBriefingLeave` 携带工作区身份（**行为变化**：启动极短窗口内 `currentWorkspace` 未知时，离开上报会静默跳过而非盲发空对象）。
+  - 术语正文按需读取：`web/glossaryIndexPlugin.ts` 提供轻量同步索引，六个分类文件经动态 `import()` 拆为 6 个按需 chunk（共 229 条正文），`SYNC_JS_GZIP9` 由 `682,639` 降至 **`565,201` 字节**（净降 `117,438` 字节，`≤ 590,000`）。
+- **验证与审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 62e280e9 --max-net-total 300` 通过：生产 `160,634 → 160,759`（`+125`），测试 `203,660 → 203,818`（`+158`），合计 **`+283`**；`web_server.py` 净增约 8 行，无新增超 1,500 行生产文件。
+  - 前端：`typecheck` 零错误，`vitest run` `203/203` 文件、`3,343/3,343` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/pre-p34-security-glossary`（提交 `864c468c`）通过，304 模块（WSL2 300 + Windows 15），4,544 例（4,537 通过，7 跳过，0 失败），257.945s；报告 `.git/vibebaton-regression/wsl-runs/864c468c0ba5-296b5f18895b/report.json`，SHA256 `54c871b3ba980f8b38a0e1d6082c45e19474a6e6f20442ee59801a17c9bc13cd`。
+  - 独立只读审查：Claude Fable 5.2（Medium）结论 **`PASS_WITH_NOTES`**，AC01–AC05 全部通过，无阻塞问题，确认 `+283` 无冗余、`stubTestDom` 未削弱断言。非阻塞建议（409 后刷新工作区身份、远端恢复按钮提示等）留待 Phase 34a/34c 顺带收口。
+
+<a id="20261220-114200-phase34a-notify-inbox"></a>
+## 20261220-114200-phase34a-notify-inbox  Phase 34a：通知、定位与收件箱晨报合一
+
+- 2026-12-20 11:42 PST。基线 `4aaf3f5f`，分支 `feat/phase34a-notify-inbox`，隔离工作树 `D:\Projects\VibeBaton-wt-p34a`。原前置修补 RFC 已归档至 `docs/RFC_PRE_P34_SECURITY_GLOSSARY.md` 并登记 `docs/RFC_HISTORY.md`。
+- **施工路径**：
+  - 自举运行 `run-20261220-093324-020a254c7c674fb19fc3e7880795b7ca` 一次通过 `M1-T1`（`c8181e98`）、`M1-T3`（`8d5c0616`）、`M1-T4`（`03eab71c`）；`M1-T2` 完成后因 worker 内重复跑 Windows 重型测试超时，经宿主润色并 WSL2 复验 12 模块 377/377（润色后 3 模块 60/60）后经官方交还 `store.return_handoff_run`（`c356c399`）并验证通过。
+  - `M1-T6`（`56aefd79`）代码与门禁已通过，但在微观审校分片时命中引擎 Windows 缺陷：`review_parts.py` 用 `tempfile.mkdtemp` 创建 `review-*` 目录，Windows ACL 仅授 `SYSTEM`/`Administrators`/`OWNER RIGHTS`，导致 `codex_sub` 的 `--sandbox read-only` 无法读取 `manifest.json`（已记待后续引擎独立修复）。随后宿主在隔离分支接管完成 `M1-T5`（`1b2ab849`）、`M2-T1`（`50ab59fc`）、`M2-T2/T3`（`fde2f03e`）、`M2-T4`（`d1301b4b`，删除 `OvernightBriefingDialog.{tsx,css,test.ts}`，净减 1,282 行）、`M2-T5`（`400e6afa`）、类型修复（`0a7c9c66`）及审查阻塞修复（`2b997c47`）。
+- **改动摘要与行为变化**：
+  - 失败通知即时落库（`human_attention_required`），外部投递后置至 `_after_run_failed` 诊断 / `auto_apply` 之后（抽出 `attention_delivery.py`，`engine.py` 仅净增 `+7` 行）；`deep_link` 仅用于外发载荷不写入事件快照以保持 `test_unattended_baseline.py` 兼容；**行为变化**：`attention_delivery.py` 在诊断失败或无诊断时保留原始 `event.action_hint`，有诊断时拼接建议。
+  - 零依赖安静时段：`notifier.py` 新增 `resolve_timezone`（优先 `ZoneInfo`，`UTC`/`GMT`/固定偏移，Windows 无 `tzdata` 时经 `winreg` 读取系统 `TZI`），`PUT /api/notifications/settings`（`_LOCAL_DESKTOP_ONLY_HANDLERS` + `config_lock` 内 `expected_workspace` 核验）拒绝非法时区返回 `400`；`attentionAlerts.ts` 同口径只静默 `ready_for_final_gate` / `long_cooldown`，无补发定时器。
+  - `#03` 手机签收展示真实项目、运行、`base_ref` 与候选短 SHA，携带 `reviewed_merge_sha`，`409` 刷新不重试，目标不明禁用批准；`#05` `hashRoute.ts` 不再写入本机路径，四个入口统一走 `DecisionLocator`（`App.tsx` 直接缓存 `/api/inbox-briefing` 的 `workspace_key`），过期零替代按钮；`#09` 暂停态展示 `in_flight_review`。
+  - 新增只读 `GET /api/inbox-briefing`（注册在 `/api/inbox` 与 `/api/briefing` 前，`web_server.py` 仅净增 `+28` 行），消除 `App.tsx` 5 秒双轮询，`BriefingRunBlock.tsx` 迁入 `BatonApiClient`（签收页 `<ApprovalActivity>` 已透传 `client`）；`OvernightBriefingDialog` 三件套并入 `DecisionInbox`「离开期间」分区并删净。
+- **验证与独立审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 4aaf3f5f --max-net-total 1000` 通过：生产 `160,759 → 161,360`（`+601`），测试 `203,818 → 203,669`（`-149`），合计 **`+452`**（低于 `+500` 目标与 `+1,000` 上限）；`engine.py` `+7`、`web_server.py` `+28`，无新增超 1,500 行生产文件。
+  - 前端：`typecheck` 零错误，`vitest` `205/205` 文件、`3,378/3,378` 用例通过（203 文件 + 修复 1 行后 `App.test.ts` 与 `AssistantRoot.test.ts` 61/61），`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过，`SYNC_JS_GZIP9=568,749` 字节（`≤ 595,000`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/phase34a-notify-inbox`（提交 `2b997c47`）通过，307 模块（WSL2 303 + Windows 15），4,554 例（4,547 通过，7 跳过，0 失败），345.731s；报告 `.git/vibebaton-regression/wsl-runs/2b997c47050b-81cfed19bf83/report.json`，SHA256 `98cacd1d43c787b66f7f6c91e9487fe2745f3f7164285832d0a5ec9766c3b9ca`。Windows 原生 CPython 另已实测 11 条 `quiet_hours_cases.json` 夹具全过。
+  - Claude Fable 5.2（Medium）首轮审查提出 4 项阻塞（签收页缺 `client`、`workspace_key` 依赖未刷新的 store、旧弹窗断言迁移不全、Windows 缺 `tzdata` 致 `ZoneInfo` 失效），全部修复后复审结论 **`PASS_WITH_NOTES`**（无阻塞）。非阻塞备注（`App.test.ts` 补 `snapkey` 路由断言、`BriefingRunBlock.test.ts` 精确断言、`_WinRegistryTz` 秋季回拨 1 小时边界、前端 `UTC+08:00` 解析、以及 `review_parts.py` Windows ACL 修复）留待后续收口。
+
+<a id="20261220-121500-phase34b-run-queries-chat"></a>
+## 20261220-121500-phase34b-run-queries-chat  Phase 34b：共享只读查询层、运行级深读与运行级对话
+
+- 2026-12-20 12:15 PST。基线 `6ad89fd8`，分支 `feat/phase34b-run-queries-chat`，隔离工作树 `D:\Projects\VibeBaton-wt-p34b`。原 Phase 34a RFC 已归档至 `docs/RFC_STUDIO_WORKBENCH_P34A.md` 并登记 `docs/RFC_HISTORY.md`。
+- **改动摘要与行为变化**：
+  - **M1（`98b8e533`）**：抽取共享严格只读模块 `src/vibebaton/run_queries.py`（428 行，`ReadOnlyRunStore` 不回收执行锁、不推进游标），将 `assistant_tools_run.py` 瘦身至 **1,750 行**（净减 74 行）、`web_server.py` 减至 **8,029 行**（净减 14 行，`_HandoffReadStore` 改继承 `ReadOnlyRunStore` 且复用 `read_rfc_snapshot`）；扩展 `get_inbox_and_briefing` 增加四态分诊（`waiting_decision` / `waiting_recovery` / `ready_for_signoff` / `auto_waiting`、`needs_human`、同运行全部待决策、`blocked`、`diagnosis_matches_round`，且将锁已死的 `RUNNING`/`PLANNING` 归入 `waiting_recovery`）；新增只读 `get_run_facts`（汇总 `evidence.derive_evidence`、配额冷却、`handoff.inspect_handoff`、`diagnosis.node_models` 与剥离 `plan_id` 的只读 `recovery_preview`）。实测修复 `_collect_evidence` 读取 `table.get("criteria", [])` 与真实字段的缺陷。
+  - **M2（`0b63b546` + `560a1818` + `11317c44`）**：拔除 `App.tsx` 的 `MutationObserver` + CSS 选择器 DOM 爬虫，改为 `GuidedWorkbench.tsx` 受控回调 `onSelectedTaskChange(runId, taskId)`（修复 Fable 审查阻断项 **B1**：经 `#/lab` 往返同一运行保留选中任务，且按 `selectedTask.runId === selectedRun.runId` 防错配）；顺带收口 Phase 34a 备注在 `App.test.ts` 补 `snapkey` 进入哈希路由的断言。`assistant.py` 保持 **1,485 行**（`< 1,500`），会话作用域收口至 `(repo_root, workspace_generation, run_id)`（同运行切任务、跨 `tool_tier` 连续，非工具档剥离 `tool_calls`/`role="tool"`，两档均标注 `current_view.task_id`）；聊天日志写入可选 `run_id`（仅取校验过的 `selected`，兼容无 `run_id` 旧日志与导出）；新增 3 套中英文对称、英文纯 ASCII 的只读配方（仅在 `!temporary && run` 时展示，点击预填不自动发送）；仅对非默认内置预设追加「先给结论」（不动默认提示词及自定义文本契约）。同步更新 `tests/assistant_fixtures.py` 与 `tests/test_assistant_directory.py` 的预取 `current_view` 夹具断言。
+- **验证与独立审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 6ad89fd8 --max-net-total 1000` 通过：生产 `161,360 → 161,746`（`+386`），测试 `203,669 → 204,158`（`+489`），合计 **`+875`**（`≤ +1,000`）；`engine.py` `+0`，`web_server.py` `-14`，`assistant_tools_run.py` `-74`，`assistant.py` `1,485 < 1,500`，无新增超 1,500 行生产文件。
+  - 前端：`typecheck` 零错误，`vitest run` `205/205` 文件、`3,380/3,380` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过，`SYNC_JS_GZIP9=568,876` 字节（`≤ 595,000`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/phase34b-run-queries-chat`（提交 `11317c44`）通过，309 模块（WSL2 305 + Windows 15），4,560 例（4,553 通过，7 跳过，0 失败），285.745s；报告 `.git/vibebaton-regression/wsl-runs/11317c440d4b-9f81ea89e38c/report.json`，SHA256 `320b522f70746b697a08b5c65aa6d190550a6b427b56ea5c82ce3bd756d356a6`。
+  - Claude Fable 5.2（Medium）首轮审查提出 1 项阻断（B1：Lab 往返清空选中任务与缺运行 ID 对齐保护），全部修复并顺带收口 N1/N4/N5/N6/N7 后复审结论 **`PASS_WITH_NOTES`**（无阻塞）。
+
+<a id="20261220-124200-phase34c-controlled-cards"></a>
+## 20261220-124200-phase34c-controlled-cards  Phase 34c：受控决策卡、受控恢复卡与桌面安全收口
+
+- 2026-12-20 12:42 PST。基线 `2327a242`，分支 `feat/phase34c-controlled-cards`，隔离工作树 `D:\Projects\VibeBaton-wt-p34c`。原 Phase 34b RFC 已归档至 `docs/RFC_STUDIO_WORKBENCH_P34B.md` 并登记 `docs/RFC_HISTORY.md`。
+- **改动摘要与行为变化**：
+  - **M1（`65270137`）**：在 `web_server.py` 提取假设 `server._launch_lock` + `server.config_lock` 已持有的无 handler 锁内助手 `_return_handoff_for_server`、`_retry_failed_for_server` 与 `_resolve_decision_locked`（严拒 `READY_FOR_FINAL_GATE` / `/finalize`）；在 `web_recovery.py` 提取 `_execute_server` 与 `execute_recovery_locked`（零重入锁）；移除 `assistant_actions.{confirm_card,refresh_card,dismiss_card}` 及 `web_assistant.post_card_{confirm,refresh,dismiss}` 全部 6 处 `local_desktop: bool = True` 默认值，强制调用方显式传参。
+  - **M2（`55012ccc` + `2291e3ea` + `3be981f0` + `b7ce2204`）**：在 `assistant_actions_run.py` 注册 `resolve_decision`（`local_desktop_only=True`，`lock_mode="all"`，严拒 `READY_FOR_FINAL_GATE` 与 `/finalize` 批准/回退）与 `execute_recovery`（`local_desktop_only=True`，严格复用 `web_recovery` `{plan_id, expected_workspace}` 语义，不接受 `failure_round` 或换模型字段）；在工具描述中明确区分 `resume_run`（简单暂停续跑）与 `execute_recovery`（执行核验后的统一恢复方案）。修复 Fable 审查阻断项 **B1**（`_open_decision_row` 统一从 `store.get_decision_state(run_id)` 读取当前 `policy_version`，去掉易误触发过期的 `run["status"]`）、**N1**（`_retry_failed_for_server` 补 `READINESS_UNAVAILABLE` 包装）、**N2**（`execute_recovery_locked` 在启动 `blocked` 时返回 `409`）。按 `test_assistant_injection.py` 静态围栏要求让人工路由 `_post_run_recovery` 与 `_post_run_resolve` 共用 `web_server.py` 的 `_execute_recovery_locked` / `_resolve_decision_locked`（新增 `reraise_conflicts=True` 保留 `DecisionConflictError` 完整当前状态响应体），并将预览文案 `open (v...)` 改为 `pending (v...)`。核实 `RecoveryDialog.tsx` 为前端唯一 `executeRecovery` 调用点，远端模式已隐藏 POST 执行按钮并展示桌面跳转提示。同步 `test_assistant_cards_api.py`、`test_assistant_actions_parity.py`、`test_assistant_conversation_modes.py` 与 `test_assistant_remote_boundary.py`，新增 `tests/test_assistant_controlled_cards.py`。
+- **验证与独立审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 2327a242 --max-net-total 1000` 通过：生产 `161,746 → 162,086`（`+340`），测试 `204,158 → 204,430`（`+272`），合计 **`+612`**（`≤ +1,000`）；`engine.py` `+0`，`web_server.py` `+130`（`≤ +200`），`assistant.py` `1,485 < 1,500`，无新增超 1,500 行生产文件。
+  - 前端（`web/src` 零改动）：`typecheck` 零错误，`vitest run` `205/205` 文件、`3,380/3,380` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过，`SYNC_JS_GZIP9=568,876` 字节（`≤ 595,000`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/phase34c-controlled-cards`（提交 `b7ce2204`）通过，310 模块（WSL2 306 + Windows 15），4,563 例（4,556 通过，7 跳过，0 失败），268.075s；报告 `.git/vibebaton-regression/wsl-runs/b7ce2204ad61-9424f085f747/report.json`，SHA256 `63e61e8bfab221278b00a0a853c31a7fb348eea89f5dde88c7209ef236b9b2af`。
+  - Claude Fable 5.2（Medium）首轮审查提出 1 项阻断（B1：`resolve_decision` 绑定开启时而非当前 `policy_version`），全部修复后复审结论 **`PASS_WITH_NOTES`**（无阻塞）。
+<a id="20261220-180000-fix-review-parts-win-acl"></a>
+## 20261220-180000-fix-review-parts-win-acl  修复引擎 Windows `review_parts.py` ACL 缺陷
+
+- 2026-12-20 18:00 PST。基线 `cc76f495`，分支 `fix/review-parts-windows-acl`，隔离工作树 `D:\Projects\VibeBaton-wt-win-acl`。
+- **根因**：Windows 上 Python 3.12+ 的 `tempfile.mkdtemp(prefix="review-", dir=root.resolve())` 会调用 `os.mkdir(path, 0o700)` 创建受保护 DACL，剥离父目录继承的 NTFS ACE（包括 `CodexSandboxUsers`），导致只读沙箱审校子进程读取 `manifest.json` 时报 `Permission denied`。
+- **改法**：
+  - `src/vibebaton/review_parts.py`：新增 `_create_review_dir(root: Path) -> Path`，在 Windows（`os.name == "nt"`）上用 `secrets.token_hex(8)` + `Path.mkdir(exist_ok=False)`（最多 16 次重试）原子创建 `review-<16位十六进制>` 子目录以继承运行目录既有 NTFS ACL（不调用 `icacls /grant`，不弱化权限，零外部依赖）；POSIX 继续使用 `tempfile.mkdtemp`。
+  - `tests/test_review_parts.py`：新增 `@unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")` 用例 `test_windows_review_dir_inherits_parent_acl`，以 `Path.mkdir` 建立带继承 ACE 的临时父目录，通过 `icacls` 验证 `ReviewParts.create()` 创建的子目录保留 `(I)` 继承 ACE 且 `verify()` 通过。
+  - `docs/ENGINEERING_LESSONS.md`：新增 `WIN-015` 并重建核对 `docs/ENGINEERING_LESSONS_INDEX.json`（共 80 条）。
+- **验证**：
+  - `python scripts/search_lessons.py --build` / `--check` 通过（80 条）。
+  - 定向 WSL2 + Windows 补验（`run_tests_parallel.py test_review_parts test_repair_review test_stdlib_only test_search_lessons`）：98/98 通过（Report SHA256 `dc6d695a641e2332775a82af91c0734fd964573eb87a4105a625867ab89f0a5f`）。
+  - Windows 原生 CPython（`python -B -X utf8 -m unittest tests.test_review_parts -v`）：6/6 通过，`test_windows_review_dir_inherits_parent_acl` 实跑 `ok`。
+  - `size_budget.py --base cc76f495`：生产 `+20`（`162,086 → 162,106`）、测试 `+30`（`204,430 → 204,460`）、合计 `+50`；`web_server.py` 与 `engine.py` 均为 `+0`，无新增超 1,500 行生产文件。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/review-parts-windows-acl`（提交 `ac26ade3`）通过，310 模块（WSL2 306 + Windows 16），4,564 例（4,557 通过，7 跳过，0 失败），149.348s；Windows 专项含 `test_review_parts.py` 6/6；报告 `.git/vibebaton-regression/wsl-runs/ac26ade3a65a-981b989566ce/report.json`，SHA256 `a43040e244879ea24a9ce57a5813fee5fc310b5139888f8636ad1f184c403609`。
+<a id="20261221-055000-fix-agy-readonly-review"></a>
+## 20261221-055000-fix-agy-readonly-review  修复 `agy_sub` 只读审查模式拒绝 shell 命令导致空响应
+
+- 2026-12-21 05:50 PST。基线 `20447633`，分支 `fix/agy-readonly-review-no-shell`，隔离工作树 `D:\Projects\VibeBaton-wt-agy-review`。
+- **根因**：`panel_isolation.py:50` 为 `agy` 只读审查传入 `--mode plan --sandbox`（不含 `--dangerously-skip-permissions`），无头执行进入 `request-review` 权限模式，放行 `read_file` 但拒绝 `run_command`/`Bash`（即使只读 `git status`/`git diff`），并以 `denied_actions`、空 `response` 结束（退出码 0），被引擎判为 `review_unavailable (cli_error)`。
+- **改法**：
+  - `prompts/repair_v1_task_review.md` 与 `prompts/repair_v1_milestone_review.md`：保留 `--mode plan --sandbox` 只读隔离不变，在 `Do not edit code or assign IDs.` 后明确补充 `Do not run shell or terminal commands; inspect the supplied diff, gate receipts, and repository files with read-only file tools only.`。
+  - `tests/test_repair_milestone_template.py`：新增 `test_review_templates_forbid_shell_commands`，锁定两份模板均禁止终端命令并要求只用只读文件工具。
+  - `docs/ENGINEERING_LESSONS.md`：新增 `CLI-006` 并重建核对 `docs/ENGINEERING_LESSONS_INDEX.json`（共 81 条）。
+- **验证**：
+  - 真实 `agy --model gemini-4-neon --effort high --mode plan --sandbox --output-format json` 探针实测（21.4s）：`status: "SUCCESS"`，无 `denied_actions`，直接读取文件核验并返回完整合法审查 JSON（`verdict: "PASS"`）。
+  - `python scripts/search_lessons.py --build` / `--check` 通过（81 条）。
+  - **附带修复失效回归基线（`fa9c0236`）**：发现 `scripts/wsl_trial.py`、`scripts/wsl_trial_guest.py` 与 `tests/test_panel_report.py` 硬编码的不可达历史提交 `15c6833` 已在 `2026-12-21 05:44:36` 被自动 `git gc` 清理，已统一替换为 `main` 上永久可达的 `[panel]` 父提交 `2ee37453`（`49ef7907~1`），并让 `report_baseline()` 捕获缺失异常返回 `(None, None)`、`wsl_trial_guest.py` 引用 `options['baseline']`。
+  - 定向 WSL2 回归（`test_panel_report` / `test_repair_milestone_template` / `test_repair_review` / `test_panel_isolation` / `test_search_lessons`）：5/5 模块 `109/109` 通过（SHA256 `ee5508cf2583e0a23e48045f6b70b1af059065bd05e74460214b9fffc7734bca`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/agy-readonly-review-no-shell`（提交 `fa9c0236`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），152.557s；报告 `.git/vibebaton-regression/wsl-runs/fa9c0236b2ab-48f5285bfa9f/report.json`，SHA256 `617f6c300c5f3dff606c53c867260350255c321fa19a714fd82f0cd5673cafa7`。
+<a id="20261221-061800-claude-local-review-parts"></a>
+## 20261221-061800-claude-local-review-parts  扩展 `review_parts.py` 支持 `claude_sub` 本地只读分片
+
+- 2026-12-21 06:18 PST。基线 `ac4b7bef`，分支 `fix/claude-local-review-parts`，隔离工作树 `D:\Projects\VibeBaton-wt-claude-parts`。
+- **背景**：M1 大审（`milestone_reviewer` = `claude_sub:fable@medium`）因审核材料超出单次上限切入本地只读分片，`review_parts.local_lineup()` 此前仅放行 `codex`（`--sandbox read-only`），导致 Claude 席位被拦并报「缺少支持本地只读分片的审核席位 (manual split)」。
+- **改法**：
+  - `src/vibebaton/review_parts.py`：`local_lineup()` 新增放行 `claude` CLI（`claude / claude.exe / claude.cmd / claude.ps1` + `-p` 或 `--print` + `prompt_via == "stdin"` + `read_only_cli_flags(exe) == ["--permission-mode", "plan"]`）。
+  - `tests/test_review_parts.py`：扩展 `test_transport_is_checked_for_every_seat`，覆盖合法 `claude -p` 放行，以及缺 `-p/--print`、非 `stdin`、`type="http"` 拒绝。
+- **验证**：
+  - 真实 `claude -p --model fable --effort low --permission-mode plan` 跨工作树探针实测：12s 直接读取 `.baton/runs/` 文件并精确算出 `SHA256(b'review:' + raw)`（`MATCH=True`）。
+  - 定向 WSL2 + Windows 补验（`test_review_parts` / `test_repair_review` / `test_panel_isolation` / `test_stdlib_only`）：4 模块 **99/99 通过**（SHA256 `f914c9217cf5bb4d453445986a8fc143cc0589eb2b4c8d2ca986bd15894678e7`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/claude-local-review-parts`（提交 `7f34de02`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），151.930s；报告 `.git/vibebaton-regression/wsl-runs/7f34de02e2d2-add5fbcf1573/report.json`，SHA256 `9277798de98c6a04304dcd6c87f68611c9918f28f19e1000ee90f0175ad5f3d3`。
+## 20261221-060506-m1-acl-output
+
+- 2026-12-21，baton/e90b05/ms-m1，基线 2d318461。M1 回执 67226e23 的 Windows ACL 用例报错，原始日志目录拒绝访问，单例在本机原先通过，无法确认原异常类型。
+- 在 UTF-8 模式用 GBK 子进程输出复现 UnicodeDecodeError。tests/test_review_parts.py 直接检查 icacls 字节标记，保留命令退出码、父子目录继承及文件校验，增加本地化输出正反例。未改生产权限。可单独撤销该测试差异。
+- Windows ReviewPartsTests 4/4 通过。WSL2 预检拒绝访问，整个模块在 SplitDispatchTests 初始化 asyncio.socketpair 时卡住，诊断栈停在 socket.accept，3 例未完成。位置映射、前端类型、3401 项测试及构建通过。
+- 受阻。修复会话缺少 Studio 门禁上下文，--milestone 找不到 D:\Projects\evidence\run-id.txt。待引擎对修复提交重跑登记门禁，若仍失败核查 Windows run-0.log。
+## 20261221-070017-m2-escape
+
+- 2026-12-21，baton/e90b05/ms-m2，基线 0bfdec38。M2 AC03 修复。DiagnosisDefaults 原用例与新增按钮焦点用例均复现一次 Escape 误关设置。
+- Modal、MemoryDrawer、GuidedTourOverlay 将 React 事件传给 handleOverlayEscape，使 stopPropagation 同时阻止 React 父层处理。DiagnosisDefaults.test.ts 验证第二次独立按键才关闭设置，期间无配置写入。回退可撤销这四个文件的本轮差异。
+- 位置映射、类型检查、前端 211 文件 3432 项测试、构建通过。保留 App.test.ts 的 act 警告及构建分块提示。未做真实浏览器走查。
+- 待登记门禁重跑。修复进程缺少 Studio 门禁上下文，--milestone 走 bootstrap 时找不到 D:\Projects\evidence\run-id.txt，Python 全量未启动。由引擎在审核节点重跑。
+<a id="20261221-075000-step2-ui-p0-p1a-closeout"></a>
+## 20261221-075000-step2-ui-p0-p1a-closeout  Step 2：`UI-P0` 精简底座 + `UI-P1a` 深链协议收口交付
+
+- 2026-12-21 07:50 PST。基线 `main@acbb6d14`，分支 `feat/ui-p0-p1a-closeout`，隔离工作树 `D:\Projects\VibeBaton-wt-uip0-closeout`。原 Phase 34c `.baton/00_RFC.md` 已归档至 `docs/RFC_STUDIO_WORKBENCH_P34C.md` 并登记 `docs/RFC_HISTORY.md`；Step 2 终版 RFC 写入 `.baton/00_RFC.md`。
+- **执行来源**：自举运行 `run-20261221-054209-7aaded2472ed42e6ac60cbcccfe90b05` 完成 **M1**（`5d7eb64e`）与 **M2**（`ae4d9f5b`）并经 `claude_sub:fable@medium` 大审签收通过；M3 阶段因并发暂停触发 `T3.1a`/`T3.1b` `unregistered_task_checkout`，宿主完整抢救并整合 `T3.2`（`23a2193a`）、`T3.1a`（DeepSeek 6 文件：`DecisionInbox`/`InstallConfirmPopover`）、`T3.1b`（Claude Opus 5.5 4 文件：`AssistantToolbar`），并补齐 `T3.2` 微审修补（`Preferences.tsx` 键盘过渡起点、`ui.css` 分段外观对齐、`projectCache.test.ts` / `palette.test.ts` / `movedControlsInventory.test.ts` / `RunLimitsStudio.test.ts` / `AssistantRoot.test.ts` 断言适配、`Popover.tsx` 与 `InstallConfirmPopover.tsx` SSR/轻量 DOM 守卫）及 `T3.3` 测试去重（`guidedLoop` / `workbenchReadiness` / `workbenchRoute` 复用 `testSupport/reactDom.ts`）。`SignoffDiffViewer` 按计划排除，未触碰主工作区原有 17 个文件。
+- **验证与终审**：
+  - `python scripts/gen_studio_locations.py --check`：通过。
+  - 前端：`typecheck` 0 错误；`vitest run` `212/212` 文件、`3,434/3,434` 用例全绿（去重后 `40/40` 全绿）；`build -- --configLoader runner` 成功。
+  - `python -B -X utf8 scripts/size_budget.py --base acbb6d14 --max-net-production 350 --max-net-total 2000 --max-bundle-gzip 597319`（2026-12-21 用户拍板方案一）：**通过**——生产 `162,110 → 162,447`（**`+337`**）、测试 `204,472 → 206,064`（**`+1,592`**）、合计 **`+1,929`**，首屏主包 gzip **`570,764`** 字节（≤ `597,319`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/ui-p0-p1a-closeout`（提交 `96e5349e`）通过，310 模块（WSL2 306 + Windows 16），4,566 例（4,559 通过，7 跳过，0 失败），149.079s；报告 `.git/vibebaton-regression/wsl-runs/96e5349e7975-ff623db2ffdb/report.json`，SHA256 `3397a30b59a06d4fb45fcf9d40e433f05789a558febd81f2dcd5cd1ddcdef998`。
+  - Claude Fable 5.2（Medium）只读终审（`4e486901..96e5349e`）：**`PASS_WITH_NOTES`**（无阻断项）；非阻断备注：1) 右侧停靠面板下 `context`/`quota` 锚点改为视口夹取而非面板内右对齐，建议目视确认；2) `DecisionInbox` 打开时用快捷键开非模态 exclusive 层的低风险回焦边角；3) `DecisionInbox` 外点白名单未含 portal 到 body 的助手弹层；4) 退出动画 `assistant-tools-out` 与 `lastPopup` 双态已简化为瞬时关闭。
+
+<a id="20261221-172600-phase35a-closeout"></a>
+## Phase 35a 收官交付：渠道窗口隔离、身份归一下沉、TOML 锁内收敛与终态供应商卡片页
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35a`（基线 `7102d5f0` → `08ce57c2`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py` 与 `test_opencode_api.py`，暂推送至远端 `origin/feat/phase35a`，未覆盖主工作区）
+- **交付内容**：
+  - **引擎顺手修复**：`7102d5f0`（`rfc_checker.py` 支持中文/全角序号标题）、`589295b7`（`repair_scope.py` 剥离单个完整包裹的 markdown JSON 代码块）。
+  - **AC01 渠道上下文窗口隔离**（`T1.1` + `T1.3` + Opus 5.5 B001–B003 修复）：`model_catalog.py` 按渠道写 `provider_context_windows` 并独立拷贝，`dsh_profiles.py:468,484` 剔除内置假值 `1_000_000`，`assistant.py` / `web_assistant.py` 与前端 `client.ts` / `AssistantSettings` / `AssistantToolbar` / `OpenCodeApiSettings` 优先按当前渠道读取（`opencode_http`），保留用户手改窗口与标记；更新 `test_opencode_api.py:515` 断言。
+  - **AC02 预留①下沉**（`T1.1`）：`_split_identity`、`_model_and_effort`、`canonical_model_key` 下沉至 `model_catalog.py`（复用 `_EFFORT_IDS`），`panel_cross_review.py` 完整 re-export。
+  - **AC03 TOML 锁内收敛**（`T1.2` + Opus 5.5 B001–B003 修复）：`_edit_repo_toml_locked` 收敛 3+1=4 处 TOML 写点（caller-holds-lock，升级路径补重载并区分写后重载失败，保留 400/409/500 原响应语义，`web_server.py` 净增 `-4` 行）。
+  - **AC05 终态供应商卡片页**（`T2.1` Gemini 4 Neon High + `T2.2` DeepSeek V4.1 Flash Fast Max）：`ProviderTools.tsx` / `ProviderTools.css` 基于 `UI-P0` 基元升级（`settings-pill`、干净态 `0` 主按钮、`SAFE-001` 只写掩码、不建 `providerQuota.ts`），修复 `SettingsCentre` / `GuidedSetupStep` 的 `providersOnly` 跳过目录拉取缺陷；补齐 4 个测试文件（`+175` 净行）。
+- **门禁与预算（`08ce57c2`）**：
+  - `python scripts/gen_studio_locations.py --check`：PASS
+  - `npm.cmd --prefix web run typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：PASS（全部测试文件通过）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `573,780` 字节 ≤ `599,302`）
+  - `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/phase35a-m1`：313 模块（WSL2 309 + Windows 16），**4,569 passed / 7 skipped / 0 failed**，`153.843s`，SHA256 `292dff9c911beb3a737b7adb268137d0080ffc8e317dc0ba701866b40d38176a`
+  - `size_budget.py --base 7102d5f0 --max-net-production 950 --max-net-total 2200 --max-bundle-gzip 599302 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+911`，测试 `+969`，合计 `+1,880`；按用户授权的推荐预算执行）
+- **终审（Claude Opus 5.5 高只读，`7102d5f0..08ce57c2`）**：**`PASS_WITH_NOTES`**，零阻断问题。5 条非阻断备注（留待 `Phase 35b` 酌情跟进）：(1) DSH 卡片内渠道名显示 `DeepSeek Harness · OpenCode Go`（`presets.ts` 正式渠道名）；(2) `ProviderTools` 改用 `Segmented`/`Button` 同步影响引导向导，旧样式 `.guided-setup__filters` / `.guided-setup__chip` 可在后续清理；(3) `repair_scope.py` 代码块 JSON 剥离为顺手引擎修复，`_set_toml_role_keys` 仅剩测试引用；(4) `deepseek_http` 仅读自身渠道/顶层窗口符合隔离；(5) `web_server.py:2505` 等处单行压缩风格可后续整理。
+
+<a id="20261221-182800-phase35b-closeout"></a>
+## Phase 35b 收官交付：统一 `<ModelPicker />`、9 处桌面选择器替换与 `#06` 完整换型影响预览
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35b`（基线 `feat/phase35a@5a5d7838` → `cca2b525`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py`，推送至远端 `origin/feat/phase35b`，未覆盖主工作区）
+- **交付内容**：
+  - **AC04 `#06` 服务端**（`8a7190ae`，GPT-6.3 Astra Medium）：新建 `src/vibebaton/model_upgrades.py`（`web_server.py` 净增 `-2` 行），升级指纹含槽位/effort/speed；`POST /api/models/upgrades` 覆盖 `run_only`/`project_role`/`project_fallback`/`device_scene` 四域预览并带 `slot_id`/`original_fingerprint`/`workspace_generation`；带 `expected_workspace` 失配返回 409 零写入（旧接口保留 400），支持幂等重试与单槽 `applied`/`pending`/`failed`；`updateSceneMode` 增可选 `expected_workspace`（409）。
+  - **AC06 统一 `<ModelPicker />`**（`d3ba6999` + Neon 修复，Claude Opus 5.5 Medium）：基于 `UI-P0` `Popover`，含搜索/渠道分组/渠道隔离窗口/`+fast`/预警/键盘导航/`Escape` 回焦/外部点击关闭与多实例互斥，以及三方预留② `getOptionDisabledReason`。
+  - **AC07 9 处桌面选择器迁移**（`6bfb2cb`、`8e3e2ad`、`ebb6c21d`、`9c1ece8`，DeepSeek V4.1 Flash Fast Max）：迁移 `ProjectDefaults`、`AssistantSettings`、`SceneModeSettings`、`DiagnosisDefaults`、`L0ModelSwitcher`、`NodeModelEditor`、`FailureRecoverySection`、`AssistantToolbar`、`GuidedLaunchBar`（角色+专家）；清理 `GuidedSetupStep.css` 孤儿 `.guided-setup__filters`/`.guided-setup__chip`。
+  - **AC08 `#06` 前端与防静默落盘**（`ebb6c21d` + Astra/Neon 终审修复）：逐槽展示作用域/`slot.id`/新旧规格，持久化槽位默认不勾选，空选禁用替换按钮，`project_role` 不覆盖 `run_only` 阵容，非 legacy 路径消除 `device_scene` 双写，修复 `GuidedBrainstormStep.tsx` 静默落盘。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：213/213 文件、**3,471/3,471 用例通过**（212 文件在 `task-3300` + `ModelPicker.test.ts` 6/6 在 `task-3312`）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `578,018` 字节 ≤ `602,469`）
+  - `size_budget.py --base 5a5d7838 --max-net-production 900 --max-net-total 2000 --max-bundle-gzip 602469 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+874` / 测试 `+1,040` / 合计 `+1,914` / `web_server.py` `-2`）
+  - `run_wsl_regression.py --standalone --ref feat/phase35b`（`ebb6c21d`，后续仅改前端文件）：313 模块，**4,572 passed / 7 skipped / 0 failed**，`164.633s`，SHA256 `d4ec0ef79f5581cd743e95164f9e694b4188784914227ca10f03e87136ea51bb`
+- **双异族终审**：GPT-6.3 Astra XHigh（3 项真实 AC08 缺陷 + 1 项旧测试）与 Gemini 4 Neon High（2 项真实 AC06/AC08 缺陷）**全部修复并复验通过**；Claude Fable 5.2 遇 5h 限流（11:00 PT 恢复）。非阻断备注（后续酌情跟进）：`SceneModeSettings`/`DiagnosisDefaults` 分组头使用显示名、预览请求带 `expected_workspace`、`GuidedSetupStep.tsx:1849` `.guided-setup__role-grid` 样式与 `guided-launch-bar__upgrade-*` 样式补齐。
+
+## 20261221-132128-m2-launch-remediation
+
+2026-12-21 13:21 PT，`baton/b8d016/ms-m2`，按 UI-P2 M2 反馈修复。工作树起点 `82042e63`，未提交。
+
+- 复现前端全量 5 项失败。GuidedWorkbench 自动打开配置时避让深链和当前浮层，窄屏安全区与固定动作栏归入工作台布局。ActionDock 保留发车按钮类名，Modal 在缺少 showModal 的环境同步 open 属性。更新预算和工具分组深链断言，补充发车按钮身份与弹窗关闭回归。
+- 首次预算生产 +702、合计 +2830。SceneModeOffer 共用目标列和选择按钮，复用运行限制类型、测试 DOM，紧凑整理发车测试夹具。基准 `9abfa819` 复验生产 +647、测试 +1143、合计 +1790，主包 gzip 581583 字节。
+- 位置生成检查、类型检查、定向 70 项、全量 219 文件 3563 项、构建、体量、禁建文件及三项受保护文件检查通过。Vite 提示大分块。Edge 和 Chrome 无头启动失败或超时，内置浏览器宿主不可用，375px 实机及双语主题走查待补。
+- 受阻。当前进程无 Studio 审核上下文，`run_wsl_regression.py --milestone` 拒绝当前自举目录，未执行 Python 全量。由引擎在登记节点复跑并核验回执。待用户验收。回退参考为本轮相对起点的工作树差异。
+
+<a id="20261221-134100-step4-ui-p2-closeout"></a>
+## 20261221-134100-step4-ui-p2-closeout  Step 4（UI-P2）：蓝图发车面外壳定型收官交付
+
+- 2026-12-21 13:41 PT。基线 `main@7365a9d7`（含链接工作树 `shared_dirs` 修复），分支 `feat/step4-ui-p2`，隔离工作树 `D:\Projects\VibeBaton-wt-uip2`。原 Phase 35a CLI 配额 RFC 已归档至 `docs/RFC_PHASE35A_CLI_QUOTA.md` 并登记 `docs/RFC_HISTORY.md`。
+- **执行来源**：自举运行 `run-20261221-111206-190fd06291104162a564cf1524b8d016` 完成 **M1**（8/8 任务 + 9/9 门禁 + Claude Opus 5.5 High 大审一次通过）与 **M2**（8/8 任务 + 自愈修复 + 9/9 门禁全绿，含 `run_wsl_regression.py --milestone`）。
+- **双异族 L0 终审与 B1–B5 闭环**：
+  - Claude Fable 5.2 Medium 只读终审：`PASS_WITH_NOTES`（零阻断，AC01–AC06 与 Non-Goals 核验通过）。
+  - Codex GPT-6.3 Astra XHigh 只读终审发现 5 项真实交互/状态阻断（B1 手动改阵容绕过冷却、B2 非运行态冷却时钟停止无法自恢复、B3 发车超时错误被确认弹窗遮挡、B4 首次使用阻塞未进统一 `launchReadiness`、B5 `ActionDock` 原因弹层未响应外部点击互斥），宿主全部定点修复并补齐回归单测（同步更新 `GuidedWorkbench.phase31.test.tsx` 两处旧原生 `disabled` 断言为 `aria-disabled="true"`）。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：219/219 文件、**3,565/3,565 用例通过**
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `581,956` 字节 ≤ `612,927`，较基线 `583,740` 净降）
+  - `size_budget.py --base 7365a9d7 --max-net-production 720 --max-net-total 1900 --max-bundle-gzip 612927`：PASS（生产 `+667` / 测试 `+1,135` / 合计 `+1,802`）
+  - `run_wsl_regression.py --standalone --ref feat/step4-ui-p2`（`6c215e23`，后续仅改前端 8 个文件）：315 模块（WSL2 311 + Windows 16），**4,608 passed / 7 skipped / 0 failed**，`151.794s`，SHA256 `bae29674c5a76ab8bbdb6f2227f88aae4c436971829a036de00b91547c7a047f`
+
+## 20261221-144217-p35-m1-remediation
+
+2026-12-21 14:42 PST，baton/dc0dde/ms-m1，基于 ba350774 修复 M1 审核的 9 个失败及 AC01–02 接线缺口。引擎保留未启用费用锁的 CLI 事件序列和无人值守基线。网页快照明确记录布尔值，修订沿用父运行选择。配置解析和发车预检使用 billing_kind，角色接口返回已开启的项目锁。补齐快照断言、模拟服务锁、CLI 与配置回归。前端兼容缺省 roles，双语分组清单加入 launchPolicy。
+前端首次 1 项失败及 37 个未处理异常，修复后 222 文件 3622 项通过，类型、构建、位置索引、差异和体量检查通过（生产 +659，总 +1476，gzip 587265 字节）。Windows 下 6 项纯策略测试通过，隔离直接调用核对 CLI 事件、角色接口和计费覆盖通过。未做真实发车。
+受阻，待审核节点复验。WSL 预检 E_ACCESSDENIED，Windows 定向入口公共 Git 目录拒写 WinError 5。单例 HTTP 回环 WinError 10013，asyncio socketpair 卡在 accept，已终止本轮挂起复现。全量 --milestone 缺少活动审核上下文。未改基线或签收回执，需引擎重跑登记门禁。回退范围为本轮工作树差异。
+
+## 20261221-154100-p35-m2-remediation
+
+2026-12-21 15:41 PST，baton/4d11c4/ms-m2，基于 38dfd680 修复 M2 生产 +1018、总 +2305 超限。providerQuota 统一兼容旧记录，QuotaStatus 和 QuotaPopover 去掉中间转换，ProjectPricing 复用渠道排序及状态格式，合并重复布局与测试准备。新增无效字段兼容和两渠道先后到期断言。
+原参数六道门禁本地通过。定向 41 项，前端全量 225 文件 3638 项，类型、位置索引、构建通过。构建有大分块提示。相对 b6c30572 生产 +942、测试 +1245、总 +2187，首屏 gzip 588702 字节。未做真实浏览器验收。已自测，待审核节点复验和用户验收。回退参考为上述基点对应七个前端文件的本轮差异。
+
+## 20261221-154824-p35-m2-contract
+
+2026-12-21 15:48 PST，baton/4d11c4/ms-m2，基于 2adfb329 修复 M2-T05。providerQuota.ts 恢复两个 ProviderQuotaEntry 入参契约，QuotaStatus 兼容旧记录，QuotaPopover 仅映射渠道字段。旧记录测试移到适配层。两条新类型断言修复前均报 TS2344，修复后通过。
+六条登记命令本地通过。定向 42 项，全量前端 225 文件 3639 项，类型、位置索引、构建通过，构建仍有大分块提示。相对 b6c30572 生产 +950，总 +2199，预算脚本主包 gzip 588844 字节。未做浏览器验收。回退参考为上述基点的五个前端文件差异。
+AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上下文。engine_review.py 核验冻结命令，未执行未登记的 Python 全量。宿主需在 M2 保留六条命令并追加 G7 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone`，对新候选重新审核并核验回执。RFC 不变，待复审和用户验收。
+
+<a id="20261221-162200-step5-phase35-closeout"></a>
+## 20261221-162200-step5-phase35-closeout  Step 5（Phase 35）：多渠道备用、三域配额与费用锁收官交付
+
+- 2026-12-21 16:22 PT。基线 `main@b6c30572`，分支 `feat/step5-phase35`，隔离工作树 `D:\Projects\VibeBaton-wt-p35`。原 Step 4（UI-P2）RFC 已归档至 `docs/RFC_STEP4_UI_P2.md` 并登记 `docs/RFC_HISTORY.md`。
+- **交付内容**：
+  - **M1（费用锁与预留钩子④）**：新增纯函数模块 `src/vibebaton/dispatch_policy.py` 与 `PolicySettings.subscription_only`；`_invoke_role` 收敛通用 `candidate_predicate` 过滤谓词（预留钩子④）；`POST /api/runs` 与 `/api/runs/start` 均冻结 `subscription_only` 并校验角色/备用链/评审团成员；`UI-P2` 确认弹窗 `policySlot` 接入「仅用已确认套餐」开关（含 B001–B005 闭环修复）。
+  - **M2（三域配额收敛）**：首建三域隔离 `web/src/lib/providerQuota.ts`（严格区分 `account_quota` / `channel_cooldown` / `assistant_local`），收敛 `QuotaStatus.tsx`、`QuotaPopover.tsx` 与 `ProjectPricing.tsx`（`Sheet` 补齐 `nested` 子浮层支持）。
+  - **M3（`<ModelPicker />` 排序建议）**：新增 `web/src/components/ui/modelPickerSort.ts`，支持就绪/冷却/套餐锁智能排序与提示，接通引导发车、节点改模、设置中心与助手入口。
+- **双异族 L0 终审与 B1–B5 闭环**：
+  - Claude Fable 5.2 Medium（AC01–AC05 全通、零代码阻断）+ Codex GPT-6.3 Astra XHigh（发现 B1 自动诊断绕过 `subscription_only`、B2 `QuotaPopover` 余额耗尽误依赖本地台账、B3 `modelPickerSort` 忽略 `billingKinds`、B4 三处入口漏传 `quotas`、B5 动态体量预算同步），连同 Fable 指出的 `readyProviders` 缺省噪音提示与 `ProjectPricing` 英文标签已全部修复并复验通过。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：227/227 文件、**3,658/3,658 用例通过**
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `590,429` 字节 ≤ `620,056`，较基线 `590,530` 净降）
+  - `size_budget.py --base b6c30572 --max-net-production 1300 --max-net-total 3250 --max-bundle-gzip 620056 --file-growth src/vibebaton/web_server.py=120 --file-growth src/vibebaton/engine.py=150`：PASS（生产 `+1,237` / 测试 `+1,866` / 合计 `+3,103`）
+  - `run_wsl_regression.py --standalone --ref feat/step5-phase35`：合入前对最终提交复跑全绿。
+
+<a id="20261221-1915-step6-phase36-review-separation"></a>
+## 2026-12-21 Step 6（Phase 36 `review_separation` 异构审核职责分离）自举交付、双模型 L0 终审与 B1–B9 收口
+
+**目的**：按 `docs/design/TRI_REVIEW_DECISIONS_20261218.md` 第三节与第五/六节交付 Step 6（Phase 36 `review_separation`）：纯函数策略契约与三档口径（`relaxed`/`default`/`strict` 含窄反向守卫与激活快照冻结）、API 预检与 409 同节点硬拦、引擎 7 类写入源追踪与 5 锁单次豁免状态机、以及蓝图/节点编辑器/Lab/签收页/战报全链路 UI 与双语标注。
+
+**改动要点**：
+- **M1（纯函数契约、配置与接口预检）**：新增 `src/vibebaton/review_separation.py`（激活快照、`evaluate_reviewer`/`evaluate_writer`、`find_unsatisfiable`、`make_candidate_predicate`、`trace_upstream_writers`、`build_graph_validate_payload`、`build_preview_payload`、`replay`、`DispatchGuard`、`projected_reviews`）；`PolicySettings.review_separation` 默认 `relaxed`、`baton.example.toml` 显式 `default`；`model_catalog.canonical_model_key` 大小写归一；`workflow_recommend.py` 推荐阵容（含 `lean`）预检收敛；`web_server.py` 接入 `PUT /api/runs/{id}/node-models` 409 自审硬拦、`POST /api/runs/{id}/node-models/preview`、`POST /api/runs/review-preview`、`POST /api/graph/validate` 显式 `include_review_separation` 附加字段与 `GET /api/config/roles` `policies.review_separation`。
+- **M2（引擎强制执行与 5 锁单次豁免）**：`engine.py` 经 `candidate_predicate` 接入职责分离与窄反向守卫，追踪 7 类写入源，429 等待冷却不切同模备用，无解走 `_ReviewerUnavailable` 转 `WAITING_HUMAN`；`db.py` 新增 `run_review_separation` 与 `review_waivers` 表，实现 5 条铁律单次豁免、原子消费、`review_separation_waived` 审计与 `unattended_audit.audit_review_separation` 事后复核。
+- **M3（三端画布 UI、双语、签收页与战报）**：`LaunchPolicySlot` 三档 `Segmented` 切换/老项目提示/一键收敛、`NodeModelEditor` 接入 `getOptionDisabledReason` 与预览冲突提示、`useLabState`/`GraphEditor` 显式评估与离线「未评估」、`GuidedSignOffPanel` 与 `report.py` 双语豁免标注。
+- **双模型 L0 只读终审收口**：
+  - Claude Fable 5.2 Medium：0 阻塞项，AC01–AC05 全部核对通过。
+  - Codex GPT-6.3 Astra XHigh：检出 B1–B9 并全部修复（B1 CLI/MCP/返修子运行统一冻结分离快照；B2 写者账本移至 `invoke_with_receipt` 之后避免 429 未改文件污染；B3 `PUT /node-models` 任一字段变化均检查同节点自审；B4 前端 `RunDecision`/`GuidedDecisionModal` 接通四项分离决策动作；B5 允许任务因分离冲突暂停时仅改派 `review_model`；B6 `waive_once` 强制显式 `decision_id`；B7 `projected_reviews` 里程碑投影写入标为 `integrated=True` 与推荐器对齐；B8 更新 4 处旧快照测试与 `studio_locations.py` parent；B9 按授权调整动态体量预算，`web_server.py` 与 `engine.py` 均保持 `<= 200` 行硬限）。
+
+**验证**：
+- `python scripts/gen_studio_locations.py --check`、`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web test`、`npm.cmd --prefix web run build -- --configLoader runner` 全绿；
+- `python -B -X utf8 scripts/size_budget.py --base 692453e3 --max-net-production 2400 --max-net-total 5600 --max-bundle-gzip 625506 --file-growth src/vibebaton/web_server.py=200 --file-growth src/vibebaton/engine.py=200` 通过（生产 `+2,227`，测试 `+2,887`，合计 `+5,114`，首屏主包 gzip `595,759` 字节，`web_server.py` 与 `engine.py` 均 `<= 200`）；
+- `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/step6-phase36` 全量回归见合入验收回执。
+
+<a id="20261221-204018-model-picker-groups"></a>
+## 2026-12-21 模型选择器分组标题重做，助手里能看清渠道
+
+**目的**：用户反馈助手模型下拉的分类不清楚。原标题与模型 ID 同字号、同灰色、同缩进，滚动后还会消失。
+
+**改动**：`ModelPicker.tsx/.css` 的分组标题改为正文色加粗、滚动时吸顶，组间加分隔线；新增可选字段 `groupDetail`，在标题右侧以次要色显示，放不下时截断，悬停看全文。`AssistantToolbar.tsx` 把数据去向（CLI 工具名或 API 域名）从组名拆到 `groupDetail`，搜索仍能按它匹配。`AssistantRoot.test.ts` 的一条断言随结构更新。
+
+**决策原因**：样式改在共用组件，不在助手里单独覆盖，因此设置页和节点编辑器的同款下拉一起变化。数据去向保留而不删，因为它说明内容发到哪里。列表由 grid 改为块级，因为网格项的吸顶范围只有自己那一行。
+
+**验证**：前端全量 228 个文件、3,702 条用例通过，`tsc --noEmit` 0 错误。用示例数据渲染 ModelPicker 并做无头 Chrome 截图，确认深浅主题、滚动吸顶、键盘上移不被标题遮挡和长名称截断。未在运行中的 Studio 里用真实模型列表验证，未跑 Python 回归（无 Python 改动）。
+
+**审核与提交**：用户在可交互示例（真实组件、新旧版本切换）里审核通过。代码提交 `e76383c3`。
+## 20261221-205500-step6-5-engine-hardening
+
+- **日期**：2026-12-21
+- **分支 / 基线**：`feat/step6-5-engine-hardening`（基线 `main@19d8718a`）
+- **交付范围（Step 6.5 M1 + M2）**：
+  - **M1-2a（并发 `WAITING_HUMAN` 兄弟任务恢复）**：`db.py` 增加 `has_task_waiting_decision()` 并在 V1 `try_dispatch_task()` 拦截 `WAITING_HUMAN` 新派发；`engine.py` 在 `_dispatch_provider` 阻止排队写手在 `WAITING_HUMAN` 下启动，允许自身无待决事项且过白名单的兄弟任务封存候选并停放恢复（含无审核任务、`publish_candidate` 合并复检中途停放、以及有审核任务返工门禁失败 `heal_revision` 恢复），不放宽全局 `settling`，保留用户暂停、停止请求与真实 `unregistered_task_checkout` 拦截。
+  - **M1-2b（里程碑分支起点与交付链校验）**：`db.py:update_milestone()` 禁止 V1 裸写 `PASSED`；`engine.py` 在创建下一里程碑分支前通过 `git_ops.read_merge_facts(..., allow_descendant=True)` 核验上一里程碑 `milestone_passed.result_sha` 为运行分支 `baton/runs/<id>` 祖先，偏离时停机保留现场并指引 `return_handoff_run` 或另开运行（严禁从 `base_ref` 分叉）。
+  - **M1-4c（`round0_repair` 标签边界）**：以真实 `NodeState` 补齐第 0 轮 `round0_repair` 与 `rr.repair_trigger` 提前进 `run_scoped_repair` 的边界回归测试。
+  - **M2-1（`ReviewParts` 首尾随机标记 `read_receipt` 协议）**：每个分片首尾行注入随机 `VB-START-*` / `VB-END-*` 标记（仅存于分片文件，不进 manifest/提示词/日志，且 `out/*.json` / `out/*.provider.json` 落盘前自动脱敏，分片审核禁写 `live/*.log`），转义 `\n` 后插真实换行并逐字节校验还原；顶层 `read_receipt` 数组按序核对，同时保留格式错误时的 `correction=1` 自动补正；`panel_read_only_provider` 下沉至 `panel_isolation.py`，`local_lineup()` 按改写后只读命令支持 Codex / Claude (`--permission-mode plan`) / `agy` (`--mode plan --sandbox`)。
+  - **M2-1 真机实测证据（工作目录外 8 分片 `ReviewParts.verify()`）**：
+    - `claude -p --permission-mode plan --model claude-opus-5-6`：独立临时目录外 8 分片，`status=ok, rc=0`，完整有序回传 16 个首尾随机标记，`ReviewParts.verify()` 通过。
+    - `agy --mode plan --sandbox --model gemini-4-neon --effort high --input-format stream-json --output-format stream-json`：独立临时目录外 8 分片，`status=ok, rc=0`，完整有序回传 16 个首尾随机标记，`ReviewParts.verify()` 通过。
+  - **M2-2（测试夹具瘦身）**：合并 `tests/fixtures/unattended/{disabled,missing,fallback}.json` 为公共基线 + 补丁（逐字节一致还原）；清理 `web/src/data/presets/__tests__/before-migration.json`（1,225 行）并在 `web/src/data/presets.test.ts` 补独立规范化 SHA-256 冻结摘要；去重 `test_repair_review.py` / `test_repair_verdicts.py` 重复夹具。
+  - **M2-3（`scripts/clean_worktrees.py`）**：只读优先盘点，校验真实 `review_repair_state` 表、多工作树所属状态库、`HEAD`/`index`/`logs/HEAD` 及工作树文件修改时间、`--min-age-hours` 参数合法性；`--apply` 执行前重审，以仅新建方式写 `refs/vibebaton-archive/<YYYYMMDD>/<slug>-<hash>-<head>` 并校验 SHA 后调用 `git_ops.remove_worktree(..., branch_name=None, force=False)`；未登记空壳拒绝重解析点根并仅拆 `web/node_modules` junction 后逐级 `rmdir`；脏工作树永不自动删除。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High（B1–B7）与 Codex GPT-6.3 Astra XHigh（B1–B9）全部阻塞项已一次性修复并补齐回归测试。
+
+## 20261221-223000-step7-ui-p1b
+
+- **日期**：2026-12-21
+- **分支 / 基线**：`feat/step7-uip1b`（自举运行 `run-20261221-210539-4e7baca094294633b52411f6d6507198`，基线 `main@8fefbdee`）
+- **交付范围（Step 7 `UI-P1b`：44px 顶栏、命令面板去重与设置轻量收口）**：
+  - **M1**：新建 `web/src/components/ui/OverflowMenu.tsx`（基于 `ui/Menu`，展开时禁用触发器 `Tooltip` 避免吞掉首次 Escape，视口变宽隐藏触发器时自动关闭并转移焦点，选中前同步卸载并回焦解决始终挂载 Modal 焦点丢失）；`HeaderBar` 收敛为 44px 单行与 28px 无框图标按钮；`CommandPalette` 移除与设置重复的 6 个偏好开关；`GlossaryDrawer` 改为 `React.lazy()` 按需加载。
+  - **M2**：设置中心维持全部 6 个 `SETTINGS_SECTIONS` 分区并加「本机与连接 / 当前项目与数据」两级视觉组头与 `aria-current="page"`，全 6 分区干净态 0 主按钮（含 `AssistantSettings.tsx` 按当前模式有效字段与自动回填判定 `dirty`），运行中显示非阻塞提示；`ScopeBadge.tsx` 升级为 `16px` 图标 + `Tooltip` + `.sr-only` + `data-scope`；44 份前端测试本地 `mount` 模板收拢至 `web/src/testSupport/reactDom.ts`。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High（B1）与 Codex GPT-6.3 Astra XHigh（B1–B4）全部阻塞项已修复并重跑全量五联门禁与体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 590 KB`）。
+
+## 20261222-001600-step8-ui-p3
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step8-uip3`（自举运行 `run-20261221-224513-8d2fcede5ebe45df97b9ceeb684c6d17`，基线 `main@a5f423cc`）
+- **交付范围（Step 8 `UI-P3` + Phase 36 非阻塞 4a/4b）**：
+  - **M1**：`BatonEdge` 接入 `useReducedMotion()` 门控 `<animateMotion>` 与运行态守卫，限制并发流动粒子数（上限 6 条），施工画布四态视觉派生态（暂停态中性色虚线）。
+  - **M2**：新建 `web/src/components/ui/InspectorPanel.tsx`（44px 头、380px 默认可拖拽 320–480px、双击复位记忆、CSS 容器查询 `< 900px` 退化为底部 Sheet），收编 `ContextDrawer` 与 `NodeDetailDrawer` 及施工/签收两处调用；退役 `GuidedDecisionModal` 死包装、去重 `GuidedFailedBanner`、4 处 `cooldownProviderSet` 收敛至 `providerQuota.ts`；落地 Phase 36 4a（`NodeModelEditor` 首开预拉 preview、失活清空防旧草稿污染、`reviewSeparation.ts` 双语原因码）与 4b（`web_server.py` `_preview_node_models` 强制对象型 `expected_workspace` 校验 `path + generation`、`client.ts` 收紧类型）。
+  - **M3**：`BottomDock` 主行动（按钮按操作态 `key` 隔离防跨状态误触）与按事件 ID 未读跟随；按需懒加载 `GuidedSignOffPanel` / `FailureDiagnosisDialog` 等压低主包 gzip 至 `<= 560 KB`。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1–B3 全部修复并重跑全量五联门禁与硬体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 560 KB`）。
+
+## 20261222-014000-step9-ui-p4
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step9-uip4`（自举运行 `run-20261222-002256-1e41d5621cb14033ae7a5a05bc035953`，基线 `main@97e138ee`）
+- **交付范围（Step 9 `UI-P4`：签收面三段式骨架、批注草稿恢复、移动端 Diff 竞态与报告去补丁）**：
+  - **M1**：`GuidedSignOffPanel` 重构为「结论（Verdict）→ 证据（Evidence）→ 变更（Changes）」三段骨架，长战报/交付成果/原始记录收进模态 `InspectorPanel`，展示 `review_separation_waived` 豁免明细；合并文件打开/定位操作至 `SignOffFileActions.tsx`；`signoffAnnotations.ts` 落地未保存编辑恢复缓冲区（工作区 `v2` 隔离、损坏/过期自清、存储失败内存保底、100 条上限合并截断），提交修订前拦截未保存草稿并提供显式放弃入口防静默丢失；修复 `MobileWorkbench.tsx` 延迟 Diff 竞态（按 `runId` / `signOffVisible` / `head_sha` / `base_sha` + 路径序号 + 响应身份校验过滤迟到响应）。
+  - **M2**：`src/vibebaton/report.py` 原生接受预加载 `events` / `milestones` / `tasks` / `artifacts` 行参数（空列表不回退查库），移除 `web_server.py:134-188` 运行时 monkey-patch；按需懒加载 `CanvasWorkspace`（`@xyflow/react` 独立分包），首屏主包 gzip 压至 `485,036 B`（`< 500 KB`）。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（未保存编辑跨工作区 `v1` 键隔离）、B2（提交修订防静默丢失未保存编辑）、B3（移动端同路径重展/切态/响应身份校验）与 N3 全部修复并补齐单测，全量 232 文件 / 3,848 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-4`、合计 `-4`、gzip `485,036 B <= 510 KB`）全部通过。
+
+## 20261222-024700-step9-5-markdown
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step9-5-markdown`（自举运行 `run-20261222-014201-8f876a502fe04737bc79de0b1721a01b`，基线 `main@9fe4099f`）
+- **交付范围（Step 9.5：Markdown 解析器换库 `marked`）**：
+  - 删除自研 `web/src/components/ui/markdown/blocks.ts`（694 行）与 `inline.ts`（651 行），引入 `marked`（`18.4.4`）并在 `web/src/components/ui/markdown/parser.ts` 实现零 `dangerouslySetInnerHTML` 词法适配层，完整保留 `render.tsx` React 渲染、KaTeX 公式与货币区分、5 种 GFM 提示块、安全链接白名单（`http:`/`https:`/`mailto:`）、表格对齐元数据与流式尾部修复。
+  - `AssistantPanel.tsx` 懒加载 `MemoryDrawer` 并补齐 chunk 失败回退组件与焦点归还，保持首屏主包 `< 500 KB`（`498,480 B`）。
+- **双模型 L0 终审收口**：全部修复 Claude Opus 5.6 High（B1 列表/引用内 `[标签]:` 禁被 `def` 吞掉、B2 `alignListChildren` 同级异型标记及时终止消除平方级耗时、B3 `MemoryDrawer` 加载失败防白屏）与 Codex GPT-6.3 Astra XHigh（B1–B5 + N1 流式表格正则防回溯 + N3 `>  [!NOTE]` 前导空格兼容），补齐回归测试；全量 233 文件 / 3,865 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-819`、合计 `-628`、主包 `498,480 B < 500 KB`）全部通过。
+
+## 20261222-040900-step10-assistant2
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step10-assistant2`（自举运行 `run-20261222-024748-b5e5cbf8479e4adcb17e602bba7bf677`，基线 `main@28673365`）
+- **交付范围（Step 10：Studio 助手第二批）**：
+  - **M1**：新增纯只读模块 `src/vibebaton/assistant_takeover.py` 与 `get_takeover_brief` 工具（脱敏结构化 JSON + 中英文交接单 Markdown）；`assistant_tools_repo.py` 新增 `get_project_conventions` 只读约定扫描（有界、防符号链接越界、BOM 兼容、支持 ≥3 反引号围栏）；`assistant_actions_run.py` 新增 `suggest_signoff_annotation` 确认卡动作（严格校验 `READY_FOR_FINAL_GATE` 并按真实 diff 重建规范 `quote`，纯只读预览不触发执行锁回收）。
+  - **M2**：`signoffAnnotations.ts` 导出 `stageAssistantSignoffEdit`（v2 工作区隔离 + `vibebaton:signoff-draft-updated` 同步），解耦 `signOffLineage.ts` 使 `signoffAnnotations` 独立分包（首屏主包降至 `497,509 B`）；`EmptyStage` / `panelCopy` 接入交接单与项目约定双语配方；新增 `blueprintCarryIn.ts` 非破坏性追加带入蓝图草稿。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（`case_export.py` 补齐 HTTP Basic 与 DB 连接串凭据脱敏）、B2（`db.py:get_run(..., recover_stale=False)` 保证预览纯只读）、B3（禁用期间收到建议缓存失效并在恢复后重放）、B4（自动打开建议前重置旧 `anchor.current`）及 N2–N4 全部修复；全量 234 文件 / 3,877 前端测试、4,792 Python 独立回归与体量预算（生产 `+393 <= 400`、合计 `+798 <= 800`、主包 `497,509 B < 500 KB`）全部通过。
+
+## 20261222-041600-step12-ui-p5c
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step12-uip5c`（基线 `main@6dc804c9`；Step 11 `UI-P5A` 按决议默认跳过）
+- **交付范围（Step 12 `UI-P5C`：契约安全收口、旧 CSS 清理、经验库归档与全矩阵终验）**：
+  - 全仓扫描并清理 6 份样式表中的旧 CSS 规则与重复定义（`GuidedSignOffPanel.css`、`DecisionInbox.css`、`DiagnosisDefaults.css`、`LeftSidebar.css` 含重复折叠箭头规则与孤儿动画 `baton-live-pulse`、`RightInspector.css`、`BottomDock.css`，生产 CSS 净删 `111` 行）；双模型 L0 终审发现 `.bottom-dock__pass` / `.bottom-dock__fail` 由 `BottomDock.tsx:690,719` 动态拼接使用，已立即恢复并补齐 `BottomDock.test.ts` 样式契约测试。确认 `CommandPalette` 6 个重复偏好开关已在 Step 7 删净，`groups.switches` 仍服务于 `switch.assistant` 予以保留。
+  - 在 `docs/ENGINEERING_LESSONS.md` 归档 Step 6.5–10 关键工程经验（`ENGINE-001`、`UI-014`、`DATA-004`），运行 `python scripts/search_lessons.py --build` / `--check` 与 `test_search_lessons` 校验通过。
+  - 完成 `scripts/clean_worktrees.py` 只读盘点（`eligible_worktrees=43`、`eligible_shells=0`、`dirty_worktrees=33`、`kept_worktrees=49`）。
+  - 执行最终全量五联门禁（位置注册表、`tsc --noEmit`、全量前端 vitest 含明暗/中英/动效/多分辨率矩阵契约、`vite build`、独立 Python 全量回归）与 `size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 500000` 及双模型 L0 只读终审。
+
+## 20261222-111524-ui-review-settings
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/settings-redesign`（叠在 `feat/ui-review-demo` 上，基线 `main@d00d4e1e`，31 个提交，最后一个代码提交 `5384263f`，文档 `7d205364`）
+- **目的**：按全项目 UI 审查结论改界面，并按「易用、优雅、美观」重做设置。先做可交互示例给用户逐条审核，45 条全部通过后才合入。
+- **改动**：
+  - **审批与合并**：多件待决逐件批准，命令行与 MCP 必须指明编号；手机合并核对所确认的提交号；运行链接打开对应的运行；断线有提示；失败写明原因。
+  - **施工与验收**：画布自动对准进行中的任务；施工中和暂停在验收时可回看蓝图；批准按钮固定在底部；同一件事统一叫法。
+  - **设置**：重排为九页（常规、外观、配置、助手、个性化、工作流、通知、远程控制、系统）；保存统一走 `settingsDrafts.tsx`，离开前提醒；可搜索设置项；旧地址由 `studio_locations.py` 的 `MOVED_ADDRESSES` 跳转。新增启动时打开的项目、可移动的数据目录（`studio_storage.py`）、字体、自定义指令、七种回复风格与真实预览、按模型统计的助手用量、自绘的时间与时区选择。
+  - **助手**：按钮移到顶栏；面板可拖动，位置保存在本机，双击标题栏复位。
+  - **统一细节**：全部下拉与折叠共用 `--arrow` 一种箭头（`ui/Chevron.tsx`，有测试禁止页面自画）；代码块圆角底框并着色；删除 87 条无人使用的界面文案。
+  - **文档**：README、教程、AGENTS 改用新页名；经验库新增 `UI-015`、`UI-016`。`demo/ui-review/` 审核页随本次保留，供以后的界面改动使用。
+- **决策原因**：
+  - Codex GPT-6.3 Astra xhigh 建议缩小范围分批合入；用户决定保留全部功能并放宽净增预算，评审列出的 18 条问题已逐条修复。
+  - 助手只从已配置的供应商里选模型，密钥只在「配置」页填，避免同一把密钥有多个入口。
+  - 数据目录采用复制而非移动，重启后生效，原目录保留，便于退回。
+  - 自定义人设的预览要请求真实模型，因此先提示可能产生费用，确认后才发送。
+- **验证**：
+  - 已验证：前端 3,939 条、Python 独立全量 4,812 条（跳过 7 条，提交 `7d205364`）通过，类型检查与位置注册表校验通过；45 条在审核页里逐条定位并操作；中英文共 32 个页面无缺字、无脚本错误；首屏主包 gzip `507,907 B`（上限 510,000 B）。
+  - 未验证：移动数据目录后的真实重启、真实模型生成的人设预览、真手机与触屏拖动、读屏软件、Safari、Firefox。
+- **体量**：生产 `+2,134`、测试 `+478`、合计 `+2,612`（`size_budget.py` 不计 `demo/`）。超出默认预算 0，由用户放宽，未给具体上限。
+- **遗留**：关闭远程访问后，Studio 在重启前仍监听 `0.0.0.0`（审查条目 B1）；B3–B8 未处理。
+
+## 20261222-112358-remote-off-refuses-lan
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`fix/remote-off-refuses-lan`（基线 `main@4e2780c5`，代码提交 `873a5245`）
+- **目的**：修 UI 审查条目 B1。复现时发现比原描述严重：关闭远程访问会同时停用配对认证，而监听地址在重启前仍是 `0.0.0.0`。同一局域网的设备只要把 `Host` 写成 `127.0.0.1`，不用配对就能读写项目接口。
+- **改动**：
+  - `src/vibebaton/web_server.py`：新增 `_from_network_while_off()`。远程访问关闭时，连接来源不是本机的请求一律 `403 Remote access is off`，网页、读写接口和 `OPTIONS` 都包括在内；已打开的运行实时推送在约 1 秒内断开。
+  - `tests/test_web_auth.py`：新增两条测试，在旧代码上均失败。
+- **决策原因**：
+  - 按请求判断，关闭后立即生效，不必重启，也不会中断正在进行的工作。放弃「运行中重新绑定到 127.0.0.1」：Windows 使用独占端口，重新绑定可能失败，会让 Studio 整个不可用。
+  - 只看真实连接来源，不看 `X-Forwarded-For`。试过一并拒绝转发请求，会破坏现有约定（关闭时用户仍可用自己搭在本机的反向代理），已撤回。
+  - `VIBEBATON_ALLOW_REMOTE=1` 是用户明确放开网络的方式，行为不变。
+- **验证**：
+  - 已验证：在隔离实例上用本机的真实网络地址访问，关闭后读、写、网页全部 403，本机访问正常，重新打开后仍要求配对；Python 独立全量 4,814 条通过（跳过 7 条）。
+  - 未验证：用另一台真实设备访问。
+- **遗留**：端口在重启前仍处于监听状态，扫描端口能看到，但不提供任何内容。
+
+## 20261222-113534-backend-audit-b3-b8
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`fix/backend-audit-b3-b8`（基线 `main@5a13f877`，代码提交 `fc3ab360`、`b055cdd2`）
+- **目的**：核实 UI 审查剩余的后端条目 B3–B8，按严重程度修复。B3–B7 在最新代码上均属实。
+- **改动**（按严重程度）：
+  - **B3 慢客户端占住全局锁**：`web_server.py` 新增 `_receive_json_body()`，请求体在拿 `_launch_lock` 之前读完并缓存。以前一台断网的手机可让发车、暂停、审批等写操作最多卡 30 秒。
+  - **B4 推送整份历史**：运行推送的快照和增量只带最近 200 条事件（`STREAM_EVENT_LIMIT`，与前端 `LIVE_EVENT_LIMIT` 相同）。统计仍按全部事件计算，`GET /api/runs/<id>` 仍返回完整历史。
+  - **B6 手机实时输出停住**：`MobileWorkbench.tsx` 改用桌面的分段读取，超过 256 KB 继续更新；没有可跟随的任务时，不再每 3 秒发一次必定失败的请求。
+  - **B5 静态文件不压缩**：对接受 gzip 的客户端压缩文本文件，结果缓存在内存。
+  - **B7 文档过时**：`AGENTS.md` 不再另记进度，只指向 LOG-INDEX；中英 README 改用统一的全量命令，修正「自动升级」的 RFC 链接。中文 README 的设置页名上次合入时漏改，一并补上。
+  - **前端测试遗留**（上次 UI 合入引入）：助手关闭时的焦点查找在测试环境里报未处理错误，使 `vitest` 退出码为 1；箭头检查不认 CRLF。两处已修。
+- **决策原因**：
+  - B8（`web_server.py` 约 8,400 行、`engine._execute_task` 过长）不单独重构：它不影响行为，大规模搬移风险高于收益，按审查建议随后续改动分块拆。
+  - B4 只裁推送，不裁普通接口，避免影响依赖完整历史的调用方。
+- **验证**：
+  - 已验证：新增 `tests/test_web_responsiveness.py` 三条测试，在旧代码上均失败；Python 独立全量 4,817 条通过（跳过 7 条，提交 `fc3ab360`，其后只改了两个前端文件）；前端 3,940 条通过且退出码为 0。
+  - 新旧代码实测（3,000 条事件的运行）：推送一次 1,358 KB → 92 KB；主脚本传输 1,566 KB → 509 KB；有设备卡住时暂停运行，6 秒超时 → 0.03 秒。
+  - 未验证：真实手机与真实弱网。
+
+## 20261222-113923-assistant-proposal-format
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`fix/assistant-proposal-format`（基线 `main@5a13f877`，代码提交 `340031f1`，已并入 `main@6bfb81dd`）
+- **目的**：修复助手回答末尾出现「有一条动作提议格式不对，已忽略」。只影响不带工具的通道（CLI 档和只读页面档）；这些通道没有参数 schema，被拒后也不会重试。
+- **根因**（用真实的 `claude_sub/claude-opus-5-6@high` 复现）：
+  - 反问用户时必须用 `q_1`、`opt_1` 编号和固定字段，提示词却只写了 `{"questions":[...]}`，模型只能猜，复现时因 `question` 字段被拒。
+  - 动作只列了参数名，没有可选值；也没有告诉模型项目里有哪些角色，模型猜了不存在的 `reviewer`。
+  - 临时对话不允许保存记忆，模型事先不知道；被拒后仍提示「格式不对」。
+- **改动**：
+  - `assistant_questions.py`、`assistant_tools_actions.py`：提示词给出完整的提问示例和限制，参数附带可选值或类型（直接取自动作 schema）；审批关卡的 schema 补上可选值。
+  - `assistant_tools_run.py`：Studio 目录增加角色名及其模型，临时对话增加一条说明。
+  - `assistant.py`、`assistant_action_fence.py`：格式正确但当前不能执行的动作，改为提示「有一项操作现在不能执行，没有生成确认卡」。没通过校验或不能执行的动作和提问会记一条带原因的警告，用启动器打开 Studio 时写入 `studio.log`。
+- **决策原因**：
+  - 校验规则不放宽。问题在于规则没有告诉模型，放宽校验会让两种通道的行为不一致。
+  - 角色名放在用户消息的数据段，不放系统提示，因为它来自项目配置。
+- **验证**：
+  - 已验证：新增 3 条测试并加强 1 条，在旧代码上均失败；助手与审批策略相关的 70 个模块共 707 条通过。真实模型：Claude 8 个问题、Gemini（`agy_sub/gemini-helium@high`）3 个问题，没有动作被丢弃。
+  - 同步更新了逐字固定的系统提示和按提示词大小标定的压缩阈值测试，断言不变。
+  - 并入最新 main 后，Python 独立全量共 4,820 条，通过 4,813 条、跳过 7 条（报告 `f15c48261740-742b3ec6e607`）。
+  - 未验证：Studio 页面上的实际显示。
+
+## 20261223-070407-ui-distinct-surfaces
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`feat/ui-distinct`（基线 `main@b521e87f`，代码提交 `214bb284`，示例提交 `39a19d37`）
+- **目的**：用户认为界面过于简洁、很多地方区分度不够，整体显得乱，要一套更优雅、有差异的方案。逐条审核 15 项，全部通过。
+- **改动**：
+  - **底色分四层**（`index.css`，深浅两套）：左栏、画布、面板、卡片依次变亮，新增 `--rail`。实验室左栏、设置页导航和底栏一并采用。
+  - **颜色只有一个意思**：铜色表示「棒已交出」（通过的任务、走过的连线和阶段），黄色表示等人决定，蓝色进行中，红色失败。没开始的任务卡是虚线空框。
+  - **标题和数字分级**：新增 28px 的 `--fs-figure`；运行总览先看「已完成 x / y」和进度条，验收页结论先读到。
+  - **画布状态修正**（`liveRunGraph.ts`）：
+    - 正在跑门禁的任务漏了 `GATE_CHECKING`，原来显示得像没开始。
+    - 评审卡照搬里程碑状态，任务还在跑就显示「运行中」并计时；L0 验收卡照搬整个运行的状态。现在没轮到时都显示没开始，失败只标在真正失败的卡上。
+  - **蓝图与实验室**：对话气泡分色，开工准备少套一层框，施工中回看蓝图接力线不断；实验室播放时只有通过的节点是铜条，小地图跟着变色，图例文字同步。
+  - `demo/ui-review`：清单和示例数据换成本轮的 15 条。
+- **决策原因**：
+  - 之前几轮按「去框、去色、统一灰阶」做，层级和状态的差别被一起去掉了。这次只在该分清的地方加差别，不用渐变和装饰卡片。
+  - 评审卡按「任务是否全部通过」判断，不改引擎。引擎一开工就把里程碑标成 `RUNNING` 是调度需要，改它影响面大。
+  - 里程碑失败但没有任务失败、或运行失败而找不到失败的卡片时，仍把红色留在评审卡或 L0 上，避免整张图看不出问题。
+  - 放宽两条样式约束（`tokensContract.test.ts`）：允许 `--fs-figure`，允许验收页使用 `--status-waiting`。
+  - 净增超出「净增不超过 0」的预算，用户已放行。
+- **验证**：
+  - 已验证：前端 3,949 条通过，类型检查通过；新增的状态测试在旧代码上失败。首屏主脚本 gzip 508,994 → 508,940 字节。深浅两色逐屏看过施工、待决、失败、验收、启动、设置、蓝图对话和实验室。
+  - Python 独立全量共 4,820 条，通过 4,813 条、跳过 7 条（报告 `39a19d37f087-9f8a2a0d9655`）。`size_budget.py` 只有净增一项超预算：产品代码 +244 行，测试 +53 行。
+  - 未验证：英文界面、真实手机；暂停时的 L0 卡片只有测试覆盖。
+- **遗留**：
+  - 实验室预设里的卡片间距太近，连线上的「通过」「失败」仍会压到卡片边。
+  - `deriveLiveRoleStates`（88 行）只有测试在用，未删。
+
+## 20261223-075142-small-defects
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`fix/small-defects`（基线 `main@db786cd3`，代码提交 `b7ca9b75`、`eecdf05a`）
+- **目的**：盘点未完成事项后，用户要求先修小缺陷。三处界面改动经用户在审核页逐条看过，全部通过后合入。
+- **改动**：
+  - **切换项目误用旧项目**（`GuidedSetupStep.tsx`）：手输的路径还没打开时，继续、接受推荐、手动配置、开启版本记录、应用工作树预置和自动前进全部先停用，并写明当前仍是哪个项目；「打开」变成主按钮，「恢复默认」改叫「取消切换」。旧版在扫描期间改路径，扫描一结束就自动进入旧项目的下一步。
+  - **新人运行失败没有诊断**（`diagnosis.py`）：选模型时把这次运行发车时的阵容排在最后作为候选。新项目用示例配置时，配置里的角色可能一个都不可用。
+  - **发车前看不到起点**：新增只读接口 `GET /api/workspace/launch-base`（`git_ops.launch_base`），确认弹窗写明基准分支和提交号，以及不包含的提交和未提交改动；基准分支不存在时提示。改版运行写「上一轮运行的成果」。
+  - **里程碑修复重复跑全量**（`engine.py`）：提示词由「跑门禁」改为只复现失败、跑相关测试，完整门禁由引擎执行。
+  - **零碎**：`plan_role_normalized` 补中英文标题；8 套实验室预设的列距统一为 340；删除只有测试在用的 `deriveLiveRoleStates`。
+- **决策原因**：
+  - 诊断候选只追加、不改原有顺序，现有用户选到的模型不变。
+  - 关闭配置抽屉后，发车栏仍可用：它写的是真实的当前项目，只有抽屉里的操作会让人误以为已切换。
+  - 起点只展示、不拦截，发车时仍由服务端校验。弹窗每次打开都重新读取；打开期间基准分支有新提交时不会刷新。
+  - 预设列距取 340，与施工画布的 `LIVE_COLUMN_GAP` 一致；已保存的自定义画布不受影响。
+- **验证**：
+  - 已验证：项目切换、失败诊断、起点接口和修复提示词的新测试在旧代码上均失败；前端 3,954 条通过；Python 独立全量 4,822 条，通过 4,815 条、跳过 7 条（报告 `b7ca9b750d5e-e055926dace5`，其后只改了前端和示例）。在隔离示例里用鼠标键盘走通填路径、取消、打开，看过发车弹窗中英文。首屏主包 gzip `508,908 B`（上限 510,000 B）。
+  - 未验证：真实模型的失败诊断；修复提示词在真实运行里能省多少时间；手机显示。
+- **体量**：生产 `+8`、测试 `+95`、合计 `+103`，超出净增 0 的预算，用户已放行。
+- **遗留**：恢复或重试同一次运行时，`plan_role_normalized` 会重复记一条。
+
+## 20261223-085203-docs-post-v130
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`docs/post-v130`（基线 `main@da291564`，提交 `f187db82`）
+- **目的**：v1.3.0 之后合入了五百多个提交，更新日志、README、路线图都没有写，RFC 索引也有缺漏。草稿经用户在审阅页看过后通过。
+- **改动**：
+  - `CHANGELOG.md`：新增 `Unreleased` 一节，按新增、变化、修复、安全四类写 2026-12-13 至 2026-12-23 的内容。
+  - `README.md`、`README.zh-CN.md`：新增「无人值守与整期上限」「评审职责分离与费用锁」，其余新能力写进原有段落；测试数更新为 8,776（前端 3,954、Python 4,822）；接口表补 4 行。
+  - `docs/assets/`：施工页、验收页、手机端三张截图重拍，数据是把 `demo/ui-review` 的演示项目译成英文，未调用模型。
+  - `docs/ROADMAP.md`：新增 Stage 8，标明尚未发布版本。
+  - `docs/`：从 Git 历史取回并归档 Step 2、Step 6–10 的七份 RFC，登记到 `RFC_HISTORY.md`；更正 `UPCOMING_PHASES_PLAN.md` 里的「未立项」等旧状态；决议第五节注明 Step 0–12 已完成；教程的 CLI 驱动数改为 9。
+- **决策原因**：
+  - 原有功能说明不删，新内容融入原段落，避免读者找不到旧能力。
+  - 归档的 RFC 只改相对链接，正文保持当时原样。
+  - 关闭远程访问后端口仍对局域网开放的旧问题照实写进更新日志的安全一节，用户审过。
+  - 版本号、标签和 GitHub Release 都没动，等用户决定。
+- **验证**：
+  - 已验证：发布文档、版本一致性、桌面启动与经验检索四个测试模块 40 条通过；八份文档的本地链接都有效；命令参数、接口、默认值、助手操作数对照代码核过；中文 README 目视看过排版，其余几份用脚本查过图片、横向溢出和残留星号。
+  - 未验证：GitHub 页面上的最终显示。
+- **遗留**：时间线图 `docs/assets/timeline-*.svg` 仍到 v1.3.0，发版时再加。
+
+## 20261223-092839-v140-release
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`release/v1.4.0`（基线 `main@1645954b`，提交 `3db1c59e`、`a6714a77`）
+- **目的**：发布 v1.4.0，收录 v1.3.0 之后的全部改动。用户审过发布草稿后同意发布。
+- **改动**：
+  - 版本号 1.3.0 → 1.4.0：`pyproject.toml`、`src/vibebaton/__init__.py`、`web/package.json`、`web/package-lock.json` 和两份版本测试。
+  - `CHANGELOG.md` 的 `Unreleased` 改为 `[v1.4.0] - 2026-12-23`，开头加升级说明；`docs/ROADMAP.md` Stage 8 标为已发布。
+  - 中英文 README 版本表加一行；`docs/assets/timeline-*.svg` 加入 v1.3.0 节点，末端改为 v1.4.0。
+  - GitHub 发布说明用中英文写，升级注意事项放在最前，不另存进仓库。
+- **决策原因**：
+  - 用次版本号：新功能多，且一次运行有多件待决时 `baton resolve` 必须指明编号，脚本可能要改。
+  - 安全提示照实写进发布说明。用 v1.3.0 实测：监听 `0.0.0.0` 时关闭远程访问，局域网请求不用配对就返回 200；v1.4.0 返回 `403 Remote access is off`。
+- **验证**：
+  - 已验证：Python 独立全量 4,822 条，通过 4,815 条、跳过 7 条（报告 `3db1c59ec9ba-dc1981853ce7`，其后只改了更新日志的措辞）；前端 3,954 条、类型检查和构建通过；首屏主包 gzip `508,917 B`；打包后在干净环境安装，`--version`、`init`、`presets`、`doctor` 正常；v1.3.0 建的项目和状态库能直接打开，配置文件不变，新策略保持关闭。
+  - 未验证：真实的 Python 3.11 环境（只查了语法兼容）、macOS。
+- **过程记录**：改了 `package-lock.json` 的工作树要先接上匹配的 `web/node_modules`，否则全量入口会直接拒绝运行。
+
+## 20261223-200415-review-separation-launch
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`fix/review-separation-cli`（基线 `main@6d0163d1`，提交 `dfe3317b`、`523f3aa3`、`b83c883f`、`bb8ddea0`、`d39b83e7`）
+- **目的**：Step 7–10 的 6 次自举都设了 `review_separation = "default"`，规则却一次也没启用，也没有任何提示。通过的 9 个里程碑里，8 个由最后写代码的模型自己评审。用户要求修复，再彻底自查一遍。
+- **原因**：`engine.create_run` 用内置型号表判断规则能否启用，表里没有 `claude-opus-5-6` 和 `gpt-6.3-astra`。两者被当成身份不明，剩下的评审模型不足两个，规则自动停用。Studio 用的是已同步的目录，不受影响。
+- **改动**：
+  - **发车**（`engine.py`、`cli.py`、`mcp_server.py`、`review_separation.py`）：命令行和 MCP 改用本机已同步的型号目录，只计入已就绪的渠道。规则启用不了时，终端和 MCP 回复写明原因，并列出没有计入的模型。
+  - **战报**（`report.py`）：选了规则但没启用的运行，多一节说明原因。
+  - **返修**（`engine.py`、`web_server.py`）：档位沿用父运行选的，不看项目现在的设置。已启用的照旧沿用；选了规则但当时没能启用的，按现在的目录和就绪状态重新判断；选不限制的，子运行也不限制。
+- **决策原因**：
+  - 就绪渠道取发车检查的结果，没登录的评审不算数。剩下不足两个评审型号时，规则停用并提示。够两个时照常启用，恰好缺席的是里程碑评审时，仍要跑到里程碑才停，这次没有处理。
+  - 运行中的派发和修复不改，代码与 v1.4.0 相同。`523f3aa3` 至 `bb8ddea0` 曾改过「评审限流时谁来接手」，每轮复查都找出新漏洞，最重的一种会让运行失败且重试无效。规范 AC03 写的是等待冷却、不换同型号备用，没说有别的合规评审空着时怎么办。v1.4.0 一律等，让规则生效也用不着改它，所以在 `d39b83e7` 全部撤回，要不要换人由用户另定。
+- **影响**：用了新型号的阵容从命令行或 MCP 发车后，规则会真的拦人。
+  - 首选评审限流时不再马上换人。知道恢复时间且不超过 `max_quota_sleep_sec`（默认 6 小时）就等到恢复，超过就马上停下等人。不知道恢复时间时等 4 次，第 5 次还限流就停，按默认间隔约 80 分钟。本机 60 次历史运行里有 2 次碰到评审限流。
+  - 里程碑最后由首选评审写入时，只剩备用能评审。备用崩溃、登录过期或格式连续两次不对，也会停下。
+  - 停下后批准即可重新评审，登录过期的先登录。限流还没过的，先把首选评审换成另一个合规模型再批准，只补备用没有用。
+- **验证**：
+  - 已验证：7 个新测试在旧代码上都失败；逐处撤掉改动共 18 处，测试都能发现。按本机阵容，用替身模型程序从命令行实际发车：v1.4.0 由 Opus 5.6 评审自己写的代码，修复后改由 GPT-6.3 Astra 评审。32 个离线场景里，命令行发车与 v1.4.0 规则生效时结果一致，包括限流、崩溃、登录过期、欠费和中途被杀。独立复查另用 152 组场景对比新旧命令行发车，没有一组变成失败，结果不同的都是在等限流恢复，或按规则停下等人。Python 独立全量 4,829 条，通过 4,822 条、跳过 7 条（报告 `d39b83e75431-ae46d1b1af51`，其后只改文档）。
+  - 未验证：真实模型的限流文字和恢复时间、macOS、Python 3.11。没有改前端，没有重跑前端测试。
+- **体量**：生产 `+63`、测试 `+222`、合计 `+285`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：自查另外发现的问题没有改，清单另存本机，待排期。合入后要更新 `.bootstrap-runner`，自举才会用上这次修复。
+
+## 20261223-231544-run-recovery
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`claude/brave-tereshkova-728a47`（基线 `main@6d0163d1`，代码提交 `521ec348`；收尾时并入 `main@5d6d39fd`，合并提交 `40592ce8`）
+- **目的**：当天的全项目自查里，有五条属于同一类问题：出过一次小状况，整条运行就再也推不动。本轮只修这五条。
+- **改动**：
+  - **服务商余额耗尽**（`db.py`、`quota_parser.py`）：欠费标记会拦住调用，原来又只有调用成功才能清掉它，充值后也恢复不了。现在人工批准或引擎启动时放行一次，仍欠费会重新记录。「exceeded your current quota」带有重试秒数时按冷却处理。
+  - **首次施工被打断**（`engine.py`、`repair_recovery.py`）：暂停或引擎退出时，给没结束的调用补上结束记录。再继续时换一个新目录重做，旧目录里的半截草稿保留。
+  - **修复没有结果**（`db.py`、`engine_review.py`）：评审打回后的修复遇到模型报错、卡住或限流，当场按「已计次、失败」结账。门禁修复和结果不明的修复，在人工重试或接管交还时结账，再开新一轮。已经并入里程碑分支的修复不重修，只补跑门禁和评审。
+  - **修复或评审途中暂停**（`engine_repair.py`、`engine_review.py`、`unattended_meter.py`）：里程碑修复返回后先并入再停；任务修复和任务评审回到同一轮接着做；门禁失败后的补修中途暂停也能接上。
+  - **评审途中引擎被杀**（`db.py`、`engine.py`）：确认旧进程已退出后，把没有结果的评审记为中断，对同一提交重新发起；重试和交还也能替换它。
+- **决策原因**：
+  - 欠费标记不按时间自动解除，只在有人批准或引擎启动时放行一次，避免反复派给欠费的服务商。
+  - 在 Windows 上实测，引擎被杀后模型进程仍活着，还可能往旧目录写文件，所以重做一律换新目录。
+  - 引擎退出时结果不明的修复，仍按 Phase 32 的规则不自动重做：「继续」会停下，点重试或交还才往下走。
+  - 普通模式的里程碑事件内容不变（有测试固定），恢复时改为兼容两种记录。
+  - 里程碑自动返工累计最多两次、之后转人工接管的规则没动，模型报错也算一次。
+- **验证**：
+  - 新增 `tests/test_run_recovery.py` 15 条，在 v1.4.0 源码上全部失败，在新代码上全部通过。
+  - 用真实的 `baton` 进程加替身模型程序演练，环境里没有任何真实模型程序：普通模式 92 个场景、无人值守 65 个场景，走的是「出状况 → 恢复 → 跑完」。五条的场景先在 v1.4.0 上复现过卡死，在新代码上都能走到等待验收。其中 27 个场景先用 v1.4.0 把运行卡死，再换新代码点一次重试或交还，也都跑完了。没走到终点的 8 个都停在「返工满两次」的旧规则上，普通模式下随后接管交还能跑完。并入 `main` 后，在评审职责分离已启用的配置下又跑了 97 个场景，只有 3 个停在同一条规则上，其余都走到等待验收。
+  - 并入 `main` 后，Python 独立全量 4,844 条，通过 4,837 条、跳过 7 条（报告 `40592ce8d627-7aa139fb06f3`，其后只改日志）。再与 `fix/rework-rules@3ae8d816` 临时合并，相关 69 个模块 1,289 条通过。
+  - 未验证：真实服务商的欠费与充值、真实模型的修复和评审；Linux 与 macOS 上的进程演练（测试在 WSL 里跑过）；界面只核对了代码。
+- **体量**：生产 `+73`、测试 `+348`、合计 `+421`，超出净增 0 的预算，待用户放行。`engine_repair.py`、`engine_review.py` 都是 1,500 行，正好到上限。
+- **遗留**：
+  - 暂停或引擎退出正好落在任务自己的门禁运行期间时，「继续」会失败一次，再点重试能接着跑，但这次写好的内容要重写。引擎死在里程碑修复之后的门禁里也要点一次重试，内容会保留。
+  - 能修的席位都在长时间限流时，普通模式仍直接判失败，是否改成停下等人待用户决定。评审要求修订计划后遇到这种情况，普通模式在限流解除后重试已能恢复；无人值守批准后仍走不下去，和这项决定一起改。
+  - 无人值守下返工满两次后，批准会弹回同一条待办，也不能接管。这是原有问题，本轮没改。
+
+## 20261224-024611-limited-repairs
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`claude/brave-tereshkova-728a47`（基线 `53b4147b`，代码提交 `138cdb65`）
+- **目的**：有人值守的运行在返修时，如果能修的模型都在限流，且等待超过 `max_quota_sleep_sec`（默认 6 小时），原来直接判失败，也不说明是限流。用户决定改成停下等人，限流过后批准就接着修。
+- **改动**：
+  - **停下等人**（`engine.py`、`engine_repair.py`）：任务返修、里程碑返修、门禁修复、修订计划后的修改和延期项整合，遇到能修的模型都没有额度时，开一条一般待办。普通模式和无人值守用同一种待办，逐个写明模型、是限流还是余额用完、预计恢复时间。
+  - **批准后接着修**：回到同一轮返修，不多计次数。限流没过就批准会再次停下，不调用模型。
+  - **写到一半撞上限流**（`engine.py`、`db.py`）：原来以「可能有未核实的修改」判失败。现在也停下等人，批准后从上一个完成的版本重新返修，未写完的修改留在原目录。里程碑的这次中断不占自动返工的两次上限。
+  - **修订计划**（`engine.py`）：查找修订批准时只认当前绑定的那条，后来的额度待办不再挡住它。无人值守批准限流后走不下去的问题随之解决。
+  - **补上一条的缺口**（`db.py`、`engine.py`）：重试保留了已并入的里程碑修复，但门禁重跑又失败时，原来仍会卡住。现在在那次提交上继续返修，并把失败的门禁输出交给模型。
+- **决策原因**：
+  - 余额用完按同样方式处理。首次施工、评审和无人值守原来就把限流和余额用完都当成等人，返修单独判失败没有道理。
+  - 登录过期没有动：普通模式返修时仍判失败，无人值守等人。
+  - 写到一半的修改不接着用。Phase 32 的规则是未核实的输出不转给下一次调用。
+  - 「驳回」沿用现有做法，运行暂停，再继续时重新询问；限流已过的里程碑会直接接着修。「中止」只出现在评审职责分离的待办里，对额度待办返回 400，不改变运行。
+  - 没有改前端。待办文字由服务端给出，界面原样显示。
+- **验证**：
+  - 新增 `tests/test_limited_repairs.py`，加上 `test_repair_routing.py`、`test_run_recovery.py` 里的新用例，在改动前的代码上全部失败，在新代码上全部通过。另有 3 条旧测试固定了「普通模式直接失败」，按用户决定改成等人。
+  - 真实 `baton` 进程加替身模型：限流相关 172 个场景，覆盖普通、无人值守、启用评审职责分离三种配置，返修停下等人之后，批准都能接着修到等待验收；提前批准没有多花模型调用。A1–A5 的 126 个恢复场景重跑，只有 6 个停在「返工满两次」的旧规则上，与上一条一致。
+  - 用浏览器看过待办列表和决定面板，文字完整，选项只有批准和驳回。
+  - Python 独立全量 4,848 条，通过 4,841 条、跳过 7 条（报告 `138cdb652292-b6a9de953e4c`，其后只改日志）。与 `fix/rework-rules@675f0b9e`、`claude/unruffled-burnell-8880e4@3d562898`、`claude/serene-babbage-b114a2@c7e88994` 临时合在一起，相关 73 个模块 1,337 条通过。
+  - 未验证：真实服务商的限流文字和恢复时间、真实模型；没有改前端，没有跑前端测试。
+- **体量**：本轮生产 `+83`、测试 `+180`、合计 `+263`；整个分支合计 `+684`，超出净增 0 的预算，待用户放行。`engine_repair.py` 由 1,500 行降到 1,497 行，`engine_review.py` 没有改。
+- **遗留**：
+  - 首次施工写到一半撞上限流，两种模式仍直接判失败，重试可以恢复。
+  - 任务停在额度待办上时不能更换模型，里程碑可以。以前失败后重试时能换。要补需要改服务端两处和前端一处判断。
+  - 任务的范围复核停下等人，批准后即使评审通过，也会以 `Stale or unverified scope policy` 失败。v1.4.0 就有，本轮没改。
+  - 限流只有一两秒时，核对目录期间就已恢复，也会停下问一次。
+
+## 20261224-062000-quota-wait-recovery
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`fix/quota-wait-recovery`（基线 `claude/brave-tereshkova-728a47@5f0ea9a9`，提交 `9e952567`）
+- **目的**：复查上一条时发现，里程碑失败后点「修复并继续」，如果修到一半模型都没有额度，运行会停下等人，但批准后走不下去：没写内容的那次批准后直接失败，写到一半的还会记下一条没有目标的重试，之后重试和交还都报错。v1.4.0 在这里直接判失败，重试和交还也都救不回来。
+- **改动**：
+  - `milestone_recovery.py`：额度用完时停在这个里程碑上等人，写明限流的模型和恢复时间，并清掉隔离目录。目录由这次受理建立，里面只多了模型没写完的内容。批准后按普通重试重新返修，要再确认一次修改范围。
+  - `db.py`：没有任务也没有里程碑的批准，不再写重试记录。
+- **验证**：
+  - 已验证：新测试在旧代码上失败。返修、恢复、交还和无人值守相关的 57 个模块 1,169 条通过。和其余待合入分支合在一起跑的 Python 独立全量 4,879 条，通过 4,872 条、跳过 7 条（提交 `0f7da154`，报告 `0f7da154e59c-63ff1ef56b8f`）。
+  - 未验证：真实服务商的限流文字、真实模型。
+- **体量**：生产 `+11`、测试 `+31`、合计 `+42`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：
+  - 写到一半撞上限流后先点「驳回」再继续，运行会先失败一次，再重试才接着走。
+  - 限流待办的文字只有中文。
+## 20261223-211231-mcp-utf8-and-real-cost
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`claude/serene-babbage-b114a2`（基线 `main@6d0163d1`，提交 `68ba338b`、`62ea8833`、`9b9e7dd2`、`1a860836`，已并入 `main@5d6d39fd`），待用户确认后合入
+- **目的**：修自查条目 G1、C1、C2。`baton mcp` 在中文 Windows 上基本用不了，本机的 Antigravity 就是这样接入的；近一半调用没有记下费用，费用上限看不到这些花费。
+- **原因**：
+  - MCP 进程按系统编码（GBK）收发，协议要求 UTF-8。
+  - OpenCode 和 agy 报的输入 token 不含缓存部分，引擎却当成已包含。缓存多于输入时数字自相矛盾，费用直接放弃计算。Gemini 在行情表里的名字带 `gemini/` 前缀，查价时认不出来。
+  - Claude 每次都报了金额，引擎没有读，只按单价表估算。单价表没有 1 小时缓存写入的价格（输入价的 2 倍），Opus 5.6 又不在表里。
+- **改动**：
+  - `mcp_server.py`：启动时把标准输入输出设为 UTF-8。收到无效字节回解析错误，不成对的代理字符按 JSON 转义发出，服务不再因此退出。
+  - `cli_output.py`、`pricing.py`、`cli_runner.py`：OpenCode 的缓存读写、agy 的缓存读计入输入；查价认得 `gemini/` 前缀，已有的行情缓存不用重新同步；Claude 用自报的 `total_cost_usd`，单价表只补缺。
+- **决策原因**：
+  - 口径以实物为准。agy 真实日志里，每一步的 `input_tokens` 加 `cache_read_tokens` 才等于不断变长的上下文；OpenCode 2.6.7 的代码里，`input` 只取未缓存部分。
+  - 用户自己填的单价仍排在 Claude 自报金额前面。那是明确的设置，不能悄悄失效。
+  - 命令行遇到不认识的型号会猜价格，这时仍按单价表算。新版用 `costBasis` 标明是牌价、公司价目表还是不认识，以它为准；旧版没有这个字段，只看型号名是不是 Claude。
+  - 金额为 0 要分两种：请求被拒绝，确实没有花费，照记 0；中途崩溃时命令行写的是全 0 的固定记录，不管之前花了多少，仍算未上报。后一种是独立复查发现的，改在 `1a860836`。
+  - 没有往内置表补 Opus 5.6：自报金额已经够用，行情表收录后会自动查到。
+  - 旧记录不回填：原始输出没有保留，库里也分不出缓存写入。42 次旧运行里有 6 次的战报合计会多出 0.2 到 0.8 美元，因为其中的 Gemini 调用现在查得到单价。
+- **影响**：
+  - 设了费用上限的项目会更早停下。Claude 的金额约为原来的 1.5 倍；Opus 5.6、OpenCode、Gemini 从没有金额变成实际金额。
+  - 无人值守的推荐费用线按历史记录算，旧记录偏低，头几次运行可能很快提醒或停下。例如 Step 7 的自举只记到 0.29 美元，实际 48.15 美元；如果它是项目里唯一完成的运行，推荐的停车线只有 2 美元。
+  - 本机没有项目设费用上限，主项目也没开无人值守，合入后只是显示的金额和输入 token 变大。
+- **验证**：
+  - 已验证：新测试在旧代码上都失败。按 README 模板启动真实的 `baton mcp`，在本机运行数据的副本上查询 14 次：旧代码 0 次正常（7 次回复不是 UTF-8，7 次服务退出），新代码 14 次正常；中文说明写入后读回一致。12 月 19 日以来 285 次真实调用逐条回放，旧代码的结果与库里记录全部一致；新代码有金额的 159 → 285 次，合计 322.87 → 556.79 美元，OpenCode 输入 540 万 → 1.23 亿 token。Claude 的金额取自它自己的会话合计，抽查 6 次，与当时输出的 `total_cost_usd` 完全相同。Python 独立全量 4,832 条，通过 4,825 条、跳过 7 条（报告 `1a860836fec3-65a0c7c29d72`，其后只改文档）。此前并入 `main` 后的那次全量里，`test_gate_process_cleanup` 有一个等待进程退出的用例首跑失败、复核通过，最终这次没有出现。
+  - 未验证：Antigravity 里的实际调用；按要求没有启动真实的模型程序；macOS。4 次较早的 Claude 调用找不到自报金额，按单价表计，约少 1.2 美元。没有改前端，没有重跑前端测试。
+- **体量**：生产 `+26`、测试 `+76`、合计 `+102`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：助手面板里 Claude 新型号仍没有费用，它走另一条估算路径。Claude 的 token 数不含子代理（命令行的 `usage` 就不含），金额已包含。合入后要重启 Antigravity 里的 MCP 服务，并更新 `.bootstrap-runner`。
+## 20261223-230021-rework-rules
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`fix/rework-rules`（基线 `main@5d6d39fd`，提交 `433241c0`、`853a4323`）
+- **目的**：改两条返工规则。自查时列为待用户决定的事项，用户选了「按建议办」。
+- **改动**：
+  - **返修提档**（`repair_routing.py`）：写进配置或发车时确认过的型号，返修时可以提高思考强度、接手，也可以当备用，不再要求服务商自己的清单里列出它。强度仍要由命令行声明。实际受益的是 `claude_sub` 上比内置表新的型号。
+  - **返工计数**（`unattended_limits.py`、`unattended_meter.py`、`unattended.py`）：里程碑的第一次返修计入返工次数，范围挂账仍不计。新发车的运行记计量版本 2；已经发出的运行保持版本 1，按旧算法计。
+- **决策原因**：
+  - Claude Code 没有可读的型号清单，`claude-opus-5-6` 因此不能提档。关键任务第二次被打回，或第一次就判重大返工，运行直接以 `unknown_effort` 失败；批量任务返修时，备用 Opus 5.6 也被跳过。返修席位只来自用户配置和发车确认，不会混进系统自己挑的型号，那道检查在这里没有必要。这条取代 P32 第 3 节的 `provider_listed` 条件和 AC26。系统自己推荐型号时仍按 P31 的规则。
+  - 里程碑没有「首次执行」，第一次普通写入就是返修。P33 第 5 节的「首次执行不计」只适用于任务；人工重试后的首次写入照旧计 1 次。
+  - 计数变大，会让 v1.4.0 发出、还没合入的运行突然超过停车线，而 Studio 里看不到出路，所以用 P33 留好的计量版本区分新旧。
+- **影响**：
+  - 命令行和 MCP 发车时，任务自己的检查一直不过也会提档，从 medium 起最多多跑 3 次更高强度。内置表里的型号原来就这样。
+  - 专家接手时会用主选专家，不再因为型号新而落到备用，里程碑评审可能随之换人。里程碑评审至少要配一个与主选专家不同的模型。
+  - 返工停车线的最低值仍是 6。历史返工很少的项目，6 个里程碑各返修一次就会停下等人，在 Studio 调高上限即可继续。
+  - v1.4.0 打不开新版发车的无人值守运行。
+- **验证**：
+  - 已验证：新增和改过预期的测试在旧代码上都失败。用替身模型程序实跑：第二次打回、重大返工、里程碑两次打回、批量任务换备用，v1.4.0 都以失败结束，现在都能跑完。v1.4.0 发出的无人值守运行用新版打开后返工数不变，能批准合入；新版发出的按新算法计。Python 独立全量 4,831 条，通过 4,824 条、跳过 7 条（报告 `853a4323b5d8-42713e8386f6`，其后只改文档）。
+  - 未验证：真实的 Claude 收到它不支持的强度时会怎样、macOS、Python 3.11。没有改前端，没有重跑前端测试。
+- **体量**：生产 `+3`、测试 `+31`、合计 `+34`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：从没打开过 Studio 的电脑没有同步过的型号目录，新型号仍不能提档。
+
+## 20261224-015500-rework-metering-mark
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`fix/rework-rules`（接在 `3ae8d816` 之后，提交 `7cf479e2`、`a849aae4`）
+- **目的**：修正 `20261223-230021-rework-rules`。合入前的独立审查发现，那次改动让 v1.4.0 读不了新版发的无人值守运行，而且不只是那一次运行打不开，Studio 的整个运行列表和收件箱都会报错，不符合 P33「旧版本能读历史运行」的回退约定。
+- **改动**（`db.py`、`unattended_meter.py`、`unattended.py`）：计量快照恢复原来的写法，新算法的标记改记在运行创建事件里，旧版会忽略多出的字段。子运行沿用父运行的标记，所以 v1.4.0 发出的运行和它的子运行仍按旧算法计。
+- **更正上一条**：
+  - 「v1.4.0 打不开新版发车的无人值守运行」不再成立。旧版打开时按旧算法计数。
+  - 「现在都能跑完」说的是从命令行和 MCP 发车。从 Studio 发车时，第二次打回和重大返工要先打开「本次返修允许同型号提高推理强度」，默认关着时仍会失败，和 v1.4.0 一样。批量任务换备用不受影响。
+  - 合入前发出的运行，返修能用的强度在开工时就定了，合入后仍按旧规则。第二次打回失败后，第一次重试就要手工选更高强度，或者重新发车。
+- **验证**：
+  - 已验证：改过的测试在旧代码上失败，在新代码上通过。用新代码创建无人值守运行，再用真正的 v1.4.0 服务端打开，运行列表、最新运行、收件箱和这次运行的页面都正常返回，改之前前三个返回 500。Python 独立全量 4,831 条，通过 4,824 条、跳过 7 条（报告 `a849aae46f76-654d70b1b329`，其后只改文档）。
+  - 未验证：真实模型、macOS、Python 3.11。没有改前端。
+- **体量**：本次生产 `+6`、测试 `+12`。整个分支生产 `+9`、测试 `+43`、合计 `+52`，超出净增 0 的预算，合入前由用户决定是否放行。
+## 20261223-221250-blocked-review-and-replan
+
+- **日期**：2026-12-23
+- **分支 / 基线**：`claude/unruffled-burnell-8880e4`（基线 `main@6d0163d1`，提交 `03fabef0`、`cfcbb5b5`，已并入 `main@5d6d39fd`），待用户确认后合入
+- **目的**：修自查条目 A6、A7、A8。从验收页退回蓝图修改再启动，子运行必定失败；里程碑没有合规评审模型时，桌面和命令行都没有能用的选项，「改派其他评审模型」点了又回到原处。这次直接施工，没有用自举：任务要求全程用替身模型，界面又要先给用户看示例。
+- **原因**：
+  - 退回蓝图时，子运行的规范是父运行原文加整份修订蓝图。两份的验收条件都从 AC-1 编号，计划里的引用找不到唯一一条。
+  - 这类决策只接受改派、单次豁免、重做、中止。桌面对里程碑只显示「批准」「驳回」，服务端都拒绝；命令行不认这四个选项，不带编号的 `approve` 显示成功，运行后又停在原处。
+  - 改派没有传新模型的参数，只是让评审重新排队，选出来的还是原来那个。
+- **改动**：
+  - **退回蓝图**（`web_server.py`）：意见里带修订蓝图时，子运行只用这一份。只写意见的仍附在原规范后面。
+  - **改派**（`db.py`、`review_separation.py`、`web_server.py`）：`POST /api/runs/<id>/resolve` 新增 `review_model`。没选、不能评审这段代码、本机用不了，或不符合「仅用已确认套餐」的，都拒绝并说明。通过后，新模型和决策结果在同一事务里写入。
+  - **开工前就停下的情形**（`engine.py`）：只配一个评审模型时，计划检查会先停下。以前这条决策不写是哪个里程碑，改派和重做都会弹回来。现在写明节点；还没有代码可审，所以不提供单次豁免。自查清单没有列出这种情形。
+  - **界面**（`GuidedDecisionModal.tsx`、`GuidedWorkbench.tsx`、`MobileWorkbench.tsx`）：桌面和手机用同一份表单，按接口返回的选项显示。选「改派」后先选模型，不能评审的停用并写明原因。
+  - **命令行**（`cli.py`）：`baton status` 和前台 `baton run` 结束时写明为什么停下、怎么回复。`baton resolve` 支持这四个选项和 `--review-model`。
+  - **单次豁免只认人**（`db.py`、`cli.py`）：调用方要写明是人作答。Studio 会写，命令行要有人在终端输入 yes，MCP 不写，所以不能豁免。以前 MCP 服务端不核对 `decision` 的取值，直接传 `waive_once` 也能通过。`mcp_server.py` 没有改。
+- **决策原因**：
+  - 新模型写进节点的评审模型，和在「节点模型」里手工改派一样，之后的评审继续用它，不另建机制。
+  - 命令行不带编号的 `approve` 遇到这类决策直接拒绝，免得显示成功却没有解决。备用评审崩溃、登录过期或限流的，停下的原因不同，`approve` 照常可用，已实测崩溃这一种。
+  - 「重做」保留：换过模型后有用。提示里写明评审模型没有变化时，通常会再次停在这里。
+  - `strict` 档里，能写代码的模型都评审过时，换评审没有用，选项里不含改派。
+- **验证**：
+  - 已验证：新测试在旧代码上都失败。Python 独立全量 4,835 条，通过 4,828 条、跳过 7 条（报告 `d32dc95cfe70-c7602d3a12b2`，其后只改文档）。前端 3,959 条、类型检查和构建通过，首屏主包 gzip `509,397 B`（上限 510,000 B）。在真实服务端、引擎和 Git 上用替身模型，从浏览器走通：桌面改派、单次豁免和中止，开工前停下后重做再改派，手机宽度改派，以及从发车、退回蓝图、改写到子运行进入验收的全程。英文界面看过桌面的两种停下情形。与 `claude/serene-babbage-b114a2` 和正在修 A1–A5 的会话当时未提交的改动试合并，没有冲突，相关测试 219 条通过。
+  - 未验证：真实模型、真实手机、macOS。
+- **体量**：生产 `+236`、测试 `+263`、合计 `+499`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：
+  - MCP 要不要加这四个选项另定。现在 MCP 不带编号的 `approve` 仍会显示成功，随后又停在原处。
+  - 助手只会批准或驳回，遇到这类决策会被拒绝，并提示要由人选择。
+  - 选「中止」后，页面仍提示「修复并继续」，里程碑显示运行中（自查 A18）。开工前停下时，底栏和通知仍是英文原文。
+  - 几个里程碑都只有同一个评审模型时，会逐个里程碑各问一次。
+  - 前端全量测试在机器忙时会以退出码 1 结束，用例全部通过。`main` 上同样能复现：设置页的搜索索引异步加载，测试环境先收掉了。
+  - README 的命令行和接口说明待用户确认后补。合入后要更新 `.bootstrap-runner`，自举才会用上这次修复。
+
+## 20261224-010630-replan-draft-and-review-list
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`claude/unruffled-burnell-8880e4`（接在 `4c3044e7` 之后，提交 `0ecd3ed2`、`ff37aed5`），待用户确认后合入
+- **目的**：合入前的独立审查在 `20261223-221250-blocked-review-and-replan` 上查出两条必须修的问题和三条小问题。前两条先复现、写出失败的测试，再修。
+- **原因**：
+  - 退回蓝图时，会话里只要有草稿就沿用。手机上的「要求修改」和验收页的逐行批注只写进说明，不经过草稿。上一次改成「有修订蓝图就只用它」之后，这些要求会从下一份规范里消失，也没有提示。v1.4.0 遇到这种情况是明确失败，所以这是上一次改动带来的退步。
+  - 「改派」列出了所有就绪的模型。引擎评审前还要检查命令能不能以只读方式启动，OpenCode 这类渠道过不了，选了又会停下。
+- **改动**：
+  - **退回蓝图**（`web_server.py`）：草稿按真正跑过的规范重建。修订蓝图代表它之前的全部内容，之后只写在意见里的要求接在后面，逐行批注一并保留。直接改原方案的蓝图没有经过模型改写，随它提交的意见也留着。
+  - 保留的意见放进 `text` 代码块，里面的标题、编号、命令不算规范自己的条件，和逐行批注的做法一致。
+  - 只在运行第一次离开验收或施工、内容又确实不同时才换草稿。重复的请求不会盖掉用户刚写的新蓝图。
+  - **可评审的模型**（`review_separation.py`、`web_server.py`、`cli.py`）：页面清单、命令行清单和提交时的校验用同一个判断，即引擎评审前的检查加上「仅用已确认套餐」。「节点模型」里的评审清单是同一份，也随之变短。
+  - **说明**：选「中止」写明之后不能再继续。v1.4.0 在开工前停下的决策没有写节点，`baton status` 改为提示先选重做，之后才能改派。
+- **决策原因**：
+  - 哪段是附言，用父运行的规范原文分辨，不靠标记文字，因为意见里可以写出一样的标记。
+  - 由模型改写的蓝图，不再附上当时的意见：模型已经写进去，用户也看过。再附一遍，换主意时新旧要求会互相矛盾。
+- **验证**：
+  - 已验证：新测试在旧代码上都失败。Python 独立全量 4,837 条，通过 4,830 条、跳过 7 条（报告 `ff37aed51444-787a4d505d13`，其后只改文档）。前端 3,959 条、类型检查和构建通过，首屏主包 gzip `509,409 B`（上限 510,000 B）。在真实服务端、引擎和 Git 上用替身模型，从浏览器走通：手机页面提修改，桌面退回蓝图，草稿末尾有这条要求；发送并启动后，子运行的规范里带着它，走到验收；直接改原方案再启动的，下一次退回时意见也还在。可评审清单由测试里的真实 HTTP 服务端和命令行验证。与 A1–A5、G1/C1/C2 两个分支的最终版本合在一起，15 个相关模块 316 条通过。示例配置里 30 个可选模型过滤后剩 27 个，开着「仅用已确认套餐」时剩 21 个。
+  - 未验证：真实模型改写蓝图时会不会原样保留这些要求（它们会交给模型，用户启动前也看得到）；真实手机、macOS。
+- **体量**：本次生产 `+71`、测试 `+69`、合计 `+140`。整个分支生产 `+307`、测试 `+332`、合计 `+639`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：
+  - 意见里写「**Tests**」「## 验收」这类小标题再加编号，子运行仍会报编号重复而失败。放进代码块就能解决，但意见里的编号条件从此不算验收条件，要另行决定。
+  - 选「中止」后，页面仍显示「修复并继续」，点了一定失败（自查 A18）。
+
+## 20261224-004000-remote-launch-and-settings-roles
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`feat/settings-roles-in-studio`（叠在 `claude/unruffled-burnell-8880e4` 上，提交 `dea32431` 至 `4cdafc79`，已并入它的 `3d562898`），待用户看过示例后合入
+- **目的**：做两件用户已拍板的事。一是已配对的手机默认不能发起施工；二是设置里改过的角色，从 Studio 发车时真的用上。有界面改动，直接施工，没有用自举。
+- **改动**：
+  - **手机发车开关**（`web_auth.py`、`web_server.py`、`RemoteAccessSettings.tsx`）：设置 → 远程控制新增「允许手机发起施工」，默认关闭，做法与「允许手机端批准合并」相同。关闭时，已配对设备发起施工、带修订蓝图再启动都返回 403，弹窗写明去哪里打开。
+  - **附言里的命令**（`engine.py`）：小项目的精简流程直接执行规范里的验收命令。子运行只认父运行的规范原文，或替换它的修订蓝图，「要求修改」的附言写什么都不带来命令。按原文比对，不找标记，因为附言可以仿造标记。
+  - **设置里改过的角色**（`workflow_recommend.py`、`web_server.py`、`GuidedBrainstormStep.tsx`）：角色设置和模板历次出厂值都不同，就算用户改过。工具就绪时，每次推荐都把它盖在阵容上，各种规模都一样，也盖过上次发车留下的阵容。只有这次在发车页手动改过的阵容不受影响。没改过的角色照旧推荐。保存设置或重新打开页面后，发车页会重新核对。
+  - **评审冲突提示**（`web_server.py`）：评审模型自己配的备用能接手时，发车页不再提示冲突。
+  - **第二次退回蓝图**（`web_server.py`）：Windows 上草稿里会混进「Requested changes」等拼接用的文字，已修。
+- **决策原因**：
+  - 需求里的验收命令会在电脑上运行，能发起施工就等于能运行命令，所以单独设开关，不并进「开启远程访问认证」。
+  - 判断「改没改过」沿用专家小组成员的做法：和出厂值比对，不另存标记，旧项目不用迁移。特意选成出厂值的，会当作没改过。
+  - 第一版把设置里的型号写进第一步的阵容，审查发现它会跟着「上次的阵容」带到别的项目，改回默认也不恢复，所以改成只在推荐时盖上去，不存。
+  - 自动阵容每次从第一步的阵容重算，不再沿用上次推荐的结果。在发车页升级型号会写回设置，不会因此丢失。
+  - 写代码和评审选了同一个模型时尊重用户的选择，由备用评审接手，提示也跟着改准，否则每次发车都误报。
+- **影响**：
+  - 升级后，已配对的手机和平板不能再发起施工，要在电脑上打开开关。查看进度、处理待办、写修改意见不受影响。
+  - 在设置里改过角色的项目，升级后第一次发车的阵容会和上次不同。这些角色上次在发车页临时换过的型号，不再带到下一次，要长期用就在设置里改。对话里自动选的架构模型也改用设置里的。
+  - 手机仍可以用文字提修改意见，模型会照着改代码、跑测试；中型以上项目由规划模型决定检查命令，它也会读到附言。
+- **验证**：
+  - 已验证：新测试在旧代码上都失败。Python 独立全量 4,849 条，通过 4,842 条、跳过 7 条（报告 `f8d9f0cc18f0-7770aa482a07`，其后只改文档）。前端 3,962 条、类型检查和构建通过，首屏主包 gzip `509,879 B`（上限 510,000 B）。
+  - 用真实服务端、引擎和 Git，模型用替身，从浏览器走通：设置里选了 Opus 5.6，v1.4.0 实际调用的是 GPT-6.2 Sol，现在规划和写代码都用 Opus 5.6，里程碑评审自动换成备用的 GPT-6.3 Astra；改回默认、只写型号不写思考强度、停在发车页打开设置改完再回来，都按新设置来；记住的阵容里没有设置里选的型号，切到另一个项目用的是那个项目自己的推荐（由独立审查者在真实页面里走过）。
+  - 用真实进程重放手机附言带命令的几种写法，包括换行方式不同、分两次发，都没有执行；正常的退回蓝图照常可用。
+  - 独立审查三个方向，每条发现另有一人反驳核实，属实的都已处理，在 `5d4f52de` 上复核通过。
+  - 未验证：真实模型、真实手机、macOS。
+- **体量**：生产 `+135`、测试 `+271`、合计 `+406`（不含所叠的分支），超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：
+  - 自己加进 `baton.toml` 的角色（不是内置的六个）发车时仍按推荐，设置里改了也不用。
+  - 小项目的说明「编码执行使用更快速、经济的模型」在设置里选了更强的型号时不完全准确，紧跟着的一句会说明例外。
+  - 升级前就停在蓝图页、而且阵容来自「上次发车」的，这一次仍用原来的阵容，开始新会话后才按设置来。
+  - README 的手机发车开关和设置说明待用户确认后补。合入后要重新构建网页、重启 Studio，并更新 `.bootstrap-runner`。
+
+## 20261224-061500-remote-launch-and-settings-roles-recheck
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`feat/settings-roles-in-studio`（接在 `5561879d` 之后，提交 `15416bae`、`15f89a5a`、`7ab57403`），待用户看过示例后合入
+- **目的**：合入前请独立审查者复查上一条的代码，修掉查出的问题。
+- **改动**：
+  - **附言**（`rfc_checker.py`、`web_server.py`、`GuidedWorkbench.tsx`）：附言逐行写成引用，放在规范末尾单独一节，读规范的地方都不会把它当成命令、验收条件或限制。引擎里按父运行原文比对的做法已删掉。会话里存着的修改要求和逐行批注，启动时同样按附言处理，带不进另一份蓝图。不能发起施工的设备，也不能替电脑备好一次启动。
+  - **退回蓝图**（`web_server.py`）：附言改从父运行的事件里读，不再从规范文字里拆。逐行批注保留；「直接修改原方案」不再显示更早粘贴的内容；上一次运行的规范已被清理时，用本次运行自己的。
+  - **设置里的型号不外传**（`web_server.py`、`GuidedBrainstormStep.tsx`）：推荐时记下设置换掉了哪些角色，存「上次的阵容」时还原，因此让位的评审也一起还原。返修不再改写「上次的阵容」。
+  - **这一次选定的阵容**（`GuidedBrainstormStep.tsx`、`labLineupBridge.ts`）：从实验室带来的阵容、一键调整的评审、接受的型号升级，刷新页面或看过设置后都保留。
+  - **恢复默认**（`ProjectDefaults.tsx`、`web_server.py`）：设置里改过的角色展开后有「恢复默认」，按模板原文写回，重新跟着推荐走。
+  - **登录工具后**（`GuidedWorkbench.tsx`）：在发车页登录工具并检查完，会重新推荐阵容。
+  - **评审清单**（`review_separation.py`、`web_server.py`）：按配置里的工具名判断，链接指向别的文件名也认得。引擎会拒绝的备用评审，发车页不再算作能接手。
+- **决策原因**：
+  - 逐行引用最难仿造。先后试过比对父运行原文、放进代码块，都被找到例外；引用之后，附言里写什么标题、编号、代码块，读出来都只是引用。
+  - 改过又选回同样的型号，仍算改过。模板里的 `opus` 会随目录指向更新的型号，按含义比较会把用户特意选的新型号当成默认，所以另给「恢复默认」。
+- **更正上一条**：「附言写什么都不带来命令」「在发车页升级型号会写回设置，不会丢失」「按原文比对」当时都有例外或已改，以本条为准。
+- **影响**：已配对的设备仍能改蓝图草稿，启动以电脑上的确认为准。在发车页接受的型号升级，和手动改的角色一样会记进「上次的阵容」。
+- **验证**：
+  - 已验证：新测试在旧代码上都失败。前端 3,972 条、类型检查和构建通过，首屏主包 gzip `509,910 B`（上限 510,000 B）。和其余待合入分支合在一起跑的 Python 独立全量 4,879 条，通过 4,872 条、跳过 7 条（提交 `0f7da154`，报告 `0f7da154e59c-63ff1ef56b8f`）。
+  - 真实服务端、引擎和 Git，模型用替身：重放手机附言带命令的多种写法，命令都没有执行，正常退回蓝图照常走到验收。随机生成 19 万组规范和附言，命令、验收条件、限制和流程都与没有附言时相同。
+  - 真实浏览器：上一轮查出的「型号带到别的项目」「实验室阵容丢失」等情形逐个重放，结果符合预期；点「恢复默认」并保存后，发车页回到推荐的型号。没改过设置的项目，同样的点击和 v1.4.0 对照 39 次，阵容、说明和启动结果都一致；改过设置的项目随机走 6 轮，卡片上显示的就是启动的。
+  - 未完成：合入前最后一轮独立复查因用量到上限中途停止，审查者没有交回结论。他们留下的实验由宿主逐个核实，据此改出 `7ab57403`，这个提交没有再请别人复核。
+  - 未验证：真实模型、真实手机、macOS。
+- **体量**：生产 `+146`、测试 `+417`、合计 `+563`（含上一条的 `+406`，不含所叠的分支），超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：
+  - 发车页那句「设置中改过的角色，工具可用时用设置里的模型」不逐个核对。在发车页又改过同一个角色时，这句话仍在。
+  - 特意选成模板出厂值的角色仍按推荐，旧模板的出厂值也算在内。
+## 20261224-053000-dsh-local-channels
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`fix/dsh-local-channels`（基线 `main@5d6d39fd`，提交 `553a6c7a`）
+- **目的**：在 DeepSeek Harness 里用 DeepSeek 账号登录，或者本机有 `~/.dsh/profiles` 时，用它写代码的运行一开工就失败，报 `Worker outside current execution authority`；让它评审则一律跳过，运行停下等人。只装了 DeepSeek Harness 的新用户按推荐阵容发车就会碰到。v1.4.0 已有这个问题，合入前复查时发现。
+- **原因**：读取配置时，会把命令里自带的配置文件换成按本机渠道生成的一份。引擎检查命令时只认自带的两份，把生成的当成不能指定模型的命令。
+- **改动**（`dsh_profiles.py`、`allocation.py`、`cli_runner.py`）：生成的配置文件和自带的一样，从 `VIBEBATON_MODEL` 读取型号和思考强度，写代码和评审的两处检查都认它。DeepSeek 官方渠道不支持的强度照旧拒绝。
+- **决策原因**：按所在目录辨认，只信 VibeBaton 自己生成的文件。用户手写的配置文件不一定读这个变量，仍按原规则处理。
+- **验证**：
+  - 已验证：新测试在旧代码上失败。用真实服务端、引擎和 Git，模型程序用替身，DeepSeek 账号、空的本机配置加密钥、OpenCode Go 三种渠道各跑一次写代码和一次评审：v1.4.0 六次都没有调用到 DeepSeek Harness，现在六次都走到等待验收。Python 独立全量 4,829 条，通过 4,822 条、跳过 7 条（报告 `553a6c7a5524-e7f3010128a0`，其后只改日志）。
+  - 未验证：真实的 DeepSeek Harness 和模型调用、macOS。
+- **体量**：生产 `+11`、测试 `+15`、合计 `+26`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：本机的 OpenCode Go 配置里没有列出推荐的型号时，运行仍会失败。OpenCode 目前不能评审，推荐阵容却会把它放进评审席，只装了 OpenCode 的用户停在评审，待排期。
+
+## 20261224-072500-five-branches-merged
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`main`（基线 `5d6d39fd`，合并后 `6543c508`，没有推送）
+- **目的**：用户决定合入，把自查后修好的五个分支依次合到本地 `main`。
+- **合入内容**（各一个合并提交，细节见各自的记录）：
+  - `af4dcd33` `fix/quota-wait-recovery`，含 `claude/brave-tereshkova-728a47`：出一次小状况后运行推不动的五种情形；返修时能修的模型都没有额度，改成停下等人。净增 `+726`。
+  - `ac2c5890` `claude/serene-babbage-b114a2`：`baton mcp` 收发中文；漏记和估错的调用费用。净增 `+102`。
+  - `03720f79` `fix/rework-rules`：写进配置的新型号返修时可以提高思考强度；里程碑第一次返修计入返工。净增 `+52`。
+  - `365b3476` `feat/settings-roles-in-studio`，含 `claude/unruffled-burnell-8880e4`：手机发车开关；设置里改过的角色发车时真正用上；退回蓝图；没有合规评审时可以改派。净增 `+1,202`。
+  - `6543c508` `fix/dsh-local-channels`：DeepSeek Harness 用账号登录或本机有配置时，写代码和评审不再被拒绝。净增 `+26`。
+- **决策原因**：
+  - 只合到本地。最后一轮独立复查因用量到上限没有做完，推送和发布 v1.4.1 之前补上，重点看 `7ab57403` 和 `9e952567`。
+  - 净增合计 `+2,108` 行（生产 `+666`、测试 `+1,442`），超出净增 0 的预算，用户已放行。
+- **升级后的变化**（写发布说明时要用）：
+  - Studio 和接入 MCP 的工具都要重启，旧进程仍按旧代码运行。
+  - 手机和平板默认不能发起施工，要在「设置 → 远程控制」里打开。
+  - 设置里改过的角色，从 Studio 发车时直接用，第一次发车的阵容可能和上次不同。
+  - 费用记得比以前全，显示的金额会变大，费用上限和无人值守的费用线会更早碰到。升级前暂停的无人值守运行，继续后的调用也按新口径计。推荐的费用线按旧记录算，头几次运行会偏低。
+  - 新发车的无人值守运行会更早碰到返工线，费用线和返工线可能先后各停一次，在 Studio 调高上限就能继续。
+- **验证**：
+  - 已验证：合并没有冲突，结果和合入前试合并、测过的内容一致。在 `6543c508` 上重跑 Python 独立全量 4,879 条，通过 4,872 条、跳过 7 条（报告 `6543c508e99e-8b48866af08e`）。其中「真实运行导出」一条因为隔离目录里没有数据而跳过，另用本机数据的快照单独跑过，通过。
+  - 已验证：前端 3,972 条跑了四遍，条条通过。第一遍 vitest 另外报了一个未处理的错误，退出码为 1，后三遍没有出现。原因是设置页后台加载搜索索引，测试收尾后才返回；代码是 12 月 22 日加的，这次合入没有碰。
+  - 已验证：把本机 15 个目录里的 52 次历史运行复制出来，用 v1.4.0 和合并后的代码各读一遍，状态、待办、用量和返工数一致，只有一次例外（见遗留第一条）。战报里另有两种预期中的变化：Gemini 能查到单价，写明评审职责分离没有执行。
+  - 未验证：真实模型、真实手机、macOS。
+- **遗留**：
+  - 引擎中途退出的那次调用，现在会在下次打开时补记结束。战报和接力时间线把中间空等的时间也算成模型用时，本机一次停在 12 月 21 日的运行显示成 70 小时。只影响显示，费用和上限不受影响。v1.4.0 的无人值守运行就有，合入后有人值守的也会出现。和上面那个偶发的测试错误一起，另开分支修。
+  - 被中途结束的 Claude 调用没有自报金额，单价表里又查不到型号的，费用仍是空的。旧战报里现在能查到单价的调用，补算的金额偏低，也不计入上限。
+  - 评审职责分离选「严格」时，任务还没开工就因为没有合规评审而停下，选「重做」会多计 1 次返工。
+
+## 20261224-073300-after-merge-checks
+
+- **日期**：2026-12-24
+- **分支 / 基线**：`fix/after-merge-checks`（基线 `main@ff611688`，提交 `fab01e08`、`4d2cfd1d`）
+- **目的**：修五个分支合入后，验证时发现的两个小问题。
+- **改动**：
+  - **中断调用的用时**（`report.py`、`evidence.py`）：引擎中途退出的调用，要等下次有人打开运行才补记结束。战报和任务用时不再把中间空等的时间算进去；接力时间线标成「未记录结束时间」，别的调用不再被挤成一条细线。
+  - **设置页的搜索索引**（`SettingsCentre.overlay.tsx`）：索引加载完之前设置已经关掉的，不再更新页面。用户看不出变化，只是前端测试不会再偶尔以未处理的错误结束。自举的门禁会跑前端测试，碰上就会误判失败。
+- **决策原因**：中断调用的用时记作 0，没有估一个数。引擎什么时候退出没有记录，估出来的数字会被当成实测。
+- **验证**：
+  - 已验证：新测试在旧代码上失败。本机那次停在 12 月 21 日的运行，模型用时从 253,199 秒回到 858.9 秒，和 v1.4.0 一致。用真实服务端和浏览器看过接力时间线，改动前后各一次。
+  - 已验证：用临时测试让索引晚到 0.4 秒，旧代码报 `window is not defined`，新代码不报。前端 3,972 条、类型检查和构建通过，首屏主包 gzip `509,925 B`（上限 510,000 B）。
+  - 已验证：Python 独立全量 4,880 条，通过 4,873 条、跳过 7 条（报告 `4d2cfd1d59db-f942bc8a0a60`，其后只改日志）。
+  - 已验证：真实 `baton` 进程加替身模型，在合并后的代码上重跑恢复演练。先用 v1.4.0 卡住、再换新代码的 27 个场景，全部走到等待验收。无人值守加评审职责分离的 45 个中断和限流场景，44 个走到等待验收，剩下 1 个停在「自动返工最多两次」的旧规则上，合并前的分支结果相同。
+  - 未验证：macOS。
+- **体量**：生产 `+7`、测试 `+15`、合计 `+22`，超出净增 0 的预算，合入前由用户决定是否放行。
+- **遗留**：命令面板用同样的写法加载索引（`App.tsx`），没有改。首屏体积只剩 75 B，也还没见过它出错。
+
+## 20261225-065500-last-review-before-v141
+
+- **日期**：2026-12-25
+- **分支 / 基线**：`fix/lr-final`（基线 `main@03004a50`，代码提交至 `865a3dc4`，共 53 个代码提交，尚未合入 `main`）
+- **目的**：v1.4.1 发版前两轮独立复查的修复汇总与最后 3 项必修收口。
+- **改动**：
+  - **构建与检查产物的忽略文件不再让任务失败**（`9d7b6e14`，`git_ops.py` 等）：v1.4.0 起，模型或检查命令留下被 `.gitignore` 忽略的文件（如 `dist/`、`coverage/`）或未忽略的运行缓存，任务和里程碑就以 `Candidate changed in HEAD, index or worktree` 失败；现已放行被忽略产物，改写已跟踪文件或新建未忽略普通文件仍按 RFC P32 判失败并列出文件名。
+  - **决策、中断恢复与人工接管**（`fix/lr-decide` 及 `8169bee6`、`cd6e479f`、`d4092eeb`、`645d08f4`、`80a5ea75`、`59c44a90`）：评审重新登录后的二次异常不再终止运行；被人工驳回的计划变更不会被策略或旧批准越过，获批的计划变更遇到限流或崩溃也不丢失；运行失败时一并置失败在跑的里程碑；引擎退出前最后一刻收到答复的运行转为已暂停可继续；暂停运行还有未答复待办时桌面页直接显示问题且横幅写明先处理待办（`61318f01`）；接管目录里有用户文件时予以保留，引擎自身失败准备不动该目录，人工再接管才切回；升级前或重试前已在接管目录提交但未交还（或误点重试失败）的改动，基准取台账候选提交，之后点「交还并继续」仍能认出并收进。
+  - **评审职责分离与合并恢复**（`fix/lr-review` 及 `8b7d6222`、`59c44a90`）：返修过且与并行任务共改同一文件的任务可合并复审；「修复并继续」背后的模型计入作者、不再自审，无改动的调用不计作者，Claude 短名（如 `opus`）不评审同系列代码；无合规修复模型时写明先换修复模型再重做；暂停、重试或进程被杀后补记或补做已登记合并，里程碑最终合并或返修合并的残留目录被手工删掉后会自动清理或恢复目录，不再报 `WinError 267`。
+  - **发车阵容、修改要求与远程设备**（`fix/lr-teams`、`fix/lr-words` 及 `ecb44c5c`、`be421c90`、`5053b0b1`、`865a3dc4`）：写代码角色排除纯 HTTP 渠道，旧模板项目支持恢复默认，DeepSeek Harness 自带凭据渠道可正常写入；对话中项目变大后刷新、工具掉线重扫再登录、设置里改过单个角色时都能正确保持或更新阵容；修订采用实验室阵容时保留父运行的规模与流程；旧运行退回时不覆盖正在写的下一份计划（`kept_draft`）；无发车权限的平板可直接提文字修改意见（无人值守需先确认上限时给出中文说明），旧版页面被拒退回不再锁死运行；v1.4.0 退回编辑器漏写进草稿的意见升级后启动仍带上，而在对话框里被用户改掉或删掉的单行代码批注不再以原话拼回子运行规范末尾；角色设置说明拆出首屏以守住主包体积上限。
+- **验证**：
+  - 已验证：最后 3 条修复均先编写失败测试复现，修复后通过；3 条原始复现场景（接管目录提交后误点重试再交还、合并中断删残留目录的 `gone` 全部 5 个场景、无头浏览器真实页面 `notes2.mjs` 对话改掉行批注与保留行批注正反两路）全部走到 `READY_FOR_FINAL_GATE`。
+  - 已验证：在 `865a3dc4` 上执行 Python 独立全量回归 `4,906` 条，通过 `4,899` 条、按惯例跳过 `7` 条（报告 `.git/vibebaton-regression/wsl-runs/865a3dc41734-29ac40557451/report.json`，其后只改日志）。
+  - 已验证：前端全量 Vitest `244` 个文件 `3,985` 条全部通过，`tsc --noEmit` 通过，生产构建通过，首屏主包 gzip `509,980 B`（上限 `510,000 B`）。
+  - 已验证：本轮改动相关的模拟场景组 `gone`（5/5）、`e4`（3/3）、`r5`（44/44，含 v1.4.0 跨版本恢复）、`e7` 与 `sl`（12 个接管保留场景全部符合预期）；此前在 `6fe7d6de` 上已重放约 180 个模拟场景、24 个跨分支场景及 52 次历史运行读取对比。
+  - 未验证：真实模型程序、真实手机、macOS；最终提交上未把全部 180 个模拟场景重新跑满一轮（只跑了与最后改动相关的组）；平板提修改意见在真实浏览器里只测了示例页与单元测试，未连接真平板实点；实验室阵容用于修订时保持原规模未单独补单元测试。
+- **体量**：与 `main@03004a50` 相比，生产代码 `+387` 行、测试代码 `+893` 行（不含日志），合计 `+1,280` 行，无单文件超 1,500 行或大文件净增超 200 行；超出净增 0 行的默认预算，停下请用户看示例并决定是否放行合入。
+- **遗留**：本轮终审确认暂不阻断发版的轻微/边角项（如工具未登录打开 Studio 后只点顶部小刷新按钮不重编阵容、保留计划弹窗文案对比、里程碑返修合并后落盘前报错的 `wrong_internal_merge` 等）已登记到本机自查清单，待 v1.4.1 发版后与 B1（Gemini 大材料分片评审）一起排期。
+
+## 20261225-075800-v141-release
+
+- **日期**：2026-12-25
+- **分支 / 基线**：`release/v1.4.1`（基线 `main@cb4f9b74`，提交 `834c723e`）
+- **目的**：用户放行代码净增并确认合入 `fix/lr-final`、修改中英文 README 及推送后，准备 v1.4.1 版本与发布文档并合入 `main` 推送。
+- **改动**：
+  - 版本号 `1.4.0` → `1.4.1`：`pyproject.toml`、`src/vibebaton/__init__.py`、`web/package.json`、`web/package-lock.json` 以及 `test_release_collateral.py`、`test_version_consistency.py`。
+  - `CHANGELOG.md` 新增 `[v1.4.1] - 2026-12-25`（置顶说明 `v1.4.0` 构建忽略产物必败的修复与升级注意事项）；`docs/ROADMAP.md` 标明 `v1.4.1` 发布。
+  - 中英文 README 按用户确认的 6 处更新（测试徽章 `8,891` 项：前端 `3,985` + Python `4,906`、设置角色与恢复默认、评审职责分离与改派、长限流等待、手机发车独立开关、版本演进与版本表）；`docs/assets/timeline-*.svg` 更新至 14 个版本标签。
+- **验证**：
+  - 已验证：`test_release_collateral`、`test_version_consistency`、`test_desktop_app` 共 31 条通过；代码基线已在 `865a3dc4` 通过 Python 独立全量 `4,906` 条（`4,899` 通过、`7` 跳过）与前端全量 `3,985` 条。
+  - 未验证：GitHub 页面上的最终渲染效果、macOS。
+
+## 20261226-051228-audit-limits
+
+- 2026-12-26 05:12 UTC，在独立工作树 `VibeBaton-wt-audit-1226`、分支 `codex/audit-1226` 对 `main@1464fe07` 做持续缺陷审查。宿主修复已复现的运行异常，保留主工作区与其他 Studio 实例。各批次使用本地提交作回退点，不合入、不推送、不发版。
+- `68c6f897` 修复 `report.py` 普通运行的分钟上限比较。三次用时 13.008、20.08 和 26.912 秒，旧版显示满 1 分钟却不停车。按回执十进制秒相加，显示时才舍入。同测 0.13 分钟与 7.8 秒相等、7.7999 秒不提前停车。
+- Windows 单例先失败。修后 WSL2 定向 5 模块 104 项通过，回执 `b5a4ef5bff9d-8646b62572bf`。证据目录为工作树同级的 `VibeBaton-audit-evidence-1226`。状态为已自测，待用户验收。后续交叉复查待办、草稿、接管与合并恢复。
+
+## 20261226-051407-audit-decisions-drafts
+
+- 2026-12-26 05:14–05:24 UTC，继续在 `codex/audit-1226` 修复已复现的日常运行异常。
+- `09c9a20d` 在还有其他待办时保留所有问题，提示用户先处理其他待办。中止时记录完成时间、结清正在运行的里程碑。Windows 替身模型运行中，旧版两条待办有一条永远无法处理，修后能逐项处理、中止、幂等重放并显式重试。脚本见证据目录的 `02-abort-engine.py`。
+- `354652bb` 让 V1 接管预览与交还一致。改写基线提交后不再显示可交还，旧协议的 amend 规则保留。两条 WSL2 用例先失败（`dbbaf6d231c2-8c77a31f7ec5`）。首次成组运行时另一个测试文件有改动，工具拒绝签收。另建固定提交工作树重跑，4 模块 118 项通过（`354652bb0a34-38e59f6f1bf7`）。
+- `98479c96` 在跨会话返修时标记被占用的蓝图草稿，原始输入与旧标题或整份规范相同也能恢复。重放老发车请求时，已有不同请求键的会话保持不动。回环 HTTP 测试见 `03-hidden.log`、`03-same.log`、`03-replay.log`。早期 WSL2 复现期间工作树变化，再次独立复测及成组测试通过。
+- `522beb74` 仅在真正的蓝图分隔符处转义，逐条核对用户在对话里保留的批注，模型复述不能把用户删改的原话放回子运行。原版改一条会丢掉其余四条，句内标记会被多加空格。WSL2 3 模块 89 项（`6700af9a5a8d-81d952db8ad8`）、前端 3 文件 362 项、额外 243 组保留/删除/修改组合（`04-subsets.py`）通过。
+- 已自测，待用户验收。待完成本轮交叉复核、界面实测和集成验证。以上提交仅在本地独立分支。
+
+## 20261226-052547-audit-integration
+
+- 2026-12-26 05:25–05:30 UTC，在独立分支 `codex/audit-1226` 逐项复核子工作树提交，再在固定提交上组合验证。各提交是本地回退参考。
+- `02e19bc8` 修复 Git 合并成功、数据库尚未写入时的恢复。先从原周期的已登记合并和工作树核实，再重开重试周期。Windows 临时 Git 仓库复现与反例见证据目录 `recovery/`。旧提交改写、无关后继提交仍不可交付。
+- `6bd29b88` 让并行冷却任务在同级待办出现时让出运行锁。替身执行原来等满 10 秒仍超时，修后约半秒返回待办，处理后可进最终验收。旧协议对照与恢复见 `scheduler/parallel_cooldown_resume.log`。`9c2b0bdc` 恢复被拒的登录请求，继续核实预算与未完成写入的同类情况。
+- `42b665ff` 把蓝图推荐、上次阵容、绑定建议和整理需求请求绑定加载时的工作区，切换后旧请求返回 409。临时双工作区验证见 `drafts/workspace.py`。WSL2 在冻结工作树 `42b665ff` 上跑 9 模块 264 项通过（`42b665ff14bd-d77cf759f108`）。前端成组发现 1 个旧替身没有 withRunWorkspace，`f5fe0061` 补齐并验证恢复的服务绑定当前工作区，3 文件 326 项全过。
+- `3fe2c886` 按节点类型和编号记录合入前清单。PlanDAG 接受同名任务和里程碑，原清单把 0.75 美元和 1.25 美元算在同一条重试上，还会漏掉后面的审计。失败单例 `d76789a43a06-560a6dc259e5`，修后 WSL2 定向 3 模块 47 项通过（`7d5fe0276dd6-275a0789c9e3`）。
+- 以上已自测，待用户验收。整批仍在审查，待处理体量预算、界面操作验收与独立全量。未启动真实模型或更动已加载的 Studio。
+
+## 20261226-053447-audit-handoff-session
+
+- 2026-12-26 05:34–05:42 UTC，持续对抗审查，独立分支 `codex/audit-1226`，各项均保留本地提交，未推送。证据目录为同级 `VibeBaton-audit-evidence-1226`。
+- `0fcff1d2` 根据同一轮自动合并回执识别接管起点，人工后继提交仍归接管人。`0e6a5899` 在 V1 调度前恢复被拒绝的登录、未完成写入或无人值守返工预算待办，避免新一轮门禁变绿就跳过确认。旧周期和已处理的问题不会被复活。10 模块 242 项通过（WSL2 `0e6a5899f6c0-c74053b09dda`）。`069d1530` 避免停止后按旧路径清掉身份已换、已切分支或 detached 的工作树。5 模块 130 项通过（WSL2 `069d15303106-24a5fcd22b31`），Windows 临时 Git 5 组实测见 `10-stop-integrated.log`。按 P23 仍清理所属运行确认放弃的接管目录，含未提交修改。待核对界面有无充分提示。
+- `13ad7bea` 旧发车重放不得改动未取得请求键的新草稿，空白会话和同键仍可恢复。Windows 前后对照 `09-key-red.log`、`09-key-green.log`，WSL2 单例 2 项通过（`1493ca32b005-81b261d8e365`）。`d8e5d9f7` 的“重新开始”仅清空确认的当前蓝图，保留阵容、待恢复草稿和重写关系。修前普通 PUT 被拒，页面已清空却反复提示保存，见 `browser/red-03`。
+- `a7e4a576` 重置时比较页面所见草稿与服务端当前内容，确保同一工作区内旧页不能删除新输入。4 种并发内容变化修前返回 200 丢失、修后 409 且新稿完整（`10-stale-red.log`、`10-stale-green.log`）。WSL2 3 模块 167 项通过（`2703c1656271-63b8cfd36122`），前端 5 文件 407 项及类型检查通过，错误文案随后改用现有中英文提示，该组件 68 项再过。临时回环服务、独立 Chrome 配置和模型替身实测取消、重置、刷新、再次输入发送及旧页面冲突，见 `browser/fresh-01`、`browser/fixed-pipe` 和 `browser/fixed-stale`。375 像素宽打开的是移动运行监控页，没有蓝图重启入口，改在 640 像素触屏和 1280 像素桌面验证。
+- `a11d5fdf` 修正 Windows 非交互 Git 继承宿主输入管道造成的阻塞。Node 启动 Python 并持续读 stdin 时，普通与字节查询修前均等到主动关闭管道才返回，修后 0.05 秒内返回，显式传入路径的 git add 保留。证据 `git-stdio.mjs`、`11-git-*.log`。原管道方式的两次 Chrome 流程通过，WSL2 7 模块和 Windows 1 模块合计 108 项通过（`da569199174b-bcea4d4b562b`）。
+- 以上已自测，待用户验收。未启动真实模型、未重启在用服务，整批体量与全量测试留待后续核对。
+
+## 20261226-054247-audit-lessons
+
+- 2026-12-26 05:42 UTC，在 `codex/audit-1226` 对经验库查重后增加 GIT-005、WIN-016、DATA-005，出处和复现记录见 `20261226-053447-audit-handoff-session`。
+- `python scripts/search_lessons.py --build`、`--check` 均为 90 条，按编号读回 3 条，Git 标准输入和继承管道检索首条命中 WIN-016。经验正文与生成的索引一同维护，上一提交 `a11d5fdf` 未包含这批文档。
+- 已自测，待用户验收。阶段性体量净增 466 行，主包 gzip 510111 字节，两个预算尚未通过，单文件上限已恢复。
+
+## 20261226-055446-audit-reviews-billing
+
+- 2026-12-26 05:43–05:54 UTC，在隔离分支 codex/audit-1226 继续授权内的缺陷修复，所有证据相对 D:\Projects\VibeBaton-audit-evidence-1226。以下提交可按后进先出单独回退，未合并、发布或启动真实模型。
+- 3d51ea2d 保留 09c9a20d 对不相干待办的保护。严格审查选择终止时，核实同里程碑同任务等待状态后暂存其他审查卡的 ID，不代替用户作决定。重试时重新核对原候选提交。临时 Git 见 recovery/mixed.log、dual2.log、strictactual-final.log 的 5 种组合与 strictnegative.log 的 9 种反例。单独里程碑审查的重试另有卡住问题，后续单列修复。
+- 1d392326 面板按实际付费受限或限流原因选择候补，优先用可用模型，保留冷却时长。12 个定向用例和 scheduler/panel_combined.log 的缓存复读核对通过，4 次、91 秒、2.50 美元。0db349d6 按发送文本与重复次数匹配蓝图批注，排除代码块和行内标题，回读转义文本不改重试原文。临时 HTTP 8 轮和 384 种组合见 drafts/notes8d.py、notes_matrix.py。
+- 6319af09 按原调用 ID 排除已作废的里程碑写入。返修上限为 2 时误停，修复后 1 次返修、5 次调用、121 秒、3.10 美元，正常进入最终门禁。见 scheduler/phase_void_wrong_stop.log、phase_void_fixed.log 和 phase_void_chain.log。合并后 15 模块 342 项通过，WSL2 回执 6319af095887-5c8ccdcc730f，12-panel-reviews-6319af09.txt。
+- 2eab2eab 在停止并重写前中英文明确提醒将丢失接管目录中未提交的编辑。保留 P23 已确认放弃时清理自有目录的规则以及 069d1530 的归属保护。修前 2 个界面测试失败，浏览器见 browser/stop-red2。修后 197 项通过，Chrome 临时服务中文桌面及英文 640 像素触屏点开并取消，见 browser/stop-zh、browser/stop-en。
+- 以上已自测，待用户验收。全量检查只覆盖下条所列固定版本。
+
+## 20261226-055458-audit-first-full
+
+- 2026-12-26 05:46–05:54 UTC。核查回执与在跑进程后在干净的 2eab2eab364febb70199e7c3a16717d364725388 先用 python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --check 预检，再按同一命令去掉 --check 运行。独立验收不替代里程碑签收。
+- Python 341 模块，WSL2 337 模块、Windows 16 模块含补验，共 4925 项，4918 通过，7 跳过（真实运行导出 1 项、模型档位资料 4 项、Docker 2 项），333.577 秒。公共 Git 目录 vibebaton-regression/wsl-runs/2eab2eab364f-2ec44e09d6f1/report.json，SHA256 78dc4911c67d452a24c790613e19924ab595910b19bd0111f09ae71253b64ab8。前端 244 文件 3986 项全部通过。输出在 D:\Projects\VibeBaton-audit-evidence-1226\14-standalone-2eab2eab.txt 和 14-frontend-2eab2eab.txt。
+- 后续增量 adcbd40e 复用会话并发测试准备，补充重置期间的迟到回应，WSL2 52 项通过（77c465fd2238-144c41790b69）。8f009fd8 复用蓝图返修摘要、数据读取和动效设置，外部 drafts/guided-diff.cjs 对照 6720 种草稿、336 种工作台、100 种动效、12 种 JSON 输入。0a2de8af 复用额度判断与离线数据准备，保留 137 个测试名，WSL2 8 模块 188 项通过（0a2de8af9fa9-9fd7e5c01537）。前端 5 文件 378 项、类型检查和构建通过，见 15-guided-integrated.txt 等。
+- 已自测，待用户验收。增量未包含在上述全量。0a2de8af 的单文件上限及主包 gzip 509930 字节通过，生产 +188、测试 +332，合计 +520 超出零净增预算。继续查找改动范围内可以共享的重复实现。
+
+## 20261226-060111-audit-retry-usage
+
+- 2026-12-26 05:55–06:01 UTC，隔离分支 codex/audit-1226 延续授权内的并行排错。此条及下一条证据相对 D:\Projects\VibeBaton-audit-evidence-1226，按下列提交可逐项回退。
+- 068918c0 严格审查因无法分离角色而中止后，首次重试曾报 pending_milestone_review，后续可能另起一轮。现在核验原提交、请求与原绑定，重新打开关联旧决定的卡片，不代替人工批准，不重置次数。见 recovery/strictms-6319-red.log、ms-red.log、ms-final.log、msmatrix-final.log 的 6 种组合，含工作区脏、分支变化、预算和再次中止。a78ae91e 共享接管检查和夹具，12 项通过，recovery/dedupCompare.log 核对 118 个测试名、667 处检查及 41 处 patch。
+- eac1794b 原始回执证明根本未启动时，报表剔除已退回的调用。真实收费、零费用、不明费用、身份不匹配或缺少确证的回执仍计入。修前 WSL2 090b9a648b4c-bd5f9c3eb2d5 两项失败，修后 19 项通过，scheduler/startup_telemetry_fixed.log、telemetry_proof.log、diagnosis_telemetry_precision.log 核对新旧格式、总耗时和费用。外部探针起初混用精度，已分开核对。首次集成定向命令含两个不存在的模块，入口拒绝，改为核对过的模块名。b647b3ce 上 10 模块 257 项通过（b647b3ce7765-eeb30b2dda3e，16-milestone-billing-checked.txt）。
+- e4613d14 等槽期间遇到其他请求已登记的欠费，未实际派发的返修请求曾报 Stale repair dispatch 并重复记账。现在重新选候补且保留首次尝试。WSL2 78f48561acca-8322f08595cd 修前失败，修后 13 项通过。scheduler/queued_repair_control.log 和 queued_scene_fixed.log 核对有无候补、旧版及 V1，未派发不重复计数。已自测，待用户验收。
+
+## 20261226-060149-audit-resume-dialog
+
+- 2026-12-26 05:55–06:01 UTC，codex/audit-1226 隔离分支，外部证据位置同上条。b647b3ce 互锁工作台暂停横幅、底栏和总览。原来同时点两个入口会发两次。前端 167 项通过（16-guided-lock.txt），构建通过（17-lock-build.txt）。真实 Chrome 在临时仓库和替身进程下，中文浅色点横幅、英文深色点总览，核对两个按钮等待中都禁用、完成后只记录一次恢复。截图和状态见 browser/resume-01、resume-02。此版本收到的请求尚未带工作区身份，另行修复。
+- 688f3239 Web、助手和 MCP 手动继续仅消费 PAUSED，控制事件和状态同一事务写入。引擎和统一恢复仍可接续中断运行。修前双请求可触发两次拉起，第二次若失败会把第一条运行改回暂停。临时 HTTP 单服务、双服务各两种结果，见 17-resume-red.log 和 17-resume-green.log，修后均为一次拉起、200 与 409 RUN_BUSY、状态 RUNNING。替身仅证明启动请求次数。WSL2 两项失败（33464b01413c-e51b9efc38d3）后 4 项通过（636f974ad090-1daa3d170c91），含真实启动失败分支的模拟和立即重试。e4613d14 定向 12 模块 259 项通过（e4613d14514b-805bc78da3a1，17-control-repair-e4613d14.txt）。
+- 4a1d6a47 重试事务提交后、发车前退出，恢复窗口即使过了原有 30 秒等待期仍永久等待。将 run_resumed 纳入现有接续判断，修前失败 375b6144b907-8584bc9db0f5，修后 3 项通过 e75f962317e8-8f0aa39823c8。17-gap-check.log 验证写暂停和继续事件失败时事务回滚、进程或锁存活、已有进展、新的暂停、过期方案、不重复重置任务等 8 组。已自测，待用户验收，未在用户运行中操作。
+
+## 20261226-061145-audit-quota-handoff
+
+- 2026-12-26 06:01–06:11 UTC，codex/audit-1226 独立工作树。本批证据相对 D:\Projects\VibeBaton-audit-evidence-1226。按所列本地提交可逐项逆序回退。
+- b1956ca1 修复同渠道旧成功或限流回执冲掉新欠费限制。保留启动与人工解除、顺序重试，按请求看见的欠费次数判断是否还是同一次。WSL2 先失败 51335cbf82b7-f317d2213d52，修后 b3ed00f6b79f-a39abaa683a1 的 14 项及补验 3 项通过。scheduler/concurrent_quota_fixed.log、legacy_quota_race_control.log 包含并发、跨型号、显式放行后再次耗尽。包含恢复窗口的 10 模块 257 项通过（18-quota-recovery-b1956ca1.txt，b1956ca1f3e0-3f9f15b92093）。
+- eda46f41 结算等待释放名额后复查暂停、欠费及冷却，防止用最后一个名额误派已不可用的渠道。WSL2 a7ae64971bab-ee66e5a05c8a 失败，417e999a7c2a-1beb454b5e6e 的 14 项通过，scheduler/settle_quota_matrix.log 8 种有无候补、初始状态和等待期间信号的组合通过。
+- ae23365a 旧阵容请求可用过期或类型错误的编号覆盖已有选择。创建专用请求拒绝同时指定旧编号，已删编号拒绝写入，改名按当前名称显示，超过存量上限移出时只断开失效链接。19-lineup-red.log、19-malformed-red.log、19-lineup-final.log，WSL2 两项失败 f0b2d967fe08-74585e9ef666 后 6 项通过 54237dc0ae75-8aeaa6a54cb1。19-read-compare.log 中 8640 组无失效引用的正常及异常数据与修改前一致。
+- a9d77019 仅批准一次修改的返修文件，人工交还时误入普通交付范围，导致删除也被接受。按最新执行周期的首次交付核验授权，累计增量仍用于评审影响。仅取第一轮输入和笼统沿用历史交付均有反例，显式重新实现可产生新文件，仅复审不能扩大授权。见 recovery/r8-red.log、r8natural.log、r8-suite-final.log、r8natural_matrix-final.log、r8rerun-final.log、r8verify_unwritten-final.log、r8legacy-final.log 和 r8matrix_check.log，8 个 WSL2 单例和 36 项临时仓库检查。合并后 11 模块 416 项通过（a9d77019b401-da0a872da21b，19-lineup-handoff-a9d77019.txt）。
+- 已自测，待用户验收。以上均为测试仓库与本地替身，不测真实扣费。
+
+## 20261226-061238-audit-bound-control
+
+- 2026-12-26 06:04–06:12 UTC，codex/audit-1226。临时证据相对 D:\Projects\VibeBaton-audit-evidence-1226。主工作区 HEAD 仍为 1464fe07，原有本机配置与未跟踪文档保留。
+- cb94d4f8 统一按已核实的工作区读取和控制桌面、移动端历史运行及待办，收件箱归档也使用其来源。同一运行编号的 A、B 两个临时项目，在 A 页面点击继续、请求处理前切到 B。修前未带来源，B 被恢复（browser/rotate-red、rotate-over-red）。修后 409，两边均 PAUSED、无额外拉起（rotate-01、rotate-02）。251145a9 共享历史事件读取和归档流程，13 个前端文件 660 项通过，见 19-app-integration.txt。
+- 3659f773 弥补同次恢复会话时等待来源确认导致跟随被固定的问题。已选历史运行固定不变，自动跟随新运行仍生效。App 挂载另核对手机首次查询失败后重试、显式链接与切换、审批备注保留。5 文件 248 项、类型检查与构建通过（20-follow-front.txt、20-follow-ts.txt、20-follow-build.txt）。Chrome 桌面和 640 像素触屏正常继续时记录一次 run_resumed，初次截图早于慢启动响应，补等实际 200（browser/resume-overview-20b、resume-banner-20b，启动计数包含准备运行的一次拉起）。跨工作区两种入口复测 409，见 browser/rotate-banner-20、rotate-overview-20。
+- 2e40d482 战报曾把硬性欠费也写成 429 自动冷却。保留既有统计窗口，单列账户额度耗尽，合并中英文表格共同逻辑。WSL2 修前 272273be255c-cba95dcfbf0a 失败，修后 4 项通过 629133b6cd02-cbf0c267b408。20-report-compare.py 对照 20736 组不含硬性欠费事件的双语主体，未涉附加部分使用相同替身，输出逐字节相同。758e80c3 复用审批拒绝准备和双线程同步，recovery/r9-before.json、r9-final.json 前后 1382 个检查、参数及调用记录一致。合并后 11 模块 153 项通过（758e80c36624-ad7a4613daed，20-reports-decisions-758e80c3.txt）。
+- 已自测，待用户验收。参考上述提交逐项逆序回退。首屏主包 gzip 509935 字节，单文件预算通过，生产 +85、测试 +478 合计 +563 行，零净增仍未通过。新一轮全量尚未执行。
+
+## 20261226-062403-audit-recovery-meter
+
+- 2026-12-26 06:12–06:24 UTC，多子 Agent 持续审查。工作树 D:\Projects\VibeBaton-wt-audit-1226，分支 codex/audit-1226，外置证据目录 D:\Projects\VibeBaton-audit-evidence-1226。未发起真实模型或对外操作。交还组后续排查被平台中止，该部分已停，未取未完成改动。
+- be28a0dc、fc907fe3、f55a4454 修复恢复框折叠丢失备注和同一时刻可能发出三条操作。保留第一次操作的执行权，失败后可编辑原备注，确认绑定诊断编号，相同内容复用请求编号，修改后另发。对应 drafts/recovery-fold.config.mjs、recovery-double.config.mjs、diagnosis-note.config.mjs、diagnosis-stale.config.mjs，红转绿并由下述全量复核。切换模型的复用尝试令 gzip 超限，已放弃。另有自动跟随刷新丢稿待查。
+- e2b08494、67a67157 在已启用计量时保留取消或本地读文件失败前 CLI 明确报告的用量，保留原失败分类。WSL2 966193b31ca8-ef0eb566b844 复现，4a26259c644d-3c71953d8f52 暴露助手取消时不应解析，限定计量后 4397ce0f67ef-06fe6a827192 22 项通过。读文件失败 7a2973f98baa-3b7a99dbe02c 红，f623bed54c13-9b56d997a5db 13 项通过。Windows 见 scheduler/cancel_cli_matrix.log、cli_read_output_matrix.log，涵盖零费用、未知、截断与未启动。
+- f07bad68 项目历史计量漏读 milestone_fix_round_voided。撤回返工次数，保留真实费用与耗时。WSL2 493da8e55a3d-e1cf027a5dcb 失败，a6f08d1fe4ad-816201bf6537 的 8 项通过。scheduler/history_void_real_before.log 及 after 对照先写后限流场景，下一轮推荐警戒值和上限从 5/8 改为 4/6。
+- a982034d 让仍为 RUNNING 的里程碑在总运行暂停或停止后停止增长。计时回归 783dcf236db7-34f8c4f76f80 失败、99aed72754a4-f13b1d479c65 通过，timeline/pause-red.log、pause-green.log 和 matrix-final.log 复核暂停后 1 小时及 1 天和 144 组事件。既有通过事件优先。选模型计时和导出时长待查。
+- 076fe693 修改 ProjectLineups 和 web_server，在同一次保存中核对上次选择时间。先复现过期切换返回 200 和撤销覆盖新自定义阵容，WSL2 c53f07afb9b9-8ee62eafeae0 失败、46bf31caac8e-6a1679eaee66 3 项通过。前端 21-lineup-undo-red.txt，检查更新请求体后 21-lineup-toggle-verified.txt 的 177 项通过。Chrome 临时服务实操 browser/lineup-22a 正常撤销并刷新，lineup-22b 英文触控保留新自定义阵容，lineup-22c 旧切换 409，页面只显示“失败”，待改善。
+- 独立全量 e2b08494，21-standalone-e2b08494.txt、公共 Git 目录 vibebaton-regression/wsl-runs/e2b08494b192-4ed71500d961/report.json，341 模块 4929 项通过、7 跳过（1 条真实运行、4 条模型数据、2 条 Docker）。该提交前端全量 3973/3987，3 个文件失败，见 21-frontend-e2b08494.txt。87f4ead6 使页面、面板和助手夹具遵守服务端来源标识和切换订阅，保留原断言，新增只有路径时不读运行也不显示主操作的检查。定向 127 项和 24 项通过，见 21-workspace-contract-1.txt、22-workspace-negative.txt。
+- a982034d 冻结快照前端全量 244 文件 3994 项全过，类型和生产构建通过。WSL2 六个集成模块 307 项通过，a982034d3c8d-e6fd74f8a85b。见 22-frontend-a982034d.txt、22-typecheck-a982034d.txt、22-build-a982034d.txt、22-integration-a982034d.txt。体量检查 22-size-a982034d.txt 的主包 509977 字节，生产 +134 测试 +755 共 +889，未达到零净增。已自测，待用户验收。独立全量不含 e2b08494 之后的提交，非门禁签收。可在隔离分支按提交逆序回退，未合入主线。
+
+## 20261226-064317-audit-shared-lineups
+
+- 2026-12-26 06:24–06:43 UTC，多子 Agent 持续审查。隔离分支 codex/audit-1226，以下外置证据均相对 D:\Projects\VibeBaton-audit-evidence-1226。除临时库和模拟响应外，实际操作均为临时 Studio 服务和独立 Chrome 配置，不涉及真实运行、模型或用户设置。
+- 8eab84fc 战报和案例导出排除选模型事件，等待人工或暂停时按记录截止点计时，保留新建待启动案例按导出时刻计算。timeline/node-selection-red.log、node-selection-green.log、export-matrix.log 复核开工前、运行中、暂停 1 小时以及 144 组新旧数据。WSL2 784f68d7ad5c-3ac604fb1b94 失败，ea519ed379c3-51c86f3c8eaa 通过。一次 Windows 补验结束时临时目录消失，8eab84fcd524-a17860d0f873 缺度量，判失败。私有临时目录重跑同提交同命令，8eab84fcd524-b10986e8ce24 共 72 项通过、1 项缺真实运行跳过（23-timeline-8eab84fc*.txt）。目录消失原因未确认。
+- b6e9dcbe 收到旧阵容冲突后丢弃过期缓存及在途读取，重新读取并提示，不重放操作。改正测试中删除后复用同一编号导致的 React 警告。23-lineup-refresh-red.txt 显示原读取次数为零，23-lineup-refresh-green.txt 的 64 项通过，类型与构建通过。Chrome 旧包 browser/lineup-23red 未刷新，lineup-23zh、lineup-23en 按 409、重读、人工再点、200 验证。主包一度 510066 字节。ab7539c3 仅让初始设置共用供应商文案，其余随设置或搜索加载。23-copy-compare.txt 两种语言各 251 条完全一致，23-settings-copy.txt 的 238 项与类型检查通过，23-size-2.txt 首屏 502438 字节。browser/settings-23zh、settings-23en 确认首次只取入口 JS，打开设置后才取其他文案且可切换与关闭。
+- 1904f95d 原先旧页可删除、同名覆盖新版甚至覆盖别处刚建立的同名项。对已见版本使用编号和 updated_at，创建用 create_only，兼容不带版本的旧请求。同一时刻保存仍推进版本。WSL2 0494016adc3e-c77195ae6608 三处断言失败，3b8ba6efe5e2-ad9f21460487 七项通过。24-lineup-guard-front.txt 的 185 项、类型及构建通过。browser/edit-23red-* 三例均误写。首轮删除复测中，首次加载回包比模拟编辑更晚，点击实际已带新版本，见 edit-24time-delete。触屏时初次读取次数也不固定。改为观察在途请求结束，保持原始版本、409、数据不变与再确认断言，edit-24settled-* 中英桌面/触屏六次均通过，撤销还原最新版。
+- 42309ee9 相同设备上多个 Studio 进程可同时读旧值再分别替换整份 JSON。增加与文件同目录的空锁文件，写入时对读取、比较和替换全程加锁。纯 GET 不创建目录或锁文件。24-lineup-concurrent.py 最初将无编号的上次选择当成具名项，修正夹具后 24-lineup-two-process-before.log 四组失败，after 全过。24-lineup-lock-release.log 另验中途退出与替换失败，24-native-try-lock.log 验 Windows 句柄恢复。WSL2 2e645829028a-2a64f0922c25，112 项通过（24-profiles-lock.txt）。
+- 96e2dc58、ed4275e3 临时读不到同一运行或恢复计划时保留进阶草稿，禁用操作，重新核验诊断与交还范围。跨工作区或迟到响应不得刷新别的运行。9387af00 重试旧消息或选择建议答复时保留另写的新稿，发送中主动清空也视作编辑。见 drafts/failed-recheck.config.mjs、failed-back.config.mjs、transient-plan.config.mjs、txDraftMatrix.config.mjs。Chrome 实操 browser/recovery-25a 截图确认折叠后尺寸检查不能判定可见性，改查原生展开状态和备注，两次模拟 503 同编号、主操作禁用、未再拉起，见 recovery-25b。另发现普通服务错误被误报成供应商不可用，待修。
+- b8a58068、568b24af、58d50c25 拒绝迟到列表和同事件号下更新时间更早的快照，选中行及模型平均耗时跟随最新进度；暂停和等待人工的门禁停止外推，终态停止轮询且保留回执。timeline/store-race-*.log、ui-times-after.log、gate-final-green.log、gates-real.log、late-snapshot-*.log、same-event-green.log。临时库同末事件的旧等待响应未再覆盖 SUPERSEDED。24-front-b8a58068.txt 8 文件 336 项通过。
+- 当前主包与行数另记。每个提交均可逐项逆序回退，未合入或推送。上述分项已自测，待用户验收。
+
+## 20261226-064720-audit-quota-regression
+
+- 2026-12-26 06:47 UTC。codex/audit-1226，持续对抗审查与修复，证据在 D:\Projects\VibeBaton-audit-evidence-1226。未调用真实供应商。
+- 8715a7f4 在等候并发名额时复核可用的评审备选，避免错过已恢复的候选。否决了会重复计费主模型的做法。WSL2 8dc91fc887dc-88eb350c27b6、69c00536bcd7-24aa7029811f、a4ba98843c28-b3a622dca2df 复现，3110ea60fa52-a820d769c644 17 项通过。scheduler/quota_order_baseline.log 与 quota_final_quotaSequencesGreen.log 对照 10 组顺序与 3 类异常，quota_final_quotaBusyLive.log 中只执行备选，等待从 1.28 秒降至约 65 毫秒。
+- 0b307f3e 修正备选转入冷却时丢失已计费失败回执或误报无配置，按调用和产物关联。WSL2 724c57fa7b75-4f0f2dcf67fc 失败，835397ee36ef-1bad2e3daf9d 7 项通过。scheduler/quota_simulated_masks_before.log 及修复后矩阵覆盖 32768 组冷却交替，保住 4855 组 429 回执。零调用、未配置和真实消耗分别核对，见 quota_receipt_loss_after.log、quota_billing_receipt_final.log。
+- 干净提交 58d50c25 的独立全量 python -I -B -X utf8 scripts/run_wsl_regression.py --standalone，WSL2 337 模块、Windows 16 模块，合计 341 模块，4940 项通过、7 项因缺少真实状态库、工具数据及 Docker 条件跳过。报告 58d50c25fda5-4af11e35b3a0/report.json，SHA256 7695283d2de87f81f94d2123f8daa422579824c582f53843f0cefb6796cb435f。25-frontend-58d50c25.txt 的 244 文件 4013 项通过，保留原 SVG animateMotion 的 React 测试警告，25-ts-58d50c25.txt 与 25-build-58d50c25.txt 通过。
+- 25-size-58d50c25.txt 主包 gzip 502986 字节，生产 +286、测试 +1143，合计 +1429 超出零增长预算。回归通过不代表体量验收通过。下一轮继续查找可合并的重复准备代码，保留断言。各修复可按提交逆序回退，未合入、推送、部署或签收门禁。已自测，待用户验收。
+
+## 20261226-065525-audit-user-input
+
+- 2026-12-26 06:55 UTC。codex/audit-1226 主持持续对抗审查，证据在 D:\Projects\VibeBaton-audit-evidence-1226。浏览器均为临时 Chrome、测试工作区、模拟模型和守护进程，服务异常由测试夹具送达。
+- 0e8c06d6 将换模型和交还接手的通用错误改为先核对运行状态，保留服务端明确错误和 400 输入提示，补充工作区变化与限额说明。browser/recovery-25b 的 503 曾误报服务商不可用。26-errors-copy-red.txt 3 项失败，26-errors-green.txt 46 项通过。browser/recovery-26zh、recovery-26en 复核中英文两次 503、原备注、同一请求编号及未派发新任务。
+- 71d41c53 在首次或必要的接手状态读取失败时提供只读刷新，禁用过期提交，保留草稿。当前有效状态下的焦点检查失败仍静默。26-recovery-read-red.txt 与 browser/read-26-red 复现无提示无入口。26-recovery-read-green.txt 的 274 项、26-read-typecheck.txt 与构建通过。browser/read-26-zh、read-26-en 验证 503 后手动读取 200，提交数仍为零，再折叠和展开，重试失败后仍留稿。
+- 2467eff6 在明确选择的服务商缺失或不可用时禁止调强度隐式改用其他服务商。2d907f7d 使旧文件读取在更新输入、再拖入、工作区变化、只读、切模式、离开与启动确认时失效。drafts/missingPickerProof.config.mjs、dropLaunch.config.mjs 复现，pickerRecheck.config.mjs、dropFinal.config.mjs、rfcDropMatrix.config.mjs 复核。26-drafts-2d907f7d.txt 四文件 175 项通过。browser/drop-27a、drop-27en 用真实 Chrome 的 File 拖放事件控制读取顺序，核对手写内容、后拖的文件、焦点、切回聊天及刷新后会话；未使用系统文件管理器拖拽。
+- 8e5054eb 保存成功只清除未变化的名称和已复用名称对应的撤销项。27-lineup-save-red.txt 两项失败，27-lineup-save-green.txt 的 58 项、类型检查与构建通过。browser/slow-27-red 复现保存 Noon 后清空 Noon-Next 且无法撤销删除 Morning。slow-27-zh 桌面和 slow-27-touch 英文触屏复核保留输入，撤销后从真实测试服务读回两个名称。27-size-pre.txt 主包 gzip 503266 字节，合计净增 1707 行，未满足零增长预算。
+- 可按上述提交逆序回退。已自测，待用户验收，尚未合入、推送或部署。
+
+## 20261226-065635-audit-pause-and-progress
+
+- 2026-12-26 06:56 UTC。codex/audit-1226。证据沿用 D:\Projects\VibeBaton-audit-evidence-1226，模型与计费均由测试替身模拟。
+- e3a1cc73 与 4202f2ea 修复普通计量会审把前次失败当作本次结果，以及手动暂停时重做已完成席位。显式失败重试后重开会审，暂停恢复只复用当前尝试中成员、备选、渲染请求和报告字节相符的成功报告。旧回执保留原限额兼容逻辑。WSL2 5853a7d76a17-0c2a53a6645d、f8d3b20f8db1-e54fe74fc9b4 失败，bf59a51aa869-aa9b86741621、eef53f308aaf-3f324304e230 通过。scheduler/panel_retry_stalled_after、panel_manual_parallel_after、panel_limit_stale_after、panel_resume_compat 的脚本和日志覆盖模型及报告变化、旧回执、并行取消、脱敏导出与重启金额。
+- 9fa1ca1a、fc390899 让战报分节复用同批读取数据，补 SUPERSEDED 中文状态，旧记录仅在未写明里程碑时按任务归属。不同表之间仍可能有新提交。timeline/progress-writer.log、progress-matrix.log 复核两进程写入和 36 组快照。legacy-stages-red.log 与 green 对照，3/5 秒改为与导出一致的 9/4 秒。legacy-matrix.log 对比 288 组，导出结构与脱敏不变。26-panels-fc390899.txt 对应 WSL2 8 模块与 Windows 1 模块，208 项通过、1 项缺真实运行库跳过。
+- 89b1b86a 在同角色、供应商、模型有多路活动时添加可选 active_calls，按实际在途数递增用时。timeline/parallel-red.log、parallel-green.log 显示 25 秒改为 35 秒，均值 17.5 秒、占比 77.8%，与新快照一致。parallel-reconnect.log、parallel-archive.log 复核旧数据单路、断流、暂停、归档和脱敏导出。
+- b373908f 在失败落库的原事务内保留先提交的暂停，按最终状态通知及启动诊断。WSL2 4c21092a85d8-d45b548468a1 失败，7b16a6cfd4d2-8b5754074e76 和 7b16a6cfd4d2-e3ed841aa6e3 通过。scheduler/pause_late_write_after.log、pause_terminal_first_after.log 检查先暂停和先失败两种顺序。panel_paused_diagnosis_paid_before.log 与 after 四组检查，暂停后额外诊断归零。27-pause-b373908f.txt 记录 WSL2 六模块 298 项通过。
+- 本轮分项已自测，待用户验收，可按上述提交逆序回退。独立检查发现 main 已前进至 05f3d6cf，27-merge-tree-b373908f.txt 预演发现四个前端文件和经验索引冲突，后续单独核对兼容性。主工作区有本地配置和交接文件，未动。
+## 20261225-100030-ui-libraries
+
+- **日期**：2026-12-25
+- **分支 / 基线**：`feat/ui-libraries`（基线 `main@1464fe07`，工作树 `.claude/worktrees/ui-libraries`，未提交，等用户看过审核页再决定）
+- **目的**：用户看过 10 个 React 组件库的可交互示例后逐项选定，要求全部接进 Studio，原先判断用不上的也找地方用上。
+- **改动**（新增 10 个前端依赖，全部只进懒加载分包）：
+  - **提示与弹层**：消息提示换成 sonner（撤销、重试、告警样式、悬停暂停），分包加载不到时退回朴素列表。命令面板补搜索匹配和翻页键。自研弹层补齐定位，搜索时搜索框不再跳动，点外面或触发按钮滚走时收起。导入弹窗和 RFC 文本框补拖入高亮、类型提示和多文件说明。
+  - **设置**：模型单价表用 TanStack Table 排序，5,000 多行定高连续滚动，去掉翻页。助手用量用 react-day-picker 选日期范围，`/api/assistant/usage` 支持 `since`、`until`。角色的主用和备用用 dnd-kit 拖动排序，发车确认里的备用顺序也能拖，`PUT /api/config/roles/<角色>` 支持 `fallback` 和 `expected`。时区选择换成 Base UI。
+  - **页面**：手机配对码用 input-otp，配对限流的回应多了 `code_rejected`。运行总览和助手用量的数字用 NumberFlow。教程用 embla 左右翻页。代码着色换成 highlight.js。签收页差异标出行内改动。
+- **决策原因**：
+  - 首屏主包离上限只剩 20 B，所以库只能懒加载，并把设置页文案从首屏拆出来（`settings/providerCopy.ts`，省约 7.6 KB）。分包加载不到时，功能退回静态内容或朴素控件，不消失。
+  - 命令面板、弹层、拖入文件、行内差异和长列表按用户的选择自研，没有装 cmdk、floating-ui、react-dropzone。
+  - 备用顺序接口只许重排文件里已有的目标，多一个少一个都拒绝。否则页面拿着旧列表保存，会抹掉手工加进 `baton.toml` 的备用。改主用时带上改动所依据的主用，文件里已换成别的就拒绝，理由相同。
+  - 拖动只换位置，不按模型目录改写强度。换到备用位置的主用去掉模型名前的服务商，因为备用的模型名原样传给命令行。
+  - 角色和上限是草稿，保存失败的提示不带「重试」，因为草稿可能已经又改过。立即生效的几项才带。
+  - Base UI 单独成一块（`ZonePicker.tsx`），不想要时可以整块去掉。
+- **审查**：7 位独立审查者提出 50 条，要紧的 16 条全部改掉，例如成功提示挡住「批准并合并」的点击、恢复默认抹掉刚拖到首位的备用、中文输入法打不进配对码。之后做了三轮真实浏览器复验，前两轮又找出 26 条，也已改完。第三轮只剩 2 条轻微的，改完后重放过原来的复现步骤。
+- **验证**：
+  - 已验证：前端全量 4,092 条通过，`tsc --noEmit` 和生产构建通过，首屏主包 gzip `502,303 B`（v1.4.1 为 `509,976 B`，上限 `510,000 B`）。
+  - 已验证：Python 独立全量 4,916 条，通过 4,909 条、按惯例跳过 7 条。在内容相同的临时副本上跑，报告 `64a8d12d419b-83a7ad7c86f0`。
+  - 已验证：每项都在无头 Chrome 里用真实鼠标、键盘、触摸和剪贴板操作过，看过明暗主题、中英文和 390 到 1440 宽。拖动顺序另跑过随机操作脚本和 6,000 组后端随机换序，写出的 `baton.toml` 与界面一致。
+  - 已验证：审核页 13 条都能自动定位并圈出改动，旧版一侧是 v1.4.1。
+  - 未验证：真机 iPhone 和安卓、Safari、Firefox、真实读屏软件、真实的 Windows 高对比度主题。手机键盘和中文输入法用 Chrome 的接口模拟。
+- **体量**：生产代码 `+1,716`、测试 `+1,871`、合计 `+3,587`，超出净增 0 的预算，停下请用户决定是否放行。没有新的超过 1,500 行的生产文件。
+- **遗留**：
+  - 合入后要先在 `web` 里运行 `npm ci` 再构建，否则缺依赖。
+  - 审查时看到的原有问题，没有动：在弹窗或设置里选字拖到窗外松手会关掉窗口；断网时配对页的错误是英文；蓝图页 RFC 文本框以外拖入文件会被浏览器打开；已配对的手机再扫新码，`?pair=` 留在地址栏，退出后又自动登录；打开模型选择时看不到当前选中的模型；安装工具时连按两次 Esc 会关掉整个设置；手机工作台的数字没有接滚动。
+
+## 20261225-223000-ui-libraries-review
+
+- **日期**：2026-12-25
+- **分支 / 基线**：`feat/ui-libraries`（基线 `main@1464fe07`，工作树 `.claude/worktrees/ui-libraries`，未提交，等用户复看）
+- **目的**：用户在审核页逐条看过 13 项，通过 6 条，要改 7 条。查清每条的原因后改好，再给一版审核页。
+- **原因与改动**：
+  - **数字不滚、教程瞬间跳到位**（第 6、10、11 条）：同一个原因。用户的 Edge 随 Windows 登录自启，过早读到动画设置，此后一直向所有网页报告「减少动效」，而 Windows 的动画是开着的，全新配置的 Edge 报告正常。`/api/health` 在本机直连时增加 `system_animates`，直接问 Windows（`studio_startup.system_animates`，启动画面也用它）。「跟随系统」时以它为准，浏览器一旦报告设置有变化，就改回听浏览器的。dnd-kit 这类库自己去问浏览器，所以动效开着时由 `lib/motion.ts` 替浏览器回答。
+  - **拖动时上下跳**（第 7 条）：两个原因。一是上面的误报让 dnd-kit 关掉了滑动，让位的行每次一帧跳 28 像素。二是松手后主用换了，列表上方多出「恢复默认」一行（32 像素）。「恢复默认」现在放在「使用顺序」标题右侧，「有新型号」提示移到列表下面，重新查询时不再先清空。窄窗口里字段行数随服务商变化，松手时用滚动补回来。发车确认里的「施工起点」重新读取时保留原来的内容，不再少几行又补回来（39 像素）。
+  - **教程**（第 11 条）：首尾相接循环。停 30 秒自动翻到下一张，当前圆点显示进度。鼠标在卡片上移动、键盘焦点在里面、窗口在后台时停住，手指碰过卡片就不再自动翻，右下角可以暂停，切页签后仍记得。
+  - **提示叠放**（第 1 条）：通知设置的所有开关共用一个提示编号，后一条顶掉前一条。改为每个设置一条，第二行写设置名，再切先前的开关时另起一条排到最前。成功提示和「正在保存」平时不接鼠标，鼠标停稳 0.08 秒才展开并停住，这时能拖走，点击也不会落到下面看不见的开关上。停在被盖住的控件上不展开。
+  - **单价表**（第 5 条）：「操作」列原来按三个按钮留宽，表头又靠左。列宽收到两个按钮，表头靠右。「恢复官方价」移到「编辑」左边，编辑中不显示，所以每一行的「编辑」都在同一条线上。「单价已保存」放进同步那一行，保存失败的说明移到表格下面，都不再把表格往下推。原来失败后原地再点一次「保存」，会点到上一行的「恢复官方价」。
+  - **今天按钮**（第 6 条）：日历底部加「今天」。没有选开始日期时选中今天并留着日历，已选开始日期时补成从那天到今天。日历开着时触发按钮的文字先不变，用量卡片也保持高度，否则日历会跟着移动。
+  - **重复报错**（第 4 条）：导入校验有具体原因时不再加通用的那一句。配方链接损坏时只有英文的解码报错，粘贴和直接打开两处都补了中英文说明。
+  - **顺带修的原有问题**：直接打开通知设置时，如果页面先于健康检查的应答加载，会拿到占位数据并且不再重读，之后每次保存都报「工作区已在别处切换」。9 处样式和 2 个类名只看浏览器的减少动效，选「始终开启」也不动，它们与全局规则重复，直接删掉。思考强度的 `xhigh` 显示为「超高」。教程第 2 张里的按钮名改成实际的「核对并启动」。从弹窗、抽屉或设置里按下、拖到外面松手，不再关掉窗口，8 处同样写法的都改了（上一条「遗留」里的第一项，拖提示和教程卡片时正好会碰到）。保存角色后的提示改成角色的显示名称。
+- **决策原因**：
+  - 不用「忽略浏览器的减少动效」来解决：真正关掉动画的人需要它。后端的值只在本机直连时给，手机和其他电脑仍听自己的浏览器。
+  - 改写 `window.matchMedia` 只对「减少动效」这一条、只在动效开着时生效。dnd-kit 没有别的开关，逐个库绕过更零碎。
+  - 自动翻页用当前圆点上的样式动画计时，不另设定时器：暂停、继续、弹窗关上时停止都由样式完成，看到的进度就是实际的时间。
+  - 30 秒的依据：三张卡中文 214–355 字、英文 118–143 词，按常见阅读速度约 26–43 秒。
+  - 教程不用 `:hover` 判断停住：点开教程时卡片常常正好出现在鼠标下面，进度会一直停在 0。
+- **审查**：三轮独立复核，前两轮各 5 位、最后一轮 2 位，都包括真实 Edge 里的操作。第一轮找出 40 条（去重后约 25 条），最要紧的是教程「鼠标放上去就停住」因为样式优先级不够从未生效。第二轮确认前一轮的都已解决，又找出 20 条，例如拖走最后一条提示会关掉设置窗口。第三轮没有要紧的，剩下几处小问题和缺的用例也已补上。34 处修复逐个做过撤销试验，撤掉后对应的用例都会失败。
+- **验证**：
+  - 已验证：前端全量 4,106 条通过，`tsc --noEmit` 和生产构建通过，首屏主包 gzip `502,508 B`（上限 `510,000 B`）。
+  - 已验证：Python 独立全量 4,916 条，通过 4,909 条、按惯例跳过 7 条。在内容相同的临时副本上跑，报告 `7cfdcc1a1863-cab95c4d77b7`。
+  - 已验证：在真实 Edge 里模拟用户的情况（浏览器报告减少、Windows 动画开着）逐帧测过。施工推进一步，数字有 122 帧动画，设成「减少」为 0 帧。教程的方向键、按钮、圆点和各种拖动都连续移动 0.8 到 1.3 秒。自动翻页会从第 3 张回到第 1 张。
+  - 已验证：设置和发车确认里拖动顺序，窗口高 620、700、760、900 都逐帧记录过，列表位置和滚动位置没有变化。
+  - 已验证：单价表在 1440、1100、390 宽和中英文下，「操作」与「编辑」的文字右边缘相同，编辑中、改价后、排序后也相同。
+  - 已验证：拖动时让位的行原来每次一帧跳 28 像素，现在分 31 帧滑过，单帧最多 2.7 像素。审核页 13 条都能自动定位，对照图全部重截。
+  - 未验证：用户自己那个 Edge 里的实际效果。真机手机、Safari、Firefox、真实读屏软件仍没测过。
+- **体量**：这一轮生产代码 `+133`、测试 `+344`。整个分支与 `main@1464fe07` 相比生产 `+1,849`、测试 `+2,215`、合计 `+4,064`，超出净增 0 的预算，仍需用户放行。
+- **遗留**：上一条的第一项已修，其余不变。新看到的原有问题：手机宽度下，单价抽屉底部的「关闭」被助手圆钮盖住，右上角的关闭按钮可用；同步官方价失败时，说明仍会把表格往下推 29 像素；配方链接能读出但图不合法时，部分说明仍是英文。审核页重新开了一轮，7 条待复看，6 条标为上次已通过。
+
+## 20261225-224812-ui-libraries-approved
+
+- **日期**：2026-12-25
+- **分支 / 基线**：`feat/ui-libraries`（基线 `main@1464fe07`，工作树 `.claude/worktrees/ui-libraries`，用户放行净增后合入本地 `main`，未推送）
+- **目的**：用户复看审核页，13 条全部通过，并放行代码净增、决定合入本地 `main`。合入前检查时发现一个升级问题，一并补上。
+- **改动**：
+  - **启动器**（`studio_launcher._run_web_build`、`studio_build.web_packages_match`）：`node_modules` 和 `package-lock.json` 对不上时，先运行 `npm ci` 再构建。原来只在完全没有 `node_modules` 时安装。这一批新增了依赖，已经装过旧依赖的用户升级后双击快捷方式，会直接构建失败。依赖目录是联接时不安装，那是别的工作树的目录，`npm ci` 会把它清空。
+  - **README**：中英文「设置」一条各补一句，写明可以拖动调换主用和备用模型、按日期看助手用量、给单价排序和修改。
+  - **经验库**：新增 `WIN-016`（新增前端依赖要演练旧依赖升级）、`TEST-015`（断言不要直接比较假页面的元素）、`UI-017`（浏览器会误报减少动效）、`UI-018`（靠样式实现的行为要在真实浏览器里验证）。
+- **决策原因**：比对两份锁文件的内容，不比修改时间。切换分支会改动时间，按时间判断会白白重装，没有网络时还会因此启动失败。只有其他系统需要的可选包，npm 本来就不装，比对时跳过。
+- **验证**：
+  - 已验证：真实升级演练。临时目录里放新代码和 v1.4.1 的旧依赖，走启动器自己的构建流程，自动安装并构建成功，共 38 秒，再次启动不重装。撤掉修复时新用例会失败。
+  - 已验证：前端全量 4,106 条通过。Python 独立全量 4,917 条，通过 4,910 条、按惯例跳过 7 条。在代码相同的临时副本上跑，报告 `f97a10688467-ff7fcf2b08be`。之后只改了 README、经验库和施工记录，读取它们的三组测试另外跑过，38 条通过。
+  - 未验证：在主工作区里实际双击启动，合入后才能做。
+- **体量**：整个分支与 `main@1464fe07` 相比生产 `+1,863`、测试 `+2,245`、合计 `+4,108`，超出净增 0 的预算，用户已放行。
+- **遗留**：`20261225-100030-ui-libraries` 里「合入后要先在 `web` 里运行 `npm ci`」不再需要。其余与上一条相同。
+
+## 20261226-070100-audit-ui-compat
+
+- 2026-12-26 07:01 UTC。D:\Projects\VibeBaton-wt-audit-1226-ui，codex/audit-1226-ui，从 86ee62cf 分出，在此引入本地主线 05f3d6cf。保留原审查分支，未修改主工作区、主线或已有任务。回退参照两个父提交。
+- 27-ui-preview.txt 记录五处冲突。App 保留来源工作区绑定、统一收件箱快照及逐条撤销提示。GuidedWorkbench 的依赖同时跟随发车客户端和备选顺序。RfcStep 只展示当前文件操作的多文件提示，迟到结果不能覆盖。providerCopy.ts 两边文案一致，保留主线带中英类型校验的实现。
+- 两边分别新增 WIN-016。主线保留前端依赖升级条目，审查分支的 Git 管道条目改用 WIN-017。原日志 20261226-0542 时段的 WIN-016 指改号前的 Git 条目。正文合并后运行 search_lessons.py --build 和 --check，94 条通过并按新旧编号回读。未手改索引。
+- 独立 web/node_modules 离线安装 176 个依赖。27-ui-ts.txt 与 27-ui-build.txt 通过。首轮 27-ui-targeted.txt 和 27-ui-targeted-identity.txt 各 357 项通过、1 项失败，归档用例沿用老接口，组合执行还继承了前一用例的项目标识。单例通过后固定测试来源，补查两条归档及其撤销、失败重试均绑定源工作区。27-ui-archive-workspace.txt 18 项通过。相对 05f3d6cf 的暂存差异检查通过，相对 86ee62cf 报告主线已含的 ProjectDefaultsModal.test.ts 行尾空白，文件与 05f3d6cf 完全相同，保留原状。
+- 正在复验组合后的浏览器行为、体量和完整回归，尚未提交至主线、推送或部署。
+
+## 20261226-071455-audit-integration
+
+- 2026-12-26 07:14 UTC。持续审查授权，codex/audit-1226-ui。证据根目录 D:\Projects\VibeBaton-audit-evidence-1226，Python 回执在公共 Git 目录 vibebaton-regression/wsl-runs 下。以下均为隔离验证。
+- f0b5a64a 的 27-precheck 与 27-standalone 通过。统一入口 --standalone 共 341 模块，WSL2 337、Windows 16，4,959 通过、7 跳过，涉及实际运行库、工具数据和 Docker。回执 f0b5a64a6583-c57bd750d223/report.json，SHA256 72ec4a8e0fb999f8448a1f76c85e6af20077ee400a7e077448da313aa9f98293。27-frontend 全部 249 文件、4,151 项通过，BatonEdge 保留 animateMotion 大小写警告。27-verify-ts 与 27-ui-build 通过。27-size 首包 gzip 503,389 字节，生产与测试合计 +1,739 行，零增量预算未通过。本次基线未覆盖以下新提交。
+- c910934e 修复项目切换后撤销原项目归档返回 409 时仍让用户重试的问题。28-archive-switch 红 1 项，绿 40 项。浏览器初次点击被遮挡，改为定位收件箱对应按钮。browser/undo-27-switch 复现英文和无效重试，undo-28zh、undo-28en 验证中英文均指引返回原项目，两边同名运行仍归档。undo-28-normal 验证当前项目能撤销，另一项目不受影响。
+- eb0ed3ea 修复暂停后归档、恢复累计多算时间。保存变更前时间，只在尾部归档事件能对上当前时间时回溯。旧事件缺少原时间时只能依据可见业务事件估计。timeline/archive-clock-before、after 复现 3,660 秒和 86,460 秒，修后均为 60 秒。archive-tests、archive-gate、archive-live、archive-ui 覆盖两轮归档、旧事件、继续运行及时间线，前端相关 87 项通过。
+- 28-archive-http-acad4ef9.txt 记录跨模块验证，WSL2 4 模块、Windows 1 模块，141 通过、1 跳过（隔离工作树无真实运行库）。可逐项按提交回退。已自测，待用户验收。无真实模型调用、启动任务、主线合入或部署。
+
+## 20261226-071507-audit-drafts-signals
+
+- 2026-12-26 07:15 UTC。继续在 codex/audit-1226-ui 审查，证据根目录同 20261226-071455-audit-integration。各项按下列独立提交回退。
+- 911b0e36、acad4ef9 在浏览历史时保留正在等回复的蓝图，隐藏期间推迟重载模型。drafts/histChatProof 和 histAlt 复现输入丢失或重复请求，histFinal、visibleVersions 共 16 项通过。28-ui-acad4ef9 首轮 214 通过、1 项仍匹配旧的挂载条件。b4db3769 改为同时检查保留条件与隐藏属性，28-ui-inventory 全部 215 项通过。browser/hist-28a 和 hist-28-early 复验回复前后返回、刷新和焦点，均只有一个编辑器，无实际发车。drop-28merged 复验拖放。
+- c655f4b5 让未存字段随 App 保留，按工作区与客户端区分，后续编辑或清空仅替换对应字段。drafts/appResizeProof 与浏览器分别复现排队、保存返回 503 时缩放后失去恢复入口。初次验图脚本固定宽度，改为校验实际视口。browser/resize-29-red-pending、resize-29-red-fail 旧版失败，resize-29-pending、resize-29-fail 新版按 1280→470→1280 切换，均未自动回写，手动恢复后刷新仍在。发送在途时切换移动页的重复发送另案继续查。
+- d09a65ef、2bb1bf0f 按项目、运行和当前版本约束战报加载、切换语言与复制回执。缺少剪贴板时显示原文，取消旧加载后不再卡住。timeline/report-interactions、report-locale、report-copy、report-lang-races、report-race-tests 记录前后对照，末轮 265 项通过。82c93930 修复配对链接复制失败仍显示成功及上一条延迟回执污染新条目。28-clipboard-red 和 late-red 各失败 1 项，green 10 项通过，共享准备逻辑后 shared 81 项通过。使用模拟接口，不涉及实际配对。
+- 402fba59、082b8527 让按量 HTTP 和 CLI 仅使用服务诊断识别额度与恢复时间。复现普通输出、用量数值误触发限额或误切备用。WSL2 回执分别从 7f5ef5f1a893-b25f02a618b0 到 e7adc63ae3a4-d5f41a5d812d（14 通过），从 b236892b20dc-ed119dcb9490 到 9ba2c6942a4e-510f4421d1eb（18 通过）。scheduler/http_panel_false_quota_after、http_metered_signal_matrix、cli_secondary_* 使用本地合成输入与假进程，4,374 个旧策略对照一致。
+- 082b8527 上 29-cli 五模块 113 项通过，29-ui 六文件 144 项通过，29-ts 和 29-build 通过。29-size 对照 05f3d6cf，首包 gzip 503,792 字节，生产 +452、测试 +1,685，合计 +2,137 行，仍超预算。后续继续核对复用空间和相关问题。已自测，待用户验收，未推送或部署。
+
+## 20261226-072742-audit-visible-archive
+
+- 2026-12-26 07:27 UTC。codex/audit-1226-ui 持续查错。证据根目录 D:\Projects\VibeBaton-audit-evidence-1226。回退可按下列本地提交逐项处理，未变更用户工作区、生产实例和账户。
+- 8b3b7fbc 比较已采纳的运行快照，明确的 archived_at=null 优先于历史行，只有缺字段时回退。移动页归档后撤掉继续、重试、验收和确认，禁用决策，仍可读资料。timeline/archive-state-tests-red.log 10 项失败，archive-state-final-green.log 326 项通过。archive-store-* 核对真实临时库延迟快照与重复归档。browser/mob-30-red 复现时间线已归档却仍可点击恢复。mob-30-zh 和 mob-30-en-phone 各验证 375 像素两轮归档/撤销与刷新。mob-30-en 首次使用 640 像素，项目移动上限为 639，该次为桌面布局，未计入移动验证。30-web-arch-d096eae0.txt 通过 290 项。
+- 49572f66 让归档、换运行或切工作区后清掉停止确认，禁止继续提交。timeline/archive-stop-tests-red.log 4 项失败，green 224 通过。browser/stop-30-red 和 stop-30-red-640 显示归档后继续保留旧确认，撤销后仍在。stop-31-zh 和 stop-31-en 在 1,280 和 640 像素点击或触摸，归档后停止入口数为 0，撤销后须重新打开确认，临时运行保持暂停。仅使用测试桩模拟启动。
+- 85fbfcbe、8992f797 按工作区路径、代次与运行划分归档请求，复用 isShownRun，允许其他运行归档且防止切回来重复提交。旧操作的成功仍刷新待办，迟到消息不会出现在其他运行。timeline/archive-late-tests-red.log 4 项失败，final-green 242 项通过。
+- 4f497f88 修正按量 CLI 退出码零但有明确服务错误的分类。后续合成对照发现旧版误采纳普通输出和过早 stderr 的 6 个例子，321cc878 拆开使用信号来源，保留原有 stderr 尾部范围和明确服务错误。scheduler/cli_auth_*.py 合成输入对照，无外部调用。d096eae0 共用会审准备，87 个用例 ID 保留，另断言失败后累计耗时。首个 30-cli 错列不存在的 test_cli_runner 模块，未启动测试。更正为实际的 test_cli_runner_stream_json 和 test_unattended_dispatch，30-cli-selected-d096eae0.txt 记录 WSL2 96 通过。31-cli-321cc878.txt 三模块 57 通过。已自测，待用户验收。
+
+## 20261226-072802-audit-resize-copy
+
+- 2026-12-26 07:28 UTC。codex/audit-1226-ui。证据位置同 20261226-072742-audit-visible-archive。按下列本地提交可分别回退。
+- 98a951bd 让接手目录、分支名、验收战报和命令只展示相应内容最后一次复制的结果。失败时提示手动复制，旧报告的成功回执不能影响新报告。31-copy-red.txt 确认 3 项失败，首轮 31-copy-green.txt 通过 198 项，但遗漏暂存命令的旧调用，另有 2 项报错。改正并加缺少剪贴板断言后 31-copy-green2.txt 通过 215 项，31-copy-ts.txt 通过。临时浏览器夹具初次 esbuild 缺少 virtual:glossary-index，改用项目原 Vite 插件生成数据。browser/copy-30-zh-a、copy-30-en-a、copy-31a、copy-31-en 在 Chrome 实操示例战报、示例链接、接手路径与分支，核对拒绝、缺失、切换对象和延迟成功。未读写系统剪贴板或真实设备。
+- 4d1a46a8 保留从蓝图提交到回复写完期间的同一编辑器，切移动页时隐藏且停用桌面交互，推迟隐藏时的模型、推荐刷新。drafts/resizeDuplicate 和 pending* 的模拟覆盖双提交、语言、设置、历史和空闲对照。浏览器 resize-chat-30-wait、30-early 在请求到服务端前缩小，输入先清空却未发出聊天。30-sent-wait、30-sent-early 等请求发出后缩小，已发内容回填。resize-chat-32-slow 刻意延迟首个草稿保存 1.35 秒，另外五组 32-early、32-sent-early、32-sent-wait、32-next-early、32-next-wait 均走相同的 1280→470→1280 路径。六组均检查恰好一条聊天请求、两条会话消息、移动页焦点与刷新，四组已发内容保持空白，另两组完整保留补写的 35 字符。仅临时服务和模拟模型，发车数为 0。
+- 集成至 8992f797，32-ui-archive-resize 共 7 文件 412 项通过，32-build-archive-resize、32-typecheck-8992f797、相对 05f3d6cf 的 git diff --check 通过。32-size-8992f797 为首包 gzip 504,282 字节，生产 +524、测试 +1,974，净增 +2,498 行，零增长预算未通过。旧工作区归档迟到消息和已过期操作只在组件中测过，草稿提示出现后点建议、重试时消失的问题继续查。已自测，待用户验收，未合入主线、推送或部署。
+
+## 20261226-074655-audit-return-export
+
+- 2026-12-26 07:46 UTC。继续在隔离分支 codex/audit-1226-ui 对抗审查。证据在 D:\Projects\VibeBaton-audit-evidence-1226，以下提交可单独回退。
+- d5bfb918 让已选的历史 FAILED 和 READY_FOR_FINAL_GATE 从隐藏回到可见时各补读一次，延迟响应只给原选择。timeline/archive-front-valid 首轮曾写反模拟时间，纠正后旧版 4 项失败，修复后 5 项及 8 项稳定性对照通过，archive-front-tests-green 264 项通过。browser/pinned-33-red 旧页面回前台没有补读，pinned-33-zh 实测归档和恢复各一次 GET。第一份英文样本直接写就绪状态被 V1 校验拒绝，第二份创建冲突的活跃运行也被拒。先将旧运行置为失败，完成新运行，再用项目测试夹具 settle 手动提交临时交付样本，pinned-33-en-older 通过。该项只验证历史页刷新，未实际批准或合入。
+- ec531380 只在发送后确实自动清空时额外保存空串，建议答复或重试的元数据不再删除未恢复输入。drafts/recoveryPaths、inflightRecovery、pendingFinal、recoverOnReply 的 11、16、26、32 项通过。browser/suggest-33-red-a 和 b 直接从服务端创建会话，没有浏览器首轮保存的建议快照。改为从浏览器正常发送第一条，red-c 和 d 均复现点击建议后恢复入口消失。suggest-33-zh、en 的保存排队和 503 两组都能手动恢复并刷新，resize-chat-33-repeat 与 next 验证正常自动清空和补写。33-build 与 33-frontend-ec531380 通过，前端 250 文件 4,205 项通过，BatonEdge 仍有 animateMotion 大小写提示。
+- 912f229c 共用案例和配方导出的剪贴板处理。切换选项、更改配方或后一次点击会让旧的复制结果和备用选择失效。34-export-red 3 项失败，34-export-green 7 文件 70 项及 34-export-ts 通过。browser/export-34-red-* 的 6 种错误在 green-* 中全部消失。旧写入拒绝后选择复制由 1 次降至 0 次。fallback-case 和 fallback-recipe 验证当前内容备用选择、焦点与失败反馈。使用合成数据、本地静态组件、模拟剪贴板与选择命令。已自测，待用户验收。
+
+## 20261226-074719-audit-review-stop
+
+- 2026-12-26 07:47 UTC。codex/audit-1226-ui，证据目录同 20261226-074655-audit-return-export。61b58543 对无执行锁、停止请求 had_executor=0 的在忙任务逐项核对。仅 V1 未被替换的当前候选、待复审状态、匹配批准与申请且之后无角色调用时允许结束等待。完成事务再次核验，明确未派发的复审回到 PENDING，保留实际失败清单。其他忙碌任务仍等待。回退参考 61b58543。
+- 复审排队前后暂停、旧执行器退出及还有待办等场景下，旧版无法完成停止，首次修复还会把未派发任务误加进失败清单。定向回执 9d4eef659fc0-ea4d494e08c1、a37a876a70b2-955470b1a5b5 先红，f956306ac4fd-b3bbab88e24c 共 14 项通过。scheduler/queued_review_stop_green.log、queued_review_guards_green.log、queued_review_failure_context_green.log 共 12 组临时库、31 项竞争/证据、4 组临时 Git 与停止重放对照。未对真实任务发起操作。
+- 独立全量前确认 61b58543 干净，无同提交在跑任务。34-precheck 与 34-standalone-61b58543.txt 记录项目入口 --standalone。共 341 模块，WSL2 337、Windows 16，4,970 通过，7 跳过（无真实运行库 1、工具数据 4、Docker 2），耗时 320.897 秒。公共 Git 目录 vibebaton-regression/wsl-runs/61b58543a071-c092173c52fc/report.json，SHA256 1bd4b36d1c0bf51efcf52fc2960c4b68b923d45e664ab766c17e5f8646985b48。该回执仅覆盖此提交，未作里程碑门禁签收。
+- 同一提交的 34-build-61b58543 通过，34-size-61b58543 的首包 gzip 504,444 字节，生产 +547、测试 +2,211，净增 +2,758，超零增长预算。各项已自测，待用户验收。未推送、部署或合入主线。
+
+## 20261226-074830-audit-mobile-retry
+
+- 2026-12-26 07:48 UTC。codex/audit-1226-ui，证据同 20261226-074655-audit-return-export，以下本地提交各自可回退。
+- 92c0b5d9 只在确认清空当前对话并成功后移除对应的本地待恢复字段。保留已经更改、已换工作区与服务端留存的草稿。drafts/restartRecovery、restartGuard、restartBorders 的 7、11、8 个场景通过。browser/reset-35-red-a、b 复现后端清空后仍有恢复入口，reset-35-zh、en 核对取消保留、确认清空并重新挂载后不能复原。首轮 conflict 点击后等不到取消按钮，补查按钮可用、模型选择器加载和实际点击。conflict-b 和 conflict-en 的并发修改均保留另一窗口输入、原会话和本地候选，未强制覆盖。
+- 13db7a4b 移动端在重试、打回、同步验收及后台验收完成后刷新当前运行，保留选中状态，操作成功但详情读取失败时提供单独刷新。timeline/mobile-actions-tests-red.log 7 项失败，green 95 通过。mobile-pinned、mobile-final、mobile-lineage、mobile-refresh 都用模拟响应。browser/retry-35-red 首轮临时库直接从 FAILED 切 RUNNING 被状态机退回 409，改为临时路由调用真实 retry_failed_run。red-actual 只提交不读取，red-other-actual 旧响应清空其他运行备注。green 成功 1 POST 和 1 GET，green-other 保留另一运行的备注，green-fail 刻意让首次详情 503 后点刷新，总共 1 POST 和 2 GET。未启动实际模型或合并。
+- 35-build-13db7a4b、35-web-13db7a4b（六文件 372 项）和对照 05f3d6cf 的 git diff --check 通过。移动验收仍只在本地测试替身上验证。已自测，待用户验收。
+
+## 20261226-075611-audit-model-finalize
+
+- 2026-12-26 07:56 UTC，隔离分支 codex/audit-1226-ui。证据位于 D:\Projects\VibeBaton-audit-evidence-1226，下面的本地提交可逐项反向撤销。未动主树、外部模型、在跑任务和真实合并。
+- 7fecb62d 和 6f09b33e。被第一笔保存挡住的后续选择随写入完成，失败后把用户选择和文本分别保留在当前标签页。恢复按钮明示具体字段，按差异提交，清空对话不丢仍待保存的模型。drafts/rapidModelResize 原 9 组有 7 组失败，modelFailure 等补验含自动选择。临时浏览器 browser/model-36-red-a、red-early 实际只写一次并停在 low，red-503 没有手动恢复入口。green、green-early 两次写入，刷新后仍 high。green-503、green-503-last 及 green-503-edit 分别模拟第一笔失败、第二笔失败、第二笔和编辑同时在途，确认前保留原值，手动恢复后只加一次写入，文本和模型均可重读。仅测临时测试库和离线模型目录。
+- d50d1c11。工作区或候选失效、其他操作进行中时，隐藏过期的移动合并确认并阻止重复动作。timeline/mobile-confirm-*、mobile-busy-* 先失败后通过。browser/signoff-36-red 用延迟读取模拟后台正在验收，旧框常驻且打回可用。中文 green、英文 green-en 都关闭旧框并禁用合并和打回，保留已填备注。实际未提交合并或打回。
+- 集成至 457b4ab3 后，36-web-457b4ab3 的 7 文件 399 项、36-ts-457b4ab3、36-build-457b4ab3 通过，构建仍有大分块提示。阶段总行数预算尚未通过。已自测，待用户验收。
+
+## 20261226-075622-audit-wait-reap
+
+- 2026-12-26 07:56 UTC，分支、证据路径与回退方法同 20261226-075611-audit-model-finalize。仅调整 db.py 及 test_approval_policy_decisions.py。
+- fbf0cf4f。在临时库拒绝 M1 签收，调整审批策略，批准 M2 的任务可能误签 M1 或被已拒的 M1 挡住。仅当同一运行、里程碑和具名签收卡有完整的已消费记录时忽略旧等待。WSL2 7cc399b1dcd3-87d82b46c07d 复现，dc59994a19fe-42323d525bd0 通过。36-stale_signoff_effects_assertions-457b4ab3.txt 的任务级和运行级入口均无误签，旧格式和真实待签仍被保护，恢复面板提示手动继续。
+- 457b4ab3。最后一个答复到达后，原执行者退出且未释放锁，运行仍显示等待人工却没有卡片。回收死锁持有进程的记录时，核实曾有答复并且没有待办、待答任务、里程碑、签收、停止或限额暂停，再转可手动继续的 PAUSED。未自动发车。红例 92018660cea6-7dc079c19112、cff6070cec88-ac5ecdc0a134，绿例 c8d5ad26ac0f-9472bc848c2e。36-dead_owner_native_green-457b4ab3.txt 实测 8 组 Windows 临时子进程，含晚到回执、时间相同、拒绝、暂停、遗留待答和重复继续。另见 scheduler/dead_owner_meter_green.log 及 dead_owner_old_signoff_green.log。手写 WAITING_HUMAN 但只留历史答复、完全没有等待依据的库遵循普通释放语义。
+- WSL2 9 模块 108 项通过，36-wait-457b4ab3.txt，回执 457b4ab3219a-7b50c206ac98/report.json。git diff --check 通过。未操作生产库。已自测，待用户验收。
+
+## 20261226-080943-audit-project-answer
+
+- 2026-12-26 08:09 UTC，codex/audit-1226-ui，证据 D:\Projects\VibeBaton-audit-evidence-1226，各本地提交可分别回退。
+- 1ecc404f。带有相同运行记录的项目副本切换时，旧项目已答复的卡片或迟到回执会隐藏另一个项目的同编号待办。切换运行或客户端时移除旧卡片，核对当前列表后再暂隐，同运行刷新保留备注。timeline/mobile-decision-tests-red.log 的 4 项失败已修复，mobile-decision-tests-green-final.log 的 162 项通过。mobile-decision-app-red-2、green 是真实组件、离线双项目模拟，另有卡片 14 组、备注和选择 6 组。
+- 5a3e775b。回复元数据请求失败后再改模型，合并补丁会把显式修改误判成回显。仅分开这两类写入，保留普通连续编辑的合并。drafts/mergedModel 与 mergedModelSuite 模拟显式选择、改回自动、正常写入顺序和无编辑对照。3 个回归由红转绿，hook 定向 10 项，独立应用挂载 8 组。
+- ec442818、483c8e6a 复用已修改文件内的编辑、保存、切工作区、流事件、移动验收、门禁和里程碑测试准备，合计净减 143 行。重复变量名在首次定向测试发现，已更正。timeline/timeline-compact-compare.log 检查前后 130 个同名用例和 367 处断言，移动竞态等独立补验通过。另两个文件承接 28、23 和 1 项定向测试。合入后 WSL2 战报相关 4 模块共 44 项通过，37-report-483c8e6a.txt，回执 483c8e6a242c-f82dd4639a61。前端整套结果见后续战报记录。已自测，待用户验收。
+
+## 20261226-081002-audit-report-language
+
+- 2026-12-26 08:10 UTC。授权、证据位置和回退同 20261226-080943-audit-project-answer。仅处理显示、复制反馈及战报读取，不更改报告数据。
+- 83f4888a。验收页和概览弹窗换语言后，加载中和失败后都还能复制旧文。37-report-red.txt 的 3 项失败在 37-report-green.txt 的 283 项中通过。采用当前运行和语言的正文，复用 useTextCopy，旧回执失效，读取失败后不再提供旧内容。browser/language-37-{detail,modal}-red 使用隔离剪贴板各收到两次旧文。green 组无写入，概览可重开。success 组各写入一次新文，guided-copy、modal-copy 另验拒绝、缺失和延迟回执。
+- 6da86990。中文页面直达战报缺 lang，服务端默认返回英文。browser/language-37-link-red 读取旧链接和中文对照命中。37-link-red.txt 的 3 个失败中首改只通过 1 个，原因是工作台仍使用默认客户端。改用验收页已绑定项目的客户端，内嵌读取和直达链接项目与语言一致，验收清单关联的父运行按新语言生成链接。保留原有自定义地址与英语默认。37-link-green-b.txt 14 文件 846 项，类型检查和构建通过。最新构建 browser/language-37-scoped-zh、en 均向临时服务读取对应工作区和语言。
+- 6da86990 独立验证树前端全套 251 文件 4245 项全通过，37-frontend-6da86990.txt，原有 BatonEdge 动画标签大小写提示仍在。git diff --check 通过。37-size-6da86990.txt 对比 05f3d6cf，主包 gzip 505018 字节，生产 +651、测试 +2463、总计 +3114 超出零净增预算，未改限制。浏览器仅验证离线组件和临时库，未触及真实剪贴板、生产任务或外部服务。已自测，待用户验收。
+
+## 20261226-082801-audit-mobile-evidence
+
+- 2026-12-26 08:28 UTC，持续审查分支 codex/audit-1226-ui。证据均在 D:\Projects\VibeBaton-audit-evidence-1226，代码和测试按下列本地提交分别回退。
+- ef73dee2。移动审批结束后，若旧回执先到，验收区仍用上次门禁结果。时间线组的 mobile-gates-tests-red.log（timeline 目录）有 6 项失败。根据审批结束事件刷新一次，避免流式通知重复查询或慢请求覆盖。mobile-gates-tests-final.log 106 项通过，另验 2 条模拟操作和 7 组交错，类型检查和 38-gate-build-ef73dee2.txt 构建通过。
+- 浏览器夹具使用临时 SQLite 和实际 _record_final_gate_receipts，审批结果为模拟，没有合并项目。browser/gates-38-native-fail、success 均复现错误。native-green-fail 中文、native-green-success 英文各读取两次审批与两次证据，能分辨历史与最新结果。native-green-slow 慢读未覆盖新结果。native-green-offline 读失败能移除旧结果，仍缺少清晰提示和单独重试，留待下一轮。
+- 5ee1134e。复用现有 testSupport/reactDom，收拢 App 测试窗口、可见性事件与清理逻辑。38-app-before.json、after.json 各 19 项，38-app-compare.txt 校验名称和 91 个断言表达式及顺序一致，38-app-ts.txt 通过，净减 174 行。已自测，待用户验收。
+
+## 20261226-082815-audit-approval-launch
+
+- 2026-12-26 08:28 UTC。范围与证据目录见 20261226-082801-audit-mobile-evidence。WSL2 记录位于公共 Git 目录 vibebaton-regression 下。
+- 62a14ac6。CLI、MCP 和 Studio 的旧批准可重复启动，部分路径还会覆盖暂停，或把其他待办当成已批准。scheduler 下 resolve_legacy_combos_before、prelaunch_mix_before、cross_entry_replay_before 和回执 77d9a73e7388-8db845d4ee14 复现。修复后以同一写事务核实决策、执行锁及启动事件，保留 CLI 已答复后显式 --resume 的行为。子分支 bd391e17 的 27 项通过（04598abaeb60-484469b633e7）。
+- 宿主追加里程碑前一轮已启动的情形。原逻辑测试 17e7b69ef38f-f68fad2f6fdf 通过，仅套上述补丁后 d302deb7e217-4dc1ff069a89 实际启动 0 次。把普通恢复与里程碑恢复登记都纳入事件判断，旧决定不能替代新的恢复。13 模块 123 项通过，38-approval-scope.txt、58a625203482-039cdb1d0e2c/report.json，SHA256 8b4db21f340bd5a7553096e0d956202f1420ecec26397f61b57c212de95fca9f。Windows 38-admit-* 共 60 组临时库交错测试，有效启动仅一次。
+- 9dd38b71。共用离线启动和计划调用夹具，scheduler/approval_dedup_guard.log 校验用例名 102/102、断言 398→399，WSL2 定向 26 项通过（b28f211186b4-147c875cdb6c）。不使用真实模型或守护进程。已自测，待用户验收。
+
+## 20261226-083350-audit-recovery-overlap
+
+- 2026-12-26 08:33 UTC。分支与证据目录见 20261226-082801-audit-mobile-evidence。回退按下列本地提交逆序操作。运行与派发均为临时库和隔离测试。
+- a8a1e64c。旧恢复请求在另一进程暂停、继续后可能抢先启动，或在别人已经启动后误报自己受理成功。39-recovery-overlap-red-b.txt 5 组中 2 组失败，WSL2 e7cb52059085-5e2327a6c8cf 复现 200。web_recovery、milestone_recovery 从原写事务传回事件 ID，启动要匹配并取得 PID，再写派发记录。39-recovery-overlap-green.txt 正常与提醒照常启动，暂停、后来继续、他人先启动均返回 409，原请求不启动。未变更公开响应字段。
+- 05b1a74d。Studio 和 MCP 手动继续按本次登记的 run_resumed 事件执行。允许旧库未建决策的等待任务重新进入引擎，启动失败先落盘再保留原异常。b959ed7ac77d-78ad0e3697b6 8 个交错场景失败，608234170ae8-ac1cb93c038e 定向 25 项通过，scheduler/resume_launch_interleaved_green.log 有 27 组，legacy_manual_resume2.log 核对旧任务重建待办，manual_recovery_overlay.log 核对两类恢复事件不混用。
+- 组合检查 39-recovery-green.txt 实际失败。ce12646c0d5c-dc08915301a5 的 7 模块 145 通过、1 失败，自动复核三次均为 test_exhausted_daemon_and_approval_cannot_restart，额度已耗尽且无待办时旧 MCP 批准抛出冲突。另用 39-archive-answer-red.txt 查到无编号的归档答复 6 组改写状态，其中一组写完再报错。44611b37aaec-d9fe873ce555 的两条强化回归均失败。
+- 100ab39e。record_human_decision 同一事务拒绝归档写入，额度暂停且没有待办时保留暂停，不生成答复，CLI 显示当前状态。39-archive-answer-green.txt 8 组均保持归档状态，解除后原待办只批准一次。1b44f1d8c753-fae399f81f92 的额度、归档、重放和恢复四项通过。
+- 0a96139d。0441f62e6de2-15578e1dc9bd 中同步替身在返回 PID 前等另一连接获取写锁，造成自等待。改为后台 Future 领锁，校验旧锁已退出、新令牌确实获锁和归还，保留失败传播。cca7a81b1c16-d9de36e1cb10 通过，scheduler/manual_popen_handoff.log 用离线 Python 子进程补验三入口。未派发实际项目。663c2e38 独立全量已启动，结果后记。已自测，待用户验收。
+
+## 20261226-083505-audit-desktop-evidence
+
+- 2026-12-26 08:35 UTC。分支与证据根目录同 20261226-082801-audit-mobile-evidence。下列前端为隔离组件和工作台挂载，证据在 timeline 子目录。各本地提交可分别回退。
+- 17f4bf67。验收成功但详情晚到、门禁失败仍停在 READY_FOR_FINAL_GATE 时会显示旧检查。完成后按成功状态或新增失败门禁刷新，单独重试读取会保留勾选。A→B→A 清旧完成卡，跨项目同编号不混用。回归证据 desktop-gates-tests-red、desktop-late-tests-red-2、desktop-aba-tests-red、desktop-scope-final、desktop-aba-tsc，237 项组件通过。叠加宿主页面 9 项，真实工作台模拟同编号项目切换 2 项通过。战报摘要另有缓存问题，approval-report-host-red.log 的 5 项待修。
+- 663c2e38。归档运行显示只读仍可确认验收依据，临时库普通、归档、恢复各写一条。移除归档页写入回调，服务端在写事务重查归档和被替换状态，保留查看命令与方案。desktop-archive-endpoint-red-paused、green 验证新增数变为 1/0/1。desktop-archive-api-red、green 的 guest 日志覆盖读计划期间另一实例归档，WSL2 6 项通过，拒绝时 409 RUN_STALE。desktop-archive-panel-green 237 项与类型检查通过，PAUSED 和待验收两状态挂载 4 组通过。已自测，待用户验收。
+
+## 20261226-084919-audit-action-handoff
+
+- 2026-12-26 08:49 UTC。持续审查分支 codex/audit-1226-ui。证据 D:\Projects\VibeBaton-audit-evidence-1226，下列各本地提交可单独查看，关联改动逆序回退。仅临时 Git、SQLite、离线模拟和项目测试。
+- 0c101648。三入口等待旧执行者返回时，新的人为暂停可能被旧请求覆盖。02b823721aef-8459510f8e2b 三处复现，记录请求起点，在同一写事务核实新的主动暂停。cd773c0de0f3-a2403b896694 18 项通过，scheduler/engine_draining_matrix.log 27 组真实执行与交锁，包括旧库无事件、同时间戳和仅有角色结算。旧请求被拒后新请求可继续。
+- 663c2e38 独立全量失败，39-precheck-663c2e38.txt、39-standalone-663c2e38.txt。341 模块，WSL2 337、Windows 16，4988 通过、7 跳过、1 失败，329.043 秒。公共 Git 目录 vibebaton-regression/wsl-runs/663c2e3876f2-53927eec3f60/report.json，SHA256 a2a82ff9cc64b4dac5a62bfb75f3508c1199f39285fe443a7382ef3cfa001cd2。MCP 已在人工继续后写入引擎启动回执，旧测试只读取最后一条。2c2d680e 保留启动前的人工记录与内容断言，增加严格顺序、PID、引擎来源和干预总数。40-receipts-scope.txt 8 个 WSL2 模块 91 项通过，dbc2e7498af5-e01bc9545399。
+- 7b324769。旧 /retry 与交还接口同样会在其他窗口已暂停或接管后启动。40-legacy-overlap-red-b.txt 18 组有 12 组失败，c42397e975e8-295e58944df3 两个回归均返回 200。首版外部夹具少 finally，补好后再取上述结果。RetriedTasks 暂存原事务中的 run_resumed 编号，交还、普通重试和新契约的重试共用登记和启动核验，保留已有载荷与回放。40-legacy-overlap-green.txt 18 组通过，含插入新待办、其他进程先启动、新执行锁、启动异常和重复交还。40-legacy-scope.txt 9 模块 182 项通过，90dcb2c2508d-16c4fcd648ea。
+- 8d75219e。旧请求未带编号，等待时改问新问题可误答。067dab0404f2-753fb9dd6693 7 项失败。CLI、MCP 选定运行库后，Studio 收完请求体排队前保存位置，写入时检查当前目标内新问题、回答及自动批准，编号明确或已有幂等结果仍走原路径。95f2a905597e-fef3d056fea5 定向 32 项，scheduler/approval_target_race_green_v2.log、web_queue_race_green.log、queue_edges.log 分别 40、16、14 组通过。跨项目、路径相同但代次变化和其他任务的对照也已核实。41-precheck-8d75219e.txt 确认干净快照后已开始第二次独立全量，待汇总。以上已自测，待用户验收。
+
+## 20261226-085004-audit-report-evidence
+
+- 2026-12-26 08:50 UTC。证据和回退见 20261226-084919-audit-action-handoff。3aa7b9eb 修复移动端证据不可读时没有反馈。39-mobile-error-red.txt 与 browser/gates-39-error-red 复现。读取失败显示提示，只重读证据。39-mobile-scope.txt 5 文件 178 项和 39-build-mobile.txt 构建通过。browser/gates-39-recover-zh 和 en 实际点击各增加一次读取，未多发合并、审批或差异请求。gates-39-slow、normal 均将旧记录标为历史。
+- ba712c40 修复验收成功或外部完成后慢读期间仍显示旧门禁结论。绘制前按运行、状态和本次检查清旧结果，保留勾选。timeline/receipt-slow-component-red、green 为 4 项失败至 239 项通过，receipt-slow-host-report-green.log 为 6 组模拟，含 A→B→A。类型检查通过。
+- fd44682b。验收页中战报只在切换运行或语言时获取。旧构建 browser/gates-40-report-red 显示审批和证据各读两次，战报只读一次。gates-40-stale-zh 截图同时显示改动已合并和战报等待验收。39-report-approval-red.txt 3 项失败。改为跟随已核验的状态或新增失败检查更新，忽略旧读。40-report-approval-green.txt 6 文件 391 项、40-report-tsc.txt、40-report-approval-build.txt 均通过。timeline/report-captured-host-green.log 5 组通过。
+- 临时库写入实际门禁记录，模拟审批完成，读取项目实际生成的中英文战报。browser/gates-40-zh、fail-en、late-zh、offline-en 均为审批、证据、战报各两次，分别看到已完成、待验收、慢回应未覆盖、503 后旧文不可打开。没有真实项目合并。3759b5f1 独立验证树前端整套 251 文件 4287 项通过，40-frontend-3759b5f1.txt。后续 b8294955 未在该次前端整套内。已自测，待用户验收。
+
+## 20261226-085011-audit-draft-reset
+
+- 2026-12-26 08:50 UTC。证据与回退同 20261226-084919-audit-action-handoff。草稿组补验在 drafts 子目录，只操作模拟页面与临时会话。
+- 9e055c8c、57625722。手动修改、清空、父运行快照和新回复可能在保存队列中互相覆盖。按原编辑来源保留可恢复字段，普通直接编辑与恢复时共用取稿规则，沿用原服务端补丁。初测两组各 6、5 个失败，前者 7 个新增回归，后者 6 个。依次验证阶段性保存、显式空值、缺失字段和最新正文，seedAll.config.mjs 完整 App 组合 42 项、类型检查通过。
+- 69dc0126。用户确认新建会话后，在等待旧保存或重置响应期间切成手机布局，会多出旧的恢复候选，甚至未发出重置。fullResize.config.mjs 10 项有 4 项失败。点击即保留发起页面至结果确认，按字段、工作区和原候选清理，保留后来改动。fullResize2、fullRestartGuard、fullResetSave2 共 10、8、9 项通过，resetBusyOnly 反向对照仍复现等待旧保存的问题。无实际后台业务请求。
+- b8294955。恢复时只重新打开已保存的编辑器，不改另一窗口刚写入的正文。先试把空值作为候选会覆盖新稿，已弃用。replanBlankProtected2、replanBlankRetry2、seedAll 共 13、9、42 项通过，定向 52 项与类型检查通过。equalAmbiguous.py 以真实保存和加载确认，旧版的回复后自动带入和新版手动清空可留下相同数据。若只剩磁盘记录，无法还原用户当时的选择，保留既有读取规则。本次只在本地仍有明确编辑意图时区分。已自测，待用户验收。
+
+## 20261226-085035-audit-archive-protection
+
+- 2026-12-26 08:50 UTC。证据和回退同 20261226-084919-audit-action-handoff。归档只读保留原状态与待办，恢复后的操作仍需用户主动发起。证据在 timeline 子目录。
+- 882661e0。PAUSED 状态带归档标记时仍显示任务和里程碑模型可编辑，也接收修改。读取和组件按归档状态刷新，写入事务再次核对。archive-model-store-red、green 的普通、归档、恢复新增事件从 2/2/2 变为 2/0/2。archive-model-api-green-guest 定向 6 项、组件 233、类型检查和 model-scope-second 同编号跨项目测试通过。
+- 3759b5f1。已归档失败运行的恢复按钮仍能在解除归档后自动打开窗口。恢复入口服从已有禁用状态，归档清理打开意图。recovery-archive-red、reopen-red、green 的 3 组与组件 246 项、类型检查通过。保留失败详情和稍后操作。
+- c5b1ecb5。旧签收页可将已归档运行写为异常样本，影响整条修订链。outlier 在已有写事务中拒绝为归档目标新增标记，保留读取已存在的回执。archive-outlier-api-red-guest、chain-red-guest 复现，首次检查发现解除归档仍是原暂停状态，已显式核实并另行继续。archive-outlier-api-green-2-guest 定向 2 项通过，根运行与修订子运行均不新增事件。已自测，待用户验收。
+
+## 20261226-090014-audit-session-carry
+
+- 2026-12-26 09:00 UTC，隔离分支 codex/audit-1226-ui。点清空并重新开始后，旧会话的带稿标记同时留在服务端和前端。先在 a14f15520c10-da0bfb66916c 复现存档残留，再用 Chrome 复现只修服务端时同页无法带入、刷新后可带入。c4a79806 只清当前会话标记，2268b110 同步清组件标记。遇到保存失败，标记随同一工作区待恢复的输入一起恢复，不单独弹出，重复带入不会覆盖手改内容。
+- WSL2 两模块 65 项通过，fe150c2a3da1-5c0d08aa97e8。38ae45e5 前端五文件 299 项通过，类型检查、构建通过，仍有大块提示。外部证据目录 VibeBaton-audit-evidence-1226，41-session-reset、41-web-carry-38ae45e5、41-build-38ae45e5、browser/carry-41-*。中英 Chrome 同页、刷新、保存 503 后恢复、手改、回执晚到合计六组通过。测试夹具最初假设恢复前一定是聊天模式，且缩窄前一定已发送写入，改为定位恢复按钮并实测 PUT 发出后再缩窄。已保存内容不再提示恢复，未请求模型。
+- 已自测，待用户验收。未改用户项目状态。回退依次撤销 2268b110、c4a79806。
+
+## 20261226-090018-audit-db-open
+
+- 2026-12-26 09:00 UTC。8d75219e 干净快照按项目入口 --standalone 运行成功，341 个模块，WSL2 337、Windows 16。4,998 通过，7 跳过，耗时 322.710 秒。公共 Git 目录 vibebaton-regression/wsl-runs/8d75219e1ed6-f2e07d0cb6d1/report.json，SHA256 932651242aa05a1712b0c13ec8d3888e28d46fde6872e2400402ae085651288c。此前失败的人工干预记录已覆盖。此回执不含后续提交，不作里程碑签收。
+- 随后双连接复现，CLI/MCP 打开库时可阻塞于初始化的写事务。旧命令排队后会以新待办为准。38ae45e5 用同一个连接在初始化等待前记录当前运行的事件号，重试沿用第一次读取，显式编号及普通读取保持原路径。子分支六项先红后绿，另有 25 组临时对照。集成后 WSL2 五模块 143 项通过，38ae45e5d603-135d1ab17455。外部证据 41-standalone-8d75219e、41-integrated-38ae45e5、scheduler/schema_overlay.log。
+- 体量检查仍失败，05f3d6cf 至 38ae45e5 生产 +940、测试 +3,235，合计 +4,175，见 41-size-38ae45e5。未调整预算。已自测，待用户验收，未合入主线或加载到运行服务。回退可撤销 38ae45e5。
+
+## 20261226-090915-audit-model-locale
+
+- 2026-12-26 09:09 UTC，宿主持续审查。77ff6627 修复 RfcStep 刷新目录后把手选的渠道和思考强度换成另一项。手选失效时保留原值并禁用开始，可重新选择其他就绪项，或等原渠道恢复。未手选时沿用原预算推荐。用隔离 Chrome 和本地替身拦截整理请求，旧页面实测把手选 API high 改为 CLI xhigh。修复后五组通过，覆盖消失、未就绪、恢复、空列表及自动选。前两次定位用例误触首屏切换、插入已有完整文档，改为等模型就绪后替换全文。证据 browser/format-42-removed-red3、format-42-green-*。
+- 651e524d 修复首次战报读取中切语言要等旧请求完成，旧失败吞掉新读取。三项组件和两项浏览器先红，后验证旧成功、旧失败、先后两种返回顺序、当前错误重试均通过，复制仅命中当前语言。证据 browser/first-report-42-* 与 42-report-first-red。中英文临时页面只使用测试剪贴板。
+- 42-report-format 四文件 129 项、类型检查、42-build-6d89b103 构建通过，保留已有大包提示。已自测，待用户验收。可分别撤销相应提交，未部署、未访问真实模型。
+
+## 20261226-090924-audit-diagnosis-cancel
+
+- 2026-12-26 09:09 UTC。f2d530f4 让诊断受理、跳过和预占复用归档校验，保留已派发的结果与结算。追问在归档、额度通过后写已生成的提示词。曾验证先记调用再落盘会因写入失败多记一次，改由同一事务保证错误回滚。HTTP 临时环境归档后诊断与追问 409，选模型期间归档不再开始，受理后失效按 diagnosis_stale 收尾。五项先红后绿，集成 8 模块 178 项通过。证据 timeline/archive-diagnosis-*、archive-prompt-failure-* 及 f2d530f47ada-4e00f27b4154。
+- 6d89b103 修复执行器取消后锁已释放但运行和任务仍挂在进行中。等子任务清理后按同一执行令牌复用异常退出恢复路径，保留暂停、待办、终态及停止意图。规划与两次取消先在 421dbaa60b9a-1290635ca696 失败，集成双取消单例 6d89b103d22f-34d6fda082e7 通过，5 模块 196 项通过，6d89b103d22f-d945fa82708b。临时仓库模拟普通和无人值守运行从暂停人工继续至 READY_FOR_FINAL_GATE。证据 scheduler/cancel_details_barrier.log、cancel_terminal_actual.log、engine_cancel_resume.log。
+- 普通未标记运行中断后旧计量保留一次调用，无完成回执，见 scheduler/legacy_cancellation.log。本轮遵循 P33 既有计量边界，未对旧运行启用新规则。带标记的 HTTP 取消窗口另查。已自测，待用户验收。回退按影响分别撤销上述提交，无真实进程干预。
+
+## 20261226-092841-audit-rfc-original
+
+- 2026-12-26 09:28 UTC，持续审查。f0cc6a70 同一轮聊天与粘贴往返保留整理预览、原稿和在途请求，隐藏时移除控件，重置或换父运行清理。2c272a52 用正文、工作区、语言、验收命令使旧剪贴板失败回执及手动复制内容过期。06328bc3 在进入恢复确认时终止先前文件读取的回填，取消不复活它。
+- 真实 Chrome 运行打包页面，HTTP 使用临时项目、模型及剪贴板替身。browser/undo-43-red 复现采用后切聊天再回编辑器无法找回原文。undo-43-switch、carry、during 三组确认恢复后的编辑器和存档均与原文一致。hint-43-red 复现验收命令晚到后仍显示旧提示词，review-43-pending、shown 均丢弃旧内容，下一次手动复制能看到新命令。undo-drop-43-red2 复现取消恢复后慢文件覆盖手改。review-43-after、dialog 均保持手稿，后续主动导入成功。首次测试脚本重名变量已修正。
+- 前端独立全量 8e88867d 251 文件、4,323 项通过，含前两处。后续 43-catalog-green 六文件、245 项及类型检查、43-build-9d64fb45 构建通过，仍有大包提示。窄屏卸载下的原稿保留另查。已自测，待用户验收。回退按相反顺序撤销相关提交。
+
+## 20261226-092846-audit-effort-options
+
+- 2026-12-26 09:28 UTC。原 L0 思考强度从 high+fast 只能改成普通 xhigh，速度选项丢失。8d1d3c6b 复用目录上的渠道能力，仅在原选择已有且该模型渠道仍支持时列出同速度选项，保留普通档位可选。9d64fb45 在首读和设置刷新时等待思考强度目录读完，避免把内置临时档位写进新配置。目录失败后仍沿用已有的可用选项。
+- 43-fast-red 两项失败及两项对照，43-effort-format-tests 六文件 168 项通过。browser/effort-43-red 实测原先只可存 xhigh，修后 fast、normal、unsupported 三组检查会话持久化和刷新。effort-43-pending-red 复现新目录只提供 high 和 xhigh 时仍可存 low。43-catalog-red 三条失败，修复后六文件 245 项通过，review-43-fast 证实等待期间不能保存旧档、收到有效目录后可保存 xhigh+fast。未使用真实模型额度。
+- 已自测，待用户验收。回退点分别为 8d1d3c6b 与 9d64fb45 的父提交，未加载到实际服务。
+
+## 20261226-092913-audit-diagnosis-turn
+
+- 2026-12-26 09:29 UTC。8e88867d 按来源、报告和轮次处理追问，避免历史读取与发送回执重叠时重复显示、清空或串入新报告。临时 Chrome 两次发送相同提问，中文与英文实测历史先到或延后均只呈现两问两答，重开无重新提交。最初临时事件用错了动作字段 type，改为实际的 kind 后复验，证据 browser/diagnosis-chat-43-trial、delay。18ae3b03 按字节分隔 JSONL 记录，保留 Unicode 分隔符，遇损坏行仍读其他记录并避免重用轮次。子工作树 4 条先红，25 项通过，见 timeline/chat-boundary-*、chat-half-*。
+- 8f063cc1 在受理事务内校验状态、失败轮次并分配诊断序号，防止自动和人工同时占用一个报告。子分支 6 条先红后绿，24 轮并发对照通过。宿主集成复查又发现两处。无可用模型时跳过路径也写 recovery_accepted，16047e964761-9ac1c2d03cd9 先红，58d8a12d 仅让 STARTED 使用恢复受理，跳过原因独立保留。手选模型及等待进入手动诊断时仍可能复用后一次失败，89017fe96bda-e71ae96ebcfc 两项失败，4cdaf25f 提前绑定失败轮次，变化返回 DIAGNOSIS_STALE。
+- WSL2 4 模块 136 项及 5 模块 142 项通过，964cfabdfc03-d4955155191f、46009f9b77af-2323085b9128。回退 8f063cc1 前需先撤销 4cdaf25f，回退诊断受理接口时同步核对 58d8a12d。已自测，待用户验收。未向实际运行提交任何追问。
+
+## 20261226-092929-audit-http-delivery
+
+- 2026-12-26 09:29 UTC。72c63a90 修复极大费率或整数溢出时在 JSON 写入无穷值或抛错。6d73bca7 与 2eaf3e26 覆盖带计量标记的 HTTP 传输已返回、等待协程尚未读取时发生外部取消或本身超时，复用协议解析器，仅带回有效数字，保留取消或超时结论。不等待迟到结果、不发第二次请求、普通运行维持原路径。
+- WSL2 计量/定价/诊断 9 模块 281 项通过，6d73bca73475-0fbf99c97aff。后补超时竞争 6 处先红，7336c6cd137a-0b4f85797b32 11 项通过。scheduler/price_edge_green.log、provider_overflow_green.log、cancel_http_*、timeout_delivered_green.log、timeout_error_controls.log 均采用本地替身，覆盖已报零、未知、未送达、三类协议、JSON 严格序列化。可依次撤销 2eaf3e26、6d73bca7、72c63a90。
+- 已自测，待用户验收。快照 18ae3b03 在独立验证树启动 --standalone，证据目录 18ae3b03a2fe-2d9e4f5f6faa，结果待补。体量 44-size-18ae3b03 仍超限，较 05f3d6cf 合计 +5,021，生产 +1,162、测试 +3,859，未调整预算。
+
+## 20261226-093741-audit-viewport
+
+- 2026-12-26 09:37 UTC。独立树 codex/audit-1226-ui。18ae3b03 的 --standalone 在 325.629 秒内跑完 341 个模块。WSL2 主跑 337 个，Windows 专项和补验 16 个。合并 5,021 通过、7 跳过，两个平台均无失败、波动或漏跑。跳过涉及隔离树没有真实运行库、模型目录数据及未启用 Docker。回执 18ae3b03a2fe-2d9e4f5f6faa/report.json，SHA256 b66841fcbd7ddcf0f6a62fc45c273679e618dc15823e47887b2ff7705509b048。独立全量不签收里程碑，也不含后续提交。
+- 3ea19518 沿用蓝图编辑器生命周期，将整理中的请求、预览和已采用前原稿留到用户返回宽屏。隐藏时暂停新检查，同一草稿的推荐只发一次，显式重试或更换来源可重发。保留编辑器不会占用发车忙状态，无新增存储字段。
+- 临时 Chrome 实测 1280→470→1280。修前丢失恢复入口，修后三种时序均恢复原文并写回临时会话，每次恰好一次替身整理，见 browser/resize-format-44-{red,adopt,preview,during}。前端 7 文件 422 项通过，typecheck 和 build 通过，有原有分包体积提示。首批 4 文件 279 项，其余按实际 .test.ts 文件名补验 143 项，见 44-target*、44-build*、44-typecheck*。
+- 已自测，待用户验收。仅隔离构建与临时服务，可撤销 3ea19518。
+
+## 20261226-093800-audit-replay-queue
+
+- 2026-12-26 09:38 UTC。018ecc20 让新式待办的幂等回执在内部保存原决策号，CLI 重发 redo/abort 时不再读取已经为空或已被替换的第一张卡。启动事务只接受原卡，缺身份的旧回执只能重放已有结果。外部响应形状不变。三项先红，WSL2 子树 21 项通过。见 scheduler/keyed_redo_green.log、keyed_replay_controls.log。普通无编号批准与旧库无卡仍在复核。
+- 9844801e 修复包含 18 条门禁回执的 225,154 字节合法诊断被预览上限截断而不能追问。仅完整读取结果文件时使用 2 MiB，拒绝截断和有明确归属冲突的结果，保留仅有匹配 target 的旧记录。timeline/saved-diagnosis-*、diagnosis-result-* 覆盖上限和超出一字节等场景。两项合并后 WSL2 8 模块 196 项通过，9844801e8d16-6fb02736734a。
+- 7180d16c 在追问等待前一轮结束后，核对新取事实的运行状态、失败轮次和报告归属。Windows 双线程临时仓库实测，运行重试后正在执行或再次失败，修前第二问均调用模型替身，修后均以 diagnosis_stale 返回。第一问正常结算，未重试时两问按序保存。见 44-queued-chat-{red,green}.txt。WSL2 单例 ee88440a0c58-15763a69f06d 先红，修后 3 模块 134 项通过，e83089c21e9e-c0cb03a2e235。
+- 已自测，待用户验收。未发送真实审批、运行或模型请求。可按 7180d16c、9844801e、018ecc20 逆序撤销。
+
+## 20261226-093922-audit-lessons
+
+- 2026-12-26 09:39 UTC。先检索 HTTP-008、ENG-005、ENG-011、DATA-005、UI-013，已有条目未覆盖已交付费用和异步中断的交错、原审批身份绑定或重试前后两次 FAILED。按对应复现记录新增 HTTP-009、ENG-012、ENG-013。
+- docs/ENGINEERING_LESSONS.md 为正文。依次执行 python scripts/search_lessons.py --build、--check，自动生成并核对 97 条，按 ID 回读三条，失败轮次检索首条命中 ENG-013。WSL2 test_search_lessons 9 项通过，5da74a1cb827-55529c049450。已自测，待用户验收。若撤销正文需重建索引。
+
+## 20261226-095121-audit-blueprint-revisit
+
+- 2026-12-26 09:51 UTC。ffdbac18 让临时查看其他运行与窄屏切换共用蓝图编辑器保留条件。Chrome 历史页往返修前丢失原稿，修后已采用、未采用和等待回复都可恢复原文。后两种额外切窄屏再回宽屏，历史选择与焦点不变。证据 browser/history-format-45-{red2,adopt,preview,during}。初次夹具误设空白会话，未出现入口开关，已换成含对话的场景。
+- 45-frontend-ffdbac18 仅 liveRunPanelInventory 的原变量名匹配失败。bd57a1e0 在同一断言内同步名称，保留启动栏、挂载和隐藏条件。相关 42 项通过，固定该提交重跑前端全量 251 文件 4,335 项通过，83.44 秒，见 45-frontend-bd57a1e0。
+- a844bb47 助手“带入蓝图”与编辑框共用输入条件。重置中、发车待恢复、工作区切换时不再写入并误报成功。助手按钮与蓝图联动先有 5 组误写，组件 17 组通过。父层切换成功和失败分别核对后续输入归属，见 drafts/assistantPanelClick*、switchPanel*。集成 45-target-integration-44139fa0 共 8 文件 255 项通过。
+- 已自测，待用户验收。均为隔离界面或组件验证，未影响在用 Studio。按需逆序撤销 a844bb47、bd57a1e0、ffdbac18。
+
+## 20261226-095136-audit-diagnosis-refresh
+
+- 2026-12-26 09:51 UTC。e3c44894 在自动诊断读取 RFC 语言前捕获失败轮次。413c8c5289f0-d268b1555c51 复现旧请求抢占重试后的自动诊断。修后无论仍在运行或已再次失败，旧请求不计入新轮次，新故障仍能单独诊断一次。WSL2 4 模块 202 项通过，89c671fca841-dcb924b99653。
+- 2c19331f 让“重新诊断”在已受理后的首次重读期间保持禁用。两种冲突各补一次 GET，读取失败可手动刷新，旧报告保留阅读。Chrome 模拟延迟，修前连点两次触发两次 POST，修后受理、读取失败、过期和进行中均只 POST 一次。见 browser/diag-start-45-red、diag-held-45-{accepted,offline,stale-settled,running}。初次脚本等待禁用控件变为可用才点击而超时，复测改用鼠标坐标并等展开按钮可见。
+- 44139fa0 依据可用建议的目标选择摘要任务。先复现建议 T1、摘要 T0，随后 Chrome 中文超时与英文扩展范围均在摘要和确认时显示 T1、2 次、34 分 47 秒及对应退出码。只取消确认，未调用重试。见 timeline/diagnosis-target-*、browser/diag-target-45-{red,timeout,scope}。无建议或无效时保留原先首个失败任务。45-start-tsc、45-start-build 和 45-target-build 通过，有既有大分包提示。8 文件 255 项集成通过。
+- 已自测，待用户验收。未调用真实服务商。逆序撤销 44139fa0、2c19331f、e3c44894。
+
+## 20261226-095154-audit-implicit-approvals
+
+- 2026-12-26 09:51 UTC。8e552ba4 为带幂等键的 CLI、MCP 无编号审批接入现有回执。新待办由原事务核对决策，旧库没有卡片时记录准确的作答事件。已答回放跳过新的探测，事务内再次核对，避免顺带答掉下一张卡。原有无键调用与手动暂停继续保持独立。
+- 子树 39fbb1b79cb0-276cefb1199b 首次五组跨入口失败。b9307fcc72f3-894218c6919e 又发现新旧同键交接缺事件字段，修后 e908a218b71c-b5dbeeeb3031 共 42 项通过。scheduler/implicit_cross_3aee4d47.log 有 8 个起点、66 次回放，另见 implicit_key_races_green.log、implicit_old_controls.log。
+- b8f9cef3e2eb-84c59f99f32f 曾在两张卡并发时失败。原测试固定让 A 启动，即使 B 才是最后一张，按 P10、P32 仅最后清空待办者能启动。555f7884 按 should_start_daemon 取实际最后一张，先验证另一张绝不启动，仍要求并发两份相同 PID 和仅一次启动。强制 A、B 两种顺序均通过，见 scheduler/scope_approval_order_{base,baseline_test_only,green}.log。
+- WSL2 宿主 9 模块 146 项通过，8e552ba44a97-19b69a395b70。仅用临时库和启动替身，已自测，待用户验收。若回退 018ecc20 前的语义，同步撤销 8e552ba4 和 555f7884。
+
+## 20261226-101104-audit-queued-resume
+
+- 2026-12-26 10:11 UTC。3e7bb2f0、5526188c 修正等待执行器释放期间的人工继续。状态同为暂停时，若已有更新的拒绝、修改请求、暂停或另一份人工继续，旧请求不再消费当前暂停。引擎记账不拦截，用户重新发起仍可继续。覆盖 CLI、MCP、Web。
+- WSL2 修前 1c86f77fedb7-36cc2d58ca0b 8 例失败，修后 c16269a4bd25-94cadc37da88 共 15 项通过。又在 622f64562f31-6d9699d934c3 复现两处重复继续，bdeb8ac5cd1f-e8347a25ea93 共 17 项通过。宿主 ecaa31a601ca-35cda6133991、ef5eb4af8ee1-e83e9bde1c39 分别通过 6 模块 80 项、4 模块 38 项。
+- 临时 SQLite 双连接、线程和本地 HTTP 验证同时间戳 18 例，历史决定 24 例，交错取消和重复继续 21 例。普通和计量运行的计划调用均由 2 次降为 1 次。见 D:\Projects\VibeBaton-audit-evidence-1226\scheduler 下 resume_reject_threads_*、resume_reject_history_green、queued_resume_repeat_green、resume_cancel_engine_*。仅用启动和模型替身。已自测，待用户验收。回退按上述提交逆序。
+
+## 20261226-101149-audit-epoch-read
+
+- 2026-12-26 10:11 UTC。d7b8d0f8 在 db.failure_snapshot 中一次读取运行、任务、里程碑、事件和节点记录，释放 SQLite 连接后才读文件和组装结果。修前从另一个连接在读取任务、里程碑时分别重试再失败，能看到旧轮次拼上两个诊断和新轮次的次数。修后当前请求只见旧轮，下一次读取只见新轮。WSL2 679bca731d4c-be5d12f3a0d3 修前失败，70f2b20f7da8-e90b6aafdb7b 268 项通过。
+- 首版回收失效执行器时一直持有写锁，46-snapshot-locks-{red,green}.txt 记录发现和复测。改为先提交回收再开读事务，同步写入可完成，只读库仍不回收。另见 46-diagnosis-snapshot-{red,final}.txt、44-queued-chat-snapshot.txt。最终 WSL2 52564e94530a-423b56965a0d 共 13 模块 312 项通过。
+- ecaa31a6 区分没有调用、未上报耗时和实测 0 秒。V1 临时库未计量退出和中英文界面修前均显示 0 秒，修后摘要、弹窗和详情一致，混合记录保留 5.1 秒及未记录，正数低于 0.1 秒按毫秒显示。首个浏览器脚本误读路径列表，限定调用条目后复测。证据 timeline/diagnosis-exited-*、browser/diag-duration-45-red 和 diag-duration-45-call-{unknown,mixed,zero}。已自测，待用户验收。数据库格式未变，可分别撤回两项提交。
+
+## 20261226-101150-audit-locked-blueprint
+
+- 2026-12-26 10:11 UTC。ef5eb4af 修复待确认启动和重置时仍能通过清单、示例、建议和重试改变内容。正常等待回复时仍可起草下一条。修前两例失败，组合源码复测 15 项通过。见 drafts/lockedActual*、resetScenario*、lockedModels*。
+- 4aadcb62 切换语言后只替换一次已知的清单开头，保留其余原文、空格、制表符和换行。手工输入与模板完全相同的前缀仍按模板处理。drafts/localeItems2* 覆盖 17 项与 70 种组合。首个 Chrome 脚本刷新重置了语言，改用实际切换控件后，中文浅色、英文深色及切回均通过，见 browser/blueprint-lang-46b-zh-light、-en-dark。已自测，待用户验收。仅模拟回复，无真实模型或发车。可按提交撤回。
+
+## 20261226-101234-audit-receipt-order
+
+- 2026-12-26 10:12 UTC。f7d44b74 让整组验证和最终回执按命令事件次序取值，保留未完整执行及全部历史。原先较早的通过会盖住较晚的失败或环境错误。WSL2 修前 2 项 3 处失败，修后 27 项通过，手动与后台路径另见 timeline/gate-timeline-*、gate-order-*-guest.log。
+- 8a3d93c0 在普通检查退出码为 0 时也识别明确的失败标记、zero_tests 和带终端颜色的零测试输出。兼容缺少结果标记的旧普通回执，未放松整组验收。修前 3 例失败，修后 34 项、16 组补验及 4 组页面对照通过。见 timeline/gate-zero-*。
+- 29a39f80 让签收摘要和证据表复用同一判断。Chrome 在 8a3d93c0 重现 B 失败和 A 通过使用同一命令时要求误列完成，见 browser/gate-matrix-46-red。新构建中不同目标仍有失败，同一目标重跑通过，最终失败、环境错误、零测试和再次通过均一致。见 browser/gate-matrix-47-{mixed,same}、47b-{failed,zero,environment,fixed}。第一次把含本地状态的目录当成候选，被现有检查拒绝，改用同一临时仓库交付提交的干净工作树。7 文件 491 项、类型检查与 9 组对照通过，见 timeline/signoff-gate-* 和 gate-summary-control-*。47-build-db90d686 通过，有既有大分包提示。
+- 已自测，待用户验收。仅使用临时仓库、本地服务和合成回执，不改变批准条件，未点击批准。回退可按对应提交分别撤销。
+
+## 20261226-101235-audit-retry-pause
+
+- 2026-12-26 10:12 UTC。db90d686 只在内部携带原事务的重试事件号。自动继续前核对是否又暂停、拒绝、要求修改、已继续、已恢复执行器、又重试或已离开暂停状态，防止第二轮自动调用。无关记账仍正常重试。事件和 API 回执未变。WSL2 081ea0df23a6-1df5f7bbf995 3 例失败，2ac68cdfa06d-d764a71526a8 共 18 项通过，宿主 db90d686ecc3-30c3b1eb5c54 9 模块 258 项通过。scheduler/auto_resume_pause_controls.log 覆盖同时间戳 20 组，其中 8 组新的显式继续仅补调一次，auto_retry_admission_error.log 记录待办与异常对照。最初模拟限额事件字段不全，补齐后复核。已自测，待用户验收，可单独撤回 db90d686。
+- 较早的干净提交 8a3d93c0 已完成独立全量，不含后续 29a39f80 和 db90d686。Python 341 模块，WSL2 337、Windows 16，5,034 项通过、7 项跳过，共 330.918 秒。两侧均无失败、波动或未派发模块，回执 8a3d93c0f578-486501732d49。前端 251 文件 4,360 项通过，类型检查及构建通过，有既有大分包提示。见 D:\Projects\VibeBaton-audit-evidence-1226 下 46-*-8a3d93c0.txt。
+- 体量检查未通过。与 05f3d6cf 相比生产 +1,383 行，测试 +4,464 行，共 +5,847 行，预算为 0。保留预算和回归断言。独立全量不代替里程碑签收。本轮没有合入主线、发布或调用真实模型。
+
+## 20261226-102449-audit-late-approvals
+
+- 2026-12-26 10:24 UTC。6c4c1315 在 CLI、MCP 无编号答复中传递并在同一事务内核对指定审批版本。旧入口不传版本仍按原逻辑处理，历史幂等回执仍可重放。02729ed30ed4-3d7ebf29aae5 修前两处失败，3c2ac2986184-be6aba97d004 共 23 项通过，宿主 6c4c13152fb9-49b3d6490179 8 模块 83 项通过。另见 scheduler/approval_policy_{implicit,wait,edge,replays}_green.log 共 47 组。
+- ab03b10c 复用原本用于重开问题的判定。任务被拒绝且仍在等待原轮复审、预算或未完成写入的决定时，缺少待办的单项批准不得让任务绕过重开。原先可能丢失复审候选或在错误的目录施工。保留新的明确继续、重新询问、拒绝和修改、正常旧等待及已成功答复的回放。111f5e552f4b-6a50b44fd5ae 3 红，8d85cddc7de9-a5a7ea36e728 共 22 项通过。scheduler/rejected_login_entries_green.log、rejected_cycle_after.log、declined_scope.log 共 22 组对照通过。
+- 全部使用临时 Git、SQLite 和离线替身。首次证据脚本未关闭备份连接，Windows 拒绝移除临时目录，自动审批拒绝手动清理，合成数据保留在仓外 scheduler/tmpyg1zz046。后续脚本改为显式关闭并通过。已自测，待用户验收。可按上述提交逆序撤回。
+
+## 20261226-102450-audit-diagnosis-thread
+
+- 2026-12-26 10:24 UTC。27b9bd25 在手动诊断和恢复共用的派发边界处理线程创建失败。同一诊断号写一次失败事件并沿用 interrupted，保留 HTTP 错误，避免没有工作线程却显示运行中直至 4 小时超时。
+- 47-diagnosis-admission-red2.txt 记录本机临时 HTTP 服务中两个入口各两种异常，修前下一次手动诊断均返回 409。首次探针缺少 locale 得到 400，按契约补齐后复现。WSL2 0ba73bca67fa-4b8bfca7a23d 复现，657d28aa8588-d48d733b1258 三模块 97 项通过。47-diagnosis-admission-green.txt 四种异常均为一条开始和一条中断，未启动模型或执行器，手动重试 202 并由替身完成。恢复界面按已有规则建议人工处理。已自测，待用户验收。可撤回该提交。
+
+## 20261226-102623-audit-signoff-refresh
+
+- 2026-12-26 10:26 UTC。103f66b2 按来源、运行和语言保留翻译，遇到同组进行中的请求，等回复后只补缺少的原文。a3e5b8b8 仅展示当前请求对象的通俗说明，旧请求无论完成或失败均不能改写新内容。分别先红 5 项及 2 项，随后 5 文件 397 项、400 项通过，见 timeline/signoff-trans-*、signoff-plain-*。
+- Chrome 桌面设置实际切换中英文并控制本地回复次序。browser/signoff-lang-47-red* 复现切回丢译文、迟到翻译和旧解释覆盖。47-late、latefail、plain、plainfail 各自通过。首次切回时，设置存储路径异步加载使点击位置变化，改为等页面稳定，47b-switch-zh 和 47b-switch-en 均通过。均使用模拟翻译。
+- c42e02c5 让摘要和文件数使用完整任务事件与实时路径的并集。Git 差异另用实际比较结果。原先 202 条事件中能漏掉全部早期文件。6 文件 446 项、8 组数据通过，见 timeline/signoff-files-*、signoff-kpi-*。browser/long-files-48 在两次变更中间插入 201 条进度，Chrome 摘要与顶部都显示 3 个不同路径，早期记录和 Git 改动可见。
+- 独立观察留给后续。组件不卸载、同 run-42 切换来源，Beta 读取中时计数和文件区正确，但证据表暂留 Alpha.ts。timeline/signoff-files-source-audit.log 记录 3 绿 1 红。真实工作区通常重挂载，真实界面是否可达未核实。按用户停审要求未扩到 EvidenceMatrix。以上修复已自测，待用户验收。撤销翻译相关提交需先撤 a3e5b8b8。
+
+## 20261226-102624-audit-start-receipts
+
+- 2026-12-26 10:26 UTC。c4db59a2 在准备启动的保存失败后只读回查。明确未保存时可以继续编辑，同一准备记录或已派发超时只准同一请求重放。无法核对时保留草稿并提供重新核对。初版提前关确认框让末次保存期间可以编辑，已保持原有锁定到保存完成。宿主合成源码 18 项和 64 项通过。
+- cedc7598 拦截编辑正文与保存请求不符、其他窗口的新启动标记及未完成保存回执中出现的冲突。保留复制、换行和首尾空白兼容及旧对话重放。合成源码 71 项、drafts/conflictPaths 11 组通过。未给服务端新增条件写，最后一次回查后另一窗口再写入仍可能冲突。
+- 本地 Chrome 的首轮脚本未进入草稿准备页，第二轮夹具未确认阵容，补齐准备动作和测试阵容后复测。browser/launch-prepare-48a-{test,saved,unreadable,timeout} 覆盖未落盘、已落盘丢回执、读失败再核对、启动响应不明。确认刷新后分别只会发新稿或重放原编号。browser/launch-dual-48 模拟第二窗口写入不同正文，保留 B，显示冲突，页面 0 次写入、0 次启动。所有启动 POST 都被本地替身截获。已自测，待用户验收。回退先撤 cedc7598 再撤 c4db59a2。
+
+## 20261226-102704-audit-stop
+
+- 2026-12-26 10:27 UTC。用户要求收完在修项即停，交由其他 AI 接手。三路在修任务已停止，独立工作树干净，全部已完成修复都汇入 D:\Projects\VibeBaton-wt-audit-1226-ui 的 codex/audit-1226-ui。最后一个代码提交 cedc7598。主工作区 main 为 05f3d6cf，未动原有 .baton/baton.toml、交接文件和 research_notes。未发布、推送或重启实际服务，未发起自举施工或消耗真实模型额度。
+- 收尾验证使用独立干净快照 c42e02c5，WSL2 12 模块 242 项通过，无失败、波动或未派发，回执 c42e02c50118-d70b7582dc69。其后 cedc7598 只改前端，9 文件 618 项通过，类型检查、构建、git diff --check 和工程经验索引 97 条核对通过。有既有大分包提示。见 D:\Projects\VibeBaton-audit-evidence-1226 下 48-close-python-c42e02c5.txt、48-{frontend,tsc,build}-cedc7598.txt 及 browser。最近独立全量为 8a3d93c0，后续修复只做定向验证；无里程碑签收。
+- 48-size-cedc7598.txt 未通过。相对 05f3d6cf，生产净增 1,535 行，测试净增 4,766 行，共 6,301 行，预算 0。未改阈值。接手先核对当前分支和日志，再复核上两条记录中的跨来源显示和多窗口写入边界。保留主工作区与旧分支。代码可从实际提交按依赖逆序撤回。已自测，待用户验收。
+
+## 20261226-111800-audit-round2-fixes-and-full-regression
+
+- 2026-12-26 11:18 UTC。接手 `codex/audit-1226-ui` 持续对抗性审查与修复（全部在互斥独立工作树复现、修复、验证后由宿主复核集成，未触碰主工作区 `main=05f3d6cf`，未推送/部署/启真实模型）。
+- 优先遗留与用户批复方案落地：
+  - `b30a5d07`：核实主应用切换工作区通常因 `liveSnapshot` 置空重挂载，但在同 `runId` 切换 `evidenceLoader` 的组件复用边界下 `EvidenceMatrix.tsx` 缺少 `loader` 归属校验导致旧文件短暂残留；仅改 `EvidenceMatrix.tsx`（+6/-6），补齐 pending/失败/迟到回执/同源刷新回归。
+  - `bd587ff5` + `4f964457` + `c14c0f6b`：在真实 HTTP 服务稳定复现 3 类双窗口 TOCTOU 并发覆盖/错发后，经用户批准落地服务端单调版本号 `revision` + `PUT /api/guided/session` `expected_revision` 乐观锁 CAS（`409 SESSION_CONFLICT` 保留本地正文、不覆盖服务端、不自动发车）与单次原子冻结（`web_server.py` 仅净增 +10 行）；并由全量回归顺带抓出并修复 `useGuidedSession.ts` 准备阶段明确 `403 REMOTE_LAUNCH_DISABLED` 被 `checkLaunchSave` 吞掉的问题（`4f964457`）及 5 处 `session_revision` 测试契约（`c14c0f6b`）。
+  - `2b521f69`：按用户批准的体量预算选项 A，收口 `web/src/testSupport/` 公共测试辅助与诊断/签收夹具（36 个测试文件净减 -204 行，零生产改动，11 核心文件 709→709 零删断言，33 文件 1,490 项全绿）。
+- 新发现真实缺陷修复（三波独立对抗审查）：
+  - `985cfd75` + `c14c0f6b`：`db.py` 抽取 `_check_separation_choice` 补齐 `_consume_decision_in_conn` 对评审职责分离（`ERROR_UNSATISFIABLE`）的守卫，并在 `cli.py` 将所有评审分离单卡路由至 `resolve_decision`，封堵 MCP `baton_resolve`、HTTP 传统 `/resolve` 与 CLI `--decision reject` 绕过强制选择的漏洞。
+  - `43802ed2`：`GET /api/briefing?run_id=...` 前后端补齐 `expected_workspace` 绑定（`web_server.py` + `web/src/api/client.ts`），防止跨项目同名 `run_id` 切换工作区后串读另一项目的 `scope_deferrals`。
+  - `7f643752`：`_rollback_lineage` 在 SQLite `BEGIN IMMEDIATE` 写事务内复核 `archived_at IS NULL`，阻止跨进程并发归档后仍回退 Git 基准分支并将已归档运行改回 `PAUSED`。
+  - `3560e2ba`：将 `_put_opencode_settings` 与 `_post_workspace_stash_restore` 加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`，封堵配对远端设备覆盖/清空宿主 `OPENCODE_API_KEY` 或恢复/删除本地 `git stash` 的安全漏洞。
+  - `448b24a8`：`git_ops.py` 为 Windows 大小写不敏感文件系统引入平台感知 `_preset_key`/`_preset_keys` 并在 `restore_modified_preset_files` 同步清理索引大小写变体，防止 `copy_files` 敏感本地配置被静默提交/误删及 `shared_dirs` 联接被误报逃逸。
+- 整体验证回执：
+  - Python 双平台独立全量（`448b24a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：341 模块（337 WSL2 + 17 Windows，含 `test_worktree_presets.py` Windows 14 项），**5,052 passed, 0 failed, 7 skipped**（341.7s），回执 `448b24a81ec8-bee2cf387d29`，`report.json` SHA256 `4fe5d265de09a58beeff42d24de57a20923b39453562d0eb5118ecd039e2102d`。
+  - 前端全量（`4f964457`，其后 `c14c0f6b`/`448b24a8` 无前端改动）：**251/251 文件、4,402/4,402 项通过**，`tsc --noEmit` 0 错误，`npm run build` 成功（9.58s）。
+  - 工程经验索引 `python scripts/search_lessons.py --check` 97 条通过；体量单项红线（`web_server.py`、`engine.py` ≤ 200 行，无新增超 1,500 行生产文件）全绿，总净增因 60+ 项缺陷加固仍超出默认 0 行预算（已获用户批复按专项口径推进）。全部改动仅在隔离分支 `codex/audit-1226-ui`，已自测，待用户验收。
+
+## 20261226-114100-audit-wave4-5-fixes-and-full-regression
+
+- 2026-12-26 11:41 UTC。第四、五波只读对抗审查及独立工作树修复全部复核集成至 `codex/audit-1226-ui`（最新代码提交 `9366c4ff`，未触碰主工作区 `main=05f3d6cf`）：
+  - `d09b79dd`：`model_catalog.py` 加固 `_read_catalog_entries` / `_read_catalog_cache`，拒绝布尔时间戳、防字符串 `providers` 被按字符拆分、对非法 `rank` 与任意反序列化异常安全降级为空缓存，确保损坏缓存不再导致读取与 `sync_model_catalog(force=True)` 永久崩溃无法自愈（2 模块 46 项通过）。
+  - `bf8015f1`：`mcp_server.py` 抽取共享 `_resolve_allowed_preset_path` 与 `_load_graph_path`，让 `baton_validate_graph` 与 `baton_list_presets` 一致执行仓库/预设目录边界校验、相对路径按 `default_repo` 解析及符号链接/重解析点拦截（4 模块 80 项通过）。
+  - `9366c4ff`：`cli.py` 在 `cmd_resolve` 的 `PAUSED` 恢复与 `record_human_decision` 入口捕获 `RunTerminalError`/`ActiveRunError`（同时严格保留 `WAITING_HUMAN` 执行器锁 `ActiveRunError` 与精确路径审批 `ValueError` 原有契约），并修复 `baton status --run-id <不存在ID>` 静默返回 0 / `--json` 输出非 JSON 文本的问题（12 模块 218 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`9366c4ff`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：342 模块（338 WSL2 + 17 Windows），**5,063 passed, 0 failed, 7 skipped**（340.1s），回执 `9366c4ff9145-fb4b2300fb1f`，`report.json` SHA256 `f460f1f6899bfa0441630bcf418e5cc49b39a56622b65d34cc5706f0c593d89a`。
+  - 前端全量自 `4f964457` 后无前端文件改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-115600-audit-wave6-responses-sse-and-full-regression
+
+- 2026-12-26 11:56 UTC。第六波只读对抗审查在配置/TOML 写回、`http_provider`、`cli_runner`、设置中心与工作流实验室未发现实锤缺陷，确认并修复 1 项协议级真实缺陷：
+  - `8c517e7f`：`openai_responses.py` 在 `read_responses_stream` 显式处理 `response.failed`（提取嵌套 `response.error`）与平铺 `error` 事件，抛出 `TransportError`/`ContextTooLongError`（避免吞错导致截断正文误判完成或阻塞助手自动压缩），并将 `response.incomplete` 的 `max_output_tokens` 映射为 `"length"`；同步在非流式 `read_responses_completion` 与 `parse_responses_completion_for_http` 补齐 `status == "failed"` 拒绝校验（7 模块 230 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`8c517e7f`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,073 passed, 0 failed, 7 skipped**（336.6s），回执 `8c517e7f430d-4a89ab5b98f1`，`report.json` SHA256 `f2e3ecc60b3fe58e25c2f2947dbce8011edeb6232d8ce5f25c6ed245b71e3a87`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-121400-audit-wave7-panel-planlint-and-full-regression
+
+- 2026-12-26 12:14 UTC。第七波边缘模块只读对抗审查（`pricing`、`panel_ranking`、`panel_isolation`、`promote_seed`、`run_wsl_regression` 均未发现实锤缺陷），确认并修复 2 项真实缺陷：
+  - `141da949`：`plan_lint.py` 将 `_paths_overlap` 中的 `PureWindowsPath(...).as_posix()` 规范化提前至相等判断与 glob 匹配之前（生产代码 +7/-7 零净增），修复反斜杠、尾斜杠、`./` 前缀等等价路径及等价 glob 漏报 `parallel_overlap` 的问题（6 模块 43 项通过）。
+  - `195030a8`：`panel.py` 将按最新 `failure_retried` 截断 `current = events[retry + 1:]` 的逻辑提升到 `if tracked:` 之前（生产代码净减 -3 行），修复开启 `cross_review` 的会诊失败重试后永久重放旧 `ok=False` 记录导致 0 次调用死循环的问题，同时完整保留无重试同轮续跑的断点复用（14 模块 275 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`195030a8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows），**5,078 passed, 0 failed, 7 skipped**（342.9s），回执 `195030a88007-4fdd74b716b4`，`report.json` SHA256 `49e4ecad4c3617da1d077b08433dd45af42fec96bccfd083669140249dc5072b`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）。已自测，待用户验收。
+
+## 20261226-124300-audit-wave8-security-engine-gates-and-full-regression
+
+- 2026-12-26 12:43 UTC。第八波三路深水区对抗审查（前端深层运行时 C 路确认 0 个高价值缺陷），在远端安全与引擎/门禁/Git 并发方向确认并修复 6 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `d08f78c0`（`web_server.py` 仅净增 +10 行）：三处远端安全加固——`/api/runs/stream` 每次唤醒前通过 `_stream_access_revoked()` 重检会话吊销/过期、明文 LAN 开关及反代关闭远端状态并立即断流；`_transport_allowed()` 移除对客户端可控 `Host` 头的 Tailscale 信任，封堵明文 LAN 伪造 `Host: *.ts.net`/`100.64.x.x` 绕过；`_effective_client_ip()` 改取多头拼接后最右端合法 IP，封堵本地反代场景轮换 XFF 绕过配对限速（3 模块 148 项通过）。
+  - `9528c284`：`gates.py` `_drain_gate_stream` 改用有界 `deque` 保留尾部 `MAX_CAPTURE_BYTES` 并剥离截断边界的 UTF-8 前导续字节，防止超长输出截断 `VB-REGRESSION <sha256>` 误拒里程碑全量回归并保留尾部错误摘要（8 模块含 Windows 补验共 105 项通过）。
+  - `d806945a`：`engine.py` `_merge_with_conflict_resolution` 与 `git_ops.py` `merge_branch_with_resolver` 接入线程安全取消信号与在途协程跟踪，暂停/取消时立即向冲突解决与门禁协程注入 `CancelledError` 并等清理完成后中止合并，阻止长期占锁卡死与越权推进目标分支（7 模块 66 项通过）。
+  - `5e6798ea`：`engine_review.py` 按三类分支生命周期（合入落库后清理、持久化引用中保留、无引用失败时回收）清理 `refs/heads/baton/recheck/<sha>` 临时分支，保持 `engine_review.py` 在 1,499 行上限内（34 个 `test_repair*` 模块 745 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`5e6798ea`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：343 模块（339 WSL2 + 17 Windows，含 Windows `test_gates` 15 项与 `test_conflict_resolver_engine` 7 项），**5,089 passed, 0 failed, 7 skipped**（342.9s），回执 `5e6798ead8b2-e1afa10b8a34`，`report.json` SHA256 `6bc20df479bdc79813aee3d66b4646239f6d48bf4e901ef1eacc3330aa2968e6`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-130300-audit-wave9-assistant-shutdown-hotreload-cooldown-and-full-regression
+
+- 2026-12-26 13:03 UTC。第九波两路对抗审查确认并修复 5 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `949473a6`：`assistant_telemetry.py` 与 `web_assistant.py` 统一将账本读路径（`summarize_provider_usage`、`summarize_usage`）纳入 `_usage_lock`，并为 `UsageLedger.append()` 轮转 `replace` 增加 Windows `PermissionError(winerror 5/32)` 短退避重试与安全降级追加（WSL2 4 模块 35 项 + Windows 7 项全绿）。
+  - `c0dff3b3`：`assistant_memory.py` 与 `assistant_export.py` 隔离损坏的 `.jsonl` 单行/单文件，支持损坏 `memory.json` 下 `clear()` / `add_item()`（含 `save_memory` 卡片确认）一键自愈，`build_export` 按需读取并降级避免无关损坏阻断导出（12 模块 127 项全绿）。
+  - `f1ac6ab3`：`config.py` `HotReloadConfig.reload()` 捕获 `(KeyError, TypeError, AttributeError)`，运行中编辑产生缺键/类型错误的 `baton.toml` 时保留旧配置并按 `_failed_mtime_ns` 去重告警而非打崩引擎（`+1/-1` 零净增，6 模块 68 项全绿）。
+  - `ba4c5c9c`（`web_server.py` 仅净增 +9 行）：活跃后台终审批准期间阻止断开自动退出（`_should_auto_exit_on_disconnect`）与 Studio 重启（`_post_studio_restart` 返回 `409 RUN_BUSY`），并在 `VibeBatonWebServer.shutdown()` 调用 `join_background_approvals(timeout=30.0)` 防止强杀跳过 stash 恢复与锁清理（4 模块 148 项全绿）。
+  - `bfcc0126`（`engine.py` 仅净增 +7 行）：`_reassigned_ready_node_model` 与 `_dispatch_provider` 支持冷却睡眠期间热切换至同 provider 其他模型在冷却到期唤醒后立即生效，保留跨 provider 立即唤醒与 `review_call` 既有契约（6 模块 237 项全绿）。
+- 整体验证回执：
+  - Python 双平台独立全量（`bfcc0126`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,106 passed, 0 failed, 7 skipped**（349.7s），回执 `bfcc01262a45-8d720c510144`，`report.json` SHA256 `1e7190d139159e3193a4a99d3df593aec43592b82ddc28fa64259180e5326dca`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过（`web_server.py` +147 ≤ 200，`engine.py` +112 ≤ 200）。已自测，待用户验收。
+
+## 20261226-131800-audit-wave10-report-gate-verdict-and-full-regression
+
+- 2026-12-26 13:18 UTC。第十波深角只读对抗审查（`signoff_diff`、`briefing_cursors`、`web_server` 请求体与静态资源、`evidence`、`diagnosis` 均未发现实锤缺陷），确认并修复 1 项逻辑一致性缺陷：
+  - `743f3cf2`：`evidence.py` 提取共享权威判定 `gate_receipt_passed(payload)`（含旧版无 `passed` 字段回执兼容），`report.py` 的 `derive_briefing` 与 `_scope_deferral_details` 改为调用该函数，不再把 `exit_code == 0` 但触发零测试、缺回归证明或带 `environment_error` 的失败门禁误判为通过或绑定为范围缺口销账凭证（11 模块 101 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`743f3cf2`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,108 passed, 0 failed, 7 skipped**（349.0s），回执 `743f3cf26f33-ba9551f4bb55`，`report.json` SHA256 `268887fc74ca0d0fc0e947dd347447dee64d81eb8b51fb500caa6e599e5cee46`。
+  - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-140300-audit-wave11-deep-fixes-and-full-regression
+
+- 2026-12-26 14:03 UTC。第十一波三路深水区对抗审查（交叉验证排除 `append_policy_baseline` 有意设计契约）共确认并修复 7 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `bc3efd90`：`web/src/App.tsx` 为 `openRunLink` 与落点调度补齐 `authRequired` 守卫（未登录保留深链接 hash、不弹错不超时，登录后自动落点）；`web/src/components/inspector/GraphEditor.tsx` 为 `DoctorControl.runDoctor` 补齐 `requestSeqRef` 失效守卫，丢弃配置变更或卸载后迟到的探测结果/超时（4 文件 60 项通过 + 前端全量 251/251、4,406 项、`typecheck` 与 `build` 全绿）。
+  - `7411c4b2`：`assistant_transport.py` `_CONTEXT_MARKERS` 补齐 Anthropic `"exceed context limit"` 及其常见变体，恢复上下文超限自动压缩重试（4 模块 73 项通过）。
+  - `456a09b0`：`quota_parser.py` 拒绝 Go 零值及历史 ISO 时间戳（兼容 Windows `timestamp()` 异常），校验 `parsed > now`，并在 Codex `rate_limits` 存在已耗尽 `secondary` 周额度窗口时优先采用其未来 `resets_at`，阻止无限冷却死循环（5 模块 155 项 + Windows 补验通过）。
+  - `fe08c6b4`：`cli_runner.py` 取消 `classify_failure` 对 `(review_startup or meter_cli)` 的限制（改为 `exit_code != 0 or bool(parsed.error)`），默认模式下 `exit_code == 0` 的结构化限流/欠费/鉴权错误不再被降级跳过分类，同时保持正常正文含错误关键词不被误判（5 模块 171 项通过）。
+  - `eca70f8b`：`milestone_recovery.py` 新增 `_require_running_control(conn, run_id)` 并在 `run_pending()` 与 `_return()` 写事务内统一复核 `RUNNING`、未归档与无停止请求，防止并发暂停/停止/归档被覆盖回 `RUNNING`（5 模块 106 项通过）。
+  - `d68e7a17`：`db.py` `interrupt_retry_for_takeover()` 改写 `failure_retried` 时同步将紧随的配对 `run_resumed` 改写为 `run_resume_interrupted`，消除撤回重试产生的幽灵 `run_control` 人工干预计数（10 模块 243 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`d68e7a17`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,118 passed, 0 failed, 7 skipped**（352.8s），回执 `d68e7a17a5f7-edb2593bd2ce`，`report.json` SHA256 `c6e6e605205d2e8c1dd76ff4f472329445af9c1412b1dfb4479aaf9fed84ebe3`。
+  - 前端全量（`bc3efd90`，其后无前端改动）：**251/251 文件、4,406/4,406 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.10s）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression
+
+- 2026-12-26 14:23 UTC。第十二波三路深水区对抗审查共确认并修复 6 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `502ecb3a`：`CredentialSettings.tsx` 为密钥探测补齐 per-key 代次与卸载守卫（清除/替换后丢弃旧探测结果）；`AssistantSettings.tsx` 拆分 `savingCount`/`probing` 并补齐 `writeSeqRef`/`probeSeqRef`，防止保存栏提前解锁探测、旧模型探测失败污染新模型或乱序写响应覆盖（27 个设置测试文件 256 项 + 前端全量 251/251、4,409 项、`typecheck` 与 `build` 全绿）。
+  - `8dddcba9`：`rfc_checker.py` `_parse_document` 新增 ATX 标题层级追踪，避免 `## Constraints` / `## Acceptance Criteria` 下常见 `###` 子标题截断父章节导致误报缺章或漏提验证命令（6 模块 174 项通过）。
+  - `aab72396`：`dispatch_policy.py` `is_confirmed_subscription_provider` 兼容 `ProviderConfig` dataclass 消除 `subscription_only=True` 诊断 `AttributeError` 必崩；`diagnosis.py` 与 `web_diagnosis.py` 接入 `run_subscription_only` 并在显式 `requested` 分支强制校验纯订阅锁，封堵按量 HTTP 绕过（9 模块 197 项通过）。
+  - `ee10a6fe`（`web_server.py` 仅净增 +9 行）：`_post_studio_restart` 改为锁内原子 check-and-set 幂等返回 `202`（防并发双启动器互杀/写坏构建），并在拉起异常时回滚 `_restart_requested = False` 恢复 `--exit-on-disconnect`（4 模块 151 项通过）。
+  - `429c4e69`：`cli.py` `baton open` 改为直连 loopback（禁代理、禁 3xx 重定向）核验 `/api/health` 身份并校验 `1 <= port <= 65535`，阻止把未绑端口的桌面管理员登录码发往任意本地端口，且 `remote_auth=False` 时不再多余签发登录码（5 模块 73 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`429c4e69`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,131 passed, 0 failed, 7 skipped**（353.6s），回执 `429c4e691411-78d401006e08`，`report.json` SHA256 `00a979813293ccde1ab84259849473ea07e5c5653263debf97bf1b860d147107`。
+  - 前端全量（`502ecb3a`，其后无前端改动）：**251/251 文件、4,409/4,409 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.55s）；全部单文件体量红线通过（`web_server.py` +156 ≤ 200，`engine.py` +112 ≤ 200，`engine_review.py` 1,499 ≤ 1,500）。已自测，待用户验收。
+
+## 20261226-144800-audit-1226-main-delivery
+
+- 2026-12-26 14:48 UTC。经用户授权推进本地合入、清理本轮临时子工作树并整理交付说明：
+  - 安全清理本轮创建的 34 个 `VibeBaton-wt-r2-*` 临时子工作树及 34 个 `audit/r2-*` 分支（先断开 `web/node_modules` junction，未触碰其他会话遗留工作树与证据目录）。
+  - 在隔离工作树 `D:\Projects\VibeBaton-wt-audit-1226-ui` 中将最新 `main`（`5386f67d`，含签收长列表折叠与扫码锁保持 7 个提交）合入 `codex/audit-1226-ui`（合并提交 `17e5dcf8`，后端零冲突，5 个前端文件小冲突全部精确化解）。
+  - 合并后整体验证全绿：
+    - Python 双平台独立全量（`17e5dcf8`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,131 passed, 0 failed, 7 skipped**（351.8s），回执 `17e5dcf84d2a-514f421ca73f`，`report.json` SHA256 `4b4a631c676fbbb708a00f8ab5c7167814f98ae87c3711e6d86f8df5020acae4`。
+    - 前端全量（`17e5dcf8`）：**251/251 文件全绿**，`tsc --noEmit` 0 错，`npm run build` 成功（9.49s）。
+  - 为合并前 `main`（`5386f67d`）打本地回退标签 `pre-audit-1226-merge`，随后在 `D:\Projects\VibeBaton` 执行 `git merge --ff-only codex/audit-1226-ui` 本地快进合入 `main`，完整保留主工作区 `.baton/baton.toml` 修改与未跟踪文档；未推送远端，未重启运行中服务。
+## 20261226-024432-signoff-fold
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`feat/signoff-fold`（基线 `main@05f3d6cf`，代码 `7ebe245d`，审核页 `9d0c4187`），用户看过示例后同意合入本地 `main`，未推送。
+- **目的**：用户反馈验收页的「运行级回执」和「改动的文件」有时很长，希望平时收起，需要时再展开。
+- **改动**：
+  - **运行级回执、运行级改动文件**（`EvidenceMatrix.tsx`）：有内容时默认收起，标题写明条数。仍未通过的检查在标题旁显示红色「N 条未通过」。没有内容时照旧直接写「无」。
+  - **改动的文件**（`GuidedSignOffPanel.tsx`）：默认收起，标题写明文件数。未解决的评审问题和差异读取失败的提示移到折叠区外面。评审问题原来由 `SignoffDiffViewer` 自己显示，现在统一由页面显示，组件里的那份和 `repair` 参数删掉。
+  - **自动展开**：底部「有运行级门禁未通过」跳转时展开回执；链接定位到改动的文件时展开；页面自己恢复未保存的批注或显示助手建议的批注时，通过新参数 `onEditShown` 展开。
+- **决策原因**：
+  - 用原生 `details`，和同页「技术细节与修订历史」写法一致，键盘和读屏不用另做。
+  - 有失败时不默认展开，只在标题上标红：失败的回执可能夹在很多条里，默认展开又回到原来的长页面。
+  - 失败条数只看每条检查的最新结果，修好的旧失败不算，和底部操作栏的判断一致。
+  - 不记住展开状态，换一次运行就回到收起。
+- **验证**：
+  - 已验证：前端全量 4,105 条通过，`tsc --noEmit` 和生产构建通过，首屏主包 gzip `502,956 B`（上限 `510,000 B`）。
+  - 已验证：真实 Chrome 里试过默认收起、底部跳转后展开并取得焦点、写了一半的批注刷新后仍在且自动展开。
+  - 未验证：链接定位到「改动的文件」只有单元测试覆盖，没在浏览器里试。Python 全量没跑，产品的 Python 代码没有改动。
+- **体量**：生产 `+49`、测试 `-7`、合计 `+42`，超出净增 0 的预算。
+- **遗留**：`codex/audit-1226-ui` 也改了 `EvidenceMatrix.tsx` 和 `GuidedSignOffPanel.tsx`，合入时可能要处理冲突。
+
+## 20261226-024300-lock-after-second-scan
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`claude/great-northcutt-c31f82`（基线 `main@05f3d6cf`，工作树 `.claude/worktrees/unruffled-burnell-8880e4`，合入前跟上了 `main@ce65ddf8`，用户确认后合入本地 `main`，未推送）
+- **目的**：修好 `20261225-100030-ui-libraries`「遗留」里的一项：手机已经登录，又扫了一次新的配对码，之后点「锁定退出」会马上自动登录，等于没有退出。v1.4.1 就有。
+- **原因**：配对链接带 `?pair=配对码`，只有登录页打开时才取走。已登录时登录页不出现，没用过的码一直留在地址栏，切换运行时还会带进之后的每一条历史。退出后登录页出现，读到这个码就自动登录了。
+- **改动**：
+  - `App.tsx`：确认已登录后清掉地址里的 `pair`，之后地址每次变化都再查一次。
+  - `RemoteLoginView.tsx`：登录页只用打开时地址里的码登录。之后返回到带码的旧地址，只清掉，不提交。
+  - `api/client.ts`：原来只取 `?desktop=` 的函数改成也能取 `pair`（`takeLoginCodeFromUrl`），删掉登录页里重复的一份。其他参数和 `#` 路由原样保留。
+  - 用例：`App.test.ts` 新增两例，用真实的登录页和手机工作台走「扫码 → 返回 → 锁定退出 → 返回」，分已登录和未登录。`RemoteAccessSettings.test.ts` 里只测登录页的「strips ?pair=」由它取代，原来检查的内容都还有用例覆盖。
+- **决策原因**：
+  - 不在点「锁定退出」时才清：切换过运行后，前面的历史里也有码，返回再刷新又会登录。
+  - 不在页面一打开就清：服务端 1.5 秒内没有应答时，页面还不知道有没有登录，这时要靠刷新重新读到这个码。未登录时扫码自动登录的行为不变。
+  - 地址每次变化都查：网络慢时，登录状态还没核实完就点了「设置」，历史里会留下一条带码的地址，返回后再锁定又会登录。这是在真实浏览器里走查时发现的。
+  - 不让服务端在退出时作废没用过的码：否则退出后再扫桌面上的同一个码就登录不了，刚给另一台手机生成的码也会一起失效。
+- **验证**：
+  - 已验证：新用例在原来的代码上失败，提示又提交了 `WXYZ-6789-ABCD`，修好后通过。把改动逐处撤掉，用例也都会失败。
+  - 已验证：前端全量 4,107 条通过（分三片并行跑），`tsc --noEmit` 和生产构建通过，首屏主包 gzip `502,540 B`（上限 `510,000 B`）。
+  - 已验证：真实后端加无头 Chrome，390 宽、触摸操作。登录、再扫码、切换两次运行、锁定后停在登录页，刷新、返回、前进都不再提交配对码，再扫同一个码仍能登录。旧版同样操作会重新登录。慢网络下的两种顺序和「服务端没及时应答，刷新后登录」也走过。
+  - 已验证：跟上 `main@ce65ddf8`（验收页折叠）后重跑，前端全量 4,106 条、`tsc --noEmit` 和生产构建通过，首屏主包 gzip `502,552 B`。两批改动没有改到同样的代码。
+  - 未验证：真机 iPhone 和安卓、Safari、Firefox。没有改后端，没有跑 Python 测试。
+- **体量**：生产代码 `-7`、测试 `+2`、合计 `-5`。
+- **遗留**：
+  - 浏览器自己的历史记录里会留着扫码打开的完整链接，网页删不掉。退出后主动点开它等于重新扫码：码没用过、不到 5 分钟、桌面也没有生成新码时，仍会登录。
+  - 看到的另一个原有问题，没有动：手机断网时点「锁定退出」没有真的退出，页面也不说明，网络恢复后打开还是登录状态。

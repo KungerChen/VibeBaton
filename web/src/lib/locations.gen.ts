@@ -27,34 +27,24 @@ export interface StudioLocation {
   readonly assistant: AssistantAccess;
 }
 
-export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
+type LocationRow = Pick<StudioLocation, 'id' | 'kind' | 'label_zh' | 'label_en' | 'route'> & Partial<StudioLocation>;
+
+const LOCATION_ROWS: readonly LocationRow[] = [
   {
     "id": "page.blueprint",
-    "parent": null,
     "kind": "page",
     "label_zh": "蓝图",
     "label_en": "Blueprint",
-    "route": {
-      "path": "/blueprint",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/blueprint", "query": {}},
+    "requires": []
   },
   {
     "id": "page.lab",
-    "parent": null,
     "kind": "page",
     "label_zh": "实验室",
     "label_en": "Lab",
-    "route": {
-      "path": "/lab",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/lab", "query": {}},
+    "requires": []
   },
   {
     "id": "page.lab.recipe",
@@ -62,275 +52,160 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "page",
     "label_zh": "实验室",
     "label_en": "Lab",
-    "route": {
-      "path": "recipe=",
-      "query": {}
-    },
-    "params": {},
+    "route": {"path": "recipe=", "query": {}},
     "requires": [],
     "assistant": "link_only"
   },
   {
     "id": "settings.preferences",
-    "parent": null,
     "kind": "page",
-    "label_zh": "偏好设置",
-    "label_en": "Preferences",
-    "route": {
-      "path": "/settings/preferences",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "常规",
+    "label_en": "General",
+    "route": {"path": "/settings/preferences", "query": {}},
+    "requires": []
   },
   {
-    "id": "settings.notifications",
-    "parent": null,
+    "id": "settings.appearance",
     "kind": "page",
-    "label_zh": "通知",
-    "label_en": "Notifications",
-    "route": {
-      "path": "/settings/notifications",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "外观",
+    "label_en": "Appearance",
+    "route": {"path": "/settings/appearance", "query": {}},
+    "requires": []
   },
   {
     "id": "settings.providers",
-    "parent": null,
     "kind": "page",
-    "label_zh": "模型提供方",
+    "label_zh": "配置",
     "label_en": "Providers",
-    "route": {
-      "path": "/settings/providers",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/settings/providers", "query": {}},
+    "requires": []
   },
   {
     "id": "settings.assistant",
-    "parent": null,
     "kind": "page",
     "label_zh": "助手",
     "label_en": "Assistant",
-    "route": {
-      "path": "/settings/assistant",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/settings/assistant", "query": {}},
+    "requires": []
   },
   {
-    "id": "settings.project",
-    "parent": null,
+    "id": "settings.personalization",
     "kind": "page",
-    "label_zh": "项目默认",
-    "label_en": "Project",
-    "route": {
-      "path": "/settings/project",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "个性化",
+    "label_en": "Personalization",
+    "route": {"path": "/settings/personalization", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.workflow",
+    "kind": "page",
+    "label_zh": "工作流",
+    "label_en": "Workflow",
+    "route": {"path": "/settings/workflow", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications",
+    "kind": "page",
+    "label_zh": "通知",
+    "label_en": "Notifications",
+    "route": {"path": "/settings/notifications", "query": {}},
+    "requires": []
+  },
+  {
+    "id": "settings.remote",
+    "kind": "page",
+    "label_zh": "远程控制",
+    "label_en": "Remote control",
+    "route": {"path": "/settings/remote", "query": {}},
+    "requires": []
   },
   {
     "id": "settings.data",
-    "parent": null,
     "kind": "page",
-    "label_zh": "数据",
-    "label_en": "Data",
-    "route": {
-      "path": "/settings/data",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "系统",
+    "label_en": "System",
+    "route": {"path": "/settings/data", "query": {}},
+    "requires": []
   },
   {
     "id": "run.build",
-    "parent": null,
     "kind": "page",
     "label_zh": "施工",
     "label_en": "Build",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {}},
+    "requires": []
   },
   {
     "id": "run.signoff",
-    "parent": null,
     "kind": "page",
     "label_zh": "验收",
     "label_en": "Sign-off",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {}
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {}},
+    "requires": []
   },
   {
-    "id": "settings.preferences.expression",
+    "id": "settings.preferences.storage",
     "parent": "settings.preferences",
     "kind": "group",
-    "label_zh": "表达风格",
-    "label_en": "Expression style",
-    "route": {
-      "path": "/settings/preferences",
-      "query": {
-        "group": "expression"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
-  },
-  {
-    "id": "settings.preferences.appearance",
-    "parent": "settings.preferences",
-    "kind": "group",
-    "label_zh": "外观",
-    "label_en": "Appearance",
-    "route": {
-      "path": "/settings/preferences",
-      "query": {
-        "group": "appearance"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "项目与数据",
+    "label_en": "Project and data",
+    "route": {"path": "/settings/preferences", "query": {"group": "storage"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.preferences.sound",
     "parent": "settings.preferences",
     "kind": "group",
-    "label_zh": "声音",
-    "label_en": "Sound",
-    "route": {
-      "path": "/settings/preferences",
-      "query": {
-        "group": "sound"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "语言与声音",
+    "label_en": "Language and sound",
+    "route": {"path": "/settings/preferences", "query": {"group": "sound"}},
+    "requires": []
   },
   {
-    "id": "settings.preferences.reading",
-    "parent": "settings.preferences",
+    "id": "settings.preferences.appearance",
+    "parent": "settings.appearance",
     "kind": "group",
-    "label_zh": "阅读辅助",
-    "label_en": "Reading aids",
-    "route": {
-      "path": "/settings/preferences",
-      "query": {
-        "group": "reading"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "主题与字体",
+    "label_en": "Theme and fonts",
+    "route": {"path": "/settings/appearance", "query": {"group": "appearance"}},
+    "requires": []
   },
   {
-    "id": "settings.notifications.permission",
-    "parent": "settings.notifications",
+    "id": "settings.appearance.motion",
+    "parent": "settings.appearance",
     "kind": "group",
-    "label_zh": "通知权限",
-    "label_en": "Notification permission",
-    "route": {
-      "path": "/settings/notifications",
-      "query": {
-        "group": "permission"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
-  },
-  {
-    "id": "settings.notifications.channels",
-    "parent": "settings.notifications",
-    "kind": "group",
-    "label_zh": "通知通道",
-    "label_en": "Notification channels",
-    "route": {
-      "path": "/settings/notifications",
-      "query": {
-        "group": "channels"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
-  },
-  {
-    "id": "settings.providers.scan",
-    "parent": "settings.providers",
-    "kind": "group",
-    "label_zh": "扫描",
-    "label_en": "Scan",
-    "route": {
-      "path": "/settings/providers",
-      "query": {
-        "group": "scan"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
-  },
-  {
-    "id": "settings.providers.credentials",
-    "parent": "settings.providers",
-    "kind": "group",
-    "label_zh": "凭据",
-    "label_en": "Credentials",
-    "route": {
-      "path": "/settings/providers",
-      "query": {
-        "group": "credentials"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "label_zh": "动效",
+    "label_en": "Motion",
+    "route": {"path": "/settings/appearance", "query": {"group": "motion"}},
+    "requires": []
   },
   {
     "id": "settings.providers.tools",
     "parent": "settings.providers",
     "kind": "group",
-    "label_zh": "工具",
-    "label_en": "Tools",
-    "route": {
-      "path": "/settings/providers",
-      "query": {
-        "group": "tools"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "label_zh": "已配置的供应商",
+    "label_en": "Configured providers",
+    "route": {"path": "/settings/providers", "query": {"group": "tools"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.providers.credentials",
+    "parent": "settings.providers",
+    "kind": "group",
+    "label_zh": "待配置的供应商",
+    "label_en": "Providers to set up",
+    "route": {"path": "/settings/providers", "query": {"group": "credentials"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.assistant.model",
+    "parent": "settings.assistant",
+    "kind": "group",
+    "label_zh": "助手模型",
+    "label_en": "Assistant model",
+    "route": {"path": "/settings/assistant", "query": {"group": "model"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.assistant.persona",
@@ -338,89 +213,152 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "助手人设",
     "label_en": "Assistant persona",
-    "route": {
-      "path": "/settings/assistant",
-      "query": {
-        "group": "persona"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": "/settings/assistant", "query": {"group": "persona"}},
+    "requires": ["local"]
   },
   {
-    "id": "settings.project.run-policy",
-    "parent": "settings.project",
+    "id": "settings.personalization.instructions",
+    "parent": "settings.personalization",
     "kind": "group",
-    "label_zh": "运行策略",
-    "label_en": "Run policy",
-    "route": {
-      "path": "/settings/project",
-      "query": {
-        "group": "run-policy"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "label_zh": "自定义指令",
+    "label_en": "Custom instructions",
+    "route": {"path": "/settings/personalization", "query": {"group": "instructions"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.preferences.expression",
+    "parent": "settings.personalization",
+    "kind": "group",
+    "label_zh": "验收风格",
+    "label_en": "Sign-off style",
+    "route": {"path": "/settings/personalization", "query": {"group": "expression"}},
+    "requires": []
+  },
+  {
+    "id": "settings.preferences.reading",
+    "parent": "settings.personalization",
+    "kind": "group",
+    "label_zh": "术语透镜",
+    "label_en": "Term Lens",
+    "route": {"path": "/settings/personalization", "query": {"group": "reading"}},
+    "requires": []
+  },
+  {
+    "id": "settings.personalization.memory",
+    "parent": "settings.personalization",
+    "kind": "group",
+    "label_zh": "记忆",
+    "label_en": "Memory",
+    "route": {"path": "/settings/personalization", "query": {"group": "memory"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.project.roles",
-    "parent": "settings.project",
+    "parent": "settings.workflow",
     "kind": "group",
-    "label_zh": "角色与模型",
+    "label_zh": "模型分工",
     "label_en": "Roles and models",
-    "route": {
-      "path": "/settings/project",
-      "query": {
-        "group": "roles"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": "/settings/workflow", "query": {"group": "roles"}},
+    "requires": ["local"]
   },
   {
-    "id": "settings.project.diagnosis",
-    "parent": "settings.project",
+    "id": "settings.workflow.automatic",
+    "parent": "settings.workflow",
     "kind": "group",
-    "label_zh": "失败诊断",
-    "label_en": "Failure diagnosis",
-    "route": {
-      "path": "/settings/project",
-      "query": {
-        "group": "diagnosis"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "label_zh": "自动分配",
+    "label_en": "Automatic assignment",
+    "route": {"path": "/settings/workflow", "query": {"group": "automatic"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.data.lineups",
-    "parent": "settings.data",
+    "parent": "settings.workflow",
     "kind": "group",
     "label_zh": "已保存的阵容",
     "label_en": "Saved lineups",
-    "route": {
-      "path": "/settings/data",
-      "query": {
-        "group": "lineups"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": "/settings/workflow", "query": {"group": "lineups"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.run-policy",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "审批",
+    "label_en": "Approvals",
+    "route": {"path": "/settings/workflow", "query": {"group": "run-policy"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.workflow.limits",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "用量上限",
+    "label_en": "Usage limits",
+    "route": {"path": "/settings/workflow", "query": {"group": "limits"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.data.pricing",
+    "parent": "settings.workflow",
+    "kind": "dialog",
+    "label_zh": "模型单价",
+    "label_en": "Model pricing",
+    "route": {"path": "/settings/workflow", "query": {"dialog": "pricing"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.diagnosis",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "失败诊断",
+    "label_en": "Failure diagnosis",
+    "route": {"path": "/settings/workflow", "query": {"group": "diagnosis"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.project.worktree-presets",
+    "parent": "settings.workflow",
+    "kind": "group",
+    "label_zh": "任务工作树预置",
+    "label_en": "Task worktree presets",
+    "route": {"path": "/settings/workflow", "query": {"group": "worktree-presets"}},
+    "requires": ["local"]
+  },
+  {
+    "id": "settings.notifications.alert-events",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "通知事项",
+    "label_en": "What to notify about",
+    "route": {"path": "/settings/notifications", "query": {"group": "alert-events"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.permission",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "通知方式",
+    "label_en": "How to notify",
+    "route": {"path": "/settings/notifications", "query": {"group": "permission"}},
+    "requires": []
+  },
+  {
+    "id": "settings.notifications.quiet-hours",
+    "parent": "settings.notifications",
+    "kind": "group",
+    "label_zh": "免打扰",
+    "label_en": "Do not disturb",
+    "route": {"path": "/settings/notifications", "query": {"group": "quiet-hours"}},
+    "requires": []
+  },
+  {
+    "id": "settings.data.desktop",
+    "parent": "settings.data",
+    "kind": "group",
+    "label_zh": "启动与重启",
+    "label_en": "Launch and restart",
+    "route": {"path": "/settings/data", "query": {"group": "desktop"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.data.cases",
@@ -428,31 +366,17 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "案例",
     "label_en": "Cases",
-    "route": {
-      "path": "/settings/data",
-      "query": {
-        "group": "cases"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/settings/data", "query": {"group": "cases"}},
+    "requires": []
   },
   {
-    "id": "settings.data.session",
+    "id": "settings.preferences.advanced",
     "parent": "settings.data",
     "kind": "group",
-    "label_zh": "会话",
-    "label_en": "Session",
-    "route": {
-      "path": "/settings/data",
-      "query": {
-        "group": "session"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "实验功能",
+    "label_en": "Experiments",
+    "route": {"path": "/settings/data", "query": {"group": "advanced"}},
+    "requires": ["local"]
   },
   {
     "id": "settings.data.about",
@@ -460,33 +384,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "关于",
     "label_en": "About",
-    "route": {
-      "path": "/settings/data",
-      "query": {
-        "group": "about"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
-  },
-  {
-    "id": "settings.data.pricing",
-    "parent": "settings.data",
-    "kind": "dialog",
-    "label_zh": "模型单价",
-    "label_en": "Model pricing",
-    "route": {
-      "path": "/settings/data",
-      "query": {
-        "dialog": "pricing"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": "/settings/data", "query": {"group": "about"}},
+    "requires": []
   },
   {
     "id": "run.build.overview",
@@ -494,15 +393,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "运行总览",
     "label_en": "Run overview",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "panel": "overview"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"panel": "overview"}},
+    "requires": []
   },
   {
     "id": "run.build.setup",
@@ -510,15 +402,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "就绪向导",
     "label_en": "Setup wizard",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "panel": "setup"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"panel": "setup"}},
+    "requires": []
   },
   {
     "id": "run.build.decision",
@@ -526,15 +411,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "待决事项",
     "label_en": "Pending decision",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "panel": "decision"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"panel": "decision"}},
+    "requires": []
   },
   {
     "id": "run.build.failure",
@@ -542,15 +420,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "失败处置",
     "label_en": "Failure handling",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "panel": "failure"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"panel": "failure"}},
+    "requires": []
   },
   {
     "id": "run.build.task",
@@ -558,17 +429,9 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "施工任务",
     "label_en": "Build task",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {}
-    },
-    "params": {
-      "task": {
-        "type": "run_task"
-      }
-    },
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {}},
+    "params": {"task": {"type": "run_task"}},
+    "requires": []
   },
   {
     "id": "run.build.milestone",
@@ -576,17 +439,9 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "里程碑",
     "label_en": "Milestone",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {}
-    },
-    "params": {
-      "milestone": {
-        "type": "run_milestone"
-      }
-    },
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {}},
+    "params": {"milestone": {"type": "run_milestone"}},
+    "requires": []
   },
   {
     "id": "run.build.export-case",
@@ -594,17 +449,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "dialog",
     "label_zh": "导出案例",
     "label_en": "Export case",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "dialog": "export-case"
-      }
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"dialog": "export-case"}},
+    "requires": ["local"]
   },
   {
     "id": "run.build.dock.timeline",
@@ -612,31 +458,17 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "时间线",
     "label_en": "Timeline",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "dock": "timeline"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"dock": "timeline"}},
+    "requires": []
   },
   {
     "id": "run.build.dock.terminal",
     "parent": "run.build",
     "kind": "tab",
-    "label_zh": "终端",
-    "label_en": "Terminal",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "dock": "terminal"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "模型调用",
+    "label_en": "Model calls",
+    "route": {"path": "/run/{runId}/build", "query": {"dock": "terminal"}},
+    "requires": []
   },
   {
     "id": "run.build.dock.gates",
@@ -644,15 +476,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "门禁",
     "label_en": "Gates",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "dock": "gates"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"dock": "gates"}},
+    "requires": []
   },
   {
     "id": "run.build.dock.relay",
@@ -660,15 +485,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "接力",
     "label_en": "Relay",
-    "route": {
-      "path": "/run/{runId}/build",
-      "query": {
-        "dock": "relay"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/build", "query": {"dock": "relay"}},
+    "requires": []
   },
   {
     "id": "run.signoff.dock.timeline",
@@ -676,31 +494,17 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "时间线",
     "label_en": "Timeline",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "dock": "timeline"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"dock": "timeline"}},
+    "requires": []
   },
   {
     "id": "run.signoff.dock.terminal",
     "parent": "run.signoff",
     "kind": "tab",
-    "label_zh": "终端",
-    "label_en": "Terminal",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "dock": "terminal"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "label_zh": "模型调用",
+    "label_en": "Model calls",
+    "route": {"path": "/run/{runId}/signoff", "query": {"dock": "terminal"}},
+    "requires": []
   },
   {
     "id": "run.signoff.dock.gates",
@@ -708,15 +512,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "门禁",
     "label_en": "Gates",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "dock": "gates"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"dock": "gates"}},
+    "requires": []
   },
   {
     "id": "run.signoff.dock.relay",
@@ -724,15 +521,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "tab",
     "label_zh": "接力",
     "label_en": "Relay",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "dock": "relay"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"dock": "relay"}},
+    "requires": []
   },
   {
     "id": "run.signoff.lineage",
@@ -740,15 +530,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "时间机器",
     "label_en": "Time machine",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "lineage"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "lineage"}},
+    "requires": []
   },
   {
     "id": "run.signoff.kpis",
@@ -756,15 +539,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "指标",
     "label_en": "Metrics",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "kpis"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "kpis"}},
+    "requires": []
   },
   {
     "id": "run.signoff.approvals",
@@ -772,15 +548,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "放行记录",
     "label_en": "Approval history",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "approvals"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "approvals"}},
+    "requires": []
   },
   {
     "id": "run.signoff.evidence",
@@ -788,15 +557,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "证据矩阵",
     "label_en": "Evidence matrix",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "evidence"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "evidence"}},
+    "requires": []
   },
   {
     "id": "run.signoff.files",
@@ -804,15 +566,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "变更文件",
     "label_en": "Changed files",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "files"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "files"}},
+    "requires": []
   },
   {
     "id": "run.signoff.criterion",
@@ -820,21 +575,9 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "group",
     "label_zh": "验收条目",
     "label_en": "Acceptance criterion",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {
-        "section": "evidence"
-      }
-    },
-    "params": {
-      "criterion": {
-        "type": "int",
-        "min": 1,
-        "max": 999
-      }
-    },
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {"section": "evidence"}},
+    "params": {"criterion": {"type": "int", "min": 1, "max": 999}},
+    "requires": []
   },
   {
     "id": "run.signoff.task",
@@ -842,17 +585,9 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "验收任务详情",
     "label_en": "Sign-off task details",
-    "route": {
-      "path": "/run/{runId}/signoff",
-      "query": {}
-    },
-    "params": {
-      "task": {
-        "type": "run_task"
-      }
-    },
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/run/{runId}/signoff", "query": {}},
+    "params": {"task": {"type": "run_task"}},
+    "requires": []
   },
   {
     "id": "blueprint.setup",
@@ -860,37 +595,16 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "panel",
     "label_zh": "就绪向导",
     "label_en": "Setup wizard",
-    "route": {
-      "path": "/blueprint",
-      "query": {
-        "panel": "setup"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/blueprint", "query": {"panel": "setup"}},
+    "requires": []
   },
   {
     "id": "overlay.glossary",
-    "parent": null,
     "kind": "overlay",
     "label_zh": "术语表",
     "label_en": "Glossary",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "glossary"
-      },
-      "attach_to": [
-        "page.blueprint",
-        "page.lab",
-        "run.build",
-        "run.signoff"
-      ]
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "glossary"}, "attach_to": ["page.blueprint", "page.lab", "run.build", "run.signoff"]},
+    "requires": []
   },
   {
     "id": "overlay.glossary.term",
@@ -898,96 +612,33 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "overlay",
     "label_zh": "术语词条",
     "label_en": "Glossary term",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "glossary"
-      },
-      "attach_to": [
-        "page.blueprint",
-        "page.lab",
-        "run.build",
-        "run.signoff"
-      ]
-    },
-    "params": {
-      "term": {
-        "type": "term"
-      }
-    },
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "glossary"}, "attach_to": ["page.blueprint", "page.lab", "run.build", "run.signoff"]},
+    "params": {"term": {"type": "term"}},
+    "requires": []
   },
   {
     "id": "overlay.briefing",
-    "parent": null,
     "kind": "dialog",
     "label_zh": "晨报",
     "label_en": "Morning briefing",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "briefing"
-      },
-      "attach_to": [
-        "page.blueprint",
-        "page.lab",
-        "run.build",
-        "run.signoff"
-      ]
-    },
-    "params": {},
-    "requires": [
-      "local"
-    ],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "briefing"}, "attach_to": ["page.blueprint", "page.lab", "run.build", "run.signoff"]},
+    "requires": ["local"]
   },
   {
     "id": "overlay.memory",
-    "parent": null,
     "kind": "overlay",
     "label_zh": "助手记忆",
     "label_en": "Assistant memory",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "memory"
-      },
-      "attach_to": [
-        "page.blueprint",
-        "page.lab",
-        "run.build",
-        "run.signoff"
-      ]
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "memory"}, "attach_to": ["page.blueprint", "page.lab", "run.build", "run.signoff"]},
+    "requires": []
   },
   {
     "id": "overlay.inbox",
-    "parent": null,
     "kind": "overlay",
     "label_zh": "待决收件箱",
     "label_en": "Decision inbox",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "inbox"
-      },
-      "attach_to": [
-        "page.blueprint",
-        "page.lab",
-        "run.build",
-        "run.signoff"
-      ]
-    },
-    "params": {},
-    "requires": [
-      "local",
-      "not_lab"
-    ],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "inbox"}, "attach_to": ["page.blueprint", "page.lab", "run.build", "run.signoff"]},
+    "requires": ["local", "not_lab"]
   },
   {
     "id": "lab.guide",
@@ -995,15 +646,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "dialog",
     "label_zh": "实验室指南",
     "label_en": "Lab guide",
-    "route": {
-      "path": "/lab",
-      "query": {
-        "dialog": "guide"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/lab", "query": {"dialog": "guide"}},
+    "requires": []
   },
   {
     "id": "lab.import",
@@ -1011,15 +655,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "dialog",
     "label_zh": "导入配方或案例",
     "label_en": "Import recipe or case",
-    "route": {
-      "path": "/lab",
-      "query": {
-        "dialog": "import"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/lab", "query": {"dialog": "import"}},
+    "requires": []
   },
   {
     "id": "lab.export",
@@ -1027,15 +664,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "dialog",
     "label_zh": "导出配方",
     "label_en": "Export recipe",
-    "route": {
-      "path": "/lab",
-      "query": {
-        "dialog": "export"
-      }
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": "/lab", "query": {"dialog": "export"}},
+    "requires": []
   },
   {
     "id": "lab.tour",
@@ -1043,18 +673,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "kind": "overlay",
     "label_zh": "实验室导览",
     "label_en": "Lab tour",
-    "route": {
-      "path": null,
-      "query": {
-        "overlay": "tour"
-      },
-      "attach_to": [
-        "page.lab"
-      ]
-    },
-    "params": {},
-    "requires": [],
-    "assistant": "allowed"
+    "route": {"path": null, "query": {"overlay": "tour"}, "attach_to": ["page.lab"]},
+    "requires": []
   },
   {
     "id": "run.build.stop-confirm",
@@ -1063,7 +683,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "停止施工确认",
     "label_en": "Confirm stopping the build",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1074,7 +693,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "停止运行确认",
     "label_en": "Confirm stopping the run",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1085,18 +703,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "重置蓝图确认",
     "label_en": "Confirm blueprint reset",
     "route": null,
-    "params": {},
-    "requires": [],
-    "assistant": "never"
-  },
-  {
-    "id": "settings.data.reset-confirm",
-    "parent": "settings.data",
-    "kind": "dialog",
-    "label_zh": "重置草稿确认",
-    "label_en": "Confirm draft reset",
-    "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1107,7 +713,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "安装命令行工具",
     "label_en": "Install CLI",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1118,7 +723,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "回退预览",
     "label_en": "Rollback preview",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1126,10 +730,9 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "id": "blueprint.launch-confirm",
     "parent": "page.blueprint",
     "kind": "dialog",
-    "label_zh": "发车确认",
+    "label_zh": "开始施工确认",
     "label_en": "Confirm launch",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1140,7 +743,46 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "交叉审阅确认",
     "label_en": "Confirm cross-review",
     "route": null,
-    "params": {},
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "blueprint.launch-confirm.review-separation",
+    "parent": "page.blueprint",
+    "kind": "group",
+    "label_zh": "评审分离策略",
+    "label_en": "Review separation policy",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "run.build.review-separation",
+    "parent": "run.build",
+    "kind": "group",
+    "label_zh": "节点模型冲突",
+    "label_en": "Node model conflicts",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "lab.review-separation",
+    "parent": "page.lab",
+    "kind": "group",
+    "label_zh": "评审分离状态",
+    "label_en": "Review separation status",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "run.signoff.review-separation",
+    "parent": "run.signoff",
+    "kind": "group",
+    "label_zh": "单次评审分离豁免",
+    "label_en": "One-time review separation waivers",
+    "route": null,
     "requires": [],
     "assistant": "never"
   },
@@ -1151,7 +793,6 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "返修确认",
     "label_en": "Confirm revision",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1162,18 +803,16 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "重试失败任务确认",
     "label_en": "Confirm retrying failed task",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
   {
     "id": "settings.project.diagnosis-confirm",
-    "parent": "settings.project",
+    "parent": "settings.workflow",
     "kind": "dialog",
     "label_zh": "诊断设置确认",
     "label_en": "Confirm diagnosis settings",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   },
@@ -1184,11 +823,15 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "label_zh": "恢复 RFC 确认",
     "label_en": "Confirm RFC restore",
     "route": null,
-    "params": {},
     "requires": [],
     "assistant": "never"
   }
 ];
+
+export const STUDIO_LOCATIONS: readonly StudioLocation[] = LOCATION_ROWS.map((row): StudioLocation => ({
+  ...{"parent": null, "params": {}, "requires": [], "assistant": "allowed"},
+  ...row,
+}));
 
 export const LOCATION_TERM_IDS: readonly string[] = [
   "rfc",
@@ -1421,3 +1064,26 @@ export const LOCATION_TERM_IDS: readonly string[] = [
   "deadlock",
   "quota-exceeded"
 ];
+
+/** Addresses that moved to another page, old to new. */
+export const MOVED_ADDRESSES: Readonly<Record<string, string>> = {
+  "/settings/preferences?group=appearance": "/settings/appearance?group=appearance",
+  "/settings/preferences?group=reading": "/settings/personalization?group=reading",
+  "/settings/preferences?group=expression": "/settings/personalization?group=expression",
+  "/settings/preferences?group=advanced": "/settings/data?group=advanced",
+  "/settings/providers?group=scan": "/settings/data?group=advanced",
+  "/settings/project": "/settings/workflow",
+  "/settings/project?group=run-policy": "/settings/workflow?group=run-policy",
+  "/settings/project?group=diagnosis": "/settings/workflow?group=diagnosis",
+  "/settings/project?group=worktree-presets": "/settings/workflow?group=worktree-presets",
+  "/settings/project?group=roles": "/settings/workflow?group=roles",
+  "/settings/roles": "/settings/workflow",
+  "/settings/roles?group=roles": "/settings/workflow?group=roles",
+  "/settings/roles?group=lineups": "/settings/workflow?group=lineups",
+  "/settings/roles?dialog=pricing": "/settings/workflow?dialog=pricing",
+  "/settings/data?group=lineups": "/settings/workflow?group=lineups",
+  "/settings/data?dialog=pricing": "/settings/workflow?dialog=pricing",
+  "/settings/data?group=session": "/blueprint",
+  "/settings/notifications?group=engine-alerts": "/settings/notifications?group=permission",
+  "/settings/notifications?group=channels": "/settings/notifications?group=permission"
+};

@@ -7,10 +7,19 @@ import math
 import re
 import time
 from collections import defaultdict, deque
+from decimal import Decimal
+from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
 from . import pricing
-from .db import StateStore
+from .blocking import blocked_scope
+from .cli_runner import EXECUTABLE_ERRNOS, EXECUTABLE_WINERRORS
+from .db import DECISION_DETAIL_KEYS, RunDecision, StateStore
+from .evidence import ReviewEvidence, gate_receipt_passed
+from .interventions import count_human_interventions
+from .review_repair import Contract, NodeKey, NodeState
+from .review_separation import excluded_specs
+from .unattended import SNAPSHOT_EVENT
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -21,6 +30,7 @@ _ACTIVE_STAGE_STATUSES = {"PLANNING", "RUNNING", "IN_PROGRESS", "REVIEWING", "GA
 _ACTIVE_TASK_STATUSES = {"RUNNING", "REVIEWING", "GATE_CHECKING", "COOLDOWN"}
 
 PROVIDER_DISPLAY_NAMES: dict[str, str] = {
+    "opencode_cli": "OpenCode",
     "dsh_opencode": "DSH",
     "dsh_deepseek": "DSH",
     "claude_sub": "Claude CLI",
@@ -34,13 +44,14 @@ _STATUS_ZH = {
     "RUNNING": "运行中",
     "PAUSED": "已暂停",
     "WAITING_HUMAN": "等待人工审批",
-    "READY_FOR_FINAL_GATE": "待终审合入",
+    "READY_FOR_FINAL_GATE": "等待验收",
     "PASSED": "已通过",
     "COMPLETED": "已完成",
     "FAILED": "已失败",
+    "SUPERSEDED": "已被接替",
     "COOLDOWN": "配额冷却中",
     "GATE_CHECKING": "机械门禁检查中",
-    "REVIEWING": "微审复核中",
+    "REVIEWING": "逐项评审中",
     "SKIPPED": "已跳过",
 }
 
@@ -50,10 +61,10 @@ _TIER_ZH = {
 }
 
 _ROLE_ZH = {
-    "brainstorm_and_final_gate": "L0 架构决策与终审",
+    "brainstorm_and_final_gate": "L0 架构决策与验收",
     "tactical_planner": "L1 战术规划师",
-    "milestone_reviewer": "L1 里程碑架构审核",
-    "micro_orchestrator": "L2 质量微审与编排",
+    "milestone_reviewer": "L1 里程碑架构评审",
+    "micro_orchestrator": "L2 逐项评审与编排",
     "critical_executor": "L2 专家重难任务执行器",
     "bulk_worker": "L3 高吞吐主力执行器",
 }
@@ -174,6 +185,8 @@ def _compute_run_attention(
     events: list[dict[str, Any]],
     now: float,
 ) -> _RunAttention | None:
+    if run.get("archived_at") is not None:
+        return None
     if run_status in _BLOCKING_RUN_STATUSES:
         category = run_status.lower()
         if run_status == "PAUSED":
@@ -186,6 +199,8 @@ def _compute_run_attention(
                     "title": "Run limit reached",
                     "message": limit_pause["message"],
                     "action_hint": (
+                        "请将全部已触顶的上限调高到实际累计用量以上，再手动继续。"
+                        if "hits" in limit_state else
                         "Resume the run to grant one more allowance, or change the limit in Settings."
                     ),
                     "milestone_id": None,
@@ -297,8 +312,173 @@ def _parse_duration_sec(value: Any) -> float:
     return duration if duration >= 0.0 and math.isfinite(duration) else 0.0
 
 
+_REVIEW_PURPOSES = ("task_review", "task_scope_review", "milestone_review")
+_REPAIR_PURPOSES = ("task_repair", "milestone_repair")
+
+
+def unstarted_call(
+    start: dict[str, Any], result: dict[str, Any], *, allow_auth: bool = False, phase: bool = False,
+) -> bool:
+    """Only a fully bound, proven non-start can release a dispatch reservation."""
+    identity = ("call_id", "purpose", "role", "provider", "model", "target_id", "artifact_key", "cycle")
+    purpose = start.get("purpose")
+    if purpose in _REVIEW_PURPOSES:
+        identity += ("node_kind", "candidate_id", "review_id", "review_kind", "correction", "attempt",
+                     "candidate_sha", "tree_sha", "base_sha", "context_hash", "template_sha256")
+    elif purpose in _REPAIR_PURPOSES:
+        identity += ("candidate_id", "round", "attempt")
+    elif purpose != "task_execute":
+        if not phase or not purpose:
+            return False
+        # 规划、面板、冲突解决和诊断没有节点周期。
+        identity = ("call_id", "purpose", "role", "provider", "model", "artifact_key")
+        if not all(isinstance(start.get(k), str) and start[k] for k in identity):
+            return False
+    identity += tuple(k for k in ("node_kind", "review_id", "self_heal") if k in start or k in result)
+    return bool(((result.get("status") == "error" and result.get("failure_kind") in ("startup_error", "template_error"))
+                 or (allow_auth and result.get("status") == "auth_failed"))
+                and not any(result.get(k) for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd"))
+                and all(k in start and k in result and type(start[k]) is type(result[k])
+                        and start[k] == result[k] for k in identity))
+
+
+# Legacy panels stored only the flattened exception. Match evidence of received bytes,
+# never infer a response from a connection failure or a generic socket exception.
+_HTTP_RESPONSE_FAILURE = re.compile(
+    r"HTTP provider redirected to an unsupported URL\.|HTTP response exceeded \d+ bytes\."
+    r"|IncompleteRead\(\d+ bytes read(?:, \d+ more expected)?\)"
+    r"|got more than \d+ (?:headers|bytes when reading (?:status line|header line|chunk size|trailer line))"
+    r"|HTTP/\d+(?:\.\d+)?(?: .*)?"
+)
+
+
+def _legacy_panel_call(kind: str, payload: dict[str, Any]) -> bool | None:
+    """True 表示已派发，False 表示明确未派发；证据不足的旧回执保留原费用口径。"""
+    if kind == "panel_synthesized":
+        return True if _parse_token_count(payload.get("succeeded_count")) or payload.get("master_spec_path") else None
+    if payload.get("ok") is not False:
+        return True if payload.get("ok") is True else None
+    if (_parse_token_count(payload.get("tokens_in")) or _parse_token_count(payload.get("tokens_out"))
+            or _parse_cost_usd(payload.get("cost_usd")) is not None):
+        return True
+    error = str(payload.get("error"))
+    rejected = re.match(r"OSError: \[(Errno|WinError) ([0-9]+)\]", error)
+    if rejected:
+        codes = EXECUTABLE_ERRNOS if rejected[1] == "Errno" else EXECUTABLE_WINERRORS
+        return False if int(rejected[2]) in codes else None
+    if error in (
+        "missing template", "ValueError: embedded null byte", "ValueError: embedded null character",
+        "ValueError: illegal environment variable name",
+    ) or error.startswith((
+        "error (exit 1): API key not configured (", "error (exit 1): Provider base_url must be an http(s) URL",
+        "error (exit 127): CLI executable not found", "error (exit 126): CLI executable could not start:",
+        "error (exit 126): CLI command line or filename is too long", "error (exit 2): DSH model '",
+        "error (exit 2): Refusing to pass unsafe batch metacharacter",
+        "error (exit 2): Refusing to pass unsafe quoted argument to Windows batch script",
+        "error (exit 2): Refusing to pass unquoted parenthesis to Windows batch script",
+        "FileNotFoundError: Panel prompt template not found:", "ValueError: Invalid panel prompt template path:",
+        "ValueError: Unsafe panel prompt template path:", "ValueError: Panel prompt template escapes allowed root",
+        "RuntimeError: No configured provider for panel call ",
+        "No configured provider for panel call ", "Could not prepare panel worktree:",
+        "Invalid panel run ID ", "Invalid panel member ID ", "Invalid panel round name ",
+    )) or re.fullmatch(r"error \(exit -1\): Provider '.*' has an empty command template", error):
+        return False
+    if re.match(r"(?:ValueError|error \(exit 2\)): (?:Invalid (?:model name|speed|effort) '|Model spec ')", error):
+        return False
+    prefix = "error (exit 1): HTTP request failed: "
+    if error.startswith(prefix):
+        return True if _HTTP_RESPONSE_FAILURE.fullmatch(error[len(prefix):]) else None
+    if error == "read_only_violation" or re.match(r"(?:auth_failed|rate_limited|timeout|stalled) \(exit -?[0-9]+\):", error):
+        return True
+    if not (result := re.fullmatch(r"error \(exit (-?[0-9]+)\): *(.*)", error)):
+        return None
+    code, detail = result.groups()
+    if (detail.startswith("HTTP ") and not re.match(rf"HTTP {code}(?::|$)", detail)
+            or detail.startswith("Could not write output file:") and not re.fullmatch(r"2[0-9]{2}", code)):
+        return None
+    return True
+
+
+def _meter_usage(
+    events: list[dict[str, Any]], after_event_id: int, *, settled: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], Decimal, Decimal, list[dict[str, Any]]]:
+    """Meter calls after ``after_event_id``; also return the counted dispatch payloads."""
+    # 传入 settled 时使用整期口径，另收集已结算的派发，预占仍在 calls 中。
+    phase = settled is not None
+    completed = 0
+    anonymous = []
+    calls: list[dict[str, Any]] = []
+    pending_calls: dict[str, dict[str, Any]] = {}
+    raw_duration_sec = raw_cost_usd = Decimal(0)
+    unreported_cost_invocations = 0
+    for event in events:
+        if int(event["id"]) <= after_event_id:
+            continue
+        kind = str(event.get("kind") or "")
+        if kind not in ("role_invoked", "role_completed", "panel_member_completed", "panel_synthesized"):
+            continue
+        payload = _parse_json_payload(event.get("payload_json"))
+        if kind == "role_invoked":
+            calls.append(payload)
+            if ((phase or payload.get("purpose") in ("task_execute", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES))
+                    and isinstance(payload.get("call_id"), str) and payload["call_id"]):
+                pending_calls[payload["call_id"]] = payload
+            elif phase:
+                anonymous.append(payload)
+        elif kind == "role_completed":
+            # A reservation counts immediately, including while the call is in
+            # flight. Release it once only on a matching, proven non-start.
+            call_id = payload.get("call_id")
+            start = pending_calls.pop(call_id, None) if isinstance(call_id, str) else None
+            if start and unstarted_call(start, payload, phase=phase):
+                calls.remove(start)
+                continue
+            if settled is not None:
+                if start is not None:
+                    settled.append(start)
+                elif not call_id and anonymous:
+                    settled.append(anonymous.pop(0))
+            duration = payload.get("duration_sec")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+                raw_duration_sec += Decimal(str(_parse_duration_sec(duration)))
+
+        if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
+            if kind != "role_completed":
+                if panel_billing_usage(payload) is None:
+                    continue
+                if settled is not None:
+                    dispatched = _legacy_panel_call(kind, payload)
+                    if dispatched is False:
+                        continue
+                    if dispatched:
+                        # 旧面板没有预占，整期回放时直接结算。综合的 elapsed_sec 是全组墙钟时间。
+                        calls.append(payload)
+                        settled.append(payload)
+            completed += 1
+            cost_val = _parse_cost_usd(payload.get("cost_usd"))
+            if cost_val is not None:
+                raw_cost_usd += Decimal(str(cost_val))
+            else:
+                unreported_cost_invocations += 1
+
+    usage = {
+        "invocations": len(calls),
+        "model_duration_sec": round(float(raw_duration_sec), 3),
+        "model_minutes": round(float(raw_duration_sec / 60), 4),
+        "reported_cost_usd": round(float(raw_cost_usd), 6),
+        "unreported_cost_invocations": unreported_cost_invocations,
+    }
+    if phase:
+        usage["completed"] = completed
+    return usage, raw_duration_sec, raw_cost_usd, calls
+
+
 def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Derive active run limits, metered usage, and limit-pause state from events."""
+    if any(event.get("kind") == SNAPSHOT_EVENT for event in events):
+        from .unattended_meter import phase_state
+
+        return phase_state(events)
     had_limits_event = False
     latest_limits_raw: dict[str, Any] | None = None
     limits_event_id = 0
@@ -347,44 +527,8 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         else None
     )
 
-    invocations = 0
-    raw_duration_sec = 0.0
-    raw_cost_usd = 0.0
-    unreported_cost_invocations = 0
-    for event in events:
-        if int(event["id"]) <= baseline_event_id:
-            continue
-        kind = str(event.get("kind") or "")
-        payload = _parse_json_payload(event.get("payload_json"))
-        if kind == "role_invoked":
-            invocations += 1
-        elif kind == "role_completed":
-            duration = payload.get("duration_sec")
-            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-                try:
-                    parsed_duration = float(duration)
-                except (OverflowError, ValueError):
-                    pass
-                else:
-                    if math.isfinite(parsed_duration):
-                        raw_duration_sec += max(0.0, parsed_duration)
-
-        if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
-            if kind != "role_completed" and payload.get("metered_dispatch") is True:
-                continue
-            cost_val = _parse_cost_usd(payload.get("cost_usd"))
-            if cost_val is not None:
-                raw_cost_usd += cost_val
-            else:
-                unreported_cost_invocations += 1
-
-    usage = {
-        "invocations": invocations,
-        "model_duration_sec": round(raw_duration_sec, 3),
-        "model_minutes": round(raw_duration_sec / 60.0, 4),
-        "reported_cost_usd": round(raw_cost_usd, 6),
-        "unreported_cost_invocations": unreported_cost_invocations,
-    }
+    usage, raw_duration_sec, raw_cost_usd, _ = _meter_usage(events, baseline_event_id)
+    invocations = usage["invocations"]
 
     reached: dict[str, Any] | None = None
     if limits is not None:
@@ -397,7 +541,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             }
         elif (
             limits["max_model_minutes"] > 0
-            and raw_duration_sec >= limits["max_model_minutes"] * 60.0
+            and raw_duration_sec >= Decimal(str(limits["max_model_minutes"])) * 60
         ):
             reached = {
                 "limit": "max_model_minutes",
@@ -407,7 +551,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             }
         elif (
             limits["max_reported_cost_usd"] > 0
-            and raw_cost_usd >= limits["max_reported_cost_usd"]
+            and raw_cost_usd >= Decimal(str(limits["max_reported_cost_usd"]))
         ):
             reached = {
                 "limit": "max_reported_cost_usd",
@@ -444,6 +588,77 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         "usage": usage,
         "reached": reached,
         "limit_pause": limit_pause,
+    }
+
+
+def compute_repair_usage(
+    events: list[dict[str, Any]], *, node: NodeKey | None = None, state: NodeState | None = None,
+) -> dict[str, Any]:
+    """Three independent readings: run-wide usage, the current metering period and the node budget.
+
+    ``cumulative`` meters every call since the run started with the same rules as
+    ``compute_run_limit_state``, so limit pauses, resumes and retries never remove
+    history. ``period`` is that function's unchanged ``usage``. ``calls`` splits the
+    counted calls by kind, for one node when ``node`` is given. ``node`` holds the
+    ledger counters from ``state``; they are never derived from the call counts.
+    """
+    if state is not None and node is not None and state.node != node:
+        raise ValueError("Repair state belongs to another node")
+    limit_state = compute_run_limit_state(events)
+    cumulative, _, _, calls = _meter_usage(events, 0, settled=[] if "hits" in limit_state else None)
+    if "hits" in limit_state:
+        cumulative = limit_state["usage"]
+    if node is not None:
+        calls = [c for c in calls if (c.get("node_kind", "task" if c.get("purpose") == "task_execute" else None),
+                                      c.get("target_id")) == (node.node_kind, node.target_id)]
+    routed = {c["call_id"]: c for c in calls if c.get("purpose") in _REPAIR_PURPOSES and c.get("call_id")}
+    escalated, takeovers = set(), set()
+    for event in events:
+        if event.get("kind") != "repair_routing":
+            continue
+        payload = _parse_json_payload(event.get("payload_json"))
+        call_id = payload.get("call_id")
+        call = routed.get(call_id) if isinstance(call_id, str) else None
+        if (not call or payload.get("phase") != "result" or payload.get("routing_id") != call_id
+                or not payload.get("actual_target") or payload.get("status") in
+                ("auth_failed", "rate_limited", "startup_error", "template_error", "interrupted")
+                or any(k not in call or call[k] != payload.get(k) for k in
+                       ("node_kind", "target_id", "candidate_id", "cycle", "round", "attempt"))):
+            continue
+        if payload.get("capability_upgrade") is True:
+            escalated.add(call_id)
+        if payload.get("role_takeover") is True:
+            takeovers.add(call_id)
+    call_ids = {c.get("call_id") for c in calls if isinstance(c.get("call_id"), str)}
+    unreported = sum(
+        1 for event in events if event.get("kind") == "role_completed"
+        and (payload := _parse_json_payload(event.get("payload_json"))).get("call_id") in call_ids
+        and _parse_cost_usd(payload.get("cost_usd")) is None
+    )
+    reviews = [c for c in calls if c.get("purpose") in _REVIEW_PURPOSES]
+    repairs = [c for c in calls if c.get("purpose") in _REPAIR_PURPOSES]
+    return {
+        "cumulative": cumulative,
+        "period": limit_state["usage"],
+        "period_baseline_event_id": limit_state["baseline_event_id"],
+        "limits": limit_state["limits"],
+        "calls": {
+            "invocations": len(calls),
+            "reviews": len(reviews),
+            "review_fallbacks": sum(1 for c in reviews if type(c.get("attempt")) is int and c["attempt"] > 1),
+            "corrections": sum(1 for c in reviews if type(c.get("correction")) is int and c["correction"] > 0),
+            "repairs": len(repairs),
+            "repair_fallbacks": sum(1 for c in repairs if type(c.get("attempt")) is int and c["attempt"] > 1
+                                    and not c.get("self_heal")),
+            "escalations": len(escalated), "role_takeovers": len(takeovers),
+            "unreported_cost": unreported,
+        },
+        "node": None if state is None else {
+            "cycle": state.cycle,
+            "valid_rejects": state.valid_rejects,
+            "repairs_used": state.repairs_used,
+            "repair_limit": state.repair_limit,
+        },
     }
 
 
@@ -513,6 +728,7 @@ def _estimate_invocation_timing(
     task_id = ev.get("task_id")
     milestone_id = ev.get("milestone_id")
     actor = str(ev.get("actor") or "")
+    purpose = _parse_json_payload(ev.get("payload_json")).get("purpose")
 
     for candidate in events[index + 1 :]:
         kind = candidate.get("kind")
@@ -531,8 +747,9 @@ def _estimate_invocation_timing(
         if task_id:
             if c_task != task_id:
                 continue
-            if role == "micro_orchestrator":
-                if kind in ("task_review_passed", "task_review_rejected", "task_escalated", "task_passed"):
+            if purpose in _REVIEW_PURPOSES or not purpose and role == "micro_orchestrator":
+                if kind in ("task_review_passed", "task_review_rejected", "task_escalated", "task_passed",
+                            "review_invalid", "review_unavailable", "review_issues_updated"):
                     return max(0.0, t1 - t0), None
             elif kind in (
                 "task_exec_error",
@@ -561,23 +778,55 @@ def _estimate_invocation_timing(
     return 0.0, None
 
 
+def _last_run_activity(run: dict[str, Any], events: list[dict[str, Any]]) -> float:
+    created_at = float(run["created_at"])
+    updated_at = float(run.get("updated_at") or created_at)
+    visibility = ("run_archived", "run_unarchived")
+    # Only unwind a trailing visibility change that wrote this exact update time.
+    # Older archives lack the prior timestamp, so use the last recorded activity.
+    for event in reversed(events):
+        if event.get("kind") not in visibility or float(event["created_at"]) != updated_at:
+            break
+        previous = _parse_json_payload(event.get("payload_json")).get("previous_updated_at")
+        updated_at = _parse_duration_sec(previous) or created_at
+    latest = max((float(e["created_at"]) for e in events if e.get("kind") not in visibility), default=created_at)
+    return max(updated_at, latest)
+
+
+def _milestone_activity(
+    events: list[dict[str, Any]], task_map: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Older activity records may name only the task. A model choice never starts a stage."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in events:
+        mid = event.get("milestone_id") or task_map.get(event.get("task_id") or "", {}).get("milestone_id")
+        if mid and event.get("kind") != "node_model_updated":
+            grouped[str(mid)].append(event)
+    return grouped
+
+
 def compute_run_telemetry(
     store: StateStore,
     run_id: str,
     *,
     now_ts: float | None = None,
+    run: dict[str, Any] | None = None,
+    milestones: list[dict[str, Any]] | None = None,
+    tasks: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute timing, billing, merge-conflict, and attention telemetry from recorded events.
 
     A pending run with no stages or tasks keeps its original top-level keys.
+    Preloaded rows skip their query, even when empty; ``events`` must be the run's complete history.
     """
-    run = store.get_run(run_id)
+    run = store.get_run(run_id) if run is None else run
     if not run:
         raise ValueError(f"Run '{run_id}' not found")
 
-    milestones = store.get_milestones(run_id)
-    tasks = store.get_tasks(run_id)
-    events = store.get_events(run_id, limit=-1)
+    milestones = store.get_milestones(run_id) if milestones is None else milestones
+    tasks = store.get_tasks(run_id) if tasks is None else tasks
+    events = store.get_events(run_id, limit=-1) if events is None else events
     now = time.time() if now_ts is None else float(now_ts)
     run_status = str(run.get("status") or "PENDING")
     run_is_active = run_status in ("RUNNING", "PLANNING")
@@ -588,8 +837,7 @@ def compute_run_telemetry(
     elif run_is_active:
         end_ts = max(now, float(run.get("updated_at") or created_at))
     else:
-        latest_event_ts = max((float(e["created_at"]) for e in events), default=created_at)
-        end_ts = max(float(run.get("updated_at") or created_at), latest_event_ts)
+        end_ts = _last_run_activity(run, events)
 
     elapsed_sec = round(max(0.0, end_ts - created_at), 1)
 
@@ -642,17 +890,12 @@ def compute_run_telemetry(
             }
         )
 
-    events_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for event in events:
-        ms_id = event.get("milestone_id")
-        if ms_id:
-            events_by_ms[str(ms_id)].append(event)
-
     tasks_by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
     task_map: dict[str, dict[str, Any]] = {}
     for task in tasks:
         task_map[str(task["id"])] = task
         tasks_by_ms[str(task["milestone_id"])].append(task)
+    events_by_ms = _milestone_activity(events, task_map)
 
     cursor = plan_ts if plan_ts is not None else created_at
     for milestone in milestones:
@@ -675,7 +918,7 @@ def compute_run_telemetry(
             if pass_ts is not None:
                 m_end = pass_ts
             elif m_status == "RUNNING":
-                m_end = max(now, m_start)
+                m_end = max(now if is_active else end_ts, m_start)
             else:
                 m_end = max(
                     m_start,
@@ -701,7 +944,7 @@ def compute_run_telemetry(
         )
 
     # Events are in insertion order even when the wall clock adjusts between receipts.
-    pending_invocations: dict[tuple[str, str, str], deque[int]] = defaultdict(deque)
+    pending_invocations: dict[tuple[str, ...], deque[int]] = defaultdict(deque)
     matched_completions: dict[int, dict[str, Any]] = {}
     unpaired_completed: set[int] = set()
     for idx, event in enumerate(events):
@@ -712,6 +955,7 @@ def compute_run_telemetry(
             str(event.get("actor") or ""),
             str(event.get("task_id") or ""),
             str(event.get("milestone_id") or ""),
+            str(_parse_json_payload(event.get("payload_json")).get("call_id") or ""),
         )
         if kind == "role_invoked":
             pending_invocations[key].append(idx)
@@ -731,15 +975,17 @@ def compute_run_telemetry(
         "reported_calls": 0,
     }
     model_buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
-    model_starts: dict[tuple[str, str, str], float] = {}
+    model_starts: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     task_starts: dict[str, float] = {}
     task_durations: dict[str, float] = defaultdict(float)
+    phase = any(event.get("kind") == SNAPSHOT_EVENT for event in events)
     for idx, event in enumerate(events):
         kind = event.get("kind")
         active_start = None
         estimated = False
         if kind == "role_invoked":
             role, provider, model = _parse_role_event_meta(event)
+            source = _parse_json_payload(event.get("payload_json"))
             matched = matched_completions.get(idx)
             if matched is None:
                 payload = {}
@@ -747,31 +993,36 @@ def compute_run_telemetry(
                 estimated = True
             else:
                 payload = _parse_json_payload(matched.get("payload_json"))
+                # Use the same proof of a failed launch as _meter_usage before excluding a call.
+                call_id = source.get("call_id")
+                if isinstance(call_id, str) and call_id and unstarted_call(source, payload, phase=phase):
+                    continue
                 duration = payload.get("duration_sec")
-                if duration is None:
-                    # Legacy receipts may only have wall-clock timestamps.
+                if duration is None and payload.get("failure_kind") != "executor_exited":
+                    # Legacy receipts may only have wall-clock timestamps. After an executor exit the receipt
+                    # is only written when the run is next opened, so the time in between is not model time.
                     duration = float(matched["created_at"]) - float(event["created_at"])
         elif idx in unpaired_completed:
             role, provider, model = _parse_role_event_meta(event)
-            payload = _parse_json_payload(event.get("payload_json"))
+            source = payload = _parse_json_payload(event.get("payload_json"))
             duration = payload.get("duration_sec")
         elif kind in ("panel_member_completed", "panel_synthesized"):
-            panel_payload = _parse_json_payload(event.get("payload_json"))
-            usage = panel_billing_usage(panel_payload)
-            if usage is None:
+            source = _parse_json_payload(event.get("payload_json"))
+            usage = panel_billing_usage(source)
+            if usage is None or _legacy_panel_call(kind, source) is False:
                 continue
             payload = usage
             role = "panel_synthesizer" if kind == "panel_synthesized" else "panel_member"
             model = str(usage.get("model") or "unknown")
-            provider = str(panel_payload.get("provider") or _infer_provider_from_model(model))
-            duration = panel_payload.get("elapsed_sec")
+            provider = str(source.get("provider") or _infer_provider_from_model(model))
+            duration = source.get("elapsed_sec")
         else:
             continue
 
         dur = _parse_duration_sec(duration)
         bucket_key = (role, provider, model)
         if active_start is not None:
-            model_starts[bucket_key] = min(active_start, model_starts.get(bucket_key, active_start))
+            model_starts[bucket_key].append(active_start)
         task_id = str(event.get("task_id") or "")
         if task_id in task_map:
             task_durations[task_id] += dur
@@ -794,6 +1045,10 @@ def compute_run_telemetry(
                 "cost_usd": None,
             }
             model_buckets[bucket_key] = entry
+        purpose = source.get("purpose")
+        if purpose in ("task_execute", "merge_conflict", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES):
+            counts = entry.setdefault("calls_by_purpose", {})
+            counts[purpose] = counts.get(purpose, 0) + 1
         entry["calls"] += 1
         entry["duration_sec"] += dur
         entry["estimated"] = bool(entry["estimated"] or estimated)
@@ -804,6 +1059,7 @@ def compute_run_telemetry(
     total_model_sec = sum(item["duration_sec"] for item in model_buckets.values())
     models: list[dict[str, Any]] = []
     for bucket_key, item in model_buckets.items():
+        starts = model_starts.get(bucket_key, [])
         dur_rounded = round(float(item["duration_sec"]), 1)
         avg_rounded = round(float(item["duration_sec"]) / max(1, int(item["calls"])), 1)
         share_pct = (
@@ -816,7 +1072,8 @@ def compute_run_telemetry(
                 "duration_sec": dur_rounded,
                 "avg_sec": avg_rounded,
                 "share_pct": share_pct,
-                "active_started_at": model_starts.get(bucket_key),
+                "active_started_at": min(starts, default=None),
+                **({"active_calls": len(starts)} if len(starts) > 1 else {}),
             }
         )
     models.sort(key=lambda item: (-item["duration_sec"], -item["calls"], item["role"]))
@@ -868,10 +1125,74 @@ def compute_run_telemetry(
     return telemetry
 
 
+def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the latest active review call whose completion has not been logged yet (#09)."""
+    def _pl(ev: dict[str, Any]) -> dict[str, Any]:
+        raw = ev.get("payload_json")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                return {}
+        return {}
+    completed = {cid for ev in events if ev.get("kind") == "role_completed"
+                 and isinstance((cid := _pl(ev).get("call_id")), str) and cid}
+    for ev in reversed(events):
+        if ev.get("kind") != "role_invoked":
+            continue
+        p = _pl(ev)
+        role, cid = p.get("role"), p.get("call_id")
+        if role in ("milestone_reviewer", "micro_orchestrator") or p.get("purpose") == "review":
+            if isinstance(cid, str) and cid and cid in completed:
+                continue
+            return {
+                "status": "running",
+                "target_id": ev.get("task_id") or ev.get("milestone_id") or p.get("target_id") or "",
+                "role": str(role or ""),
+                "call_id": str(cid or ""),
+                "started_at": float(ev.get("created_at") or 0.0),
+            }
+    return None
+
+
+def _decision_inbox_items(
+    store: StateStore, base: dict[str, Any], decisions: list[RunDecision],
+) -> list[dict[str, Any]]:
+    """One item per open decision, each with its own target and prompt.
+
+    The run has a single attention message, and the latest decision overwrites it.
+    """
+    openings = store.waiting_decision_payloads(base["run_id"])
+    policy = store.effective_approval_policy(base["run_id"])
+    items = []
+    for decision in decisions:
+        opening = openings.get(decision["decision_id"], {})
+        milestone_id, task_id = decision["milestone_id"], decision["task_id"]
+        item = {
+            **base,
+            "id": f"{base['run_id']}|{base['kind']}|{milestone_id or ''}|{task_id or ''}",
+            "message": opening.get("prompt") or base["message"],
+            "target": {**base["target"], "milestone_id": milestone_id, "task_id": task_id},
+            "created_at": decision["created_at"],
+            **{key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening},
+            "decision_id": decision["decision_id"],
+        }
+        if any(item["id"] == other["id"] for other in items):
+            item["id"] += f"|{decision['decision_id']}"
+        # The link is made now, so it carries the policy in force now; the decision may predate a policy change.
+        if decision.get("policy_version") is not None:
+            item["policy_version"] = policy.version if policy else decision["policy_version"]
+        items.append(item)
+    return items
+
+
 def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
     items: list[dict[str, Any]] = []
     for run in store.list_runs(limit=limit):
+        if run.get("archived_at") is not None:
+            continue
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
@@ -902,9 +1223,20 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
         }
+        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
+            pending = _decision_inbox_items(store, item, decisions)
+        else:
+            pending = [item]
+        tasks, milestones = store.get_tasks(run_id), store.get_milestones(run_id)
+        for entry in pending:
+            entry["blocked"] = blocked_scope(
+                tasks, milestones, task_id=entry["target"]["task_id"], milestone_id=entry["target"]["milestone_id"],
+            )
+        if kind == "paused":
+            item["in_flight_review"] = derive_in_flight_review(store.get_events(run_id, limit=-1))
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]
-        items.append(item)
+        items.extend(pending)
 
     items.sort(key=lambda item: item["created_at"], reverse=True)
     return {"window": limit, "items": items}
@@ -971,7 +1303,7 @@ def _scope_deferral_details(events: list[dict[str, Any]]) -> list[ScopeDeferral]
             exit_code = payload.get("exit_code")
             if (payload.get("scope") == "milestone" and isinstance(target_id, str)
                     and isinstance(payload.get("command"), str) and type(exit_code) is int):
-                if exit_code == 0:
+                if gate_receipt_passed(payload):
                     milestone_receipts[target_id] = event_id
                 else:
                     milestone_receipts.pop(target_id, None)
@@ -1093,6 +1425,8 @@ def derive_briefing(
 
     runs: list[dict[str, Any]] = []
     for run in recent_runs:
+        if run.get("archived_at") is not None:
+            continue
         run_id = str(run["id"])
         run_position = _briefing_position(raw_runs_map.get(run_id))
         since = workspace_position
@@ -1143,6 +1477,7 @@ def derive_briefing(
             payload = _parse_json_payload(event.get("payload_json"))
             notable_type: str | None = None
             notable_exit_code: int | None = None
+            notable_environment_error: str | None = None
 
             if kind in ("run_completed", "final_gate_approved"):
                 counts["run_completed"] += 1
@@ -1177,12 +1512,15 @@ def derive_briefing(
                 notable_type = "task_escalated"
             elif kind == "gate_receipt" and type(payload.get("exit_code")) is int:
                 exit_code = payload["exit_code"]
-                if exit_code == 0:
+                if gate_receipt_passed(payload):
                     counts["gate_passed"] += 1
                 else:
                     counts["gate_failed"] += 1
                     notable_type = "gate_failed"
                     notable_exit_code = exit_code
+                    environment_error = payload.get("environment_error")
+                    if isinstance(environment_error, str) and environment_error:
+                        notable_environment_error = environment_error
             elif kind in (
                 "human_decision",
                 "human_resolved",
@@ -1230,9 +1568,11 @@ def derive_briefing(
                     "created_at": float(event["created_at"]),
                     "milestone_id": event.get("milestone_id"),
                     "task_id": event.get("task_id"),
-                    "message": "" if is_model_authored else str(event.get("message") or ""),
+                    "message": "" if is_model_authored or notable_environment_error else str(event.get("message") or ""),
                     "exit_code": notable_exit_code,
                 }
+                if notable_environment_error is not None:
+                    notable["environment_error"] = notable_environment_error
                 if notable_type == "limit_reached":
                     notable["limit"] = {
                         "limit": payload.get("limit"),
@@ -1273,6 +1613,10 @@ def derive_briefing(
                 "counts": counts,
                 "open_scope_deferrals": sum(item["resolved_event_id"] is None for item in scope_deferrals),
                 "human_approvals": human_approvals,
+                "human_interventions": count_human_interventions(
+                    run_history,
+                    since_event_id=since["event_id"] if since else None,
+                ),
                 "policy_auto_handled": (
                     approval_counts["auto_approved"] + approval_counts["scope_deferred"] + policy_applied_approvals
                 ),
@@ -1296,6 +1640,15 @@ def derive_briefing(
 
 def _escape_cell(value: str) -> str:
     return " ".join(str(value).splitlines()).replace("|", r"\|")
+
+
+def _inline_code_text(value: object) -> str:
+    """Sanitize text for list-item inline code without adding table-only pipe escapes."""
+    return " ".join(str(value).replace("`", "").splitlines())
+
+
+def _escape_bold_text(value: object) -> str:
+    return " ".join(str(value).splitlines()).replace("*", r"\*")
 
 
 def _format_cost_usd(value: float | None) -> str:
@@ -1383,7 +1736,7 @@ def _panel_section(events: list[dict[str, Any]], *, lang: str) -> list[str]:
 
     if lang == "zh":
         heading = "## 专家会诊与综合"
-        header = "| 成员 | 视角 | 提供方 / 模型 | 成功 | Token | 美元成本 |"
+        header = "| 成员 | 视角 | 服务商 / 模型 | 成功 | Token | 美元成本 |"
         yes_label, no_label = "是", "否"
         synthesizer_label, master_spec_label = "综合器", "主规格文档"
         token_suffix = "个 Token"
@@ -1429,7 +1782,7 @@ def _panel_section(events: list[dict[str, Any]], *, lang: str) -> list[str]:
                 f"{tokens} {token_suffix}{cost_separator}{cost}",
             ]
         )
-        master_spec_path = _escape_cell(str(synthesizer.get("master_spec_path") or "")) or "—"
+        master_spec_path = _inline_code_text(synthesizer.get("master_spec_path") or "") or "—"
         lines.append(f"- **{master_spec_label}**{separator}`{master_spec_path}`")
     return lines
 
@@ -1445,7 +1798,7 @@ def _localized_summary(summary: str, lang: str) -> str:
     )
     if match:
         count, dev, base = match.groups()
-        return f"全部 {count} 个里程碑已通过 AI 审校并合入 '{dev}'。本次运行没有运行任何机械门禁。等待 L0 终审合入 '{base}'"
+        return f"全部 {count} 个里程碑已通过 AI 评审并合并到 '{dev}'。本次运行没有运行任何机械门禁。等待你验收并合并到 '{base}'"
     match = re.fullmatch(
         r"All ([0-9]+) milestone\(s\) passed mechanical gates and AI reviews and are merged into '(\S+)'\. "
         + final_gate,
@@ -1453,8 +1806,100 @@ def _localized_summary(summary: str, lang: str) -> str:
     )
     if match:
         count, dev, base = match.groups()
-        return f"全部 {count} 个里程碑已通过机械门禁与 AI 审校并合入 '{dev}'，等待 L0 终审合入 '{base}'"
+        return f"全部 {count} 个里程碑已通过机械门禁与 AI 评审并合并到 '{dev}'，等待你验收并合并到 '{base}'"
     return summary
+
+
+def repair_event_summary(kind: str, data: dict[str, Any]) -> str | None:
+    """Portable metadata only. Never copy messages, paths, prompts or reviewer text."""
+    if kind in ("role_invoked", "role_completed"):
+        if data.get("purpose") not in ("task_execute", "merge_conflict", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES):
+            return None
+    elif not kind.startswith(("review_", "repair_")):
+        return None
+    fields = [kind]
+    operation = data.get("operation_id")
+    if (kind in ("review_invalid", "review_issues_updated") and isinstance(operation, str)
+            and operation.startswith("review-result/")):
+        data = dict(data, call_id=operation.removeprefix("review-result/"))
+    for key in ("purpose", "review_id", "call_id", "role", "provider", "model", "status", "phase",
+                "verdict", "action", "reason"):
+        value = data.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@.+:-]{0,159}", value):
+            fields.append(f"{key}={value}")
+    for key in ("cycle", "round", "attempt", "correction", "valid_rejects", "repairs_used", "repair_limit"):
+        if type(data.get(key)) is int:
+            fields.append(f"{key}={data[key]}")
+    if kind == "role_completed":
+        cost = _parse_cost_usd(data.get("cost_usd"))
+        fields.append(f"cost_usd={cost if cost is not None else 'unknown'}")
+    return " ".join(fields)
+
+
+def _repair_section(
+    store: StateStore, run: dict[str, Any], events: list[dict[str, Any]], tasks: list[dict[str, Any]], lang: str,
+) -> list[str]:
+    run_id = run["id"]
+    rows = []
+    nodes = set()
+    for event in events:
+        data = _parse_json_payload(event.get("payload_json"))
+        summary = repair_event_summary(event["kind"], data)
+        if not summary or event["kind"] == "repair_authorization":
+            continue
+        tid, mid = event.get("task_id"), event.get("milestone_id")
+        if tid or mid:
+            nodes.add(("task", tid) if tid else ("milestone", mid))
+        rows.append(f"- {_inline_code_text(tid or mid or run_id)} {_inline_code_text(summary)}")
+    if not rows:
+        return []
+    zh = lang == "zh"
+    usage = compute_repair_usage(events)
+    lines = ["", "## 评审与修复" if zh else "## Review and repair", ""]
+    for key, label in (("cumulative", "运行累计" if zh else "Run total"),
+                       ("period", "当前计量周期" if zh else "Current period")):
+        meter = usage[key]
+        missing = meter["unreported_cost_invocations"]
+        cost = _format_cost_usd(meter["reported_cost_usd"]) if meter["invocations"] > missing else "—"
+        lines.append(f"- {label} · {meter['invocations']} {'次调用' if zh else 'calls'} · "
+                     f"{meter['model_minutes']} min · "
+                     f"{'已上报费用' if zh else 'reported cost'} "
+                     f"{cost} · {missing} {'次未上报' if zh else 'unreported'}")
+    lines.append("- " + " · ".join(f"{k}={v}" for k, v in usage["calls"].items() if k != "invocations"))
+    index = ReviewEvidence(Path(run["repo_path"]), run_id, events)
+    parents = {t["id"]: t["milestone_id"] for t in tasks}
+    for kind, target in sorted(nodes):
+        state = store.get_repair_state(NodeKey(run_id, kind, target))
+        if state:
+            lines.append(f"- {_inline_code_text(target)} · cycle={state.cycle} · valid_rejects={state.valid_rejects}"
+                         f" · {'修复预算' if zh else 'repair budget'} {state.repairs_used}/{state.repair_limit}")
+            mid = parents.get(target) if kind == "task" else target
+            for accepted in state.reviews:
+                record = index.lookup(accepted, state.node, mid)
+                if record["status"] != "available":
+                    label = "评审证据缺口" if zh else "Review evidence gap"
+                    lines.append(f"- {label} · {_inline_code_text(target)} · "
+                                 f"{_inline_code_text(record['review_id'])} · {record['status']}")
+    return [*lines, "", *rows, ""]
+
+
+_REJECTING_VERDICTS = frozenset({"MINOR_FIX", "MAJOR_REWORK"})
+
+
+def _with_v1_reject_history(tasks: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report every accepted rejection of a v1 task, across cycles.
+
+    On a repair-contract run ``tasks.review_reject_count`` mirrors ``valid_rejects``: the rejections since the last
+    pass, reset to 0 when the task passes. The report counts history instead, from the accepted reviews recorded as
+    ``review_issues_updated`` with their effective verdict. Invalid outputs, corrections and amendment requests do
+    not count. The stored column keeps its meaning for other readers.
+    """
+    rejects: dict[str, int] = defaultdict(int)
+    for event in events:
+        if event["kind"] == "review_issues_updated" and event.get("task_id"):
+            if _parse_json_payload(event.get("payload_json")).get("verdict") in _REJECTING_VERDICTS:
+                rejects[event["task_id"]] += 1
+    return [{**t, "review_reject_count": rejects.get(t["id"], 0)} for t in tasks]
 
 
 def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> str:
@@ -1470,9 +1915,13 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     # Keep the existing metric window while reading the full allocation history.
     recent_events = events[-2000:]
 
-    telemetry = compute_run_telemetry(store, run_id)
+    telemetry = compute_run_telemetry(
+        store, run_id, run=run, milestones=milestones, tasks=tasks, events=events,
+    )
     elapsed_sec = telemetry["elapsed_sec"]
     panel_lines = _panel_section(events, lang=locale)
+    if store.repair_contract(run_id) == Contract.V1:
+        tasks = _with_v1_reject_history(tasks, events)
 
     total_tasks = len(tasks)
     passed_tasks = sum(1 for t in tasks if t["status"] == "PASSED")
@@ -1485,7 +1934,11 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     )
     gate_catches = sum(1 for e in recent_events if e["kind"] == "mechanical_gate_caught")
     whitelist_catches = sum(1 for e in recent_events if e["kind"] == "whitelist_violation")
-    cooldown_hits = sum(1 for e in recent_events if e["kind"] == "quota_rate_limited")
+    quota_hits = [e for e in recent_events if e["kind"] == "quota_rate_limited"]
+    billing_hits = sum(_parse_json_payload(e.get("payload_json")).get("quota_kind") == "billing_exhausted"
+                       for e in quota_hits)
+    cooldown_hits = len(quota_hits) - billing_hits
+    passed_ms = sum(1 for m in milestones if m["status"] == "PASSED")
 
     routine_rate = (
         f"{(routine_first_pass / len(routine_tasks)) * 100:.1f}%"
@@ -1494,41 +1947,63 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     )
 
     if locale == "zh":
-        lines = _build_zh_report(
-            run_id=run_id,
-            run=run,
-            milestones=milestones,
-            tasks=tasks,
-            elapsed_sec=elapsed_sec,
-            passed_tasks=passed_tasks,
-            total_tasks=total_tasks,
-            gate_catches=gate_catches,
-            whitelist_catches=whitelist_catches,
-            routine_rate=routine_rate,
-            escalated_tasks=escalated_tasks,
-            cooldown_hits=cooldown_hits,
-            telemetry=telemetry,
-            panel_lines=panel_lines,
-        )
+        mode_zh = {"overnight": "通宵无人值守", "panel": "专家会诊"}.get(run["mode"], "交互式")
+        status_zh = _STATUS_ZH.get(str(run["status"]), str(run["status"]))
+        lines: list[str] = [
+            f"# VibeBaton 运行战报 — `{run_id}`",
+            "",
+            f"- **运行状态**：`{status_zh}`",
+            f"- **执行模式**：`{mode_zh}`",
+            f"- **累计耗时**：`{elapsed_sec:.1f}s`",
+            f"- **里程碑通过**：`{passed_ms}/{len(milestones)}`",
+            f"- **任务通过**：`{passed_tasks}/{total_tasks}`",
+            "",
+            "## 效率与防线战绩",
+            "",
+            "| 核心指标 | 数值 | 实战意义 |",
+            "| :--- | :--- | :--- |",
+            f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶评审额度前，先由自动化测试就地拦住缺陷 |",
+            f"| 路径白名单越界拦截 | **{whitelist_catches}** | 自动回滚越界改动，防止并发任务互相踩踏污染 |",
+            f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过逐项评审验收的比例 |",
+            f"| 熔断自动升级次数 | **{escalated_tasks}** | 连续返修受阻的棘手任务自动接力交给 L2 专家接管完成 |",
+            f"| 限流冷却自动续跑 | **{cooldown_hits}** | 遭遇 429 配额窗口后自动退避等待并无缝续跑 |",
+        ]
+        if billing_hits:
+            lines.append(f"| 账户额度耗尽 | **{billing_hits}** | 服务商报告余额不足或已达到消费上限 |")
     else:
-        lines = _build_en_report(
-            run_id=run_id,
-            run=run,
-            milestones=milestones,
-            tasks=tasks,
-            elapsed_sec=elapsed_sec,
-            passed_tasks=passed_tasks,
-            total_tasks=total_tasks,
-            gate_catches=gate_catches,
-            whitelist_catches=whitelist_catches,
-            routine_rate=routine_rate,
-            escalated_tasks=escalated_tasks,
-            cooldown_hits=cooldown_hits,
-            telemetry=telemetry,
-            panel_lines=panel_lines,
-        )
+        lines = [
+            f"# VibeBaton Run Report — `{run_id}`",
+            "",
+            f"- **Status**: `{run['status']}`",
+            f"- **Mode**: `{run['mode']}`",
+            f"- **Elapsed Time**: `{elapsed_sec:.1f}s`",
+            f"- **Milestones**: `{passed_ms}/{len(milestones)}` passed",
+            f"- **Tasks**: `{passed_tasks}/{total_tasks}` passed",
+            "",
+            "## Efficiency & Guardrail Highlights",
+            "",
+            "| Metric | Value | Why It Matters |",
+            "| :--- | :--- | :--- |",
+            f"| Mechanical Gate Catches | **{gate_catches}** | Defects fixed locally before spending upper-tier AI review quota |",
+            f"| Path Whitelist Catches | **{whitelist_catches}** | Out-of-scope edits blocked & auto-reverted |",
+            f"| Bulk Worker First-Pass Rate | **{routine_rate}** | Routine tasks accepted by micro-review without rework |",
+            f"| Circuit-Breaker Escalations | **{escalated_tasks}** | Tough tasks automatically handed off to Specialist tier |",
+            f"| Subscription Cooldowns Handled | **{cooldown_hits}** | Rate-limit windows survived automatically without failing the run |",
+        ]
+        if billing_hits:
+            lines.append(f"| Billing Limits Reached | **{billing_hits}** | Provider reported insufficient balance or a spending limit |")
+    lines.extend(panel_lines)
+    lines.extend(_report_breakdown(telemetry, tasks, locale))
+    if run.get("summary"):
+        heading = "## 运行总结" if locale == "zh" else "## Summary"
+        lines.extend(["", heading, "", _localized_summary(str(run["summary"]), locale)])
 
     summary_index = len(lines) - 1 if run.get("summary") else None
+    lines.extend(_repair_section(store, run, events, tasks, locale))
+    lines.extend(_human_interventions_section(events, lang=locale))
+    lines.extend(_review_separation_inactive_section(store, run_id, lang=locale))
+    lines.extend(_review_separation_waiver_section(events, lang=locale))
+    lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
     lines.extend(_token_cost_section(telemetry["billing"], telemetry["models"], lang=locale))
     lines.extend(_conflict_section(telemetry.get("conflicts"), lang=locale))
@@ -1541,204 +2016,218 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     ) + "\n"
 
 
-def _build_en_report(
-    *,
-    run_id: str,
-    run: dict[str, Any],
-    milestones: list[dict[str, Any]],
-    tasks: list[dict[str, Any]],
-    elapsed_sec: float,
-    passed_tasks: int,
-    total_tasks: int,
-    gate_catches: int,
-    whitelist_catches: int,
-    routine_rate: str,
-    escalated_tasks: int,
-    cooldown_hits: int,
-    telemetry: dict[str, Any],
-    panel_lines: list[str],
-) -> list[str]:
-    lines: list[str] = [
-        f"# VibeBaton Run Report — `{run_id}`",
-        "",
-        f"- **Status**: `{run['status']}`",
-        f"- **Mode**: `{run['mode']}`",
-        f"- **Elapsed Time**: `{elapsed_sec:.1f}s`",
-        f"- **Milestones**: `{sum(1 for m in milestones if m['status'] == 'PASSED')}/{len(milestones)}` passed",
-        f"- **Tasks**: `{passed_tasks}/{total_tasks}` passed",
-        "",
-        "## Efficiency & Guardrail Highlights",
-        "",
-        "| Metric | Value | Why It Matters |",
-        "| :--- | :--- | :--- |",
-        f"| Mechanical Gate Catches | **{gate_catches}** | Defects fixed locally before spending upper-tier AI review quota |",
-        f"| Path Whitelist Catches | **{whitelist_catches}** | Out-of-scope edits blocked & auto-reverted |",
-        f"| Bulk Worker First-Pass Rate | **{routine_rate}** | Routine tasks accepted by micro-review without rework |",
-        f"| Circuit-Breaker Escalations | **{escalated_tasks}** | Tough tasks automatically handed off to Specialist tier |",
-        f"| Subscription Cooldowns Handled | **{cooldown_hits}** | Rate-limit windows survived automatically without failing the run |",
-    ]
-    lines.extend(panel_lines)
+def _report_breakdown(telemetry: dict[str, Any], tasks: list[dict[str, Any]], lang: str) -> list[str]:
+    """Both report languages use the same stages, models and task totals."""
+    zh = lang == "zh"
+    lines: list[str] = []
+
+    def role_label(role: str) -> str:
+        return _escape_cell(_ROLE_ZH.get(role, role)) if zh else f"`{_escape_cell(role)}`"
+
+    def status_label(status: str) -> str:
+        return _escape_cell(_STATUS_ZH.get(status, status) if zh else status)
 
     if telemetry["stages"]:
-        lines.extend(
-            [
-                "",
-                "## Stage & Milestone Timing",
-                "",
-                "| Stage | Title | Status | Tasks | Wall Time | Parallel Task Sum |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: |",
-            ]
-        )
+        lines.extend([
+            "", "## 分阶段耗时拆解" if zh else "## Stage & Milestone Timing", "",
+            "| 阶段 | 名称 | 状态 | 任务进度 | 挂钟耗时 | 任务并发累计耗时 |" if zh else
+            "| Stage | Title | Status | Tasks | Wall Time | Parallel Task Sum |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: |",
+        ])
         for stage in telemetry["stages"]:
+            title = "DAG 架构规划拆解" if zh and stage["kind"] == "planning" else _escape_cell(stage["title"])
             task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
             sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
             lines.append(
-                f"| `{stage['id']}` | {_escape_cell(stage['title'])} | `{stage['status']}` | "
+                f"| `{_escape_cell(stage['id'])}` | {title} | `{status_label(stage['status'])}` | "
                 f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
             )
 
     if telemetry["models"]:
-        lines.extend(
-            [
-                "",
-                "## Model Calls & Runtime",
-                "",
-                "| Role | Provider | Model | Calls | Total Runtime | Avg / Call | Share |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-            ]
-        )
+        lines.extend([
+            "", "## 模型调用与耗时统计" if zh else "## Model Calls & Runtime", "",
+            "| 逻辑角色 | 服务商 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |" if zh else
+            "| Role | Provider | Model | Calls | Total Runtime | Avg / Call | Share |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
+        ])
         for model in telemetry["models"]:
+            provider = display_provider_name(str(model["provider"]), "zh") if zh else model["display_provider"]
             lines.append(
-                f"| `{model['role']}` | {model['display_provider']} | `{model['model']}` | "
+                f"| {role_label(model['role'])} | {_escape_cell(provider)} | `{_escape_cell(model['model'])}` | "
                 f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
                 f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
             )
 
-    lines.extend(
-        [
-            "",
-            "## Task Breakdown",
-            "",
-            "| Task | Tier | Final Role | Status | Self-Heals | Rejects | Escalated | Duration |",
-            "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-        ]
-    )
-
-    for t in tasks:
+    lines.extend([
+        "", "## 任务明细清单" if zh else "## Task Breakdown", "",
+        "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 评审打回 | 是否升级 | 耗时 |" if zh else
+        "| Task | Tier | Final Role | Status | Self-Heals | Rejects | Escalated | Duration |",
+        "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
+    ])
+    for task in tasks:
+        tier = _TIER_ZH.get(task["tier"], task["tier"]) if zh else task["tier"]
+        escalated = ("是" if zh else "Yes") if task["escalated"] else ("否" if zh else "No")
         lines.append(
-            f"| `{t['id']}` {_escape_cell(t['title'])} | {t['tier']} | `{t['current_role']}` | `{t['status']}` | "
-            f"{t['self_heal_count']} | {t['review_reject_count']} | "
-            f"{'Yes' if t['escalated'] else 'No'} | {float(t['duration_sec']):.1f}s |"
+            f"| `{_escape_cell(task['id'])}` {_escape_cell(task['title'])} | {_escape_cell(tier)} | "
+            f"{role_label(task['current_role'])} | `{status_label(task['status'])}` | "
+            f"{task['self_heal_count']} | {task['review_reject_count']} | "
+            f"{escalated} | {float(task['duration_sec']):.1f}s |"
         )
-
-    if run.get("summary"):
-        lines.extend(["", "## Summary", "", str(run["summary"])])
     return lines
 
 
-def _build_zh_report(
-    *,
-    run_id: str,
-    run: dict[str, Any],
-    milestones: list[dict[str, Any]],
-    tasks: list[dict[str, Any]],
-    elapsed_sec: float,
-    passed_tasks: int,
-    total_tasks: int,
-    gate_catches: int,
-    whitelist_catches: int,
-    routine_rate: str,
-    escalated_tasks: int,
-    cooldown_hits: int,
-    telemetry: dict[str, Any],
-    panel_lines: list[str],
-) -> list[str]:
-    mode_zh = {"overnight": "通宵无人值守", "panel": "专家会诊"}.get(run["mode"], "交互式")
-    status_zh = _STATUS_ZH.get(str(run["status"]), str(run["status"]))
-    passed_ms = sum(1 for m in milestones if m["status"] == "PASSED")
-    lines: list[str] = [
-        f"# VibeBaton 运行战报 — `{run_id}`",
-        "",
-        f"- **运行状态**：`{status_zh}`",
-        f"- **执行模式**：`{mode_zh}`",
-        f"- **累计耗时**：`{elapsed_sec:.1f}s`",
-        f"- **里程碑通过**：`{passed_ms}/{len(milestones)}`",
-        f"- **任务通过**：`{passed_tasks}/{total_tasks}`",
-        "",
-        "## 效率与防线战绩",
-        "",
-        "| 核心指标 | 数值 | 实战意义 |",
-        "| :--- | :--- | :--- |",
-        f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶审核额度前，先由自动化测试就地拦住缺陷 |",
-        f"| 路径白名单越界拦截 | **{whitelist_catches}** | 自动回滚越界改动，防止并发任务互相踩踏污染 |",
-        f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过微审验收的比例 |",
-        f"| 熔断自动升级次数 | **{escalated_tasks}** | 连续返修受阻的棘手任务自动接力交给 L2 专家接管完成 |",
-        f"| 限流冷却自动续跑 | **{cooldown_hits}** | 遭遇 429 配额窗口后自动退避等待并无缝续跑 |",
-    ]
-    lines.extend(panel_lines)
+_INTERVENTION_CATEGORY_LABELS: dict[str, tuple[tuple[str, str], ...]] = {
+    "zh": (
+        ("decision", "决策"),
+        ("failure_action", "失败处置"),
+        ("run_control", "运行控制"),
+        ("outcome", "返工/回滚"),
+        ("policy", "策略修改"),
+        ("scope_extension", "放宽文件范围"),
+    ),
+    "en": (
+        ("decision", "decisions"),
+        ("failure_action", "failure actions"),
+        ("run_control", "run control"),
+        ("outcome", "rework or rollbacks"),
+        ("policy", "policy changes"),
+        ("scope_extension", "scope extensions"),
+    ),
+}
 
-    if telemetry["stages"]:
-        lines.extend(
-            [
-                "",
-                "## 分阶段耗时拆解",
-                "",
-                "| 阶段 | 名称 | 状态 | 任务进度 | 挂钟耗时 | 任务并发累计耗时 |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: |",
-            ]
-        )
-        for stage in telemetry["stages"]:
-            title = "DAG 架构规划拆解" if stage["kind"] == "planning" else _escape_cell(stage["title"])
-            stage_status = _STATUS_ZH.get(str(stage["status"]), str(stage["status"]))
-            task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
-            sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
-            lines.append(
-                f"| `{stage['id']}` | {title} | `{stage_status}` | "
-                f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
-            )
 
-    if telemetry["models"]:
-        lines.extend(
-            [
-                "",
-                "## 模型调用与耗时统计",
-                "",
-                "| 逻辑角色 | 提供方 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |",
-                "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-            ]
-        )
-        for model in telemetry["models"]:
-            role_label = _ROLE_ZH.get(str(model["role"]), str(model["role"]))
-            provider_label = display_provider_name(str(model["provider"]), "zh")
-            lines.append(
-                f"| {role_label} | {provider_label} | `{model['model']}` | "
-                f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
-                f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
-            )
+def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """Format the battle-report human-interventions section when total > 0."""
+    summary = count_human_interventions(events)
+    total = summary["total"]
+    if total <= 0:
+        return []
 
-    lines.extend(
-        [
-            "",
-            "## 任务明细清单",
-            "",
-            "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 审核打回 | 是否升级 | 耗时 |",
-            "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
-        ]
+    locale = normalize_report_lang(lang)
+    by_category = summary["by_category"]
+    signoffs = summary["required_signoffs"]
+    details = " · ".join(
+        f"{label} {by_category[category]}"
+        for category, label in _INTERVENTION_CATEGORY_LABELS[locale]
+        if by_category[category] > 0
     )
 
-    for t in tasks:
-        tier_label = _TIER_ZH.get(str(t["tier"]), str(t["tier"]))
-        role_label = _ROLE_ZH.get(str(t["current_role"]), str(t["current_role"]))
-        t_status = _STATUS_ZH.get(str(t["status"]), str(t["status"]))
-        lines.append(
-            f"| `{t['id']}` {_escape_cell(t['title'])} | {tier_label} | {role_label} | `{t_status}` | "
-            f"{t['self_heal_count']} | {t['review_reject_count']} | "
-            f"{'是' if t['escalated'] else '否'} | {float(t['duration_sec']):.1f}s |"
-        )
+    if locale == "zh":
+        signoff_clause = f"；另有验收 {signoffs} 次" if signoffs > 0 else ""
+        line = f"- 人工介入 {total} 次（{details}）{signoff_clause}。不含在 Studio 外手动改文件或操作 Git。"
+        return ["", "## 人工介入", "", line]
 
-    if run.get("summary"):
-        lines.extend(["", "## 运行总结", "", _localized_summary(str(run["summary"]), "zh")])
+    intervention_word = "intervention" if total == 1 else "interventions"
+    if signoffs > 0:
+        signoff_word = "sign-off" if signoffs == 1 else "sign-offs"
+        signoff_clause = f"; plus {signoffs} required {signoff_word}"
+    else:
+        signoff_clause = ""
+    line = (
+        f"- {total} human {intervention_word} ({details}){signoff_clause}. "
+        "Excludes files edited or Git commands run outside Studio."
+    )
+    return ["", "## Human interventions", "", line]
+
+
+_OPENCODE_WAIVER_REFERENCE_RE = re.compile(r"opencode(?:[-_ ]?(?:cli|go))?", re.IGNORECASE)
+_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D]")
+
+
+def _first_waiver_text(*values: object) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _waiver_display_value(value: str, *, lang: str) -> str:
+    text = _EMOJI_RE.sub("", _inline_code_text(value))
+    text = _DSH_PROVIDER_REFERENCE_RE.sub(
+        lambda match: display_provider_name(match[0], lang), text,
+    )
+    text = _OPENCODE_WAIVER_REFERENCE_RE.sub("DSH", text)
+    if lang == "en":
+        text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    return text or ("n/a" if lang == "en" else "—")
+
+
+def _review_separation_inactive_section(store: StateStore, run_id: str, *, lang: str) -> list[str]:
+    """Say when the chosen separation policy had no effect on this run, and which models did not count."""
+    policy, snapshot = store.load_review_separation_snapshot(run_id)
+    if policy == "relaxed" or snapshot.active:
+        return []
+    zh = lang == "zh"
+    lines = ["", "## 评审职责分离未执行" if zh else "## Review Separation Not Enforced", "",
+             f"- 已选策略 `{policy}`，但就绪且能核实型号的模型不足：需要两个不同的评审模型和一个执行模型。" if zh else
+             f"- Policy `{policy}` was chosen, but too few models were ready and identified: "
+             "it needs two different reviewers and one executor."]
+    for reason, specs in excluded_specs(snapshot, int(zh)):
+        names = ("、" if zh else ", ").join(f"`{_waiver_display_value(spec, lang=lang)}`" for spec in specs)
+        lines.append(f"- 未计入（{reason}）：{names}" if zh else f"- Not counted, {reason}: {names}")
     return lines
+
+
+def _review_separation_waiver_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """List each explicit human one-time review-separation waiver."""
+    waivers = [event for event in events if event.get("kind") == "review_separation_waived"]
+    if not waivers:
+        return []
+
+    locale = normalize_report_lang(lang)
+    zh = locale == "zh"
+    count_line = (
+        f"- 单次评审分离豁免：**{len(waivers)}** 次"
+        if zh else
+        f"- One-time review separation {'waiver' if len(waivers) == 1 else 'waivers'}: **{len(waivers)}**"
+    )
+    lines = ["", "## 评审职责分离豁免" if zh else "## Review Separation Waivers", "", count_line]
+    labels = ("节点", "轮次", "purpose", "模型", "操作者") if zh else ("Node", "Round", "purpose", "Model", "Actor")
+    separator = " · " if zh else "; "
+    for event in waivers:
+        payload = _parse_json_payload(event.get("payload_json"))
+        node = _first_waiver_text(
+            payload.get("node_id"), payload.get("node"), event.get("task_id"), event.get("milestone_id"),
+        )
+        raw_round = payload.get("round")
+        round_text = str(raw_round) if type(raw_round) is int and raw_round >= 0 else ""
+        purpose = _first_waiver_text(payload.get("purpose"))
+        model = _first_waiver_text(payload.get("model_key"), payload.get("model"))
+        actor = _first_waiver_text(payload.get("actor"), payload.get("operator"), event.get("actor"))
+        values = [
+            _waiver_display_value(value, lang=locale)
+            for value in (node, round_text, purpose, model, actor)
+        ]
+        lines.append(
+            "- " + separator.join(
+                f"{label} `{value}`" for label, value in zip(labels, values, strict=True)
+            )
+        )
+    return lines
+
+
+def _known_limitations_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """List the non-blocking known limitations from each target's latest review."""
+    latest: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event["kind"] == "review_known_limitations":
+            payload = _parse_json_payload(event.get("payload_json"))
+            latest[str(payload.get("target_id") or "")] = payload
+    rows: list[str] = []
+    for target, payload in latest.items():
+        items = payload.get("items")
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not str(item.get("message") or "").strip():
+                continue
+            where = _inline_code_text(item.get("file") or "")
+            if where and item.get("line") is not None:
+                where += f":{item['line']}"
+            location = f" `{where}`" if where else ""
+            rows.append(f"- **{_escape_bold_text(target)}**{location} {' '.join(str(item['message']).split())}")
+    if not rows:
+        return []
+    title = "## 已知限制（评审未阻断）" if normalize_report_lang(lang) == "zh" else "## Known limitations (not blocking)"
+    return ["", title, "", *rows]
 
 
 def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
@@ -1775,7 +2264,7 @@ def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en")
             f"- 人工锁定任务数：`{pinned_count}`",
         ]
         if allocations:
-            lines.extend(["", "| 任务 | 提供方 | 模型 | 配给原因 |", "| :--- | :--- | :--- | :--- |"])
+            lines.extend(["", "| 任务 | 服务商 | 模型 | 配给原因 |", "| :--- | :--- | :--- | :--- |"])
             for task_id, allocation in allocations.items():
                 provider_label = display_provider_name(str(allocation["provider"]), "zh")
                 cells = (f"`{task_id}`", provider_label, f"`{allocation['model']}`", str(allocation["reason"]))

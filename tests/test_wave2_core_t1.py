@@ -137,6 +137,22 @@ class ReportRegressionTests(unittest.TestCase):
                 run_id = self.store.create_run(self.repo, self.repo / "rfc.md", mode=mode)
                 self.assertIn(f"**执行模式**：`{label}`", report.generate_battle_report(self.store, run_id, lang="zh"))
 
+    def test_report_escapes_dynamic_model_cells_and_avoids_pipe_escape_in_master_spec_path(self) -> None:
+        self.store.log_event(self.run_id, "role_completed", actor="bulk_worker:org|model@high", payload={
+            "duration_sec": 1.0, "prompt_tokens": 10, "completion_tokens": 5,
+        })
+        self.store.log_event(self.run_id, "panel_synthesized", actor="panel:synthesizer", payload={
+            "provider": "codex_sub",
+            "model": "gpt|x",
+            "master_spec_path": ".baton/panel/master|spec.md",
+        })
+        for lang in ("en", "zh"):
+            with self.subTest(lang=lang):
+                md = report.generate_battle_report(self.store, self.run_id, lang=lang)
+                self.assertIn(r"org\|model@high", md)
+                self.assertIn("`.baton/panel/master|spec.md`", md)
+                self.assertNotIn(r"`.baton/panel/master\|spec.md`", md)
+
     def test_briefing_ignores_invalid_workspace_and_run_cursors(self) -> None:
         self.store.log_event(self.run_id, "task_passed", message="New work")
         baseline = {"event_id": 0, "at": 1.0}
@@ -259,6 +275,58 @@ class ConfigRegressionTests(unittest.TestCase):
             self.assertEqual(second.result(timeout=5).policies.budget_profile, "max_quality")
         self.assertFalse(entered_while_locked)
         self.assertEqual(loader.current.policies.budget_profile, "max_quality")
+
+    def test_passive_hot_reload_keeps_previous_config_on_invalid_file_and_recovers(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "baton.toml"
+        path.write_text('[policies]\nbudget_profile = "eco"\n', encoding="utf-8")
+        loader = config.HotReloadConfig(path)
+        t0 = path.stat().st_mtime_ns
+
+        # Broken syntax or unknown key on passive .current keeps previous valid config and warns once per mtime.
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n[diagnosis]\nunknown_key = true\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 1_000_000_000))
+        with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("unknown_key", logs.output[0])
+
+        # Explicit force reload still raises.
+        with self.assertRaises(ValueError):
+            loader.reload(force=True)
+
+        # Fixing the config with a newer mtime recovers cleanly.
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 2_000_000_000))
+        self.assertEqual(loader.current.policies.budget_profile, "max_quality")
+
+    def test_passive_hot_reload_keeps_previous_config_when_file_missing_and_recovers(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "baton.toml"
+        path.write_text('[policies]\nbudget_profile = "eco"\n', encoding="utf-8")
+        loader = config.HotReloadConfig(path)
+        t0 = path.stat().st_mtime_ns
+
+        path.unlink()
+        with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+        self.assertEqual(len(logs.output), 1)
+
+        with self.assertRaises(OSError):
+            loader.reload(force=True)
+
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 2_000_000_000))
+        self.assertEqual(loader.current.policies.budget_profile, "max_quality")
+
+    def test_initial_load_on_missing_or_invalid_config_raises(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with self.assertRaises(OSError):
+            config.HotReloadConfig(tmp / "missing.toml")
+        bad = tmp / "bad.toml"
+        bad.write_text("[diagnosis]\nunknown_key = true\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            config.HotReloadConfig(bad)
 
 
 class CliRegressionTests(unittest.TestCase):

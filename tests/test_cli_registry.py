@@ -64,7 +64,9 @@ DRIVER_FIELDS = {
 }
 OPTIONAL_DRIVER_FIELDS = {"auth_check_cmd"}
 ARGV_FIELDS = ("install_cmd", "login_cmd", "command_template", "version_cmd")
-SCAN_ENTRY_FIELDS = {"id", "status", "binary_path", "version", "prereq_missing", "reason_en", "reason_zh"}
+SCAN_ENTRY_FIELDS = {
+    "id", "status", "binary_path", "version", "prereq_missing", "reason_en", "reason_zh", "auth_verified",
+}
 SCAN_STATUSES = {"ready", "installed_unauthenticated", "missing", "prereq_missing"}
 LINEUP_FIELDS = {"ready", "roles", "source", "notes_en", "notes_zh"}
 HTTP_KEY_ENVS = (*credentials.SUPPORTED_KEYS, "GEMINI_API_KEY")
@@ -126,8 +128,10 @@ def fake_cli_env(
         patch.object(cli_registry, "resolve_cli_binary", side_effect=resolve) as resolve_mock,
         patch.object(cli_registry.subprocess, "run", run_mock),
         patch.object(cli_registry.subprocess, "Popen", popen_mock),
+        # A successful install rereads PATH from the Windows registry; tests never touch the real one.
+        patch.object(cli_registry, "refresh_windows_path", return_value=[]) as refresh_mock,
     ):
-        yield {"resolve": resolve_mock, "run": run_mock, "popen": popen_mock}
+        yield {"resolve": resolve_mock, "run": run_mock, "popen": popen_mock, "refresh_path": refresh_mock}
 
 
 def fake_calls(mock: Mock) -> list[list[str]]:
@@ -354,6 +358,7 @@ class CliScanContractTests(unittest.TestCase):
             with self.subTest(entry=entry["id"]):
                 self.assertEqual(set(entry), SCAN_ENTRY_FIELDS)
                 self.assertIn(entry["status"], SCAN_STATUSES)
+                self.assertIsInstance(entry["auth_verified"], bool)
                 self.assertFalse(_has_cjk(entry["reason_en"]))
                 self.assertTrue(_has_cjk(entry["reason_zh"]))
         return result
@@ -366,6 +371,7 @@ class CliScanContractTests(unittest.TestCase):
         with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}) as fakes:
             claude = self.entry(self.scan(), "claude")
         self.assertEqual(claude["status"], "ready")
+        self.assertIs(claude["auth_verified"], True)
         self.assertEqual(claude["binary_path"], "/fake/bin/claude")
         self.assertIn("9.9.9", claude["version"])
         self.assertEqual(claude["prereq_missing"], [])
@@ -376,6 +382,7 @@ class CliScanContractTests(unittest.TestCase):
         with fake_cli_env(installed={"node", "claude"}):
             claude = self.entry(self.scan(), "claude")
         self.assertEqual(claude["status"], "installed_unauthenticated")
+        self.assertIs(claude["auth_verified"], False)
         self.assertEqual(claude["binary_path"], "/fake/bin/claude")
 
     def test_scan_treats_env_key_as_authenticated_only_without_auth_check(self) -> None:
@@ -401,6 +408,7 @@ class CliScanContractTests(unittest.TestCase):
         with fake_cli_env(installed={"node", "python", "dsh"}):
             dsh = self.entry(self.scan(), "dsh")
         self.assertEqual(dsh["status"], "ready")
+        self.assertIs(dsh["auth_verified"], False)
 
     def test_scan_lists_present_http_keys_without_values(self) -> None:
         os.environ["GEMINI_API_KEY"] = "gm-secret-value"
@@ -534,15 +542,19 @@ class RecommendedLineupContractTests(unittest.TestCase):
         self.assertIs(lineup["ready"], True)
         self.assertEqual(lineup["roles"]["brainstorm_and_final_gate"], "agy_sub")
 
-    def test_ready_opencode_alone_cannot_back_dsh_provider(self) -> None:
-        # dsh_opencode runs the `dsh` binary, which an opencode-only host does not have.
+    def test_ready_opencode_alone_backs_opencode_cli_not_dsh_provider(self) -> None:
+        # dsh_opencode runs the `dsh` binary, which an opencode-only host does not have;
+        # `opencode` ready backs `opencode_cli` instead.
         lineup = build_recommended_lineup(self.scan_result({"opencode": "ready"}), self.cfg)  # type: ignore[arg-type]
         self.assert_lineup(lineup)
-        self.assertIs(lineup["ready"], False)
-        self.assertEqual(lineup["roles"], {})
+        self.assertIs(lineup["ready"], True)
+        self.assertEqual(set(lineup["roles"].values()), {"opencode_cli"})
+        self.assertNotIn("dsh_opencode", lineup["roles"].values())
 
     def test_ready_dsh_backs_dsh_provider(self) -> None:
-        lineup = build_recommended_lineup(self.scan_result({"dsh": "ready"}), self.cfg)  # type: ignore[arg-type]
+        lineup = build_recommended_lineup(
+            self.scan_result({"dsh": "ready"}, keys=["OPENCODE_API_KEY"]), self.cfg,  # type: ignore[arg-type]
+        )
         self.assertIs(lineup["ready"], True)
         self.assertEqual(lineup["roles"], {role: "dsh_opencode" for role in self.cfg.roles})
 

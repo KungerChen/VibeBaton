@@ -20,13 +20,20 @@ from urllib.request import Request, urlopen
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
+from vibebaton.db import StateStore
 from vibebaton.evidence import gate_receipts
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 
 class TestGuidedLineageApi(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         # Real Git integration and multiple gate subprocesses can exceed the
         # short timeout used by the other in-process API tests.
@@ -53,6 +60,8 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
+        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
+        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
         return sha
 
@@ -173,13 +182,17 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         first = self.launch()
         b = self.commit_run(first, "first.txt", "B\n")
         command = 'python -c "from pathlib import Path; assert Path(\'external.txt\').read_text().strip() == \'external\'"'
-        self.register_gates(first, command, command)
+        milestone_command = 'python -c "from pathlib import Path; assert Path(\'first.txt\').is_file()"'
+        self.register_gates(first, command, milestone_command)
         revision = self.revise(first)
         self.assertEqual(self.store.get_run(revision)["start_sha"], b)
-        self.commit_run(revision, "revision.txt", "C\n")
+        result = self.commit_run(revision, "revision.txt", "C\n")
         external = self.external_commit()
-        status, body = self._post(f"/api/runs/{revision}/finalize", {"action": "approve"})
+        with patch.object(web_server, "resolve_ref_sha", wraps=web_server.resolve_ref_sha) as resolve:
+            status, body = self._post(f"/api/runs/{revision}/finalize", {"action": "approve"})
         self.assertEqual(status, 200, body)
+        # One result check before integration and a fresh check after the gates, before publication.
+        self.assertEqual(sum(call.args[1:] == (result,) for call in resolve.call_args_list), 2)
         head = _git(self.repo, "rev-parse", "main")
         self.assertEqual(body["merged_commit"], head)
         self.assertTrue(body["reintegrated"])
@@ -188,11 +201,23 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         # Each command the re-integration ran left a receipt on the approved run.
         receipts = gate_receipts(self.store.get_events(revision, limit=-1))
         self.assertEqual([(r["scope"], r["target_id"], r["command"], r["exit_code"]) for r in receipts],
-                         [("final", revision, command, 0)] * 2)
+                         [("final", revision, command, 0), ("final", revision, milestone_command, 0)])
         self.assertEqual(_git(self.repo, "merge-base", "--is-ancestor", external, head), "")
         self.assertTrue((self.repo / "external.txt").is_file())
         self.assertTrue((self.repo / "first.txt").is_file())
         self.assertTrue((self.repo / "revision.txt").is_file())
+
+    def test_lineage_gates_keep_each_distinct_command_once_in_order(self) -> None:
+        # The same command recorded by a task and its milestone gives the same result on one commit.
+        first = self.launch()
+        self.register_gates(first, "python -m unittest", "python -m unittest")
+        self.store.update_run_status(first, RunStatus.SUPERSEDED)
+        rfc = self.repo / "second.md"
+        rfc.write_text("# RFC\n", encoding="utf-8")
+        second = self.store.create_run(self.repo, rfc)
+        self.register_gates(second, "npm test", "python -m unittest")
+        chain = [self.store.get_run(first), self.store.get_run(second)]
+        self.assertEqual(web_server._lineage_gate_commands(self.store, chain), ["python -m unittest", "npm test"])
 
     def test_gate_failure_and_conflict_do_not_move_main(self) -> None:
         first = self.launch()
@@ -340,6 +365,43 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         self.assertTrue((self.repo / "external.txt").is_file())
         self.assertFalse((self.repo / "feature.txt").exists())
 
+    def test_merged_undo_rejects_run_archived_before_write_transaction(self) -> None:
+        for idx, (path, payload) in enumerate((
+            ("/rollback", {"mode": "undo"}),
+            ("/finalize", {"action": "rollback"}),
+        ), start=1):
+            with self.subTest(path=path):
+                run_id = self.launch(key=f"archive-race-{idx}")
+                self.commit_run(run_id, f"feature-{run_id}.txt", "B\n")
+                status, approved = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+                self.assertEqual(status, 200, approved)
+                merged_head = _git(self.repo, "rev-parse", "main")
+
+                # Simulate another connection marking the run archived after the pre-check
+                # but before _rollback_lineage enters BEGIN IMMEDIATE.
+                other_store = StateStore(self.store.db_path)
+                original_check = self.server._ensure_no_local_background_approval
+                archived_once = False
+
+                def archive_before_tx(target_run_id: str) -> None:
+                    nonlocal archived_once
+                    original_check(target_run_id)
+                    if target_run_id == run_id and not archived_once:
+                        archived_once = True
+                        with other_store._connect() as conn:
+                            conn.execute("UPDATE runs SET archived_at = 1700000000.0 WHERE id = ?", (run_id,))
+                            conn.commit()
+
+                with patch.object(self.server, "_ensure_no_local_background_approval", side_effect=archive_before_tx):
+                    status, body = self._post(f"/api/runs/{run_id}{path}", payload)
+
+                self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+                self.assertIn("ARCHIVED", body.get("error", ""))
+                self.assertEqual(_git(self.repo, "rev-parse", "main"), merged_head)
+                row = self.store.get_run(run_id)
+                self.assertIsNotNone(row["archived_at"])
+                self.assertEqual(row["status"], "COMPLETED")
+
     def test_stop_and_replan_returns_failure_context(self) -> None:
         first = self.launch()
         sha = self.commit_run(first, "feature.txt", "B\n")
@@ -415,7 +477,12 @@ class TestGuidedLineageApi(GuidedApiTestCase):
 
     def test_changed_run_branch_is_rejected_as_stale(self) -> None:
         first = self.launch()
-        self.commit_run(first, "feature.txt", "B\n")
+        result = self.commit_run(first, "feature.txt", "B\n")
+        # Even a name that looks like a full object ID must retain local branch precedence.
+        _git(self.repo, "update-ref", f"refs/heads/{result}", "refs/heads/main")
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+        _git(self.repo, "update-ref", "-d", f"refs/heads/{result}")
         _git(self.repo, "checkout", "-q", f"baton/runs/{first}")
         (self.repo / "late.txt").write_text("late\n", encoding="utf-8")
         _git(self.repo, "add", "late.txt")

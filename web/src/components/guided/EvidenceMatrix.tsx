@@ -1,15 +1,16 @@
+import { gateResult, receiptDetail, receiptHistory, unconfirmed } from './gateReceipt';
 import { engineeringText, isCrossLanguage, type Translations } from './engineeringText';
 import { Term } from '../term/Term';
-import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
 import './EvidenceMatrix.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isStaleRunError } from './guidedErrors';
 
 export type EvidenceLoader = (runId: string) => Promise<RunEvidenceResponse>;
 
-export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run';
+export type EvidenceCell = 'receipt_unconfirmed' | 'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run';
 
 export type ConfirmBinding = (body: Omit<CriterionBindingInput, 'source'>) => Promise<void>;
 
@@ -37,13 +38,6 @@ const API_CALL_RE = /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+/;
 const FILE_PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]+/i;
 const FILE_EXT_RE = /\.(?:py|tsx?|jsx?|css|json|md|sql|sh)$/i;
 const CLI_RUNNER_RE = /^(?:python|node|npm|npx|git|sh|bash)\s+/i;
-
-function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g, '$1')
-    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
-    .replace(/\*([^*\n]+?)\*/g, '$1');
-}
 
 function fileBaseName(filePath: string): string {
   const parts = filePath.split(/[/\\]/);
@@ -128,23 +122,26 @@ export function plainCriterionDescription(
 export function evidenceCell(criterion: Pick<EvidenceCriterion, 'state' | 'result' | 'receipts'>): EvidenceCell {
   if (criterion.state === 'bound_not_run') return 'bound_not_run';
   if (criterion.state === 'receipt' && criterion.receipts.length > 0) {
-    return criterion.result === 'passed' && latestReceipts(criterion.receipts).every((receipt) => receipt.exit_code === 0)
-      ? 'receipt_passed' : 'receipt_failed';
+    if (criterion.result === 'environment_error') return 'receipt_environment_error';
+    const result = gateResult(criterion.receipts);
+    if (criterion.result === 'failed' || result === 'failed') return 'receipt_failed';
+    return criterion.result === 'passed' && result === 'passed' ? 'receipt_passed' : 'receipt_unconfirmed';
   }
   return criterion.state === 'files_only' ? 'files_only' : 'not_linked';
 }
 
-/** The latest receipt of each command, in the order the commands first ran. */
-function latestReceipts(receipts: readonly GateReceipt[]): GateReceipt[] {
-  const latest = new Map<string, GateReceipt>();
-  for (const receipt of receipts) latest.set(receipt.command, receipt);
-  return [...latest.values()];
+/** How the criteria stand. Everything without a clear pass or failure is left for a person to check. */
+export function criteriaTally(criteria: readonly EvidenceCriterion[]) {
+  const cells = criteria.map(evidenceCell);
+  const passed = cells.filter((cell) => cell === 'receipt_passed').length;
+  const failed = cells.filter((cell) => cell === 'receipt_failed').length;
+  return { passed, failed, pending: cells.length - passed - failed };
 }
 
 /** The localized name of a gate target: milestones, tasks and the final gate read as words in Chinese. */
 function formatReceiptTarget(targetId: string, locale: Locale): string {
   if (locale !== 'zh' || !isCrossLanguage(targetId, locale)) return targetId;
-  if (/^final$/i.test(targetId)) return '终审';
+  if (/^final$/i.test(targetId)) return '验收';
   const milestoneTask = /^M(\d+)-T(\d+)$/i.exec(targetId);
   if (milestoneTask) return `${milestoneTask[1]} / ${milestoneTask[2]}`;
   const milestone = /^M(\d+)$/i.exec(targetId);
@@ -159,18 +156,19 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
   const evidenceCopy = MESSAGES[locale].guided.evidence;
   return (
     <ul className="evidence-matrix__receipts">
-      {receipts.map((receipt) => {
-        const passed = receipt.exit_code === 0;
+      {receiptHistory(receipts, locale).map(({ receipt, flag, label, suffix }) => {
+        const environmentError = receipt.environment_error;
         return (
-          <li key={receipt.event_id} data-field="receipt" data-passed={passed}>
+          <li key={receipt.event_id} data-field="receipt" data-passed={flag}
+            data-gate-environment-error={environmentError ? 'true' : undefined}>
             <code>{receipt.command}</code>
             <p>
-              <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
-                {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' '}
-              <span className="evidence-matrix__exit-hint">
-                {passed ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
-              </span>{' · '}
+              <strong className={'evidence-matrix__' + suffix}>
+                {label}
+              </strong>{' · '}{receiptDetail(receipt, card)}{' '}
+              {environmentError || flag === 'unconfirmed' ? null : <span className="evidence-matrix__exit-hint">
+                {flag ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
+              </span>}{' · '}
               <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
                 {formatReceiptTarget(receipt.target_id, locale)}
               </span>
@@ -186,6 +184,27 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
       })}
     </ul>
   );
+}
+
+/** A run-level list, folded because it can be long; the heading keeps the count and any failure in sight. */
+function RunLevelFold({ title, note, empty, count, failed, field, children }: {
+  title: string; note: string; empty: string; count: number; failed?: string | null; field?: string; children: ReactNode;
+}) {
+  if (!count) {
+    return <div className="evidence-matrix__run-level" data-field={field}>
+      <h4>{title}</h4>
+      <p className="evidence-matrix__note">{note}</p>
+      <p className="evidence-matrix__note">{empty}</p>
+    </div>;
+  }
+  return <details className="evidence-matrix__run-level" data-field={field}>
+    <summary>
+      <h4>{title} ({count})</h4>
+      {failed ? <>{' '}<span className="evidence-matrix__state" data-cell="receipt_failed">{failed}</span></> : null}
+    </summary>
+    <p className="evidence-matrix__note">{note}</p>
+    {children}
+  </details>;
 }
 
 function BindingProposal({ row, commands, locale, onConfirmBinding }: {
@@ -219,20 +238,24 @@ function BindingProposal({ row, commands, locale, onConfirmBinding }: {
 
 export function EvidenceTable({ evidence, locale, translations, plainTexts, plainLoading, canRevise, onRequestChanges,
   onConfirmBinding, onOpenTask }:
-  { evidence: RunEvidenceResponse; locale: Locale; translations?: Translations } & PlainTextProps & EvidenceActions) {
+  { evidence: RunEvidenceResponse | null; locale: Locale; translations?: Translations } & PlainTextProps & EvidenceActions) {
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  if (!evidence) return null;
   const copy = MESSAGES[locale].guided.evidence;
   const cells = evidence.criteria.map(evidenceCell);
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const rowKey = (row: EvidenceCriterion) => `${row.index}:${row.text}`;
   const selected = evidence.criteria.filter((row, index) => cells[index] !== 'receipt_passed' && ticked.has(rowKey(row)));
-  const passed = cells.filter((cell) => cell === 'receipt_passed').length;
-  const failed = cells.filter((cell) => cell === 'receipt_failed').length;
+  const { passed, failed } = criteriaTally(evidence.criteria);
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
-  const taskNumbers = new Map([...new Set(Object.values(evidence.file_tasks ?? {}).flat())]
+  const fileTasks = evidence.file_tasks ?? {};
+  // Only the latest result of each check counts; an earlier failure that was fixed does not.
+  const runLevelFailed = receiptHistory(evidence.run_level_receipts, locale)
+    .filter(({ flag, history }) => flag === false && !history).length;
+  const taskNumbers = new Map([...new Set(Object.values(fileTasks).flat())]
     .map((id, index) => [id, String(index + 1)]));
   function fileList(files: string[]) {
     return <ul className="evidence-matrix__files">{files.map((file) => {
-      const tasks = evidence.file_tasks?.[file];
+      const tasks = fileTasks[file];
       return (
         <li key={file} data-term-skip="true"><code>{file}</code>
           {onOpenTask && Array.isArray(tasks) ? tasks.map((taskId) => (
@@ -248,7 +271,9 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
     <>
       {evidence.criteria.length > 0 ? (
         <>
-          <p className="evidence-matrix__summary" data-field="summary">{copy.summary(passed, failed, evidence.criteria.length)}</p>
+          <p className="evidence-matrix__summary" data-field="summary">
+            {copy.summary(passed, failed, evidence.criteria.length, evidence.summary.environment_error ?? 0)}
+          </p>
           <table className="evidence-matrix__table">
             <thead>
               <tr><th scope="col"><Term id="acceptance-criteria">{copy.criterion}</Term></th><th scope="col">{copy.evidenceColumn}</th></tr>
@@ -292,14 +317,16 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
                       )}
                       {plainDescription ? (
                         <p className="evidence-matrix__plain" data-field="plain-description">
-                          <span className="evidence-matrix__plain-label">{copy.plainLabel}</span> {plainDescription}
+                          <span className="evidence-matrix__plain-label">{copy.plainLabel}</span>{' '}
+                          <MarkdownInline text={plainDescription} locale={locale} />
                         </p>
                       ) : null}
                     </th>
                     <td>
-                      <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
+                      <span className="evidence-matrix__state" data-cell={cell}>{cell === 'receipt_unconfirmed' ? unconfirmed(locale) : copy.states[cell]}</span>
                       {cell === 'receipt_passed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.passedNote}</p> : null}
                       {cell === 'receipt_failed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.failedNote}</p> : null}
+                      {cell === 'receipt_environment_error' ? <p className="evidence-matrix__note" data-field="state-note">{copy.environmentErrorNote}</p> : null}
                       {cell === 'files_only' ? <p className="evidence-matrix__note" data-field="state-note">{copy.filesOnlyNote}</p> : null}
                       {cell === 'not_linked' ? <p className="evidence-matrix__note" data-field="state-note">{copy.notLinkedNote}</p> : null}
                       {cell === 'bound_not_run' ? <p className="evidence-matrix__note" data-field="state-note">{copy.boundNotRunNote}{' '}
@@ -328,38 +355,34 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
         </>
       ) : <p className="evidence-matrix__note" data-field="no-criteria">{evidence.rfc_available ? copy.noCriteria : copy.noRfc}</p>}
       {anyReceipt ? null : <p className="evidence-matrix__note" data-field="no-receipts">{copy.noReceiptsAtAll}</p>}
-      <div className="evidence-matrix__run-level" data-field="run-level">
-        <h4>{copy.runLevel}</h4>
-        <p className="evidence-matrix__note">{copy.runLevelNote}</p>
-        {evidence.run_level_receipts.length > 0
-          ? <ReceiptList receipts={evidence.run_level_receipts} locale={locale} />
-          : <p className="evidence-matrix__note">{copy.noRunLevel}</p>}
-      </div>
-      {evidence.run_level_files ? <div className="evidence-matrix__run-level">
-        <h4>{copy.runLevelFiles}</h4>
-        <p className="evidence-matrix__note">{copy.runLevelFilesNote}</p>
-        {evidence.run_level_files.length ? fileList(evidence.run_level_files)
-          : <p className="evidence-matrix__note">{copy.noRunLevelFiles}</p>}
-      </div> : null}
+      <RunLevelFold field="run-level" title={copy.runLevel} note={copy.runLevelNote} empty={copy.noRunLevel}
+        count={evidence.run_level_receipts.length} failed={runLevelFailed ? copy.runLevelFailed(runLevelFailed) : null}>
+        <ReceiptList receipts={evidence.run_level_receipts} locale={locale} />
+      </RunLevelFold>
+      {evidence.run_level_files ? <RunLevelFold title={copy.runLevelFiles} note={copy.runLevelFilesNote}
+        empty={copy.noRunLevelFiles} count={evidence.run_level_files.length}>
+        {fileList(evidence.run_level_files)}
+      </RunLevelFold> : null}
     </>
   );
 }
 
 type LoadState =
-  | { runId: string; phase: 'ready'; evidence: RunEvidenceResponse }
-  | { runId: string; phase: 'error' };
+  | { runId: string; loader: EvidenceLoader; phase: 'ready'; evidence: RunEvidenceResponse }
+  | { runId: string; loader: EvidenceLoader; phase: 'error' };
 
 /**
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
+export function EvidenceMatrix({ runId, runStatus, receiptRevision, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
   onEvidenceError, onConfirmBinding, id, ...actions }: {
   runId: string;
   /** Model translations of criterion text, keyed by the original. */
   translations?: Translations;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
+  receiptRevision?: number;
   locale: Locale;
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
@@ -371,24 +394,25 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  useLayoutEffect(() => { setState(null); }, [loader, runId, runStatus, receiptRevision]);
   useEffect(() => {
     let active = true;
     loader(runId).then(
       (evidence) => {
         if (!active) return;
-        setState({ runId, phase: 'ready', evidence });
+        setState({ runId, loader, phase: 'ready', evidence });
         onEvidenceLoaded?.(evidence);
       },
       () => {
         if (!active) return;
-        setState({ runId, phase: 'error' });
+        setState({ runId, loader, phase: 'error' });
         onEvidenceError?.();
       },
     );
     return () => { active = false; };
-  }, [loader, runId, runStatus, attempt, onEvidenceLoaded, onEvidenceError]);
+  }, [loader, runId, runStatus, receiptRevision, attempt, onEvidenceLoaded, onEvidenceError]);
 
-  const current = state?.runId === runId ? state : null;
+  const current = state?.runId === runId && state.loader === loader ? state : null;
   return (
     <section className="evidence-matrix" id={id} aria-label={copy.title}>
       <h3 className="evidence-matrix__title">{copy.title}</h3>
@@ -401,12 +425,14 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
             {copy.failed}{' '}
             <button type="button" className="evidence-matrix__retry" onClick={() => setAttempt((count) => count + 1)}>{copy.retry}</button>
           </p>
-        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} translations={translations}
-          plainTexts={plainTexts} plainLoading={plainLoading} {...actions}
-          onConfirmBinding={onConfirmBinding && (async (body) => {
-            await onConfirmBinding(body);
-            setAttempt((count) => count + 1);
-          })} />}
+        ) : null}
+      {/* Keep the user's checked rows across a failed read and retry, but never display stale verdicts. */}
+      <EvidenceTable key={runId} evidence={current?.phase === 'ready' ? current.evidence : null} locale={locale}
+        translations={translations} plainTexts={plainTexts} plainLoading={plainLoading} {...actions}
+        onConfirmBinding={onConfirmBinding && (async (body) => {
+          await onConfirmBinding(body);
+          setAttempt((count) => count + 1);
+        })} />
     </section>
   );
 }

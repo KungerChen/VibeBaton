@@ -15,6 +15,9 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from tests.assistant_fixtures import WORKSPACE_FAST_MODEL, WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
+from tests.loopback_http import LoopbackHTTPConnection
+from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from vibebaton import credentials, diagnosis, guided_session, web_assistant, web_server
 from vibebaton.assistant_actions import ACTIONS, ActionContext, Card, propose
 from vibebaton.assistant_memory import LogRecord, MemoryStore
@@ -37,6 +40,7 @@ def _bound_route(path: str, workspace: dict[str, object]) -> str:
 class AssistantCardApiTests(unittest.TestCase):
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.timing = Timeline()
         self.repo_a, self.repo_b = make_workspace_pair(root)
         self.run_id = WORKSPACE_RUN_IDS[0]
         self.server = self.enterContext(web_server.create_server(
@@ -49,6 +53,11 @@ class AssistantCardApiTests(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(self.server.shutdown)
 
+    def _isolate_switch_timing(self) -> None:
+        # Exercise the real locks, config reload and store swap on the non-Git path.
+        # Starting Git processes inside the wait can consume the entire deadlock timeout.
+        self.enterContext(patch.object(web_server, "is_git_repository", return_value=False))
+
     def request(
         self, method: str, path: str, body: dict[str, object] | None = None,
         *, headers: dict[str, str] | None = None,
@@ -57,11 +66,16 @@ class AssistantCardApiTests(unittest.TestCase):
         data = None
         if body is not None:
             request_headers["Content-Type"] = "application/json"
-            data = json.dumps(body)
-        with closing(http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client:
+            data = json.dumps(body).encode("utf-8")
+        route = "switch" if path == "/api/workspace/select" else method
+        self.timing.mark(f"{route} request")
+        with (self.timing.diagnose(self.server.store),
+              closing(LoopbackHTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client):
             client.request(method, path, data, request_headers)
             with client.getresponse() as response:
-                return response.status, json.load(response)
+                result = json.load(response)
+                self.timing.mark(f"{route} response {response.status}")
+                return response.status, result
 
     def card_request(self, card_id: str, operation: str) -> tuple[int, dict[str, object]]:
         return self.request("POST", f"/api/assistant/cards/{card_id}/{operation}")
@@ -82,7 +96,8 @@ class AssistantCardApiTests(unittest.TestCase):
     def test_registry_loads_every_action(self) -> None:
         self.assertEqual(set(ACTIONS), {
             "set_budget_profile", "set_project_approval_policy", "set_project_limits", "set_role_model",
-            "save_memory", "pause_run", "resume_run", "set_run_approval_policy", "run_role_doctor",
+            "save_memory", "pause_run", "resume_run", "set_run_approval_policy", "resolve_decision",
+            "execute_recovery", "suggest_signoff_annotation", "run_role_doctor",
             "scan_cli_registry", "init_git", "switch_workspace",
         })
 
@@ -122,7 +137,19 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(status, 200, restored)
         self.assertEqual(restored["run"]["repo_path"], str(self.repo_a))
 
+    def test_switch_rebinds_store_and_reports_the_target_git_checkout(self) -> None:
+        generation = self.server.workspace_generation
+        status, selected = self.request("POST", "/api/workspace/select", {"path": str(self.repo_b)})
+        self.assertEqual(status, 200, selected)
+        self.assertEqual(selected["path"], str(self.repo_b))
+        self.assertEqual(selected["generation"], generation + 1)
+        self.assertTrue(selected["is_git_repo"])
+        self.assertTrue(selected["has_commits"])
+        self.assertEqual(selected["branch"], "main")
+        self.assertEqual(self.server.store.db_path, self.repo_b / ".baton" / "state.sqlite")
+
     def test_bound_run_report_allows_control_and_workspace_switch_during_response_write(self) -> None:
+        self._isolate_switch_timing()
         source = self.request("GET", "/api/guided/session")[1]["workspace"]
         route = _bound_route(f"/api/runs/{self.run_id}/report", source)
         control = _bound_route(f"/api/runs/{self.run_id}/control", source)
@@ -136,6 +163,7 @@ class AssistantCardApiTests(unittest.TestCase):
 
         def delayed_send(handler: web_server._CanvasRequestHandler, status: int, payload: dict[str, object]) -> None:
             if handler.path == route and status == 200:
+                self.timing.mark("report response waiting for release")
                 writing.set()
                 if not release.wait(10):
                     raise TimeoutError("Test did not release the report response")
@@ -143,7 +171,12 @@ class AssistantCardApiTests(unittest.TestCase):
 
         with (patch.object(web_server._CanvasRequestHandler, "_send_json", delayed_send),
               patch.object(web_server, "generate_battle_report", return_value="Report from A") as generate,
-              ThreadPoolExecutor(max_workers=2) as pool):
+              self.timing.watch(web_assistant, "post_card_confirm"),
+              self.timing.watch(web_server, "_switch_workspace_locked"),
+              self.timing.watch(StateStore, "_init_schema"),
+              self.timing.watch(web_server, "ensure_runtime_excluded"),
+              self.timing.watch(web_server, "_workspace_info"),
+              ThreadPoolExecutor(max_workers=2) as pool, self.timing.diagnose(store_a, self.run_id)):
             report = pool.submit(self.request, "GET", route)
             try:
                 self.assertTrue(writing.wait(5), "Report did not reach the response writer")
@@ -151,10 +184,12 @@ class AssistantCardApiTests(unittest.TestCase):
                 paused = pool.submit(self.request, "POST", control, {"action": "pause"})
                 status, result = paused.result(timeout=5)
                 self.assertEqual((status, result.get("status")), (200, "PAUSED"), result)
+                self.timing.mark("submit workspace switch")
                 status, receipt = pool.submit(self.card_request, switch.card_id, "confirm").result(timeout=5)
                 self.assertEqual((status, receipt.get("status")), (200, "executed"), receipt)
                 self.assertFalse(report.done())
             finally:
+                self.timing.mark("release report response")
                 release.set()
             self.assertEqual(report.result(timeout=5), (200, {
                 "run_id": self.run_id, "battle_report_markdown": "Report from A",
@@ -163,6 +198,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(store_b.get_run(self.run_id)["status"], RunStatus.RUNNING.value)
 
     def test_bound_case_export_keeps_its_store_and_configuration_during_workspace_switch(self) -> None:
+        self._isolate_switch_timing()
         source = self.request("GET", "/api/guided/session")[1]["workspace"]
         route = _bound_route(f"/api/runs/{self.run_id}/case-export", source)
         store_a, config_a = self.server.store, self.server.loader.current
@@ -216,6 +252,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual([p.name for p in run_dir_b.glob("*translation*")], [])
 
     def test_stale_blueprint_start_creates_no_run_and_does_not_start_a_daemon(self) -> None:
+        self.enterContext(all_ready_host())
         _, source = self.request("GET", "/api/guided/session")
         self.assertEqual(self.request("POST", "/api/workspace/select", {"path": str(self.repo_b)})[0], 200)
         self.server.store.update_run_status(WORKSPACE_RUN_IDS[1], RunStatus.COMPLETED)
@@ -300,6 +337,7 @@ class AssistantCardApiTests(unittest.TestCase):
             restore.assert_called_once_with(self.repo_b, stash_sha)
 
     def test_bound_diagnosis_followup_allows_control_and_workspace_switch_while_waiting_for_model(self) -> None:
+        self._isolate_switch_timing()
         # An unscoped store can return runs whose recorded checkout differs from the selected workspace.
         store_a = StateStore(self.server.store.db_path)
         self.server.store = store_a
@@ -331,7 +369,7 @@ class AssistantCardApiTests(unittest.TestCase):
             return "fixture", "The source project needs a new test."
 
         with (patch("vibebaton.rfc_format.dispatch_read_only", side_effect=answer) as dispatch,
-              ThreadPoolExecutor(max_workers=2) as pool):
+              ThreadPoolExecutor(max_workers=2) as pool, self.timing.diagnose(store_a, run_id)):
             pending = pool.submit(self.request, "POST", route, turn)
             try:
                 self.assertTrue(waiting_for_model.wait(5), "Diagnosis did not reach the model")
@@ -365,6 +403,7 @@ class AssistantCardApiTests(unittest.TestCase):
         return store_a, store_b
 
     def test_bound_manual_diagnosis_rejects_a_switch_before_capturing_the_store(self) -> None:
+        self._isolate_switch_timing()
         store_a, store_b = self._same_id_failed_runs()
         before_a, before_b = (store.get_events(self.run_id, limit=-1) for store in (store_a, store_b))
         workspace = {"path": str(self.repo_a), "generation": self.server.workspace_generation}
@@ -396,6 +435,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(store_b.get_events(self.run_id, limit=-1), before_b)
 
     def test_bound_manual_diagnosis_keeps_its_store_during_a_provider_probe(self) -> None:
+        self._isolate_switch_timing()
         store_a, store_b = self._same_id_failed_runs()
         before_b = store_b.get_events(self.run_id, limit=-1)
         other_run_id = store_a.create_run(self.repo_a, self.repo_a / "README.md")
@@ -738,10 +778,11 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(status, 400, invalid)
         status, cleared = self.request("POST", reset, {"expected_workspace": target["workspace"]})
         self.assertEqual(status, 200, cleared)
-        self.assertEqual(guided_session.load_session(self.repo_b), guided_session.default_session())
+        self.assertEqual(guided_session.load_session(self.repo_b), {**guided_session.default_session(), "revision": 1})
         self.assertEqual(guided_session.load_session(self.repo_a), drafts[self.repo_a])
 
     def test_guided_write_finishes_before_a_switch_can_reuse_the_same_path(self) -> None:
+        self._isolate_switch_timing()
         for method, route in (("PUT", "/api/guided/session"), ("POST", "/api/guided/session/reset")):
             with self.subTest(method=method):
                 source = self.request("GET", "/api/guided/session")[1]["workspace"]
@@ -753,16 +794,27 @@ class AssistantCardApiTests(unittest.TestCase):
                 released = threading.Event()
                 deliver_response = threading.Event()
 
+                first_request = True
+
+                def acquire_config() -> bool:
+                    self.timing.mark("waiting for config lock")
+                    acquired = config_lock.acquire()
+                    self.timing.mark("config lock acquired")
+                    return acquired
+
                 def release_config(*exc: object) -> None:
-                    first = not released.is_set()
+                    nonlocal first_request
+                    first, first_request = first_request, False
+                    config_lock.release()
+                    self.timing.mark("config lock released")
                     if first:
                         released.set()
-                    config_lock.release()
-                    if first:
-                        self.assertTrue(deliver_response.wait(timeout=8))
+                        with self.timing.diagnose(self.server.store):
+                            self.assertTrue(deliver_response.wait(timeout=8), "Old response held over 8s")
 
-                with patch.object(self.server, "config_lock") as guard, ThreadPoolExecutor(max_workers=1) as pool:
-                    guard.__enter__.side_effect = config_lock.acquire
+                with (patch.object(self.server, "config_lock") as guard, ThreadPoolExecutor(max_workers=1) as pool,
+                      self.timing.diagnose(self.server.store)):
+                    guard.__enter__.side_effect = acquire_config
                     guard.__exit__.side_effect = release_config
                     old_request = pool.submit(self.request, method, route, old_body)
                     try:
@@ -778,6 +830,7 @@ class AssistantCardApiTests(unittest.TestCase):
                         })
                         self.assertEqual(status, 200, saved)
                     finally:
+                        self.timing.mark("release old response")
                         deliver_response.set()
                     self.assertEqual(old_request.result(timeout=5)[0], 200)
 

@@ -198,7 +198,9 @@ class TestRfcFormatApi(WebServerTestCase):
         self.assertIn("--sandbox", provider.command)
         self.assertEqual(provider.command[provider.command.index("--mode") + 1], "plan")
         options = json.loads(provider.command[provider.command.index("--settings") + 1])
-        self.assertIn("write_file(*)", options["permissions"]["deny"])
+        self.assertEqual(options["permissions"]["deny"], ["write_file(*)", "command(*)", "mcp(*)"])
+        # Strict tool permission auto-denies reads in headless mode, so read-only rests on the deny rules.
+        self.assertNotIn("toolPermission", options)
         message = json.loads(invoke.await_args.kwargs["prompt"])
         self.assertEqual(message["event"], "user")
         self.assertTrue(message["message"]["content"].endswith(self.draft))

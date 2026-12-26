@@ -261,6 +261,35 @@ class BrainstormHardeningTests(unittest.TestCase):
         self.assertEqual(failed["error"], "all targets failed")
         self.assertTrue(failed["retryable"])
 
+    def test_provider_dispatch_launches_cli_targets_read_only(self) -> None:
+        cfg = parse_config_dict({
+            "providers": {
+                "claude_sub": {"command": ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model_name}"]},
+                "codex_sub": {"command": ["codex", "exec", "-s", "workspace-write", "--model", "{model_name}"]},
+                "custom": {"command": ["mytool", "--yolo"]},
+            },
+            "roles": {L0_ROLE: {
+                "provider": "claude_sub", "model": "claude-opus-5-5@medium",
+                "fallback": [{"provider": "codex_sub", "model": "gpt-6.2-astra@xhigh"},
+                             {"provider": "custom", "model": "m"}],
+            }},
+        })
+        commands: dict[str, list[str]] = {}
+
+        def invoke(_cfg: Any, provider: Any, _model: str, _prompt: str) -> tuple[str, str]:
+            commands[provider.name] = list(provider.command)
+            raise RuntimeError("unavailable")
+
+        with patch.object(brainstorm, "_invoke", side_effect=invoke):
+            runner = brainstorm._provider_dispatch(cfg, provider_ready=lambda _name: True)
+            with self.assertRaises(RuntimeError):
+                runner("prompt")
+        self.assertNotIn("--dangerously-skip-permissions", commands["claude_sub"])
+        self.assertIn("plan", commands["claude_sub"])
+        self.assertNotIn("workspace-write", commands["codex_sub"])
+        self.assertIn("read-only", commands["codex_sub"])
+        self.assertEqual(commands["custom"], ["mytool", "--yolo"])  # no read-only launcher: unchanged
+
     def test_auto_select_uses_ranked_ready_providers_and_known_models(self) -> None:
         def provider(name: str, ready: bool = True, credential: bool = True) -> ProviderReadiness:
             return ProviderReadiness(name, "cli", ready, credential)
@@ -332,6 +361,32 @@ class BrainstormHardeningTests(unittest.TestCase):
         self.assertNotIn("retryable", result)
         self.assertEqual(result["rfc_markdown"], custom_revised.rstrip() + "\n")
         self.assertEqual(result["blueprint"]["title"], "DeskPilot")
+
+    def test_unclosed_guide_before_or_after_rfc_does_not_swallow_rfc_or_leak_json(self) -> None:
+        from vibebaton.brainstorm import _extract_guide_block, _split_live_response
+
+        sample_rfc = (
+            "# Feature RFC\n\n## Goals\n\nShip feature.\n\n## Constraints\n\nNone.\n\n## Non-Goals\n\nNone.\n\n"
+            "## Architecture & Deliverables\n\nModule.\n\n## Verification & Acceptance Criteria\n\n"
+            "1. Pass.\n\n```bash\npytest\n```\n"
+        )
+        unclosed_before = f"Here is the draft.\n```guide\n{{\"question\": \"half\n````rfc\n{sample_rfc}````\n"
+        cleaned_before, guide_before = _extract_guide_block(unclosed_before)
+        self.assertIsNone(guide_before)
+        self.assertNotIn("```guide", cleaned_before)
+        reply_b, rfc_b = _split_live_response(cleaned_before)
+        self.assertEqual(reply_b, "Here is the draft.")
+        self.assertIn("## Goals", rfc_b)
+        self.assertIn("```bash", rfc_b)
+
+        unclosed_after = f"Draft ready.\n````rfc\n{sample_rfc}````\n```guide\n{{\"question\": \"truncated"
+        cleaned_after, guide_after = _extract_guide_block(unclosed_after)
+        self.assertIsNone(guide_after)
+        self.assertNotIn("truncated", cleaned_after)
+        reply_a, rfc_a = _split_live_response(cleaned_after)
+        self.assertEqual(reply_a, "Draft ready.")
+        self.assertIn("## Goals", rfc_a)
+        self.assertIn("```bash", rfc_a)
 
 
 if __name__ == "__main__":

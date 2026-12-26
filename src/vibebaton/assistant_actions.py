@@ -93,9 +93,13 @@ class ActionDef:
     fingerprint: Callable[[dict[str, object], ActionContext], object]
     execute: Execute
     lock_mode: LockMode
+    # True when the route that does the same thing over HTTP is limited to the local desktop.
+    local_desktop_only: bool = False
+    description: str = ""
 
 
 ACTIONS: dict[str, ActionDef] = {}
+LOCAL_DESKTOP_ONLY_MESSAGE = "This action is restricted to the local desktop Studio."
 
 
 def _card_aware(execute: Execute) -> Execute:
@@ -392,8 +396,16 @@ def _execute_card(registry: CardRegistry, card: Card, definition: ActionDef, ctx
     return (409, {"code": "CARD_FAILED", "reason": reason}), replace(card, status="failed", reason=reason)
 
 
+def _refused_for_remote(card: Card, local_desktop: bool) -> CardResponse | None:
+    """A remote caller may not run, replace or cancel a desktop-only card; it stays as it is for the desktop."""
+    if local_desktop or not ACTIONS[card.action].local_desktop_only:
+        return None
+    return 403, {"error": LOCAL_DESKTOP_ONLY_MESSAGE, "code": "LOCAL_DESKTOP_ONLY"}
+
+
 def confirm_card(
     server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card_id: str,
+    *, local_desktop: bool,
 ) -> CardResponse:
     """Confirm once and hold the card lock until the result can be replayed."""
     sessions.reclaim_idle()
@@ -404,6 +416,9 @@ def confirm_card(
         card = registry.get(card_id)
         if card is None:
             return _card_not_found()
+        refused = _refused_for_remote(card, local_desktop)
+        if refused is not None:
+            return refused  # before anything else, replays included
         response, outcome = _confirm_locked(server, registry, sessions, card)
     entry.record(outcome)
     if outcome is not None and outcome.status in ("executed", "failed", "stale"):
@@ -455,6 +470,7 @@ def _confirm_locked(
 
 def refresh_card(
     server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card_id: str,
+    *, local_desktop: bool,
 ) -> CardResponse:
     """Create a replacement against the current state of the same workspace."""
     sessions.reclaim_idle()
@@ -465,6 +481,9 @@ def refresh_card(
         card = registry.get(card_id)
         if card is None:
             return _card_not_found()
+        refused = _refused_for_remote(card, local_desktop)
+        if refused is not None:
+            return refused
         with server.config_lock:
             if Path(display_workspace_path(server.repo_path)) != Path(card.workspace_path):
                 response, outcome = _stale_card(registry, card, "workspace_changed")
@@ -482,8 +501,14 @@ def refresh_card(
     return response
 
 
-def dismiss_card(registry: CardRegistry, sessions: SessionRegistry, card_id: str) -> CardResponse:
+def dismiss_card(
+    registry: CardRegistry, sessions: SessionRegistry, card_id: str, *, local_desktop: bool,
+) -> CardResponse:
     sessions.reclaim_idle()
+    pending = registry.get(card_id)
+    refused = None if pending is None else _refused_for_remote(pending, local_desktop)
+    if refused is not None:
+        return refused
     card = registry.dismiss(card_id)
     if card is None:
         return _card_not_found()

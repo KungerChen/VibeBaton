@@ -1,0 +1,9 @@
+.zone-picker__positioner { z-index: 50; }
+/* The look of Studio's own popovers. The element around it does the positioning. */
+.ui-popover.zone-picker__popup { position: static; outline: 0; }
+/* "No match" takes the place of the rows. */
+.zone-picker__popup :is(.model-picker__list, .model-picker__empty) { grid-area: 2 / 1; }
+.zone-picker__popup .model-picker__list { max-height: min(20rem, calc(var(--available-height) - 3.75rem)); }
+/* Above its button it keeps its height, so the search box stays put while the rows get fewer. */
+.zone-picker__popup[data-side='top'] .model-picker__list { height: 20rem; }
+.zone-picker .zone-picker__option[data-highlighted] { background: var(--accent); color: var(--accent-foreground); }

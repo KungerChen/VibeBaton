@@ -1,5 +1,6 @@
+import './TransferModals.css';
 import { Check } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { ApiError, type BatonApiClient } from '../../api/client';
 import { isRedactionReport } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
@@ -10,6 +11,7 @@ import { Input, Label } from '../ui/input';
 import { Modal } from '../ui/Modal';
 import { Switch } from '../ui/switch';
 import { caseFileName, checklistRows, serializeCase } from './exportCase';
+import { useExportCopy } from './useExportCopy';
 
 export interface ExportCaseModalProps {
   open: boolean;
@@ -22,26 +24,6 @@ export interface ExportCaseModalProps {
   onToast?(msg: string): void;
 }
 
-function copyWithSelection(text: string, container: HTMLElement): boolean {
-  const previousFocus = document.activeElement;
-  const field = document.createElement('textarea');
-  field.className = 'transfer-export-recipe-clipboard';
-  field.value = text;
-  field.readOnly = true;
-  container.append(field);
-
-  try {
-    field.focus({ preventScroll: true });
-    field.select();
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
-  }
-}
-
 export function ExportCaseModal({ open, ...props }: ExportCaseModalProps) {
   return open ? <ExportCaseDialog key={props.runId ?? undefined} {...props} /> : null;
 }
@@ -52,9 +34,6 @@ function ExportCaseDialog({
   const { locale, messages } = useI18n();
   const copy = messages.transfer.exportCaseModal;
   const id = useId();
-  const contentRef = useRef<HTMLDivElement>(null);
-  const copyTimerRef = useRef<number | undefined>(undefined);
-  const [copied, setCopied] = useState(false);
   const [title, setTitle] = useState(defaultTitle);
   const [includeReviews, setIncludeReviews] = useState(true);
   const [anonymize, setAnonymize] = useState(anonymizeRunIdByDefault);
@@ -64,6 +43,7 @@ function ExportCaseDialog({
     [client, runId, title, includeReviews, anonymize],
   );
   type Request = NonNullable<typeof request>;
+  const { contentRef, copiedKind, write } = useExportCopy(request);
   const [result, setResult] = useState<
     { request: Request; status: 'ready'; bundle: BatonCaseBundle }
     | { request: Request; status: 'blocked'; report: CaseRedactionReport }
@@ -117,33 +97,10 @@ function ExportCaseDialog({
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  useEffect(() => () => {
-    if (copyTimerRef.current !== undefined) globalThis.clearTimeout(copyTimerRef.current);
-  }, []);
-
   async function copyJson() {
     if (!cleanBundle) return;
-    const text = serializeCase(cleanBundle);
-    let ok = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch {
-      // Fall back to selection copy inside the modal.
-    }
-    if (!ok && contentRef.current) {
-      ok = copyWithSelection(text, contentRef.current);
-    }
-    if (!ok) {
-      onToast?.(`${copy.copyJson} ✕`);
-      return;
-    }
-    setCopied(true);
-    if (copyTimerRef.current !== undefined) globalThis.clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = globalThis.setTimeout(() => setCopied(false), 2000);
-    onToast?.(`${copy.copyJson} ✓`);
+    const result = await write('json', () => serializeCase(cleanBundle));
+    if (result) onToast?.(`${copy.copyJson} ${result.copied ? '✓' : '✕'}`);
   }
 
   function preview() {
@@ -221,7 +178,7 @@ function ExportCaseDialog({
             disabled={!cleanBundle}
             onClick={() => void copyJson()}
           >
-            {copied ? (
+            {copiedKind === 'json' ? (
               <>
                 <Check size={14} aria-hidden="true" />
                 <span>{copy.copied}</span>

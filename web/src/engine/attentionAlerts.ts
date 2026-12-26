@@ -1,3 +1,4 @@
+import type { NotificationSettings } from '../api/client';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from '../i18n/messages';
 import { DEFAULT_SOUND_VOLUME } from '../liquid-theme/liquidAudio';
 import type { AttentionCategory, LiveRunSnapshot, RunAttentionState } from '../types/graph';
@@ -34,10 +35,12 @@ const CHIME_FREQUENCIES: Record<AttentionCategory, readonly [number, number]> = 
 };
 
 export function deriveAttentionAlert(snapshot: LiveRunSnapshot | null): RunAttentionState | null {
+  const run = snapshot?.run;
+  if (run && run.archived_at != null) return null;
+
   const attention = snapshot?.telemetry?.attention;
   if (attention) return attention;
 
-  const run = snapshot?.run;
   if (!run || typeof run.status !== 'string') return null;
   const legacy = LEGACY_RUN_ATTENTION.get(run.status);
   if (!legacy) return null;
@@ -124,8 +127,10 @@ export function shouldAnnounceAttentionEpisode(
   return hydrated && fingerprint !== null && !announced.has(fingerprint);
 }
 
+/** The engine writes alert titles in English, so other locales use their own title for the category. */
 function resolveTitle(alert: RunAttentionState, locale: Locale): string {
-  return alert.title.trim() || MESSAGES[locale].attention[ATTENTION_TITLE_KEYS[alert.category]];
+  const localized = MESSAGES[locale].attention[ATTENTION_TITLE_KEYS[alert.category]];
+  return locale === 'en' ? alert.title.trim() || localized : localized;
 }
 
 export function formatAttentionDocumentTitle(
@@ -160,13 +165,62 @@ export function writeBrowserNotificationsEnabled(enabled: boolean): void {
   }
 }
 
+export const QUIET_HOURS_SILENCED = new Set<string>(['ready_for_final_gate', 'long_cooldown']);
+
+/** Mirrors src/vibebaton/notifier.py:is_quiet_hours (half-open [start, end), invalid tz => false). */
+export function isQuietHours(
+  settings?: Partial<NotificationSettings> | null,
+  now: Date = new Date(),
+): boolean {
+  try {
+    if (!settings || settings.quiet_hours_enabled !== true) return false;
+    const start = settings.quiet_hours_start ?? '';
+    const end = settings.quiet_hours_end ?? '';
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || start === end) return false;
+    const tz = settings.quiet_hours_timezone ?? '';
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      ...(tz ? { timeZone: tz } : {}),
+    });
+    const parts = fmt.formatToParts(now);
+    const hh = parts.find((p) => p.type === 'hour')?.value ?? '';
+    const mm = parts.find((p) => p.type === 'minute')?.value ?? '';
+    const minute = `${hh === '24' ? '00' : hh}:${mm}`;
+    return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+  } catch {
+    return false;
+  }
+}
+
+const EVENT_SWITCHES = {
+  waiting_human: 'on_waiting_human', ready_for_final_gate: 'on_ready_for_final_gate', failed: 'on_failed', paused: 'on_paused',
+} as const;
+
+/** The events chosen in Settings > Notifications apply to every way of notifying, this browser included. */
+function isTurnedOff(category: AttentionCategory, settings?: Partial<NotificationSettings> | null): boolean {
+  return category in EVENT_SWITCHES && settings?.[EVENT_SWITCHES[category as keyof typeof EVENT_SWITCHES]] === false;
+}
+
+export function isSilencedByQuietHours(
+  category: string,
+  settings?: Partial<NotificationSettings> | null,
+  now: Date = new Date(),
+): boolean {
+  return QUIET_HOURS_SILENCED.has(category) && isQuietHours(settings, now);
+}
+
 export function dispatchBrowserNotification(
   alert: RunAttentionState,
   locale: Locale,
   permission: NotificationPermission | 'unsupported',
   NotificationCtor?: typeof Notification,
+  settings?: Partial<NotificationSettings> | null,
+  now?: Date,
 ): boolean {
   if (permission !== 'granted' || !readBrowserNotificationsEnabled()) return false;
+  if (isSilencedByQuietHours(alert.category, settings, now) || isTurnedOff(alert.category, settings)) return false;
   try {
     const Ctor = NotificationCtor ?? globalThis.Notification;
     if (!Ctor) return false;
@@ -196,8 +250,11 @@ export function playAttentionChime(
   enabled: boolean,
   volume: number,
   audioCtor?: typeof AudioContext,
+  settings?: Partial<NotificationSettings> | null,
+  now?: Date,
 ): boolean {
   if (!enabled || volume <= 0) return false;
+  if (isSilencedByQuietHours(category, settings, now)) return false;
 
   let context: AudioContext | undefined;
   try {

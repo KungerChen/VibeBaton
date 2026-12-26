@@ -29,6 +29,8 @@ export interface GlossaryEntry {
   related: string[];
 }
 
+export type GlossaryIndexEntry = Pick<GlossaryEntry, 'id' | 'term' | 'aliases' | 'matchCase' | 'autoMatch' | 'category'>;
+
 export const GLOSSARY_TEXT_FIELDS = [
   'oneLiner_en',
   'oneLiner_zh',

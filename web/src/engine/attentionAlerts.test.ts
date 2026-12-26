@@ -15,10 +15,13 @@ import {
   writeBrowserNotificationsEnabled,
   formatAttentionDocumentTitle,
   playAttentionChime,
+  isQuietHours,
+  isSilencedByQuietHours,
   readDismissedFingerprints,
   recordDismissedFingerprint,
   shouldAnnounceAttentionEpisode,
 } from './attentionAlerts';
+import quietHoursCases from '../../../tests/fixtures/quiet_hours_cases.json';
 
 const runningSnapshot: LiveRunSnapshot = {
   run: { id: 'run-1', status: 'RUNNING' },
@@ -66,7 +69,7 @@ describe('deriveAttentionAlert', () => {
     expect(deriveAttentionAlert(snapshot)).toEqual({
       category: 'waiting_human',
       severity: 'warning',
-      title: 'Human decision required',
+      title: 'Approval needed',
       message: 'Review the merge blocker.',
       action_hint: 'Review and resolve the blocker in Studio.',
       milestone_id: null,
@@ -102,6 +105,24 @@ describe('deriveAttentionAlert', () => {
     expect(deriveAttentionAlert({ ...runningSnapshot, run: null })).toBeNull();
     expect(deriveAttentionAlert(null)).toBeNull();
   });
+
+  test.each([
+    'WAITING_HUMAN',
+    'PAUSED',
+    'FAILED',
+    'READY_FOR_FINAL_GATE',
+  ])('returns null for archived %s runs with or without telemetry attention', (status) => {
+    expect(deriveAttentionAlert({
+      ...runningSnapshot,
+      telemetry: { ...telemetry, attention: null },
+      run: { status, archived_at: 1797050123, summary: 'Archived run summary.' },
+    })).toBeNull();
+    expect(deriveAttentionAlert({
+      ...runningSnapshot,
+      telemetry: { ...telemetry, attention: alert },
+      run: { status, archived_at: 1797050123 },
+    })).toBeNull();
+  });
 });
 
 describe('buildAlertFingerprint', () => {
@@ -131,7 +152,9 @@ describe('formatAttentionDocumentTitle', () => {
   test('alternates the full alert and the warning prefix', () => {
     expect(formatAttentionDocumentTitle(base, alert, 'en', true)).toBe('[! Resolve the merge blocker] · VibeBaton Studio');
     expect(formatAttentionDocumentTitle(base, alert, 'en', false)).toBe('[!] · VibeBaton Studio');
-    expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
+    expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待审批] · VibeBaton Studio');
+    // The engine's English title never leaks into the Chinese tab title.
+    expect(formatAttentionDocumentTitle(base, alert, 'zh', true)).toBe('[⚠ 提醒 等待审批] · VibeBaton Studio');
   });
 
   test.each([true, false])('restores the base title with no alert on tick %s', (tickOdd) => {
@@ -161,7 +184,14 @@ describe('dispatchBrowserNotification', () => {
     const { calls, NotificationCtor } = recordNotifications();
 
     expect(dispatchBrowserNotification({ ...alert, title: '', message: '' }, 'zh', 'granted', NotificationCtor)).toBe(true);
-    expect(calls).toEqual([{ title: '等待人工裁决', options: { body: '运行正在等待人工裁决。' } }]);
+    expect(calls).toEqual([{ title: '等待审批', options: { body: '运行正在等待人工裁决。' } }]);
+  });
+
+  test('an event turned off in Settings is not shown in the browser either', () => {
+    const { calls, NotificationCtor } = recordNotifications();
+    expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor, { on_waiting_human: false })).toBe(false);
+    expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor, { on_failed: false })).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 
   test('skips the constructor when this device turned browser notifications off, and resumes when turned on', () => {
@@ -357,5 +387,46 @@ describe('dismissed alert persistence', () => {
 
     store.set(DISMISSED_FINGERPRINTS_STORAGE_KEY, '{broken-json');
     expect(readDismissedFingerprints(storage)).toEqual(new Set());
+  });
+});
+
+describe('quiet hours parity with Python', () => {
+  test.each(quietHoursCases)('$name', (c) => {
+    const settings = {
+      quiet_hours_enabled: c.enabled,
+      quiet_hours_start: c.start,
+      quiet_hours_end: c.end,
+      quiet_hours_timezone: c.timezone,
+    };
+    expect(isSilencedByQuietHours(c.category, settings, new Date(c.now_utc))).toBe(c.expect_silenced);
+  });
+
+  test('invalid timezone fails open and never silences alerts', () => {
+    const settings = {
+      quiet_hours_enabled: true,
+      quiet_hours_start: '00:00',
+      quiet_hours_end: '23:59',
+      quiet_hours_timezone: 'Not/A_Real_Zone',
+    };
+    expect(isQuietHours(settings, new Date('2026-01-15T12:00:00Z'))).toBe(false);
+  });
+
+  test('dispatchBrowserNotification and playAttentionChime respect quiet hours for non-urgent alerts only', () => {
+    const settings = {
+      quiet_hours_enabled: true,
+      quiet_hours_start: '22:00',
+      quiet_hours_end: '08:00',
+      quiet_hours_timezone: 'Asia/Shanghai',
+    };
+    const now = new Date('2026-01-15T15:00:00Z');
+    const Notif = vi.fn();
+    expect(dispatchBrowserNotification(
+      { ...alert, category: 'ready_for_final_gate' }, 'en', 'granted', Notif as unknown as typeof Notification, settings, now,
+    )).toBe(false);
+    expect(dispatchBrowserNotification(
+      { ...alert, category: 'waiting_human' }, 'en', 'granted', Notif as unknown as typeof Notification, settings, now,
+    )).toBe(true);
+    expect(Notif).toHaveBeenCalledTimes(1);
+    expect(playAttentionChime('long_cooldown', true, 0.5, undefined, settings, now)).toBe(false);
   });
 });

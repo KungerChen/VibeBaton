@@ -21,6 +21,7 @@ class GuidedSessionEdgeTests(unittest.TestCase):
         """A complete session used as the baseline for edge-case documents."""
         return {
             "schema_version": 1,
+            "revision": 0,
             "active_stage": "build",
             "workspace_path": str(self.repo),
             "brainstorm": {

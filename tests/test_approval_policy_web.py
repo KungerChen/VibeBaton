@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy, stub_executor, stub_reviewer
 from tests.test_guided_api import _git
 from tests.test_web_server import WebServerTestCase, _fake_provider_probe
@@ -123,12 +124,17 @@ class ApprovalPolicyLaunchTests(_ApprovalPolicyWebCase):
                         self.assert_snapshot(run_id, gates, preset, source)
                         (selection,) = events_of_kind(self.store, run_id, "guided_launch_selection")
                         expected_selection: dict[str, object] = {
+                            "subscription_only": False,
                             "lineup": lineup, "preset": "starter_2tier",
                             "approval_policy": {"gates": list(gates), "preset": preset},
                         }
                         if mode == "panel":
                             expected_selection["panel"] = panel
-                        self.assertEqual(selection["payload"], expected_selection)
+                        # A lineup launch without a repair confirmation saves the server's fixed-effort baseline.
+                        payload = dict(selection["payload"])
+                        self.assertIs(payload.pop("allow_repair_effort_step_up"), False)
+                        self.assertIs(payload.pop("repair_snapshot")["allow_repair_effort_step_up"], False)
+                        self.assertEqual(payload, expected_selection)
                         self.store.update_run_status(run_id, RunStatus.COMPLETED)
 
     def test_invalid_policy_leaves_no_run_branch_or_dispatch(self) -> None:
@@ -178,7 +184,7 @@ class ApprovalPolicyConfigTests(_ApprovalPolicyWebCase):
     def test_roles_reads_and_writes_the_normalized_policy(self) -> None:
         status, _, initial = self.get(_CONFIG_ROLES)
         self.assertEqual(status, 200, initial)
-        self.assertEqual(initial["policies"], {"approval_policy": {"gates": list(_SMART_GUARD), "preset": "smart_guard"}})
+        self.assertEqual(initial["policies"]["approval_policy"], {"gates": list(_SMART_GUARD), "preset": "smart_guard"})
 
         # A formatted legacy array on disk must be replaced as a whole.
         original = self.config_path.read_text(encoding="utf-8").replace(
@@ -196,12 +202,12 @@ class ApprovalPolicyConfigTests(_ApprovalPolicyWebCase):
                 expected_policy = {"approval_policy": {"gates": list(gates), "preset": preset}}
                 status, _, body = self.send_json(_CONFIG_ROLES, {"policies": {"approval_policy": raw}})
                 self.assertEqual(status, 200, body)
-                self.assertEqual(body["policies"], expected_policy)
+                self.assertEqual(body["policies"]["approval_policy"], expected_policy["approval_policy"])
                 contents = self.config_path.read_bytes()
                 self.assertEqual(tomllib.loads(contents.decode("utf-8")), expected)
                 expected_line = f'"require_human_approval_at" = {json.dumps(gates)} # keep this comment\r\n'
                 self.assertIn(expected_line.encode("utf-8"), contents)
-                self.assertEqual(self.get(_CONFIG_ROLES)[2]["policies"], expected_policy)
+                self.assertEqual(self.get(_CONFIG_ROLES)[2]["policies"]["approval_policy"], expected_policy["approval_policy"])
 
     def test_roles_rejects_invalid_policy_without_writing_config(self) -> None:
         original = self.config_path.read_bytes()
@@ -227,6 +233,8 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         plan = PlanDAG("v1.0", "M", [MilestoneSpec(
             "M1", "Verify the output", gate_commands=[integration_gate or command], tasks=tasks,
         )])
+        # This scripted policy runner supplies original amendment verdicts and deferral rounds.
+        fx.legacy_sample(self.store, run_id)
         path = self.repo / ".baton" / "test-plan.json"
         path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         self.store.update_run_status(run_id, RunStatus.PENDING, plan_path=str(path))

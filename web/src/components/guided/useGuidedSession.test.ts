@@ -1,8 +1,8 @@
 import { act, createElement, StrictMode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { GuidedSession, GuidedSessionPatch } from '../../api/client';
-import { createLaunchRequestId, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import { ApiError, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
+import { deferred, mount, unmountAll } from '../../testSupport/reactDom';
+import { createLaunchRequestId, PendingLaunchConflict, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 
 function initialSession(): GuidedSession {
   return {
@@ -13,42 +13,27 @@ function initialSession(): GuidedSession {
   };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
-
 describe('useGuidedSession', () => {
-  let root: Root | undefined;
   let state: GuidedSessionState;
 
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'stable-launch-id') });
   });
 
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  async function mount(api: GuidedSessionApi, strict = false, preserveDraft?: Parameters<typeof useGuidedSession>[2]) {
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
+  async function mountSession(api: GuidedSessionApi, strict = false, preserveDraft?: Parameters<typeof useGuidedSession>[2]) {
     function Probe({ client }: { client: GuidedSessionApi }) { state = useGuidedSession(client, 400, preserveDraft); return null; }
-    await act(async () => {
-      const element = createElement(Probe, { client: api });
-      root!.render(strict ? createElement(StrictMode, null, element) : element);
-    });
+    const element = createElement(Probe, { client: api });
+    const { render } = await mount(strict ? createElement(StrictMode, null, element) : element);
     return {
       async rerender(client: GuidedSessionApi) {
-        await act(async () => { root!.render(createElement(Probe, { client })); });
+        await render(createElement(Probe, { client }));
       },
     };
   }
@@ -57,7 +42,7 @@ describe('useGuidedSession', () => {
     const loaded = initialSession();
     const saved = { ...loaded, active_stage: 'blueprint' as const, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# edited' } };
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockResolvedValue(saved), resetGuidedSession: vi.fn() };
-    await mount(api);
+    await mountSession(api);
     expect(state.loading).toBe(false);
     expect(state.session).toEqual(loaded);
     act(() => {
@@ -79,7 +64,7 @@ describe('useGuidedSession', () => {
     const firstSaved = { ...loaded, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# first' } };
     const secondSaved = { ...firstSaved, brainstorm: { ...firstSaved.brainstorm, selected_l0_model: 'codex:test' } };
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(secondSaved), resetGuidedSession: vi.fn() };
-    await mount(api);
+    await mountSession(api);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# first' } }));
     await act(async () => { vi.advanceTimersByTime(400); });
     expect(state.saving).toBe(true);
@@ -100,7 +85,7 @@ describe('useGuidedSession', () => {
       saveGuidedSession: vi.fn().mockResolvedValue(loaded),
       resetGuidedSession: vi.fn(),
     };
-    await mount(api);
+    await mountSession(api);
     const draft = { brainstorm: { latest_rfc_draft: '# Source draft' } };
     const stage = { active_stage: 'blueprint' } as const;
     await act(async () => { state.save(draft); await state.flush(); });
@@ -119,7 +104,7 @@ describe('useGuidedSession', () => {
     const target = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace: beta }),
       saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
     const preserveDraft = vi.fn();
-    const hook = await mount(source, false, preserveDraft);
+    const hook = await mountSession(source, false, preserveDraft);
     const draft = { guided_entry: 'paste', guided_pasted_rfc: '# Unsaved RFC' };
     act(() => state.save({ active_run_id: 'run-alpha', brainstorm: draft }));
     await act(async () => { vi.advanceTimersByTime(400); });
@@ -133,12 +118,56 @@ describe('useGuidedSession', () => {
     expect(state.session).toEqual(loaded);
   });
 
+  test.each(['explicit', 'automatic', 'retry'])('separates a failed reply from a later model choice (%s)', async mode => {
+    const workspace = { path: '/repo', generation: 7 };
+    const loaded = initialSession();
+    const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(loaded);
+    if (mode !== 'retry') save.mockRejectedValueOnce(new Error('offline'));
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const preserve = vi.fn();
+    const hook = await mountSession(api, false, preserve);
+    const reply = { brainstorm: { guided_turn_snapshot: '{}', selected_l0_model: 'codex:old' } };
+    const edits = { selected_l0_model: mode === 'automatic' ? null : 'codex:last', guided_input: 'New notes' };
+    await act(async () => { state.save(reply); await expect(state.flush()).rejects.toThrow('offline'); });
+    await act(async () => {
+      state.save({ brainstorm: { selected_l0_model: 'codex:first' } });
+      state.save({ brainstorm: { guided_input: edits.guided_input } });
+      state.save({ brainstorm: { selected_l0_model: edits.selected_l0_model } });
+      if (mode === 'retry') await state.flush();
+      else await expect(state.flush()).rejects.toThrow('offline');
+    });
+    await hook.rerender({ ...api });
+    if (mode === 'retry') {
+      expect(save.mock.calls).toEqual([[reply, workspace], [reply, workspace], [{ brainstorm: edits }, workspace]]);
+      expect(preserve).not.toHaveBeenCalled();
+    } else expect(preserve).toHaveBeenCalledExactlyOnceWith(workspace, edits);
+  });
+
+  test.each(['reply', 'snapshot'])('preserves only manual RFC edits around an automatic %s', async source => {
+    const workspace = { path: '/repo', generation: 7 };
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...initialSession(), workspace }),
+      saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
+    const preserve = vi.fn();
+    const hook = await mountSession(api, false, preserve);
+    const generated = { brainstorm: { guided_pasted_rfc: '# Generated', ...(source === 'reply'
+      ? { guided_turn_snapshot: '{}', selected_l0_model: 'codex:old' } : { latest_rfc_draft: '# Generated' }) } };
+    const manual = { brainstorm: { guided_pasted_rfc: '', selected_l0_model: null } };
+    for (const writes of [[generated], [manual, generated], [generated, manual]]) {
+      act(() => { for (const patch of writes) state.save(patch); });
+      await hook.rerender({ ...api });
+      if (writes.length === 1) expect.soft(preserve).not.toHaveBeenCalled();
+      else expect.soft(preserve).toHaveBeenCalledExactlyOnceWith(workspace, manual.brainstorm);
+      preserve.mockClear();
+    }
+    expect(api.saveGuidedSession).not.toHaveBeenCalled();
+  });
+
   test('preserves map clear followed by additions as two ordered writes', async () => {
     const loaded = initialSession();
     const cleared = { ...loaded, workflow: { ...loaded.workflow, lineup: { roles: {}, model_overrides: {} } } };
     const replaced = { ...cleared, workflow: { ...cleared.workflow, lineup: { roles: { planner: 'new-provider' }, model_overrides: {} } } };
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockResolvedValueOnce(cleared).mockResolvedValueOnce(replaced), resetGuidedSession: vi.fn() };
-    await mount(api);
+    await mountSession(api);
     act(() => {
       state.save({ workflow: { lineup: { roles: {} } } });
       state.save({ workflow: { lineup: { roles: { planner: 'new-provider' } } } });
@@ -155,7 +184,7 @@ describe('useGuidedSession', () => {
     const loaded = initialSession();
     const saved = { ...loaded, workflow: { ...loaded.workflow, lineup: { roles: { planner: 'new' }, model_overrides: {} } } };
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockResolvedValue(saved), resetGuidedSession: vi.fn() };
-    await mount(api);
+    await mountSession(api);
     act(() => {
       state.save({ workflow: { lineup: { roles: { old: null } } } });
       state.save({ workflow: { lineup: { roles: { planner: 'new' } } } });
@@ -172,7 +201,7 @@ describe('useGuidedSession', () => {
       .mockRejectedValueOnce(failure)
       .mockImplementation(async (patch) => ({ ...loaded, workflow: { ...loaded.workflow, launch_request_id: patch.workflow!.launch_request_id! } }));
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: save, resetGuidedSession: vi.fn() };
-    await mount(api);
+    await mountSession(api);
     await act(async () => { await expect(state.ensureLaunchRequestId()).rejects.toBe(failure); });
     expect(state.error).toBe(failure);
     expect(state.session?.workflow.launch_request_id).toBe('stable-launch-id');
@@ -192,7 +221,7 @@ describe('useGuidedSession', () => {
     const write = deferred<GuidedSession>();
     const resetResult = initialSession();
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockReturnValue(write.promise), resetGuidedSession: vi.fn().mockResolvedValue(resetResult) };
-    await mount(api);
+    await mountSession(api);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# old' } }));
     await act(async () => { vi.advanceTimersByTime(400); });
     act(() => state.save({ active_stage: 'blueprint' }));
@@ -210,7 +239,7 @@ describe('useGuidedSession', () => {
     const edited = { ...loaded, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# draft' } };
     const failure = new Error('reset failed');
     const api = { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession: vi.fn().mockResolvedValue(edited), resetGuidedSession: vi.fn().mockRejectedValue(failure) };
-    await mount(api);
+    await mountSession(api);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# draft' } }));
     await act(async () => { await expect(state.reset()).rejects.toBe(failure); });
     expect(state.session?.brainstorm.latest_rfc_draft).toBe('# draft');
@@ -230,7 +259,7 @@ describe('useGuidedSession', () => {
       saveGuidedSession: vi.fn().mockReturnValueOnce(write.promise).mockResolvedValueOnce(firstSaved).mockResolvedValueOnce(finalSaved),
       resetGuidedSession: vi.fn().mockRejectedValue(resetFailure),
     };
-    await mount(api);
+    await mountSession(api);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# draft' } }));
     await act(async () => { vi.advanceTimersByTime(400); });
     act(() => state.save({ active_stage: 'blueprint' }));
@@ -253,7 +282,7 @@ describe('useGuidedSession', () => {
     const oldApi = { getGuidedSession: vi.fn().mockResolvedValue(old), saveGuidedSession: vi.fn().mockReturnValue(oldWrite.promise), resetGuidedSession: vi.fn() };
     const nextSaved = { ...next, brainstorm: { ...next.brainstorm, latest_rfc_draft: '# next' } };
     const nextApi = { getGuidedSession: vi.fn().mockResolvedValue(next), saveGuidedSession: vi.fn().mockResolvedValue(nextSaved), resetGuidedSession: vi.fn() };
-    const hook = await mount(oldApi);
+    const hook = await mountSession(oldApi);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# old' } }));
     await act(async () => { vi.advanceTimersByTime(400); });
     await hook.rerender(nextApi);
@@ -272,7 +301,7 @@ describe('useGuidedSession', () => {
     const oldLoad = deferred<GuidedSession>();
     const currentLoad = deferred<GuidedSession>();
     const api = { getGuidedSession: vi.fn().mockReturnValueOnce(oldLoad.promise).mockReturnValueOnce(currentLoad.promise), saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
-    await mount(api, true);
+    await mountSession(api, true);
     const current = { ...initialSession(), workspace_path: '/current' };
     await act(async () => { currentLoad.resolve(current); });
     await act(async () => { oldLoad.resolve({ ...initialSession(), workspace_path: '/stale' }); });
@@ -282,5 +311,106 @@ describe('useGuidedSession', () => {
   test('creates a UUID-shaped ID from secure random bytes when randomUUID is unavailable', () => {
     vi.stubGlobal('crypto', { getRandomValues: (bytes: Uint8Array) => bytes.fill(0) });
     expect(createLaunchRequestId()).toBe('00000000-0000-4000-8000-000000000000');
+  });
+
+  test('sends expected_revision on every PUT, advances it on ack, and supports syncRevision', async () => {
+    const workspace = { path: '/repo', generation: 3 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const rev3 = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, guided_pasted_rfc: '# v1' } };
+    const rev6 = { ...rev3, revision: 6, active_stage: 'blueprint' as const };
+    const save = vi.fn().mockResolvedValueOnce(rev3).mockResolvedValueOnce(rev6);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({ brainstorm: { guided_pasted_rfc: '# v1' } });
+      await state.flush();
+    });
+    expect(save).toHaveBeenLastCalledWith({ brainstorm: { guided_pasted_rfc: '# v1' } }, workspace, 2);
+
+    act(() => state.syncRevision?.(5));
+    await act(async () => {
+      state.save({ active_stage: 'blueprint' });
+      await state.flush();
+    });
+    expect(save).toHaveBeenLastCalledWith({ active_stage: 'blueprint' }, workspace, 5);
+  });
+
+  test('enters conflict mode on 409 SESSION_CONFLICT without overwriting server or dropping local draft', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 4 };
+    const conflict = new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' });
+    const save = vi.fn().mockRejectedValueOnce(conflict);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({ brainstorm: { guided_pasted_rfc: '# Local unsent draft' } });
+      await expect(state.flush()).rejects.toBe(conflict);
+    });
+    expect(state.sessionConflict).toBe(true);
+    expect(state.canSave).toBe(false);
+    expect(state.error).toBeNull();
+    // Local draft stays visible for the user to copy and is never resent to the server.
+    expect(state.session?.brainstorm.guided_pasted_rfc).toBe('# Local unsent draft');
+    await act(async () => { await state.flush(); });
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  test('maps 409 SESSION_CONFLICT during atomic launch freeze to PendingLaunchConflict without retrying', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const conflict = new ApiError(409, 'Another window prepared a launch', { code: 'SESSION_CONFLICT' });
+    const save = vi.fn().mockRejectedValueOnce(conflict);
+    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    await mountSession(api);
+
+    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
+    await act(async () => {
+      state.save({
+        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
+      });
+      await expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict);
+    });
+    expect(state.sessionConflict).toBe(true);
+    expect(state.canSave).toBe(false);
+    expect(state.needsLaunchCheck).toBe(false);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  test('rechecks uncertain atomic launch freeze via GET using revision without auto-launching', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const loaded = { ...initialSession(), revision: 2 };
+    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
+    const committed = {
+      ...loaded, revision: 3,
+      brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+      workflow: { ...loaded.workflow, launch_request_id: 'key-a', guided_pending_launch: pending },
+    };
+    const api = {
+      getGuidedSession: vi.fn()
+        .mockResolvedValueOnce({ ...loaded, workspace })
+        .mockResolvedValueOnce({ ...committed, workspace }),
+      saveGuidedSession: vi.fn().mockRejectedValueOnce(new Error('network timeout')),
+      resetGuidedSession: vi.fn(),
+    };
+    await mountSession(api);
+
+    await act(async () => {
+      state.save({
+        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
+      });
+      await expect(state.flush()).rejects.toThrow('network timeout');
+    });
+    // Recheck read back our committed freeze at revision 3, without resending PUT or auto-launching.
+    expect(api.saveGuidedSession).toHaveBeenCalledTimes(1);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(state.needsLaunchCheck).toBe(false);
+    expect(state.sessionConflict).toBe(false);
+    expect(state.session?.revision).toBe(3);
+    expect(state.session?.workflow.guided_pending_launch).toBe(pending);
   });
 });

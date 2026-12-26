@@ -1,10 +1,10 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
 import type { LiveRunSnapshot } from '../../types/graph';
+import { collectElements, mount, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({
@@ -17,84 +17,6 @@ vi.mock('./GuidedSetupStep', async (load) => {
     GuidedSetupStep: () => createElement('div', { 'data-testid': 'setup-step' }),
   };
 });
-
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.push(node);
-    node.parentNode = this;
-    return node;
-  }
-  removeChild(node: TestNode) {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1);
-    node.parentNode = null;
-    return node;
-  }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
-    node.parentNode = this;
-    return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string {
-    return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
-  }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) {
-      this.appendChild(this.ownerDocument.createTextNode(value));
-    }
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) {
-    super(1, tag.toUpperCase(), document);
-    this.tagName = this.nodeName;
-  }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) =>
-      child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
-    );
-  }
-  focus() { this.ownerDocument.activeElement = this; }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) {
-    const node = new TestNode(3, '#text', this);
-    node.nodeValue = value;
-    return node;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
 
 function findNode(
   node: TestNode,
@@ -185,12 +107,10 @@ function stubClient(session: GuidedSession) {
 }
 
 describe('GuidedWorkbench hash route integration', () => {
-  let root: Root | undefined;
   let container: TestElement;
 
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
@@ -198,34 +118,6 @@ describe('GuidedWorkbench hash route integration', () => {
     props: Partial<GuidedWorkbenchProps> & { client: BatonApiClient },
     options: { forbidLocation?: boolean } = {},
   ) {
-    const document = new TestDocument();
-    const storage = new Map<string, string>();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', document);
-
-    const windowStub: Record<string, unknown> = {
-      document,
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      matchMedia: () => ({ matches: true }),
-      localStorage: {
-        getItem: (k: string) => storage.get(k) ?? null,
-        setItem: (k: string, v: string) => { storage.set(k, v); },
-        removeItem: (k: string) => { storage.delete(k); },
-      },
-    };
-    if (options.forbidLocation) {
-      Object.defineProperty(windowStub, 'location', {
-        configurable: true,
-        get() {
-          throw new Error('GuidedWorkbench must not read window.location directly');
-        },
-      });
-    }
-    vi.stubGlobal('window', windowStub);
-
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-
     const renderProps: GuidedWorkbenchProps = {
       locale: 'en',
       apiMode: 'local',
@@ -234,14 +126,23 @@ describe('GuidedWorkbench hash route integration', () => {
       ...props,
     };
 
-    await act(async () => {
-      root!.render(createElement(GuidedWorkbench, renderProps));
+    const mounted = await mount(createElement(GuidedWorkbench, renderProps), {
+      setup: ({ win }) => {
+        Object.assign(win, { matchMedia: () => ({ matches: true }) });
+        if (options.forbidLocation) {
+          Object.defineProperty(win, 'location', {
+            configurable: true,
+            get() {
+              throw new Error('GuidedWorkbench must not read window.location directly');
+            },
+          });
+        }
+      },
     });
+    container = mounted.container;
     return {
       rerender: async (next: Partial<GuidedWorkbenchProps> = {}) => {
-        await act(async () => {
-          root!.render(createElement(GuidedWorkbench, { ...renderProps, ...next }));
-        });
+        await mounted.render(createElement(GuidedWorkbench, { ...renderProps, ...next }));
       },
     };
   }
@@ -277,10 +178,12 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(onSelectRun).toHaveBeenCalledExactlyOnceWith('run-a');
   });
 
-  test('replaces Blueprint on Back while a run stays active and follows the current run on Forward', async () => {
+  test('the Blueprint address shows the read-only blueprint of the active run, and a run address leaves it', async () => {
     const current: Route = { view: 'run', runId: 'run-cur-111111', stage: 'build' };
     const older: Route = { view: 'run', runId: 'run-old-222222', stage: 'signoff' };
     const { client } = stubClient(buildSession(current.runId));
+    const getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: { text: '# What was agreed', truncated: false, bytes: 17 } }));
+    client.getRunRfc = getRunRfc;
     const onRouteChange = vi.fn();
     const onSelectRun = vi.fn();
     const onFollowRun = vi.fn();
@@ -296,8 +199,21 @@ describe('GuidedWorkbench hash route integration', () => {
     await rerender({ route: current });
     onRouteChange.mockClear();
 
+    const lookBack = () => findNode(
+      container, (node) => node instanceof TestElement && node.attributes['data-look-back'] === 'brainstorm',
+    );
     await rerender({ route: { view: 'blueprint' } });
-    expect(onRouteChange.mock.calls).toEqual([[current, { replace: true }]]);
+    expect(onRouteChange).not.toHaveBeenCalled();
+    expect(lookBack()?.textContent).toContain(MESSAGES.en.guided.workbench.lookBack.building);
+    expect(getRunRfc).toHaveBeenCalledWith(current.runId);
+    expect(container.textContent).toContain('What was agreed');
+    // The run's own stage stays mounted underneath, with whatever was typed there.
+    await vi.waitFor(() => {
+      expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+    });
+    await rerender({ route: current });
+    expect(lookBack()).toBeUndefined();
+    expect(onRouteChange).not.toHaveBeenCalled();
 
     await rerender({ route: older, liveSnapshot: snap(older.runId, 'COMPLETED') });
     expect(onSelectRun).toHaveBeenCalledWith(older.runId);
@@ -360,6 +276,48 @@ describe('GuidedWorkbench hash route integration', () => {
       (node) => node instanceof TestElement && node.attributes['data-viewing-run'] === 'run-old-222222',
     );
     assert(viewing, 'Expected element with data-viewing-run="run-old-222222"');
+  });
+
+  test('the rail opens reached stages only, and looking back at a finished build leaves the sign-off where it was', async () => {
+    const { client } = stubClient(buildSession('run-cur-111111'));
+    client.getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: null }));
+    const signoff: Route = { view: 'run', runId: 'run-cur-111111', stage: 'signoff' };
+    const build: Route = { ...signoff, stage: 'build' };
+    const onRouteChange = vi.fn();
+    const { rerender } = await mountWorkbench({
+      client, liveSnapshot: snap('run-cur-111111', 'RUNNING'), route: build, onRouteChange, onSelectRun: vi.fn(),
+    });
+    const stage = (index: number) => {
+      const button = collectElements(container, (el) => el.className === 'guided-workbench__step-button')[index];
+      assert(button);
+      return button;
+    };
+    const press = (button: TestElement) => act(async () => { button.dispatchEvent(new Event('click', { bubbles: true })); });
+    const lookingAt = () => collectElements(container, (el) => el.attributes['data-look-back'] !== undefined)[0]?.attributes['data-look-back'];
+    expect([0, 1, 2].map((index) => stage(index).hasAttribute('disabled'))).toEqual([false, false, true]);
+
+    // Back in the browser returns from the blueprint, so it is its own history entry.
+    await press(stage(0));
+    expect(lookingAt()).toBe('brainstorm');
+    expect(onRouteChange).toHaveBeenLastCalledWith({ view: 'blueprint' }, { replace: false });
+    await rerender({ route: { view: 'blueprint' } });
+    await press(stage(1));
+    expect(lookingAt()).toBeUndefined();
+    expect(onRouteChange).toHaveBeenLastCalledWith(build, { replace: false });
+
+    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect([0, 1, 2].map((index) => stage(index).hasAttribute('disabled'))).toEqual([false, false, false]);
+    await press(stage(1));
+    expect(lookingAt()).toBe('live');
+    await rerender({ route: build, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect(lookingAt()).toBe('live');
+    // The dock leads back too: the run is already at Sign-Off, so saving that stage again would change nothing.
+    const enter = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.dock.enterSignOff)[0];
+    await press(enter);
+    expect(lookingAt()).toBeUndefined();
+    expect(onRouteChange).toHaveBeenLastCalledWith(signoff, expect.anything());
+    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect(lookingAt()).toBeUndefined();
   });
 
   test('normalizes mismatched stage when route says signoff while run is RUNNING', async () => {

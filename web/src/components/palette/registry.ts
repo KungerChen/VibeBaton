@@ -1,15 +1,15 @@
-import { searchGlossary } from '../../data/glossary';
+import { GLOSSARY_INDEX, searchGlossary, searchGlossaryBilingual, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { decisionLocatorToRoute } from '../../lib/decisionLocator';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
-import type { MotionPreference } from '../../lib/motion';
-import type { Theme } from '../../theme';
 import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
 import { stepFromRun } from '../guided/GuidedWorkbench';
+import { pickSetting, type SettingsEntry } from '../settings/settingsEntry';
 
 export const PALETTE_LIST_CAP = 8;
-export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'switches', 'runs', 'terms'] as const;
+export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms'] as const;
 export type PaletteGroup = (typeof PALETTE_GROUP_ORDER)[number];
 
 type PaletteText = Readonly<Record<Locale, string>>;
@@ -31,20 +31,17 @@ export const PALETTE_LOCATION_IDS: Record<CommandId, string | null> = {
   'settings.notifications': 'settings.notifications',
   'settings.providers': 'settings.providers',
   'settings.assistant': 'settings.assistant',
-  'settings.project': 'settings.project',
+  'settings.appearance': 'settings.appearance',
+  'settings.personalization': 'settings.personalization',
   'settings.data': 'settings.data',
+  'settings.remote': 'settings.remote',
+  'settings.workflow': 'settings.workflow',
   'dock.timeline': null,
   'dock.terminal': null,
   'dock.gates': null,
   'dock.relay': null,
   'nav.glossary': 'overlay.glossary',
   'nav.briefing': 'overlay.briefing',
-  'switch.termLens': null,
-  'switch.theme': null,
-  'switch.language': null,
-  'switch.sound': null,
-  'switch.motion': null,
-  'switch.typewriter': null,
   'switch.assistant': null,
 };
 
@@ -54,15 +51,9 @@ export interface PaletteInboxItem {
   run_id: string;
   kind: AttentionCategory;
   target: Pick<RunRoute, 'stage'>;
-}
-
-interface PalettePreferences {
-  termLens: boolean;
-  theme: Theme;
-  locale: Locale;
-  sound: boolean;
-  motion: MotionPreference;
-  typewriter: boolean;
+  decision_id?: string;
+  policy_version?: number;
+  workspaceKey?: string;
 }
 
 export interface PaletteContext {
@@ -73,23 +64,18 @@ export interface PaletteContext {
   recentRuns?: readonly PaletteRunItem[];
   inboxItems?: readonly PaletteInboxItem[];
   dockMounted: boolean;
-  prefs: PalettePreferences;
+  /** Single settings, once their index has loaded. */
+  settings?: readonly SettingsEntry[];
 }
 
 export interface PaletteHandlers {
   navigate(route: Extract<Route, { view: 'blueprint' | 'run' | 'lab' }>): void;
   backToWorkbench(): void;
-  openSettings(section: SettingsSection): void;
+  openSettings(section: SettingsSection, query?: Readonly<Record<string, string>>): void;
   openDockTab(tab: DockTab): void;
   openGlossary(termId?: string): void;
   openBriefing(): void;
   toggleAssistant?(): void;
-  setTermLens(on: boolean): void;
-  setTheme(theme: Theme): void;
-  setLocale(locale: Locale): void;
-  setSound(on: boolean): void;
-  setMotion(motion: MotionPreference): void;
-  setTypewriter(on: boolean): void;
 }
 
 export interface PaletteCommand {
@@ -109,7 +95,6 @@ interface PaletteCommandDef {
   group: 'navigation' | 'switches';
   keywords: readonly string[];
   available(context: PaletteContext, handlers: PaletteHandlers): boolean;
-  value?(prefs: PalettePreferences): PaletteText;
   shortcut?: string | (() => string);
   run(context: PaletteContext, handlers: PaletteHandlers): void;
 }
@@ -148,10 +133,6 @@ function dockCommand(tab: DockTab, keywords: readonly string[]): PaletteCommandD
   };
 }
 
-function settingsValue(key: 'on' | 'off' | Theme | MotionPreference): PaletteText {
-  return { en: MESSAGES.en.settings[key], zh: MESSAGES.zh.settings[key] };
-}
-
 export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
   {
     id: 'nav.blueprint',
@@ -176,12 +157,15 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     available: ({ inLab }) => inLab,
     run: (_, { backToWorkbench }) => backToWorkbench(),
   },
-  settingsCommand('preferences', ['personal', 'device', '设备']),
+  settingsCommand('preferences', ['general', 'language', '偏好', '语言']),
   settingsCommand('notifications', ['alerts', '提醒']),
-  settingsCommand('providers', ['tools', 'models', '模型']),
+  settingsCommand('providers', ['tools', 'keys', 'models', '供应商', '密钥', '模型']),
   settingsCommand('assistant', ['assistant', 'persona', '助手', '人设']),
-  settingsCommand('project', ['configuration', 'defaults', '默认配置']),
-  settingsCommand('data', ['cases', 'storage', '存储']),
+  settingsCommand('appearance', ['theme', 'font', '主题', '字体']),
+  settingsCommand('personalization', ['memory', 'instructions', '记忆', '指令']),
+  settingsCommand('data', ['cases', 'version', 'experiments', '案例', '版本', '实验']),
+  settingsCommand('remote', ['mobile', 'pairing', 'LAN', '配对', '局域网']),
+  settingsCommand('workflow', ['lineup', 'pricing', 'approvals', 'limits', '阵容', '角色', '审批', '单价']),
   dockCommand('timeline', ['events', 'history', '事件']),
   dockCommand('terminal', ['console', 'output', '输出']),
   dockCommand('gates', ['checks', 'receipts', '回执']),
@@ -201,58 +185,6 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     run: (_, { openBriefing }) => openBriefing(),
   },
   {
-    id: 'switch.termLens',
-    group: 'switches',
-    keywords: ['terms', 'glossary', '术语标记'],
-    available: alwaysAvailable,
-    shortcut: 'Alt+T',
-    value: ({ termLens }) => settingsValue(termLens ? 'on' : 'off'),
-    run: ({ prefs }, { setTermLens }) => setTermLens(!prefs.termLens),
-  },
-  {
-    id: 'switch.theme',
-    group: 'switches',
-    keywords: ['light', 'dark', '浅色', '深色'],
-    available: alwaysAvailable,
-    value: ({ theme }) => settingsValue(theme),
-    run: ({ prefs }, { setTheme }) => setTheme(prefs.theme === 'dark' ? 'light' : 'dark'),
-  },
-  {
-    id: 'switch.language',
-    group: 'switches',
-    keywords: ['english', 'chinese', '中文', '英文'],
-    available: alwaysAvailable,
-    value: ({ locale }) => {
-      const name = locale === 'en' ? 'English' : '中文';
-      return { en: name, zh: name };
-    },
-    run: ({ prefs }, { setLocale }) => setLocale(prefs.locale === 'en' ? 'zh' : 'en'),
-  },
-  {
-    id: 'switch.sound',
-    group: 'switches',
-    keywords: ['audio', '音效'],
-    available: alwaysAvailable,
-    value: ({ sound }) => settingsValue(sound ? 'on' : 'off'),
-    run: ({ prefs }, { setSound }) => setSound(!prefs.sound),
-  },
-  {
-    id: 'switch.motion',
-    group: 'switches',
-    keywords: ['animation', 'reduced', '动画'],
-    available: alwaysAvailable,
-    value: ({ motion }) => settingsValue(motion),
-    run: ({ prefs }, { setMotion }) => setMotion(prefs.motion === 'system' ? 'reduced' : 'system'),
-  },
-  {
-    id: 'switch.typewriter',
-    group: 'switches',
-    keywords: ['typing', '打字效果'],
-    available: alwaysAvailable,
-    value: ({ typewriter }) => settingsValue(typewriter ? 'on' : 'off'),
-    run: ({ prefs }, { setTypewriter }) => setTypewriter(!prefs.typewriter),
-  },
-  {
     id: 'switch.assistant',
     group: 'switches',
     keywords: ['chat', 'help', 'offline guide', '聊天', '离线向导'],
@@ -268,10 +200,19 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     group: def.group,
     keywords: def.keywords,
     label: { en: COMMAND_LABELS.en[def.id], zh: COMMAND_LABELS.zh[def.id] },
-    value: def.value?.(context.prefs),
     shortcut: typeof def.shortcut === 'function' ? def.shortcut() : def.shortcut,
     run: () => def.run(context, handlers),
   }));
+  for (const entry of context.settings ?? []) {
+    commands.push({
+      id: `setting.${entry.id}`,
+      group: 'settings',
+      label: entry.label,
+      value: entry.where,
+      keywords: [],
+      run: () => { pickSetting(entry); handlers.openSettings(entry.section, entry.query); },
+    });
+  }
   if (!context.serverConnected) return commands;
 
   for (const item of context.inboxItems ?? []) {
@@ -286,7 +227,16 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
       mono: true,
       value,
       keywords: ['inbox', 'waiting', '待处理', item.kind, value.en, value.zh],
-      run: () => handlers.navigate({ view: 'run', runId: item.run_id, stage: item.target.stage }),
+      run: () => handlers.navigate(
+        item.decision_id && item.workspaceKey
+          ? decisionLocatorToRoute({
+            workspaceKey: item.workspaceKey,
+            runId: item.run_id,
+            decisionId: item.decision_id,
+            policyVersion: item.policy_version,
+          })
+          : { view: 'run', runId: item.run_id, stage: item.target.stage },
+      ),
     });
   }
 
@@ -311,25 +261,28 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
   return commands;
 }
 
-export function buildTermCommands(query: string, openTerm: (termId: string) => void, locale: Locale = 'en'): PaletteCommand[] {
+export function buildTermCommands(
+  query: string,
+  openTerm: (termId: string) => void,
+  locale: Locale = 'en',
+  loadedEntries?: readonly GlossaryEntry[] | null,
+): PaletteCommand[] {
   if (!query.trim()) return [];
-
-  const secondary: Locale = locale === 'en' ? 'zh' : 'en';
-  const entries = searchGlossary(query, locale);
-  const seen = new Set(entries.map((entry) => entry.id));
-  for (const entry of searchGlossary(query, secondary)) {
-    if (!seen.has(entry.id)) {
-      entries.push(entry);
-      seen.add(entry.id);
-    }
+  if (loadedEntries) {
+    return searchGlossaryBilingual(loadedEntries, query, locale).slice(0, PALETTE_LIST_CAP).map((entry) => ({
+      id: `term.${entry.id}`,
+      group: 'terms',
+      label: { en: entry.term, zh: entry.term },
+      description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
+      keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
+      run: () => openTerm(entry.id),
+    }));
   }
-  return entries.slice(0, PALETTE_LIST_CAP).map((entry) => ({
+  return searchGlossary(GLOSSARY_INDEX, query).slice(0, PALETTE_LIST_CAP).map((entry) => ({
     id: `term.${entry.id}`,
     group: 'terms',
     label: { en: entry.term, zh: entry.term },
-    description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
-    // Include localized explanations in keywords so matchPaletteCommands retains every entry returned by searchGlossary.
-    keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
+    keywords: [entry.id, ...(entry.aliases ?? [])],
     run: () => openTerm(entry.id),
   }));
 }

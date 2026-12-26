@@ -1,6 +1,11 @@
-import { describe, expect, test } from 'vitest';
+// 原生 close 补偿浏览器绕过 cancel 的关闭，拒绝时原框重新置顶。
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { hasActiveOverlay } from '../../lib/overlay';
+import { stubTestDom } from '../../testSupport/reactDom';
+import { describe, expect, test, vi } from 'vitest';
 import labHostSource from '../lab/LabHost.tsx?raw';
-import { canOpenModalDialog } from './Modal';
+import { Modal, canOpenModalDialog } from './Modal';
 
 type FakeDialog = Pick<HTMLDialogElement, 'open'> & Partial<Pick<HTMLDialogElement, 'closest'>>;
 
@@ -31,4 +36,41 @@ describe('LabHost overlay gating', () => {
     expect(labHostSource).toMatch(/<ExportRecipeModal\b[\s\S]*?open=\{active\s*&&/);
     expect(labHostSource).toMatch(/\{active\s*&&[\s\S]*?<GuidedTourOverlay\b/);
   });
+});
+
+test.each([false, true])('原生 close 与栈同步，允许关闭为 %s', async (allow) => {
+  const { root, container } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  const close = vi.fn(() => allow);
+  try {
+    await act(async () => root.render(createElement(Modal, { open: true, title: 'Test', children: null, onClose: close })));
+    const dialog = container.querySelectorAll('dialog')[0];
+    expect(dialog.open).toBe(true);
+    dialog.close();
+    dialog.dispatchEvent(new Event('close'));
+    expect(close).toHaveBeenCalledOnce();
+    expect(hasActiveOverlay()).toBe(!allow);
+    expect(dialog.open).toBe(!allow);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('keeps the open attribute in sync without native showModal', async () => {
+  const { root, container } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  const render = (open: boolean) => act(async () => root.render(
+    createElement(Modal, { open, title: 'Test', children: null, onClose: vi.fn() })));
+  try {
+    await render(false);
+    const dialog = container.querySelectorAll('dialog')[0];
+    Object.defineProperty(dialog, 'showModal', { value: undefined });
+    await render(true);
+    expect(dialog.getAttribute('open')).toBe('');
+    await render(false);
+    expect(dialog.getAttribute('open')).toBeNull();
+    expect(hasActiveOverlay()).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

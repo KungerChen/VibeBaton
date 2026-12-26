@@ -9,11 +9,19 @@ import { flowToGraph, graphToFlow } from './flowAdapter';
 import { formatDurationSec } from './liveClock';
 import {
   buildLiveRunGraph,
-  deriveLiveRoleStates,
   LIVE_GRAPH_ID,
+  mapRunStatusToCanvasRunState,
   mapRunStatusToExecutionState,
   projectLiveRunCanvas,
 } from './liveRunGraph';
+import {
+  EXPECTED_V1_EXECUTORS,
+  EXPECTED_V1_PHASES,
+  EXPECTED_V1_PHASES_AT_42,
+  LEGACY_REPAIR_EVENTS,
+  V1_REPAIR_EVENTS,
+  type RepairFixtureEvent,
+} from './repairEvents.fixture';
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@xyflow/react')>(),
@@ -38,11 +46,48 @@ describe('mapRunStatusToExecutionState', () => {
   test('maps backend statuses onto canvas execution states', () => {
     expect(mapRunStatusToExecutionState('PASSED')).toBe('passed');
     expect(mapRunStatusToExecutionState('READY_FOR_FINAL_GATE')).toBe('active');
+    expect(mapRunStatusToExecutionState('GATE_CHECKING')).toBe('active');
     expect(mapRunStatusToExecutionState('WAITING_HUMAN')).toBe('active');
     expect(mapRunStatusToExecutionState('PAUSED')).toBe('retrying');
     expect(mapRunStatusToExecutionState('ESCALATED')).toBe('escalated');
     expect(mapRunStatusToExecutionState('FAILED')).toBe('failed');
     expect(mapRunStatusToExecutionState('PENDING')).toBe('idle');
+  });
+});
+
+describe('canvas run state', () => {
+  test.each([
+    ['running', ['PLANNING', 'RUNNING', 'IN_PROGRESS', 'REVIEWING', 'GATE_CHECKING', ' running ']],
+    ['paused', ['PAUSED', 'WAITING_HUMAN']],
+    ['failed', ['FAILED', 'REJECTED', 'CANCELLED']],
+    ['complete', ['READY_FOR_FINAL_GATE', 'COMPLETED', 'PASSED', 'APPROVED']],
+    ['complete', ['PENDING', 'SUPERSEDED', 'SOMETHING_NEW', '', null, undefined, 7]],
+  ])('%s comes from %j', (state, statuses) => {
+    for (const status of statuses) expect(mapRunStatusToCanvasRunState(status), String(status)).toBe(state);
+  });
+
+  const failedTask = (status: string, events: LiveRunSnapshot['events'] = []) => buildLiveRunGraph({
+    run: { id: 'r1', status },
+    milestones: [{ id: 'M1', status: 'RUNNING' }],
+    tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', status: 'FAILED' }],
+    events, quotas: [],
+  }, 'en');
+  const intoT2 = 'live-edge-live-planner-to-live-task-T2';
+
+  test('a failed run names the edges into its failed nodes; any other run names none', () => {
+    const view = failedTask('FAILED');
+    expect(view.runState).toBe('failed');
+    expect(view.failedEdgeIds).toEqual(new Set([intoT2]));
+    for (const status of ['RUNNING', 'PAUSED', 'COMPLETED', '']) expect(failedTask(status).failedEdgeIds.size).toBe(0);
+  });
+
+  test('a failed task shown as escalated still has a failed edge', () => {
+    const view = failedTask('FAILED', [
+      { id: 1, kind: 'run_created', payload_json: JSON.stringify({ repair_contract: 1 }) },
+      { id: 2, kind: 'task_failed', task_id: 'T2' },
+    ]);
+    expect(view.nodeStates['live-task-T2']).toBe('escalated');
+    expect(view.failedEdgeIds.has(intoT2)).toBe(true);
   });
 });
 
@@ -107,7 +152,7 @@ describe('buildLiveRunGraph', () => {
   test('localizes planner and gate titles in Chinese', () => {
     const view = buildLiveRunGraph(sampleSnapshot, 'zh');
     expect(view.graph.nodes.find((n) => n.id === 'live-planner')?.label).toBe('01_PLAN · 战术规划');
-    expect(view.graph.nodes.find((n) => n.id === 'live-final-gate')?.label).toBe('L0 终审合入');
+    expect(view.graph.nodes.find((n) => n.id === 'live-final-gate')?.label).toBe('L0 验收并合并');
   });
 
   test('leaves the non-panel graph deep-equal to the previous output', () => {
@@ -155,6 +200,8 @@ describe('buildLiveRunGraph', () => {
       nodeStates: { 'live-planner': 'passed', 'live-final-gate': 'passed' },
       activeEdgeIds: new Set(),
       traversedEdgeIds: new Set(['live-edge-live-planner-to-live-final-gate']),
+      runState: 'complete',
+      failedEdgeIds: new Set(),
     });
   });
 
@@ -344,7 +391,7 @@ describe('buildLiveRunGraph', () => {
     expect(nodes.find(({ id }) => id === taskId)).toMatchObject({ position, selected: true });
     expect(first.nodeTimings.get(taskId)?.duration_sec).toBe(8);
     expect(next.nodeTimings.get(taskId)).toEqual({ duration_sec: 13, started_at: 112, is_timing_active: true });
-    expect(next.nodeTimings.get('live-ms-M1')?.duration_sec).toBe(25);
+    expect(next.nodeTimings.has('live-ms-M1')).toBe(false);
 
     const noop = () => {};
     const canvas = renderToStaticMarkup(createElement(CanvasWorkspace, {
@@ -367,6 +414,55 @@ describe('buildLiveRunGraph', () => {
     expect(sharedTask?.position).toEqual(position);
     expect(sharedTask?.config).toEqual({ provider: 'dsh_opencode', model: 'deepseek-chat' });
     expect(shared.nodes.find(({ id }) => id === 'live-ms-M1')?.config).toBeUndefined();
+  });
+
+  test('a milestone review shows as not started until every task has passed', () => {
+    const review = (...statuses: string[]) => {
+      const view = buildLiveRunGraph({
+        run: { id: 'run-review', status: 'RUNNING' },
+        milestones: [{ id: 'M1', status: 'RUNNING' }],
+        tasks: statuses.map((status, index) => ({ id: `T${index + 1}`, milestone_id: 'M1', status })),
+        events: [], quotas: [],
+        telemetry: {
+          elapsed_sec: 20, server_now: 120, models: [], task_timings: {},
+          stages: [{
+            id: 'M1', kind: 'milestone', title: 'M1', status: 'RUNNING', wall_sec: 20, task_sum_sec: 8,
+            passed_tasks: 1, total_tasks: 2, started_at: 100, is_active: true,
+          }],
+        },
+      }, 'en', 125);
+      const passedEdge = 'live-edge-live-task-T1-to-live-ms-M1';
+      return {
+        state: view.nodeStates['live-ms-M1'],
+        seconds: view.graph.nodes.find(({ id }) => id === 'live-ms-M1')?.config?.duration_sec,
+        walked: view.traversedEdgeIds.has(passedEdge),
+        flowing: view.activeEdgeIds.has(passedEdge),
+      };
+    };
+    for (const status of ['RUNNING', 'GATE_CHECKING', 'WAITING_HUMAN', 'PENDING']) {
+      expect(review('PASSED', status), status).toEqual({ state: 'idle', seconds: undefined, walked: true, flowing: false });
+    }
+    expect(review('PASSED', 'PASSED')).toEqual({ state: 'active', seconds: 25, walked: true, flowing: true });
+  });
+
+  test.each([
+    // run, milestone, tasks -> review card, final gate card
+    ['a failed task keeps its review and the final gate not started', 'FAILED', 'FAILED', ['PASSED', 'FAILED'], 'idle', 'idle'],
+    ['a rejected review fails on its own card only', 'FAILED', 'FAILED', ['PASSED', 'PASSED'], 'failed', 'idle'],
+    ['a milestone that stopped without a failed task still shows where', 'FAILED', 'FAILED', ['PASSED', 'PENDING'], 'failed', 'idle'],
+    ['a run that stopped with nothing else failed shows it on the final gate', 'FAILED', 'RUNNING', ['PASSED', 'RUNNING'], 'idle', 'failed'],
+    ['a decision during the build', 'WAITING_HUMAN', 'RUNNING', ['PASSED', 'WAITING_HUMAN'], 'idle', 'idle'],
+    ['a pause during the build', 'PAUSED', 'RUNNING', ['PASSED', 'RUNNING'], 'idle', 'idle'],
+    ['a decision after the last review', 'WAITING_HUMAN', 'PASSED', ['PASSED', 'PASSED'], 'passed', 'active'],
+    ['a rejected final gate', 'REJECTED', 'PASSED', ['PASSED', 'PASSED'], 'passed', 'failed'],
+  ])('%s', (_name, run, milestone, tasks, review, gate) => {
+    const { nodeStates } = buildLiveRunGraph({
+      run: { id: 'run-turns', status: run },
+      milestones: [{ id: 'M1', status: milestone }],
+      tasks: tasks.map((status, index) => ({ id: `T${index + 1}`, milestone_id: 'M1', status })),
+      events: [], quotas: [],
+    }, 'en');
+    expect([nodeStates['live-ms-M1'], nodeStates['live-final-gate']]).toEqual([review, gate]);
   });
 
   test.each(['GATE_CHECKING', 'COOLDOWN'])('keeps the %s task timing pill at its recorded duration', (status) => {
@@ -489,33 +585,9 @@ describe('buildLiveRunGraph', () => {
       is_timing_active: true,
     });
     expect(configs['live-task-T3']?.duration_sec).toBeUndefined();
-    expect(configs['live-ms-M1']).toEqual({ duration_sec: 45, started_at: 120, is_timing_active: true });
+    expect(configs['live-ms-M1']).toBeUndefined();
     expect(configs['live-ms-M2']).toEqual({ duration_sec: 15, started_at: null, is_timing_active: false });
     expect(configs['live-final-gate']?.duration_sec).toBeUndefined();
-  });
-});
-
-describe('deriveLiveRoleStates', () => {
-  test('mirrors active live roles onto static preset nodes and stays idle for completed runs', () => {
-    const running: LiveRunSnapshot = {
-      run: { id: 'run-active', status: 'RUNNING' },
-      milestones: [{ id: 'M1', title: 'M1', status: 'IN_PROGRESS' }],
-      tasks: [{ id: 'T1', milestone_id: 'M1', title: 'T1', status: 'RUNNING', current_role: 'bulk_worker' }],
-      events: [],
-      quotas: [],
-    };
-    const activeStates = deriveLiveRoleStates(flagship_4tier, running);
-    const l1 = flagship_4tier.nodes.find((n) => n.role === 'tactical_planner');
-    const l3 = flagship_4tier.nodes.find((n) => n.role === 'bulk_worker');
-    expect(l1 && activeStates[l1.id]).toBe('passed');
-    expect(l3 && activeStates[l3.id]).toBe('active');
-
-    const completed: LiveRunSnapshot = {
-      ...running,
-      run: { id: 'run-done', status: 'COMPLETED' },
-    };
-    const idleStates = deriveLiveRoleStates(flagship_4tier, completed);
-    expect(Object.values(idleStates).every((s) => s === 'idle')).toBe(true);
   });
 });
 
@@ -590,7 +662,7 @@ describe('live canvas dependency columns', () => {
   test('a milestone without dependencies keeps the single-column layout', () => {
     expect(pos('live-task-M2-T1').x).toBe(pos('live-task-M2-T2').x);
     expect(pos('live-task-M2-T2').y - pos('live-task-M2-T1').y).toBeGreaterThanOrEqual(200);
-    expect(pos('live-ms-M2').x - pos('live-task-M2-T1').x).toBe(300);
+    expect(pos('live-ms-M2').x - pos('live-task-M2-T1').x).toBe(340);
     expect(linked('live-ms-M1', 'live-task-M2-T1')).toBe(true);
     expect(linked('live-ms-M1', 'live-task-M2-T2')).toBe(true);
   });
@@ -652,4 +724,307 @@ describe('live task executor and reviewer', () => {
     expect(config).toMatchObject({ provider: 'codex_sub', model: 'gpt-6.2-sol@max', review_state: 'rejected' });
     expect(config?.concurrency).toBeUndefined();
   });
+
+  test('sets config.domain only when task has a legal domain and ends review-in-progress on task_scene_review_unresolved', () => {
+    const withoutDomain = buildLiveRunGraph({
+      run: { id: 'r1', status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'M1', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Build', status: 'RUNNING', assignee_role: 'critical_executor' }],
+      events: [
+        { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking micro_orchestrator (codex_sub/gpt-6.2-astra@xhigh)' },
+        { kind: 'task_scene_review_unresolved', task_id: 'M1-T1', message: 'Scene review left open (rejects_exhausted); the milestone review decides' },
+      ],
+      quotas: [],
+    }, 'en');
+    const noDomainCfg = taskConfig(withoutDomain)!;
+    expect('domain' in noDomainCfg).toBe(false);
+    expect(noDomainCfg.review_state).toBe('rejected');
+
+    const withDomain = buildLiveRunGraph({
+      run: { id: 'r2', status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'M1', status: 'RUNNING' }],
+      tasks: [{
+        id: 'M1-T1',
+        milestone_id: 'M1',
+        title: 'UI',
+        status: 'PENDING',
+        assignee_role: 'bulk_worker',
+        spec_json: JSON.stringify({ id: 'M1-T1', domain: 'frontend' }),
+      }],
+      events: [],
+      quotas: [],
+    }, 'en');
+    expect(taskConfig(withDomain)?.domain).toBe('frontend');
+  });
 });
+
+describe('live milestone remediation rounds', () => {
+  const baseEvents = [
+    { id: 1, kind: 'plan_registered', message: 'Plan registered' },
+    { id: 2, kind: 'role_invoked', milestone_id: 'M1', message: 'Invoking milestone_reviewer (claude_sub/opus@max)' },
+    { id: 3, kind: 'role_completed', milestone_id: 'M1', message: 'Completed milestone_reviewer (claude_sub/opus@max) in 12.0s (ok)' },
+    { id: 4, kind: 'milestone_rejected', milestone_id: 'M1', message: 'Needs fix in engine routing' },
+    {
+      id: 5,
+      kind: 'milestone_fix_round',
+      milestone_id: 'M1',
+      message: 'Started milestone remediation round 1',
+      payload_json: JSON.stringify({ round: 1 }),
+    },
+    {
+      id: 6,
+      kind: 'role_invoked',
+      milestone_id: 'M1',
+      task_id: null,
+      message: 'Invoking critical_executor (codex_sub/gpt-6.2-sol@high+fast)',
+    },
+  ];
+
+  test('marks a running milestone in remediation as retrying with the fix executor and round number', () => {
+    const snapshot: LiveRunSnapshot = {
+      run: { id: 'run-fix', status: 'RUNNING' },
+      milestones: [{ id: 'M1', title: 'Engine Routing and Fallback Guardrails', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Route tasks', status: 'PASSED', current_role: 'bulk_worker' }],
+      events: baseEvents,
+      quotas: [],
+    };
+
+    const viewZh = buildLiveRunGraph(snapshot, 'zh');
+    const msNodeZh = viewZh.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(viewZh.nodeStates['live-ms-M1']).toBe('retrying');
+    expect(msNodeZh?.role).toBe('critical_executor');
+    expect(msNodeZh?.config).toMatchObject({
+      provider: 'codex_sub',
+      model: 'gpt-6.2-sol@high+fast',
+      fix_round: 1,
+    });
+    expect(msNodeZh?.label).toContain('（第 1 轮修复）');
+
+    const viewEn = buildLiveRunGraph(snapshot, 'en');
+    const msNodeEn = viewEn.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(viewEn.nodeStates['live-ms-M1']).toBe('retrying');
+    expect(msNodeEn?.label).toContain('(Fix #1)');
+
+    const noop = () => {};
+    const flow = graphToFlow(viewEn.graph, viewEn.nodeStates);
+    const canvas = renderToStaticMarkup(createElement(CanvasWorkspace, {
+      ...flow,
+      onNodesChange: noop,
+      onEdgesChange: noop,
+      onConnect: noop,
+      onSelectionChange: noop,
+      activeEdgeIds: viewEn.activeEdgeIds,
+      traversedEdgeIds: viewEn.traversedEdgeIds,
+    }));
+    expect(canvas).toContain('baton-node--retrying');
+    expect(canvas).toContain('RETRY');
+    expect(canvas).toContain('L2 Critical Executor');
+    expect(canvas).toContain('OpenAI Codex / gpt-6.2-sol@high+fast');
+    expect(canvas).toContain('(Fix #1)');
+  });
+
+  test('returns the milestone node to active milestone_reviewer when re-review starts or voided', () => {
+    const rereviewing: LiveRunSnapshot = {
+      run: { id: 'run-fix', status: 'RUNNING' },
+      milestones: [{ id: 'M1', title: 'Engine Routing', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Route tasks', status: 'PASSED', current_role: 'bulk_worker' }],
+      events: [
+        ...baseEvents,
+        { id: 7, kind: 'role_completed', milestone_id: 'M1', message: 'Completed critical_executor (codex_sub/gpt-6.2-sol@high+fast) in 45.0s (ok)' },
+        { id: 8, kind: 'milestone_fix_applied', milestone_id: 'M1', message: 'Applied remediation round 1 onto milestone/fix-m1', payload_json: JSON.stringify({ round: 1 }) },
+        { id: 9, kind: 'role_invoked', milestone_id: 'M1', message: 'Invoking milestone_reviewer (claude_sub/opus@max)' },
+      ],
+      quotas: [],
+    };
+
+    const view = buildLiveRunGraph(rereviewing, 'zh');
+    const msNode = view.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(view.nodeStates['live-ms-M1']).toBe('active');
+    expect(msNode?.role).toBe('milestone_reviewer');
+    expect(msNode?.config).toEqual({ provider: 'claude_sub', model: 'opus@max' });
+    expect(msNode?.label).toBe('M1 · Engine Routing');
+
+    const voided: LiveRunSnapshot = {
+      ...rereviewing,
+      events: [
+        ...baseEvents,
+        {
+          id: 7,
+          kind: 'milestone_fix_round_voided',
+          milestone_id: 'M1',
+          message: 'Voided milestone fix round 1 after authentication expired',
+          payload_json: JSON.stringify({ round: 1 }),
+        },
+      ],
+    };
+    const voidedView = buildLiveRunGraph(voided, 'zh');
+    expect(voidedView.nodeStates['live-ms-M1']).toBe('active');
+    expect(voidedView.graph.nodes.find((node) => node.id === 'live-ms-M1')?.role).toBe('milestone_reviewer');
+  });
+});
+
+describe('live canvas repair purposes', () => {
+  const fixtureEvent = (
+    id: number, kind: string, task_id: string | null, message: string, payload: Record<string, unknown>,
+  ): RepairFixtureEvent => ({
+    id, run_id: 'repair-v1', task_id, milestone_id: 'M1', kind, actor: 'engine', message,
+    payload_json: JSON.stringify(payload), created_at: 1_766_000_000 + id,
+  });
+  const snapshotFrom = (
+    events: readonly RepairFixtureEvent[],
+    overrides: Partial<LiveRunSnapshot> = {},
+  ): LiveRunSnapshot => ({
+    run: { id: 'repair-v1', status: 'RUNNING' },
+    milestones: [{ id: 'M1', title: 'Repair', status: 'RUNNING' }],
+    tasks: [
+      { id: 'T1', milestone_id: 'M1', title: 'Task 1', status: 'PASSED', current_role: 'bulk_worker' },
+      { id: 'T2', milestone_id: 'M1', title: 'Task 2', status: 'FAILED', current_role: 'bulk_worker' },
+    ],
+    events: events.map((event) => ({ ...event })),
+    quotas: [],
+    ...overrides,
+  });
+  const taskConfig = (view: ReturnType<typeof buildLiveRunGraph>, id: string) =>
+    view.graph.nodes.find((node) => node.id === `live-task-${id}`)?.config;
+  const node = (view: ReturnType<typeof buildLiveRunGraph>, id: string) =>
+    view.graph.nodes.find((item) => item.id === id);
+
+  test('delegated task review stays on the review seat and keeps the actual executor', () => {
+    const view = buildLiveRunGraph(snapshotFrom(V1_REPAIR_EVENTS), 'en');
+    const t1 = taskConfig(view, 'T1');
+    expect(t1).toMatchObject({
+      provider: EXPECTED_V1_EXECUTORS.T1.provider,
+      model: EXPECTED_V1_EXECUTORS.T1.model,
+      reviewer_provider: 'codex_sub',
+      reviewer_model: 'gpt-6.2-astra@xhigh',
+      review_state: 'passed',
+      repair_phase: EXPECTED_V1_PHASES.T1,
+    });
+    expect(view.nodeStates['live-task-T1']).toBe('passed');
+  });
+
+  test('same-grade independent calls keep separate seats and show fallback, step-up, wait and pass', () => {
+    const full = buildLiveRunGraph(snapshotFrom(V1_REPAIR_EVENTS), 'en');
+    const t2 = taskConfig(full, 'T2');
+    expect(t2).toMatchObject({
+      provider: EXPECTED_V1_EXECUTORS.T2.provider,
+      model: EXPECTED_V1_EXECUTORS.T2.model,
+      reviewer_provider: 'codex_sub',
+      reviewer_model: 'gpt-6.2-sol@high',
+      review_state: 'rejected',
+      repair_phase: EXPECTED_V1_PHASES.T2,
+    });
+    expect(full.nodeStates['live-task-T2']).toBe('escalated');
+    // The same base model sits on both seats as two independent calls, without a step-up tag.
+    expect(t2?.provider).toBe(t2?.reviewer_provider);
+    expect(t2?.model).toBe(t2?.reviewer_model);
+    expect(t2).not.toHaveProperty('capability_upgrade');
+
+    // Before the round-2 call T2 still runs the round-1 target; the round-2 call then uses High.
+    const beforeStepUp = buildLiveRunGraph(
+      snapshotFrom(V1_REPAIR_EVENTS.filter((event) => event.id <= 56)), 'en',
+    );
+    expect(taskConfig(beforeStepUp, 'T2')).toMatchObject({
+      provider: 'codex_sub', model: 'gpt-6.2-sol@medium', repair_phase: 'awaiting_review',
+    });
+    const afterStepUp = buildLiveRunGraph(
+      snapshotFrom(V1_REPAIR_EVENTS.filter((event) => event.id <= 62)), 'en',
+    );
+    expect(taskConfig(afterStepUp, 'T2')).toMatchObject({
+      provider: EXPECTED_V1_EXECUTORS.T2.provider, model: EXPECTED_V1_EXECUTORS.T2.model,
+      repair_phase: 'awaiting_review',
+    });
+
+    // T1's repair round 1 fell back to openai_http while the reviewer stayed on Sol.
+    const afterFallback = buildLiveRunGraph(
+      snapshotFrom(V1_REPAIR_EVENTS.filter((event) => event.id <= 35)), 'en',
+    );
+    expect(taskConfig(afterFallback, 'T1')).toMatchObject({
+      provider: EXPECTED_V1_EXECUTORS.T1.provider, model: EXPECTED_V1_EXECUTORS.T1.model,
+      reviewer_provider: 'codex_sub', reviewer_model: 'gpt-6.2-sol@high', repair_phase: 'awaiting_review',
+    });
+  });
+
+  test('a malformed review shows correction instead of passing or staying in review', () => {
+    const at42 = snapshotFrom(V1_REPAIR_EVENTS.filter((event) => event.id <= 42), { run: { id: 'repair-v1', status: 'REVIEWING' } });
+    const view = buildLiveRunGraph(at42, 'en');
+    const t1 = taskConfig(view, 'T1');
+    expect(t1?.repair_phase).toBe(EXPECTED_V1_PHASES_AT_42.T1);
+    expect(view.nodeStates['live-task-T1']).not.toBe('passed');
+    expect(view.nodeStates['live-task-T1']).not.toBe('active');
+    expect(t1?.review_state).not.toBe('running');
+    expect(t1?.review_state).not.toBe('passed');
+
+    const stalled = snapshotFrom([
+      ...V1_REPAIR_EVENTS.filter((event) => event.id <= 41),
+      fixtureEvent(42, 'review_invalid', 'T1', 'Review rv-t1-2 is malformed', { action: 'wait' }),
+    ]);
+    const stalledView = buildLiveRunGraph(stalled, 'en');
+    expect(taskConfig(stalledView, 'T1')?.repair_phase).toBe('human');
+    expect(stalledView.nodeStates['live-task-T1']).toBe('escalated');
+    expect(taskConfig(stalledView, 'T1')?.review_state).toBeUndefined();
+  });
+
+  test('pairs role events by call_id so a stale completion cannot replace the current seat', () => {
+    const events = [
+      fixtureEvent(10, 'role_invoked', 'T1', 'Invoking micro_orchestrator (codex_sub/gpt-6.2-sol@medium)', {
+        call_id: 'c-review-1', purpose: 'task_review', role: 'micro_orchestrator',
+        provider: 'codex_sub', model: 'gpt-6.2-sol@medium',
+      }),
+      fixtureEvent(11, 'role_invoked', 'T1', 'Invoking milestone_reviewer (codex_sub/gpt-6.2-astra@xhigh)', {
+        call_id: 'c-review-2', purpose: 'task_review', role: 'milestone_reviewer',
+        provider: 'codex_sub', model: 'gpt-6.2-astra@xhigh',
+      }),
+      fixtureEvent(12, 'role_completed', 'T1', 'Completed micro_orchestrator (codex_sub/gpt-6.2-sol@medium) in 5.0s (ok)', {
+        call_id: 'c-review-1', purpose: 'task_review', role: 'micro_orchestrator',
+        provider: 'codex_sub', model: 'gpt-6.2-sol@medium', status: 'ok',
+      }),
+      fixtureEvent(13, 'role_invoked', 'T1', 'Invoking milestone_reviewer (codex_sub/gpt-6.2-astra@xhigh)', {
+        call_id: 'c-review-2', purpose: 'task_review', role: 'milestone_reviewer',
+        provider: 'codex_sub', model: 'gpt-6.2-astra@xhigh',
+      }),
+      fixtureEvent(14, 'review_issues_updated', 'T1', 'Review passed', {
+        review_id: 'rv-1', verdict: 'pass', new_finding: [], persistent: [], regression: [], resolved: [],
+      }),
+    ];
+    const view = buildLiveRunGraph(snapshotFrom(events), 'en');
+    expect(taskConfig(view, 'T1')).toMatchObject({
+      reviewer_provider: 'codex_sub', reviewer_model: 'gpt-6.2-astra@xhigh',
+      review_state: 'passed', repair_phase: 'passed',
+    });
+  });
+
+  test('milestone repair and review calls follow purpose and the round', () => {
+    const fixing = buildLiveRunGraph(snapshotFrom(V1_REPAIR_EVENTS.filter((event) => event.id <= 71)), 'en');
+    expect(node(fixing, 'live-ms-M1')).toMatchObject({
+      role: 'critical_executor',
+      config: { provider: 'codex_sub', model: 'gpt-6.2-sol@high', fix_round: 1 },
+    });
+    expect(fixing.nodeStates['live-ms-M1']).toBe('retrying');
+    expect(node(fixing, 'live-ms-M1')?.label).toContain('(Fix #1)');
+
+    const reviewing = buildLiveRunGraph(snapshotFrom(V1_REPAIR_EVENTS), 'en');
+    expect(node(reviewing, 'live-ms-M1')).toMatchObject({
+      role: 'milestone_reviewer',
+      config: { provider: 'codex_sub', model: 'gpt-6.2-astra@xhigh' },
+    });
+    expect(node(reviewing, 'live-ms-M1')?.label).not.toContain('(Fix #');
+  });
+
+  test('legacy runs without purpose keep the previous role-based canvas reading', () => {
+    const view = buildLiveRunGraph(snapshotFrom(LEGACY_REPAIR_EVENTS), 'en');
+    const t1 = taskConfig(view, 'T1');
+    expect(t1).toMatchObject({
+      provider: 'codex_sub', model: 'gpt-6.2-sol@high',
+      reviewer_provider: 'codex_sub', reviewer_model: 'gpt-6.2-sol',
+      review_state: 'running',
+    });
+    expect(t1).not.toHaveProperty('repair_phase');
+    expect(node(view, 'live-ms-M1')).toMatchObject({
+      role: 'milestone_reviewer',
+      config: { provider: 'codex_sub', model: 'gpt-6.2-astra@xhigh' },
+    });
+    expect(node(view, 'live-ms-M1')?.config).not.toHaveProperty('repair_phase');
+  });
+});
+

@@ -8,9 +8,9 @@ import json
 from unittest.mock import patch
 
 from tests.assistant_fixtures import ScriptedModel, ScriptedReply, seed_runs
-from tests.test_assistant_chat_integration import AssistantChatCase, Event, tool_call
+from tests.test_assistant_chat_integration import CHAT, AssistantChatCase, Event, tool_call
 from vibebaton import assistant, assistant_config, assistant_probe, web_assistant
-from vibebaton.assistant_action_fence import light_notice
+from vibebaton.assistant_action_fence import light_notice, unavailable_notice
 from vibebaton.assistant_actions import ACTIONS
 from vibebaton.assistant_boundaries import BOUNDARY_CREDENTIALS, boundary_text
 from vibebaton.assistant_config import ApiConfig, AssistantConfig, ProbeResult
@@ -86,8 +86,10 @@ class AssistantProposalFenceTests(AssistantChatCase):
                     self.assertIn(name, prompt)
                     properties = definition.params_schema["properties"]
                     assert isinstance(properties, dict)
-                    for parameter in properties:
+                    for parameter, schema in properties.items():
                         self.assertIn(parameter, prompt)
+                        for value in schema.get("enum") or schema.get("items", {}).get("enum") or ():
+                            self.assertIn(value, prompt)
 
     def test_malformed_and_unknown_blocks_report_once_and_finish(self) -> None:
         notice = light_notice("zh")
@@ -113,6 +115,33 @@ class AssistantProposalFenceTests(AssistantChatCase):
                     rows = [row for row in self.usage_rows() if row["channel"] == "cli"]
                     self.assertEqual(len(rows), len(model.requests))
                     self.assertEqual(len(rows), len(cases))
+
+    def test_cli_answers_know_the_configured_role_names(self) -> None:
+        raw = fence({"action": "run_role_doctor", "params": {"role": "fixture"}}) + "Review the card."
+        model = ScriptedModel([raw])
+        with self.replay(assistant_probe.CLI_PAGE_ONLY, model):
+            events = self.ask("Check the reviewer role")
+        self.done(events, "Review the card.")
+        self.assertEqual(self.card_details(events)[:2], ("run_role_doctor", {"role": "fixture"}))
+        [request] = model.requests
+        assert isinstance(request, str)
+        [message] = json.loads(request.partition("\n\nConversation data (JSON):\n")[2])
+        self.assertEqual(json.loads(message["content"])["studio_directory"]["roles"],
+                         {"fixture": {"provider": "codex_sub", "model": "fixture-cli@high"}})
+
+    def test_a_valid_proposal_that_cannot_run_now_is_not_called_malformed(self) -> None:
+        memory = fence({"action": "save_memory", "params": {"content": "Keep answers short."}})
+        unknown_run = fence({"action": "pause_run", "params": {"run_id": "run-missing"}})
+        model = ScriptedModel([memory + "Noted.", unknown_run + fence("{ broken }") + "Paused."])
+        with self.replay(assistant_probe.PAGE_ONLY_STREAM, model):
+            with self.request(CHAT, {"message": "记住要简短", "mode": "temporary", "view": {"locale": "zh"}}) as response:
+                temporary = self.events(response)
+            project = self.ask("Pause it")
+        self.done(temporary, f"Noted.\n{unavailable_notice('zh')}")
+        self.done(project, f"Paused.\n{light_notice('en')}\n{unavailable_notice('en')}")
+        self.assertFalse(any(kind == "card" for kind, _ in (*temporary, *project)))
+        notes = [json.loads(request[-1].content or "")["studio_directory"]["notes"] for request in model.requests]
+        self.assertEqual([any("save_memory" in note for note in turn) for turn in notes], [True, False])
 
     def test_boundary_and_navigation_fences_use_tool_validation(self) -> None:
         model = ScriptedModel([

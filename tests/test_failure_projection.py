@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from vibebaton.case_export import export_sanitized_case
 from vibebaton.db import StateStore, run_directory
 from vibebaton.report import derive_briefing
@@ -54,7 +55,7 @@ _PHASE11_EVENTS: list[tuple[str, str, str | None, str, dict[str, Any]]] = [
 ]
 
 
-def _seed(test: unittest.TestCase) -> tuple[StateStore, Path]:
+def _seed(test: unittest.TestCase, *, legacy_export: bool = False) -> tuple[StateStore, Path]:
     directory = tempfile.TemporaryDirectory()
     test.addCleanup(directory.cleanup)
     repo = Path(directory.name).resolve()
@@ -63,6 +64,8 @@ def _seed(test: unittest.TestCase) -> tuple[StateStore, Path]:
     rfc.write_text("# Projection RFC\n", encoding="utf-8")
     store = StateStore(repo / ".baton" / "state.sqlite")
     store.create_run(repo, rfc, run_id=_RUN_ID)
+    if legacy_export:
+        fx.legacy_sample(store, _RUN_ID)
     store.register_plan(_RUN_ID, PlanDAG(
         rfc_version="v1.0", complexity_tier="S",
         milestones=[MilestoneSpec(id="M1", title="Milestone 1", tasks=[
@@ -113,7 +116,7 @@ class BriefingProjectionTests(unittest.TestCase):
 
 class CaseExportProjectionTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.store, self.repo = _seed(self)
+        self.store, self.repo = _seed(self, legacy_export=True)
         self.enterContext(patch(
             "vibebaton.credentials.default_credentials_path", return_value=self.repo / "credentials.json",
         ))
@@ -154,6 +157,20 @@ class CaseExportProjectionTests(unittest.TestCase):
                 {"role": "assistant", "content": "It is a leaked token; rotate it."},
             ],
         }])
+
+    def test_damaged_chat_row_keeps_the_report_and_other_redacted_rows(self) -> None:
+        self._write_diagnosis()
+        _log_phase11(self.store)
+        path = run_directory(self.repo, _RUN_ID) / "diagnosis" / "diagnosis_1" / "chat.jsonl"
+        user, reply, _ = path.read_bytes().splitlines()
+        for newline in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(newline=newline):
+                path.write_bytes(newline.join([user, b'{"content":"\xe6', reply]))
+                bundle = export_sanitized_case(self.store, _RUN_ID)
+                [entry] = bundle["diagnoses"]
+                self.assertIn("Why it failed", entry["report_markdown"])
+                self.assertEqual([row["role"] for row in entry["chat"]], ["user", "assistant"])
+                self.assertNotIn(_SECRET, json.dumps(bundle))
 
     def test_trace_maps_diagnosis_events_and_scope_extension(self) -> None:
         self._write_diagnosis()

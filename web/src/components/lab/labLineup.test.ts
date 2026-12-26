@@ -13,7 +13,7 @@ describe('lineupFromGraph', () => {
       brainstorm_and_final_gate: 'host_native',
       tactical_planner: 'claude_sub',
       critical_executor: 'codex_sub',
-      bulk_worker: 'dsh_opencode',
+      bulk_worker: 'opencode_cli',
       micro_orchestrator: 'codex_sub',
       milestone_reviewer: 'claude_sub',
     });
@@ -21,7 +21,7 @@ describe('lineupFromGraph', () => {
       brainstorm_and_final_gate: 'host_native:gemini-4-neon-high',
       tactical_planner: 'claude_sub:fable@high',
       critical_executor: 'codex_sub:gpt-6.2-sol@max',
-      bulk_worker: 'dsh_opencode:deepseek-v4.1-flash@max',
+      bulk_worker: 'opencode_cli:deepseek-v4.1-flash@max',
       micro_orchestrator: 'codex_sub:gpt-6.2-astra@xhigh',
       milestone_reviewer: 'claude_sub:opus@high',
     });

@@ -152,6 +152,69 @@ class TestMergeWithResolver(_GitRepoTestCase):
         self.assertEqual(self.git("diff", "--name-only", f"{self.target}^", self.target), f"{self.file}\n")
         self.assert_merge_cleanup()
 
+    def test_a_leftover_merge_folder_never_blocks_a_merge(self) -> None:
+        for state in ("in-use", "unregistered", "deleted"):
+            with self.subTest(state=state):
+                root = self.temp_dir / state
+                leftover = root / "_merge_baton_integration"
+                self.git("worktree", "add", "--detach", "--", str(leftover), self.target)
+                if state == "in-use":
+                    self.git("worktree", "lock", "--", str(leftover))
+                elif state == "unregistered":  # Windows kept the folder, but Git had dropped it
+                    self.git("worktree", "remove", "--", str(leftover))
+                    leftover.mkdir()
+                else:
+                    leftover.rename(root / "elsewhere")
+                self.git("switch", "-c", state, self.target)
+                self.commit_file(state, "content\n", "next task")
+                self.git("switch", "main")
+                merge_branch_into(self.repo, state, self.target, self.message, root)
+                self.assertEqual(self.git("show", f"{self.target}:{state}"), "content\n")
+                self.assertEqual(list(root.glob("_merge_*")), [leftover] * (state != "deleted"))
+
+    def test_gate_cannot_pass_on_an_untracked_resolver_helper(self) -> None:
+        def resolver(worktree, files, context):
+            (worktree / self.file).write_text(self.both, encoding="utf-8")
+            (worktree / "helper.txt").write_text("required\n", encoding="utf-8")
+            return True
+
+        def gate(worktree):
+            return (worktree / "helper.txt").exists() and (worktree / self.file).read_text() == self.both
+
+        with self.assertRaisesRegex(MergeConflictError, "gate rejected resolution"):
+            merge_branch_with_resolver(
+                self.repo, self.source, self.target, self.message, self.worktree_root,
+                resolver=resolver, gate_checker=gate,
+            )
+        self.assert_target_preserved()
+
+    def test_gate_and_target_see_the_same_tracked_and_ignored_files(self) -> None:
+        self.git("switch", self.target)
+        self.commit_file("tracked.txt", "original\n", "target file")
+        self.commit_file(".gitignore", "ignored.txt\n", "ignore scratch file")
+        self.git("switch", "main")
+
+        def resolver(worktree, files, context):
+            (worktree / self.file).write_text(self.both, encoding="utf-8")
+            (worktree / "tracked.txt").write_text("unstaged\n", encoding="utf-8")
+            (worktree / "ignored.txt").write_text("scratch\n", encoding="utf-8")
+            return True
+
+        def gate(worktree):
+            return (
+                (worktree / self.file).read_text() == self.both
+                and (worktree / "tracked.txt").read_text() == "original\n"
+                and not (worktree / "ignored.txt").exists()
+            )
+
+        merge_branch_with_resolver(
+            self.repo, self.source, self.target, self.message, self.worktree_root,
+            resolver=resolver, gate_checker=gate,
+        )
+        self.assert_merge_cleanup()
+        self.git("switch", self.target)
+        self.assertTrue(gate(self.repo))
+
     def test_gate_output_is_not_committed_with_the_staged_resolution(self) -> None:
         def resolver(worktree, files, context):
             (worktree / self.file).write_text(self.both, encoding="utf-8")
@@ -205,6 +268,17 @@ class TestMergeWithResolver(_GitRepoTestCase):
         self.assertEqual(self.git("show", f"{self.target}:notes.txt"), "Release notes\n")
         callback.assert_not_called()
         self.assert_merge_cleanup()
+
+    def test_a_failed_cleanup_after_the_target_advanced_does_not_fail_the_merge(self) -> None:
+        self.git("switch", "-c", "clean-feature", "main")
+        self.commit_file("notes.txt", "Release notes\n", "add release notes")
+        self.git("switch", "main")
+
+        with patch("vibebaton.git_ops.remove_worktree", side_effect=GitError("worktree is locked")), \
+                self.assertLogs("vibebaton.git_ops", level="WARNING"):
+            merge_branch_into(self.repo, "clean-feature", self.target, self.message, self.worktree_root)
+
+        self.assertEqual(self.git("show", f"{self.target}:notes.txt"), "Release notes\n")
 
     def test_missing_source_reports_empty_conflict_list(self) -> None:
         resolver = Mock(return_value=True)

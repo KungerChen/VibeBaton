@@ -1,6 +1,6 @@
 import './HeaderBar.css';
 import './ui/ui.css';
-import { BookOpen, BookText, Search, Settings, ToggleLeft, ToggleRight } from 'lucide-react';
+import { BookOpen, BookText, FlaskConical, Search, Settings, ToggleLeft, ToggleRight } from 'lucide-react';
 import { paletteShortcutLabel } from './palette/shortcut';
 import { toggleTermLens, useTermLensStore } from './term/termStore';
 import { useI18n } from '../i18n';
@@ -9,6 +9,9 @@ import type { HeaderBarProps } from './types';
 import { Badge } from './ui/badge';
 import { BrandMark } from './ui/BrandMark';
 import { Button } from './ui/button';
+import { IconButton } from './ui/IconButton';
+import { OverflowMenu, type OverflowMenuItem } from './ui/OverflowMenu';
+import { Tooltip } from './ui/Tooltip';
 
 export type HeaderBarStudioProps = HeaderBarProps;
 
@@ -18,6 +21,7 @@ export function HeaderBar({
   onOpenGuide,
   inLab,
   inbox,
+  assistant,
   onOpenLab,
   onBackToWorkbench,
   onOpenSettings,
@@ -28,6 +32,17 @@ export function HeaderBar({
   const { on } = useTermLensStore();
   const LensIcon = on ? ToggleRight : ToggleLeft;
   const localizedGraphName = translatePresetText(graphName, locale);
+  // 宽时逐个显示为图标按钮，窄时收进溢出菜单，由 HeaderBar.css 的容器查询切换。
+  const secondary: OverflowMenuItem[] = [];
+  if (inLab && onOpenGuide) {
+    secondary.push({ id: 'guide', label: messages.header.guideButton, icon: <BookOpen size={16} aria-hidden="true" />, onSelect: onOpenGuide });
+  }
+  if (onOpenGlossary) {
+    secondary.push({ id: 'glossary', label: messages.glossary.open, icon: <BookText size={16} aria-hidden="true" />, onSelect: onOpenGlossary });
+  }
+  if (!inLab && onOpenLab) {
+    secondary.push({ id: 'lab', label: messages.header.lab, icon: <FlaskConical size={16} aria-hidden="true" />, onSelect: onOpenLab });
+  }
 
   return (
     <header className="header-bar border-b border-border bg-card">
@@ -35,7 +50,7 @@ export function HeaderBar({
         <span className="header-bar__logo flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-xs">
           <BrandMark size={28} />
         </span>
-        <span className="text-lg font-semibold tracking-tight">VibeBaton</span>
+        <span className="header-bar__wordmark text-lg font-semibold tracking-tight">VibeBaton</span>
       </div>
 
       <span className="header-bar__sep hidden sm:inline text-border-strong select-none" aria-hidden="true">
@@ -60,65 +75,40 @@ export function HeaderBar({
 
       <div className="header-bar__right" data-tour-id="header-controls">
         {!inLab && inbox}
+        {assistant}
         {inLab && onBackToWorkbench && (
-          <>
-            <Button variant="outline" size="sm" className="header-bar__back-workbench" onClick={onBackToWorkbench}>
-              {messages.header.backToWorkbench}
-            </Button>
-            <span className="header-bar__divider" aria-hidden="true" />
-          </>
+          <Button variant="outline" size="sm" className="header-bar__back-workbench" onClick={onBackToWorkbench}>
+            {messages.header.backToWorkbench}
+          </Button>
         )}
-        {inLab && onOpenGuide && (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="header-bar__guide-btn"
-              onClick={onOpenGuide}
-            >
-              <BookOpen size={14} aria-hidden="true" />
-              <span>{messages.header.guideButton}</span>
-            </Button>
-            <span className="header-bar__divider" aria-hidden="true" />
-          </>
-        )}
-
-        {onOpenGlossary && (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="header-bar__glossary-btn"
-              onClick={onOpenGlossary}
-            >
-              <BookText size={14} aria-hidden="true" />
-              <span>{messages.glossary.open}</span>
-            </Button>
-            <span className="header-bar__divider" aria-hidden="true" />
-          </>
-        )}
-
+        {secondary.map(({ id, label, icon, onSelect }) => (
+          <Tooltip key={id} content={label}>
+            <IconButton variant="ghost" size="icon-sm" className="header-bar__secondary" aria-label={label} onClick={onSelect}>
+              {icon}
+            </IconButton>
+          </Tooltip>
+        ))}
+        <Tooltip content={`${messages.settings.lens} (Alt+T)`}>
+          <IconButton variant="ghost" size="icon-sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
+            aria-label={messages.settings.lens} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
+            <LensIcon size={18} aria-hidden="true" />
+          </IconButton>
+        </Tooltip>
         {onOpenPalette && (
-          <Button variant="ghost" size="sm" className="header-bar__palette-btn" data-palette-trigger="true"
-            aria-label={messages.palette.open} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
-            title={`${messages.palette.open} (${paletteShortcutLabel()})`} onClick={onOpenPalette}>
-            <Search size={14} aria-hidden="true" />
-            <span className="header-bar__palette-label">{messages.palette.open}</span>
-            <kbd className="header-bar__palette-kbd">{paletteShortcutLabel()}</kbd>
-          </Button>
+          <Tooltip content={`${messages.palette.open} (${paletteShortcutLabel()})`}>
+            <IconButton variant="ghost" size="icon-sm" data-palette-trigger="true" aria-label={messages.palette.open}
+              aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={onOpenPalette}>
+              <Search size={16} aria-hidden="true" />
+            </IconButton>
+          </Tooltip>
         )}
-        <Button variant="ghost" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
-          title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
-          <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}
-        </Button>
-        {!inLab && onOpenLab && (
-          <Button variant="ghost" size="sm" className="header-bar__lab-btn" onClick={onOpenLab}>
-            {messages.header.lab}
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" className="header-bar__settings-btn" data-settings-trigger="true" onClick={onOpenSettings}>
-          <Settings size={14} aria-hidden="true" />{messages.settings.title}
-        </Button>
+        <Tooltip content={messages.settings.title}>
+          <IconButton variant="ghost" size="icon-sm" className="header-bar__settings-btn" data-settings-trigger="true"
+            aria-label={messages.settings.title} onClick={onOpenSettings}>
+            <Settings size={16} aria-hidden="true" />
+          </IconButton>
+        </Tooltip>
+        <OverflowMenu label={messages.header.more} items={secondary} className="header-bar__more" />
       </div>
     </header>
   );

@@ -5,7 +5,12 @@ from __future__ import annotations
 import unittest
 
 from vibebaton.brainstorm import _offline_rfc
-from vibebaton.rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
+from vibebaton.evidence import acceptance_criteria
+from vibebaton.rfc_checker import (
+    check_rfc_readiness, extract_boundary_sections, extract_verification_commands, generate_structured_rfc, line_notes,
+    original_line_notes, split_note, with_request,
+)
+from vibebaton.repair_material import _repair_sections
 
 _LONG_GOAL = "Build a deterministic readiness scorer that never performs file or network I/O."
 _MISSING_COMMAND_WARNING = "Put full verification commands in a fenced code block in the acceptance section."
@@ -144,6 +149,13 @@ class TestRFCReadiness(unittest.TestCase):
         self.assertEqual(report["missing_sections"], [])
         self.assertEqual(report["detected_commands"], ["pytest"])
         self.assertFalse(report["safe_for_overnight"])
+
+    def test_full_and_targeted_project_commands_survive_a_plain_multiline_fence(self) -> None:
+        commands = ["python scripts/run_tests_parallel.py", "python scripts/run_tests_parallel.py test_gates",
+                    "python -I -B -X utf8 scripts/run_wsl_regression.py --milestone", "npm test"]
+        text = _rfc(acceptance="1. Check the suite.\n\n```\n" + "\n".join(commands) + "\n```")
+        self.assertEqual(extract_verification_commands(text), commands)
+        self.assertEqual(check_rfc_readiness(text)["detected_commands"], commands)
 
     def test_detects_each_supported_command_family(self) -> None:
         cases = (
@@ -435,6 +447,51 @@ class TestStructuredRFCGeneration(unittest.TestCase):
         self.assertIn("TODO", " ".join(generated["readiness"]["warnings"]))
 
 
+class TestRevisionText(unittest.TestCase):
+    def test_only_real_line_notes_survive_and_each_copy_counts_once(self) -> None:
+        heading = "## Line annotations\n\n"
+        note = "### Note on x.py:1 (new)\n\n```text\nFix.\n```"
+        other = note.replace(":1", ":2")
+        for false_title in ("Mention " + heading + note, "#### Line annotations\n\n" + note,
+                            "````md\n" + heading + note + "\n````", "~~~md\n" + heading + note):
+            self.assertEqual(line_notes(false_title), "")
+        two = heading + note + "\n\n" + note
+        self.assertEqual(line_notes(two, [heading + note]), heading + note)
+        self.assertEqual(line_notes(two, [two]), two)
+        self.assertIsNone(original_line_notes(two, two.replace("Fix.", "Changed.")))
+        self.assertIsNone(original_line_notes("Inline " + two, two))
+        self.assertEqual(line_notes(heading + note + "\n\n" + other, [other]), heading + other)
+        self.assertEqual(line_notes(two, ["````md\n" + two + "\n````"]), "")
+        self.assertEqual(line_notes(heading + note.replace("Note on ", "")), heading + note.replace("Note on ", ""))
+
+    def test_what_is_asked_for_in_words_never_reads_as_the_spec(self) -> None:
+        """附言写成什么样，都不带来命令和验收条件，也不妨碍规范自己的。"""
+        checks = "## Verification & Acceptance Criteria\n\n1. Extra.\n\n```bash\nmake extra\n```"
+        spec = "# T\n\n## Goals\n\nOne thing.\n\n## Verification & Acceptance Criteria\n\n1. Works.\n\n```bash\nmake test\n```\n"
+        for name, base in (("plain", spec), ("top-level headings", spec.replace("## ", "# ")), ("open block", spec.rstrip()[:-4]),
+                           ("open block with text after it", spec.rstrip()[:-4] + "\n\n## Notes\n\nKeep it friendly.\n"),
+                           ("boundary in the title", spec.replace("# T", "# Fix the concurrency bug"))):
+            for words in (checks, "The run printed:\n\n```\nlog", "~~~\nlog", f"````\n{checks}\n````", "1. Say hi.\n2. Short.",
+                          f"~~~~\n{checks}", f"**Tests**\n{checks}", f"Shorter. Revised blueprint:\n\n{checks}"):
+                with self.subTest(spec=name, words=words):
+                    text = with_request(with_request(base, words), checks)
+                    for read in (extract_verification_commands, acceptance_criteria, extract_boundary_sections):
+                        self.assertEqual(read(text), read(base))
+                    if not name.startswith("open"):
+                        self.assertEqual(_repair_sections(text)[1], _repair_sections(base)[1])
+                        self.assertNotIn("Extra", str(_repair_sections(text)))
+                    self.assertIn("".join(f"> {line}".rstrip() + "\n" for line in words.splitlines()), text)
+        self.assertEqual(with_request(spec, "\n"), spec)
+
+    def test_a_note_brings_a_blueprint_only_after_its_marker(self) -> None:
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                note = "Shorter.\n\nRevised blueprint:\n\n# New\n\nRevised blueprint:\n\nquoted\n".replace("\n", ending)
+                self.assertEqual(split_note(note), ("Shorter.\n\n", "# New\n\nRevised blueprint:\n\nquoted\n"))
+        for note in ("Shorter.", "Shorter. Revised blueprint:", "Revised blueprint:\n\n \n"):
+            self.assertEqual(split_note(note), (note, ""))
+
+
 class TestVerificationCommandExtraction(unittest.TestCase):
     """The milestone gate of a lean run takes these command lines verbatim, so nothing is guessed."""
 
@@ -546,6 +603,123 @@ class TestVerificationCommandExtraction(unittest.TestCase):
                 self.assertEqual(extract_verification_commands(text), [])
         chained = _rfc(acceptance="1. Checks pass.\n\n```bash\ncd web && npm test\nPYTHONPATH=src pytest -q\n```")
         self.assertEqual(extract_verification_commands(chained), ["cd web && npm test", "PYTHONPATH=src pytest -q"])
+
+    def test_chinese_numeral_headings_and_version_labels(self) -> None:
+        from vibebaton.repair_material import _repair_sections
+        from vibebaton.rfc_checker import _clean_label
+
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## 一、目标与范围",
+            "",
+            _LONG_GOAL,
+            "",
+            "## 二、约束与非目标",
+            "",
+            "Use only the Python standard library.",
+            "",
+            "## 三、验收标准（AC01–AC10）",
+            "",
+            "1. All checks pass.",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertTrue(report["safe_for_overnight"])
+        sections, _ = _repair_sections(text)
+        self.assertTrue(sections["acceptance"])
+        self.assertTrue(sections["constraints"])
+
+        for heading in ("## 2、验收标准", "## 二．验收标准", "## 三. 验收标准"):
+            with self.subTest(heading=heading):
+                sample = f"# RFC\n\n{heading}\n\n1. Pass.\n"
+                parsed, _ = _repair_sections(sample)
+                self.assertTrue(parsed["acceptance"])
+
+        self.assertEqual(_clean_label("2.0 Release"), "2.0 Release")
+
+    def test_deeper_subheadings_do_not_truncate_parent_sections(self) -> None:
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## Goal",
+            "",
+            _LONG_GOAL,
+            "",
+            "## Constraints",
+            "### Concurrency & Boundaries",
+            "- Serialize writes under a single lock.",
+            "",
+            "## Acceptance Criteria",
+            "",
+            "1. All targeted tests pass.",
+            "",
+            "### Commands",
+            "",
+            "```bash",
+            "pytest -q tests/test_rfc_checker.py",
+            "```",
+            "",
+            "## Appendix",
+            "",
+            "```bash",
+            "echo not-a-verification-command",
+            "```",
+            "",
+            "# Notes",
+            "",
+            "```bash",
+            "echo also-not-a-verification-command",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertEqual(
+            extract_verification_commands(text),
+            ["pytest -q tests/test_rfc_checker.py"],
+        )
+        self.assertTrue(report["safe_for_overnight"])
+
+    def test_matching_subsection_preserves_parent_section_level(self) -> None:
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## Goal",
+            "",
+            _LONG_GOAL,
+            "",
+            "## Constraints",
+            "",
+            "- Keep it deterministic.",
+            "",
+            "## Acceptance Criteria",
+            "",
+            "1. All checks pass.",
+            "",
+            "### Verification",
+            "### Commands",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
+            "",
+            "## Notes",
+            "",
+            "```bash",
+            "echo appendix-only",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertEqual(extract_verification_commands(text), ["pytest -q"])
+        self.assertTrue(report["safe_for_overnight"])
 
 
 if __name__ == "__main__":

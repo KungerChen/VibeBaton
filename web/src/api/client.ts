@@ -1,9 +1,10 @@
 import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
-import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
+import { registerProviderDisplayNames } from '../i18n/presets';
 import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import type { RecoveryPlan } from './recovery';
 import {
   derivePreset, gatesForPreset, normalizeGates,
   type APPROVAL_PRESETS, type ApprovalGate, type ApprovalPreset,
@@ -28,6 +29,12 @@ import type {
   PricingModelEntry,
   PricingStatusResponse,
   PricingSyncResponse,
+  ProviderQuotaEntry,
+  RemoteAccessConfigResponse as BaseRemoteAccessConfigResponse,
+  RemoteAuthHealthInfo,
+  RemoteAuthSessionStatus as BaseRemoteAuthSessionStatus,
+  RemotePairingResult,
+  RemoteSessionEntry,
   RfcReadinessResult,
   RoleConfig,
   RolesConfigResponse as BaseRolesConfigResponse,
@@ -44,18 +51,39 @@ import type {
   DiagnosisChatResult,
   DiagnosisConfigResponse,
   DiagnosisSettings,
+  PostRunHandoffRequest,
+  PostRunHandoffResult,
   RetryRunRequest,
   RetryRunResult,
   RunDiagnosisResponse,
+  RunHandoffResponse,
   StartRunDiagnosisRequest,
   StartRunDiagnosisResult,
 } from './diagnosis';
 import { checkRfcReadiness } from './offlineRfc';
 
 export type ApiMode = 'local' | 'demo';
+export type {
+  ProviderQuotaEntry,
+  RemoteAuthHealthInfo,
+  RemotePairingResult,
+};
+
+export interface RemoteAuthSessionInfo extends RemoteSessionEntry {
+  kind?: 'desktop' | 'remote';
+}
+
+export interface RemoteAuthSessionStatus extends BaseRemoteAuthSessionStatus {
+  session?: RemoteAuthSessionInfo | null;
+}
+
+export interface RemoteAccessConfigResponse extends BaseRemoteAccessConfigResponse {
+  sessions: Array<RemoteAuthSessionInfo & { current?: boolean }>;
+}
 
 /** Known error details are retained alongside any future server fields. */
 export interface ApiErrorDetails extends RunApprovalState {
+  blocked_providers?: string[];
   error?: string;
   code?: string;
   codes?: string[];
@@ -68,6 +96,8 @@ export interface ApiErrorDetails extends RunApprovalState {
   run_id?: string;
   run_status?: RunStatus;
   policy_version?: number;
+  /** Present on a LAUNCH_PREFLIGHT refusal when a role's primary provider is not ready. */
+  not_ready?: LaunchNotReadyEntry[];
   [key: string]: unknown;
 }
 
@@ -79,6 +109,12 @@ export class ApiError extends Error {
 
   get code(): string | undefined {
     return typeof this.data?.code === 'string' ? this.data.code : undefined;
+  }
+
+  get unattendedChange() {
+    if (this.status !== 409) return;
+    const code = this.code;
+    if (code === 'UNATTENDED_PREVIEW_CHANGED' || code === 'UNATTENDED_CHECKLIST_CHANGED') return code;
   }
 }
 
@@ -98,9 +134,38 @@ type WirePricingSyncResponse = Omit<PricingSyncResponse, 'catalog'> & {
   catalog: WirePricingStatusResponse;
 };
 
-export type RunDecision = 'approve' | 'reject';
+export type RunDecision = 'approve' | 'reject' | 'reassign_reviewer' | 'waive_once' | 'redo' | 'abort';
 
-export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general';
+/** `plan_signoff` comes from the launch option to pause after planning; it is not an approval gate. */
+export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general' | 'plan_signoff';
+
+/** Why an open decision exists and how a person can clear it; absent on ordinary decisions. */
+export interface OpenDecisionDetail {
+  reason?: string;
+  provider?: string;
+  login_cmd?: string | null;
+  api_key_env?: string | null;
+  /** The gate command that could not start, when the reason is `gate_environment_error`. */
+  command?: string;
+  /** Why that command could not start, when the reason is `gate_environment_error`. */
+  environment_error?: string;
+}
+
+/** A resolve refusal because the provider's sign-in is still expired; the decision stays open. */
+export interface ProviderStillNotReadyDetail {
+  code: 'PROVIDER_STILL_NOT_READY';
+  provider: string;
+  reason: string;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** True for the 409 refusal that leaves an auth-expired decision unanswered. */
+export function isProviderStillNotReadyError(failure: unknown): boolean {
+  if (typeof failure !== 'object' || failure === null) return false;
+  const error = failure as { code?: unknown; data?: { code?: unknown } };
+  return (error.code ?? error.data?.code) === 'PROVIDER_STILL_NOT_READY';
+}
 
 export interface ApprovalPolicySummary {
   gates: ApprovalGate[];
@@ -114,12 +179,60 @@ export interface ApprovalPolicySnapshot extends ApprovalPolicySummary {
 /** The server derives the preset name when given an explicit gate list. */
 export type ApprovalPolicyInput = keyof typeof APPROVAL_PRESETS | readonly ApprovalGate[];
 
-export interface OpenDecision {
+export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding {
   decision_id: string;
   decision_kind: DecisionKind;
   milestone_id: string | null;
   task_id: string | null;
   candidate_sha: string | null;
+  /** Its own question, from the event that opened it; that event may no longer be in the snapshot. */
+  prompt?: string;
+  /** The answers the server takes when no model is eligible; absent when it takes approve and reject. */
+  options?: RunDecision[];
+  /** Models that may not review the node this decision is about. */
+  blocked_reviewers?: string[];
+}
+
+/**
+ * What one approval may continue. `review_retry` and `review_auth` only re-review the same candidate; only
+ * `repair_paths` grants new files, and only those listed in its request.
+ */
+export type ApprovalPurpose =
+  | 'review_retry' | 'review_auth' | 'scope_amendment' | 'repair_paths'
+  | 'merge_conflict' | 'plan_signoff' | 'milestone_signoff' | 'final_merge';
+
+export type RepairPathOperation = 'create' | 'modify' | 'delete' | 'rename';
+
+export interface RepairNodeKey {
+  run_id: string;
+  node_kind: 'task' | 'milestone';
+  target_id: string;
+}
+
+export interface RepairCandidate {
+  node: RepairNodeKey;
+  cycle: number;
+  candidate_id: string;
+  base_sha: string;
+  candidate_sha: string;
+  tree_sha: string;
+  repair_contract: number;
+}
+
+/** The engine-generated exact path request; a rename lists each end as its own entry. */
+export interface RepairPathRequest {
+  baseline: { candidate: RepairCandidate; round: number };
+  missing: { issue_id: string; path: string; operation: RepairPathOperation; reason: string }[];
+}
+
+/** The decision's binding on repair-contract runs; absent on older runs and ordinary decisions. */
+export interface RepairDecisionBinding {
+  purpose?: ApprovalPurpose;
+  cycle?: number;
+  candidate_id?: string;
+  /** Only with `purpose: 'repair_paths'`; approving it requires echoing `repair_paths_digest`. */
+  repair_paths?: RepairPathRequest;
+  repair_paths_digest?: string;
 }
 
 /** Absent on pre-policy servers. A null policy means the run has no recorded snapshot. */
@@ -128,7 +241,32 @@ export interface RunApprovalState {
   open_decisions?: OpenDecision[];
 }
 
-export type RunSnapshot = LiveRunSnapshot & RunApprovalState;
+export interface HumanInterventions {
+  total: number;
+  by_category: {
+    decision: number;
+    failure_action: number;
+    run_control: number;
+    outcome: number;
+    policy: number;
+    scope_extension: number;
+  };
+  required_signoffs: number;
+}
+
+/** How much unfinished work one open decision or inbox item holds up. */
+export interface BlockedScope {
+  in_milestone: number;
+  later_milestones: number;
+  later_tasks: number;
+}
+
+export type RunSnapshot = LiveRunSnapshot & RunApprovalState & {
+  unattended?: UnattendedChecklist;
+  human_interventions?: HumanInterventions;
+  /** By `decision_id` of each open decision; absent from older servers. */
+  decision_blocking?: Record<string, BlockedScope>;
+};
 
 export interface UpdateRunApprovalPolicyRequest {
   gates: readonly ApprovalGate[];
@@ -149,6 +287,10 @@ export interface ResolveRunRequest {
   idempotency_key?: string;
   auto_approve_same_kind?: boolean;
   source?: 'human' | 'policy_apply';
+  /** The digest of the exact path request the user reviewed; required to approve a `repair_paths` decision. */
+  repair_paths_digest?: string;
+  /** The model that takes over; required by `reassign_reviewer`. */
+  review_model?: string;
 }
 
 export interface ResolveRunResult {
@@ -166,15 +308,53 @@ export interface RolesConfigUpdateResult {
 }
 
 /** Host-level Studio settings (`~/.vibebaton/studio_settings.json`). */
+export interface RegressionSettings {
+  platform: 'windows' | 'linux' | 'other';
+  enabled: boolean;
+  can_disable: boolean;
+  runtime?: { revision: string; fingerprint: string; protections: string[] };
+}
+
+/** Experimental PTY quota probe preferences (`/api/studio-settings/pty-quota`, local desktop only). */
+export interface PtyQuotaProbeSettings {
+  enabled: boolean;
+  auto_probe: boolean;
+  /** Whole minutes, 1 to 1440. */
+  interval_minutes: number;
+}
+
 export interface StudioSettings {
   cli_scan_cache_minutes: number;
+  show_console_on_launch?: boolean;
+}
+
+/** The project Studio opens first and the folder that holds its local files (`/api/studio-settings/storage`). */
+export interface StudioStorage {
+  default_workspace: string | null;
+  data_dir: string;
+  is_default_data_dir: boolean;
+  /** Set after a move: used once Studio restarts. */
+  pending_data_dir: string | null;
+}
+
+export interface RestartStudioResult {
+  ok: boolean;
+  restarting: boolean;
+  port: number;
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
-  policies?: RolesConfigUpdateResult['policies'];
+  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
   workspace?: WorkspaceIdentity;
+  /** Server-discovered provider display names (e.g. local DSH channels). */
+  provider_display_names?: Record<string, string>;
+  /** Each built-in role as it is shipped, "provider:model@effort"; absent on older servers. */
+  role_defaults?: Record<string, string>;
+  /** The providers that can do each role's work; absent on older servers. */
+  role_providers?: Record<string, string[]>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -209,10 +389,21 @@ export interface CliTag {
   summary_zh: string;
 }
 
+/** A runtime the drivers name in `prereq`, with its download pages and per-platform install argv. */
+export interface CliPrereq {
+  id: string;
+  name: string;
+  url_en: string;
+  url_zh: string;
+  install?: Record<string, string[]>;
+}
+
 export interface CliRegistry {
   schema_version: number;
   drivers: CliDriver[];
   tags: CliTag[];
+  /** Absent on older servers. */
+  prereqs?: CliPrereq[];
 }
 
 export interface CliScanEntry {
@@ -223,6 +414,23 @@ export interface CliScanEntry {
   prereq_missing: string[];
   reason_en: string;
   reason_zh: string;
+  /** True only when the driver's auth check passed; absent on older scans. */
+  auth_verified?: boolean;
+  /** Key names, any one of which would let the ready tool run; absent on older scans. */
+  keys_needed?: string[];
+}
+
+/** A tool counts as ready only when its scan says so and it needs no key. */
+export function cliEntryReady(entry: Pick<CliScanEntry, 'status' | 'keys_needed'> | undefined): boolean {
+  return entry?.status === 'ready' && !entry.keys_needed?.length;
+}
+
+/** A registered prerequisite on the server's host; `install_cmd` is null when the platform has none. */
+export interface CliPrereqStatus {
+  id: string;
+  present: boolean;
+  install_cmd: string[] | null;
+  can_install: boolean;
 }
 
 export interface CliScanResult {
@@ -240,10 +448,14 @@ export interface RecommendedLineup {
   model_overrides?: Record<string, string>;
   /** True when the user changed the recommended team by hand. */
   customized?: boolean;
+  /** That was for an earlier run: later settings still count. False marks a team chosen on this launch page. */
+  remembered?: boolean | null;
   budget?: BudgetProfile;
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
   notes_zh: string;
+  /** Scan responses only: the providers a lineup may use; absent on older servers. */
+  providers_ready?: string[];
 }
 
 export interface SavedLineupProfile {
@@ -281,9 +493,15 @@ export interface ModelCatalogEntry {
   label: string;
   family: string;
   providers: string[];
+  /** Providers whose own lists confirm this model. Absent on older servers. */
+  provider_listed?: string[];
   status: 'latest' | 'legacy' | 'synced';
   cost_tier: 'flagship' | 'standard' | 'eco';
   rank: number;
+  /** Generic context window when no provider-specific entry applies. */
+  context_window?: number;
+  /** Per-provider context windows; each provider's own window wins over context_window. */
+  provider_context_windows?: Record<string, number>;
   efforts: string[];
   default_effort: string;
   /** Allowed efforts per provider; an empty list means the tool takes no effort at all. */
@@ -323,12 +541,15 @@ export interface ModelCatalogResponse {
   cache: {
     path: string;
     fetched_at: number | null;
+    local_refreshed_at?: number | null;
+    refreshing?: boolean;
     age_sec: number | null;
     stale: boolean;
     /** Last background sync failure; cleared after the next successful fetch. */
     last_error?: string | null;
     refresh_interval_hours: number;
   };
+  provider_display_names?: Record<string, string>;
 }
 
 export interface ModelCatalogSyncResponse {
@@ -338,18 +559,26 @@ export interface ModelCatalogSyncResponse {
   added_count: number;
   error: string | null;
   catalog: ModelCatalogResponse;
+  provider_display_names?: Record<string, string>;
 }
 
 export interface CliRegistryScanResponse {
   scan: CliScanResult;
   lineup: RecommendedLineup;
+  /** Absent on older servers. */
+  prereqs?: CliPrereqStatus[];
+  provider_display_names?: Record<string, string>;
 }
 
-export interface CliInstallRequest {
+/** A tool (`cliId`) or a registered prerequisite (`prereq`); the server picks the command from its registry. */
+export type CliInstallRequest = {
   cliId: string;
   /** Installing runs a registry recipe on the host, so callers must confirm explicitly. */
   confirmed: true;
-}
+} | {
+  prereq: string;
+  confirmed: true;
+};
 
 export interface CliInstallResult {
   id: string;
@@ -367,7 +596,36 @@ export interface CliLoginResult {
   message_zh: string;
 }
 
+export interface NotificationSettings {
+  enabled: boolean;
+  desktop_toast: boolean;
+  terminal_bell: boolean;
+  on_waiting_human: boolean;
+  on_ready_for_final_gate: boolean;
+  on_failed: boolean;
+  on_paused: boolean;
+  on_long_cooldown_sec: number;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: string;
+  quiet_hours_end: string;
+  quiet_hours_timezone: string;
+}
+export interface NotificationSettingsResponse extends NotificationSettings {
+  readonly workspace: WorkspaceIdentity;
+  readonly webhook_url_masked: string;
+  readonly server_timezone: string;
+}
+export interface MergeTargetInfo {
+  project: string;
+  run_id: string;
+  base_ref: string | null;
+  merge_sha: string | null;
+  /** The workspace this was read from; the merge has to go to the same one. */
+  workspace?: WorkspaceIdentity;
+}
+
 export interface WorkspaceInfo {
+  readonly workspace_key?: string;
   path: string;
   /** The local server includes the generation when reading or selecting the workspace. */
   generation?: number;
@@ -375,6 +633,15 @@ export interface WorkspaceInfo {
   branch: string | null;
   has_commits: boolean;
   has_rfc: boolean;
+  config_is_default?: boolean;
+}
+
+/** Where a new run would start. `sha` is null when the base branch does not exist, `uncommitted` when Git could not tell. */
+export interface LaunchBase {
+  branch: string;
+  sha: string | null;
+  current_branch: string | null;
+  uncommitted: number | null;
 }
 
 export interface BrowseWorkspaceResult {
@@ -386,6 +653,61 @@ export interface BrowseWorkspaceResult {
 export interface InitGitResult extends WorkspaceInfo {
   created: boolean;
 }
+
+export type UnattendedSettings = Record<'enabled' | 'confirm_node_budget' | 'use_recommended_limits', boolean>;
+export type PhaseMetric = 'invocations' | 'model_minutes' | 'reported_cost_usd' | 'rework';
+/** No stop and no remaining amount for a reminder-only metric. */
+export type PhaseLimits = Record<PhaseMetric, { warn: number; stop: number | null }>;
+export interface PhaseBudget {
+  limits: PhaseLimits;
+  usage: Record<PhaseMetric, number>;
+  remaining: Record<PhaseMetric, number | null>;
+  coverage: { reported: number; total: number };
+}
+
+export interface UnattendedOverrides extends Partial<UnattendedSettings> {
+  limits?: Partial<PhaseLimits>;
+}
+export interface UnattendedPreviewRequest extends Pick<GuidedLaunchRunRequest, 'approval_policy' | 'pause_after_plan'> {
+  expected_workspace: WorkspaceIdentity;
+  size?: ProjectSize | null;
+  parent_run_id?: string;
+  unattended?: UnattendedOverrides;
+}
+export interface UnattendedPreview extends PhaseBudget {
+  workspace: WorkspaceIdentity;
+  settings: UnattendedSettings;
+  approval_policy: ApprovalPolicySummary;
+  pause_after_plan: boolean;
+  history_coverage: PhaseBudget['coverage'];
+  confirmation: string;
+}
+
+type UnattendedConfirmation = Pick<UnattendedPreview, 'confirmation'>;
+export type OutlierResult = Record<'before' | 'after', PhaseLimits>;
+export interface UnattendedChecklist extends PhaseBudget {
+  merge_sha: string | null;
+  outlier?: OutlierResult;
+  unresolved: string[];
+  actions: {
+    run_id: string;
+    node_id: string;
+    kind: 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'milestone_amendment';
+    reason: string;
+    model_changes: { from: string; to: string }[];
+    added_paths: string[];
+    cost_usd: number | null;
+    flags: {
+      sha: string;
+      path: string;
+      kind: 'test_modified' | 'test_deleted' | 'verify_cmd' | 'config' | 'out_of_scope';
+      tags?: ('assertion_removed' | 'skip_added')[];
+    }[];
+  }[];
+}
+
+export type UnattendedClient = Pick<BatonApiClient,
+  'createWorkspace' | 'setUnattendedConfig' | 'previewUnattended' | 'updatePhaseLimits' | 'markOutlier'>;
 
 export interface BrainstormMessage {
   role: 'user' | 'assistant';
@@ -444,6 +766,7 @@ export interface BrainstormTurnResult {
   responding_model?: string | null;
   retryable?: boolean;
   recommendation?: WorkflowRecommendation;
+  session_revision?: number;
 }
 
 export type ChecklistId = 'what' | 'who' | 'scope' | 'limits' | 'done';
@@ -474,6 +797,7 @@ export interface WorkflowLineup {
   size?: ProjectSize;
   /** True once the user changed this team by hand; recommendations then keep it. */
   customized?: boolean;
+  remembered?: boolean | null;
   budget?: BudgetProfile;
 }
 
@@ -518,6 +842,132 @@ export class CrossReviewPlanChangedError extends ApiError {
 
   get snapshot(): CrossReviewSnapshot | null {
     return this.data.snapshot;
+  }
+}
+
+export type RepairEffort = '' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
+/** One canonical execution target; `effort` and `speed` are empty when the target has none. */
+export interface RepairTarget {
+  role: string;
+  provider: string;
+  model: string;
+  effort: RepairEffort;
+  speed: string;
+}
+
+export interface RepairOption {
+  target: RepairTarget;
+  /** A different expert model took over; recorded apart from a capability step-up. */
+  role_takeover: boolean;
+  capability_upgrade: boolean;
+  availability_fallback: boolean;
+}
+
+export type RepairSlotRestriction = '' | 'locked' | 'fixed_effort' | 'unknown_effort';
+
+/** One execution seat: where repair starts, the approved targets in order and why it can go no further. */
+export interface RepairSlot {
+  start: RepairTarget;
+  upgrades: RepairOption[];
+  takeovers: RepairOption[];
+  fallbacks: RepairTarget[];
+  highest_effort: RepairEffort;
+  restriction: RepairSlotRestriction;
+  /** Empty when ready; otherwise a server reason such as `provider_removed` or `invalid_command`. */
+  unavailable_reason: string;
+  verified_capability: boolean;
+}
+
+export interface RepairSeat {
+  target: RepairTarget;
+  source: 'scene' | 'lineup' | 'default' | 'pinned' | 'node' | 'retry';
+  purpose: 'execute' | 'core' | 'expert' | 'review';
+  fallback: boolean;
+  allocated: boolean;
+  allocation_source: 'primary' | 'fallback' | 'plan';
+  shadowed_pin: boolean;
+}
+
+export interface RepairAuthorization {
+  workspace: string;
+  seats: RepairSeat[];
+  allow_repair_effort_step_up: boolean;
+  escalate_role: string;
+  lineup_digest: string;
+  scenes_digest: string;
+  exclusions: string[];
+}
+
+export interface RepairPlanSnapshot {
+  authorization: RepairAuthorization;
+  slots: RepairSlot[];
+  version: number;
+  generated_at: string;
+}
+
+/**
+ * `repair_snapshot` from `POST /api/runs/repair-preview`. Before planning, `plans` holds each execution role's
+ * ceiling (`task:bulk_worker`, `task:critical_executor`, custom roles) and the milestone repair seat (`milestone:`),
+ * each also per task domain (`task:<role>:<domain>`, `milestone:<domain>`); a planned node is held to the plan of
+ * its own role and domain and may narrow it. A launch submits this object unchanged.
+ */
+export interface RepairSnapshot {
+  version: number;
+  workspace: WorkspaceIdentity;
+  allow_repair_effort_step_up: boolean;
+  lineup_digest: string;
+  scenes_digest: string;
+  plans: Record<string, RepairPlanSnapshot>;
+}
+
+export interface RepairPreviewRequest {
+  lineup: WorkflowLineup;
+  scenes?: SceneTable;
+  /** Off unless the user ticks it; it never unlocks a pinned or node-chosen model. */
+  allow_repair_effort_step_up?: boolean;
+}
+
+export interface RepairPreviewResponse {
+  repair_snapshot: RepairSnapshot;
+}
+
+/**
+ * `purpose` on repair-contract `role_invoked` / `role_completed`. Seat placement follows the purpose and node,
+ * not the role: a `milestone_reviewer` call with `task_review` sits on the task's review seat. Older events have
+ * no purpose and keep the role-based reading.
+ */
+export type RoleCallPurpose =
+  | 'task_execute' | 'task_repair' | 'task_review' | 'task_scope_review'
+  | 'milestone_repair' | 'milestone_review' | 'merge_conflict';
+
+/** The repair state a node shows. A malformed review is `review_correction`, never a code failure or a pass. */
+export type RepairNodePhase =
+  | 'awaiting_review' | 'review_correction' | 'repairing' | 'upgrade_restricted' | 'passed' | 'human';
+
+/** Launch fields for the confirmed repair path. Without both, the run keeps today's fixed-effort behaviour. */
+export interface RepairLaunchConfirmation {
+  allow_repair_effort_step_up?: boolean;
+  /** The preview the user saw; required when the switch is on. */
+  repair_snapshot?: RepairSnapshot;
+}
+
+/** 409 from a launch whose confirmed repair path changed; show `repair_snapshot` and ask again. */
+export interface RepairPlanChangedResponse extends ApiErrorDetails {
+  code: 'REPAIR_PLAN_CHANGED';
+  repair_snapshot: RepairSnapshot;
+}
+
+export class RepairPlanChangedError extends ApiError {
+  declare readonly data: RepairPlanChangedResponse;
+
+  constructor(data: RepairPlanChangedResponse, message = 'Repair plan needs confirmation') {
+    super(409, message, data);
+    this.name = 'RepairPlanChangedError';
+  }
+
+  get snapshot(): RepairSnapshot {
+    return this.data.repair_snapshot;
   }
 }
 
@@ -579,6 +1029,7 @@ export interface GuidedRecommendResult {
 export type GuidedStage = 'setup' | 'blueprint' | 'build' | 'signoff';
 export interface GuidedSession {
   schema_version: number;
+  revision?: number;
   active_stage: GuidedStage;
   workspace_path: string | null;
   brainstorm: {
@@ -645,6 +1096,35 @@ export interface L0ModelsResult {
   auto_selected: string | null;
 }
 
+export interface EditableVenvWarning {
+  venv_dir: string;
+  source: string;
+  target: string;
+}
+
+export interface WorktreePresetCandidates {
+  shared_dirs: string[];
+  copy_files: string[];
+}
+
+export interface WorktreePresetsResponse {
+  workspace: WorkspaceIdentity;
+  config_path: string;
+  explicit: boolean;
+  shared_dirs: string[];
+  copy_files: string[];
+  effective_shared_dirs: string[];
+  candidates: WorktreePresetCandidates;
+  missing_shared_dirs: string[];
+  missing_copy_files: string[];
+  editable_venv_warnings: EditableVenvWarning[];
+}
+
+export interface UpdateWorktreePresetsInput {
+  shared_dirs: string[];
+  copy_files: string[];
+}
+
 export type RunStatus = 'PENDING' | 'PLANNING' | 'RUNNING' | 'PAUSED' | 'WAITING_HUMAN'
   | 'READY_FOR_FINAL_GATE' | 'COMPLETED' | 'FAILED' | 'SUPERSEDED';
 export interface RunLineageFields {
@@ -653,11 +1133,153 @@ export interface RunLineageFields {
   start_sha: string | null;
   result_sha: string | null;
   launch_request_id?: string | null;
+  archived_at?: number | null;
+  archive_reason?: string | null;
 }
 export type LineageRunListItem = Omit<RunListItem, 'status'> & RunLineageFields & { status: RunStatus | (string & {}) };
 export type LineageRunSnapshot = Omit<RunSnapshot, 'run'> & {
   run: (Record<string, unknown> & RunLineageFields & { status?: RunStatus | (string & {}) }) | null;
 };
+
+export type SceneDomain = 'backend' | 'frontend' | 'copy';
+export type SceneId =
+  | 'backend_core'
+  | 'backend_bulk'
+  | 'frontend_core'
+  | 'frontend_bulk'
+  | 'copy_core'
+  | 'copy_bulk';
+export const SCENE_IDS: readonly SceneId[] = [
+  'backend_core',
+  'backend_bulk',
+  'frontend_core',
+  'frontend_bulk',
+  'copy_core',
+  'copy_bulk',
+];
+export interface SceneSlots {
+  review: string[];
+  execute: string[];
+}
+export type SceneTable = Record<SceneId, SceneSlots>;
+
+export interface UpgradeQuery {
+  lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides'>;
+  panelists?: GuidedLaunchRunRequest['panelists'];
+  scenes?: SceneTable;
+  expected_workspace?: WorkspaceIdentity;
+}
+
+export interface UpgradePrice {
+  input_per_1m: number;
+  output_per_1m: number;
+  cached_input_per_1m: number;
+}
+
+export type UpgradeScope = 'run_only' | 'project_role' | 'project_fallback' | 'device_scene';
+export type UpgradeSlotStatus = 'applied' | 'pending' | 'failed';
+
+export interface UpgradeSlot {
+  kind: 'role' | 'panelist' | 'scene' | 'fallback';
+  id: string;
+  from_spec: string;
+  to_spec: string;
+  scope?: UpgradeScope;
+  slot_id?: string;
+  original_fingerprint?: string;
+}
+
+export interface UpgradeSlotResult {
+  slot_id: string;
+  scope?: UpgradeScope;
+  status: UpgradeSlotStatus;
+  error?: string;
+}
+
+export interface ModelUpgrade {
+  fingerprint: string;
+  provider: string;
+  from_model: string;
+  to_model: string;
+  from_label: string;
+  to_label: string;
+  availability: 'provider_list' | 'feed';
+  price_from: UpgradePrice | null;
+  price_to: UpgradePrice | null;
+  slots: UpgradeSlot[];
+}
+
+export interface UpgradeReply {
+  upgrades: ModelUpgrade[];
+  refreshing: boolean;
+  workspace?: WorkspaceIdentity;
+  workspace_generation?: number;
+}
+export interface Selection { fingerprints: string[] }
+export interface ProjectSelection extends Selection { expected_workspace: WorkspaceIdentity }
+export interface SlotSelection { selected_slot_ids: string[]; expected_workspace: WorkspaceIdentity }
+export interface ProjectResult { changed: string[]; skipped?: string; results?: UpgradeSlotResult[] }
+export interface BackgroundRefreshResult { ok: true; started: boolean }
+
+export interface SceneTargetOption {
+  provider: string;
+  model: string;
+  label: string;
+  family: string;
+  efforts: string[];
+  default_effort: string;
+}
+export interface SceneAdjustment {
+  scene: SceneId;
+  slot: 'review' | 'execute';
+  before: string;
+  after: string;
+  reason: string;
+}
+export interface SceneModeResponse {
+  state: 'unset' | 'on' | 'off';
+  customized: boolean;
+  eligible: boolean;
+  usable_models: number;
+  families: number;
+  min_models: number;
+  min_families: number;
+  recommended: {
+    table: SceneTable;
+    sources: Record<string, { review: string; execute: string }>;
+    ranking_as_of: string | null;
+  };
+  table: SceneTable;
+  /** Validated custom table before readiness filtering and effort normalization. */
+  saved_table?: SceneTable | null;
+  adjustments: SceneAdjustment[];
+  options: SceneTargetOption[];
+}
+export function emptySceneTable(): SceneTable {
+  return {
+    backend_core: { review: [], execute: [] },
+    backend_bulk: { review: [], execute: [] },
+    frontend_core: { review: [], execute: [] },
+    frontend_bulk: { review: [], execute: [] },
+    copy_core: { review: [], execute: [] },
+    copy_bulk: { review: [], execute: [] },
+  };
+}
+function demoSceneModeResponse(state: 'unset' | 'on' | 'off' = 'off'): SceneModeResponse {
+  return {
+    state,
+    customized: false,
+    eligible: false,
+    usable_models: 0,
+    families: 0,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: emptySceneTable(), sources: {}, ranking_as_of: null },
+    table: emptySceneTable(),
+    adjustments: [],
+    options: [],
+  };
+}
 
 export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | 'model_overrides'> & ({
   lineup: WorkflowLineup;
@@ -666,23 +1288,53 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   /** False switches a small run back to the full flow for this run only; absent means on. */
   lean_flow?: boolean;
   criterion_bindings?: CriterionBindingInput[];
-} | {
+  scenes?: SceneTable;
+} & RepairLaunchConfirmation | {
   lineup?: never;
   role_providers?: Record<string, string>;
   model_overrides?: Record<string, string>;
   lean_flow?: never;
   criterion_bindings?: never;
+  scenes?: never;
+  allow_repair_effort_step_up?: never;
+  repair_snapshot?: never;
 }) & {
   launch_request_id?: string;
   preset?: string | null;
+  unattended?: UnattendedOverrides & UnattendedConfirmation;
+  locale?: 'zh' | 'en';
+  subscription_only?: boolean;
   approval_policy?: ApprovalPolicyInput;
+  review_separation?: ReviewSeparationPolicy;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
+  /** True stops the run with a `plan_signoff` decision once the plan is ready; absent means it starts right away. */
+  pause_after_plan?: boolean;
 };
-export type StartRunResult =
+export type RoleReadinessReason = 'not_installed' | 'not_authenticated' | 'missing_key' | 'unknown';
+
+/** A role whose primary provider cannot run, with the applicable remediation detail. */
+export interface LaunchNotReadyEntry {
+  role: string;
+  provider: string;
+  reason: RoleReadinessReason;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** A role that can use a ready fallback. */
+export interface RoleFallbackWarning extends LaunchNotReadyEntry {
+  code: 'role_fallback_only';
+  fallback: string;
+}
+
+type LaunchWarnings = { warnings?: RoleFallbackWarning[] };
+
+export type StartRunResult = LaunchWarnings & { recommendation_not_saved?: boolean; session_revision?: number } & (
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
-  | { run_id: string; daemon_pid: null; status: string; reused: true };
+  | { run_id: string; daemon_pid: null; status: string; reused: true }
+);
 
 export type RunTaskTestStatus = 'passed' | 'failed' | 'not_run' | 'not_configured';
 
@@ -738,10 +1390,14 @@ export interface RestoreStashResult {
 
 export interface FinalizeRequest {
   action: FinalizeAction;
+  reviewed_merge_sha?: string;
+  unattended?: UnattendedConfirmation;
   /** Required (non-blank) for `revise`. */
   note?: string;
   /** When true, safely stash uncommitted changes before approving and merging. */
   stash_dirty?: boolean;
+  /** When true, a lineage approval answers 202 and integrates and gates in the background. */
+  background?: boolean;
 }
 
 export interface FinalizeResult {
@@ -771,9 +1427,50 @@ export interface GateCommandResult {
   command: string;
   passed: boolean;
   exit_code: number;
-  stdout: string;
-  stderr: string;
+  stdout?: string;
+  stderr?: string;
+  /** Background approvals report the bounded output tail instead of full streams. */
+  output_tail?: string;
+  /** Why the command could not start; absent when it ran and returned an exit code. */
+  environment_error?: string;
   duration_sec: number;
+}
+
+/** The 202 answer of a background approval: the work continues on the server. */
+export interface FinalizeAccepted {
+  ok: true;
+  run_id: string;
+  action: 'approve';
+  status: string;
+  approval: { approval_id: string; state: 'running'; phase: 'integrating' | 'gating'; started_at: number; result_sha: string };
+}
+
+export interface RunApprovalGate {
+  index: number;
+  total: number;
+  command: string;
+  log_key: string;
+  timeout_sec: number;
+  started_at: number;
+  event_id: number;
+}
+
+export type RunApproval =
+  | { approval_id: string; state: 'running'; started_at: number; result_sha: string;
+    phase: 'integrating' | 'gating'; gate?: RunApprovalGate | null }
+  | { approval_id: string; state: 'succeeded'; started_at?: number; result_sha?: string; result: FinalizeResult }
+  | { approval_id: string; state: 'failed'; started_at?: number; result_sha?: string;
+    code: string; error: string; details?: Record<string, unknown> }
+  | { approval_id: string; state: 'interrupted'; started_at?: number; result_sha?: string;
+    stashed?: StashedWorktreeInfo | null };
+
+export interface RunApprovalResponse {
+  run_id: string;
+  approval: RunApproval | null;
+}
+
+export function isFinalizeAccepted(value: FinalizeResult | FinalizeAccepted): value is FinalizeAccepted {
+  return isRecord((value as FinalizeAccepted).approval);
 }
 
 /** A recorded `gate_receipt` event: one command a gate suite ran. */
@@ -787,6 +1484,8 @@ export interface GateReceipt {
   duration_sec: number;
   output_tail: string;
   created_at: number;
+  /** Why the command could not start; absent when it ran and returned an exit code. */
+  environment_error?: string;
 }
 
 /** Tail of the live log of one running (or finished) gate command. */
@@ -798,6 +1497,33 @@ export interface GateLiveLog {
   truncated: boolean;
   finished: boolean;
   exit_code: number | null;
+}
+
+/** The model call a live output read belongs to: one `role_invoked` event. */
+export interface LiveOutputCall {
+  id: number;
+  artifact_key: string | null;
+  role: string;
+  model: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  started_at: number;
+}
+
+/** The next part of a model call's output so far; `offset` is where the following read starts. */
+export interface LiveOutputChunk {
+  /** null when the target has not started a model call yet. */
+  call: LiveOutputCall | null;
+  running: boolean;
+  /** false when the call has no live output file (never had one, or it was removed after the call succeeded). */
+  available: boolean;
+  offset: number;
+  text: string;
+  eof: boolean;
+  /** The read started over from the beginning; drop what was shown before. */
+  reset: boolean;
+  /** The output reached the recording limit; what came later was not recorded. */
+  capped: boolean;
 }
 
 export interface HandoffNodeRef {
@@ -814,6 +1540,9 @@ export interface HandoffInvocation {
   created_at: number;
   status: string | null;
   duration_sec: number | null;
+  /** Repair-contract calls only: what the call was for. A task review by `milestone_reviewer` stays on the task's review seat. */
+  purpose?: RoleCallPurpose;
+  call_id?: string;
 }
 
 export interface RunHandoff {
@@ -841,7 +1570,22 @@ export interface RunHandoffsResponse {
   receipts?: GateReceipt[];
 }
 
-export interface InboxItem {
+export interface InFlightReviewInfo {
+  status: 'running';
+  target_id: string;
+  role: string;
+  call_id: string;
+  started_at: number;
+}
+
+export interface InboxBriefingResponse {
+  workspace: WorkspaceIdentity;
+  workspace_key: string;
+  inbox: InboxResponse;
+  briefing: BriefingResponse;
+}
+
+export interface InboxItem extends OpenDecisionDetail {
   id: string;
   run_id: string;
   kind: AttentionCategory;
@@ -854,7 +1598,12 @@ export interface InboxItem {
     task_id: string | null;
   };
   created_at: number;
+  decision_id?: string;
+  policy_version?: number;
+  in_flight_review?: InFlightReviewInfo | null;
   limit?: RunLimitAttention;
+  /** Absent from older servers. */
+  blocked?: BlockedScope;
 }
 
 export interface InboxResponse {
@@ -909,6 +1658,8 @@ export interface BriefingNotableEvent {
   task_id: string | null;
   message: string;
   exit_code: number | null;
+  /** Why the gate command could not start; only present on an environment-error receipt. */
+  environment_error?: string;
   limit?: RunLimitReached;
 }
 
@@ -928,6 +1679,7 @@ export interface BriefingRunDigest {
   has_failure: boolean;
   has_waiting: boolean;
   target: { stage: 'build' | 'signoff' };
+  human_interventions?: HumanInterventions;
 }
 
 export interface BriefingResponse {
@@ -1126,7 +1878,7 @@ export interface EvidenceCriterion {
   binding?: { gate_commands: string[]; source: string; confirmed: boolean; via: 'launch' | 'event' } | null;
   proposal?: { gate_commands: string[]; source: 'model_proposed' } | null;
   missing_commands?: string[];
-  result: 'passed' | 'failed' | null;
+  result: 'passed' | 'failed' | 'environment_error' | null;
   receipts: GateReceipt[];
   files: string[];
 }
@@ -1141,11 +1893,155 @@ export interface RunEvidenceResponse {
   summary: {
     criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number;
     bound_not_run?: number; proposals?: number;
+    /** Receipts that could not start because of the environment; absent from older servers, read as 0. */
+    environment_error?: number;
   };
   task_summaries?: Record<string, string>;
 }
 
-export type RevisionResult = FinalizeResult & {
+/** Why a changed file is ranked where it is: its marks, then one category reason. */
+export type RunDiffReason =
+  | { kind: 'review_flagged'; source: 'task' | 'milestone'; id: string }
+  | { kind: 'reworked'; task_id: string }
+  | { kind: 'reworked'; milestone_id: string; round: number }
+  | { kind: 'core_task'; task_id: string }
+  | { kind: 'docs' }
+  | { kind: 'test' }
+  | { kind: 'routine' };
+
+export interface RunDiffLine {
+  type: 'context' | 'add' | 'del';
+  /** Line number in the old file; null on an added line. */
+  old: number | null;
+  /** Line number in the new file; null on a deleted line. */
+  new: number | null;
+  text: string;
+  /** The server cut the line short. */
+  clipped?: boolean;
+}
+
+export interface RunDiffHunk {
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  header: string;
+  lines: RunDiffLine[];
+}
+
+export interface RunDiffFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  binary: boolean;
+  additions: number;
+  deletions: number;
+  /** 1 (needs the most attention) to 5. */
+  priority: number;
+  reasons: RunDiffReason[];
+  task_ids: string[];
+  milestone_ids: string[];
+  /** Null for a binary or deferred file; empty when the change has no hunk (mode or submodule only). */
+  hunks: RunDiffHunk[] | null;
+  /** Too large for the default response: read it with the `file` parameter. */
+  deferred: boolean;
+  /** A per-file read stopped at its line limit. */
+  truncated: boolean;
+}
+
+export interface RunDiffTask {
+  id: string;
+  /** May be empty. */
+  title: string;
+}
+
+/** A milestone of the run's plan with its tasks, both in plan order. */
+export interface RunDiffMilestone {
+  id: string;
+  /** May be empty. */
+  title: string;
+  tasks: RunDiffTask[];
+}
+
+/** One run's own changes, from its start commit to its result commit. */
+export interface RunDiffResponse {
+  run_id: string;
+  base_sha: string;
+  head_sha: string;
+  totals: { files: number; additions: number; deletions: number };
+  files: RunDiffFile[];
+  /** The plan's milestones in order, which the by-task view groups and sorts by; also in a per-file response. */
+  milestones: RunDiffMilestone[];
+}
+
+/** A task's models chosen by hand for this run; null uses the default. Written as `provider:model@effort`, maybe `+speed`. */
+export interface NodeModelsTask {
+  id: string;
+  title: string;
+  milestone_id: string;
+  status: string;
+  editable: boolean;
+  execute_model: string | null;
+  review_model: string | null;
+}
+
+/** A milestone's review and fix models chosen by hand for this run; null uses the default. */
+export interface NodeModelsMilestone {
+  id: string;
+  title: string;
+  status: string;
+  editable: boolean;
+  review_model: string | null;
+  fix_model: string | null;
+}
+
+/** `GET /api/runs/{id}/node-models`; the PUT answers with the same body after it saved. */
+export interface NodeModelsResponse {
+  run_id: string;
+  /** False while the run is finished or replaced; every node is then read-only too. */
+  editable: boolean;
+  tasks: NodeModelsTask[];
+  milestones: NodeModelsMilestone[];
+  /** Execution and fix models come from `execute`, both kinds of review model from `review`. */
+  options: { execute: SceneTargetOption[]; review: SceneTargetOption[] };
+}
+
+/** One node's whole choice; both of its model keys are always sent. */
+export type PutNodeModelRequest =
+  | { node_kind: 'task'; target_id: string; execute_model: string | null; review_model: string | null }
+  | { node_kind: 'milestone'; target_id: string; review_model: string | null; fix_model: string | null };
+
+export type ReviewSeparationPolicy = 'relaxed' | 'default' | 'strict';
+
+export interface ReviewSeparationConflict {
+  node_id: string;
+  kind: 'self_review' | 'cross_node' | 'unsatisfiable';
+  detail: string;
+  suggestions: string[];
+}
+
+export interface ReviewSeparationPreview {
+  policy: ReviewSeparationPolicy;
+  active: boolean;
+  conflicts: ReviewSeparationConflict[];
+  alternatives: Record<string, string[]>;
+  disabled_reasons: Record<string, Record<string, string>>;
+}
+
+export interface GraphValidateReviewSeparation {
+  policy: ReviewSeparationPolicy;
+  evaluated: boolean;
+  nodes: Array<{
+    node_id: string;
+    upstream_writers: string[];
+    status: 'unrestricted' | 'unknown' | 'conflict' | 'ok';
+  }>;
+}
+
+export type NodeModelChanges = Record<string, Partial<Record<'execute_model' | 'review_model' | 'fix_model', string | null>>>;
+type GraphValidationResponse = GraphValidationResult & { review_separation?: GraphValidateReviewSeparation };
+
+export type RevisionResult = FinalizeResult & LaunchWarnings & {
+  unattended?: PhaseBudget;
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
   approval_policy?: ApprovalPolicySnapshot;
@@ -1170,6 +2066,13 @@ export interface StopAndReplanResult {
   run_summary: string;
   approval_policy?: ApprovalPolicySnapshot;
 }
+export interface ArchiveRunResult {
+  ok: true;
+  run_id: string;
+  status: RunStatus | (string & {});
+  archived_at: number | null;
+  archive_reason?: string | null;
+}
 export type ApprovalSuccessResult = FinalizeResult & {
   action: 'approve'; status: 'COMPLETED'; merged_commit: string; changed_files: string[];
 };
@@ -1182,7 +2085,7 @@ export type ApproveAndMergeResult =
   | { kind: 'dirty_worktree'; error: ApiError; dirty_files: string[]; dirty_entries: DirtyWorktreeEntry[] };
 
 const DEMO_DOCTOR_LATENCY_MS = 5000;
-export const DEFAULT_START_RUN_TIMEOUT_MS = 15_000;
+export const DEFAULT_START_RUN_TIMEOUT_MS = 60_000;
 const CREDENTIAL_KEYS = ['GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'ANTHROPIC_API_KEY'] as const;
 
 // Representative rows from the server's built-in catalog.
@@ -1234,6 +2137,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isRepairPlanChangedResponse(data: ApiErrorDetails | undefined): data is RepairPlanChangedResponse {
+  if (data?.code !== 'REPAIR_PLAN_CHANGED') return false;
+  const snapshot = (data as { repair_snapshot?: unknown }).repair_snapshot;
+  return isRecord(snapshot) && Number.isInteger(snapshot.version) && isRecord(snapshot.plans)
+    && typeof snapshot.allow_repair_effort_step_up === 'boolean';
+}
+
 function isCrossReviewPlanChangedResponse(data: ApiErrorDetails | undefined): data is CrossReviewPlanChangedResponse {
   if (data?.code !== 'snapshot_missing' && data?.code !== 'ineligible' && data?.code !== 'plan_changed') {
     return false;
@@ -1266,9 +2176,73 @@ export interface NotificationsTestResponse {
   channels: NotificationChannelTestResult[];
 }
 
+const DESKTOP_LOGIN_PATH = '/api/remote-auth/desktop-login';
+
+/** Prefer the first nonempty query code, but strip every copy from both URL sections. */
+export function extractLoginCode(href: string, name: 'desktop' | 'pair'): { code: string | null; cleanedHref: string } {
+  let code: string | null = null;
+  function strip(part: string, isHash = false): string {
+    const start = part.indexOf('?');
+    if (start < 0 && !isHash) return part;
+    // Filter the original pairs so unrelated parameters keep their exact encoding.
+    const pairs = part.slice(start + 1).split('&').filter((pair) => {
+      const value = new URLSearchParams(pair).get(name);
+      if (value === null) return true;
+      if (value && !code) code = value;
+      return false;
+    });
+    if (!pairs.length) return start < 0 ? '' : part.slice(0, start);
+    return part.slice(0, start + 1) + pairs.join('&');
+  }
+
+  const hashAt = href.indexOf('#');
+  const base = strip(hashAt < 0 ? href : href.slice(0, hashAt));
+  const fragment = hashAt < 0 ? '' : href.slice(hashAt);
+  if (fragment.length <= 1) return { code, cleanedHref: base + fragment };
+  const hash = strip(fragment.slice(1), true);
+  return { code, cleanedHref: hash ? `${base}#${hash}` : base };
+}
+
+/** Takes a one-time code out of the address, so that neither a reload nor later history entries keep it. */
+export function takeLoginCodeFromUrl(name: 'desktop' | 'pair'): string | null {
+  if (typeof window === 'undefined' || !window.location?.href || !window.history?.replaceState) return null;
+  const { code, cleanedHref } = extractLoginCode(window.location.href, name);
+  if (cleanedHref !== window.location.href) {
+    window.history.replaceState(window.history.state ?? null, '', cleanedHref);
+  }
+  return code;
+}
+
+// Settings normalizes its hash before AppContent's init effect. Capture the launch
+// code before React renders, without giving it to a discarded StrictMode render.
+let launchDesktopCode: string | null = null;
+try {
+  launchDesktopCode = takeLoginCodeFromUrl('desktop');
+} catch {
+  // If history is blocked, let init retry and report the failure without blocking startup.
+}
+
+function takeDesktopCode(baseUrl: string): string | null {
+  if (typeof window === 'undefined' || !window.location?.href) return null;
+  const page = new URL(window.location.href);
+  if (baseUrl && new URL(baseUrl, page).origin !== page.origin) return null;
+  const code = launchDesktopCode ?? takeLoginCodeFromUrl('desktop');
+  launchDesktopCode = null;
+  return code;
+}
+
+export function runReportPath(id: string, locale?: 'en' | 'zh'): string {
+  return `/api/runs/${encodeURIComponent(id)}/report${locale === 'zh' ? '?lang=zh' : ''}`;
+}
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
+  authRequired = false;
+  transportAllowed = true;
+  remoteAuthInfo: RemoteAuthHealthInfo | null = null;
+  private desktopExchangeFailed = false;
+
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
   private demoLimits: RunLimits = {
@@ -1276,7 +2250,7 @@ export class BatonApiClient {
     max_model_minutes: 0,
     max_reported_cost_usd: 0,
   };
-  private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false };
+  private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false, model: null };
   private demoApprovalPolicy: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
   private readonly demoCredentials = new Map<string, string>();
   private demoCustomPricing = new Map<string, PricingModelEntry>();
@@ -1289,15 +2263,57 @@ export class BatonApiClient {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
-  /** Bind run requests and their Sign-Off workspace actions to a verified project. */
+  /** True only when the server rejected the launch code as wrong, expired or already used. */
+  get desktopLoginFailed(): boolean {
+    return this.desktopExchangeFailed;
+  }
+
+  /** Bind Blueprint, run and Sign-Off requests to a verified project. */
   withRunWorkspace(workspace: WorkspaceIdentity): BatonApiClient {
     const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
     client.mode = this.mode;
     client.health = this.health;
+    client.authRequired = this.authRequired;
+    client.desktopExchangeFailed = this.desktopExchangeFailed;
+    client.transportAllowed = this.transportAllowed;
+    client.remoteAuthInfo = this.remoteAuthInfo;
     return client;
   }
 
+  private parseRemoteAuthInfo(raw: unknown): RemoteAuthHealthInfo | null {
+    if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
+    return {
+      enabled: raw.enabled,
+      is_remote: raw.is_remote === true,
+      allow_remote_finalize: raw.allow_remote_finalize === true,
+      allow_remote_launch: raw.allow_remote_launch === true,
+    };
+  }
+
   async init(): Promise<ApiMode> {
+    this.authRequired = false;
+    this.desktopExchangeFailed = false;
+    this.transportAllowed = true;
+    this.remoteAuthInfo = null;
+    let redeemTimeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const code = takeDesktopCode(this.baseUrl);
+      if (code) {
+        const controller = new AbortController();
+        const deadline = new Promise<never>((_resolve, reject) => {
+          redeemTimeout = setTimeout(() => {
+            controller.abort();
+            reject(new Error('Desktop login timed out'));
+          }, 5000);
+        });
+        await Promise.race([this.desktopLogin(code, controller.signal), deadline]);
+      }
+    } catch (err) {
+      // Only a rejected code means it expired; back-off, timeouts and outages leave the plain login page.
+      if (err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
+    } finally {
+      clearTimeout(redeemTimeout);
+    }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const controller = new AbortController();
@@ -1307,7 +2323,16 @@ export class BatonApiClient {
           resolve(null);
         }, 1500);
       });
-      this.health = await Promise.race([this.probeHealth(controller.signal), deadline]);
+      const probe = await Promise.race([this.probeHealthOutcome(controller.signal), deadline]);
+      if (probe && probe.kind === 'auth_required') {
+        this.authRequired = true;
+        this.transportAllowed = probe.transportAllowed;
+        this.health = null;
+        this.mode = 'local';
+        return this.mode;
+      }
+      this.health = probe && probe.kind === 'ok' ? probe.health : null;
+      this.remoteAuthInfo = this.health ? this.parseRemoteAuthInfo(this.health.remote_auth) : null;
     } catch {
       this.health = null;
     } finally {
@@ -1347,9 +2372,15 @@ export class BatonApiClient {
     return graph;
   }
 
-  async validate(graph: WorkflowGraph): Promise<GraphValidationResult> {
+  validate(graph: WorkflowGraph, includeReviewSeparation = false): Promise<GraphValidationResponse> {
+    return this.validateGraph(graph, includeReviewSeparation);
+  }
+
+  async validateGraph(graph: WorkflowGraph, includeReviewSeparation = false): Promise<GraphValidationResponse> {
     if (this.mode === 'demo') return validateGraph(graph);
-    return this.requestJson('/api/graph/validate', { method: 'POST', body: { graph } });
+    return this.requestJson('/api/graph/validate', {
+      method: 'POST', body: includeReviewSeparation === true ? { graph, include_review_separation: true } : { graph },
+    });
   }
 
   async simulate(graph: WorkflowGraph, scenario: Scenario): Promise<SimulationResult> {
@@ -1371,6 +2402,15 @@ export class BatonApiClient {
       };
     }
     const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
+    const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
+    for (const [name, entry] of Object.entries(config.providers ?? {})) {
+      const displayName = (entry as { display_name?: unknown }).display_name;
+      if (typeof displayName === 'string' && displayName.trim()) {
+        providerDisplayNames[name] = displayName;
+      }
+    }
+    registerProviderDisplayNames(providerDisplayNames);
     return {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
@@ -1421,12 +2461,24 @@ export class BatonApiClient {
     return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 
-  /** Writes both switches; the server rejects any other key. */
-  async setDiagnosisConfig({ auto_on_failure, auto_apply }: DiagnosisSettings): Promise<DiagnosisConfigResponse> {
+  /** Writes the `[diagnosis]` settings; omitting `model` preserves the existing value. */
+  async setDiagnosisConfig(
+    { auto_on_failure, auto_apply, model }: DiagnosisSettings, expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<DiagnosisConfigResponse> {
     if (this.mode === 'local') {
-      return this.requestJson('/api/config/diagnosis', { method: 'PUT', body: { auto_on_failure, auto_apply } });
+      const body = {
+        auto_on_failure,
+        auto_apply,
+        ...(model !== undefined && { model }),
+        ...(expectedWorkspace && { expected_workspace: expectedWorkspace }),
+      };
+      return this.requestJson('/api/config/diagnosis', { method: 'PUT', body });
     }
-    this.demoDiagnosis = { auto_on_failure, auto_apply };
+    this.demoDiagnosis = {
+      auto_on_failure,
+      auto_apply,
+      model: model !== undefined ? model : (this.demoDiagnosis.model ?? null),
+    };
     return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 
@@ -1548,13 +2600,26 @@ export class BatonApiClient {
 
   async formatRfc(req: RfcFormatRequest, signal?: AbortSignal): Promise<RfcFormatResult> {
     if (this.mode === 'demo') throw new ApiError(0, 'offline', { code: 'offline' });
-    return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
+    return this.requestJson('/api/rfc/format', { method: 'POST', body: { ...req, expected_workspace: this.runWorkspace } }, signal);
   }
 
+  /**
+   * `fallback` is the whole new try order as `provider:model`; the server accepts only targets the role already has.
+   * `expected` is the primary this change was made from; the server refuses when the file has another one by now.
+   */
   async updateRole(
-    role: string, payload: { provider?: string; model: string }, expectedWorkspace?: WorkspaceIdentity,
+    role: string, { fallback, ...payload }: {
+      provider?: string; model?: string; fallback?: string[]; expected?: { provider: string; model: string };
+    }, expectedWorkspace?: WorkspaceIdentity,
   ): Promise<RoleConfig> {
-    const body = expectedWorkspace ? { ...payload, expected_workspace: expectedWorkspace } : payload;
+    const body = {
+      ...payload,
+      ...(fallback && { fallback: fallback.map((spec) => {
+        const [provider, ...model] = spec.split(':');
+        return { provider, model: model.join(':') };
+      }) }),
+      ...(expectedWorkspace && { expected_workspace: expectedWorkspace }),
+    };
     const { role: updated } = await this.requestJson<{ role: WireRoleConfig }>(
       `/api/config/roles/${encodeURIComponent(role)}`,
       { method: 'PUT', body },
@@ -1577,25 +2642,44 @@ export class BatonApiClient {
     if (this.mode === 'demo') {
       return Promise.resolve({ window: 20, cursor: null, has_attention: false, runs: [] });
     }
-    return this.requestJson<BriefingResponse>('/api/briefing');
+    return this.requestJson('/api/briefing');
   }
 
-  markBriefingSeen(runId?: string): Promise<BriefingSeenResponse> {
+  getInboxBriefing(): Promise<InboxBriefingResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: { path: 'demo', generation: 0 },
+        workspace_key: 'demo',
+        inbox: { window: 20, items: [] },
+        briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+      });
+    }
+    return this.requestJson('/api/inbox-briefing');
+  }
+
+  getBriefingRun<T = unknown>(runId: string): Promise<T> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ run_id: runId, scope_deferrals: [] } as T);
+    }
+    return this.requestJson(`/api/briefing?run_id=${encodeURIComponent(runId)}`);
+  }
+
+  markBriefingSeen(runId?: string, expectedWorkspace?: WorkspaceIdentity): Promise<BriefingSeenResponse> {
     if (this.mode === 'demo') {
       return Promise.resolve({ cursor: { event_id: 0, at: 0 }, run_id: runId ?? null });
     }
     return this.requestJson<BriefingSeenResponse>('/api/briefing/seen', {
       method: 'POST',
-      body: runId === undefined ? {} : { run_id: runId },
+      body: { run_id: runId, ...(expectedWorkspace && { expected_workspace: expectedWorkspace }) },
     });
   }
 
-  recordBriefingLeave(): void {
-    if (this.mode !== 'local') return;
+  recordBriefingLeave(expectedWorkspace?: WorkspaceIdentity): void {
+    if (this.mode !== 'local' || !expectedWorkspace) return;
     void this.fetchImpl(`${this.baseUrl}/api/briefing/seen`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify({ expected_workspace: expectedWorkspace }),
       keepalive: true,
     }).catch(() => {});
   }
@@ -1603,6 +2687,18 @@ export class BatonApiClient {
   async getLatestRun(): Promise<RunSnapshot> {
     if (this.mode === 'demo') return { run: null, milestones: [], tasks: [], events: [], quotas: [], telemetry: null };
     return this.requestJson('/api/runs/latest');
+  }
+
+  async getMergeTarget(runId: string): Promise<MergeTargetInfo> {
+    if (this.mode === 'demo') return { project: 'demo', run_id: runId, base_ref: 'main', merge_sha: 'a'.repeat(40) };
+    const workspace = this.runWorkspace ?? await this.requestJson<WorkspaceIdentity>('/api/workspace/info?identity=1');
+    const { run, unattended } = await this.withRunWorkspace(workspace).getLineageRun(runId);
+    return {
+      project: workspace.path.split(/[\\/]/).pop() || workspace.path, run_id: runId,
+      base_ref: run?.base_ref || null,
+      merge_sha: (unattended ? unattended.merge_sha : run?.result_sha) || null,
+      workspace,
+    };
   }
 
   getRun(id: string): Promise<RunSnapshot> {
@@ -1624,19 +2720,20 @@ export class BatonApiClient {
   async getRunReport(id: string, lang?: 'en' | 'zh'): Promise<string> {
     const query = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const { battle_report_markdown } = await this.requestJson<{ battle_report_markdown: string }>(
-      `/api/runs/${encodeURIComponent(id)}/report${query}`,
+      runReportPath(id) + query,
     );
     return battle_report_markdown;
   }
 
-  runReportUrl(id: string): string {
-    return `${this.baseUrl}${this.workspaceRequestPath(`/api/runs/${encodeURIComponent(id)}/report`)}`;
+  runReportUrl(id: string, locale?: 'en' | 'zh'): string {
+    return this.baseUrl + this.workspaceRequestPath(runReportPath(id, locale));
   }
 
   async exportRunCase(
     runId: string,
     options: { title?: string; includeReviews?: boolean; anonymize?: boolean } = {},
   ): Promise<BatonCaseBundle> {
+    const { buildOfficialStage1Case, parseAndValidateCaseBundle } = await import('../engine/caseReplay');
     let raw: unknown;
     if (this.mode === 'demo') {
       const bundle = buildOfficialStage1Case('en');
@@ -1669,7 +2766,9 @@ export class BatonApiClient {
         }, timeoutMs)
       : undefined;
     try {
-      return await this.requestJson('/api/runs/start', { method: 'POST', body: payload }, controller.signal);
+      // Guided policy launches use the collection endpoint. Keep legacy requests on their original route.
+      const path = payload.lineup && payload.subscription_only !== undefined ? '/api/runs' : '/api/runs/start';
+      return await this.requestJson(path, { method: 'POST', body: payload }, controller.signal);
     } catch (error) {
       if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
         throw new ApiError(408, 'Request timed out');
@@ -1677,10 +2776,18 @@ export class BatonApiClient {
       if (error instanceof ApiError && error.status === 409 && isCrossReviewPlanChangedResponse(error.data)) {
         throw new CrossReviewPlanChangedError(error.data, error.message);
       }
+      if (error instanceof ApiError && error.status === 409 && isRepairPlanChangedResponse(error.data)) {
+        throw new RepairPlanChangedError(error.data, error.message);
+      }
       throw error;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  }
+
+  /** Read-only: the repair path a launch with this team would confirm. Creates no run and calls no model. */
+  previewRepair(body: RepairPreviewRequest, signal?: AbortSignal): Promise<RepairPreviewResponse> {
+    return this.requestJson('/api/runs/repair-preview', { method: 'POST', body }, signal);
   }
 
   startGuidedRun(payload: GuidedLaunchRunRequest & { launch_request_id: string }, timeoutMs?: number): Promise<StartRunResult> {
@@ -1695,9 +2802,37 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action } });
   }
 
+  /** Use a client bound to the displayed run's workspace for both legs of recovery. */
+  async getRecovery(runId: string): Promise<RecoveryPlan> {
+    if (!this.runWorkspace) throw new ApiError(409, 'Missing workspace', { code: 'WORKSPACE_CHANGED' });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/recovery`);
+  }
+
+  async executeRecovery(runId: string, planId: string, locale?: Locale): Promise<RecoveryPlan> {
+    if (!this.runWorkspace) throw new ApiError(409, 'Missing workspace', { code: 'WORKSPACE_CHANGED' });
+    if (this.remoteAuthInfo?.is_remote) throw new ApiError(403, 'Desktop only');
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/recovery`, {
+      method: 'POST', locale, body: { plan_id: planId, expected_workspace: this.runWorkspace },
+    });
+  }
+
   /** Reopen a FAILED run from its failed tasks and milestones; the optional fields carry a confirmed diagnosis action. */
   retryRun(id: string, body?: RetryRunRequest): Promise<RetryRunResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: body ?? {} });
+  }
+
+  async getRunHandoff(runId: string): Promise<RunHandoffResponse> {
+    if (this.mode !== 'local') return { run_id: runId, handoff: null, failed_models: [], retry_models: [] };
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/handoff`);
+  }
+
+  /**
+   * @example Update the worktree shown in the failure panel after preparing it.
+   * const result = await client.postRunHandoff(runId, { action: 'prepare' });
+   * if ('handoff' in result) setHandoff(result.handoff);
+   */
+  postRunHandoff(runId: string, body: PostRunHandoffRequest): Promise<PostRunHandoffResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/handoff`, { method: 'POST', body });
   }
 
   getRunDiagnosis(runId: string): Promise<RunDiagnosisResponse> {
@@ -1726,25 +2861,107 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry');
   }
 
+  /** The workspace this device sends with an organization-scoped Anthropic key; empty when unset. */
+  async getAnthropicWorkspace(): Promise<{ workspace_id: string }> {
+    if (this.mode !== 'local') return { workspace_id: '' };
+    return this.requestJson('/api/anthropic-workspace');
+  }
+
+  async updateAnthropicWorkspace(workspaceId: string): Promise<{ workspace_id: string }> {
+    if (this.mode !== 'local') return { workspace_id: workspaceId };
+    return this.requestJson('/api/anthropic-workspace', { method: 'PUT', body: { workspace_id: workspaceId } });
+  }
+
   getStudioSettings(): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings');
   }
 
-  updateStudioSettings(settings: StudioSettings): Promise<StudioSettings> {
-    return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
+  async getNotificationSettings(): Promise<NotificationSettingsResponse> {
+    if (this.mode === 'local') return this.requestJson('/api/notifications/settings');
+    return {
+      enabled: true, desktop_toast: true, terminal_bell: true, on_waiting_human: true,
+      on_ready_for_final_gate: true, on_failed: true, on_paused: true, on_long_cooldown_sec: 300,
+      quiet_hours_enabled: false, quiet_hours_start: '22:00', quiet_hours_end: '08:00', quiet_hours_timezone: '',
+      workspace: { path: '/demo', generation: 1 }, webhook_url_masked: '', server_timezone: 'UTC',
+    };
   }
 
-  /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
-    return this.requestJson('/api/cli-registry/scan', {
-      method: 'POST',
-      body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
+  async putNotificationSettings(patch: Partial<NotificationSettings>, expectedWorkspace: WorkspaceIdentity):
+    Promise<NotificationSettingsResponse> {
+    if (this.mode === 'demo') return { ...await this.getNotificationSettings(), ...patch };
+    const { path, generation } = expectedWorkspace;
+    return this.requestJson('/api/notifications/settings', {
+      method: 'PUT', body: { ...patch, expected_workspace: { path, generation } },
     });
   }
 
-  installCli({ cliId }: CliInstallRequest): Promise<CliInstallResult> {
-    // Only the driver id travels; the server runs its own allowlisted registry recipe.
-    return this.requestJson('/api/cli-registry/install', { method: 'POST', body: { id: cliId, confirmed: true } });
+  getRegressionSettings(): Promise<RegressionSettings> {
+    return this.requestJson('/api/studio-settings/regression');
+  }
+
+  setRegressionAcceleration(enabled: boolean): Promise<RegressionSettings> {
+    return this.requestJson('/api/studio-settings/regression', { method: 'PUT', body: { enabled } });
+  }
+
+  getPtyQuotaSettings(): Promise<PtyQuotaProbeSettings> {
+    return this.requestJson('/api/studio-settings/pty-quota');
+  }
+
+  setPtyQuotaSettings(patch: Partial<PtyQuotaProbeSettings>): Promise<PtyQuotaProbeSettings> {
+    return this.requestJson('/api/studio-settings/pty-quota', { method: 'PUT', body: patch });
+  }
+
+  getStudioStorage(): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage');
+  }
+
+  /** Send one of the two; null goes back to the default. */
+  updateStudioStorage(change: { default_workspace: string | null } | { data_dir: string | null }): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage', { method: 'PUT', body: change });
+  }
+
+  /** Opens the system folder dialog on the computer that runs Studio. */
+  pickFolder(): Promise<{ path: string | null }> {
+    return this.requestJson('/api/studio-settings/storage/pick', { method: 'POST', body: {} });
+  }
+
+  openDataFolder(): Promise<{ path: string }> {
+    return this.requestJson('/api/studio-settings/storage/open', { method: 'POST', body: {} });
+  }
+
+  updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {
+    return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
+  }
+
+  restartStudio(): Promise<RestartStudioResult> {
+    if (this.mode !== 'local') return Promise.resolve({ ok: true, restarting: true, port: 7860 });
+    return this.requestJson('/api/studio/restart', { method: 'POST', body: {} });
+  }
+
+  async getSceneMode(): Promise<SceneModeResponse> {
+    if (this.mode !== 'local') return demoSceneModeResponse('off');
+    return this.requestJson('/api/scene-mode');
+  }
+
+  async updateSceneMode(body: { state: 'on' | 'off'; table?: SceneTable | null; expected_workspace?: WorkspaceIdentity }): Promise<SceneModeResponse> {
+    if (this.mode !== 'local') return demoSceneModeResponse('off');
+    return this.requestJson('/api/scene-mode', { method: 'PUT', body });
+  }
+
+  /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
+  async scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
+    const res = await this.requestJson<CliRegistryScanResponse>('/api/cli-registry/scan', {
+      method: 'POST',
+      body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
+    });
+    registerProviderDisplayNames(res.provider_display_names);
+    return res;
+  }
+
+  installCli(request: CliInstallRequest): Promise<CliInstallResult> {
+    // Only the driver or prerequisite id travels; the server runs its own allowlisted registry recipe.
+    const body = 'prereq' in request ? { prereq: request.prereq, confirmed: true } : { id: request.cliId, confirmed: true };
+    return this.requestJson('/api/cli-registry/install', { method: 'POST', body });
   }
 
   loginCli(cliId: string): Promise<CliLoginResult> {
@@ -1753,6 +2970,10 @@ export class BatonApiClient {
 
   getWorkspaceInfo(): Promise<WorkspaceInfo> {
     return this.requestJson('/api/workspace/info');
+  }
+
+  getLaunchBase(): Promise<LaunchBase> {
+    return this.requestJson('/api/workspace/launch-base');
   }
 
   selectWorkspace(path: string): Promise<WorkspaceInfo> {
@@ -1770,8 +2991,75 @@ export class BatonApiClient {
     return this.requestJson('/api/workspace/open', { method: 'POST', body: options });
   }
 
-  initGitWorkspace(): Promise<InitGitResult> {
-    return this.requestJson('/api/workspace/init-git', { method: 'POST', body: {} });
+  createWorkspace(path: string, expected_workspace: WorkspaceIdentity): Promise<WorkspaceInfo & WorkspaceIdentity> {
+    return this.requestJson('/api/workspace/create', { method: 'POST', body: { path, expected_workspace } });
+  }
+
+  setUnattendedConfig(settings: UnattendedSettings, expected_workspace: WorkspaceIdentity): Promise<UnattendedSettings> {
+    return this.requestJson('/api/config/unattended', { method: 'PUT', body: { ...settings, expected_workspace } });
+  }
+
+  previewUnattended(body: UnattendedPreviewRequest, signal?: AbortSignal): Promise<UnattendedPreview> {
+    return this.requestJson('/api/unattended/preview', { method: 'POST', body }, signal);
+  }
+
+  updatePhaseLimits(runId: string, limits: Partial<PhaseLimits>, workspace: WorkspaceIdentity): Promise<PhaseBudget> {
+    return this.withRunWorkspace(workspace).writeRun(runId, 'PATCH', 'phase-limits', { limits });
+  }
+
+  markOutlier(runId: string, workspace: WorkspaceIdentity): Promise<OutlierResult> {
+    return this.withRunWorkspace(workspace).writeRun(runId, 'POST', 'outlier', {});
+  }
+
+  initGitWorkspace(expectedWorkspace?: WorkspaceIdentity): Promise<InitGitResult> {
+    const body = expectedWorkspace ? { expected_workspace: expectedWorkspace } : {};
+    return this.requestJson('/api/workspace/init-git', { method: 'POST', body });
+  }
+
+  getWorktreePresets(): Promise<WorktreePresetsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: { path: '/demo/repo', generation: 1 },
+        config_path: '/demo/repo/.baton/baton.toml',
+        explicit: false,
+        shared_dirs: [],
+        copy_files: [],
+        effective_shared_dirs: [],
+        candidates: { shared_dirs: [], copy_files: [] },
+        missing_shared_dirs: [],
+        missing_copy_files: [],
+        editable_venv_warnings: [],
+      });
+    }
+    return this.requestJson('/api/workspace/worktree-presets');
+  }
+
+  updateWorktreePresets(
+    input: UpdateWorktreePresetsInput,
+    expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<WorktreePresetsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: expectedWorkspace ?? { path: '/demo/repo', generation: 1 },
+        config_path: '/demo/repo/.baton/baton.toml',
+        explicit: true,
+        shared_dirs: [...input.shared_dirs],
+        copy_files: [...input.copy_files],
+        effective_shared_dirs: [...input.shared_dirs],
+        candidates: { shared_dirs: [], copy_files: [] },
+        missing_shared_dirs: [],
+        missing_copy_files: [],
+        editable_venv_warnings: [],
+      });
+    }
+    return this.requestJson('/api/workspace/worktree-presets', {
+      method: 'PUT',
+      body: {
+        shared_dirs: input.shared_dirs,
+        copy_files: input.copy_files,
+        ...(expectedWorkspace ? { expected_workspace: expectedWorkspace } : {}),
+      },
+    });
   }
 
   getLineupProfiles(): Promise<LineupProfilesResponse> {
@@ -1781,10 +3069,13 @@ export class BatonApiClient {
 
   saveLineupProfile(payload: {
     id?: string;
+    updated_at?: number;
     name: string;
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
     panelists?: PanelSpecialist[];
+    /** Refuse with LINEUP_NAME_TAKEN instead of replacing a lineup of the same name. */
+    create_only?: boolean;
   }): Promise<SaveLineupProfileResponse> {
     if (this.mode === 'demo') {
       const profile: SavedLineupProfile = {
@@ -1800,12 +3091,15 @@ export class BatonApiClient {
     return this.requestJson('/api/lineup-profiles', { method: 'POST', body: payload });
   }
 
-  deleteLineupProfile(profileId: string): Promise<LineupProfilesResponse> {
+  deleteLineupProfile(profileId: string, updatedAt?: number): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson(`/api/lineup-profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+    const version = updatedAt === undefined ? '' : '?updated_at=' + encodeURIComponent(updatedAt);
+    return this.requestJson(`/api/lineup-profiles/${encodeURIComponent(profileId)}${version}`, { method: 'DELETE' });
   }
 
   saveLastUsedLineup(payload: {
+    /** When editing a remembered selection, reject a write that would replace a newer one. */
+    updated_at?: number;
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
     profile_id?: string | null;
@@ -1814,7 +3108,7 @@ export class BatonApiClient {
     panel_auto_team?: boolean;
   }): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson('/api/lineup-profiles/last-used', { method: 'POST', body: payload });
+    return this.requestJson('/api/lineup-profiles/last-used', { method: 'POST', body: { ...payload, expected_workspace: this.runWorkspace } });
   }
 
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult> {
@@ -1828,16 +3122,23 @@ export class BatonApiClient {
     return workspace ? { ...session, workspace } : session;
   }
 
-  async saveGuidedSession(session: GuidedSessionPatch, expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
+  async saveGuidedSession(
+    session: GuidedSessionPatch,
+    expectedWorkspace?: WorkspaceIdentity,
+    expectedRevision?: number,
+  ): Promise<GuidedSession> {
+    const body: Record<string, unknown> = { session, expected_workspace: expectedWorkspace };
+    if (expectedRevision !== undefined) body.expected_revision = expectedRevision;
     const response = await this.requestJson<{ session: GuidedSession }>('/api/guided/session', {
-      method: 'PUT', body: { session, expected_workspace: expectedWorkspace },
+      method: 'PUT', body,
     });
     return response.session;
   }
 
-  async resetGuidedSession(expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
-    const { session } = await this.requestJson<{ session: GuidedSession }>('/api/guided/session/reset', {
-      method: 'POST', body: { expected_workspace: expectedWorkspace },
+  async resetGuidedSession(expectedWorkspace?: WorkspaceIdentity, visible?: GuidedSession): Promise<GuidedSession> {
+    const path = '/api/guided/session/reset' + (visible ? '/brainstorm' : '');
+    const { session } = await this.requestJson<{ session: GuidedSession }>(path, {
+      method: 'POST', body: { expected_workspace: expectedWorkspace, active_run_id: visible?.active_run_id, brainstorm: visible?.brainstorm },
     });
     return session;
   }
@@ -1846,15 +3147,20 @@ export class BatonApiClient {
     return this.requestJson('/api/guided/l0-models');
   }
 
-  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize): Promise<GuidedRecommendResult> {
-    return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown, size } });
+  /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
+  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize | null, keepTeam?: boolean): Promise<GuidedRecommendResult> {
+    return this.requestJson('/api/guided/recommend', {
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, size, keep_team: keepTeam, expected_workspace: this.runWorkspace },
+    });
   }
 
   async proposeBindings(rfcMarkdown: string, signal?: AbortSignal): Promise<ProposeBindingsResponse> {
     if (this.mode === 'demo') {
       return { criteria: [], commands: [], bindings: [], status: 'unavailable', model: null, error: null };
     }
-    return this.requestJson('/api/guided/propose-bindings', { method: 'POST', body: { rfc_markdown: rfcMarkdown } }, signal);
+    return this.requestJson('/api/guided/propose-bindings', {
+      method: 'POST', body: { rfc_markdown: rfcMarkdown, expected_workspace: this.runWorkspace },
+    }, signal);
   }
 
   async getDismissedAttention(): Promise<string[]> {
@@ -1872,15 +3178,42 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  getModelCatalog(): Promise<ModelCatalogResponse> {
-    return this.requestJson('/api/models/catalog');
+  async getModelCatalog(): Promise<ModelCatalogResponse> {
+    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
+    registerProviderDisplayNames(res.provider_display_names);
+    return res;
   }
 
-  syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
-    return this.requestJson('/api/models/catalog/sync', {
+  refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
+    return this.requestJson('/api/models/catalog/sync', { method: 'POST', body: { background: true } });
+  }
+
+  queryModelUpgrades({ lineup, panelists, scenes, expected_workspace }: UpgradeQuery): Promise<UpgradeReply> {
+    // A launch may include presentation and workflow fields outside the query contract.
+    const body: UpgradeQuery = {
+      lineup: { roles: lineup.roles, model_overrides: lineup.model_overrides },
+      panelists: panelists?.map(({ id, provider, model }) => ({ id, provider, model })),
+      scenes,
+      ...(expected_workspace ? { expected_workspace } : {}),
+    };
+    return this.requestJson('/api/models/upgrades', { method: 'POST', body });
+  }
+
+  dismissModelUpgrades(body: Selection): Promise<{ ok: true }> {
+    return this.requestJson('/api/models/upgrades/dismiss', { method: 'POST', body });
+  }
+
+  applyRoleModelUpgrades(body: ProjectSelection | SlotSelection): Promise<ProjectResult> {
+    return this.requestJson('/api/config/role-models', { method: 'POST', body });
+  }
+
+  async syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
+    const res = await this.requestJson<ModelCatalogSyncResponse>('/api/models/catalog/sync', {
       method: 'POST',
       body: { force },
     });
+    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names);
+    return res;
   }
 
   getRunTaskDetail(runId: string, taskId: string, locale?: 'en' | 'zh'): Promise<RunTaskDetail> {
@@ -1907,6 +3240,26 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/gate-logs/${encodeURIComponent(logKey)}`);
   }
 
+  /**
+   * The live output of one running model call: the newest call of a task or milestone (`target`), or one
+   * `role_invoked` event (`call`). The standalone demo has no calls.
+   */
+  getRunLiveOutput(
+    runId: string, options: { target?: string; call?: number; offset: number; raw?: boolean },
+  ): Promise<LiveOutputChunk> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
+      });
+    }
+    const query = new URLSearchParams();
+    if (options.target !== undefined) query.set('target', options.target);
+    if (options.call !== undefined) query.set('call', String(options.call));
+    query.set('offset', String(options.offset));
+    if (options.raw) query.set('raw', '1');
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/live-output?${query}`);
+  }
+
   getRunEvidence(runId: string): Promise<RunEvidenceResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/evidence`);
   }
@@ -1914,6 +3267,55 @@ export class BatonApiClient {
   getRunRfc(runId: string): Promise<{ run_id: string; rfc: ArtifactText | null }> {
     if (this.mode === 'demo') return Promise.resolve({ run_id: runId, rfc: null });
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rfc`);
+  }
+
+  /**
+   * The run's code changes; with `file`, that one changed file in full. Unavailable diffs reject with
+   * 409 `DIFF_UNAVAILABLE` and a `reason`; the standalone demo rejects the same way with reason `demo`.
+   */
+  getRunDiff(runId: string, file?: string): Promise<RunDiffResponse> {
+    if (this.mode === 'demo') {
+      return Promise.reject(new ApiError(409, 'Code changes are not available in the standalone demo',
+        { code: 'DIFF_UNAVAILABLE', reason: 'demo' }));
+    }
+    const query = file === undefined ? '' : `?file=${encodeURIComponent(file)}`;
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diff${query}`);
+  }
+
+  /** The models chosen by hand for the run's tasks and milestones; the standalone demo has none and allows no change. */
+  previewLaunchReview(lineup: WorkflowLineup, policy: ReviewSeparationPolicy, subscriptionOnly: boolean, workspace: WorkspaceIdentity): Promise<ReviewSeparationPreview> {
+    return this.requestJson('/api/runs/review-preview', {
+      method: 'POST', body: { lineup, review_separation: policy, subscription_only: subscriptionOnly, expected_workspace: workspace },
+    });
+  }
+
+  previewNodeModels(
+    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | undefined = this.runWorkspace,
+  ): Promise<ReviewSeparationPreview> {
+    if (!expectedWorkspace) {
+      return Promise.reject(new ApiError(400, 'Workspace identity is required for node model preview', { code: 'BAD_REQUEST' }));
+    }
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
+      method: 'POST', body: { changes, expected_workspace: expectedWorkspace },
+    });
+  }
+
+  putConfigReviewSeparation(policy: ReviewSeparationPolicy, expectedWorkspace = this.runWorkspace): Promise<{ review_separation: ReviewSeparationPolicy }> {
+    return this.requestJson('/api/config/review-separation', {
+      method: 'PUT', body: { review_separation: policy, expected_workspace: expectedWorkspace },
+    });
+  }
+
+  getNodeModels(runId: string): Promise<NodeModelsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ run_id: runId, editable: false, tasks: [], milestones: [], options: { execute: [], review: [] } });
+    }
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models`);
+  }
+
+  /** Replaces one node's choice; refusals carry a `code`, such as 409 `NODE_NOT_EDITABLE` once a task has started. */
+  putNodeModel(runId: string, body: PutNodeModelRequest): Promise<NodeModelsResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models`, { method: 'PUT', body });
   }
 
   /** Consultation record and bounded report texts, by run id only. */
@@ -1948,21 +3350,31 @@ export class BatonApiClient {
     });
   }
 
-  finalizeRun(runId: string, { action, note = '', stash_dirty }: FinalizeRequest): Promise<FinalizeResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/finalize`, {
-      method: 'POST', body: { action, note, ...(stash_dirty ? { stash_dirty: true } : {}) },
+  finalizeRun(
+    runId: string, { action, note = '', stash_dirty, background, reviewed_merge_sha, unattended }: FinalizeRequest,
+  ): Promise<FinalizeResult | FinalizeAccepted> {
+    return this.writeRun(runId, 'POST', 'finalize', {
+      action, note, reviewed_merge_sha, unattended,
+      ...(stash_dirty ? { stash_dirty: true } : {}), ...(background ? { background: true } : {}),
     });
+  }
+
+  /** The latest background approval of a run that still applies to its current result, or null. */
+  getRunApproval(runId: string): Promise<RunApprovalResponse> {
+    if (this.mode === 'demo') return Promise.resolve({ run_id: runId, approval: null });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval`);
   }
 
   requestChanges(
     runId: string, note: string, criterionBindings?: CriterionBindingInput[], approvalPolicy?: ApprovalPolicyInput,
+    unattended?: UnattendedConfirmation, lineup?: WorkflowLineup,
   ): Promise<RevisionResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/request-changes`, {
-      method: 'POST', body: {
-        note,
-        ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
-        approval_policy: approvalPolicy,
-      },
+    return this.writeRun(runId, 'POST', 'request-changes', {
+      note,
+      ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
+      approval_policy: approvalPolicy,
+      unattended,
+      lineup,
     });
   }
 
@@ -2015,42 +3427,167 @@ export class BatonApiClient {
     });
   }
 
+  archiveRun(runId: string, reason?: string): Promise<ArchiveRunResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
+      method: 'POST', body: reason === undefined ? {} : { reason },
+    });
+  }
+
+  unarchiveRun(runId: string): Promise<ArchiveRunResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/unarchive`, {
+      method: 'POST', body: {},
+    });
+  }
+
   streamUrl(): string {
     return `${this.baseUrl}${this.workspaceRequestPath('/api/runs/stream')}`;
   }
 
+  private parseQuotaRows(raw: unknown): ProviderQuotaEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const parsed: ProviderQuotaEntry[] = [];
+    for (const item of raw) {
+      if (!isRecord(item) || typeof item.provider !== 'string') continue;
+      parsed.push({
+        provider: item.provider,
+        cooldown_until: typeof item.cooldown_until === 'number' ? item.cooldown_until : 0,
+        consecutive_429s: typeof item.consecutive_429s === 'number' ? item.consecutive_429s : 0,
+        last_rate_limit_at: typeof item.last_rate_limit_at === 'number' ? item.last_rate_limit_at : null,
+        updated_at: typeof item.updated_at === 'number' ? item.updated_at : null,
+        reset_at: typeof item.reset_at === 'number' ? item.reset_at : null,
+        quota_kind: typeof item.quota_kind === 'string' ? item.quota_kind : 'unknown',
+        rate_limit_summary: typeof item.rate_limit_summary === 'string' ? item.rate_limit_summary : '',
+      });
+    }
+    return parsed;
+  }
+
+  cachedQuotas(): ProviderQuotaEntry[] {
+    return this.parseQuotaRows(this.health?.quotas);
+  }
+
+  async refreshQuotas(signal?: AbortSignal): Promise<ProviderQuotaEntry[]> {
+    if (this.mode === 'demo') return [];
+    const controller = signal ? null : new AbortController();
+    const effectiveSignal = signal ?? controller!.signal;
+    try {
+      const health = await this.probeHealth(effectiveSignal);
+      if (health) this.health = health;
+      return this.parseQuotaRows(health?.quotas);
+    } catch {
+      return [];
+    }
+  }
+
+  async getRemoteSession(): Promise<RemoteAuthSessionStatus> {
+    if (this.mode === 'demo') {
+      return { auth_required: false, authenticated: false, transport_allowed: true, is_remote: false, allow_remote_finalize: false };
+    }
+    return this.requestJson('/api/remote-auth/session');
+  }
+
+  async loginRemote(code: string, deviceLabel = ''): Promise<{ authenticated: boolean }> {
+    return this.requestJson('/api/remote-auth/login', {
+      method: 'POST',
+      body: { code, device_label: deviceLabel },
+    });
+  }
+
+  async desktopLogin(code: string, signal?: AbortSignal): Promise<RemoteAuthSessionInfo> {
+    const { session } = await this.requestJson<{ session: RemoteAuthSessionInfo }>(DESKTOP_LOGIN_PATH, {
+      method: 'POST',
+      body: { code },
+    }, signal);
+    return session;
+  }
+
+  async logoutRemote(): Promise<void> {
+    if (this.mode === 'demo') return;
+    await this.requestJson('/api/remote-auth/logout', { method: 'POST', body: {} });
+  }
+
+  async getRemoteAccessConfig(): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/config');
+  }
+
+  async updateRemoteAccessConfig(patch: {
+    enabled?: boolean;
+    allow_plaintext_lan?: boolean;
+    allow_remote_finalize?: boolean;
+    allow_remote_launch?: boolean;
+  }): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/config', { method: 'PUT', body: patch });
+  }
+
+  async createRemotePairing(baseUrl?: string): Promise<RemotePairingResult> {
+    return this.requestJson('/api/remote-auth/pair', {
+      method: 'POST',
+      body: baseUrl ? { base_url: baseUrl } : {},
+    });
+  }
+
+  async revokeRemoteSessions(sessionId?: string): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/revoke', {
+      method: 'POST',
+      body: sessionId ? { session_id: sessionId } : {},
+    });
+  }
+
+  private writeRun<T>(runId: string, method: 'POST' | 'PATCH', action: string, body: object): Promise<T> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/${action}`, { method, body });
+  }
+
   private workspaceRequestPath(path: string): string {
     const scoped = path === '/api/runs' || path.startsWith('/api/runs/')
+      || path.startsWith('/api/briefing?run_id=')
       || path === '/api/workspace/open' || path === '/api/workspace/stash/restore';
     if (!this.runWorkspace || !scoped) return path;
     const query = new URLSearchParams({ expected_workspace: JSON.stringify(this.runWorkspace) });
     return `${path}${path.includes('?') ? '&' : '?'}${query}`;
   }
 
-  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
+  private async probeHealthOutcome(signal: AbortSignal): Promise<
+    | { kind: 'ok'; health: Record<string, unknown> }
+    | { kind: 'auth_required'; transportAllowed: boolean }
+    | null
+  > {
     const response = await this.fetchImpl(`${this.baseUrl}/api/health`, { method: 'GET', signal });
+    if (response.status === 401) {
+      const body: unknown = await response.json().catch(() => null);
+      if (isRecord(body) && (body.status === 'auth_required' || body.auth_required === true)) {
+        return { kind: 'auth_required', transportAllowed: body.transport_allowed !== false };
+      }
+      return null;
+    }
     if (response.status !== 200) return null;
     const health: unknown = await response.json();
-    return isRecord(health) && health.status === 'ok' ? health : null;
+    return isRecord(health) && health.status === 'ok' ? { kind: 'ok', health } : null;
+  }
+
+  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
+    const outcome = await this.probeHealthOutcome(signal);
+    return outcome?.kind === 'ok' ? outcome.health : null;
   }
 
   private async requestJson<T>(
     path: string,
-    write?: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object },
+    write?: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; locale?: Locale },
     signal?: AbortSignal,
     plainGet = false,
   ): Promise<T> {
-    if (this.mode === 'demo') throw new ApiError(0, 'Not available in standalone demo');
+    // Desktop login runs before the health probe can establish local mode.
+    if (this.mode === 'demo' && path !== DESKTOP_LOGIN_PATH) throw new ApiError(0, 'Not available in standalone demo');
 
     const init = write ? {
       method: write.method,
       ...(write.body !== undefined ? {
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(write.locale ? { 'X-Baton-Locale': write.locale } : {}) },
         body: JSON.stringify(write.body),
       } : {}),
       ...(signal ? { signal } : {}),
     } : plainGet && !signal ? undefined : { method: 'GET' as const, ...(signal ? { signal } : {}) };
-    const requestPath = this.workspaceRequestPath(path);
+    // Recovery POST binds its source in the strict JSON body. Other run writes use the query.
+    const requestPath = write?.method === 'POST' && /^\/api\/runs\/[^/]+\/recovery$/.test(path) ? path : this.workspaceRequestPath(path);
     const response = await this.fetchImpl(`${this.baseUrl}${requestPath}`, requestPath === path ? init : { ...init, cache: 'no-store' });
 
     if (!response.ok) {

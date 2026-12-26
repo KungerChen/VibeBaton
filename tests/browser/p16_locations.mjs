@@ -12,6 +12,15 @@ function runAddress(runId, stage, params = {}) {
   return `#/run/${encodeURIComponent(runId)}/${stage}${query ? `?${query}` : ''}`;
 }
 
+/** @returns {import('./p16_helpers.mjs').LocationCase[]} */
+function settingsGroups(section, groups) {
+  return groups.map(group => ({
+    id: `settings.${section}.${group}`,
+    buildHash: () => `#/settings/${section}?group=${group}`,
+    expect: 'highlight',
+  }));
+}
+
 /** @type {import('./p16_helpers.mjs').LocationCase[]} */
 const cases = [
   // Seeded golden examples.
@@ -34,86 +43,12 @@ const cases = [
 
   // Settings: the remaining preference groups, all local-only groups and the
   // pricing dialog. The fixture runs in local mode, so every group is mounted.
-  {
-    id: 'settings.preferences.appearance',
-    buildHash: () => '#/settings/preferences?group=appearance',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.preferences.sound',
-    buildHash: () => '#/settings/preferences?group=sound',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.preferences.reading',
-    buildHash: () => '#/settings/preferences?group=reading',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.notifications.permission',
-    buildHash: () => '#/settings/notifications?group=permission',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.notifications.channels',
-    buildHash: () => '#/settings/notifications?group=channels',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.providers.scan',
-    buildHash: () => '#/settings/providers?group=scan',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.providers.credentials',
-    buildHash: () => '#/settings/providers?group=credentials',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.providers.tools',
-    buildHash: () => '#/settings/providers?group=tools',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.assistant.persona',
-    buildHash: () => '#/settings/assistant?group=persona',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.project.run-policy',
-    buildHash: () => '#/settings/project?group=run-policy',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.project.roles',
-    buildHash: () => '#/settings/project?group=roles',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.project.diagnosis',
-    buildHash: () => '#/settings/project?group=diagnosis',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.data.lineups',
-    buildHash: () => '#/settings/data?group=lineups',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.data.cases',
-    buildHash: () => '#/settings/data?group=cases',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.data.session',
-    buildHash: () => '#/settings/data?group=session',
-    expect: 'highlight',
-  },
-  {
-    id: 'settings.data.about',
-    buildHash: () => '#/settings/data?group=about',
-    expect: 'highlight',
-  },
+  ...settingsGroups('preferences', ['appearance', 'sound', 'reading', 'advanced']),
+  ...settingsGroups('notifications', ['permission', 'channels']),
+  ...settingsGroups('providers', ['scan', 'credentials', 'tools']),
+  ...settingsGroups('assistant', ['persona']),
+  ...settingsGroups('project', ['run-policy', 'roles', 'diagnosis']),
+  ...settingsGroups('data', ['lineups', 'cases', 'session', 'about']),
   {
     // The pricing landing opens the existing dialog; its settings test settles
     // the route after the dialog renders.

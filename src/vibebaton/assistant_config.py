@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from .case_export import _replace_secrets
 from .credentials import authentication_header_values
+from .studio_storage import data_dir
 
 
 AssistantMode = Literal["default", "cli", "api"]
@@ -35,6 +36,16 @@ class ApiConfig:
     model: str = ""
     effort: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class CustomEndpoint:
+    """The one OpenAI-compatible service the user adds; choosing another provider leaves it set up."""
+
+    base_url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    # Typed by hand when the service cannot list its models.
+    models: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -80,8 +91,10 @@ class AssistantConfig:
     mode: AssistantMode = "default"
     cli: CliConfig = field(default_factory=CliConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
+    custom: CustomEndpoint = field(default_factory=CustomEndpoint)
     probes: dict[tuple[str, str], ProbeResult] = field(default_factory=dict)
     advanced: AdvancedConfig = field(default_factory=AdvancedConfig)
+    show_thinking: bool = False
 
     @classmethod
     def from_dict(cls, document: Mapping[str, object]) -> Self:
@@ -89,6 +102,11 @@ class AssistantConfig:
         mode = document.get("mode")
         cli = _object(document.get("cli"))
         api = _object(document.get("api"))
+        uses_custom = (_text(api.get("source")) or "custom") == "custom"
+        # Files written before the endpoint had its own section keep it in the selection.
+        custom = _object(document.get("custom")) or (api if uses_custom else {})
+        address = custom if uses_custom else api
+        names = custom.get("models")
         return cls(
             mode=cast(AssistantMode, mode) if mode in ("default", "cli", "api") else "default",
             cli=CliConfig(
@@ -98,13 +116,20 @@ class AssistantConfig:
             ),
             api=ApiConfig(
                 source=_text(api.get("source")) or "custom",
-                base_url=_non_secret_url(api.get("base_url")),
+                base_url=_non_secret_url(address.get("base_url")),
                 model=_text(api.get("model")),
                 effort=_text(api.get("effort")) or None,
-                headers=_non_secret_headers(api.get("headers")),
+                headers=_non_secret_headers(address.get("headers")),
+            ),
+            custom=CustomEndpoint(
+                base_url=_non_secret_url(custom.get("base_url")),
+                headers=_non_secret_headers(custom.get("headers")),
+                models=[name for name in names if isinstance(name, str) and name.strip()][:50]
+                if isinstance(names, list) else [],
             ),
             probes=_read_probes(document.get("probes")),
             advanced=_read_advanced(_object(document.get("advanced"))),
+            show_thinking=document.get("show_thinking") is True,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -116,12 +141,17 @@ class AssistantConfig:
         for (base_url, model), probe in self.probes.items():
             if _non_secret_url(base_url) and model:
                 probes.setdefault(base_url, {})[model] = asdict(probe)
+        custom = asdict(self.custom)
+        custom["base_url"] = _non_secret_url(self.custom.base_url)
+        custom["headers"] = _non_secret_headers(self.custom.headers)
         return {
             "mode": self.mode,
             "cli": asdict(self.cli),
             "api": api,
+            **({"custom": custom} if custom["base_url"] else {}),
             "probes": probes,
             "advanced": asdict(_read_advanced(asdict(self.advanced))),
+            "show_thinking": bool(self.show_thinking),
         }
 
 
@@ -195,7 +225,7 @@ def _read_advanced(fields: Mapping[str, object]) -> AdvancedConfig:
 
 
 def _config_path(path: str | Path | None) -> Path:
-    return Path(path) if path is not None else Path.home() / ".vibebaton" / "assistant_config.json"
+    return Path(path) if path is not None else data_dir() / "assistant_config.json"
 
 
 def load(path: str | Path | None = None) -> AssistantConfig:

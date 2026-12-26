@@ -1,13 +1,12 @@
 import { Fragment, useEffect, useId, useState, type FormEvent, type RefObject } from 'react';
 import type { BatonApiClient, L0ModelsResult } from '../../api/client';
 import type { DiagnosisFacts, RunDiagnosisResponse } from '../../api/diagnosis';
-import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatReportedUsd } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { MarkdownView } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
-import { currentDiagnosis } from './failureDiagnosis';
+import { currentDiagnosis, diagnosisStatusText, formatDiagnosisTime } from './failureDiagnosis';
 import { BrainstormTurn } from './GuidedBrainstormStep';
 import { localizeGuidedError } from './guidedErrors';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -19,24 +18,6 @@ function formatWhen(value: number | string | null | undefined, locale: Locale, f
     return new Date(value * 1000).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
   }
   return typeof value === 'string' && value ? value : fallback;
-}
-
-/** What the drawer and the dialog say about the current diagnosis before, or instead of, its result. */
-export function diagnosisStatusText(
-  data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id' | 'skipped'> | null,
-  load: 'loading' | 'ready' | 'error',
-  locale: Locale,
-): string | null {
-  const copy = MESSAGES[locale].guided.m3.diagnosis;
-  const reasons: Record<string, string> = copy.reasons;
-  const entry = currentDiagnosis(data);
-  const reasonOf = (reason: string | null | undefined) => (reason ? reasons[reason] : undefined);
-  // A skip of the current failure outranks a diagnosis of an earlier one.
-  if (data?.skipped && (!entry || entry.superseded)) return [copy.skipped, reasonOf(data.skipped.reason)].filter(Boolean).join(' ');
-  if (!entry) return load === 'loading' ? copy.loading : load === 'error' ? copy.loadFailed : copy.none;
-  if (entry.status === 'running') return copy.running;
-  if (entry.status === 'failed') return [copy.failedStatus, reasonOf(entry.reason)].filter(Boolean).join(' ');
-  return entry.superseded ? copy.superseded : null;
 }
 
 function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }) {
@@ -67,7 +48,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
                 </tr>
                 <tr><th scope="row">{copy.attempts}</th><td data-numeric="true" data-field="attempts">{task.attempts}</td></tr>
                 <tr><th scope="row">{copy.modelTime}</th><td data-numeric="true">
-                  {formatDurationSec(task.executions.reduce((sum, call) => sum + (call.duration_sec ?? 0), 0), locale)}
+                  {formatDiagnosisTime(task.executions, locale)}
                 </td></tr>
                 <tr><th scope="row">{labels.exitCodes}</th><td data-numeric="true" data-field="exit-codes">
                   {task.gate_receipts.length
@@ -83,7 +64,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
                     <ul className="failure-diagnosis-dialog__list">
                       {task.executions.map((call, index) => (
                         <li key={index}>
-                          {[call.model ?? copy.notRecorded, formatDurationSec(call.duration_sec ?? 0, locale),
+                          {[call.model ?? copy.notRecorded, formatDiagnosisTime([call], locale),
                             formatReportedUsd(call.cost_usd, locale)].join(' · ')}
                         </li>
                       ))}
@@ -107,6 +88,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
 }
 
 export interface FailureDiagnosisDialogProps {
+  nested?: boolean;
   title: string;
   locale: Locale;
   data: RunDiagnosisResponse | null;
@@ -115,6 +97,8 @@ export interface FailureDiagnosisDialogProps {
   client?: Pick<BatonApiClient, 'getL0Models'>;
   /** A diagnosis is starting or running, so another cannot start. */
   diagnosing: boolean;
+  /** While awaiting a new report, keep the saved report visible without offering actions on it. */
+  startStatus?: 'starting' | 'loading' | 'loadFailed';
   sending: boolean;
   error: string | null;
   /** The control that opened the dialog; it gets the focus back on close. */
@@ -130,7 +114,7 @@ export interface FailureDiagnosisDialogProps {
  * Its only primary button is Send; fixes are confirmed in the drawer.
  */
 export function FailureDiagnosisDialog({
-  title, locale, data, load, client, diagnosing, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
+  nested, title, locale, data, load, client, diagnosing, startStatus, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
 }: FailureDiagnosisDialogProps) {
   const copy = MESSAGES[locale].guided.m3.diagnosis;
   const dialogCopy = copy.dialog;
@@ -143,11 +127,12 @@ export function FailureDiagnosisDialog({
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelsAttempt, setModelsAttempt] = useState(0);
   const [model, setModel] = useState<string | null>(null);
-  const [question, setQuestion] = useState('');
   const current = currentDiagnosis(data);
-  const status = diagnosisStatusText(data, load, locale);
+  const [draft, setDraft] = useState<{ client: typeof client; diagnosisId?: string; text: string }>();
+  const question = draft && draft.client === client && draft.diagnosisId === current?.diagnosis_id ? draft.text : '';
+  const status = startStatus ? copy[startStatus] : diagnosisStatusText(data, load, locale);
   const report = current?.status === 'completed' ? data?.report_markdown?.trim() ?? '' : '';
-  const canChat = current?.status === 'completed' && !current.superseded;
+  const canChat = !startStatus && current?.status === 'completed' && !current.superseded;
 
   useEffect(() => {
     if (typeof client?.getL0Models !== 'function') { setModelsLoading(false); return; }
@@ -170,11 +155,11 @@ export function FailureDiagnosisDialog({
     event.preventDefault();
     const message = question.trim();
     if (!message || sending || !canChat) return;
-    if (await onSend(message)) setQuestion('');
+    if (await onSend(message)) setDraft(previous => previous === draft ? undefined : previous);
   }
 
   return (
-    <Modal open wide title={title} onClose={onClose}>
+    <Modal open wide nested={nested} title={title} onClose={onClose}>
       <div className="failure-diagnosis-dialog" data-failure-diagnosis-dialog="true">
         <section className="failure-diagnosis-dialog__section" aria-labelledby={factsId} data-section="facts">
           <h3 id={factsId} className="failure-diagnosis-dialog__heading">{dialogCopy.factsTitle}</h3>
@@ -190,7 +175,7 @@ export function FailureDiagnosisDialog({
               loading={modelsLoading} error={modelsError} label={dialogCopy.modelChoice} onChange={setModel}
               onRetry={() => setModelsAttempt((value) => value + 1)} />
             <Button variant="outline" size="sm" disabled={diagnosing} onClick={() => onRediagnose(model)}>
-              {dialogCopy.rediagnose}
+              {startStatus && startStatus !== 'starting' ? MESSAGES[locale].guided.relay.failureRecovery.refresh : dialogCopy.rediagnose}
             </Button>
           </div>
           {current?.target && typeof current.heterogeneous === 'boolean' ? (
@@ -225,7 +210,7 @@ export function FailureDiagnosisDialog({
             <form className="failure-diagnosis-dialog__composer" onSubmit={(event) => void send(event)}>
               <label className="failure-diagnosis-dialog__label" htmlFor={questionId}>{dialogCopy.question}</label>
               <textarea id={questionId} className="failure-diagnosis-dialog__input" rows={3} value={question}
-                disabled={sending} onChange={(event) => setQuestion(event.currentTarget.value)} />
+                disabled={sending} onChange={(event) => setDraft({ client, diagnosisId: current?.diagnosis_id, text: event.currentTarget.value })} />
               <div className="failure-diagnosis-dialog__composer-actions">
                 <Button type="submit" variant="default" disabled={sending || !question.trim()}>
                   {sending ? dialogCopy.sending : dialogCopy.send}

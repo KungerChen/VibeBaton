@@ -14,6 +14,7 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, cast
 
+from . import studio_storage
 from .model_speed import split_speed
 
 
@@ -26,7 +27,7 @@ _RATE_KEYS = ("input_per_1m", "output_per_1m", "cached_input_per_1m")
 _LITELLM_KEYS = ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost")
 _TOKENS_PER_MILLION = 1_000_000
 _EFFORTS = {"low", "medium", "high", "max", "xhigh", "ultra"}
-_PROVIDER_PREFIXES = {"anthropic", "openai", "deepseek", "opencode-go"}
+_PROVIDER_PREFIXES = {"anthropic", "openai", "gemini", "deepseek", "opencode", "opencode-go", "moonshot", "moonshotai"}
 _DEFAULT_CACHE_PATH = "~/.vibebaton/pricing_cache.json"
 _DEFAULT_CUSTOM_PATH = "~/.vibebaton/custom_pricing.json"
 _CUSTOM_WRITE_LOCK = threading.Lock()
@@ -47,6 +48,7 @@ _MODEL_ALIASES = {
     "sonnet": "claude-sonnet-4-6",
     "haiku": "claude-haiku-4-5",
     "fable": "claude-fable-5-2",
+    "kimi-k2p5": "kimi-k2.5",
     "deepseek-v4.1-flash": "deepseek-flash",
 }
 _OFFICIAL_MODEL_IDS = {
@@ -94,6 +96,12 @@ DEFAULT_MODEL_PRICING: dict[str, dict[str, float]] = {
     # Peak rates at https://api-docs.deepseek.com/quick_start/pricing/
     "deepseek-flash": _rate_row(0.30, 1.20, 0.006),
     "deepseek-v4-pro": _rate_row(1.32, 3.96, 0.044),
+    # Kimi API text rates, also published by the Vercel AI Gateway.
+    # https://platform.kimi.ai/docs/pricing/chat
+    # https://vercel.com/ai-gateway/models/moonshotai/kimi-k2.5
+    # https://vercel.com/ai-gateway/models/moonshotai/kimi-k2.6
+    "kimi-k2.5": _rate_row(0.60, 3.00, 0.10),
+    "kimi-k2.6": _rate_row(0.95, 4.00, 0.16),
     # Legacy IDs used V4 Flash before retirement.
     # https://api-docs.deepseek.com/quick_start/agent_integrations/pi_mono/
     "deepseek-chat": _rate_row(0.14, 0.28, 0.028),
@@ -190,7 +198,7 @@ def _nonnegative_float(value: object, scale: int = 1) -> float | None:
         if not number.is_finite() or number < 0:
             return None
         result = float(number * scale)
-    except (DecimalException, OverflowError):
+    except (DecimalException, OverflowError, ValueError):
         return None
     return result if result < float("inf") else None
 
@@ -260,7 +268,7 @@ def _write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
 
 def load_custom_pricing(path: _PricingPath) -> dict[str, dict[str, float]]:
     """Read usable per-model overrides from the custom JSON file."""
-    return _parse_rate_table(_read_json_object(Path(path or _DEFAULT_CUSTOM_PATH).expanduser()))
+    return _parse_rate_table(_read_json_object(studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)))
 
 
 def save_custom_pricing(
@@ -271,7 +279,7 @@ def save_custom_pricing(
     A null or empty rate object clears its model. A replacement needs both
     input and output rates, with an optional cached input rate.
     """
-    file = Path(path or _DEFAULT_CUSTOM_PATH).expanduser()
+    file = studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)
     with _CUSTOM_WRITE_LOCK:
         models = load_custom_pricing(file)
         for model, row in updates.items():
@@ -308,7 +316,7 @@ def _pricing_sources(
     yield "custom", custom_pricing or {}
     yield "custom", load_custom_pricing(custom_path)
     if cache is None:
-        cache = _load_official_cache(Path(cache_path or _DEFAULT_CACHE_PATH).expanduser())
+        cache = _load_official_cache(studio_storage.expand(cache_path or _DEFAULT_CACHE_PATH))
     yield "official_cache", cache.models
     yield "builtin", DEFAULT_MODEL_PRICING
 
@@ -366,14 +374,20 @@ def compute_token_cost_usd(
     custom_pricing: _PricingTable | None = None,
     cache_path: _PricingPath = None,
     custom_path: _PricingPath = None,
+    reported_usd: float | None = None,
 ) -> float | None:
-    """Price one completion, with cached tokens counted within the prompt."""
+    """Price one completion, with cached tokens counted within the prompt.
+
+    An amount reported by the CLI replaces every rate except a custom one.
+    """
     if not 0 <= cached_tokens <= prompt_tokens or completion_tokens < 0:
         raise ValueError("Token counts must be non-negative and cached tokens cannot exceed prompt tokens.")
     rates = resolve_model_pricing(
         model, provider_pricing=pricing_table, custom_pricing=custom_pricing,
         cache_path=cache_path, custom_path=custom_path,
     )
+    if reported_usd is not None and (rates is None or rates.source != "custom"):
+        return _nonnegative_float(reported_usd)
     if rates is None:
         return None
     total = (
@@ -381,7 +395,47 @@ def compute_token_cost_usd(
         + cached_tokens * Decimal(str(rates.cached_input_per_1m))
         + completion_tokens * Decimal(str(rates.output_per_1m))
     )
-    return float(total / _TOKENS_PER_MILLION)
+    return _nonnegative_float(total / _TOKENS_PER_MILLION)
+
+
+def estimate_assistant_cost(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    cached_tokens: int | None = None,
+    cache_creation_tokens: int | None = None,
+    cache_creation_1h_tokens: int | None = None,
+    pricing_table: _PricingTable | None = None,
+    settings: _PricingSettings | None = None,
+) -> tuple[float | None, float | None]:
+    """Return a list-price equivalent and the net saving from known cache usage."""
+    cached = cached_tokens or 0
+    created = cache_creation_tokens or 0
+    long_lived = cache_creation_1h_tokens or 0
+    if not 0 <= cached + created <= prompt_tokens or min(cached, created, completion_tokens, long_lived) < 0:
+        return None, None
+    if long_lived > created:
+        return None, None
+    rates = resolve_model_pricing(
+        model, provider_pricing=pricing_table, custom_pricing=settings.custom if settings else None,
+        cache_path=settings.cache_path if settings else None, custom_path=settings.custom_path if settings else None,
+    )
+    if rates is None:
+        return None, None
+    input_rate = Decimal(str(rates.input_per_1m))
+    output_rate = Decimal(str(rates.output_per_1m))
+    cache_rate = Decimal(str(rates.cached_input_per_1m))
+    surcharge = Decimal(0)
+    if created:
+        # Claude native usage can separate the default 5-minute write from 1-hour writes.
+        # https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+        if not _MODEL_ALIASES.get(rates.model, rates.model).startswith("claude-"):
+            return None, None
+        surcharge = ((created - long_lived) * Decimal("0.25") + long_lived) * input_rate
+    saving = cached * (input_rate - cache_rate) - surcharge
+    total = (prompt_tokens * input_rate + completion_tokens * output_rate - saving) / _TOKENS_PER_MILLION
+    return float(total), float(saving / _TOKENS_PER_MILLION) if cached_tokens is not None else None
 
 
 def _fetch_pricing(url: str, timeout_sec: float) -> bytes:
@@ -441,7 +495,7 @@ def sync_official_pricing(
     Timestamps are Unix seconds. A failed refresh reports the previous cache
     metadata and leaves the cache file in place.
     """
-    path = Path(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH).expanduser()
+    path = studio_storage.expand(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH)
     cache = _load_official_cache(path)
     timestamp = time.time() if now is None else now
     if not force and _cache_is_fresh(cache.age_sec(timestamp), settings.refresh_interval_hours):
@@ -488,8 +542,8 @@ def build_pricing_catalog(
     custom_path: _PricingPath = None,
 ) -> PricingCatalog:
     """Return the resolved model rates and cache status as JSON-ready data."""
-    cache_file = Path(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH).expanduser()
-    custom_file = Path(custom_path or settings.custom_path or _DEFAULT_CUSTOM_PATH).expanduser()
+    cache_file = studio_storage.expand(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH)
+    custom_file = studio_storage.expand(custom_path or settings.custom_path or _DEFAULT_CUSTOM_PATH)
     cache = _load_official_cache(cache_file)
     age_sec = cache.age_sec(time.time())
     models: list[_CatalogModel] = []

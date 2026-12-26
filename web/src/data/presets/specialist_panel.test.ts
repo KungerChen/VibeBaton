@@ -1,21 +1,11 @@
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import { simulateGraph, validateGraph } from '../../engine/localSimulator';
 import { SCENARIOS } from '../../types/graph';
 import { specialist_panel } from './specialist_panel';
+import raw from '../../../../presets/specialist_panel.baton.json';
 
-test('specialist_panel matches the repository preset', async () => {
-  // The frontend dependencies omit @types/node, so type only the Node APIs used here.
-  const { readFileSync } = await vi.importActual<{
-    readFileSync(path: URL, encoding: 'utf8'): string;
-  }>('node:fs');
-  const { posix } = await vi.importActual<{
-    posix: { join(...parts: string[]): string };
-  }>('node:path');
-
-  const path = posix.join('../../../../presets', 'specialist_panel.baton.json');
-  const json: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-
-  expect(specialist_panel).toEqual(json);
+test('specialist_panel matches the repository preset', () => {
+  expect(specialist_panel).toStrictEqual(raw);
 });
 
 test('specialist_panel validates as a panel preset with eight nodes', () => {

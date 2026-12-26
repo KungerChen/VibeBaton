@@ -26,6 +26,7 @@ from vibebaton.panel import PANEL_CROSS_REVIEW_COMPLETED, build_panel_trace
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton import case_export
 
+from tests import repair_fixtures as fx
 from tests.test_web_server import WebServerTestCase
 
 
@@ -94,7 +95,9 @@ def _seed_run(tmp_path: Path, **overrides: Any) -> tuple[StateStore, str]:
         "rfc_path": repo_path / "00_RFC.md",
         **overrides,
     }
+    # Historical bundle with hand-made review events and pre-contract artifact names.
     run_id = store.create_run(**run_fields)
+    fx.legacy_sample(store, run_id)
     store.register_plan(
         run_id,
         PlanDAG(
@@ -520,7 +523,8 @@ class CaseExportTests(unittest.TestCase):
 
     def test_panel_trace_optional_fields_preserve_case_redaction_and_billing(self) -> None:
         repo = Path(self.store.get_run(self.run_id)["repo_path"])
-        run_id = self.store.create_run(repo, repo / "00_RFC.md", mode="panel")
+        # Historical panel export with a hand-written trace: legacy contract keeps member previews.
+        run_id = fx.legacy_sample(self.store, self.store.create_run(repo, repo / "00_RFC.md", mode="panel"))
         panel_dir = repo / ".baton" / "runs" / run_id / "panel"
         panel_dir.mkdir(parents=True)
         report = f"## Findings\n- Local finding {_GITHUB_KEY}\n## Recommendations\n- None\n## Risks & Open Questions\n- None"
@@ -715,6 +719,8 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
                 self.repo_path, self.repo_path / "RFC.md", run_id="run-synthesis",
                 model_overrides={"tactical_planner": "claude_sub:plan-override"},
             )
+            # Lifecycle events and states below are hand-written, so this replays a legacy run.
+            fx.legacy_sample(self.store, self.run_id)
         with patch("vibebaton.db.time.time", return_value=101.0):
             self.store.register_plan(self.run_id, PlanDAG(
                 rfc_version="1.0", complexity_tier="S", milestones=[
@@ -849,6 +855,7 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
             self.repo_path, self.repo_path / "RFC.md", run_id="run-OpenCode",
             model_overrides={"bulk_worker": "dsh_opencode:opencode-model"},
         )
+        fx.legacy_sample(self.store, run_id)  # a hand-written legacy timeline keeps its messages
         self.store.register_plan(run_id, PlanDAG(
             rfc_version="1.0", complexity_tier="S", milestones=[
                 MilestoneSpec(id="DSH_OpenCode", title="Stage", tasks=[
@@ -876,6 +883,7 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
                     MilestoneSpec(id="M1", title="Stage", tasks=[TaskSpec(id="A", title="Worker")]),
                 ],
             ))
+            self.store.log_event(run_id, "node_model_updated", task_id="A", milestone_id="M1")
         with patch("vibebaton.db.time.time", return_value=202.0):
             self.store.update_milestone(run_id, "M1", TaskStatus.RUNNING)
             self.store.log_event(run_id, "milestone_running", milestone_id="M1", message="Stage started")
@@ -883,9 +891,17 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
             self.store.update_task(run_id, "A", status=TaskStatus.PASSED, duration_sec=9.0)
             self.store.update_run_status(run_id, RunStatus.PAUSED)
 
-        stage = export_sanitized_case(self.store, run_id)["meta"]["stages"][0]
+        with patch("vibebaton.case_export.time.time", return_value=500.0):
+            meta = export_sanitized_case(self.store, run_id)["meta"]
+        stage = meta["stages"][0]
+        self.assertEqual(meta["elapsed_sec"], 12.0)
         self.assertEqual(stage["wall_sec"], 10.0)
         self.assertEqual(stage["task_sum_sec"], 9.0)
+        with patch("vibebaton.db.time.time", return_value=215.0):
+            self.store.resume_run(run_id)
+        with patch("vibebaton.db.time.time", return_value=218.0):
+            self.store.pause_run(run_id, manual_request="Pause")
+        self.assertEqual(export_sanitized_case(self.store, run_id)["meta"]["stages"][0]["wall_sec"], 16.0)
 
 
 class TestCliAndApi(WebServerTestCase):

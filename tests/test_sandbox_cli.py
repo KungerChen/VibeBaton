@@ -31,6 +31,7 @@ EXISTING_COMMANDS = (
     "presets",
     "graph",
     "ui",
+    "open",
 )
 
 

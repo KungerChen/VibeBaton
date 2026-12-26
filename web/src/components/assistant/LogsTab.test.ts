@@ -1,7 +1,6 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { LogsTab, type LogsTabClient } from './LogsTab';
 import { ASSISTANT_STRINGS } from './strings';
 import type { LogRecord, LogSession, WorkspaceIdentity } from './types';
@@ -114,17 +113,8 @@ function createWorkspaceClient() {
   return { client, fetchLogs, fetchLog, deleteLog, deleteLogRecord };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((settlePromise) => { resolve = settlePromise; });
-  return { promise, resolve };
-}
-
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -135,43 +125,32 @@ async function settle() {
   });
 }
 
-async function renderLogsTab(
-  container: TestElement,
-  fixture: LogsFixture,
-  workspace: WorkspaceIdentity,
-  options: { locale?: 'en' | 'zh'; onSelectionChange?(sessionIds: readonly string[]): void },
-) {
-  await act(async () => {
-    root!.render(createElement(LogsTab, {
-      locale: options.locale ?? 'en',
-      client: fixture.client,
-      expectedWorkspace: workspace,
-      onSelectionChange: options.onSelectionChange,
-    }));
-  });
-  await settle();
-}
-
 async function mountLogsTab(
   fixture: LogsFixture,
   options: { locale?: 'en' | 'zh'; onSelectionChange?(sessionIds: readonly string[]): void } = {},
 ) {
-  const document = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    matchMedia: () => ({ matches: false }),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+  const props = (workspace: WorkspaceIdentity) => ({
+    locale: options.locale ?? 'en',
+    client: fixture.client,
+    expectedWorkspace: workspace,
+    onSelectionChange: options.onSelectionChange,
   });
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
-  await renderLogsTab(container, fixture, WORKSPACE, options);
+  const { container, render } = await mount(createElement(LogsTab, props(WORKSPACE)), {
+    setup: ({ win }) => {
+      Object.assign(win, {
+        matchMedia: () => ({ matches: false }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+    },
+  });
+  await settle();
   return {
     container,
-    rerender: (workspace: WorkspaceIdentity) => renderLogsTab(container, fixture, workspace, options),
+    rerender: async (workspace: WorkspaceIdentity) => {
+      await render(createElement(LogsTab, props(workspace)));
+      await settle();
+    },
   };
 }
 
@@ -275,6 +254,22 @@ describe('LogsTab', () => {
     expect(container.textContent).toContain('#/settings/assistant');
     expect(container.textContent).toContain(COPY.back);
     expect(container.textContent).toContain(COPY.count.replace('{count}', '5'));
+  });
+
+  test('says the project data failed to load when the list or a conversation cannot be read', async () => {
+    const fixture = createClient({ sessions: SESSIONS, records: { [NEWER.session_id]: RECORDS } });
+    fixture.fetchLogs.mockRejectedValueOnce(new Error('offline'));
+    const { container } = await mountLogsTab(fixture);
+
+    expect(container.textContent).toContain(ROOT_COPY.memoryDrawer.loadFailed);
+    expect(container.textContent).not.toContain(ROOT_COPY.requestFailed);
+
+    await click(buttonByText(container, ROOT_COPY.memoryDrawer.retry));
+    fixture.fetchLog.mockRejectedValueOnce(new Error('offline'));
+    await click(openButton(container, NEWER.session_id));
+
+    expect(container.textContent).toContain(ROOT_COPY.memoryDrawer.loadFailed);
+    expect(container.textContent).not.toContain(ROOT_COPY.requestFailed);
   });
 
   test('shows the empty-session message when an opened conversation has no records', async () => {

@@ -1,10 +1,10 @@
 import { act, createElement, StrictMode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, expect, test, vi } from 'vitest';
 import { BatonApiClient, type ApiMode, type GuidedSession, type RfcCheckHintsResult } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, TestElement } from '../../testSupport/reactDom';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
+import { collectElements, mount as mountDom, propsOf, TestElement, unmountAll } from '../../testSupport/reactDom';
 import { RFC_TEMPLATE } from '../inspector/wizard/rfcDraftTools';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -28,20 +28,13 @@ const hints: RfcCheckHintsResult = {
   commands: [{ command: 'npm run test', source: 'package.json: vitest run' }],
 };
 
-class SearchableElement extends TestElement {
-  querySelector(selector: string) {
-    return collectElements(this, (element) => element !== this && element.closest(selector) === element)[0] ?? null;
-  }
-}
+// The shared test DOM only has querySelectorAll; the draft hints read single elements.
+const elementPrototype = TestElement.prototype as { querySelector?(selector: string): TestElement | null };
+elementPrototype.querySelector = function (this: TestElement, selector: string) { return this.querySelectorAll(selector)[0] ?? null; };
+afterAll(() => { delete elementPrototype.querySelector; });
 
-class WorkbenchDocument extends TestDocument {
-  override createElement(tag: string) { return new SearchableElement(tag, this); }
-}
-
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -50,14 +43,15 @@ async function mount({
   apiMode = 'local',
   entry = 'chat',
   markdown = draft,
+  formatter,
   getHints = async () => hints,
 }: {
   apiMode?: ApiMode;
   entry?: 'chat' | 'paste';
   markdown?: string;
+  formatter?: BatonApiClient['formatRfc'];
   getHints?: BatonApiClient['getRfcCheckHints'];
 } = {}) {
-  const document = new WorkbenchDocument();
   const mutations = new Set<() => void>();
   // The shared DOM harness renders React's tree. Deliver observer callbacks after each commit.
   vi.stubGlobal('MutationObserver', class {
@@ -65,9 +59,6 @@ async function mount({
     observe() { mutations.add(this.notify); }
     disconnect() { mutations.delete(this.notify); }
   });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }) });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -87,7 +78,9 @@ async function mount({
   const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('Unexpected request'));
   const client = new BatonApiClient('', fetch);
   client.mode = apiMode;
-  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone(session));
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  let workspace = { path: '/repo', generation: 1 };
+  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone({ ...session, workspace }));
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async ({ brainstorm }) => {
     session = { ...session, brainstorm: { ...session.brainstorm, ...brainstorm } };
     return structuredClone(session);
@@ -95,7 +88,9 @@ async function mount({
   vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({
     path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false,
   });
-  vi.spyOn(client, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
+  const model = { provider: 'test', model: 'local', effort: 'low', spec: 'test:local@low', label: 'Test' };
+  if (formatter) client.formatRfc = formatter;
+  vi.spyOn(client, 'getL0Models').mockResolvedValue({ models: formatter ? [model] : [], auto_selected: null });
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {
     path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
   } });
@@ -117,18 +112,19 @@ async function mount({
   const startRun = vi.spyOn(client, 'startRun');
   const proposeBindings = vi.spyOn(client, 'proposeBindings');
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
   const update = async (change: () => void | Promise<void>) => {
     await act(async () => { await change(); });
     await act(async () => { for (const notify of mutations) notify(); });
   };
-  await update(() => root!.render(createElement(StrictMode, null, createElement(GuidedWorkbench, {
+  const host = (inHistory?: boolean) => createElement(StrictMode, null, createElement(GuidedWorkbench, {
     client, apiMode, locale: 'en', liveSnapshot: null, onFollowRun: vi.fn(),
-  }))));
+    route: inHistory === undefined ? undefined : inHistory ? { view: 'run', runId: 'earlier', stage: 'build' } : { view: 'blueprint' },
+  }));
+  const { container, render } = await mountDom(host(), { setup: ({ win }) => Object.assign(win, { matchMedia: () => ({ matches: true }) }) });
+  const visitHistory = (open: boolean) => render(host(open));
+  await act(async () => { for (const notify of mutations) notify(); });
 
-  const find = (className: string) => container.querySelector(`.${className}`);
+  const find = (className: string) => collectElements(container, (el) => el.className.split(/\s+/).includes(className))[0] ?? null;
   const value = (className: string) => propsOf(find(className)!).value;
   const button = (label: string) => collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
   const click = async (label: string) => {
@@ -145,7 +141,21 @@ async function mount({
     expect(fetch).not.toHaveBeenCalled();
   };
 
-  return { find, value, button, click, settle, writeText, check, loadHints, recommend,
+  const reopen = () => update(() => {
+    workspace = { ...workspace, generation: workspace.generation + 1 };
+    dispatchWorkspaceChanged(workspace);
+  });
+  const edit = (text: string, name = 'guided-brainstorm__input') => update(() => {
+    (propsOf(find(name)!).onChange as (e: unknown) => void)({ target: { value: text }, currentTarget: { value: text } });
+  });
+  const restart = async () => {
+    vi.spyOn(client, 'resetGuidedSession').mockImplementation(async () => client.saveGuidedSession({
+      brainstorm: { messages: [], guided_entry: 'chat', guided_input: '', guided_pasted_rfc: '', guided_carried_draft_token: null },
+    }));
+    await click(MESSAGES.en.guided.brainstorm.restart);
+    await click(MESSAGES.en.guided.brainstorm.restartConfirmAction);
+  };
+  return { client, reopen, restart, edit, find, value, button, click, settle, visitHistory, writeText, check, loadHints, recommend,
     expectLocalActions, saved: () => session.brainstorm };
 }
 
@@ -214,6 +224,82 @@ test.each([false, true])('keeps hints idle while checking a restored draft (chec
   expect(workbench.check).toHaveBeenCalledExactlyOnceWith(readyDraft);
   expect(workbench.button(actions.copyFormattingPrompt)).toBeUndefined();
   expect(workbench.loadHints).not.toHaveBeenCalled();
+});
+
+test.each(['pending', 'adopted', 'edited', 'restarted', 'history pending', 'history adopted'])('keeps formatting within the same conversation (%s)', async mode => {
+  const inHistory = mode.startsWith('history');
+  const inFlight = mode.endsWith('pending');
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const formatter = vi.fn<BatonApiClient['formatRfc']>(async ({ model_spec }) => {
+    await pending;
+    return { rfc_markdown: readyDraft, responding_model: model_spec, readiness: checkRfcReadiness(readyDraft) };
+  });
+  const page = await mount({ entry: 'paste', formatter });
+  await page.settle();
+  await page.click(actions.formatWithModel);
+  await page.click(paste.format.start);
+  if (!inFlight) {
+    await act(async () => finish());
+    await page.click(paste.format.adopt);
+  }
+  if (mode === 'edited') await page.edit('My edits', 'rfc-step__markdown');
+  if (inHistory) await page.visitHistory(true);
+  else await page.click(paste.switchToChat);
+  if (inFlight) await act(async () => finish());
+  if (inHistory) {
+    await page.settle();
+    expect(page.check).toHaveBeenCalledOnce();
+    expect(page.recommend).not.toHaveBeenCalled();
+  }
+  expect(page.find('rfc-step__markdown')).toBeNull();
+  expect(page.button(paste.format.restoreOriginal)).toBeUndefined();
+  expect(formatter).toHaveBeenCalledOnce();
+  if (mode === 'restarted') {
+    await page.restart();
+    expect(page.button(paste.format.restoreOriginal)).toBeUndefined();
+    expect(page.value('rfc-step__markdown')).toBe('');
+    return;
+  }
+  if (inHistory) await page.visitHistory(false);
+  else await page.click(paste.switchToPaste);
+  expect(page.button(paste.format.downloadMd)).toBeDefined();
+  expect(page.value('rfc-step__markdown')).toBe(inFlight ? draft : mode === 'edited' ? 'My edits' : readyDraft);
+  if (!inFlight) await page.click(paste.format.restoreOriginal);
+  if (mode === 'edited') await page.click(MESSAGES.en.inspector.cancel);
+  expect(page.value('rfc-step__markdown')).toBe(mode === 'edited' ? 'My edits' : draft);
+});
+
+test.each(['queued', 'failed', 'added notes', 'replaced', 'cleared', 'restarted'])('carry applies once per conversation (%s)', async mode => {
+  const page = await mount({ entry: 'paste' });
+  const copy = MESSAGES.en.guided;
+  const input = () => page.value('guided-brainstorm__input');
+  await page.settle();
+  await page.click(actions.carryDraftIntoChat);
+  let expected = `${unsent}\n\n${draft}`;
+  expect(input()).toBe(expected);
+  if (mode === 'failed') vi.mocked(page.client.saveGuidedSession).mockRejectedValueOnce(new Error('offline'));
+  if (mode === 'restarted') {
+    await page.settle();
+    expected = draft;
+    await page.restart();
+    expect(input()).toBe('');
+  } else {
+    if (mode === 'added notes' || mode === 'replaced' || mode === 'cleared') {
+      expected = mode === 'added notes' ? expected + 'Extra notes' : mode === 'replaced' ? 'Other notes' : '';
+      await page.edit(expected);
+    }
+    if (mode === 'failed') await page.settle();
+    await page.reopen();
+    await page.click(copy.m3.session.restoreDraft);
+    expect(input()).toBe(expected);
+  }
+  if (mode === 'restarted') await page.edit(draft, 'rfc-step__markdown');
+  else await page.click(paste.switchToPaste);
+  await page.settle();
+  await page.click(actions.carryDraftIntoChat);
+  expect(input()).toBe(expected);
+  page.expectLocalActions();
 });
 
 test('carry switches to chat and appends the draft once across two round trips', async () => {

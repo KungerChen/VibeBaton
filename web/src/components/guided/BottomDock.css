@@ -1,11 +1,12 @@
 /* Under Build and Sign-Off, in the flow of the workbench body: never a layer over the stage or the drawer. */
 .bottom-dock {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
   min-width: 0;
   border-top: 1px solid var(--border);
-  background: var(--card);
+  background: var(--rail);
   color: var(--foreground);
   font-size: var(--fs-meta);
 }
@@ -88,6 +89,8 @@
 }
 
 .bottom-dock__toggle,
+.bottom-dock__action,
+.bottom-dock__unread,
 .bottom-dock__tab,
 .bottom-dock__call {
   border: 1px solid var(--border);
@@ -98,30 +101,127 @@
   cursor: pointer;
 }
 
-.bottom-dock__toggle {
+.bottom-dock__toggle,
+.bottom-dock__action {
   flex-shrink: 0;
   padding: 0.125rem 0.5rem;
 }
 
-/* Expanded: a fixed height that scrolls inside, so the stage above keeps its size. */
+.bottom-dock__action {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bottom-dock__action[data-primary='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: var(--fw-strong);
+}
+
+.bottom-dock__action[aria-disabled='true'] {
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+
+/* Over the corner of the timeline, so it comes and goes without moving the events. */
+.bottom-dock__unread {
+  position: absolute;
+  inset-inline-end: 1.75rem;
+  bottom: 0.75rem;
+  padding: 0.125rem 0.625rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Expanded: resizable height that scrolls inside, so the stage above keeps its own scroll area. */
+.bottom-dock__resize {
+  position: absolute;
+  top: -3px;
+  inset-inline: 0;
+  z-index: 2;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.bottom-dock__resize::before {
+  position: absolute;
+  top: 50%;
+  inset-inline: 0;
+  height: 2px;
+  background: transparent;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.bottom-dock__resize:hover::before,
+.bottom-dock__resize:focus-visible::before,
+.bottom-dock__resize[data-dragging='true']::before {
+  background: var(--primary);
+}
+
+.bottom-dock__resize:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+body:has(.bottom-dock__resize[data-dragging='true']) {
+  user-select: none;
+  cursor: row-resize;
+}
+
 .bottom-dock__body {
   display: flex;
   flex-direction: column;
-  height: 280px;
+  height: min(var(--bottom-dock-body-height, 280px), 70dvh);
   min-height: 0;
   border-top: 1px solid var(--border);
+  container-type: inline-size;
+  container-name: bottom-dock;
+}
+
+.bottom-dock__tabs-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.375rem 0.75rem 0;
 }
 
 .bottom-dock__tabs {
   display: flex;
   flex: none;
   gap: 0.375rem;
-  padding: 0.375rem 0.75rem 0;
+  padding: 0;
 }
 
 .bottom-dock__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
   padding: 0.25rem 0.75rem;
   border-bottom-width: 2px;
+}
+
+.bottom-dock__tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--status-progress-soft);
+  color: var(--status-progress);
+  font-size: var(--fs-badge);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
 }
 
 .bottom-dock__tab[aria-selected='true'] {
@@ -132,6 +232,7 @@
 }
 
 .bottom-dock__panel {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -147,7 +248,12 @@
 }
 
 .bottom-dock__note {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bottom-dock__error {
@@ -165,7 +271,6 @@
 }
 
 .bottom-dock__timeline,
-.bottom-dock__receipts,
 .bottom-dock__calls {
   display: flex;
   flex-direction: column;
@@ -201,6 +306,7 @@
   display: grid;
   flex: 1;
   grid-template-columns: minmax(14rem, 22rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.5rem;
   min-height: 0;
 }
@@ -214,10 +320,32 @@
   text-align: start;
 }
 
+.bottom-dock__call[data-running='true'] {
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  box-shadow: inset 3px 0 var(--status-progress);
+}
+
+.bottom-dock__running-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--status-progress);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+
 .bottom-dock__call[aria-pressed='true'] {
   border-color: var(--selected-border);
   background: var(--selected-bg);
   color: var(--selected-fg);
+}
+
+.bottom-dock__call[data-running='true'][aria-pressed='true'] {
+  border-color: var(--status-progress);
+  background: color-mix(in srgb, var(--status-progress) 16%, var(--status-progress-soft));
+  color: var(--foreground);
 }
 
 .bottom-dock__part-head {
@@ -270,19 +398,6 @@
   font-family: var(--font-mono);
 }
 
-.bottom-dock__receipt {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.45rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.bottom-dock__receipt p {
-  margin: 0;
-}
-
 .bottom-dock code.bottom-dock__command {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
@@ -297,9 +412,131 @@
   color: var(--status-failed);
 }
 
+.bottom-dock__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.bottom-dock__gate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.bottom-dock__gate-row {
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.bottom-dock__gate-live-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--status-progress);
+  flex-shrink: 0;
+}
+
+.bottom-dock__gate-live-label {
+  color: var(--status-progress);
+}
+
+.bottom-dock__gate-cmd {
+  flex-basis: 100%;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bottom-dock__gate-detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bottom-dock__gate-live-wrap,
+.bottom-dock__gate-receipt-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  flex: 1;
+  min-height: 0;
+}
+
+.bottom-dock__gate-detail-meta {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.bottom-dock__gate-summary {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.bottom-dock__gate-tail {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.bottom-dock__gate-back {
+  display: none;
+  align-self: flex-start;
+  margin-bottom: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--secondary);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 @media (max-width: 1099px) {
-  .bottom-dock__terminal {
+  .bottom-dock__terminal:not(.bottom-dock__gates) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+@container bottom-dock (max-width: 620px) {
+  .bottom-dock__note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+@container bottom-dock (max-width: 560px) {
+  .bottom-dock__gates {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .bottom-dock__gates[data-detail-open='false'] .bottom-dock__gate-detail {
+    display: none;
+  }
+
+  .bottom-dock__gates[data-detail-open='true'] .bottom-dock__gate-list {
+    display: none;
+  }
+
+  .bottom-dock__gates[data-detail-open='true'] .bottom-dock__gate-back {
+    display: inline-flex;
   }
 }

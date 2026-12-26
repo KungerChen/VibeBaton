@@ -1,17 +1,7 @@
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import { starter_2tier } from './starter_2tier';
+import raw from '../../../../presets/starter_2tier.baton.json';
 
-test('starter_2tier matches the repository preset', async () => {
-  // The frontend dependencies omit @types/node, so type only the Node APIs used here.
-  const { readFileSync } = await vi.importActual<{
-    readFileSync(path: URL, encoding: 'utf8'): string;
-  }>('node:fs');
-  const { posix } = await vi.importActual<{
-    posix: { join(...parts: string[]): string };
-  }>('node:path');
-
-  const path = posix.join('../../../../presets', 'starter_2tier.baton.json');
-  const json: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-
-  expect(starter_2tier).toEqual(json);
+test('starter_2tier matches the repository preset', () => {
+  expect(starter_2tier).toStrictEqual(raw);
 });

@@ -8,10 +8,13 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-from vibebaton import model_catalog
+from vibebaton import RESOURCE_ROOT, model_catalog
+from vibebaton.config import load_config
 from vibebaton.workflow_recommend import (
+    SHIPPED_ROLE_SPECS,
     _tiered_lineup,
     build_readiness_snapshot,
+    chosen_role_specs,
     estimate_project_size,
     recommend_workflow,
     validate_launch_selection,
@@ -27,7 +30,7 @@ EXECUTION_ROLES = ("micro_orchestrator", "bulk_worker", "visual", "research")
 class SizeTierTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = example_config()
-        self.snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=example_scan(ALL_READY, http_key=True))
+        self.snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=example_scan(ALL_READY, http_key=True, keys=("OPENCODE_API_KEY",)))
         # The team confirmed in step 1 without manual changes.
         self.confirmed = {k: deepcopy(v) for k, v in self.snapshot.default_lineup.items()}
 
@@ -116,6 +119,80 @@ class SizeTierTests(unittest.TestCase):
         self.assertEqual(model.explanation_codes, ("size_from_model", "medium_relay"))
 
 
+class ProjectRoleTests(unittest.TestCase):
+    """设置里改过的角色用项目的模型，没改过的照旧推荐。"""
+    CHOSEN = {"critical_executor": "claude_sub:claude-opus-5-5@medium", "milestone_reviewer": "claude_sub:claude-opus-5-5@high"}
+
+    def snapshot(self, chosen={}, ready=ALL_READY):
+        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
+        for name, spec in chosen.items():
+            provider, _, model = spec.partition(":")
+            cfg.roles[name] = replace(cfg.roles[name], provider=provider, model=model)
+        return build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(ready, http_key=True, keys=("OPENCODE_API_KEY",)))
+
+    def test_a_new_project_has_chosen_no_role(self) -> None:
+        """出厂值换过几轮，旧项目里还留着的也不算用户改过。清单只增不减。"""
+        cfg = load_config(RESOURCE_ROOT / "baton.example.toml")
+        self.assertEqual(chosen_role_specs(cfg, [*cfg.providers, "host_native"], ()), {})
+        shipped = {name: spec for name, specs in SHIPPED_ROLE_SPECS.items() for spec in specs}
+        self.assertEqual((set(shipped), sum(map(len, SHIPPED_ROLE_SPECS.values()))), (set(cfg.roles), 16))
+        self.assertEqual({name: specs[0] for name, specs in SHIPPED_ROLE_SPECS.items()},
+                         {name: f"{role.provider}:{role.model}" for name, role in cfg.roles.items()})
+
+    def test_changed_roles_win_over_every_team_not_edited_for_this_run(self) -> None:
+        plain, chosen = self.snapshot(), self.snapshot(self.CHOSEN)
+        remembered = {**deepcopy(plain.default_lineup), "customized": True, "remembered": True}  # edited for an earlier run
+        remembered["roles"]["micro_orchestrator"] = "claude_sub"
+        remembered["model_overrides"]["micro_orchestrator"] = "claude_sub:claude-fable-5-2@high"
+        for size in ("small", "medium", "large"):
+            for name, previous in (("none", None), ("automatic", plain.default_lineup), ("remembered", remembered)):
+                with self.subTest(size=size, previous=name):
+                    before = recommend_workflow(size, plain, previous_lineup=deepcopy(previous))
+                    after = recommend_workflow(size, chosen, previous_lineup=deepcopy(previous))
+                    self.assertEqual(after.lineup["model_overrides"], before.lineup["model_overrides"] | self.CHOSEN)
+                    self.assertEqual(after.lineup["roles"], before.lineup["roles"] | dict.fromkeys(self.CHOSEN, "claude_sub"))
+                    self.assertIn("project_roles_kept", after.explanation_codes)
+                    self.assertNotIn("project_roles_kept", before.explanation_codes)
+                    validate_launch_selection(after.mode, chosen, lineup=after.lineup)
+
+    def test_the_recommended_reviewer_gives_way_to_a_writer_chosen_in_settings(self) -> None:
+        writer = {"critical_executor": self.CHOSEN["critical_executor"]}
+        overrides = recommend_workflow("medium", self.snapshot(writer)).lineup["model_overrides"]
+        self.assertEqual(overrides["critical_executor"], writer["critical_executor"])
+        self.assertNotIn("claude-opus-5-5", overrides["milestone_reviewer"])
+
+    def test_a_team_edited_for_this_run_and_a_tool_that_is_not_ready_come_first(self) -> None:
+        custom = {**deepcopy(self.snapshot().default_lineup), "customized": True}
+        self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN), previous_lineup=custom).lineup, custom)
+        without = ("codex",)
+        self.assertEqual(recommend_workflow("medium", self.snapshot(self.CHOSEN, without)).lineup,
+                         recommend_workflow("medium", self.snapshot({}, without)).lineup)
+
+    def test_a_changed_role_needs_a_tool_that_can_do_its_work(self) -> None:
+        """API 渠道不能改文件，OpenCode 接不了评审：这样的设置不盖掉推荐的型号。"""
+        http, opencode = "gemini_http:gemini-4-neon@high", "opencode_cli:deepseek-v4.1-flash@high"
+        for role, spec, used in (("critical_executor", http, False), ("bulk_worker", http, False),
+                                 ("critical_executor", opencode, True), ("tactical_planner", http, True),
+                                 ("milestone_reviewer", opencode, False), ("micro_orchestrator", opencode, False),
+                                 ("milestone_reviewer", http, True), ("tactical_planner", opencode, True)):
+            with self.subTest(role=role, spec=spec):
+                plain, changed = (recommend_workflow("medium", self.snapshot(chosen, (*ALL_READY, "opencode")))
+                                  for chosen in ({}, {role: spec}))
+                self.assertEqual(changed.lineup["model_overrides"][role],
+                                 spec if used else plain.lineup["model_overrides"][role])
+                self.assertEqual("project_roles_kept" in changed.explanation_codes, used)
+
+    def test_a_changed_role_is_offered_as_its_tool_takes_it(self) -> None:
+        """设置里可以不写思考强度，推荐的阵容仍要过得了发车检查。"""
+        for spec, expected in (("opus", "claude_sub:opus@medium"), ("opus@", "claude_sub:opus@medium"),
+                               ("claude-opus-5-5@ultra", "claude_sub:claude-opus-5-5@high"), ("", None)):
+            with self.subTest(spec):
+                snapshot = self.snapshot({"critical_executor": f"claude_sub:{spec}"})
+                result = recommend_workflow("medium", snapshot)
+                self.assertEqual(snapshot.chosen_roles.get("critical_executor"), expected)
+                validate_launch_selection(result.mode, snapshot, lineup=result.lineup)
+
+
 class BudgetTierTests(unittest.TestCase):
     BASELINE_OVERRIDES = {
         "brainstorm_and_final_gate": "agy_sub:gemini-4-carbon@medium",
@@ -128,7 +205,7 @@ class BudgetTierTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.cfg = example_config()
-        self.scan = example_scan(ALL_READY, http_key=True)
+        self.scan = example_scan(ALL_READY, http_key=True, keys=("OPENCODE_API_KEY",))
 
     def snapshot(self, budget: str):
         cfg = replace(self.cfg, policies=replace(self.cfg.policies, budget_profile=budget))

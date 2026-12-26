@@ -43,7 +43,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
+from tests.timing_diagnostics import Timeline
 from vibebaton.cli_runner import CLIResult
 from vibebaton.git_ops import GitError
 from vibebaton.config import HotReloadConfig
@@ -106,12 +108,16 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn(described, prompt)
 
     async def ready(self, run_id: str) -> RunStatus:
+        # This helper fabricates a delivery by stubbing the entire milestone.
+        fx.legacy_sample(self.store, run_id)
         with patch.object(self.engine, "_execute_milestone", AsyncMock(return_value=True)):
             return await self.engine.execute_run(run_id)
 
     async def test_snapshots_revision_and_reviewable_result_are_isolated(self) -> None:
         first_bytes = self.rfc.read_bytes()
         first = self.create()
+        # The capturing stub never produces a delivery receipt.
+        fx.legacy_sample(self.store, first)
         first_row = self.store.get_run(first)
         first_snapshot = self.baton / "runs" / first / "00_RFC.md"
         self.assertEqual(Path(first_row["rfc_path"]), first_snapshot)
@@ -331,9 +337,9 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "policies": {"auto_resolve_merge_conflicts": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "--model", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"}
-                      for role in ("bulk_worker", "milestone_reviewer")},
+                      for role in ("bulk_worker", "critical_executor", "milestone_reviewer")},
         }), encoding="utf-8")
         self.engine = OrchestrationEngine(self.repo, HotReloadConfig(config), self.store)
         plan = dict(PLAN)
@@ -341,18 +347,20 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
                               "tasks": [{"id": "T1", "title": "Write work", "reviewer_role": None,
                                          "allowed_paths": ["work.txt"], "verify_cmd": "git status --short"}]}]
         self.plan.write_text(json.dumps(plan), encoding="utf-8")
+        self.rfc.write_text("# Work\n\n## Verification & Acceptance Criteria\n1. Add work.txt.\n", encoding="utf-8")
         run_id = self.create()
 
-        async def invoke(**kwargs: object) -> tuple[CLIResult, str]:
-            role = str(kwargs["role_name"])
-            if role == "bulk_worker":
-                (Path(kwargs["workdir"]) / "work.txt").write_text("real work\n", encoding="utf-8")
+        async def invoke(
+            provider: object, *, extra_env: dict[str, str], workdir: Path, prompt: str, **kwargs: object,
+        ) -> CLIResult:
+            if extra_env["VIBEBATON_ROLE"] == "bulk_worker":
+                (workdir / "work.txt").write_text("real work\n", encoding="utf-8")
                 output = "done"
             else:
-                output = json.dumps({"verdict": "PASS", "summary": "OK"})
-            return CLIResult(status="ok", exit_code=0, stdout=output, stderr="", duration_sec=0, command=["fake"]), "fake:fake-model"
+                output = fx.pass_review(prompt)
+            return CLIResult(status="ok", exit_code=0, stdout=output, stderr="", duration_sec=0, command=["fake"])
 
-        with patch.object(self.engine, "_invoke_role", side_effect=invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=invoke):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE,
                              self.store.get_run(run_id)["summary"])
         sha = self.store.get_run(run_id)["result_sha"]
@@ -363,6 +371,8 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_rfc_is_still_readable(self) -> None:
         run_id = self.store.create_run(self.repo, self.rfc, plan_path=self.plan)
+        # This row predates both snapshots and repair contracts.
+        fx.legacy_sample(self.store, run_id)
         # Emulate a database row created before snapshot support existed.
         snapshot = Path(self.store.get_run(run_id)["rfc_snapshot_path"])
         with self.store._connect() as conn:
@@ -378,10 +388,14 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_create_snapshots_valid_rfc_and_fails_closed_if_it_disappears(self) -> None:
         first = self.store.create_run(self.repo, self.rfc, plan_path=self.plan)
+        # Legacy snapshot creation has no candidate receipt.
+        fx.legacy_sample(self.store, first)
         snapshot = Path(self.store.get_run(first)["rfc_snapshot_path"])
         original = snapshot.read_bytes()
         self.rfc.write_text("# Later global content\n", encoding="utf-8")
         second = self.store.create_run(self.repo, self.rfc, plan_path=self.plan)
+        # The second sample is also from before versioned delivery.
+        fx.legacy_sample(self.store, second)
         self.assertEqual(snapshot.read_bytes(), original)
         self.assertEqual(Path(self.store.get_run(second)["rfc_snapshot_path"]).read_bytes(), self.rfc.read_bytes())
         observed: list[str] = []
@@ -395,6 +409,27 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         snapshot2.unlink()
         self.assertEqual(await self.engine.execute_run(second), RunStatus.FAILED)
         self.assertIn("RFC file missing", self.store.get_run(second)["summary"])
+
+    async def _start_until_entered(
+        self, run_id: str, entered: asyncio.Event, release: asyncio.Event | None = None,
+    ) -> asyncio.Task[RunStatus]:
+        timing = Timeline()
+        self.enterContext(timing.engine_steps())
+        self.enterContext(timing.watch(self.store, "try_dispatch_task"))
+        runner = asyncio.create_task(self.engine.execute_run(run_id))
+
+        async def settle() -> None:
+            if release is not None:
+                release.set()
+            if not runner.done():
+                runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+        self.addAsyncCleanup(settle)
+        with timing.diagnose(self.store, run_id):
+            timing.mark("waiting for worker or planner entry")
+            await asyncio.wait_for(entered.wait(), 5)
+        return runner
 
     async def test_stop_waits_for_task_writes_and_prevents_new_dispatch(self) -> None:
         run_id = self.create()
@@ -411,8 +446,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return False
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             with self.assertRaises(ActiveRunError):
                 self.store.mark_run_superseded(run_id)
             stopper = asyncio.create_task(self.engine.stop_run_for_replan(run_id, timeout_sec=5))
@@ -436,14 +470,15 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_timeout_keeps_request_and_blocks_restart_until_drained(self) -> None:
         run_id = self.create()
+        # The test controls a synthetic running task while stopping the executor.
+        fx.legacy_sample(self.store, run_id)
         entered, release = asyncio.Event(), asyncio.Event()
         async def worker(**kwargs: object) -> bool:
             entered.set()
             await release.wait()
             return True
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             with self.assertRaises(StopRunTimeoutError):
                 await self.engine.stop_run_for_replan(run_id, timeout_sec=0.05)
             self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
@@ -483,6 +518,8 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         ]}]
         self.plan.write_text(json.dumps(parallel_plan), encoding="utf-8")
         run_id = self.create()
+        # These mocked siblings change statuses without producing candidate receipts.
+        fx.legacy_sample(self.store, run_id)
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def worker(**kwargs: object) -> bool:
@@ -496,8 +533,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             for _ in range(200):
                 if self.store.get_run(run_id)["status"] == RunStatus.FAILED:
                     break
@@ -536,8 +572,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return PlanDAG.from_dict(PLAN)
         with patch.object(self.engine, "_ensure_plan", side_effect=plan), \
              patch.object(self.engine, "_execute_milestone", AsyncMock()) as milestone:
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             other = OrchestrationEngine(self.repo, self.engine.config_loader, StateStore(self.store.db_path))
             stopper = asyncio.create_task(other.stop_run_for_replan(run_id, timeout_sec=5))
             for _ in range(100):
@@ -554,6 +589,8 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_paused_run_can_be_stopped_after_its_executor_left(self) -> None:
         run_id = self.create()
+        # The paused task is simulated without a candidate.
+        fx.legacy_sample(self.store, run_id)
         entered = asyncio.Event()
 
         async def worker(**kwargs: object) -> bool:
@@ -562,8 +599,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered)
             self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.RUNNING)
             self.store.update_run_status(run_id, RunStatus.PAUSED)
             self.assertEqual(await asyncio.wait_for(runner, 5), RunStatus.PAUSED)
@@ -575,6 +611,8 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_approving_a_waiting_task_runs_it_again(self) -> None:
         run_id = self.create()
+        # Manually marks the worker passed without invoking the review or gate.
+        fx.legacy_sample(self.store, run_id)
         calls: list[str] = []
 
         async def worker(**kwargs: object) -> bool:

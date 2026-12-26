@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import credentials
 from vibebaton.config import BatonConfig, HotReloadConfig, LimitSettings
 from vibebaton.db import StateStore
@@ -72,6 +73,7 @@ class _LimitsApiTestCase(unittest.TestCase):
         for key in credentials.SUPPORTED_KEYS:
             os.environ.pop(key, None)
         os.environ["VIBEBATON_DEV_ORIGINS"] = DEV_ORIGIN
+        self.enterContext(all_ready_host())
         self.provider_probe = Mock(side_effect=_fake_provider_probe)
         self.spawn_calls: list[tuple[Path, Path, str]] = []
 
@@ -133,10 +135,13 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"},
+            {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile", "model_catalog",
+             "limits", "policies", "workspace"},
         )
         self.assertEqual(body["policies"], {
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+            "review_separation": "default",
+            "review_separation_defaulted": False,
         })
         self.assertEqual(
             body["limits"],
@@ -386,6 +391,7 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
         run_id = started["run_id"]
         snapshot_keys = {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+            "human_interventions", "decision_blocking",
         }
         approval_policy = {"preset": "final_gate_only", "gates": ["final_merge"], "version": 1}
 
@@ -459,7 +465,7 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
                 self.assertEqual(snapshot["approval_policy"], approval_policy)
                 self.assertEqual(snapshot["open_decisions"], [{
                     "decision_id": decision_id, "decision_kind": "general",
-                    "task_id": None, "milestone_id": None, "candidate_sha": None,
+                    "task_id": None, "milestone_id": None, "candidate_sha": None, "prompt": "Review required",
                 }])
                 expected_limit_state = compute_run_limit_state(snapshot["events"])
                 self.assertEqual(snapshot["telemetry"]["limit_state"], expected_limit_state)

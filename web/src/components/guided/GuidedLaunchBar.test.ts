@@ -3,19 +3,26 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
-  BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type ModelCatalogEntry, type RecommendedLineup,
-  type WorkflowRecommendation,
+  ApiError, BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type LaunchNotReadyEntry, type ModelCatalogEntry,
+  type UnattendedClient, type UnattendedPreview,
+  type RecommendedLineup, type RoleFallbackWarning, type WorkflowRecommendation,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/approvalPolicy';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import * as modelPickerModule from '../ui/ModelPicker';
+import type { ModelPickerOption, ModelPickerProps } from '../ui/ModelPicker';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
-  applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
-  panelistsShareOneModel, panelToggleState, recommendationHeadline,
-  recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
+  applySavedPanelists, assignPanelist, fallbackWarningText, flowLine, GuidedLaunchBar, LaunchApprovalContext, LaunchNotReadyHints, launchConfirmation,
+  mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
+  recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
+import { LAUNCH_NOW_SEC, launchDom, launchInput } from '../../testSupport/launch';
+import { launchReadiness } from './launchReadiness';
+import { LaunchPolicySlot } from './LaunchPolicySlot';
+import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
@@ -44,9 +51,8 @@ function props(overrides: Partial<GuidedLaunchBarProps> = {}): GuidedLaunchBarPr
     panelFailure: MESSAGES.en.guided.m3.recommendation.reasons.synthesizer_credentials_missing,
     providers: ['codex_sub'], catalog: BUILTIN_MODEL_CATALOG,
     profiles: [{ id: 'one', name: 'My team', roles: lineup.roles, model_overrides: lineup.model_overrides!, updated_at: 1 }],
-    pending: false, disabled: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
-    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(),
-    ...overrides,
+    pending: false, disabled: false, configIsDefault: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
+    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(), ...overrides,
   };
 }
 
@@ -56,7 +62,7 @@ describe('GuidedLaunchBar', () => {
   test.each([
     ['en', 'Lineup recommended for &quot;Eco&quot; budget', 'Custom lineup - does not change with the budget profile',
       'Planning, implementation, and milestone review use dedicated roles.'],
-    ['zh', '阵容按「节省」档推荐', '手动调整的阵容，不随预算档位变化', '规划、施工和里程碑审校由各自的角色负责。'],
+    ['zh', '阵容按「节省」档推荐', '手动调整的阵容，不随预算档位变化', '规划、施工和里程碑评审由各自的角色负责。'],
   ] as const)('explains automatic and hand-edited lineups in %s', (locale, automatic, custom, relayReason) => {
     vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
     try {
@@ -72,9 +78,7 @@ describe('GuidedLaunchBar', () => {
       const edited = render(true);
       expect(edited).toContain(custom);
       expect(edited).not.toContain(automatic);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   test('shows one conclusion, the ordered reasons and the disabled panel reason', () => {
@@ -109,13 +113,13 @@ describe('GuidedLaunchBar', () => {
   test('a partly ready panel stays available and names the missing specialists', () => {
     const partial = { ...recommendation, missing_panelists: ['codex_sub', 'dsh_opencode'] };
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: partial, panelFailure: null })));
-    expect(html).toContain('Some specialists are not ready (OpenAI Codex, DSH)');
+    expect(html).toContain('Some specialists are not ready (OpenAI Codex, DeepSeek Harness · OpenCode Go)');
     expect(html).not.toMatch(/role="switch"[^>]*disabled=""/);
   });
 
   test('a pending start disables the launch action and leaves the size switch visible', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ pending: true })));
-    expect(html).toMatch(/class="guided-launch-bar__launch" disabled=""/);
+    expect(html).toMatch(/<button[^>]*action-dock__primary[^>]*disabled=""/);
     expect(html).toContain(MESSAGES.en.guided.m3.launch.launching);
     expect(html).toContain('data-current-size="medium"');
   });
@@ -123,6 +127,62 @@ describe('GuidedLaunchBar', () => {
   test('does not show the size switch when sizes match or the user dismissed it', () => {
     expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ showSwitch: false })))).not.toContain('workflow-switch-pill');
     expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ previousSize: 'large' })))).not.toContain('workflow-switch-pill');
+  });
+
+  test('explains a disabled size switch only when the recommended panel is unavailable', () => {
+    const hint = MESSAGES.en.guided.m3.workflowSwitch.disabled;
+    const pill = (html: string) => html.slice(html.indexOf('workflow-switch-pill'), html.indexOf('workflow-switch-pill__actions'));
+    const panel = { ...recommendation, mode: 'panel' as const };
+
+    expect(pill(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: panel }))))).toContain(hint);
+    const locked = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: panel, panelFailure: null, pending: true })));
+    expect(pill(locked)).not.toContain(hint);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ panelFailure: null }))).includes(hint)).toBe(false);
+  });
+});
+
+describe('default project lineup notice', () => {
+  test.each(['en', 'zh'] as const)('shows the notice and a project-config link in %s', (locale) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    try {
+      const html = renderToStaticMarkup(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({ configIsDefault: true, onOpenBudget: vi.fn() })),
+      }));
+      const launch = MESSAGES[locale].guided.m3.launch;
+      expect(html).toContain(launch.defaultLineupNotice);
+      const link = /<a[^>]*\sdata-open-project-config[^>]*>(.*?)<\/a>/.exec(html);
+      assert(link);
+      expect(link[0]).toContain('href="#/settings/workflow?group=roles"');
+      expect(link[1]).toBe(launch.defaultLineupOpenConfig);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  test('renders independently of the lineup budget sentence', () => {
+    const notice = MESSAGES.en.guided.m3.launch.defaultLineupNotice;
+    const withoutBudget = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true })));
+    expect(withoutBudget).toContain(notice);
+    expect(withoutBudget).not.toContain('data-lineup-budget');
+    for (const variant of [{ ...lineup, budget: 'eco' as const }, { ...lineup, customized: true }]) {
+      const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true, lineup: variant })));
+      expect(html).toContain('data-lineup-budget');
+      expect(html).toContain(notice);
+    }
+  });
+
+  test('renders neither the notice nor the link when the config is not the default', () => {
+    const launch = MESSAGES.en.guided.m3.launch;
+    for (const configIsDefault of [false, undefined]) {
+      const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault, onOpenBudget: vi.fn() })));
+      expect(html).not.toContain(launch.defaultLineupNotice);
+      expect(html).not.toContain(launch.defaultLineupOpenConfig);
+      expect(html).not.toContain('data-open-project-config');
+    }
+  });
+
+  test('shows the notice alone when there is no project-config action', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true })));
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
+    expect(html).not.toContain('data-open-project-config');
   });
 });
 
@@ -147,6 +207,109 @@ describe('effort pickers follow the server lists', () => {
   });
 });
 
+describe('unified model pickers in the team editor', () => {
+  const sol: ModelCatalogEntry = {
+    id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', family: 'openai', providers: ['codex_sub'], status: 'latest',
+    cost_tier: 'standard', rank: 1, efforts: ['low', 'medium', 'high'], default_effort: 'high',
+    provider_efforts: { codex_sub: ['low', 'medium', 'high'] }, provider_speeds: { codex_sub: ['fast'] },
+    context_window: 200_000, provider_context_windows: { codex_sub: 400_000, openai_http: 1_000_000 },
+  };
+  const catalog = { ...BUILTIN_MODEL_CATALOG, models: [sol] };
+
+  test('role and specialist pickers carry auto, custom, channel windows, effort, +fast and disabled reasons', () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high+fast' } },
+        catalog, providers: ['claude_sub'],
+      })));
+      const role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-'));
+      assert(role);
+      expect(role.allowAuto).toBe(true);
+      expect(role.autoLabel).toBe(MESSAGES.en.guided.setup.modelGroupLatest);
+      expect(role.allowCustom).toBe(true);
+      expect(role.options.find(option => option.id === 'gpt-6.2-sol')).toMatchObject({
+        label: 'GPT-6.2 Sol', provider: 'codex_sub', model: 'gpt-6.2-sol',
+        effort: 'high', speed: 'fast', contextWindow: 400_000,
+        provider_context_windows: { codex_sub: 400_000, openai_http: 1_000_000 },
+      });
+      expect(role.getOptionDisabledReason?.({ id: 'x', label: 'x', provider: 'codex_sub', model: 'x' }))
+        .toBe(MESSAGES.en.guided.m3.l0Model.toolNotReady);
+      expect(role.getOptionDisabledReason?.({ id: 'x', label: 'x', provider: 'claude_sub', model: 'x' })).toBeNull();
+
+      spy.mockClear();
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:custom-unknown@high' } },
+        mode: 'panel', panelFailure: null, providers: ['codex_sub'],
+        panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }],
+        onPanelistsChange: vi.fn(), catalog,
+        recommendation: { ...recommendation, panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }] },
+      })));
+      const panelist = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-panelist-'));
+      assert(panelist);
+      expect(panelist.allowAuto).toBeFalsy();
+      expect(panelist.allowCustom).toBe(true);
+      expect(panelist.options.map(option => option.id)).toContain('custom-unknown');
+      expect(panelist.options.find(option => option.id === 'custom-unknown')).toMatchObject({
+        label: 'custom-unknown', effort: 'high',
+      });
+    } finally { spy.mockRestore(); }
+  });
+
+  test('a cooling provider is sorted after ready options with a cooldown hint', async () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    let role: ModelPickerProps | undefined;
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high' } },
+        catalog, providers: ['claude_sub', 'codex_sub'],
+        quotas: [{
+          provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+          reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+        }],
+        nowSec: LAUNCH_NOW_SEC,
+      })));
+      role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-planner'));
+    } finally { spy.mockRestore(); }
+    assert(role);
+    expect(role.sortContext?.readyProviders).toEqual(['claude_sub', 'codex_sub']);
+    expect(role.sortContext?.cooldownProviders).toEqual(new Set(['codex_sub']));
+
+    const { doc, render } = launchDom();
+    const ready: ModelPickerOption = { id: 'claude_sub:opus', label: 'Claude Opus', provider: 'claude_sub', model: 'opus' };
+    await render(createElement(modelPickerModule.ModelPicker, {
+      options: [...role.options, ready],
+      sortContext: role.sortContext,
+      value: '', onChange: vi.fn(), locale: 'en', ariaLabel: 'Model',
+    }));
+    const trigger = collectElements(doc.body, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    await act(async () => (propsOf(trigger).onClick as () => void)());
+    const rows = collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    const ids = rows.map(row => row.getAttribute('data-model-picker-option')).filter(Boolean);
+    expect(ids).toEqual(['claude_sub:opus', 'gpt-6.2-sol']);
+    const cooling = rows.find(row => row.getAttribute('data-model-picker-option') === 'gpt-6.2-sol');
+    expect(cooling?.textContent).toContain(MESSAGES.en.modelPicker.cooldown);
+  });
+
+  test('passes subscriptionOnly from the policy slot into the picker context', () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high' } },
+        catalog,
+        policySlot: createElement(LaunchPolicySlot, {
+          locale: 'en', subscriptionOnly: true, onToggle: vi.fn(),
+          summary: { roles: [], meteredProviders: [], blocked: false },
+        }),
+      })));
+      const role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-planner'));
+      assert(role);
+      expect(role.sortContext?.subscriptionOnly).toBe(true);
+      expect(role.sortContext?.cooldownProviders).toEqual(new Set());
+    } finally { spy.mockRestore(); }
+  });
+});
+
 describe('recommendation display helpers', () => {
   test('adjacent roles on the same tool, model and effort share a row', () => {
     const row = (role: string, model: string) => ({ role, roleLabel: role, tool: 'Claude Code', model, effort: 'High' });
@@ -163,7 +326,83 @@ describe('recommendation display helpers', () => {
     const effort = BUILTIN_MODEL_CATALOG.efforts.find((entry) => entry.id === 'high')!;
     expect(row).toEqual({ role: 'planner', roleLabel: 'planner', tool: 'OpenAI Codex', model: model.label, effort: effort.label });
     expect(teamRows({ roles: { bulk_worker: 'dsh_opencode' }, model_overrides: {} }, BUILTIN_MODEL_CATALOG, 'zh', '工具默认')[0])
-      .toMatchObject({ tool: 'DSH', model: '工具默认', effort: '' });
+      .toMatchObject({ tool: 'DeepSeek Harness · OpenCode Go', model: '工具默认', effort: '' });
+  });
+
+  test.each([
+    ['not_installed', 'claude_sub', null, null, 'Claude Code for L1 Tactical Planner is not installed',
+      'L1 战术规划 的 Claude Code 未安装'],
+    ['not_authenticated', 'codex_sub', 'codex login', null,
+      'OpenAI Codex for L1 Tactical Planner is not signed in. Run `codex login` in a terminal.',
+      'L1 战术规划 的 OpenAI Codex 未登录：在终端运行 `codex login`'],
+    ['missing_key', 'anthropic_http', null, 'ANTHROPIC_API_KEY',
+      'Anthropic API for L1 Tactical Planner is missing an API key. Check ANTHROPIC_API_KEY.',
+      'L1 战术规划 的 Anthropic API 缺少密钥：检查 ANTHROPIC_API_KEY'],
+    ['unknown', 'custom_cli', null, null, 'custom_cli for L1 Tactical Planner is unavailable. Run `baton doctor` to check.',
+      'L1 战术规划 的 custom_cli 不可用，请运行 `baton doctor` 检查'],
+  ] as const)('renders the %s hint for %s in both locales', (reason, provider, login_cmd, api_key_env, english, chinese) => {
+    const entry: LaunchNotReadyEntry = { role: 'tactical_planner', provider, reason, login_cmd, api_key_env };
+    expect(notReadyHint(entry, 'en')).toBe(english);
+    expect(notReadyHint(entry, 'zh')).toBe(chinese);
+  });
+
+  test.each([['dsh', 'dsh_opencode'], ['gemini', 'gemini_sub'], ['agy', 'agy_sub']])(
+    'directs the user to the interactive sign-in prompts for %s', (command, provider) => {
+      const entry: LaunchNotReadyEntry = {
+        role: 'tactical_planner', provider, reason: 'not_authenticated', login_cmd: command, api_key_env: null,
+      };
+      expect(notReadyHint(entry, 'en')).toContain(`Run \`${command}\` and follow the prompts to sign in.`);
+      expect(notReadyHint(entry, 'zh')).toContain(`运行 \`${command}\` 并按提示登录`);
+      expect(renderToStaticMarkup(createElement(LaunchNotReadyHints, { entries: [entry], locale: 'en' })))
+        .toContain(`<code>${command}</code>`);
+    },
+  );
+
+  test('lists one hint per blocked role in the launch bar', () => {
+    const entries: LaunchNotReadyEntry[] = [
+      { role: 'planner', provider: 'codex_sub', reason: 'not_installed', login_cmd: 'codex login', api_key_env: null },
+      { role: 'reviewer', provider: 'openai_http', reason: 'missing_key', login_cmd: null, api_key_env: 'OPENAI_API_KEY' },
+    ];
+    const hints = renderToStaticMarkup(createElement(LaunchNotReadyHints, { entries, locale: 'en' }));
+    expect(hints).toContain(MESSAGES.en.guided.m3.launch.notReadyTitle);
+    expect(hints.match(/guided-launch-bar__not-ready-title/g)).toHaveLength(1);
+    expect(hints).toContain(notReadyHint(entries[0], 'en'));
+    expect(hints).toContain(notReadyHint(entries[1], 'en'));
+    expect(hints.match(/<p[ >]/g)).toHaveLength(entries.length + 1);
+    const bar = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ notReady: entries })));
+    expect(bar).toContain(notReadyHint(entries[0], 'en'));
+    expect(bar).toContain(notReadyHint(entries[1], 'en'));
+  });
+
+  test('marks a ready tool whose sign-in could not be verified', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ authUnverified: ['codex_sub'] })));
+    expect(html).toContain('guided-launch-bar__login-unverified');
+    expect(html).toContain(MESSAGES.en.guided.setup.loginUnverified);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props())))
+      .not.toContain('guided-launch-bar__login-unverified');
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ authUnverified: [] }))))
+      .not.toContain('guided-launch-bar__login-unverified');
+  });
+
+  test('marks a selected specialist by provider ID, even when another tool has the same display name', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      mode: 'panel', authUnverified: ['dsh_opencode'], panelists: [
+        { id: 'one', perspective: 'product', provider: 'dsh_opencode', model: 'one' },
+        { id: 'two', perspective: 'quality', provider: 'dsh_deepseek', model: 'two' },
+      ],
+    })));
+    expect(html.match(/guided-launch-bar__login-unverified/g)).toHaveLength(1);
+    expect(html).toContain('one<span class="guided-launch-bar__login-unverified"');
+  });
+
+  test('describes a fallback warning with the role, primary tool and fallback', () => {
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    expect(fallbackWarningText(warning, 'en'))
+      .toBe('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+    expect(fallbackWarningText(warning, 'zh')) .toBe('L1 战术规划 的主工具 Claude Code 未就绪，本次运行改用备用 OpenAI Codex。');
   });
 
   test('reasons keep backend order, fill names and stop at three', () => {
@@ -175,7 +414,7 @@ describe('recommendation display helpers', () => {
     expect(recommendationReasons({ ...recommendation, explanation_codes: ['mystery'] }, copy)).toEqual([copy.unknownReason]);
     const zh = MESSAGES.zh.guided.m3.recommendation;
     expect(recommendationHeadline({ ...recommendation, reason_code: 'small_eco', size: 'small' }, zh))
-      .toBe('这是个小项目，建议用精简团队自动施工。');
+      .toBe('评估为小型项目，建议使用精简阵容自动施工。');
     expect(recommendationHeadline({ ...recommendation, lineup: null }, copy)).toBe(copy.headlines.no_lineup);
   });
 
@@ -193,7 +432,7 @@ describe('recommendation display helpers', () => {
       .toEqual({ text: m3.launch.flowFull, reason: m3.launch.flowWhy.size_not_small });
     expect(flowLine(null, 'small', m3)).toEqual({ text: m3.launch.flowChecking, reason: null });
     expect(flowLine('inherited', 'small', m3)).toEqual({ text: m3.launch.flowInherited, reason: null });
-    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐任务审校');
+    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐项评审');
   });
 
   test('the panel switch is disabled with a reason only when the panel cannot run', () => {
@@ -236,6 +475,68 @@ describe('the flow this run will use', () => {
       expect(build(false, extra), JSON.stringify(extra)).not.toHaveProperty('lean_flow');
     }
   });
+
+  test('the request carries pause_after_plan true only when that switch is on', () => {
+    const build = (pause?: boolean) => launchRequest('# RFC', { ...smallLineup, size: 'medium' }, 'overnight', null, true,
+      { size: 'medium', flow: 'full' }, null, undefined, null, pause);
+    expect(build(true)).toEqual({
+      rfc_markdown: '# RFC', mode: 'overnight', lineup: { ...smallLineup, size: 'medium' }, preset: null, pause_after_plan: true,
+    });
+    expect(build(false)).not.toHaveProperty('pause_after_plan');
+    expect(build()).not.toHaveProperty('pause_after_plan');
+  });
+});
+
+describe('pause after planning switch', () => {
+  const launch = MESSAGES.en.guided.m3.launch;
+  const policy: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
+
+  test.each(['en', 'zh'] as const)('sits right below the approval policy, off by default, even without the lean switch (%s)', (locale) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    try {
+      const copy = MESSAGES[locale].guided.m3.launch;
+      const onChange = vi.fn();
+      const html = renderToStaticMarkup(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({
+          approvalPolicy: policy, flow: { text: 'Flow sentence.', reason: null }, leanFlow: null,
+          pauseAfterPlan: { checked: false, onChange },
+        })),
+      }));
+      const block = html.slice(html.indexOf('data-pause-after-plan'));
+      expect(html.indexOf('data-approval-policy')).toBeLessThan(html.indexOf('data-pause-after-plan'));
+      expect(html.indexOf('data-pause-after-plan')).toBeLessThan(html.indexOf('guided-launch-bar__flow"'));
+      expect(block).toMatch(/^[^>]*>\s*<label class="guided-launch-bar__panel-switch"><input type="checkbox" role="switch"/);
+      expect(block.slice(0, block.indexOf('</label>'))).not.toContain('checked=""');
+      expect(block).toContain(copy.pauseAfterPlan);
+      expect(block).toContain(copy.pauseAfterPlanHint);
+      expect(html).not.toContain(copy.leanSwitch);
+      expect(onChange).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  test('reports its change, shows when on, and is absent when not given (a revision)', async () => {
+    const onChange = vi.fn();
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as Root;
+    const pauseSwitch = () => {
+      const [block] = collectElements(container, (el) => el.getAttribute('data-pause-after-plan') !== null);
+      return block && collectElements(block, (el) => el.tagName === 'INPUT')[0];
+    };
+    try {
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: { checked: true, onChange } }))));
+      expect(propsOf(pauseSwitch()!)).toMatchObject({ checked: true, role: 'switch', disabled: false });
+      (propsOf(pauseSwitch()!).onChange as (event: object) => void)({ currentTarget: { checked: false } });
+      expect(onChange).toHaveBeenCalledWith(false);
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: { checked: false, onChange }, pending: true }))));
+      expect(propsOf(pauseSwitch()!).disabled).toBe(true);
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: null }))));
+      expect(pauseSwitch()).toBeUndefined();
+      expect(container.textContent).not.toContain(launch.pauseAfterPlan);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('launch confirmation', () => {
@@ -263,10 +564,8 @@ describe('launch confirmation', () => {
     expect(view).toEqual({
       title: 'Health endpoint',
       team: [{ role: 'planner+coder', roleLabel: 'planner, coder', tool: 'OpenAI Codex', model, effort }],
-      mode: m3.launch.modePanel,
-      flow: { text: m3.launch.flowFullSmall, reason: m3.launch.flowWhy.panel_mode },
-      budget: 'Balanced',
-      missingSections: null,
+      mode: m3.launch.modePanel, flow: { text: m3.launch.flowFullSmall, reason: m3.launch.flowWhy.panel_mode },
+      budget: 'Balanced', missingSections: null,
     });
     expect(JSON.stringify(view)).not.toMatch(/codex_sub|gpt-6\.2-sol@high/);
     const overnight = launchConfirmation({ ...saved, mode: 'overnight', lean_flow: false }, BUILTIN_MODEL_CATALOG,
@@ -279,7 +578,7 @@ describe('launch confirmation', () => {
       .toEqual({ text: m3.launch.flowInherited, reason: null });
   });
 
-  test('the card shows the flow, labels each per-run choice and confirms in place of the start button', () => {
+  test('the card shows the flow, labels each per-run choice and confirms in a modal', () => {
     const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' },
       { ...context, missingSections: ['Constraints'] });
     const onConfirm = vi.fn();
@@ -293,14 +592,14 @@ describe('launch confirmation', () => {
     expect(html.match(/type="checkbox" role="switch"/g)).toHaveLength(2);
     // Both the suggested workflow switch and loading a saved team affect only this run.
     expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(8);
-    expect(html).not.toContain('class="guided-launch-bar__launch"');
+    expect(html).toMatch(/<dialog[^>]*>[\s\S]*guided-launch-bar__confirm/);
+    // Without a run limits row, the budget row keeps the link to project settings.
+    expect(html).toContain('data-open-budget');
     for (const text of ['Health endpoint', 'OpenAI Codex', m3.launch.modePanel, m3.launch.flowFullSmall,
       m3.launch.flowWhy.panel_mode, 'Balanced', m3.launch.projectDefault, m3.launch.changeBudget, m3.launch.confirm,
-      'The document is missing these sections: Constraints.']) {
-      expect(html).toContain(text);
-    }
+      'The document is missing these sections: Constraints.']) { expect(html).toContain(text); }
     const closed = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ flow: { text: 'Flow sentence.', reason: null } })));
-    expect(closed).toContain('class="guided-launch-bar__launch"');
+    expect(closed).toContain('action-dock__primary');
     expect(closed).not.toContain('Use the lean flow');
     expect(closed.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(4);
   });
@@ -410,6 +709,9 @@ describe('specialists the user chooses', () => {
       .toBe('claude-fable-5-2@medium');
     expect(assignPanelist(planned, 'ux_copy', { effort: 'high' }, BUILTIN_MODEL_CATALOG)[0].model)
       .toBe('claude-opus-5-5@high');
+    const refreshedOnly = [{ ...planned[0], provider: 'codex_sub', model: 'gpt-6.3-sol@low' }, ...planned.slice(1)];
+    expect(assignPanelist(refreshedOnly, 'ux_copy', { effort: 'medium' }, BUILTIN_MODEL_CATALOG)[0])
+      .toEqual({ ...refreshedOnly[0], model: 'gpt-6.3-sol@medium' });
   });
 
   test('all on one model is told apart from two sharing one', () => {
@@ -430,11 +732,53 @@ describe('specialists the user chooses', () => {
       .not.toContain(copy.panelEdit);
   });
 
+  test('the same-model block shows on the specialist list, outside the closed editor', () => {
+    const same = planned.map((member) => ({ ...member, provider: 'claude_sub', model: 'claude-opus-5-5@medium' }));
+    const alert = `<p role="alert" class="guided-launch-bar__panel-hint">${copy.panelSameModel}</p>`;
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: same })));
+    expect(html).toContain(alert);
+    expect(html.indexOf(alert)).toBeLessThan(html.indexOf('guided-launch-bar__panel-editor'));
+    // Also shown when the specialists cannot be edited at all.
+    const readOnly = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: same, onPanelistsChange: undefined })));
+    expect(readOnly).toContain(alert);
+  });
+
+  test('cross-review explains itself, and its dialog names specialists and synthesizer by display names', () => {
+    const m3 = MESSAGES.en.guided.m3;
+    const synthesizer = { provider: 'codex_sub', model: 'gpt-6.2-sol' };
+    const rec = { ...recommendation, panelists: planned, panel_ranking_as_of: '2026-11-23', panel_synthesizer: synthesizer };
+    const snapshot = buildSnapshot({ panelists: planned, panel_synthesizer: synthesizer });
+    assert(snapshot);
+    const render = (confirmation: NonNullable<Parameters<typeof CrossReviewLaunchContext.Provider>[0]['value']>['confirmation']) =>
+      renderToStaticMarkup(createElement(CrossReviewLaunchContext.Provider, {
+        value: { dispatch: vi.fn(), pendingSnapshot: null, updatedPlan: null, confirmation },
+        children: createElement(GuidedLaunchBar, panelProps({ recommendation: rec })),
+      }));
+    const off = render({ status: 'off', enabled: false, snapshot: null });
+    expect(off).toContain(copy.crossReviewHelp.replaceAll("'", '&#x27;'));
+    expect(off).toContain(MESSAGES.en.guided.crossReview.plannedCallsChange(4, snapshot.planned_calls).replace('>', '&gt;'));
+
+    const dialog = render({ status: 'confirming', enabled: false, snapshot, planChanged: false });
+    const seats = [...dialog.matchAll(/data-cross-review-seat="([^"]+)" title="([^"]+)">(.*?)<\/li>/g)];
+    expect(seats.map(([, id, title]) => [id, title])).toEqual(
+      snapshot.seats.map(({ id, provider, model, effort }) => [id, `${provider}:${model}@${effort}`]));
+    const rows = panelistRows(planned, BUILTIN_MODEL_CATALOG, 'en', m3);
+    seats.forEach(([, , , text], index) => {
+      expect(text).toContain(`${rows[index].roleLabel.replace('&', '&amp;')}: </span>`);
+      expect(text).toContain([rows[index].tool, rows[index].model, rows[index].effort].filter(Boolean).join(' · '));
+      expect(text).not.toMatch(/claude_sub|codex_sub/);
+    });
+    const label = synthesizerLabel(snapshot, BUILTIN_MODEL_CATALOG, 'en', m3);
+    const sol = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-sol')!.label;
+    expect(label).toBe(`OpenAI Codex · ${sol}`);
+    expect(dialog).toContain(`data-cross-review-synthesizer="true" title="codex_sub:gpt-6.2-sol">${label}</span>`);
+  });
+
   test('chosen specialists replace the recommended ones on the card, with a way back', () => {
     const chosen = assignPanelist(planned, 'ux_copy', { provider: 'dsh_opencode' }, BUILTIN_MODEL_CATALOG);
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: chosen })));
     const flash = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'deepseek-v4.1-flash')!.label;
-    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).toContain(`UX &amp; Copy: DSH · ${flash}`);
+    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).toContain(`UX &amp; Copy: DeepSeek Harness · OpenCode Go · ${flash}`);
     expect(html).toContain(copy.panelCustom);
     expect(html).not.toContain('Picked by Arena');
     expect(html).toContain(copy.panelReset);
@@ -471,6 +815,17 @@ describe('lean flow team', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ lineup: team })));
     expect(html.match(/<fieldset/g)).toHaveLength(4);
     expect(html).not.toContain(m3.lineup.leanNote);
+  });
+
+  test('the flow sentence and lean switch sit above the team table and the team drawer', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      lineup: team, leanTeam: true, flow: { text: 'Flow sentence.', reason: null }, leanFlow: { checked: true, onChange: vi.fn() },
+    })));
+    const flow = html.indexOf('guided-launch-bar__flow"');
+    expect(flow).toBeGreaterThan(-1);
+    expect(flow).toBeLessThan(html.indexOf('guided-launch-bar__team"'));
+    expect(flow).toBeLessThan(html.indexOf('guided-launch-bar__drawer"'));
+    expect(m3.lineup.leanNote).toContain('above');
   });
 
   test('the confirmation of a lean run lists the same two roles; a team without them is shown whole', () => {
@@ -547,24 +902,15 @@ describe('a panel that cannot be formed', () => {
       { id: 'safety', perspective: 'Source & Safety', provider: 'codex_sub', model: 'gpt-6.2-sol' },
     ];
     const autoWithSaved = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
-      mode: 'panel',
-      panelFailure: null,
-      providers: ['claude_sub', 'codex_sub'],
-      panelAutoTeam: true,
-      onPanelAutoTeamChange: vi.fn(),
-      savedPanelists: customPanelists,
-      onRestoreSavedPanelists: vi.fn(),
+      mode: 'panel', panelFailure: null, providers: ['claude_sub', 'codex_sub'], panelAutoTeam: true,
+      onPanelAutoTeamChange: vi.fn(), savedPanelists: customPanelists, onRestoreSavedPanelists: vi.fn(),
       recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
     })));
     expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
     expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
 
     const edited = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
-      mode: 'panel',
-      panelFailure: null,
-      panelists: customPanelists,
-      onPanelistsChange: vi.fn(),
-      panelAutoTeam: false,
+      mode: 'panel', panelFailure: null, panelists: customPanelists, onPanelistsChange: vi.fn(), panelAutoTeam: false,
       onPanelAutoTeamChange: vi.fn(),
       recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
     })));
@@ -572,8 +918,10 @@ describe('a panel that cannot be formed', () => {
     expect(edited).not.toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
   });
 
-  test('the English panel save reminder names project settings and uses ASCII', () => {
-    expect(copy.panelSaveReminder).toContain('project settings');
+  test('the English panel save reminder says the specialists are remembered for restore and uses ASCII', () => {
+    expect(copy.panelSaveReminder).toContain('this run only');
+    expect(copy.panelSaveReminder).toContain('restore');
+    expect(copy.panelSaveReminder).not.toContain('project settings');
     for (const label of [copy.panelAutoTeam, copy.panelAutoTeamHint, copy.panelSaveReminder, copy.panelRestoreLast]) {
       expect(label).toMatch(/^[\x20-\x7e]+$/);
     }
@@ -599,8 +947,7 @@ describe('acceptance checks in the launch confirmation', () => {
     const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
     return renderToStaticMarkup(createElement(GuidedLaunchBar, props({
       confirmation: { ...view, bindings: bindingsView } as never,
-      onConfirm: vi.fn(), onCancelConfirm: vi.fn(), onBindingRowChange: vi.fn(),
-      ...overrides,
+      onConfirm: vi.fn(), onCancelConfirm: vi.fn(), onBindingRowChange: vi.fn(), ...overrides,
     })));
   };
   const confirmSection = (html: string) => html.slice(html.indexOf('guided-launch-bar__confirm'));
@@ -616,8 +963,7 @@ describe('acceptance checks in the launch confirmation', () => {
     expect(section).toContain(m3.launch.bindingsNoBinding);
     expect(section).toContain(m3.launch.bindingsClear);
     // The table is visible when the confirmation opens, not inside a closed <details>.
-    expect(section.slice(0, section.indexOf(m3.launch.bindingsTitle)))
-      .not.toMatch(/<details(?![^>]*\bopen\b)/);
+    expect(section.slice(0, section.indexOf(m3.launch.bindingsTitle))) .not.toMatch(/<details(?![^>]*\bopen\b)/);
     expect(section).toContain(m3.launch.confirm);
   });
 
@@ -685,20 +1031,14 @@ describe('approval policy for this launch', () => {
   }));
   const primaryButtons = (html: string) => html.match(/<button\b[^>]*\sdata-primary="[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? [];
 
-  async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}) {
-    const document = new TestDocument();
-    const window = Object.assign(new EventTarget(), document.defaultView, {
-      localStorage: { getItem: () => 'en' },
-    });
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', window);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container as unknown as HTMLElement);
+  async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}, prepare?: (fields: LaunchApprovalFields) => void) {
+    const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as Root;
     interactiveRoot = root;
     const render = (changes: Partial<GuidedLaunchBarProps> = {}) => act(async () => root.render(createElement(I18nProvider, {
-      children: createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides, ...changes })),
+      children: createElement(LaunchApprovalContext.Provider, {
+        value: prepare ? { policy: smartGuard, inherited: false, saved: null, prepare } : null,
+      }, createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides, ...changes }))),
     })));
     await render();
     const find = (predicate: (element: TestElement) => boolean) => collectElements(container, predicate)[0];
@@ -719,20 +1059,218 @@ describe('approval policy for this launch', () => {
       await render({ confirmation: view });
       await click(m3.launch.confirm);
     };
-    return { container, control, select, click, render, displayedPreset, confirm };
+    return { container, control, select, click, render, displayedPreset, confirm, find };
   }
+
+  test.each(['blocked', 'cooldown'] as const)('%s explains the gate without launching', async state => {
+    const onLaunch = vi.fn();
+    const launchResult = launchReadiness(launchInput(state === 'blocked'
+      ? { blockingReasons: ['Missing workspace'] }
+      : { quotas: [{ provider: 'codex_sub', cooldown_until: 1_800_000_060, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '' }] }));
+    const { find, click, container, render } = await renderInteractive({ launchResult, disabled: true, onLaunch });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    const summary = find(el => el.className.includes('action-dock__summary'));
+    expect(summary.textContent).toContain(m3.readiness[state]);
+    expect(summary.textContent).toContain(m3.readiness.pendingCount.replace('{count}', '1'));
+    if (state === 'blocked') await click(m3.launch.action);
+    else await act(async () => {
+      trigger.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
+    });
+    const [panel] = collectElements(container.ownerDocument.body, el => el.className.includes('action-dock__reason'));
+    expect(panel.textContent).toContain(state === 'blocked' ? 'Missing workspace' : 'Codex');
+    expect(onLaunch).not.toHaveBeenCalled();
+    await render({ pending: true });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, launchResult: launchReadiness(launchInput({ checking: true })) });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, confirmation: view });
+    expect(propsOf(find(el => el.className.includes('guided-launch-bar__confirm-start'))).disabled).toBe(true);
+  });
+
+  test('folds size and recommendation together, keeping the toggle reachable', async () => {
+    const { container, click } = await renderInteractive();
+    const folded = () => collectElements(container, el => el.hasAttribute('hidden') && el.hasAttribute('inert'));
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(2);
+    expect(collectElements(folded()[1], el => el.tagName === 'BUTTON').length).toBeGreaterThan(0);
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(0);
+  });
+
+  test.each(['back', 'Escape', 'backdrop', 'inactive'])('controlled modal closes via %s', async via => {
+    const onCancelConfirm = vi.fn();
+    const { find, render, click, container } = await renderInteractive({ onCancelConfirm });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    trigger.focus();
+    await render({ confirmation: view });
+    const dialog = find(el => el.tagName === 'DIALOG' && el.open);
+    find(el => el.className.includes('modal__close')).focus();
+    const slot = find(el => el.getAttribute('data-launch-policy-slot') === 'true');
+    expect(dialog.contains(slot)).toBe(true);
+    expect(slot.textContent).toBe('');
+    expect(trigger.hasAttribute('data-primary')).toBe(false);
+    await render({ confirmation: view, policySlot: createElement('span', null, 'Policy') });
+    expect(slot.textContent).toBe('Policy');
+    if (via === 'inactive') await render({ confirmation: view, active: false });
+    else if (via === 'back') await click(m3.launch.back);
+    else await act(async () => {
+      dialog.dispatchEvent(Object.assign(new Event(via === 'Escape' ? 'keydown' : 'click',
+        { bubbles: true, cancelable: true }), { key: via }));
+    });
+    expect(onCancelConfirm).toHaveBeenCalledOnce();
+    await render();
+    expect(trigger.getAttribute('data-primary')).toBe('true');
+    expect(container.ownerDocument.activeElement === trigger).toBe(true);
+  });
+
+  const workspace = { path: '/repo', generation: 3 };
+  const preview: UnattendedPreview = {
+    workspace, confirmation: 'reviewed', approval_policy: smartGuard, pause_after_plan: false,
+    settings: { enabled: true, use_recommended_limits: false, confirm_node_budget: true }, limits: {
+      invocations: { warn: 12, stop: 20 }, model_minutes: { warn: 42, stop: 70 },
+      reported_cost_usd: { warn: 45, stop: null }, rework: { warn: 4, stop: 6 },
+    }, usage: { invocations: 4, model_minutes: 13, reported_cost_usd: 2, rework: 1 },
+    remaining: { invocations: 16, model_minutes: 57, reported_cost_usd: null, rework: 5 },
+    history_coverage: { reported: 3, total: 6 }, coverage: { reported: 3, total: 4 },
+  };
+
+  test('AC13/14 confirms only the reviewed phase edits and preserves the independent launch choices', async () => {
+    const client = new BatonApiClient('');
+    const bound = client.withRunWorkspace(workspace);
+    const load = vi.fn<UnattendedClient['previewUnattended']>(async body => ({
+      ...preview, limits: { ...preview.limits, ...body.unattended?.limits },
+      confirmation: body.unattended?.use_recommended_limits ? 'edited' : 'initial',
+    }));
+    client.previewUnattended = bound.previewUnattended = load;
+    const bind = vi.spyOn(client, 'withRunWorkspace').mockReturnValue(bound);
+    const prepare = vi.fn();
+    const onConfirm = vi.fn();
+    const { container, render, select, find, click } = await renderInteractive({
+      upgradeContext: { client, workspace, request, sceneMode: () => client.getSceneMode() }, onConfirm,
+    }, prepare);
+    await select('final_gate_only');
+    expect(load).not.toHaveBeenCalled();
+    await render({ confirmation: view });
+    expect(bind).toHaveBeenCalledWith(workspace);
+    expect(load.mock.calls[0][0]).toMatchObject({ expected_workspace: workspace, size: 'medium', approval_policy: ['final_merge'] });
+    for (const label of ['3/6 (50%)', '3/4 (75%)', 'Unknown', 'Reminder only', '57', MESSAGES.en.unattended.costHint]) {
+      expect(container.textContent).toContain(label);
+    }
+    const change = (input: TestElement, currentTarget: object) => act(async () => {
+      (propsOf(input).onChange as (e: object) => void)({ currentTarget });
+    });
+    const stop = find(el => propsOf(el)['aria-label'] === 'Model invocations · Pause at');
+    await change(stop, { valueAsNumber: 12 });
+    expect(propsOf(find(el => el.textContent === m3.launch.confirm)).disabled).toBe(true);
+    expect(load).toHaveBeenCalledOnce();
+    await change(stop, { valueAsNumber: 25 });
+    await change(find(el => propsOf(el).type === 'checkbox' && el.parentNode?.textContent === MESSAGES.en.unattended.useRecommended),
+      { checked: true });
+    expect(prepare).not.toHaveBeenCalled();
+    await click(m3.launch.confirm);
+    const fields = { approval_policy: ['final_merge'], unattended: { confirmation: 'edited', use_recommended_limits: true,
+      limits: { invocations: { warn: 12, stop: 25 } } } };
+    expect(prepare).toHaveBeenCalledWith(fields);
+    expect(onConfirm).toHaveBeenCalledWith(fields);
+  });
+
+  test('AC13 rejects stale previews, requires another click after 409 and never re-previews a saved attempt', async () => {
+    let finish!: (value: UnattendedPreview) => void;
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const budgetSource = { client: { previewUnattended: load }, workspace };
+    const onConfirm = vi.fn();
+    const { container, click, render, find } = await renderInteractive({ confirmation: view, budgetSource, onConfirm });
+    const blocked = () => propsOf(find(el => el.textContent === m3.launch.confirm)).disabled;
+    expect(blocked()).toBe(true);
+    const next = { ...budgetSource, workspace: { ...workspace, generation: 4 } };
+    load.mockResolvedValueOnce(preview);
+    await render({ budgetSource: next });
+    expect(load.mock.calls[0][1]?.aborted).toBe(true);
+    expect(blocked()).toBe(true);
+    const fresh = { ...preview, workspace: next.workspace, settings: { ...preview.settings, use_recommended_limits: true } };
+    load.mockResolvedValueOnce(fresh);
+    await click(`${MESSAGES.en.unattended.limits} · ${MESSAGES.en.guided.relay.retry}`);
+    await act(async () => finish(preview));
+    expect(container.textContent).toContain(`Unattended mode · On · ${policyCopy.presets.custom}`);
+    expect(container.textContent).not.toContain(MESSAGES.en.unattended.useRecommended);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ unattended: { confirmation: 'reviewed' } });
+    const conflict = new ApiError(409, 'changed', { code: 'UNATTENDED_PREVIEW_CHANGED' });
+    load.mockResolvedValueOnce({ ...fresh, confirmation: 'updated' });
+    await render({ budgetSource: { ...next, conflict } });
+    expect(container.textContent).toContain(MESSAGES.en.unattended.UNATTENDED_PREVIEW_CHANGED);
+    expect(onConfirm).toHaveBeenCalledOnce();
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({ unattended: { confirmation: 'updated' } });
+    const savedLaunch = { unattended: { confirmation: 'updated' } };
+    await render({ savedLaunch, locked: true });
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith(savedLaunch);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  test('AC13 no capability or disabled mode keeps legacy limits and sends no unattended fields', async () => {
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockResolvedValue({
+      ...preview, settings: { ...preview.settings, enabled: false },
+    });
+    const onConfirm = vi.fn();
+    const { container, render, click } = await renderInteractive({
+      confirmation: { ...view, limits: 'Legacy run limits' }, budgetSource: { client: {}, workspace }, onConfirm,
+    });
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({});
+    await render({ budgetSource: { client: { previewUnattended: load }, workspace } });
+    expect(container.textContent).toContain('Legacy run limits');
+    expect(container.textContent).toContain('Unattended mode · Off');
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({});
+  });
+
+  test('AC13 revisions show inherited balances without new limits, preferences or escalation authorization', async () => {
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockResolvedValue(preview);
+    const budgetSource = { client: { previewUnattended: load }, workspace, parentRunId: 'parent' };
+    const onConfirm = vi.fn();
+    const { container, click } = await renderInteractive({
+      confirmation: view, budgetSource, locked: true, approvalPolicyInherited: true, onConfirm,
+    });
+    expect(load.mock.calls[0][0].parent_run_id).toBe('parent');
+    expect(container.textContent).toContain('57');
+    expect(container.querySelectorAll('input[type="number"]')).toHaveLength(0);
+    expect(container.textContent).not.toContain(MESSAGES.en.unattended.useRecommended);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ unattended: { confirmation: 'reviewed' } });
+  });
 
   test('shows the project preset and offers the picker for this run', () => {
     const inherited = bar();
-    expect(inherited).toContain(policyCopy.currentPreset);
-    expect(inherited).toContain(policyCopy.presets.smart_guard);
-    expect(inherited).toContain(policyCopy.changeForLaunch);
+    expect(inherited).toContain(`${m3.launch.approvalPolicy}: </span><strong>${policyCopy.presets.smart_guard}</strong>`);
+    expect(inherited).toContain(`<summary>${policyCopy.changeForLaunch}<span class="guided-launch-bar__scope">${m3.launch.thisRunOnly}</span></summary>`);
     expect(inherited).toContain(policyCopy.runTitle);
     expect(inherited).toContain('data-approval-policy="smart_guard"');
     expect(inherited).not.toContain(policyCopy.useProjectDefault);
     for (const preset of ['step_by_step', 'smart_guard', 'final_gate_only']) {
       expect(inherited).toContain(`value="${preset}"`);
     }
+  });
+
+  test('the policy line says where the preset comes from: project default, this run only, or neither', () => {
+    const summary = (html: string) => /guided-launch-bar__policy-summary"[^>]*>(.*?)<\/p>/.exec(html)![1];
+    const projectDefault = `<span class="guided-launch-bar__scope">${m3.launch.projectDefault}</span>`;
+    const thisRun = `<span class="guided-launch-bar__scope">${m3.launch.thisRunOnly}</span>`;
+    expect(summary(bar())).toContain(projectDefault);
+    const retry = bar({ savedLaunch: { approval_policy: 'final_gate_only' } });
+    expect(summary(retry)).toContain(thisRun);
+    expect(summary(retry)).not.toContain(projectDefault);
+    // The legacy interactive default and a replan's inherited baseline are not the project default.
+    for (const html of [bar({ mode: 'interactive' }), bar({ approvalPolicyInherited: true })]) {
+      expect(summary(html)).not.toContain(projectDefault);
+      expect(summary(html)).not.toContain(thisRun);
+    }
+    const confirmed = bar({ confirmation: view });
+    const dt = /<dt>((?:(?!<dt)[^])*?)<\/dt>\s*<dd data-approval-confirm-preset/.exec(confirmed)![1];
+    expect(dt).toBe(`${m3.launch.approvalPolicy}${projectDefault}`);
   });
 
   test.each([
@@ -773,8 +1311,8 @@ describe('approval policy for this launch', () => {
     const copy = MESSAGES[locale].approvalPolicy;
     const html = bar({ confirmation: view });
     const section = html.slice(html.indexOf('data-confirm-open'));
-    for (const label of [copy.currentPreset, copy.presets.smart_guard, copy.enabledGates, copy.hardFloor]) {
-      expect(section).toContain(label);
+    for (const label of [MESSAGES[locale].guided.m3.launch.approvalPolicy, copy.presets.smart_guard, copy.enabledGates, copy.hardFloor]) {
+      expect(section).toContain(label.replaceAll("'", '&#x27;'));
     }
     for (const gate of APPROVAL_GATES) {
       expect(section.includes(copy.kindLabels[gate]), gate).toBe(smartGuard.gates.includes(gate));
@@ -795,7 +1333,7 @@ describe('approval policy for this launch', () => {
     const launchLabel = overrides.confirmation ? m3.launch.confirm : m3.launch.action;
     expect(actions).toHaveLength(1);
     expect(actions[0]).toContain('data-primary="true"');
-    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'guided-launch-bar__launch');
+    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'action-dock__primary');
     expect(actions[0]).toContain(overrides.pending ? m3.launch.launching : launchLabel);
   });
 
@@ -810,8 +1348,7 @@ describe('approval policy for this launch', () => {
         confirmation: { status: 'confirming', enabled: false, planChanged: false, snapshot: {
           seats: [], planned_calls: 1, synthesizer: { provider: 'codex_sub', model: 'gpt-6' },
         } },
-      },
-      children: createElement(GuidedLaunchBar, props({ mode: 'panel', confirmation: view })),
+      }, children: createElement(GuidedLaunchBar, props({ mode: 'panel', confirmation: view })),
     }));
     expect(crossReview).not.toContain('data-confirm-open');
     expect(primaryButtons(crossReview)).toHaveLength(1);
@@ -889,5 +1426,29 @@ describe('approval policy for this launch', () => {
     expect(onConfirm).toHaveBeenCalledWith({
       approval_policy: ['task_scope_amendment', 'milestone_amendment', 'final_merge'],
     });
+  });
+
+  test('renders task-routing note, adjust button, and confirmation item only when sceneModeOn is true', async () => {
+    const onOpenSceneSettings = vi.fn();
+    const { container, render } = await renderInteractive({});
+
+    // Omitted -> identical output (no scene note, no adjust button)
+    expect(collectElements(container, (el) => el.attributes['data-scene-launch-note'] === 'true')).toEqual([]);
+    expect(collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust')).toEqual([]);
+
+    // sceneModeOn without callback -> note and confirmation item rendered, no adjust button
+    await render({ sceneModeOn: true, confirmation: view });
+    const [note] = collectElements(container, (el) => el.attributes['data-scene-launch-note'] === 'true');
+    const [confirmItem] = collectElements(container, (el) => el.attributes['data-scene-confirm-note'] === 'true');
+    expect(note?.textContent).toContain(m3.lineup.sceneMode.launchLine);
+    expect(confirmItem?.textContent).toContain(m3.lineup.sceneMode.launchLine);
+    expect(collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust')).toEqual([]);
+
+    // With onOpenSceneSettings -> adjust button rendered outside confirmation card and invokes callback
+    await render({ sceneModeOn: true, onOpenSceneSettings, confirmation: view });
+    const adjustButtons = collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust');
+    expect(adjustButtons.length).toBe(1);
+    await act(async () => { adjustButtons[0].dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
+    expect(onOpenSceneSettings).toHaveBeenCalledTimes(1);
   });
 });

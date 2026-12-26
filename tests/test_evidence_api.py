@@ -19,6 +19,7 @@ from pathlib import Path
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
@@ -31,6 +32,10 @@ RFC = (
 
 
 class EvidenceApiTests(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def launch(self) -> str:
         status, body = self._post("/api/runs/start", {"rfc_markdown": RFC, "launch_request_id": "evidence-1"})
         self.assertEqual(status, 201, body)
@@ -101,7 +106,7 @@ class EvidenceApiTests(GuidedApiTestCase):
         self.assertEqual([(row["index"], row["state"], row["result"]) for row in body["criteria"]],
                          [(1, "receipt", "passed"), (2, "files_only", None), (3, "not_linked", None)])
         self.assertEqual(body["summary"], {"criteria": 3, "passed": 1, "failed": 0, "files_only": 1, "not_linked": 1,
-                                           "receipts": 1})
+                                           "receipts": 1, "environment_error": 0})
         self.assertEqual(body["run_level_receipts"], [])
 
     def test_a_run_recorded_without_receipts_or_keys_opens_and_shows_nothing_as_passed(self) -> None:

@@ -8,37 +8,74 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import webbrowser
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.parse import SplitResult, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from . import __version__, case_export, pricing
+from vibebaton import RESOURCE_ROOT
+from . import (
+    __version__, case_export, cli_registry, model_catalog, pricing, review_separation, web_auth, workflow_recommend,
+)
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
-from .config import HotReloadConfig, find_config_path, parse_config_dict
+from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import StateStore, resolve_plan_file
-from .engine import OrchestrationEngine
-from .git_ops import _is_link_or_reparse
-from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
+from .db import (
+    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore,
+    _RunRequest, _validate_policy_version, resolve_plan_file,
+)
+from .engine import OrchestrationEngine, record_model_upgrades
+from .git_ops import GitError, _is_link_or_reparse, is_git_repository
+from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
-from .schemas import RunStatus, is_worktree_id
+from .scene_mode import target_options
+from .schemas import RunStatus, TaskStatus, is_worktree_id
 
 
 def _package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _resolve_store(repo: Path, config_path: Path) -> tuple[HotReloadConfig, StateStore]:
+def _resolve_store(
+    repo: Path, config_path: Path, *, request: _RunRequest | None = None,
+) -> tuple[HotReloadConfig, StateStore]:
     loader = HotReloadConfig(config_path)
     db_rel = Path(loader.current.daemon.db_path)
     db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-    return loader, StateStore(db_path, workspace=repo)
+    return loader, StateStore(db_path, workspace=repo, _request=request)
+
+
+def _print_model_upgrades(cfg: BatonConfig) -> None:
+    """List every configured role primary and fallback whose model has a successor in the cache."""
+    uses = []
+    for name, role in cfg.roles.items():
+        uses.append(model_catalog.UpgradeUse("role", name, role.model, role.provider))
+        for index, target in enumerate(role.fallback):
+            uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", target.model, target.provider))
+    upgrades = model_catalog.model_upgrades(uses, model_catalog.get_model_catalog()["models"])
+    if not upgrades:
+        print("  (none)")
+    for upgrade in upgrades:
+        status = "provider confirmed" if upgrade["availability"] == "provider_list" else "public feed only"
+        for slot in upgrade["slots"]:
+            location = f"{slot['id']} (primary)"
+            if slot["kind"] == "fallback":
+                role_name, index_text = slot["id"].rsplit(":", 1)
+                location = f"{role_name} (fallback {int(index_text) + 1})"
+            spec = slot["from_spec"]
+            if ":" not in spec:
+                spec = f"{upgrade['provider']}:{spec}"
+            print(f"  - {location:<40} {spec} -> {upgrade['to_model']}  [{status}]")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -46,7 +83,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     baton_dir = repo / ".baton"
     baton_dir.mkdir(parents=True, exist_ok=True)
     target_cfg = baton_dir / "baton.toml"
-    example_cfg = _package_root() / "baton.example.toml"
+    example_cfg = RESOURCE_ROOT / "baton.example.toml"
 
     if target_cfg.exists() and not args.force:
         print(f"[skip] Config already exists: {target_cfg} (use --force to overwrite)")
@@ -108,12 +145,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         fb = ", ".join(f"{f.provider}:{f.model}" for f in rcfg.fallback) or "-"
         print(f"  - {rname:<26} -> {rcfg.provider}:{rcfg.model}  (fallback: {fb})")
 
-    if args.role:
-        role_cfg, prov_cfg = cfg.resolve_role(args.role)
+    print("\nModel Upgrades:")
+    _print_model_upgrades(cfg)
+
+    smoke_role = getattr(args, "role", None)
+    if smoke_role:
+        role_cfg, prov_cfg = cfg.resolve_role(smoke_role)
         if prov_cfg is None:
-            print(f"\n[info] Role '{args.role}' is host_native (no CLI smoke test needed).")
+            print(f"\n[info] Role '{smoke_role}' is host_native (no CLI smoke test needed).")
             return 0
-        print(f"\nRunning live smoke test for role '{args.role}' ({prov_cfg.name}/{role_cfg.model})...")
+        print(f"\nRunning live smoke test for role '{smoke_role}' ({prov_cfg.name}/{role_cfg.model})...")
         smoke_dir = repo / ".baton" / "doctor_smoke"
         smoke_model = role_cfg.model
         smoke_effort: str | None = None
@@ -126,8 +167,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 model=smoke_model,
                 effort=smoke_effort,
                 cwd=repo,
-                prompt_file=smoke_dir / f"{args.role}.prompt.md",
-                output_file=smoke_dir / f"{args.role}.out.json",
+                prompt_file=smoke_dir / f"{smoke_role}.prompt.md",
+                output_file=smoke_dir / f"{smoke_role}.out.json",
                 default_stall_timeout=60,
                 default_hard_timeout=90,
                 cli_executor=run_provider_cli,
@@ -188,67 +229,107 @@ def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    rfc_path = Path(args.rfc)
-    if not rfc_path.is_absolute():
-        rfc_path = (repo / rfc_path).resolve()
-
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader = HotReloadConfig(cfg_path)
     try:
+        repo = Path(args.repo).resolve()
+        rfc_path = Path(args.rfc)
+        if not rfc_path.is_absolute():
+            rfc_path = (repo / rfc_path).resolve()
+
+        cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
+        loader = HotReloadConfig(cfg_path)
+        cfg = loader.current
         plan_path = resolve_plan_file(repo, Path(args.plan)) if args.plan else None
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
-    overrides = _parse_overrides(args.override)
-    try:
+        overrides = _parse_overrides(args.override)
         approval_policy = resolve_launch_policy(
             args.mode,
             _parse_approval_preset(getattr(args, "approval_preset", None)),
-            loader.current.policies.require_human_approval_at,
+            cfg.policies.require_human_approval_at,
         )
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+    if not rfc_path.is_file():
+        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
+        return 2
+
+    try:
+        credentials_path = default_credentials_path()
+        scan = cli_registry.scan_host_clis(repo, cfg, credentials_path, max_age_sec=0)
+        models = model_catalog.get_model_catalog()["models"] if args.mode == "panel" else None
+        snapshot = workflow_recommend.build_readiness_snapshot(
+            repo, cfg, credentials_path, scan_result=scan, models=models,
+        )
+        hints = workflow_recommend.provider_hints(snapshot, scan, cfg)
+        readiness = workflow_recommend.evaluate_role_readiness(cfg, snapshot, hints, model_overrides=overrides)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if readiness.not_ready:
+        for issue in readiness.not_ready:
+            hint = workflow_recommend.format_role_readiness_hint(issue)
+            print(f"[error] role_provider_not_ready {hint}", file=sys.stderr)
+        return 1
+
     cli_panel_plan: dict[str, Any] | None = None
     if args.mode == "panel":
-        from . import model_catalog, workflow_recommend
         from .panel import PanelPhaseError, resolve_cli_panel_settings
 
-        cfg_now = loader.reload()
-        credentials_path = default_credentials_path()
-        snapshot = workflow_recommend.build_readiness_snapshot(
-            repo, cfg_now, credentials_path, models=model_catalog.get_model_catalog()["models"],
-        )
         last_used_panelists = _read_last_used_panelists(credentials_path.with_name("lineup_profiles.json"))
         try:
             panel_settings, cli_panel_plan = resolve_cli_panel_settings(
-                cfg_now,
+                cfg,
                 auto_team_override=getattr(args, "auto_panel", None),
                 ready_providers=[p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready],
                 models=snapshot.catalog,
                 last_used_panelists=last_used_panelists,
             )
         except PanelPhaseError as exc:
-            print(f"[error] {exc}")
+            print(f"[error] {exc}", file=sys.stderr)
             return 1
         members_desc = ", ".join(f"{m.perspective}={m.provider}:{m.model}" for m in panel_settings.members)
         print(f"[panel] source={cli_panel_plan.get('source')} {members_desc}")
 
-    if not rfc_path.is_file():
-        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
-        return 2
+    for warning in readiness.warnings:
+        hint = workflow_recommend.format_role_readiness_hint(warning)
+        print(f"[warn] {warning['code']} {hint} Ready fallback is {warning['fallback']}.", file=sys.stderr)
 
-    _, store = _resolve_store(repo, cfg_path)
-    run_id = store.create_run(
-        repo_path=repo,
-        rfc_path=rfc_path,
-        plan_path=plan_path,
-        mode=args.mode,
-        model_overrides=overrides,
-        approval_policy=approval_policy,
-    )
+    engine: OrchestrationEngine | None = None
+    try:
+        _, store = _resolve_store(repo, cfg_path)
+        if is_git_repository(repo):
+            engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+            run_id = engine.create_run(
+                rfc_path,
+                mode=args.mode,
+                plan_path=plan_path,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+                cli_panel_plan=cli_panel_plan,
+                ready_providers=workflow_recommend._ready_providers(snapshot),
+            )
+        else:
+            run_id = store.create_run(
+                repo_path=repo,
+                cfg=cfg,
+                rfc_path=rfc_path,
+                plan_path=plan_path,
+                mode=args.mode,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+            )
+            record_model_upgrades(store, run_id, cfg, args.mode, overrides, panel_plan=cli_panel_plan)
+        with store.daemon_launch(run_id, RunStatus.FAILED):
+            notice = review_separation.inactive_notice(*store.load_review_separation_snapshot(run_id))
+            if notice:
+                print(f"[warn] review_separation_inactive {notice}", file=sys.stderr)
+            budget = _phase_budget(store, run_id)
+            if budget is not None:
+                print(f"[phase_budget] {json.dumps(budget)}", flush=True)
+    except (ActiveRunError, GitError, ValueError, OSError, sqlite3.Error) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
     if cli_panel_plan is not None:
         store.log_event(
             run_id,
@@ -264,9 +345,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[ok] Detached background run started: run_id={run_id} pid={pid}")
         return 0
 
-    engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+    if engine is None:
+        engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
     status = asyncio.run(engine.execute_run(run_id))
     print(f"[done] run_id={run_id} final_status={status.value}")
+    _print_open_decisions(store, run_id)
     return 0 if status.value in ("READY_FOR_FINAL_GATE", "COMPLETED") else 1
 
 
@@ -288,6 +371,23 @@ def cmd_status(args: argparse.Namespace) -> int:
     _, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id) if args.run_id else store.get_latest_run()
     if not run:
+        if args.run_id:
+            print(f"[error] Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "run": None,
+                        "milestones": [],
+                        "tasks": [],
+                        "quotas": store.get_all_quotas(),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         print("No runs recorded yet.")
         return 0
     rid = run["id"]
@@ -309,6 +409,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Run: {rid}  status={run['status']}  mode={run['mode']}")
     if run.get("summary"):
         print(f"Summary: {run['summary']}")
+    _print_open_decisions(store, rid)
     for m in store.get_milestones(rid):
         print(f"\n  Milestone {m['id']} [{m['status']}] — {m['title']} ({m['branch_name']})")
         for t in store.get_tasks(rid, milestone_id=m["id"]):
@@ -319,19 +420,175 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+_SEPARATION_CHOICES = {
+    "reassign_reviewer": "review with another model, named by --review-model provider:model[@effort]",
+    "waive_once": "let the same model review this once; asks you to confirm in the terminal",
+    "redo": "run this step again; with the same models it usually stops here again",
+    "abort": "end the run; it cannot be continued",
+}
+
+
+def _open_decisions(store: StateStore, run_id: str):
+    """Each open decision and its opening event; one without an eligible model adds the choices and the blocked models."""
+    openings = store.waiting_decision_payloads(run_id)
+    for row in store.list_open_decisions(run_id):
+        opening = openings.get(row["decision_id"], {})
+        stuck = opening.get("reason") == review_separation.ERROR_UNSATISFIABLE
+        yield row, opening, *(review_separation.decision_choices(store, row, opening) if stuck else ([], []))
+
+
+def _print_open_decisions(store: StateStore, run_id: str) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    for row, opening, choices, blocked in _open_decisions(store, run_id):
+        print(f"\n  Waiting for your decision on {row['task_id'] or row['milestone_id'] or 'the run'} "
+              f"(decision {row['decision_id']})")
+        if not choices:
+            print(f"    {opening.get('prompt') or row['decision_kind']}")
+            continue
+        if blocked:
+            why = f"No review model is available. These write the code and may not review it: {', '.join(blocked)}"
+        elif row["task_id"] or row["milestone_id"]:
+            why = "No model is available to change it: each has already reviewed the code."
+            if not row["task_id"]:
+                why += " Choose another fix model for this milestone in Studio first, then redo."
+        else:  # v1.4.0 named no node when the plan check stopped a run
+            why = "No model may do one of the planned reviews. Choose redo first; then you can choose another model."
+        print(f"    {why}")
+        print(f"    baton resolve --run-id {run_id} --decision-id {row['decision_id']} --resume --decision CHOICE")
+        for choice in choices:
+            print(f"      {choice:<18} {_SEPARATION_CHOICES[choice]}")
+
+
+def _typed_yes(prompt: str) -> bool:
+    """Whether a person at a terminal typed yes. On Windows a redirected NUL counts as a terminal but is empty."""
+    try:
+        return sys.stdin.isatty() and input(prompt).strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
 def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
-    run = store.get_run(args.run_id)
-    if args.decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
+    request = _RunRequest(args.run_id) if args.decision_id is None else None
+    loader, store = _resolve_store(repo, cfg_path, request=request)
+    manual = args.resume and args.decision == "approve" and args.decision_id is None
+    observed = request.event_id if request else None
+    key = args.idempotency_key
+    try:
+        _validate_policy_version(args.expected_policy_version)
+        receipt = store._resolution_receipt(args.run_id, key)
+    except ValueError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
+    run = None if receipt else store.get_run(args.run_id)
+    separation = args.decision in review_separation.OPTIONS
+    waiting = [] if receipt else list(_open_decisions(store, args.run_id))
+    # Resolving a review-separation wait with a generic decision would bypass the explicit choice.
+    stuck = len(waiting) == 1 and waiting[0][2]
+    if (args.decision == "approve" or separation) and run and run["status"] == RunStatus.WAITING_HUMAN.value:
         _await_executor_exit(store, args.run_id)
-    store.record_human_decision(args.run_id, args.decision, args.note)
-    print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
+    if args.decision == "approve" and run:
+        issue = workflow_recommend.rescan_open_auth_decision(store, args.run_id, repo, loader.current, args.decision_id)
+        if issue is not None:
+            print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
+            return 1
+    if not receipt and args.decision == "waive_once" and not _typed_yes(
+            "The model that wrote this code will also review it, this once. Type yes to allow: "):
+        print("[error] Only a person at a terminal can allow a one-time waiver. Nothing was recorded.", file=sys.stderr)
+        return 1
+
+    def launch(key: str | None = None, decision_id: str | None = None, *,
+               event_id: int | None = None, deferred: bool = False) -> int:
+        pid, status, error = store.launch_after_resolution(
+            args.run_id, lambda: _spawn_detached_daemon(repo, cfg_path, args.run_id),
+            idempotency_key=key, decision_id=decision_id, event_id=event_id, deferred=deferred,
+        )
+        if error or (deferred and pid is None):
+            message = error or f"No pending approval to resume ({status})."
+            print(f"[error] {message}", file=sys.stderr)
+            return 1
+        if pid is not None:
+            print(f"[ok] Resumed detached daemon (pid={pid})")
+        return 0
+
+    if args.decision_id is not None or separation or stuck or (key is not None and (receipt or waiting)):
+        # Purpose-bound decisions, including exact path requests, are settled by ID only.
+        readiness = None
+        try:
+            if not receipt and args.decision == "reassign_reviewer":
+                credentials_path = default_credentials_path()
+                readiness = workflow_recommend.build_readiness_snapshot(
+                    repo, loader.current, credentials_path, models=model_catalog.get_model_catalog()["models"],
+                    scan_result=cli_registry.scan_host_clis(repo, loader.current, credentials_path, max_age_sec=0))
+                if args.review_model:
+                    review_separation.check_new_reviewer(store, args.run_id, args.review_model, loader.current, readiness)
+            result = store.resolve_decision(
+                args.run_id, args.decision, args.note, decision_id=args.decision_id,
+                expected_policy_version=args.expected_policy_version, idempotency_key=key,
+                repair_paths_digest=args.repair_paths_digest, review_model=args.review_model, source="human",
+                observed_event_id=observed, require_idle_executor=key is not None and args.decision_id is None,
+            )
+        except ValueError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            if readiness is not None:
+                blocked = {model for *_, models in waiting for model in models}
+                print("Available for --review-model: " + (", ".join(
+                    review_separation.option_spec(option) for option in review_separation.review_options(
+                        store, args.run_id, loader.current, target_options(readiness))
+                    if option["model"].lower() not in blocked) or "none"), file=sys.stderr)
+            return 1
+        if key is not None:
+            receipt = receipt or store._resolution_receipt(args.run_id, key)
+            settled = receipt.get("decision_id") if receipt else None
+            target = f"decision {settled} of " if settled else ""
+            print(f"[ok] Recorded response for {target}run {args.run_id} ({result['run_status']})")
+        else:
+            settled = args.decision_id or waiting[0][0]["decision_id"]
+            print(f"[ok] Recorded '{args.decision}' for decision {settled} of run {args.run_id}")
+        if result["should_start_daemon"] and args.resume:
+            return launch(key, args.decision_id or settled, event_id=result.get("launch_event_id"))
+        return 0
+    if args.repair_paths_digest is not None:
+        print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
+        return 1
+    if (manual and run and not waiting
+            and run["status"] in (RunStatus.RUNNING, RunStatus.PAUSED)
+            and not any(t["status"] == TaskStatus.WAITING_HUMAN for t in store.get_tasks(args.run_id))):
+        deferred_id = store.latest_launch_event_id(args.run_id)
+        if observed is not None and deferred_id is not None and deferred_id > observed:
+            print("[error] The run changed while opening it. Refresh before resuming.", file=sys.stderr)
+            return 1
+        if run["status"] == RunStatus.RUNNING:
+            return launch(event_id=deferred_id, deferred=True)
+        try:
+            _await_executor_exit(store, args.run_id)
+            event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI",
+                                        observed_event_id=observed)
+        except (ActiveRunError, RunTerminalError) as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
+        return launch(event_id=event_id)
+    try:
+        result = store.record_human_decision(
+            args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
+            observed_event_id=observed, idempotency_key=key, expected_policy_version=args.expected_policy_version,
+        )
+    except (DecisionConflictError, RunTerminalError, ActiveRunError) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
+    if args.decision == "approve" and result["run_status"] == RunStatus.PAUSED:
+        print(f"Run {args.run_id} remains PAUSED.")
+    else:
+        print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
-        with store.daemon_launch(args.run_id, RunStatus.PAUSED):
-            pid = _spawn_detached_daemon(repo, cfg_path, args.run_id)
-        print(f"[ok] Resumed detached daemon (pid={pid})")
+        if store.unattended_snapshot(args.run_id) and result["run_status"] != RunStatus.RUNNING:
+            print(f"Run remains {result['run_status']}. Check pending decisions and phase limits.", file=sys.stderr)
+            return 1
+        if result["should_start_daemon"]:
+            # A concurrent keyed caller can already have answered a card by ID.
+            return launch(key, event_id=result.get("launch_event_id"))
     return 0
 
 
@@ -657,33 +914,184 @@ def cmd_pricing(args: argparse.Namespace) -> int:
     return 0
 
 
+_DEFAULT_STUDIO_PORT = 7860
+# Printed by baton ui and baton open when --app found no Edge/Chrome; the tests keep both identical.
+_APP_FALLBACK_NOTICE = "[info] No Edge/Chrome app-mode browser found; opened in default browser."
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_STUDIO_HEALTH_OPENER = build_opener(ProxyHandler({}), _NoRedirectHandler())
+_STUDIO_HEALTH_MAX_BYTES = 65536
+
+
+def _is_valid_port(port: Any) -> bool:
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
+def _parse_studio_health(status: int, raw: bytes) -> str | bool:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if status == 200:
+        if (
+            payload.get("status") == "ok"
+            and payload.get("mode") == "local"
+            and isinstance(payload.get("version"), str)
+            and isinstance(payload.get("repo"), str)
+            and isinstance(payload.get("quotas"), list)
+        ):
+            return "local"
+        return False
+    if status == 401:
+        if (
+            payload.get("status") == "auth_required"
+            and payload.get("auth_required") is True
+            and payload.get("authenticated") is False
+            and isinstance(payload.get("transport_allowed"), bool)
+        ):
+            return "auth_required"
+        return False
+    return False
+
+
+def _studio_listening(port: int) -> str | bool:
+    """Verify a local VibeBaton Studio is serving /api/health on loopback."""
+    if not _is_valid_port(port):
+        return False
+    url = f"http://127.0.0.1:{port}/api/health"
+    try:
+        with _STUDIO_HEALTH_OPENER.open(url, timeout=1.0) as resp:
+            status = getattr(resp, "status", 0)
+            raw = resp.read(_STUDIO_HEALTH_MAX_BYTES)
+    except HTTPError as exc:
+        with exc:
+            status = exc.code
+            raw = exc.read(_STUDIO_HEALTH_MAX_BYTES)
+    except (OSError, URLError, HTTPException, OverflowError, ValueError):
+        return False
+    return _parse_studio_health(status, raw)
+
+
+def _desktop_login_target(url: str) -> SplitResult | None:
+    from .web_server import _is_loopback_hostname
+
+    # The server maps wildcard binds to loopback in the URL it advertises.
+    target = urlsplit(url)
+    if _is_loopback_hostname(target.hostname):
+        return target
+    print(
+        "[warning] Desktop login requires a loopback address. Restart Studio with "
+        "'--host 127.0.0.1' for local access or '--host 0.0.0.0' to listen on all IPv4 interfaces.",
+        file=sys.stderr, flush=True,
+    )
+    return None
+
+
+def _studio_window_url(server: Any) -> str:
+    # VibeBatonWebServer holds the URL, its underlying HTTP server holds auth.
+    http_server = getattr(server, "server", server)
+    if not http_server.remote_auth.is_enabled():
+        return server.url
+    target = _desktop_login_target(server.url)
+    if target is None:
+        return server.url
+    code = web_auth.issue_desktop_code(http_server.credentials_path)
+    return target._replace(path="/", query=f"desktop={code}", fragment="").geturl()
+
+
+def _print_no_open_hint(server: Any) -> None:
+    http_server = getattr(server, "server", server)
+    if not http_server.remote_auth.is_enabled():
+        return
+    target = _desktop_login_target(server.url)
+    if target is None:
+        return
+    command = "baton open"
+    if target.port != _DEFAULT_STUDIO_PORT:
+        command += f" --port {target.port}"
+    print(f"[info] Remote access is enabled; run '{command}' on this computer to open Studio.", flush=True)
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     """Serve the local canvas and open it in the default browser or desktop app window."""
     from .desktop_app import launch_studio_window
     from .web_server import VibeBatonWebServer
+    from .windows_icon import start_windows_taskbar_icon_guard
 
+    disconnect_grace = float(getattr(args, "disconnect_grace_sec", 8.0))
     server = VibeBatonWebServer(
         Path(args.repo), host=args.host, port=args.port,
         assistant_profile_path=getattr(args, "assistant_profile_path", None),
+        exit_on_disconnect_sec=disconnect_grace if getattr(args, "exit_on_disconnect", False) else None,
     )
+    icon_guard = None
     try:
         print(f"Listening on {server.url}", flush=True)
         if not args.no_open:
             mode = launch_studio_window(
-                server.url,
+                _studio_window_url(server),
                 app_mode=bool(getattr(args, "app", False)),
                 open_browser=webbrowser.open,
             )
-            if mode == "browser_fallback":
+            if mode == "app":
+                icon_guard = start_windows_taskbar_icon_guard()
+            elif mode == "browser_fallback":
                 print(
                     "[info] No Edge/Chrome app-mode browser found; opened in default browser.",
                     flush=True,
                 )
+        else:
+            _print_no_open_hint(server)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if icon_guard is not None:
+            icon_guard.stop()
         server.shutdown()
+    return 0
+
+
+def cmd_open(args: argparse.Namespace, *, launch: Callable[..., object] | None = None) -> int:
+    """Open a desktop session on the already running local Studio."""
+    if launch is None:
+        from .desktop_app import launch_studio_window
+
+        launch = launch_studio_window
+    if not _is_valid_port(args.port):
+        print(
+            f"[error] Invalid port {args.port}: expected an integer between 1 and 65535.",
+            file=sys.stderr,
+        )
+        return 1
+    studio_state = _studio_listening(args.port)
+    if not studio_state:
+        start = "baton ui" if args.port == _DEFAULT_STUDIO_PORT else f"baton ui --port {args.port}"
+        print(f"Error: no VibeBaton Studio is listening on port {args.port}. Start it with: {start}", file=sys.stderr)
+        return 1
+    if studio_state == "local":
+        url = f"http://127.0.0.1:{args.port}/"
+    else:
+        try:
+            code = web_auth.issue_desktop_code(default_credentials_path().resolve())
+        except OSError as exc:
+            print(f"Error: could not write the desktop sign-in code: {exc}", file=sys.stderr)
+            return 2
+        url = f"http://127.0.0.1:{args.port}/?desktop={code}"
+    mode = launch(
+        url,
+        app_mode=bool(args.app),
+        open_browser=webbrowser.open,
+    )
+    if mode == "browser_fallback":
+        print(_APP_FALLBACK_NOTICE, flush=True)
     return 0
 
 
@@ -834,13 +1242,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
 
-    p_res = sub.add_parser("resolve", help="Approve or reject a WAITING_HUMAN run")
+    p_res = sub.add_parser("resolve", help="Answer a WAITING_HUMAN run")
     p_res.add_argument("--repo", default=".")
     p_res.add_argument("--config", default=None)
     p_res.add_argument("--run-id", required=True)
-    p_res.add_argument("--decision", choices=["approve", "reject"], required=True)
+    p_res.add_argument("--decision", choices=["approve", "reject", *review_separation.OPTIONS], required=True,
+                       help="approve or reject. The others answer a run that has no eligible model (see baton status)")
+    p_res.add_argument("--review-model", default=None, help="New reviewer for reassign_reviewer: provider:model[@effort]")
     p_res.add_argument("--note", default="")
     p_res.add_argument("--resume", action="store_true", help="Automatically spawn daemon on approve")
+    p_res.add_argument("--decision-id", default=None, help="Resolve exactly this open decision. Required when several are open")
+    p_res.add_argument("--expected-policy-version", type=int, default=None)
+    p_res.add_argument("--idempotency-key", default=None)
+    p_res.add_argument("--repair-paths-digest", default=None,
+                       help="Digest of the exact path request being approved")
     p_res.set_defaults(func=cmd_resolve)
 
     p_rep = sub.add_parser("report", help="Generate Build-in-Public Markdown battle report")
@@ -913,7 +1328,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui = sub.add_parser("ui", help="Serve the local workflow canvas")
     p_ui.add_argument("--repo", default=".")
     p_ui.add_argument("--host", default="127.0.0.1")
-    p_ui.add_argument("--port", type=int, default=7860)
+    p_ui.add_argument("--port", type=int, default=_DEFAULT_STUDIO_PORT)
     p_ui.add_argument("--assistant-profile-path", type=Path, help="Path to the local assistant persona file")
     p_ui.add_argument("--no-open", action="store_true", help="Skip opening the default browser")
     p_ui.add_argument(
@@ -921,7 +1336,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Open Studio in a standalone desktop window (Edge/Chrome --app mode)",
     )
+    p_ui.add_argument(
+        "--exit-on-disconnect",
+        action="store_true",
+        help="Stop the Studio server shortly after all browser windows disconnect",
+    )
+    p_ui.add_argument(
+        "--disconnect-grace-sec",
+        type=float,
+        default=8.0,
+        help="Grace period in seconds before exiting after the last Studio window closes",
+    )
     p_ui.set_defaults(func=cmd_ui)
+
+    p_open = sub.add_parser("open", help="Open the running local Studio in a new window on this computer")
+    p_open.add_argument("--port", type=int, default=_DEFAULT_STUDIO_PORT)
+    p_open.add_argument(
+        "--app",
+        action="store_true",
+        help="Open Studio in a standalone desktop window (Edge/Chrome --app mode)",
+    )
+    p_open.set_defaults(func=cmd_open)
 
     p_sandbox = sub.add_parser("sandbox", help="Generate sandbox scaffolding for isolated runs")
     sandbox_sub = p_sandbox.add_subparsers(dest="sandbox_command", required=True)

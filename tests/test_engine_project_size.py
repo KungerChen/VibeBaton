@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
@@ -15,7 +16,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import RunStatus
 
-RFC = "# Tiny\n\n## Goals\n\nAdd work.txt.\n\n## Verification & Acceptance Criteria\n\n```bash\ngit status --short\n```\n"
+RFC = "# Tiny\n\n## Goals\n\nAdd work.txt.\n\n## Verification & Acceptance Criteria\n1. The planned files exist.\n\n```bash\ngit status --short\n```\n"
 ROLES = ("tactical_planner", "bulk_worker", "micro_orchestrator", "milestone_reviewer", "brainstorm_and_final_gate")
 
 
@@ -51,7 +52,7 @@ class ProjectSizePlanningTests(unittest.IsolatedAsyncioTestCase):
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "policies": {"auto_resolve_merge_conflicts": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "--model", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"} for role in ROLES},
         }), encoding="utf-8")
         self.store = StateStore(baton / "state.sqlite")
@@ -70,24 +71,27 @@ class ProjectSizePlanningTests(unittest.IsolatedAsyncioTestCase):
             self.store.log_event(run_id, "guided_launch_selection", payload={"lineup": lineup, "preset": None, **switch})
         return run_id
 
-    async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
-        role = str(kwargs["role_name"])
+    async def invoke(
+        self, provider: object, *, prompt_file: Path, workdir: Path, prompt: str,
+        extra_env: dict[str, str], **kwargs: object,
+    ) -> CLIResult:
+        role = extra_env["VIBEBATON_ROLE"]
         self.roles.append(role)
         if role == "tactical_planner":
-            self.prompts.append(str(kwargs["prompt"]))
-            return ok(json.dumps(self.planned)), "fake:fake-model"
+            self.prompts.append(prompt)
+            return ok(json.dumps(self.planned))
         if role == "bulk_worker":
             for name in json.loads(json.dumps(self.planned))["milestones"]:
                 for task in name["tasks"]:
-                    if task["id"] in str(kwargs.get("artifact_key", "")):
-                        (Path(str(kwargs["workdir"])) / task["allowed_paths"][0]).write_text("work\n", encoding="utf-8")
-            return ok("done"), "fake:fake-model"
-        return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
+                    if task["id"] in prompt_file.stem:
+                        (workdir / task["allowed_paths"][0]).write_text("work\n", encoding="utf-8")
+            return ok("done")
+        return ok(fx.pass_review(prompt, "OK"))
 
     async def plan_prompt(self, size: str | None) -> str:
         run_id = self.launch(size)
         run = self.store.get_run(run_id)
-        with patch.object(self.engine, "_invoke_role", side_effect=self.invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke):
             await self.engine._ensure_plan(run_id, run, RFC, {})
         self.store.update_run_status(run_id, RunStatus.FAILED)  # free the repository for the next probe
         return self.prompts[-1]
@@ -114,7 +118,7 @@ class ProjectSizePlanningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_small_plan_drops_per_task_review_and_still_builds(self) -> None:
         run_id = self.launch("small")
-        with patch.object(self.engine, "_invoke_role", side_effect=self.invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke):
             status = await self.engine.execute_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         saved = json.loads(Path(self.store.get_run(run_id)["plan_path"]).read_text(encoding="utf-8"))
@@ -128,7 +132,7 @@ class ProjectSizePlanningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_without_a_size_per_task_review_is_unchanged(self) -> None:
         run_id = self.launch(None)
-        with patch.object(self.engine, "_invoke_role", side_effect=self.invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke):
             status = await self.engine.execute_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         self.assertEqual(self.roles.count("micro_orchestrator"), 2)
@@ -136,7 +140,7 @@ class ProjectSizePlanningTests(unittest.IsolatedAsyncioTestCase):
     async def test_oversized_small_plan_runs_as_planned_and_is_noted(self) -> None:
         self.planned = plan(milestones=2, tasks=3)
         run_id = self.launch("small")
-        with patch.object(self.engine, "_invoke_role", side_effect=self.invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke):
             parsed = await self.engine._ensure_plan(run_id, self.store.get_run(run_id), RFC, {})
         self.assertEqual(len(parsed.milestones), 2)  # never merged or trimmed
         self.assertEqual(sum(len(m.tasks) for m in parsed.milestones), 6)

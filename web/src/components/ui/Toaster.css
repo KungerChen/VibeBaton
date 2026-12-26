@@ -1,0 +1,40 @@
+/* sonner 在运行时注入自己的默认样式，选择器都带标签名压过它，不依赖两份样式的先后。
+   位置、宽度和层级由外层的 .toast-host 决定，与朴素列表相同。 */
+.toast-host ol[data-sonner-toaster] { position: static; width: auto; font-family: inherit; }
+.toast-host li[data-sonner-toast] { width: 100%; }
+.toast-host li[data-sonner-toast]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; box-shadow: var(--shadow-md); }
+
+/* 手指上下滑滚动长文字，左右滑关掉提示。 */
+.toast-host li .toast-host__message { touch-action: pan-y; }
+
+/* 叠起来时后面的只露出边，展开后全部可见，不受条数限制。 */
+.toast-host li[data-expanded='false'][data-front='false'] > * { opacity: 0; pointer-events: none; }
+.toast-host li[data-expanded='true'][data-visible='false'] { opacity: 1; pointer-events: auto; }
+
+/* 不带按钮的成功提示和它之前的「正在保存」不接点击，免得挡住下面的控件。指着展开以后要接，下面的已经看不见了。 */
+.toast-host:not([data-hovered]) li:is([data-type='success'], [data-type='loading']):not(:has([data-button])) { pointer-events: none; }
+/* 按在文字上也能拖走。错误的文字要能选中复制。 */
+.toast-host li:not([data-type='error']) { user-select: none; }
+
+/* sonner 只看系统的减少动效。界面动效开着时把它自己的过渡和拖走的动画还回去，跟手拖动时除外。 */
+@media (prefers-reduced-motion) {
+  :root[data-motion='full'] .toast-host li[data-sonner-toast]:not([data-swiping='true']) { transition: transform 400ms, opacity 400ms, height 400ms, box-shadow 200ms !important; }
+  :root[data-motion='full'] .toast-host li[data-sonner-toast] > * { transition: opacity 400ms !important; }
+  :root[data-motion='full'] .toast-host li[data-swipe-out='true'] { animation: swipe-out-left 200ms ease-out forwards !important; }
+  :root[data-motion='full'] .toast-host li[data-swipe-out='true'][data-swipe-direction='right'] { animation-name: swipe-out-right !important; }
+}
+
+.toast-host__item--warn { border-color: var(--status-waiting-border); }
+.toast-host__item--warn .toast-host__icon { color: var(--status-waiting); }
+
+.toast-host__dismiss {
+  position: absolute;
+  inset: -0.4375rem auto auto -0.4375rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--popover);
+}
+/* 圆形按钮只有 20 像素，点按范围放大到 32 像素。 */
+.toast-host__dismiss::after { content: ''; position: absolute; inset: -7px; }

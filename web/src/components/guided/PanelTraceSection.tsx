@@ -12,6 +12,9 @@ import type {
 import { PANEL_SYNTHESIZER_NODE_ID } from '../../engine/liveRunGraph';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Badge } from '../ui/badge';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownDocument } from '../ui/MarkdownDocument';
+import { MarkdownInline } from '../ui/MarkdownView';
 import {
   orderDecisions,
   orderProposalsForDrawer,
@@ -46,7 +49,7 @@ function TruncationNote({ artifact, copy }: { artifact: ArtifactText; copy: Pane
   return artifact.truncated ? <p className="panel-trace__meta">{copy.truncated(artifact.bytes)}</p> : null;
 }
 
-function OutcomeLine({ outcome, copy }: { outcome: ProposalOutcome; copy: PanelTraceCopy }) {
+function OutcomeLine({ outcome, copy, locale }: { outcome: ProposalOutcome; copy: PanelTraceCopy; locale: Locale }) {
   if (outcome.kind === 'adopted') {
     return <li><span>{copy.byline}</span>{' '}<Badge variant="secondary">{copy.adoptedIn(outcome.topic)}</Badge></li>;
   }
@@ -57,12 +60,12 @@ function OutcomeLine({ outcome, copy }: { outcome: ProposalOutcome; copy: PanelT
     <li>
       <span>{copy.byline}</span>{' '}
       <Badge variant="outline">{copy.turnedDownIn(outcome.topic)}</Badge>{' '}
-      <span>{copy.reasonLabel} {outcome.reason || copy.noReason}</span>
+      <span>{copy.reasonLabel} {outcome.reason ? <MarkdownInline text={outcome.reason} locale={locale} /> : copy.noReason}</span>
     </li>
   );
 }
 
-function ProposalReviews({ proposal, copy }: { proposal: PanelTraceProposal; copy: CrossReviewCopy }) {
+function ProposalReviews({ proposal, copy, locale }: { proposal: PanelTraceProposal; copy: CrossReviewCopy; locale: Locale }) {
   const reviews = validPeerReviews(proposal);
   const diagnostics = unverifiedCodeDiagnostics(proposal);
   return (
@@ -76,7 +79,7 @@ function ProposalReviews({ proposal, copy }: { proposal: PanelTraceProposal; cop
                 {review.verdict === 'challenge' ? copy.challenge : copy.endorse}
               </span>{' '}
               <span className="panel-trace__review-evidence">
-                {review.evidence.map((evidence) => evidence.quote).join(' ')}
+                <MarkdownInline text={review.evidence.map((evidence) => evidence.quote).join(' ')} locale={locale} />
               </span>
             </li>
           ))}
@@ -95,18 +98,19 @@ function ProposalReviews({ proposal, copy }: { proposal: PanelTraceProposal; cop
   );
 }
 
-function ProposalItem({ proposal, outcomes, copy, crossCopy }: {
+function ProposalItem({ proposal, outcomes, copy, crossCopy, locale }: {
   proposal: PanelTraceProposal;
   outcomes: ProposalOutcome[];
   copy: PanelTraceCopy;
   crossCopy?: CrossReviewCopy;
+  locale: Locale;
 }) {
   return (
     <div className="panel-trace__proposal-block">
       <ul className="panel-trace__proposal-card">
         <li className="panel-trace__proposal" data-proposal-id={proposal.id} tabIndex={-1}>
           <code>[{proposal.id}]</code>
-          <p className="panel-trace__proposal-text">{proposal.text}</p>
+          <MarkdownAuto className="panel-trace__proposal-text" text={proposal.text} locale={locale} />
           {proposal.citations.length > 0 ? (
             <div className="panel-trace__citations">
               <h4>{copy.citedPaths}</h4>
@@ -120,13 +124,13 @@ function ProposalItem({ proposal, outcomes, copy, crossCopy }: {
               </ul>
             </div>
           ) : null}
-          {crossCopy && <ProposalReviews proposal={proposal} copy={crossCopy} />}
+          {crossCopy && <ProposalReviews proposal={proposal} copy={crossCopy} locale={locale} />}
         </li>
       </ul>
       <ul className="panel-trace__outcomes">
         {outcomes.length > 0
           ? outcomes.map((outcome, index) => (
-            <OutcomeLine key={`${outcome.decisionId}-${outcome.kind}-${index}`} outcome={outcome} copy={copy} />
+            <OutcomeLine key={`${outcome.decisionId}-${outcome.kind}-${index}`} outcome={outcome} copy={copy} locale={locale} />
           ))
           : <li><span>{copy.byline}</span>{' '}<Badge variant="outline">{copy.notReferenced}</Badge></li>}
       </ul>
@@ -153,11 +157,12 @@ function groupProposalsForDrawer(member: PanelTraceMember, crossReviewEnabled: b
   return groups;
 }
 
-function SpecialistTrace({ nodeId, data, copy, crossCopy }: {
+function SpecialistTrace({ nodeId, data, copy, crossCopy, locale }: {
   nodeId: string;
   data: RunPanelTraceResponse;
   copy: PanelTraceCopy;
   crossCopy: CrossReviewCopy;
+  locale: Locale;
 }) {
   const trace = data.trace!;
   const memberId = specialistMemberId(nodeId);
@@ -173,7 +178,12 @@ function SpecialistTrace({ nodeId, data, copy, crossCopy }: {
         <p>{copy.unstructured}</p>
         {report ? (
           <>
-            <pre className="panel-trace__report">{report.text}</pre>
+            <MarkdownDocument
+              text={report.text}
+              locale={locale}
+              className="panel-trace__report"
+              rawClassName="panel-trace__report"
+            />
             <TruncationNote artifact={report} copy={copy} />
           </>
         ) : <p>{copy.reportUnavailable}</p>}
@@ -198,6 +208,7 @@ function SpecialistTrace({ nodeId, data, copy, crossCopy }: {
                   outcomes={outcomes.get(proposal.id) ?? []}
                   copy={copy}
                   crossCopy={crossReviewEnabled ? crossCopy : undefined}
+                  locale={locale}
                 />
               ))}
             </div>
@@ -261,9 +272,9 @@ function DecisionFacts({ decision, copy, locale }: {
 }) {
   return (
     <>
-      <h4>{decision.topic}</h4>
-      <p><span className="panel-trace__label">{copy.decisionLabel}</span> {decision.decision}</p>
-      <p><span className="panel-trace__label">{copy.ruleLabel}</span> {ruleDescription(decision, copy, locale)}</p>
+      <h4><MarkdownInline text={decision.topic} locale={locale} /></h4>
+      <p><span className="panel-trace__label">{copy.decisionLabel}</span> <MarkdownInline text={decision.decision} locale={locale} /></p>
+      <p><span className="panel-trace__label">{copy.ruleLabel}</span> <MarkdownInline text={ruleDescription(decision, copy, locale)} locale={locale} /></p>
     </>
   );
 }
@@ -297,7 +308,7 @@ function DisagreementDecision({ decision, trace, copy, locale, onSelectProposal 
             {decision.turned_down.map((entry, index) => (
               <li key={`${entry.proposal_id}-${index}`}>
                 <ProposalReference trace={trace} proposalId={entry.proposal_id} copy={copy} onSelectProposal={onSelectProposal} />
-                {' '}<span>{copy.reasonLabel} {entry.reason || copy.noReason}</span>
+                {' '}<span>{copy.reasonLabel} {entry.reason ? <MarkdownInline text={entry.reason} locale={locale} /> : copy.noReason}</span>
               </li>
             ))}
           </ul>
@@ -426,7 +437,7 @@ export function PanelTraceSection({
     <section ref={sectionRoot} className="panel-trace">
       {nodeId === PANEL_SYNTHESIZER_NODE_ID
         ? <SynthesizerTrace data={data} copy={copy} locale={locale} onSelectProposal={onSelectProposal} />
-        : <SpecialistTrace nodeId={nodeId} data={data} copy={copy} crossCopy={crossCopy} />}
+        : <SpecialistTrace nodeId={nodeId} data={data} copy={copy} crossCopy={crossCopy} locale={locale} />}
     </section>
   );
 }
@@ -449,7 +460,12 @@ export function PanelTraceDetails({ nodeId, locale, panelTrace }: Omit<PanelTrac
         <h3>{copy.masterSpecTitle}</h3>
         {masterSpec ? (
           <>
-            <pre className="panel-trace__report">{masterSpec.text}</pre>
+            <MarkdownDocument
+              text={masterSpec.text}
+              locale={locale}
+              className="panel-trace__report"
+              rawClassName="panel-trace__report"
+            />
             <TruncationNote artifact={masterSpec} copy={copy} />
           </>
         ) : <p>{copy.masterSpecUnavailable}</p>}
@@ -469,7 +485,12 @@ export function PanelTraceDetails({ nodeId, locale, panelTrace }: Omit<PanelTrac
       <h3>{copy.fullReport}</h3>
       {report ? (
         <>
-          <pre className="panel-trace__report">{report.text}</pre>
+          <MarkdownDocument
+            text={report.text}
+            locale={locale}
+            className="panel-trace__report"
+            rawClassName="panel-trace__report"
+          />
           <TruncationNote artifact={report} copy={copy} />
         </>
       ) : <p>{copy.reportUnavailable}</p>}

@@ -44,8 +44,11 @@ from vibebaton.panel import (
 from vibebaton.panel_cross_review import build_confirmation_snapshot, canonical_model_key
 from vibebaton.report import compute_run_limit_state, compute_run_telemetry
 from vibebaton.schemas import RunStatus
-from vibebaton.workflow_recommend import ProviderReadiness, ReadinessSnapshot
+from vibebaton.workflow_recommend import ReadinessSnapshot
+from vibebaton.web_server import _catalog_models, _model_catalog_cache_path
 
+from tests import repair_fixtures as fx
+from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from tests.test_panel_engine import PLAN, PanelEngineTestCase
 from tests.test_panel_isolation import _COMMITTED, _FAKE_CLI, _TRACKED, _USER_EDIT, _snapshot
 from tests.test_web_server import WebServerTestCase
@@ -174,6 +177,29 @@ class CrossReviewPhaseTest(unittest.IsolatedAsyncioTestCase):
         panel_dir = run_dir / "panel"
         trace = json.loads((panel_dir / "trace.json").read_text(encoding="utf-8"))
         return phase, panel_dir, trace
+
+    async def test_confirmed_full_id_survives_different_default_catalog(self) -> None:
+        custom = self.root / "custom" / "credentials.json"
+        custom.parent.mkdir()
+        base, full = "gemini-4-neon", "gemini-4-neon-high"
+        _model_catalog_cache_path(custom).write_text(json.dumps({"models": [
+            {"id": full, "label": full, "family": "gemini", "providers": ["gemini_http"], "rank": 50},
+        ]}), encoding="utf-8")
+        self.enterContext(patch("vibebaton.model_catalog.DEFAULT_CATALOG_CACHE_PATH", self.root / "empty.json"))
+        self.cfg.providers["gemini_http"] = self.cfg.providers["http"]
+        settings = _settings((base, full))
+        settings.members = [replace(m, provider="gemini_http") for m in settings.members]
+        models = _catalog_models(SimpleNamespace(credentials_path=custom))
+        snapshot = build_confirmation_snapshot(settings, {"provider": "http", "model": "S"}, models)
+        self.assertEqual(snapshot["planned_calls"], 5)
+        dispatch = RecordingDispatcher({
+            "panel_seat_1": _report("First."), "panel_seat_2": _report("Second."),
+            "panel-cross-review-1": "[]", "panel-cross-review-2": "[]", "panel_synthesizer": MASTER,
+        })
+        await self.run_phase(replace(settings, cross_review_snapshot=snapshot), RFC, dispatch)
+        self.assertEqual(len(dispatch.calls), snapshot["planned_calls"])
+        self.assertCountEqual([c["model"] for c in dispatch.calls
+                               if c["artifact_key"].startswith("panel-cross-review-")], [base, full])
 
     async def test_distinct_model_counts_and_parallel_reviewer_inputs(self) -> None:
         for models, expected_reviewers in ((('A', 'B', 'C'), ['A', 'B', 'C']), (('A', 'A@high', 'B'), ['A', 'B'])):
@@ -322,6 +348,110 @@ class CrossReviewPhaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trace["cross_review"], {"enabled": True, "skipped_reason": "insufficient_models"})
         self.assertEqual(len(dispatch.calls), 2)
 
+    async def test_retry_after_all_specialists_failed_dispatches_fresh_instead_of_replaying_failures(self) -> None:
+        settings = replace(_settings(("A", "B")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        failing = RecordingDispatcher({f"panel_{m.id}": _result("seat failed", status="error") for m in settings.members})
+        with self.assertRaisesRegex(PanelPhaseError, "No panel specialist succeeded"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=failing, run_dir=run_dir,
+            )
+        self.assertEqual(len(failing.calls), 2)
+
+        self.store.log_event(run_id, "failure_retried", actor="human", message="Retry after outage")
+        recovered = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel-cross-review-1": '- CHALLENGE seat_2-R1: Conflicts with RFC.\n  RFC: "Keep drafts local."\n',
+            "panel-cross-review-2": "",
+            "panel_synthesizer": MASTER,
+        })
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=recovered, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 2)
+        self.assertCountEqual(
+            [c["artifact_key"] for c in recovered.calls],
+            ["panel_seat_1", "panel_seat_2", "panel-cross-review-1", "panel-cross-review-2", "panel_synthesizer"],
+        )
+        self.assertIn("Keep drafts local.", phase.master_spec_text)
+        self.assertTrue(Path(phase.master_spec_path).is_file())
+
+    async def test_retry_after_partial_member_and_cross_review_failure_recovers_cleanly(self) -> None:
+        settings = replace(_settings(("A", "B", "C")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        first = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _result("seat 3 down", status="error"),
+            "panel-cross-review-1": _result("review 1 down", status="error"),
+            "panel-cross-review-2": "",
+            "panel_synthesizer": _result("synth down", status="error"),
+        })
+        with self.assertRaisesRegex(PanelPhaseError, "Panel synthesizer"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=first, run_dir=run_dir,
+            )
+
+        self.store.log_event(run_id, "failure_retried", actor="human", message="Retry after partial failure")
+        review_reason = "Seat 3 proposal contradicts the local-only RFC clause."
+        recovered = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _report("Sync drafts to remote cloud."),
+            "panel-cross-review-1": f'- CHALLENGE seat_3-R1: {review_reason}\n  RFC: "Keep drafts local."\n',
+            "panel-cross-review-2": "",
+            "panel-cross-review-3": "",
+            "panel_synthesizer": MASTER,
+        })
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=recovered, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 3)
+        self.assertCountEqual(
+            [c["artifact_key"] for c in recovered.calls],
+            [
+                "panel_seat_1", "panel_seat_2", "panel_seat_3",
+                "panel-cross-review-1", "panel-cross-review-2", "panel-cross-review-3",
+                "panel_synthesizer",
+            ],
+        )
+        synth_call = next(c for c in recovered.calls if c["artifact_key"] == "panel_synthesizer")
+        self.assertIn(review_reason, synth_call["prompt"])
+
+    async def test_same_round_resume_without_retry_reuses_settled_members_and_reviews(self) -> None:
+        settings = replace(_settings(("A", "B", "C")), cross_review=True)
+        run_id = self.store.create_run(self.root, self.root / "rfc.md", mode="panel")
+        run_dir = self.root / run_id
+        first = RecordingDispatcher({
+            "panel_seat_1": _report("Keep drafts local."),
+            "panel_seat_2": _report("Validate offline cache."),
+            "panel_seat_3": _result("seat 3 down", status="error"),
+            "panel-cross-review-1": _result("review 1 down", status="error"),
+            "panel-cross-review-2": '- CHALLENGE seat_1-R1: Needs local check.\n  RFC: "Keep drafts local."\n',
+            "panel_synthesizer": _result("synth paused", status="error"),
+        })
+        with self.assertRaisesRegex(PanelPhaseError, "Panel synthesizer"):
+            await run_panel_phase(
+                cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+                rfc_text=RFC, invoke_provider=first, run_dir=run_dir,
+            )
+
+        resumed = RecordingDispatcher({"panel_synthesizer": MASTER})
+        phase = await run_panel_phase(
+            cfg=self.cfg, settings=settings, store=self.store, run_id=run_id, repo_path=self.root,
+            rfc_text=RFC, invoke_provider=resumed, run_dir=run_dir,
+        )
+        self.assertEqual(phase.succeeded_count, 2)
+        self.assertEqual([c["artifact_key"] for c in resumed.calls], ["panel_synthesizer"])
+        self.assertIn("Needs local check.", resumed.calls[0]["prompt"])
+
     async def test_cli_dirty_initial_and_review_outputs_are_discarded(self) -> None:
         fixture = self.enterContext(LineageFixture())
         fixture.git("config", "--local", "core.autocrlf", "false")
@@ -408,7 +538,9 @@ class CrossReviewEngineTest(PanelEngineTestCase):
     def start(self, settings: PanelSettings) -> tuple[str, Path]:
         confirmed = build_confirmation_snapshot(settings, {"provider": "http", "model": "S"})
         settings = replace(settings, cross_review=True, cross_review_snapshot=confirmed)
+        # Panel dispatch is real in this fixture, but its milestone completion is an AsyncMock.
         run_id = self.engine.create_run(self.rfc, mode="panel")
+        fx.legacy_sample(self.store, run_id)
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": panel_plan(settings, "auto", None)})
         return run_id, self.repo / ".baton" / "runs" / run_id / "panel"
 
@@ -549,6 +681,10 @@ class CrossReviewStartTest(WebServerTestCase):
     SYNTHESIZER = {"provider": "gemini_http", "model": "gemini-4-neon@medium"}
     PAYLOAD = {"mode": "panel", "rfc_markdown": RFC, "cross_review": True}
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def ready_team(self, *models: str) -> tuple[ReadinessSnapshot, PanelSettings]:
         settings = _settings(models)
         settings.members = [replace(member, provider="gemini_http") for member in settings.members]
@@ -556,7 +692,7 @@ class CrossReviewStartTest(WebServerTestCase):
         settings.synthesizer_model = self.SYNTHESIZER["model"]
         plan = panel_plan(settings, "auto", None)
         return ReadinessSnapshot(
-            (ProviderReadiness("gemini_http", "http", True, True),),
+            providers=make_readiness_snapshot(self.server.loader.current).providers,
             panelist_providers=("gemini_http",), synthesizer_provider="gemini_http",
             panel_members=tuple({key: member[key] for key in ("id", "perspective", "provider", "model")}
                                 for member in plan["members"]),

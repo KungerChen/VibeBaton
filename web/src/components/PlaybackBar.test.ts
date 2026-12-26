@@ -1,6 +1,6 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { collectElements, propsOf, TestDocument } from '../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../testSupport/reactDom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../i18n/messages';
@@ -17,12 +17,11 @@ function barProps(overrides: Partial<PlaybackBarProps> = {}): PlaybackBarProps {
     activeCaseId: 'official-stage1',
     activeCaseTitle: 'Stage 1',
     isCustomCaseActive: false,
-    replayCaseLabel: 'Tutorial: Stage 1 (60×)',
+    replayCaseLabel: 'Stage 1 real-run replay (60×)',
     savedCases: [],
     summaryPill: '1h 47m · 14/14 tasks · sanitized replay',
     onSelectReplayCase: vi.fn(),
     onImportCaseRequest: vi.fn(),
-    onResetTutorialCase: vi.fn(),
     playing: false,
     onPlayPause: vi.fn(),
     onStepBack: vi.fn(),
@@ -76,12 +75,8 @@ describe('PlaybackBar mode clarity and transport controls', () => {
       },
     };
     expect(renderBar({ ...overrides, replayActive: true })).not.toContain('data-switch-preset-scenario');
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', document.defaultView);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as ReturnType<typeof createRoot>;
     try {
       await act(async () => root.render(createElement(PlaybackBar, barProps(overrides))));
       expect(container.textContent).toContain('"Starter 2-Tier Flow" ' + reason);
@@ -101,7 +96,7 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     const simMarkup = renderBar({ replayActive: false, summaryPill: null });
     expect(simMarkup).not.toContain('playback-bar__summary-pill');
     expect(simMarkup).not.toContain(MESSAGES.en.playback.exitReplay);
-    expect(simMarkup).toContain(`title="${MESSAGES.en.playback.replayTitle}"`);
+    expect(simMarkup).toContain(`title="${MESSAGES.en.playback.replayTitle.replaceAll("'", '&#x27;')}"`);
     expect(simMarkup).toContain(`aria-label="${MESSAGES.en.playback.stepBack}"`);
 
     const replayMarkup = renderBar({
@@ -117,5 +112,22 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     const html = renderBar({ disabled: true });
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Happy path<\/button>/);
     expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*aria-label="Play")[^>]*>/);
+  });
+
+  test('says rehearsal waits for validation only when validation failed', () => {
+    const invalid = renderBar({ disabled: true, validationFailed: true, stepCount: 0, stepIndex: 0 });
+    expect(invalid).toContain(MESSAGES.en.playback.waitValidation);
+    expect(invalid).not.toContain(`>${MESSAGES.en.playback.ready}<`);
+
+    // Still validating, or the simulation itself failed: no claim about validation.
+    const pending = renderBar({ disabled: true, stepCount: 0, stepIndex: 0 });
+    expect(pending).not.toContain(MESSAGES.en.playback.waitValidation);
+
+    const enabled = renderBar({ disabled: false });
+    expect(enabled).toContain(`>${MESSAGES.en.playback.ready}<`);
+    expect(enabled).not.toContain(MESSAGES.en.playback.waitValidation);
+
+    const replay = renderBar({ disabled: true, validationFailed: true, replayActive: true });
+    expect(replay).not.toContain(MESSAGES.en.playback.waitValidation);
   });
 });

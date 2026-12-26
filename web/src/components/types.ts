@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { ApiMode, BatonApiClient } from '../api/client';
 import type {
   DoctorRoleResult,
@@ -11,7 +11,47 @@ import type {
 } from '../types/graph';
 import type { ScenarioSupport } from '../engine/scenarioSupport';
 import type { DoctorTargets, ModelPinFields } from './nodes/readiness';
-import type { TransferModalKind } from './RecipeTransferModals';
+
+export type TransferModalKind = 'import' | 'export-recipe' | 'export-case' | null;
+
+export interface SheetProps {
+  open: boolean;
+  /** Escape、遮罩和关闭按钮只请求关闭，由调用方更新 open。 */
+  onClose(): void;
+  /** 关闭时回焦，省略时由 overlay 记录打开前的焦点。 */
+  triggerRef?: RefObject<HTMLElement | null>;
+  title: string;
+  nested?: boolean;
+  children: ReactNode;
+}
+
+export type InspectorPanelProps = {
+  title: ReactNode;
+  /** 头部操作区，位于标题与关闭按钮之间。 */
+  actions?: ReactNode;
+  /** 省略时以标题命名。 */
+  ariaLabel?: string;
+  children: ReactNode;
+} & (
+  /** 停靠面板：不抢焦点、无遮罩、不注册浮层。省略 onClose 时不显示关闭按钮。 */
+  | { modal?: false; onClose?(): void }
+  /** 模态面板：挂载即打开，调用方在 onClose 中卸载，返回 false 拒绝关闭。 */
+  | { modal: true; onClose(): void | boolean }
+);
+
+export interface ActionDockProps {
+  summary: ReactNode;
+  /** 仅放次级动作，不声明 data-primary。 */
+  secondaryActions?: ReactNode;
+  /** 阻塞或冷却时保留可聚焦按钮，aria-disabled 点击仅展开原因。 */
+  primary: { label: string } & (
+    | { onClick(): void; disabled?: boolean; reason?: never }
+    | { reason: NonNullable<ReactNode>; onClick?: never; disabled?: never }
+  );
+  /** 确认层等接管主操作时，底坞按钮移除 data-primary 和主按钮样式。 */
+  yieldPrimary?: boolean;
+  primaryClassName?: string;
+}
 
 export interface LeftSidebarProps {
   presets: PresetItem[];
@@ -40,7 +80,6 @@ export interface PlaybackBarProps {
   summaryPill?: string | null;
   onSelectReplayCase(caseId: string): void;
   onImportCaseRequest(): void;
-  onResetTutorialCase(): void;
   playing: boolean;
   onPlayPause(): void;
   onStepBack?(): void;
@@ -52,6 +91,8 @@ export interface PlaybackBarProps {
   stepCount: number;
   currentEvent: GraphTraceEvent | null;
   disabled?: boolean;
+  /** The current workflow failed validation, so there is nothing to rehearse yet. */
+  validationFailed?: boolean;
 }
 
 export type NodePatch = ModelPinFields & {
@@ -94,6 +135,7 @@ export interface HeaderBarProps {
   replayActive?: boolean;
   inLab?: boolean;
   inbox?: ReactNode;
+  assistant?: ReactNode;
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;
@@ -113,11 +155,18 @@ export interface ModalProps {
 }
 
 export interface ToastItem {
-  id: number;
+  id: number | string;
   message: string;
-  kind: 'ok' | 'err';
+  kind: 'ok' | 'warn' | 'err' | 'busy';
+  /** A second, quieter line. */
+  detail?: string;
+  action?: { label: string; run(): void };
 }
+
+/** The id of a toast on screen replaces it in place ("saving" becomes "saved"); empty text takes it away. */
+export type ToastOptions = Partial<Pick<ToastItem, 'id' | 'detail' | 'action'>>;
 
 export interface ToastHostProps {
   toasts: readonly ToastItem[];
+  onDismiss?(id: ToastItem['id']): void;
 }

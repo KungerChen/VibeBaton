@@ -1,11 +1,13 @@
+import { plain } from '../../data/glossary';
 import { PALETTE_GROUP_ORDER, PALETTE_LIST_CAP, type PaletteCommand, type PaletteGroup } from './registry';
 
 function capGroup(group: PaletteGroup, items: PaletteCommand[]): PaletteCommand[] {
-  return group === 'runs' || group === 'terms' ? items.slice(0, PALETTE_LIST_CAP) : items;
+  return group === 'runs' || group === 'terms' || group === 'settings' ? items.slice(0, PALETTE_LIST_CAP) : items;
 }
 
 export function matchPaletteCommands(commands: readonly PaletteCommand[], query: string): PaletteCommand[] {
-  const text = query.trim().toLowerCase();
+  const words = query.split(/\s+/).map(plain).filter(Boolean);
+  const text = words.join('');
   const buckets = new Map<PaletteGroup, { prefixes: PaletteCommand[]; matches: PaletteCommand[]; hasPrefix: boolean }>();
   for (const group of PALETTE_GROUP_ORDER) {
     buckets.set(group, { prefixes: [], matches: [], hasPrefix: false });
@@ -13,17 +15,18 @@ export function matchPaletteCommands(commands: readonly PaletteCommand[], query:
 
   if (!text) {
     for (const command of commands) {
-      if (command.group !== 'terms') buckets.get(command.group)?.matches.push(command);
+      // Terms and single settings are too many to browse; they only answer a search.
+      if (command.group !== 'terms' && command.group !== 'settings') buckets.get(command.group)?.matches.push(command);
     }
     return PALETTE_GROUP_ORDER.flatMap((group) => capGroup(group, buckets.get(group)!.matches));
   }
 
   for (const command of commands) {
-    const labels = [command.label.en.toLowerCase(), command.label.zh.toLowerCase()];
+    const labels = [plain(command.label.en), plain(command.label.zh)];
     const isPrefix = labels.some((label) => label.startsWith(text));
     const isMatch = isPrefix
-      || labels.some((label) => label.includes(text))
-      || command.keywords.some((keyword) => keyword.toLowerCase().includes(text));
+      || words.every((word) => [...labels, ...command.keywords.map(plain),
+        ...(words.length > 1 && command.value ? [plain(command.value.en), plain(command.value.zh)] : [])].some((field) => field.includes(word)));
     if (!isMatch) continue;
     const bucket = buckets.get(command.group)!;
     if (isPrefix) bucket.hasPrefix = true;

@@ -5,6 +5,7 @@ import { flagship_4tier } from './presets/flagship_4tier';
 const installHints = new Map([
   ['claude_sub', 'Install the Claude CLI and run `claude auth login`.'],
   ['codex_sub', 'Install the Codex CLI and run `codex login`.'],
+  ['opencode_cli', 'Install the OpenCode CLI and sign in with OpenCode Go.'],
   ['dsh_deepseek', 'Install the DeepSeek Harness CLI and set DEEPSEEK_API_KEY.'],
 ]);
 
@@ -45,6 +46,7 @@ export const DEMO_ROLES_CONFIG: Omit<RolesConfigResponse, 'budget_profile'> = {
     host_native: { max_concurrency: 1, command: [] },
     claude_sub: { max_concurrency: 1, command: ['claude'] },
     codex_sub: { max_concurrency: 1, command: ['codex'] },
+    opencode_cli: { max_concurrency: 4, command: ['opencode'] },
     dsh_opencode: { max_concurrency: 4, command: ['dsh'] },
     dsh_deepseek: { max_concurrency: 4, command: ['dsh'] },
   },

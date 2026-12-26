@@ -46,7 +46,7 @@ afterEach(() => {
 
 describe('dispatchLanding', () => {
   test.each([
-    ['local', '#/settings/providers?group=scan', { local: false, onLab: false }, 'settings.providers.scan', 'needs_local'],
+    ['local', '#/settings/providers?group=scan', { local: false, onLab: false }, 'settings.preferences.advanced', 'needs_local'],
     ['not_lab', '#/lab?overlay=inbox', { local: true, onLab: true }, 'overlay.inbox', 'not_in_lab'],
   ] as const)('reports an unmet %s requirement immediately', (_requirement, hash, env, id, reason) => {
     const route = parseHash(hash);

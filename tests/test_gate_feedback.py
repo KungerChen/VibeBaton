@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
+from tests import repair_fixtures as fx
+from tests.process_tree_probe import require_process_tree_kill
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -205,6 +207,7 @@ class OutOfScopeFailingTestsTests(unittest.TestCase):
 
 class GateTimeoutOutputTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_keeps_partial_output(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
             (workdir / "hang.py").write_text(
@@ -256,6 +259,7 @@ class TaskGateScopeDiagnosisTests(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Gate feedback", tasks=[task])])
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
+        fx.legacy_sample(self.store, run_id)
         return run_id, await self.engine.execute_run(run_id)
 
     def _failing_gate(self, commands: list[str], *, workdir: Path, timeout_sec: int = 1800, on_command_start: object = None) -> GateSuiteResult:

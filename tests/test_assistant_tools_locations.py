@@ -69,7 +69,7 @@ class LocationToolTests(unittest.TestCase):
     def test_never_and_link_only_locations_are_absent(self) -> None:
         ids = {entry["id"] for entry in self.locations()}
         never = {entry["id"] for entry in LOCATIONS if entry["assistant"] == "never"}
-        self.assertEqual(len(never), 12)
+        self.assertEqual(len(never), 15)
         self.assertFalse(ids & never)
         self.assertNotIn("page.lab.recipe", ids)
 
@@ -110,3 +110,19 @@ class LocationToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GlossaryTermToolTests(unittest.TestCase):
+    def test_lists_every_registered_term_id_and_takes_no_arguments(self) -> None:
+        from vibebaton.assistant_tools import REGISTRY
+        from vibebaton.assistant_tools_locations import LIST_GLOSSARY_TERMS_TOOL
+        from vibebaton.studio_locations import LOCATION_TERM_IDS
+
+        self.assertIs(REGISTRY["list_glossary_terms"], LIST_GLOSSARY_TERMS_TOOL)
+        self.assertTrue(LIST_GLOSSARY_TERMS_TOOL.description.isascii())
+        context = Mock(view={})
+        result = LIST_GLOSSARY_TERMS_TOOL.handler(context, {})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["term_ids"], list(LOCATION_TERM_IDS))
+        self.assertIn("gate", result.data["term_ids"])
+        self.assertFalse(LIST_GLOSSARY_TERMS_TOOL.handler(context, {"q": "x"}).ok)

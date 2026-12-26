@@ -1,7 +1,7 @@
 import './LeftSidebar.css';
 import './ui/ui.css';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown, CircleAlert, Coins, FileArchive, FileJson, Upload } from 'lucide-react';
+import { Check, CircleAlert, Coins, FileArchive, FileJson, Upload } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatProviderDisplay, translatePresetText } from '../i18n/presets';
 import { cn } from '../lib/utils';
@@ -14,6 +14,7 @@ import {
   type TransferCardKind,
 } from './sidebarTransfer';
 import type { LeftSidebarProps } from './types';
+import { Chevron } from './ui/Chevron';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -95,7 +96,7 @@ export function LeftSidebar({
                   'min-w-0 transition-colors',
                   active
                     ? 'border-primary/50 bg-[var(--accent-soft)] ring-1 ring-primary/25'
-                    : 'bg-muted/40 hover:border-[var(--border-strong)] hover:bg-muted/80',
+                    : 'hover:border-[var(--border-strong)] hover:bg-muted',
                 )}
               >
                 <button
@@ -230,7 +231,7 @@ export function LeftSidebar({
               onClick={() => setWarningsOpen((open) => !open)}
             >
               {messages.sidebar.validWithWarnings(validation.warnings.length)}
-              <ChevronDown className="left-sidebar__validation-chevron transition-transform" size={14} aria-hidden="true" />
+              <Chevron open={warningsOpen} />
             </button>
             {warningsOpen && (
               <ul className="m-0 grid gap-1 ps-4 text-xs text-[var(--muted-foreground)]">

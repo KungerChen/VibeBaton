@@ -1,0 +1,5 @@
+{"type": "system", "subtype": "init", "session_id": "fixture-session", "description": "SECRET_CLAUDE_MARKER"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "rateLimitType": "five_hour", "resetsAt": 1797063000, "utilization": 0.28}, "session_id": "fixture-session"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "seven_day", "resetsAt": 1797657600, "utilization": 40}, "session_id": "fixture-session"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "SECRET_CLAUDE_REPLY"}]}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "SECRET_CLAUDE_REPLY", "usage": {"input_tokens": 4, "output_tokens": 2}}

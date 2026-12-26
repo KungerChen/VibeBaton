@@ -23,11 +23,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from vibebaton.db import StateStore
-from vibebaton.report import derive_inbox
+from vibebaton.evidence import STUDIO_MILESTONE, record_gate_receipts
+from vibebaton.report import derive_inbox, list_scope_deferrals
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton.web_server import create_server
 
@@ -517,6 +519,262 @@ class TestDeriveBriefing(unittest.TestCase):
             ],
         )
 
+    def test_environment_error_gate_receipt_keeps_its_reason_and_omits_the_failure_text(self) -> None:
+        store, repo = _create_isolated_store(self)
+        _create_run_with_plan(store, repo, "run-gate-environment")
+        cursor_id = _max_event_id(store)
+        reason = "FileNotFoundError: [WinError 2] The system cannot find the file specified"
+        store.log_event(
+            "run-gate-environment",
+            "gate_receipt",
+            milestone_id="M1",
+            task_id="T1",
+            message="Gate `verify` -> FAIL (exit=127)",
+            payload={"exit_code": 127, "environment_error": reason},
+        )
+        store.log_event(
+            "run-gate-environment",
+            "gate_receipt",
+            milestone_id="M1",
+            task_id="T1",
+            message="Gate `verify` -> FAIL (exit=127)",
+            payload={"exit_code": 127},
+        )
+
+        briefing = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})
+        run_digest = briefing["runs"][0]
+        environment, failure = run_digest["notable"]
+        self.assertEqual((environment["type"], environment["kind"]), ("gate_failed", "gate_receipt"))
+        self.assertEqual((environment["exit_code"], environment["environment_error"]), (127, reason))
+        self.assertEqual(environment["message"], "")
+        self.assertNotIn("environment_error", failure)
+        self.assertEqual((failure["type"], failure["exit_code"]), ("gate_failed", 127))
+        self.assertIn("FAIL (exit=127)", failure["message"])
+        self.assertEqual(run_digest["counts"]["gate_failed"], 2)
+
+    def test_exit_code_zero_failed_gate_receipts_count_as_failed_and_keep_legacy_pass_compat(self) -> None:
+        failed_cases = (
+            (
+                "zero-tests",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 0 tests in 0.000s\n\nOK",
+                    "stderr": "",
+                },
+                None,
+            ),
+            (
+                "env-error",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 1 test in 0.010s\n\nOK",
+                    "stderr": "",
+                    "environment_error": "WSL runner unavailable",
+                },
+                "WSL runner unavailable",
+            ),
+            (
+                "missing-regression-proof",
+                {
+                    "command": STUDIO_MILESTONE,
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.05,
+                    "stdout": "Ran 10 tests in 0.050s\n\nOK",
+                    "stderr": "",
+                },
+                None,
+            ),
+        )
+        for label, result, expected_env_error in failed_cases:
+            with self.subTest(case=label):
+                store, repo = _create_isolated_store(self)
+                run_id = _create_run_with_plan(store, repo, f"run-{label}")
+                cursor_id = _max_event_id(store)
+                record_gate_receipts(store, run_id, "milestone", "M1", [result], milestone_id="M1")
+
+                digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+                self.assertEqual(digest["counts"]["gate_passed"], 0)
+                self.assertEqual(digest["counts"]["gate_failed"], 1)
+                self.assertTrue(digest["has_failure"])
+                notable, = digest["notable"]
+                self.assertEqual((notable["type"], notable["kind"], notable["exit_code"]), ("gate_failed", "gate_receipt", 0))
+                if expected_env_error is not None:
+                    self.assertEqual(notable.get("environment_error"), expected_env_error)
+
+        with self.subTest(case="normal-pass"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-normal-pass")
+            cursor_id = _max_event_id(store)
+            record_gate_receipts(
+                store,
+                run_id,
+                "milestone",
+                "M1",
+                [
+                    {
+                        "command": "python -m unittest",
+                        "exit_code": 0,
+                        "passed": True,
+                        "duration_sec": 0.01,
+                        "stdout": "Ran 3 tests in 0.010s\n\nOK",
+                        "stderr": "",
+                    }
+                ],
+                milestone_id="M1",
+            )
+            digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+            self.assertEqual(digest["counts"]["gate_passed"], 1)
+            self.assertEqual(digest["counts"]["gate_failed"], 0)
+            self.assertFalse(digest["has_failure"])
+
+        with self.subTest(case="legacy-pass-without-passed-field"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-legacy-pass")
+            cursor_id = _max_event_id(store)
+            store.log_event(
+                run_id,
+                "gate_receipt",
+                milestone_id="M1",
+                message="Gate `python -m unittest` -> PASS",
+                payload={
+                    "scope": "milestone",
+                    "target_id": "M1",
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                },
+            )
+            digest, = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})["runs"]
+            self.assertEqual(digest["counts"]["gate_passed"], 1)
+            self.assertEqual(digest["counts"]["gate_failed"], 0)
+            self.assertFalse(digest["has_failure"])
+
+    def test_scope_deferral_ignores_exit_code_zero_failed_gate_receipts_and_accepts_valid_or_legacy(self) -> None:
+        def _register_deferral(store: StateStore, run_id: str, deferral_id: str) -> None:
+            store.log_event(
+                run_id,
+                "scope_deferred",
+                milestone_id="M1",
+                task_id="T1",
+                payload={
+                    "deferral_id": deferral_id,
+                    "milestone_id": "M1",
+                    "source_task_id": "T1",
+                    "commit_sha": "a" * 40,
+                    "items": [{"criterion_ref": "1", "summary": "deferred check"}],
+                },
+            )
+
+        def _close_deferral(store: StateStore, run_id: str, deferral_id: str) -> None:
+            store.log_event(
+                run_id,
+                "scope_deferred_resolved",
+                milestone_id="M1",
+                payload={
+                    "deferral_ids": [deferral_id],
+                    "milestone_commit_sha": "b" * 40,
+                },
+            )
+
+        failed_cases = (
+            (
+                "zero-tests",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 0 tests in 0.000s\n\nOK",
+                    "stderr": "",
+                },
+            ),
+            (
+                "env-error",
+                {
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.01,
+                    "stdout": "Ran 1 test in 0.010s\n\nOK",
+                    "stderr": "",
+                    "environment_error": "WSL runner unavailable",
+                },
+            ),
+            (
+                "missing-regression-proof",
+                {
+                    "command": STUDIO_MILESTONE,
+                    "exit_code": 0,
+                    "passed": True,
+                    "duration_sec": 0.05,
+                    "stdout": "Ran 10 tests in 0.050s\n\nOK",
+                    "stderr": "",
+                },
+            ),
+        )
+        for label, result in failed_cases:
+            with self.subTest(case=label):
+                store, repo = _create_isolated_store(self)
+                run_id = _create_run_with_plan(store, repo, f"run-def-{label}")
+                _register_deferral(store, run_id, f"def-{label}")
+                record_gate_receipts(store, run_id, "milestone", "M1", [result], milestone_id="M1")
+                _close_deferral(store, run_id, f"def-{label}")
+                deferral, = list_scope_deferrals(store, run_id)
+                self.assertIsNone(deferral["gate_receipt_event_id"])
+
+        with self.subTest(case="normal-pass"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-def-normal-pass")
+            _register_deferral(store, run_id, "def-normal-pass")
+            record_gate_receipts(
+                store,
+                run_id,
+                "milestone",
+                "M1",
+                [
+                    {
+                        "command": "python -m unittest",
+                        "exit_code": 0,
+                        "passed": True,
+                        "duration_sec": 0.01,
+                        "stdout": "Ran 3 tests in 0.010s\n\nOK",
+                        "stderr": "",
+                    }
+                ],
+                milestone_id="M1",
+            )
+            receipt_id = _max_event_id(store)
+            _close_deferral(store, run_id, "def-normal-pass")
+            deferral, = list_scope_deferrals(store, run_id)
+            self.assertEqual(deferral["gate_receipt_event_id"], receipt_id)
+
+        with self.subTest(case="legacy-pass-without-passed-field"):
+            store, repo = _create_isolated_store(self)
+            run_id = _create_run_with_plan(store, repo, "run-def-legacy-pass")
+            _register_deferral(store, run_id, "def-legacy-pass")
+            store.log_event(
+                run_id,
+                "gate_receipt",
+                milestone_id="M1",
+                message="Gate `python -m unittest` -> PASS",
+                payload={
+                    "scope": "milestone",
+                    "target_id": "M1",
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                },
+            )
+            legacy_receipt_id = _max_event_id(store)
+            _close_deferral(store, run_id, "def-legacy-pass")
+            deferral, = list_scope_deferrals(store, run_id)
+            self.assertEqual(deferral["gate_receipt_event_id"], legacy_receipt_id)
+
     def test_window_limit_and_excludes_runs_without_new_events(self) -> None:
         store, repo = _create_isolated_store(self)
         for idx, rid in enumerate(("run-old-1", "run-old-2", "run-new-1", "run-new-2")):
@@ -593,6 +851,8 @@ class TestDeriveBriefing(unittest.TestCase):
         store.log_event("run-fail-low", "task_failed", milestone_id="M1", task_id="T1", message="err")
 
         # run-wait-high: status READY_FOR_FINAL_GATE -> waiting from inbox (signoff), has_failure=False
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(store, "run-wait-high")
         store.update_run_status("run-wait-high", RunStatus.READY_FOR_FINAL_GATE, summary="Ready")
         store.log_event("run-wait-high", "ready_for_final_gate", message="Ready")
 
@@ -929,6 +1189,26 @@ class TestBriefingHttpApi(unittest.TestCase):
         status, _ = self._post_json(base, "/api/briefing/seen", {})
         self.assertEqual(status, 200)
 
+        url = "/api/briefing/seen"
+        workspace = {"path": str(repo), "generation": 1}
+        store.log_event("run-valid", "task_passed")
+        before = cursor_path.read_bytes()
+        for stale in (dict(workspace, path=str(repo.parent)), dict(workspace, generation=2)):
+            with self.subTest(stale=stale):
+                status, body = self._post_json(base, url, {"expected_workspace": stale})
+                self.assertEqual(status, 409, body)
+                self.assertEqual(body["code"], "WORKSPACE_CHANGED")
+                self.assertEqual(cursor_path.read_bytes(), before)
+        for invalid in (str(repo), {"path": str(repo)}, dict(workspace, generation=0), dict(workspace, generation=True)):
+            with self.subTest(invalid=invalid):
+                status, _ = self._post_json(base, url, {"expected_workspace": invalid})
+                self.assertEqual(status, 400)
+                self.assertEqual(cursor_path.read_bytes(), before)
+        status, body = self._post_json(base, url, {"expected_workspace": workspace})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["cursor"]["event_id"], _max_event_id(store))
+        self.assertEqual(json.loads(cursor_path.read_bytes())[str(repo)]["event_id"], _max_event_id(store))
+
         # 400 for disallowed keys.
         for bad_payload in (
             {"event_id": 5},
@@ -1061,6 +1341,65 @@ class TestBriefingHttpApi(unittest.TestCase):
         self.assertEqual(non_db_files_before, non_db_files_after)
         self.assertEqual(_snapshot_event_count(store), events_before)
         self.assertEqual(_snapshot_run_updated_at(store), updated_before)
+
+    def test_get_briefing_run_id_rejects_stale_expected_workspace_after_switch(self) -> None:
+        base, repo_a, _credentials_path, store_a = self._start_server()
+        _create_run_with_plan(store_a, repo_a, "run-1")
+        store_a.log_event(
+            "run-1",
+            "scope_deferred",
+            milestone_id="M1",
+            task_id="T1",
+            payload={
+                "deferral_id": "def-a",
+                "source_task_id": "T1",
+                "target_milestone_id": "M1",
+                "summary": "deferral from project A",
+                "reason": "scope split A",
+                "criterion_refs": ["1"],
+            },
+        )
+        ws_a = {"path": str(repo_a), "generation": 1}
+
+        temp_b = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_b.cleanup)
+        repo_b = Path(temp_b.name).resolve()
+        (repo_b / ".baton").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(EXAMPLE_CONFIG, repo_b / ".baton" / "baton.toml")
+        (repo_b / ".baton" / "00_RFC.md").write_text("# Project B RFC\n", encoding="utf-8")
+
+        status, ws_b_info = self._post_json(base, "/api/workspace/select", {"path": str(repo_b)})
+        self.assertEqual(status, 200, ws_b_info)
+        ws_b = {"path": ws_b_info["path"], "generation": ws_b_info["generation"]}
+
+        store_b = StateStore(repo_b / ".baton" / "state.sqlite")
+        _create_run_with_plan(store_b, repo_b, "run-1")
+        store_b.log_event(
+            "run-1",
+            "scope_deferred",
+            milestone_id="M1",
+            task_id="T1",
+            payload={
+                "deferral_id": "def-b",
+                "source_task_id": "T1",
+                "target_milestone_id": "M1",
+                "summary": "deferral from project B",
+                "reason": "scope split B",
+                "criterion_refs": ["1"],
+            },
+        )
+
+        # Stale expected_workspace from project A must be rejected with 409 WORKSPACE_CHANGED.
+        stale_query = urlencode({"run_id": "run-1", "expected_workspace": json.dumps(ws_a)})
+        status, body = self._get(base, f"/api/briefing?{stale_query}")
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
+
+        # Matching expected_workspace for project B returns project B's deferral.
+        fresh_query = urlencode({"run_id": "run-1", "expected_workspace": json.dumps(ws_b)})
+        status, body = self._get(base, f"/api/briefing?{fresh_query}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([d["deferral_id"] for d in body["scope_deferrals"]], ["def-b"])
 
 
 if __name__ == "__main__":

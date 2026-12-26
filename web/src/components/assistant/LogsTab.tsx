@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Trash2 } from 'lucide-react';
 import type { Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
+import { MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
 import { assistantApi, type AssistantApiClient } from './api';
 import { ASSISTANT_STRINGS } from './strings';
 import type { CardScope, CardStatus, LogRecord, LogSession, WorkspaceIdentity } from './types';
@@ -219,8 +220,13 @@ function LogsTabContent({ locale, client = assistantApi, expectedWorkspace, onSe
   function renderRecord(record: LogRecord): ReactNode {
     switch (record.role) {
       case 'user':
-      case 'assistant':
         return <p className="assistant-logs__text">{record.text ?? ''}</p>;
+      case 'assistant':
+        return (
+          <div className="assistant-logs__markdown" data-markdown="block">
+            <MarkdownView markdown={record.text ?? ''} locale={locale} breaks />
+          </div>
+        );
       case 'card': {
         const card = record.card;
         if (!card) return null;
@@ -283,7 +289,7 @@ function LogsTabContent({ locale, client = assistantApi, expectedWorkspace, onSe
     if (sessionsFailed) {
       return (
         <div className="assistant-logs__failure" role="alert">
-          <p className="assistant-logs__error">{copy.requestFailed}</p>
+          <p className="assistant-logs__error">{drawer.loadFailed}</p>
           <Button variant="outline" size="sm" onClick={() => setSessionsRevision((value) => value + 1)}>
             {drawer.retry}
           </Button>
@@ -320,7 +326,7 @@ function LogsTabContent({ locale, client = assistantApi, expectedWorkspace, onSe
                   <time className="assistant-logs__time" dateTime={session.updated_at}>{date}</time>
                   <span className="assistant-logs__count">{count}</span>
                 </span>
-                {session.preview ? <span className="assistant-logs__preview">{session.preview}</span> : null}
+                {session.preview ? <span className="assistant-logs__preview">{stripInlineMarkdown(session.preview)}</span> : null}
               </button>
               {confirmingDelete === session.session_id ? renderConfirm(session.session_id) : (
                 <Button
@@ -380,7 +386,7 @@ function LogsTabContent({ locale, client = assistantApi, expectedWorkspace, onSe
           <p className="assistant-logs__loading" role="status">{drawer.loading}</p>
         ) : recordsFailed ? (
           <div className="assistant-logs__failure" role="alert">
-            <p className="assistant-logs__error">{copy.requestFailed}</p>
+            <p className="assistant-logs__error">{drawer.loadFailed}</p>
             <Button variant="outline" size="sm" onClick={() => setRecordsRevision((value) => value + 1)}>
               {drawer.retry}
             </Button>

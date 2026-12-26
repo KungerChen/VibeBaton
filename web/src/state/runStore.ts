@@ -73,20 +73,33 @@ function runIdOf(snapshot: LiveRunSnapshot | null): string | null {
   return typeof snapshot?.run?.id === 'string' ? snapshot.run.id : null;
 }
 
+/** An explicit null restores the run. Only older snapshots without this field need the history row. */
+export function isRunArchived(run: LiveRunSnapshot['run'] | undefined, history?: readonly RunListItem[], id = run?.id): boolean {
+  return (run?.archived_at === undefined ? history?.find(item => item.id === id)?.archived_at : run.archived_at) != null;
+}
+
+function historyChanged(previous: LiveRunSnapshot['run'] | undefined, next: LiveRunSnapshot['run'] | undefined): boolean {
+  return previous?.id !== next?.id || previous?.status !== next?.status
+    || (next?.archived_at !== undefined && next.archived_at !== (previous?.archived_at ?? null));
+}
+
 function lastEventId(snapshot: LiveRunSnapshot): number | null {
   const id = snapshot.events.at(-1)?.id;
   return typeof id === 'number' ? id : null;
 }
 
-/** Whether `incoming` is the run `held` shows, read before it: an earlier last event and no later run update. */
+/** Compare reads of the same run. A status change can update the run without appending an event. */
 function isOlderSnapshot(incoming: LiveRunSnapshot, held: LiveRunSnapshot | null): boolean {
   const runId = runIdOf(incoming);
   if (held === null || runId === null || runId !== runIdOf(held)) return false;
   const incomingEventId = lastEventId(incoming);
   const heldEventId = lastEventId(held);
-  if (incomingEventId === null || heldEventId === null || incomingEventId >= heldEventId) return false;
   const incomingAt = incoming.run?.updated_at;
   const heldAt = held.run?.updated_at;
+  if (incomingEventId === heldEventId) {
+    return typeof incomingAt === 'number' && typeof heldAt === 'number' && incomingAt < heldAt;
+  }
+  if (incomingEventId === null || heldEventId === null || incomingEventId > heldEventId) return false;
   return !(typeof incomingAt === 'number' && (typeof heldAt !== 'number' || incomingAt > heldAt));
 }
 
@@ -128,8 +141,10 @@ export function createRunStore({
     ...initialState, snapshot: withRecentEvents(initialSnapshot), selectedRunId: runIdOf(initialSnapshot), followLatest: false,
   } : initialState;
   const listeners = new Set<() => void>();
-  let latestStatus: string | null = null;
+  let latestRun: LiveRunSnapshot['run'] = null;
   let requestSeq = 0;
+  let historySent = 0;
+  let historyApplied = 0;
   let closeStream: (() => void) | null = null;
 
   function setState(patch: Partial<RunStoreState>) {
@@ -150,8 +165,11 @@ export function createRunStore({
   }
 
   function refreshRecentRuns(isCurrent: () => boolean) {
+    const request = ++historySent;
     void client.listRuns().then((runs) => {
-      if (isCurrent()) setState({ recentRuns: runs });
+      if (!isCurrent() || request <= historyApplied) return;
+      historyApplied = request;
+      setState({ recentRuns: runs });
     }, () => {
       // History refresh failures do not block live updates.
     });
@@ -178,11 +196,8 @@ export function createRunStore({
         if (!isLiveSnapshot(parsed)) throw new Error('Invalid live run snapshot.');
         const snapshot = withRecentEvents(parsed);
         const streamRunId = runIdOf(snapshot);
-        const streamStatus = typeof snapshot.run?.status === 'string' ? snapshot.run.status : null;
         onStreamSnapshot?.(snapshot);
         const previousLatestRunId = state.latestRunId;
-        const previousLatestStatus = latestStatus;
-        latestStatus = streamStatus;
 
         // The viewed run changes with the stream only while it follows the latest run.
         const { selectedRunId, followLatest } = state;
@@ -192,9 +207,10 @@ export function createRunStore({
         } else {
           setState({ latestRunId: streamRunId, reconnecting: false });
         }
-        if (streamRunId !== previousLatestRunId || streamStatus !== previousLatestStatus) {
-          refreshRecentRuns(isActive);
-        }
+        // A pushed snapshot can lose to a newer full read of the viewed run.
+        const current = state.snapshot?.run?.id === streamRunId ? state.snapshot.run : snapshot.run;
+        if (historyChanged(latestRun, current)) refreshRecentRuns(isActive);
+        latestRun = current;
       } catch (error) {
         onError(error);
       }
@@ -220,6 +236,42 @@ export function createRunStore({
       }
     }
 
+    // SSE follows the most recently created run. A retried older run can still be executing.
+    let pollingSeq: number | null = null;
+    async function pollSelectedRun(trigger: 'timer' | 'foreground' = 'timer') {
+      const { selectedRunId: id, latestRunId, snapshot } = state;
+      const statuses = trigger === 'foreground' ? ['FAILED', 'READY_FOR_FINAL_GATE']
+        : ['PENDING', 'PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED'];
+      if (!active || pollingSeq === requestSeq || !id || !latestRunId || id === latestRunId || id !== runIdOf(snapshot)
+        || state.controlsBusy || state.syncStatus === 'loading'
+        || !statuses.includes(String(snapshot?.run?.status))) return;
+      const seq = requestSeq;
+      const stillSelected = () => active && requestSeq === seq && state.selectedRunId === id && state.latestRunId !== id;
+      pollingSeq = seq;
+      try {
+        const updated = withRecentEvents(await client.getRun(id));
+        if (!stillSelected() || runIdOf(updated) !== id) return;
+        adopt(updated);
+        if (historyChanged(snapshot?.run, state.snapshot?.run)) refreshRecentRuns(stillSelected);
+      } catch (error) {
+        if (stillSelected() && state.syncStatus !== 'error') {
+          setState({ syncStatus: 'error' });
+          onError(error);
+        }
+      } finally {
+        if (pollingSeq === seq) pollingSeq = null;
+      }
+    }
+    const pollTimer = setInterval(() => void pollSelectedRun(), 3000);
+    // A historical failure or final review can be archived or restored in another window between visits.
+    const page = globalThis.document;
+    let hidden = page?.visibilityState === 'hidden';
+    function onVisibility() {
+      const returning = hidden && page.visibilityState === 'visible';
+      hidden = page.visibilityState === 'hidden';
+      if (returning) void pollSelectedRun('foreground');
+    }
+    page?.addEventListener?.('visibilitychange', onVisibility);
     source.addEventListener('snapshot', receiveSnapshot);
     source.addEventListener('event', receiveEvent);
     source.onopen = () => setState({ reconnecting: false });
@@ -229,6 +281,8 @@ export function createRunStore({
     };
     closeStream = () => {
       active = false;
+      clearInterval(pollTimer);
+      page?.removeEventListener?.('visibilitychange', onVisibility);
       source.removeEventListener('snapshot', receiveSnapshot);
       source.removeEventListener('event', receiveEvent);
       source.onopen = null;
@@ -245,7 +299,7 @@ export function createRunStore({
   function reset() {
     disconnect();
     requestSeq += 1;
-    latestStatus = null;
+    latestRun = null;
     setState(initialState);
   }
 
@@ -265,10 +319,10 @@ export function createRunStore({
     }
   }
 
-  /** The user opens a run from the run history. */
-  async function selectRun(runId: string) {
+  /** The user opens a run from the run history; `pinned` keeps it even when a newer run starts. */
+  async function selectRun(runId: string, pinned = false) {
     if (!runId) return;
-    await loadRun(runId, runId === state.latestRunId);
+    await loadRun(runId, !pinned && runId === state.latestRunId);
   }
 
   /** The workbench launched or restored its own run. */

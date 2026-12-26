@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
 import os
 import re
 import threading
 import tomllib
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from vibebaton import RESOURCE_ROOT
 from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
 from .model_speed import split_speed
 from .schemas import is_panel_member_id
 
+_LOGGER = logging.getLogger(__name__)
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
 _WEBHOOK_FORMATS = ("auto", "generic", "slack", "discord", "feishu", "wecom", "dingtalk")
 _DYNAMIC_EFFORTS = ("low", "high", "max")
@@ -61,6 +64,11 @@ class PolicySettings:
     auto_resolve_merge_conflicts: bool = True
     max_conflict_resolve_attempts: int = 1
     gate_timeout_sec: int = 1800
+    max_quota_sleep_sec: int = 21600
+    # Legacy runs still use the int-coerced value. V1 also checks its original type.
+    review_limit_coerced: bool = field(default=False, repr=False)
+    subscription_only: bool = False
+    review_separation: str = "relaxed"
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -88,11 +96,19 @@ class NotificationSettings:
     on_failed: bool = True
     on_paused: bool = True
     on_long_cooldown_sec: int = 300
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "08:00"
+    quiet_hours_timezone: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.webhook_format, str) or self.webhook_format not in _WEBHOOK_FORMATS:
             allowed = ", ".join(_WEBHOOK_FORMATS)
             raise ValueError(f"Invalid notifications.webhook_format. Expected one of {allowed}.")
+        for key in ("quiet_hours_start", "quiet_hours_end"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                raise ValueError(f"Invalid notifications.{key}. Expected HH:MM.")
 
 
 @dataclass
@@ -124,6 +140,8 @@ class ProviderConfig:
     api_key_env: str = "OPENAI_API_KEY"
     headers: dict[str, str] = field(default_factory=dict)
     model_pricing: dict[str, dict[str, float]] = field(default_factory=dict)
+    auth_error_regex: str = r"(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)"
+    billing_kind: str | None = None
 
 
 @dataclass
@@ -211,6 +229,23 @@ class DiagnosisSettings:
 
     auto_on_failure: bool = True
     auto_apply: bool = False
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class UnattendedSettings:
+    enabled: bool = False
+    confirm_node_budget: bool = True
+    use_recommended_limits: bool = False
+
+
+@dataclass
+class WorktreeSettings:
+    """Optional [worktree] section: shared dependency junctions and pre-seeded test configs."""
+
+    shared_dirs: list[str] = field(default_factory=list)
+    copy_files: list[str] = field(default_factory=list)
+    explicit: bool = False
 
 
 @dataclass
@@ -225,6 +260,8 @@ class BatonConfig:
     panel: PanelSettings = field(default_factory=PanelSettings)
     limits: LimitSettings = field(default_factory=LimitSettings)
     diagnosis: DiagnosisSettings = field(default_factory=DiagnosisSettings)
+    worktree: WorktreeSettings = field(default_factory=WorktreeSettings)
+    unattended: UnattendedSettings = field(default_factory=UnattendedSettings)
 
     def resolve_role_name(self, preferred: str, *fallbacks: str) -> str:
         """Return the first configured role in preference order."""
@@ -460,22 +497,103 @@ def _parse_diagnosis(raw: object) -> DiagnosisSettings:
         return DiagnosisSettings()
     if not isinstance(raw, Mapping):
         raise ValueError("Invalid diagnosis. Expected a table.")
+    parsed: dict[str, Any] = {}
     for key, value in raw.items():
-        if key not in ("auto_on_failure", "auto_apply"):
+        if key not in ("auto_on_failure", "auto_apply", "model"):
             raise ValueError(
-                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure or auto_apply."
+                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure, auto_apply, or model."
             )
-        if type(value) is not bool:
-            raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
-    return DiagnosisSettings(**raw)
+        if key == "model":
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"Invalid diagnosis.model {value!r}. Expected a provider:model string.")
+            cleaned = value.strip() if isinstance(value, str) else ""
+            parsed[key] = cleaned or None
+        else:
+            if type(value) is not bool:
+                raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
+            parsed[key] = value
+    return DiagnosisSettings(**parsed)
+
+
+def normalize_worktree_relpath(raw: object, *, field_name: str) -> str:
+    """Validate and normalize a repository-relative POSIX path for ``[worktree]`` entries."""
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid {field_name}: expected a string path.")
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip("/")
+    if not cleaned or cleaned == ".":
+        raise ValueError(f"Invalid {field_name} {raw!r}: path cannot be empty.")
+    if cleaned.startswith("/") or Path(cleaned).anchor:
+        raise ValueError(f"Invalid {field_name} {raw!r}: path must be relative to the repository.")
+    parts = cleaned.split("/")
+    if ":" in parts[0]:
+        raise ValueError(f"Invalid {field_name} {raw!r}: drive paths are not allowed.")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Invalid {field_name} {raw!r}: path traversal and empty segments are not allowed.")
+    if parts[0].casefold() in (".git", ".baton"):
+        raise ValueError(f"Invalid {field_name} {raw!r}: '.git' and '.baton' entries are forbidden.")
+    return "/".join(parts)
+
+
+def _normalize_worktree_list(raw: object, *, field_name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"Invalid {field_name}. Expected a list of strings.")
+    return list(dict.fromkeys(normalize_worktree_relpath(item, field_name=field_name) for item in raw))
+
+
+def validate_worktree_paths(shared_dirs: list[str], copy_files: list[str]) -> WorktreeSettings:
+    """Normalize and cross-validate ``shared_dirs`` and ``copy_files`` for an explicit ``[worktree]``."""
+    dirs = _normalize_worktree_list(shared_dirs, field_name="worktree.shared_dirs")
+    files = _normalize_worktree_list(copy_files, field_name="worktree.copy_files")
+    for idx, a in enumerate(dirs):
+        for b in dirs[idx + 1:]:
+            if a.startswith(b + "/") or b.startswith(a + "/"):
+                raise ValueError(f"Invalid worktree.shared_dirs: '{a}' overlaps nested path '{b}'.")
+    for idx, a in enumerate(files):
+        for b in files[idx + 1:]:
+            if a.startswith(b + "/") or b.startswith(a + "/"):
+                raise ValueError(f"Invalid worktree.copy_files: '{a}' cannot overlap '{b}'.")
+    for s in dirs:
+        for f in files:
+            if f == s or f.startswith(s + "/") or s.startswith(f + "/"):
+                raise ValueError(f"Invalid worktree presets: copy_files '{f}' overlaps shared_dirs '{s}'.")
+    return WorktreeSettings(shared_dirs=dirs, copy_files=files, explicit=True)
+
+
+def _parse_worktree(raw: object) -> WorktreeSettings:
+    if raw is None:
+        return WorktreeSettings()
+    if not isinstance(raw, Mapping):
+        raise ValueError("Invalid worktree. Expected a table.")
+    for key in raw:
+        if key not in ("shared_dirs", "copy_files"):
+            raise ValueError(
+                f"Invalid worktree.{key}: unknown key. Expected shared_dirs or copy_files."
+            )
+    return validate_worktree_paths(
+        _normalize_worktree_list(raw.get("shared_dirs"), field_name="worktree.shared_dirs"),
+        _normalize_worktree_list(raw.get("copy_files"), field_name="worktree.copy_files"),
+    )
 
 
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
     for section in (
         "daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits", "diagnosis",
+        "worktree", "unattended",
     ):
         if section in raw and not isinstance(raw[section], dict):
             raise ValueError(f"Invalid {section}. Expected a table.")
+
+    unattended = raw.get("unattended", {})
+    for key, value in unattended.items():
+        if key not in {f.name for f in fields(UnattendedSettings)}:
+            raise ValueError(f"Invalid unattended.{key}: unknown key.")
+        if type(value) is not bool:
+            raise ValueError(f"Invalid unattended.{key}. Expected true or false.")
 
     d_raw = raw.get("daemon", {})
     daemon = DaemonSettings(
@@ -490,6 +608,14 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     p_raw = raw.get("policies", {})
+    from .review_separation import POLICY_VALUES
+
+    review_separation = p_raw.get("review_separation", PolicySettings.review_separation)
+    if review_separation not in POLICY_VALUES:
+        raise ValueError("Invalid policies.review_separation. Expected relaxed, default or strict.")
+    subscription_only = p_raw.get("subscription_only", PolicySettings.subscription_only)
+    if not isinstance(subscription_only, bool):
+        raise ValueError("Invalid policies.subscription_only. Expected true or false.")
     try:
         approval_gates = normalize_gates(
             p_raw.get("require_human_approval_at", list(APPROVAL_PRESETS["smart_guard"]))
@@ -499,10 +625,15 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     gate_timeout_sec = int(p_raw.get("gate_timeout_sec", PolicySettings.gate_timeout_sec))
     if gate_timeout_sec <= 0:
         raise ValueError("Invalid policies.gate_timeout_sec. It must be a positive number of seconds.")
+    raw_max_quota_sleep = p_raw.get("max_quota_sleep_sec", PolicySettings.max_quota_sleep_sec)
+    if type(raw_max_quota_sleep) is not int or raw_max_quota_sleep < 0:
+        raise ValueError("Invalid policies.max_quota_sleep_sec. Expected a whole number >= 0.")
+    raw_review_limit = p_raw.get("max_review_rejects", PolicySettings.max_review_rejects)
     policies = PolicySettings(
         machine_gate_before_ai_review=bool(p_raw.get("machine_gate_before_ai_review", True)),
         max_self_heal_attempts=int(p_raw.get("max_self_heal_attempts", 2)),
-        max_review_rejects=int(p_raw.get("max_review_rejects", 2)),
+        max_review_rejects=int(raw_review_limit),
+        review_limit_coerced=type(raw_review_limit) is not int,
         require_human_approval_at=list(approval_gates),
         budget_profile=_validate_budget_profile(p_raw.get("budget_profile", PolicySettings.budget_profile)),
         auto_resolve_merge_conflicts=bool(
@@ -512,10 +643,17 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
             p_raw.get("max_conflict_resolve_attempts", PolicySettings.max_conflict_resolve_attempts)
         ),
         gate_timeout_sec=gate_timeout_sec,
+        max_quota_sleep_sec=raw_max_quota_sleep,
+        subscription_only=subscription_only,
+        review_separation=review_separation,
     )
 
     n_raw = raw.get("notifications", {})
     notifications = NotificationSettings(
+        quiet_hours_enabled=n_raw.get("quiet_hours_enabled", NotificationSettings.quiet_hours_enabled),
+        quiet_hours_start=n_raw.get("quiet_hours_start", NotificationSettings.quiet_hours_start),
+        quiet_hours_end=n_raw.get("quiet_hours_end", NotificationSettings.quiet_hours_end),
+        quiet_hours_timezone=n_raw.get("quiet_hours_timezone", NotificationSettings.quiet_hours_timezone),
         enabled=bool(n_raw.get("enabled", NotificationSettings.enabled)),
         desktop_toast=bool(n_raw.get("desktop_toast", NotificationSettings.desktop_toast)),
         terminal_bell=bool(n_raw.get("terminal_bell", NotificationSettings.terminal_bell)),
@@ -571,8 +709,18 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
                 re.compile(rate_limit_regex, re.IGNORECASE)
             except re.error as exc:
                 raise ValueError(f"Invalid providers.{name}.rate_limit_regex: {exc}") from exc
+        auth_error_regex = str(item.get("auth_error_regex", ProviderConfig.auth_error_regex))
+        if auth_error_regex:
+            try:
+                re.compile(auth_error_regex, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Invalid providers.{name}.auth_error_regex: {exc}") from exc
 
+        billing_kind = item.get("billing_kind")
+        if billing_kind not in (None, "subscription", "metered"):
+            raise ValueError(f"Invalid providers.{name}.billing_kind. Expected subscription or metered.")
         providers[name] = ProviderConfig(
+            billing_kind=billing_kind,
             name=name,
             type=provider_type,
             max_concurrency=max(1, int(item.get("max_concurrency", 1))),
@@ -594,7 +742,18 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
                 str(model): {str(rate): float(value) for rate, value in rates.items()}
                 for model, rates in item.get("model_pricing", {}).items()
             },
+            auth_error_regex=auth_error_regex,
         )
+
+    if "opencode_http" not in providers:
+        from . import opencode_api
+
+        if opencode_api.resolve_opencode_api_key():
+            providers["opencode_http"] = opencode_api.OPENCODE_HTTP_PROVIDER
+
+    from . import dsh_profiles
+
+    dsh_profiles.merge_discovered_dsh_providers(providers)
 
     roles: dict[str, RoleConfig] = {}
     for name, item in raw.get("roles", {}).items():
@@ -618,6 +777,8 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         panel=_parse_panel(raw.get("panel"), providers),
         limits=_parse_limits(raw.get("limits")),
         diagnosis=_parse_diagnosis(raw.get("diagnosis")),
+        worktree=_parse_worktree(raw.get("worktree")),
+        unattended=UnattendedSettings(**unattended),
     )
 
 
@@ -636,7 +797,7 @@ def find_config_path(repo_dir: Path, explicit: Path | None = None) -> Path:
         repo_dir / ".baton" / "config.json",
         repo_dir / "baton.json",
         repo_dir / ".baton" / "config.yaml",
-        Path(__file__).resolve().parents[2] / "baton.example.toml",
+        RESOURCE_ROOT / "baton.example.toml",
     ]
     for path in candidates:
         if path.exists():
@@ -653,15 +814,44 @@ class HotReloadConfig:
         self.path = path.resolve()
         self._lock = threading.RLock()
         self._mtime_ns: int = -1
+        self._failed_mtime_ns: int | None = None
+        self._last_error: str | None = None
         self._config: BatonConfig | None = None
         self.reload(force=True)
 
     def reload(self, force: bool = False) -> BatonConfig:
         with self._lock:
-            stat = os.stat(self.path)
-            if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
+            if force or self._config is None:
+                stat = os.stat(self.path)
                 self._config = load_config(self.path)
                 self._mtime_ns = stat.st_mtime_ns
+                self._failed_mtime_ns = None
+                self._last_error = None
+                return self._config
+
+            try:
+                stat = os.stat(self.path)
+            except OSError as exc:
+                msg = str(exc)
+                if msg != self._last_error:
+                    _LOGGER.warning("Failed to stat config %s; keeping previous valid config: %s", self.path, exc)
+                    self._last_error = msg
+                return self._config
+
+            if stat.st_mtime_ns == self._mtime_ns or stat.st_mtime_ns == self._failed_mtime_ns:
+                return self._config
+
+            try:
+                self._config = load_config(self.path)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                self._failed_mtime_ns = stat.st_mtime_ns
+                self._last_error = str(exc)
+                _LOGGER.warning("Failed to hot-reload config %s; keeping previous valid config: %s", self.path, exc)
+                return self._config
+
+            self._mtime_ns = stat.st_mtime_ns
+            self._failed_mtime_ns = None
+            self._last_error = None
             return self._config
 
     @property

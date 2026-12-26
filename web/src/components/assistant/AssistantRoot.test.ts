@@ -1,11 +1,11 @@
-import { act, createElement, useEffect } from 'react';
+import { act, createElement, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
 import { ApiError, BatonApiClient, type GuidedSessionSnapshot } from '../../api/client';
 import { formatRoute } from '../../lib/hashRoute';
 import { closeAllOverlays } from '../../lib/overlay';
-import { dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, WORKSPACE_CHANGED_EVENT } from '../../lib/workspaceEvents';
+import { dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, subscribeWorkspaceChanged, WORKSPACE_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from '../guided/GuidedWorkbench';
 import { AssistantApiClient, assistantApi } from './api';
@@ -17,11 +17,15 @@ let loadedWorkspace: WorkspaceIdentity | undefined;
 
 vi.mock('../guided', async (importOriginal) => ({
   ...await importOriginal<typeof import('../guided')>(),
-  GuidedWorkbench: ({ route, onWorkspaceLoaded }: GuidedWorkbenchProps) => {
-    useEffect(() => { if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace); }, [onWorkspaceLoaded]);
+  GuidedWorkbench: ({ route, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps) => {
+    const [source, setSource] = useState(loadedWorkspace);
+    useEffect(() => subscribeWorkspaceChanged(setSource), []);
+    useEffect(() => { if (source) onWorkspaceLoaded?.(source); }, [source, onWorkspaceLoaded]);
     return route?.view === 'run' ? createElement('section', null,
       createElement('div', { className: 'bottom-dock', 'data-run': route.runId }),
-      createElement('button', { 'data-id': 'live-task-T1' }, 'Inspect task'),
+      createElement('button', { 'data-id': 'live-task-T1', onClick: () => onSelectedTaskChange?.(route.runId, 'T1') }, 'Inspect task'),
+      createElement('button', { 'data-id': 'mismatch-task', onClick: () => onSelectedTaskChange?.('other-run', 'T9') }, 'Mismatch task'),
+      createElement('button', { 'data-id': 'clear-task', onClick: () => onSelectedTaskChange?.(route.runId, null) }, 'Clear task'),
     ) : null;
   },
 }));
@@ -89,10 +93,10 @@ const READY_CLI: AssistantModelsResponse = {
   ...MODELS, clis: [{ name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] }],
 };
 
-const FIRST_WORKSPACE: WorkspaceDetails = {
+const FIRST_WORKSPACE: WorkspaceDetails = { workspace_key: 'alpha',
   path: '/projects/alpha', generation: 7, is_git_repo: true, has_rfc: true, branch: 'main', has_commits: true,
 };
-const NEXT_WORKSPACE = { ...FIRST_WORKSPACE, path: '/projects/beta', generation: 8 };
+const NEXT_WORKSPACE = { ...FIRST_WORKSPACE, workspace_key: 'beta', path: '/projects/beta', generation: 8 };
 
 function cardPreview(id: string, action: CardAction = 'set_budget_profile') {
   return {
@@ -167,6 +171,12 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
     return element;
   }
   const launcher = () => find('[data-assistant-launcher]');
+  // Toolbar popups portal out of the container; only their marker stays inside it.
+  function popup(name: string) {
+    const element = document.querySelectorAll('.assistant-tools__popup[data-assistant-popup="' + name + '"]')[0];
+    assert(element, `Missing ${name} popup`);
+    return element;
+  }
   const mutate = (target: TestNode, change: () => void) => act(async () => {
     change();
     for (const callback of mutations) callback([{ target }]);
@@ -184,7 +194,8 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
           (document.querySelectorAll('dialog[open]').at(-1) as ElementWithQueries | undefined)?.requestClose();
         }
         if (key === 'Tab' && !event.defaultPrevented) {
-          const controls = collectElements(document.body, (el) => !el.hasAttribute('disabled') && Number(el.getAttribute('tabindex')) >= 0
+          const controls = collectElements(document.body, (el) => !el.hasAttribute('disabled') && !el.closest('[inert]')
+            && Number(el.getAttribute('tabindex')) >= 0
             && (['BUTTON', 'TEXTAREA', 'INPUT'].includes(el.tagName) || el.tagName === 'A' && el.hasAttribute('href')));
           const index = controls.findIndex((el) => el === document.activeElement);
           controls[index + (event.shiftKey ? -1 : 1)]?.focus();
@@ -200,7 +211,7 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
     target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
   const render = (node: Parameters<Root['render']>[0]) => act(async () => app.render(node));
-  return { document, container, window, launcher, mutate, press, click, render, query, find };
+  return { document, container, window, launcher, mutate, press, click, render, query, find, popup };
 }
 
 afterEach(async () => {
@@ -216,6 +227,35 @@ afterEach(async () => {
 });
 
 describe('AssistantRoot integration', () => {
+  test('shows a single loading indicator in the toolbar until the workspace and model are ready', async () => {
+    const { render, launcher, click, find, query } = setup();
+    const store = createAssistantStore({ startChat: vi.fn() });
+    store.setDraft('保留这段草稿');
+    let confirmWorkspace!: (workspace: WorkspaceIdentity) => void;
+    let finishDiscovery!: (models: AssistantModelsResponse) => void;
+    const client = {
+      fetchWorkspaceInfo: () => new Promise<WorkspaceIdentity>((resolve) => { confirmWorkspace = resolve; }),
+      getConfig: async () => CONFIG,
+      getModels: () => new Promise<AssistantModelsResponse>((resolve) => { finishDiscovery = resolve; }),
+    };
+    await render(createElement(AssistantRoot, { locale: 'zh', store, client }));
+    await click(launcher());
+    const loading = find('[data-assistant-loading]');
+    expect(loading.getAttribute('role')).toBe('status');
+    expect(loading.textContent).toContain('正在检查工作区');
+    expect(loading.closest('.assistant-panel__actions')).toBeTruthy();
+    expect(query('[aria-haspopup="listbox"]')).toBeNull();
+    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    await act(async () => { confirmWorkspace(FIRST_WORKSPACE); });
+    expect(find('[data-assistant-loading]')).toBe(loading);
+    expect(loading.textContent).toContain('正在加载模型');
+    await act(async () => { finishDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
+    expect(query('[data-assistant-loading]')).toBeNull();
+    expect(find('[aria-haspopup="listbox"]').getAttribute('aria-label')).toContain('gpt-6');
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+    expect(store.getSnapshot().draft).toBe('保留这段草稿');
+  });
+
   test.each([200, 400, 502])('shows offline readiness when model discovery responds with %i', async (status) => {
     const { render, click, launcher, find, query } = setup();
     const models: AssistantModelsResponse = {
@@ -238,6 +278,7 @@ describe('AssistantRoot integration', () => {
     await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
     await click(launcher());
 
+    expect(query('[data-assistant-loading]')).toBeNull();
     expect(find('[data-provider="claude_sub"]').textContent).toContain('Not installed');
     expect(find('[data-provider="codex_sub"]').textContent).toContain('Sign-in needed');
     expect(find('[data-provider="workspace_http"]').textContent).toContain('Check endpoint settings');
@@ -368,7 +409,7 @@ describe('AssistantRoot integration', () => {
     const runEntrance = 'a.assistant-navigate-link';
     const boundary = () => find('[data-boundary-code="BOUNDARY_FINAL_MERGE"]') as ElementWithQueries;
     const assertLinks = () => {
-      const href = formatRoute({ view: 'run', runId: 'run-alpha', stage: 'signoff', workspacePath: FIRST_WORKSPACE.path });
+      const href = formatRoute({ view: 'run', runId: 'run-alpha', stage: 'signoff', workspaceKey: FIRST_WORKSPACE.workspace_key });
       expect(find(runEntrance).getAttribute('href')).toBe(href);
       expect(boundary().querySelector('a.assistant-boundary-card__entry')?.getAttribute('href')).toBe(href);
     };
@@ -407,7 +448,7 @@ describe('AssistantRoot integration', () => {
     assertLinks();
   });
 
-  test('requires a fresh workspace read and matching model discovery after reopening', async () => {
+  test('requires a fresh workspace read after reopening and rediscovers models behind the last result', async () => {
     const { render, launcher, click, find, query } = setup();
     const fetchWorkspaceInfo = vi.fn().mockResolvedValueOnce(FIRST_WORKSPACE).mockResolvedValueOnce(FIRST_WORKSPACE)
       .mockRejectedValueOnce(new Error('Workspace info unavailable')).mockResolvedValue(NEXT_WORKSPACE);
@@ -424,7 +465,11 @@ describe('AssistantRoot integration', () => {
 
     await click(launcher());
     await click(launcher());
-    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    expect(query('[data-assistant-loading]')).toBeNull();
+    // Same project: the composer works from the last discovery while the fresh one is still pending.
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+    expect(find('[data-assistant-destination]').textContent).toContain('Codex');
     await act(async () => { finishAlphaDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
 
@@ -433,11 +478,13 @@ describe('AssistantRoot integration', () => {
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
     expect(query('[data-assistant-destination]')).toBeNull();
     expect(find('[data-assistant-tier]').getAttribute('data-assistant-tier')).toBe('offline');
+    expect(query('[data-assistant-loading]')).toBeNull();
     expect(getModels).toHaveBeenCalledTimes(2);
     await click(find('button[data-assistant-retry]'));
     expect(find('[data-assistant-project]').textContent).toBe('beta');
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
 
+    expect(find('[data-assistant-loading]').textContent).toContain('Loading models');
     await act(async () => { finishBetaDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
     expect(query('[data-assistant-destination]')).toBeNull();
@@ -445,6 +492,43 @@ describe('AssistantRoot integration', () => {
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
     expect(find('[data-assistant-destination]').textContent).toContain('Codex');
     expect(fetchWorkspaceInfo).toHaveBeenCalledTimes(6);
+  });
+
+  test('rediscovers before enabling the composer when the providers changed while the panel was closed', async () => {
+    const { render, launcher, click, find } = setup();
+    let finishChanged!: (models: AssistantModelsResponse) => void;
+    const getModels = vi.fn().mockResolvedValueOnce({ ...READY_CLI, workspace: FIRST_WORKSPACE })
+      .mockReturnValueOnce(new Promise((resolve) => { finishChanged = resolve; }));
+    const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
+    const store = createAssistantStore();
+    const root = (providersVersion: number) => createElement(AssistantRoot, { locale: 'en', store, client, providersVersion });
+    await render(root(1));
+    await click(launcher());
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+
+    await click(launcher());
+    await render(root(2));
+    await click(launcher());
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    await act(async () => { finishChanged({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+  });
+
+  test('blocks the composer when the background rediscovery finds no usable model', async () => {
+    const { render, launcher, click, find, query } = setup();
+    const getModels = vi.fn().mockResolvedValueOnce({ ...READY_CLI, workspace: FIRST_WORKSPACE })
+      .mockResolvedValueOnce({ ...MODELS, workspace: FIRST_WORKSPACE });
+    const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
+    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
+    await click(launcher());
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+
+    await click(launcher());
+    await click(launcher());
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(query('textarea:not([disabled])')).toBeNull();
+    expect(query('[data-assistant-destination]')).toBeNull();
   });
 
   test('keeps the input after a stale send and waits for an explicit resend to the new destination', async () => {
@@ -644,7 +728,7 @@ describe('AssistantRoot integration', () => {
     expect(find('[data-assistant-project]').textContent).toBe('beta');
     expect(find('[data-card-status="executed"]').textContent).toContain(NEXT_WORKSPACE.path);
     expect(firstButton(find('[data-card-status="stale"]'))).toBeNull();
-    expect(find('[data-primary="true"]').textContent).toBe('Send');
+    expect(find('[data-primary="true"]').getAttribute('aria-label')).toBe('Send');
   });
 
   test('waits for queued Guided edits to save before posting a workspace confirmation', async () => {
@@ -927,7 +1011,7 @@ describe('AssistantRoot integration', () => {
     await click(confirm);
     expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info')).toHaveLength(1);
     const composer = find('textarea');
-    composer.focus();
+    await act(async () => { composer.focus(); });
 
     for (const label of ['Cancel', 'Confirm', 'Refresh preview']) {
       expect((await press('Tab', { shiftKey: true })).event.defaultPrevented).toBe(false);
@@ -983,6 +1067,7 @@ describe('AssistantRoot integration', () => {
     await click(launcher());
     const entry = find('button[aria-haspopup="dialog"]');
     await click(entry);
+    await act(async () => { await vi.dynamicImportSettled(); });
     const [drawer] = document.querySelectorAll('dialog[open]');
     assert(drawer);
     await mutate(drawer, () => {});
@@ -1070,6 +1155,7 @@ describe('AssistantRoot integration', () => {
 
   test('resets the run route and reconnects the stream when Studio changes workspaces', async () => {
     const { window, render, query } = setup('#/run/run-alpha/build');
+    loadedWorkspace = FIRST_WORKSPACE;
     const streams: Array<{ close: ReturnType<typeof vi.fn> }> = [];
     vi.stubGlobal('EventSource', class extends EventTarget {
       close = vi.fn();
@@ -1103,7 +1189,7 @@ describe('AssistantRoot integration', () => {
     const runId = 'run-shared';
     const route = { view: 'run', runId, stage: 'signoff' } as const;
     const hash = formatRoute(route);
-    const linkedHash = formatRoute({ ...route, workspacePath: FIRST_WORKSPACE.path });
+    const linkedHash = formatRoute({ ...route, workspaceKey: FIRST_WORKSPACE.workspace_key });
     let workspace = FIRST_WORKSPACE;
     loadedWorkspace = FIRST_WORKSPACE;
     assistantStore.setCurrentWorkspace(FIRST_WORKSPACE);
@@ -1188,7 +1274,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test.each(['before', 'after'] as const)('keeps the assistant and manual limit edits when saving %s the refresh', async (saveTiming) => {
-    const { render, launcher, click, find } = setup('#/settings/project');
+    const { render, launcher, click, find } = setup('#/settings/workflow');
     loadedWorkspace = FIRST_WORKSPACE;
     const baseline = { max_invocations: 25, max_model_minutes: 0, max_reported_cost_usd: 5 };
     let limits = { ...baseline };
@@ -1225,6 +1311,8 @@ describe('AssistantRoot integration', () => {
     vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
     await act(async () => { assistantStore.newConversation(); });
     await render(createElement(App));
+    // The settings pages load on demand.
+    await act(async () => { await import('../settings/SettingsCentre'); });
     const calls = (path: string) => fetch.mock.calls.filter(([url]) => url === path);
     const field = (key: string) => find(`[data-limit-field="${key}"]`);
     const minutes = field('max_model_minutes');
@@ -1244,7 +1332,8 @@ describe('AssistantRoot integration', () => {
     await act(async () => { await assistantStore.send('Lower the invocation ceiling'); });
     let deliverConfig: (() => void) | undefined;
     if (saveTiming === 'before') delayNextConfigRead = new Promise<void>((resolve) => { deliverConfig = resolve; });
-    await click(find('[data-primary="true"]'));
+    // The unsaved limit keeps the settings save bar up, which has a primary of its own.
+    await click(firstButton(find('[data-card-status="pending"]'))!);
 
     expect(find('[data-card-status="executed"]')).toBeTruthy();
     expect(calls('/api/config/roles')).toHaveLength(readsBefore + 1);
@@ -1267,7 +1356,7 @@ describe('AssistantRoot integration', () => {
     ['Win32', { ctrlKey: true }],
     ['MacIntel', { metaKey: true }],
   ])('toggles with the Studio shortcut in the workbench, Lab and Settings on %s', async (platform, modifiers) => {
-    const { document, window, launcher, find, query, mutate, press, render } = setup('#/blueprint', platform);
+    const { document, window, launcher, find, query, mutate, click, press, render } = setup('#/blueprint', platform);
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
@@ -1296,10 +1385,24 @@ describe('AssistantRoot integration', () => {
       window.location.hash = '#/run/r1/build';
       window.dispatchEvent(new Event('hashchange'));
     });
-    const node = find('[data-id="live-task-T1"]');
-    await mutate(node, () => { node.className = 'guided-relay__node--selected'; });
+    await click(find('[data-id="live-task-T1"]'));
     expect(assistantStore.getSnapshot().view).toEqual({ route: '#/run/r1/build', run_id: 'r1', task_id: 'T1', locale: 'en' });
-    await mutate(node, () => { node.className = ''; });
+    // Visiting Lab and returning to the same run must keep the selected task while GuidedWorkbench stays mounted.
+    await act(async () => {
+      window.location.hash = '#/lab';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(assistantStore.getSnapshot().view.task_id).toBeNull();
+    await act(async () => {
+      window.location.hash = '#/run/r1/build';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(assistantStore.getSnapshot().view.task_id).toBe('T1');
+    // A task update tagged with another run must not leak onto the current route's run_id.
+    await click(find('[data-id="mismatch-task"]'));
+    expect(assistantStore.getSnapshot().view.task_id).toBeNull();
+    await click(find('[data-id="live-task-T1"]'));
+    await click(find('[data-id="clear-task"]'));
     expect(assistantStore.getSnapshot().view.task_id).toBeNull();
 
     await act(async () => {
@@ -1320,14 +1423,419 @@ describe('AssistantRoot integration', () => {
     await press('Escape');
     expect(query('dialog[data-settings-centre]')).toBeNull();
   });
+
+  test('reparents an open assistant into and out of Settings synchronously without MutationObserver', async () => {
+    const { render, click, launcher, find, query } = setup('#/blueprint');
+    const api = BatonApiClient.prototype;
+    vi.spyOn(api, 'init').mockResolvedValue('local');
+    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
+    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace: FIRST_WORKSPACE });
+    vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(FIRST_WORKSPACE);
+    await render(createElement(App));
+    await click(launcher());
+    expect(find('[data-assistant-panel]')).toBeTruthy();
+    await act(async () => {
+      find('.assistant-root__surface').dispatchEvent(new Event('animationend', { bubbles: true }));
+    });
+    expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
+
+    // Open Settings without triggering MutationObserver: host moves into the modal synchronously.
+    await act(async () => {
+      window.location.hash = '#/settings/preferences';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    const settings = find('dialog[data-settings-centre]');
+    expect(settings.contains(launcher())).toBe(true);
+    expect(launcher().isConnected).toBe(true);
+    expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
+
+    // Close Settings without triggering MutationObserver: host returns before dialog detaches.
+    await act(async () => {
+      window.location.hash = '#/blueprint';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(query('dialog[data-settings-centre]')).toBeNull();
+    expect(launcher().isConnected).toBe(true);
+    expect(find('[data-assistant-panel]')).toBeTruthy();
+  });
 });
 
 describe('docked panel width', () => {
-  test('stays between 24rem and half the window', async () => {
+  test('menus use the probed destination, save choices and consume Escape before the panel', async () => {
+    const { render, click, launcher, find, query, press, document, popup } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      probes: { [base]: { verified: probe } } };
+    const models = { ...READY_CLI, workspace: FIRST_WORKSPACE, providers: [{
+      name: 'fixture', base_url: base, models: [
+        { id: 'verified', label: 'Verified', efforts: ['low', 'high'], context_window: 256_000 },
+        { id: 'unverified', label: 'Unverified', efforts: [] },
+      ],
+    }] };
+    let saved = config;
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => saved, getModels: async () => models,
+      updateConfig: vi.fn(async (patch: Partial<AssistantConfig>) => {
+        saved = { ...saved, ...patch, api: { ...saved.api, ...patch.api } };
+        return saved;
+      }),
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
+    await click(launcher());
+    const trigger = find('[aria-haspopup="listbox"]');
+    await click(trigger);
+    const listbox = () => {
+      const el = document.body.querySelectorAll('[role="listbox"]')[0];
+      assert(el, 'Missing [role="listbox"]');
+      return el;
+    };
+    const menu = listbox();
+    expect(menu.textContent).not.toContain('unverified');
+    const groups = collectElements(menu, (el) => (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((group) => [...group.childNodes].map((part) => part.textContent)))
+      .toContainEqual(['OpenAI Codex', 'Codex']);
+    expect(menu.textContent).toContain('api.example.test');
+    const unchecked = () => collectElements(listbox(), (el) => el.getAttribute('role') === 'option'
+      && el.getAttribute('aria-selected') === 'false')[0];
+    expect(menu.textContent).toContain('256K');
+    expect(menu.textContent).toContain('0%');
+    await press('Escape');
+    expect(document.body.querySelectorAll('[role="listbox"]')).toHaveLength(0);
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    await click(trigger);
+    await click(unchecked());
+    expect(client.updateConfig).toHaveBeenCalledWith({ mode: 'api', api: { source: 'fixture', model: 'verified', effort: null } });
+    expect(store.getSnapshot().connection).toMatchObject({ provider: 'fixture', model: 'verified', window_tokens: 256_000 });
+    await click(find('[data-assistant-control="effort"]'));
+    const rows = collectElements(popup('effort'), (el) => el.getAttribute('role') === 'menuitemradio');
+    expect(rows).toHaveLength(3);
+    await click(rows[2]);
+    expect(store.getSnapshot().connection?.effort).toBe('high');
+    await press('.', { code: 'Period', shiftKey: true, ctrlKey: true });
+    expect(store.getSnapshot().connection?.effort).toBeNull();
+    for (const name of ['quota', 'context']) {
+      const button = find('[data-assistant-control="' + name + '"]');
+      await click(button);
+      expect(find('[data-assistant-popup]').getAttribute('data-assistant-popup')).toBe(name);
+      await press('Escape');
+      expect(document.activeElement).toBe(button);
+      expect(store.getSnapshot().open).toBe(true);
+    }
+    await press('Escape');
+    expect(store.getSnapshot().open).toBe(false);
+  });
+
+  test('the model picker portals as a marked dialog, keeps inside focus, selects, and closes before the panel on outside click and Escape', async () => {
+    const { render, click, launcher, find, query, press, document } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      probes: { [base]: { verified: probe } } };
+    const models: AssistantModelsResponse = { ...READY_CLI, workspace: FIRST_WORKSPACE, providers: [{
+      name: 'fixture', base_url: base, models: [
+        { id: 'verified', label: 'Verified', efforts: ['low', 'high'], context_window: 256_000 },
+        { id: 'unverified', label: 'Unverified', efforts: [] },
+      ],
+    }] };
+    let saved = config;
+    const updateConfig = vi.fn(async (patch: Partial<AssistantConfig>) => {
+      saved = { ...saved, ...patch, api: { ...saved.api, ...patch.api } };
+      return saved;
+    });
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => saved, getModels: async () => models,
+      updateConfig,
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
+    await click(launcher());
+    const trigger = find('[aria-haspopup="listbox"]');
+    const modelPopup = () => document.querySelectorAll('.model-picker__popover[data-assistant-popup="model"]')[0];
+    const search = () => {
+      const current = modelPopup();
+      return current ? collectElements(current, (el) => el.getAttribute('role') === 'combobox')[0] : undefined;
+    };
+    const options = () => collectElements(modelPopup(), (el) => el.getAttribute('role') === 'option');
+
+    await click(trigger);
+    const popup = modelPopup();
+    assert(popup, 'Missing model picker popup');
+    expect(popup.getAttribute('role')).toBe('dialog');
+    expect(popup.getAttribute('data-assistant-popup')).toBe('model');
+    expect(popup.className).toContain('ui-popover');
+    expect(popup.className).toContain('model-picker__popover');
+    expect(document.body.contains(popup)).toBe(true);
+    const panel = find('[data-assistant-panel]');
+    expect(panel.contains(popup)).toBe(false);
+    expect(find('.assistant-root').contains(popup)).toBe(false);
+    const listbox = collectElements(popup, (el) => el.getAttribute('role') === 'listbox')[0];
+    assert(listbox, 'Missing model picker listbox');
+    expect(search()?.closest('[data-assistant-popup]')).toBe(popup);
+    expect(listbox.closest('[data-assistant-popup]')).toBe(popup);
+    expect(document.activeElement).toBe(search());
+
+    const option = options().find((el) => el.textContent.includes('Verified'));
+    assert(option, 'Missing verified model option');
+    expect(option.closest('[data-assistant-popup]')).toBe(popup);
+    await click(option);
+    await act(async () => { await Promise.resolve(); });
+    expect(updateConfig).toHaveBeenCalledWith({ mode: 'api', api: { source: 'fixture', model: 'verified', effort: null } });
+    expect(store.getSnapshot().connection).toMatchObject({ provider: 'fixture', model: 'verified', window_tokens: 256_000 });
+    expect(modelPopup()).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    await act(async () => {
+      find('.assistant-root').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(modelPopup()).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    expect(document.activeElement).toBe(search());
+    await press('Escape');
+    expect(modelPopup()).toBeUndefined();
+    expect(document.querySelectorAll('[data-assistant-popup]')).toHaveLength(0);
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+    await press('Escape');
+    expect(store.getSnapshot().open).toBe(false);
+    expect(query('[data-assistant-panel]')).toBeNull();
+    expect(document.activeElement).toBe(launcher());
+  });
+
+  test.each([
+    { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'zh' as const },
+    { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'en' as const },
+    { model: 'extended', efforts: ['none', 'minimal', 'medium', 'xhigh', 'ultra'], chosen: 'xhigh', locale: 'zh' as const },
+  ])('uses every advertised effort for $model in the $locale menu and shortcut', async ({ model, efforts, chosen, locale }) => {
+    const { render, click, launcher, find, press, popup } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const source = 'opencode_http';
+    const config: AssistantConfig = { ...CONFIG, mode: 'api', api: { ...CONFIG.api, source, model },
+      probes: { [base]: { [model]: probe } } };
+    const models = { ...MODELS, workspace: FIRST_WORKSPACE, providers: [{ name: source, base_url: base,
+      models: [{ id: model, label: model, efforts: [...efforts, chosen] }] }] };
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => config, getModels: async () => models,
+      updateConfig: vi.fn(async (patch: Partial<AssistantConfig>) => ({ ...config, api: { ...config.api, ...patch.api } })),
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale, store, client }));
+    await click(launcher());
+    await click(find('[data-assistant-control="effort"]'));
+    const rows = collectElements(popup('effort'), (el) => el.getAttribute('role') === 'menuitemradio');
+    expect(rows).toHaveLength(efforts.length + 1);
+    const index = efforts.indexOf(chosen);
+    if (chosen === 'max') {
+      const row = rows[index + 1];
+      expect(row.textContent).toContain('Max');
+      expect(row.childNodes.at(-1)?.textContent).toBe(locale === 'zh' ? '适合复杂推理' : 'For complex reasoning');
+    }
+    await click(rows[index + 1]);
+    expect(client.updateConfig).toHaveBeenLastCalledWith({ mode: 'api', api: { source, model, effort: chosen } });
+    expect(store.getSnapshot().connection?.effort).toBe(chosen);
+    await press('.', { code: 'Period', shiftKey: true, ctrlKey: true });
+    expect(store.getSnapshot().connection?.effort).toBe(efforts[index + 1] ?? null);
+  });
+
+  test('keyboard resize steps by 16px, pointer capture ends on blur, double click restores 480', async () => {
+    const { render, click, launcher, find, press, document } = setup();
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+    const view = new EventTarget();
+    Object.assign(document.defaultView, { addEventListener: view.addEventListener.bind(view),
+      removeEventListener: view.removeEventListener.bind(view), innerWidth: 1440 });
+    const handle = find('[role="separator"]');
+    await click(handle);
+    expect(handle.getAttribute('tabindex')).toBe('0');
+    await press('ArrowRight');
+    expect(handle.getAttribute('aria-valuenow')).toBe('464');
+    const releasePointerCapture = vi.fn();
+    Object.assign(handle, { setPointerCapture: vi.fn(), releasePointerCapture, hasPointerCapture: () => true });
+    const drag = (type: string, x: number) => act(async () => {
+      handle.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+        { pointerId: 17, button: 0, clientX: x }));
+    });
+    await drag('pointerdown', 500);
+    await drag('pointermove', 700);
+    expect(handle.getAttribute('aria-valuenow')).toBe('320');
+    await act(async () => { view.dispatchEvent(new Event('blur')); });
+    expect(releasePointerCapture).toHaveBeenCalledWith(17);
+    await drag('pointermove', 420);
+    expect(handle.getAttribute('aria-valuenow')).toBe('320');
+    await act(async () => { handle.dispatchEvent(new Event('dblclick', { bubbles: true })); });
+    expect(handle.getAttribute('aria-valuenow')).toBe('480');
+  });
+
+  test('the title bar and the grip move the panel, which stays in the window and remembers its place', async () => {
+    const { render, click, launcher, find, press, document } = setup();
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+    const surface = find('.assistant-root__surface');
+    let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
+    const holdPanel = vi.fn();
+    Object.assign(surface, { setPointerCapture: holdPanel, getBoundingClientRect: () => box });
+    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
+    const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, clientX: number, clientY: number) => act(async () => {
+      target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 3, button: 0, clientX, clientY }));
+    });
+    const place = () => saved.get('vibebaton.assistant.position');
+    const header = find('.assistant-panel__header');
+    Object.assign(header, { setPointerCapture: vi.fn() });
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 1001, 181);
+    await drag(header, 'pointerup', 1001, 181);
+    expect(place()).toBeUndefined();
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 800, 230);
+    await drag(header, 'pointerup', 800, 230);
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 214 });
+    expect(surface.getAttribute('data-moved')).toBe('true');
+    // The browser reports a double click on the element that holds the pointer, so that must be the title bar.
+    expect(holdPanel).not.toHaveBeenCalled();
+    await act(async () => { header.dispatchEvent(new Event('dblclick', { bubbles: true })); });
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
+    box = { ...box, left: 744, right: 1224, top: 214 };
+    await drag(header, 'pointerdown', 800, 230);
+    await drag(header, 'pointermove', -5000, 5000);
+    await drag(header, 'pointerup', -5000, 5000);
+    expect(JSON.parse(place()!)).toEqual({ end: 952, top: 572 });
+    await click(find('.assistant-root__move'));
+    await press('ArrowUp');
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 198 });
+    await press('Home');
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
+    expect(document.activeElement).toBe(find('.assistant-root__move'));
+  });
+
+  test('keeps the resize range at 320–480 px', async () => {
     const { clampPanelWidth } = await import('./AssistantRoot');
-    expect(clampPanelWidth(200, 1600)).toBe(384);
-    expect(clampPanelWidth(500, 1600)).toBe(500);
-    expect(clampPanelWidth(1200, 1600)).toBe(800);
-    expect(clampPanelWidth(900, 700)).toBe(384);
+    expect(clampPanelWidth(200, 1600)).toBe(320);
+    expect(clampPanelWidth(360, 1600)).toBe(360);
+    expect(clampPanelWidth(1200, 1600)).toBe(480);
+    expect(clampPanelWidth(900, 700)).toBe(480);
+  });
+
+  test('auto-fits floating card width to right-side whitespace consistently across Settings toggle', async () => {
+    const { computeFloatingPanelWidth, settingsCenterRightEdge } = await import('./AssistantRoot');
+    // 1920px viewport: centered Settings right edge is 1536 -> gap = 1920 - 1536 - 32 = 352px.
+    expect(computeFloatingPanelWidth(1920, 1280, null)).toBe(352);
+    expect(computeFloatingPanelWidth(1920, settingsCenterRightEdge(1920), null)).toBe(352);
+    // 2560px viewport: Sign-Off panel right edge (1848) and Settings right edge (1856) are both capped at 480px.
+    expect(computeFloatingPanelWidth(2560, 1848, null)).toBe(480);
+    expect(computeFloatingPanelWidth(2560, settingsCenterRightEdge(2560), null)).toBe(480);
+    // Very wide whitespace is capped at 480px.
+    expect(computeFloatingPanelWidth(2800, 1200, null)).toBe(480);
+    // Narrow right whitespace (< 320px) falls back to default 480px.
+    expect(computeFloatingPanelWidth(1400, 1150, null)).toBe(480);
+    // Missing measurement falls back to clamped default width.
+    expect(computeFloatingPanelWidth(1600, null, null)).toBe(480);
+    expect(computeFloatingPanelWidth(700, null, null)).toBe(480);
+    // Explicit saved width overrides auto-fit while staying clamped.
+    expect(computeFloatingPanelWidth(1920, 1280, 520)).toBe(480);
+    expect(computeFloatingPanelWidth(1920, 1280, 1200)).toBe(480);
+  });
+
+  test.each(['AssistantRoot.css', 'AssistantPanel.css', 'assistantMetrics.css'])(
+    '%s lets Always on override the OS reduced-motion preference', async (sheet) => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+      const css = readFileSync(new URL(sheet, import.meta.url), 'utf8');
+      const reduced = css.split('@media (prefers-reduced-motion: reduce) {')[1]?.split('\n}')[0];
+      expect(reduced).toContain('animation: none');
+      for (const rule of reduced.split('}')) {
+        const [selectors, declarations] = rule.split('{');
+        if (!declarations) continue;
+        for (const selector of selectors.split(',')) {
+          expect(selector.trim()).toMatch(/^:root:not\(\[data-motion=['"]full['"]\]\)/);
+        }
+      }
+    },
+  );
+
+  test('AssistantRoot.css floats in the viewport, tracks dock height, and coexists with glossary and inbox', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./AssistantRoot.css', import.meta.url), 'utf8');
+    const inboxCss = readFileSync(new URL('../guided/DecisionInbox.css', import.meta.url), 'utf8');
+    expect(css).not.toMatch(/\.settings-centre\s*>\s*\.assistant-root\s*\{[^}]*position:\s*absolute/);
+    expect(css).not.toContain('padding-inline-end: var(--assistant-dock-width');
+    expect(css).toContain('var(--bottom-dock-body-height, 280px)');
+    expect(css).not.toContain(':not(dialog .assistant-root)');
+    expect(css).toContain('var(--assistant-panel-width, 30rem)');
+    expect(css).toContain('.guided-workbench__session-bar');
+    expect(css).toContain('--assistant-surface-top-measured');
+    expect(css).toContain(".assistant-root__surface[data-entering='true']");
+    // The top bar has the button. Over a dialog, such as the glossary, the floating one keeps its default corner.
+    expect(css).toContain(':root:has(.header-bar__assistant) :not(dialog) > .assistant-root > .assistant-root__launcher { display: none; }');
+    for (const rule of css.match(/^#root:has\(.*\.bottom-dock.*$/gm) ?? []) expect(rule).toContain(':not(dialog) > .assistant-root');
+    expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
+    expect(inboxCss).toContain('.decision-inbox__popover');
+    expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");
+    const rootSource = readFileSync(new URL('./AssistantRoot.tsx', import.meta.url), 'utf8');
+    expect(rootSource).toContain("'.decision-inbox__popover'");
+  });
+
+  test('computeGlossaryAssistantBounds fits the floating assistant into the open bottom-right detail space', async () => {
+    const { computeGlossaryAssistantBounds } = await import('./AssistantRoot');
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 460 }, 340)).toEqual({
+      width: 428,
+      top: 376,
+    });
+    // Long term description caps top at 55% of viewport height so the chat stays usable.
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 460 }, 780)).toEqual({
+      width: 428,
+      top: 495,
+    });
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 320 }, null)).toEqual({
+      width: 320,
+      top: 76,
+    });
+  });
+
+  test('computeFloatingSurfaceTop clears top header and session bar obstacles', async () => {
+    const { computeFloatingSurfaceTop } = await import('./AssistantRoot');
+    expect(computeFloatingSurfaceTop([])).toBeNull();
+    expect(computeFloatingSurfaceTop([0, Number.NaN])).toBeNull();
+    // Header (44px) + session bar (bottom 92.2px) -> ceil 93 + 16px inset = 109px.
+    expect(computeFloatingSurfaceTop([44, 92.2])).toBe(109);
+  });
+
+  test('selectRightContentEdge ignores hidden panels and keeps consistent edge with settings open', async () => {
+    const { selectRightContentEdge } = await import('./AssistantRoot');
+    // Hidden setup panel (0x0) is ignored; visible sign-off panel edge (1380) is used.
+    expect(selectRightContentEdge([
+      { right: 0, width: 0, height: 0 },
+      { right: 1380, width: 896, height: 700 },
+    ])).toBe(1380);
+    // When both sign-off panel and Settings dialog are visible, the rightmost edge wins.
+    expect(selectRightContentEdge([
+      { right: 1380, width: 896, height: 700 },
+      { right: 1536, width: 1152, height: 768 },
+    ])).toBe(1536);
+    expect(selectRightContentEdge([{ right: 500, width: 0, height: 200 }])).toBeNull();
   });
 });

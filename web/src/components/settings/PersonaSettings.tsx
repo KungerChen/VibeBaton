@@ -1,385 +1,203 @@
 import './PersonaSettings.css';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { assistantApi, type AssistantApiClient } from '../assistant/api';
 import { PersonaAvatar } from '../assistant/PersonaAvatar';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
   BUILTIN_AVATARS, PERSONALITY_PRESETS,
-  type AssistantAvatar, type AssistantProfile, type AssistantProfileResponse, type BuiltinAvatarId,
-  type PersonalityPresetId,
+  type AssistantAvatar, type AssistantProfile, type PersonalityPresetId, type PersonaTrait, type TraitLevel,
 } from '../assistant/types';
-import { Button } from '../ui/button';
-import { Input, Label, Select, Textarea } from '../ui/input';
+import { Input, Textarea } from '../ui/input';
+import { MarkdownView } from '../ui/MarkdownView';
+import { Segmented } from '../ui/Segmented';
+import { ChoiceCards } from './ChoiceCards';
+import { SETTINGS_COPY } from './copy';
+import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
-/** The persona endpoints the settings form reads and writes. */
-export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile'>;
+export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile' | 'previewProfile'>;
 
 export interface PersonaSettingsProps {
-  /** Defaults to the shared assistant API client. */
   client?: PersonaSettingsClient;
+  /** The model a generated preview would use. */
+  model?: string;
+  /** Runs after a request that may have been billed. */
+  onGenerated?(): void;
   onSaved?(profile: AssistantProfile): void;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
 }
 
-type AvatarKind = 'builtin' | 'emoji' | 'initials';
-type PersonalityKind = 'preset' | 'custom';
+const CONTROL = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+const TRAITS: readonly PersonaTrait[] = ['warmth', 'detail', 'lists', 'emoji'];
+const isPreset = (value: string): value is PersonalityPresetId => (PERSONALITY_PRESETS as readonly string[]).includes(value);
+const graphemes = (value: string) => [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].length;
 
-type RecommendedNameId = keyof typeof ASSISTANT_STRINGS.en.persona.names;
-const RECOMMENDED_NAMES = Object.keys(ASSISTANT_STRINGS.en.persona.names) as RecommendedNameId[];
-
-const CONTROL_CHARACTER = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
-
-interface Draft {
-  name: string;
-  avatarKind: AvatarKind;
-  avatar: BuiltinAvatarId;
-  emoji: string;
-  initials: string;
-  personalityKind: PersonalityKind;
-  preset: PersonalityPresetId;
-  custom: string;
+/** Text typed for the avatar: one emoji, or up to two characters. */
+function textAvatar(value: string): AssistantAvatar {
+  return { kind: /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(value) ? 'emoji' : 'initials', value };
 }
 
-function draftFrom(profile: AssistantProfile): Draft {
-  const preset = (PERSONALITY_PRESETS as readonly string[]).includes(profile.personality)
-    ? profile.personality as PersonalityPresetId
-    : null;
-  const avatar = profile.avatar;
-  return {
-    name: profile.name,
-    avatarKind: typeof avatar === 'string' ? 'builtin' : avatar.kind,
-    avatar: typeof avatar === 'string' ? avatar : 'default',
-    emoji: typeof avatar === 'string' ? '' : avatar.kind === 'emoji' ? avatar.value : '',
-    initials: typeof avatar === 'string' ? '' : avatar.kind === 'initials' ? avatar.value : '',
-    personalityKind: preset ? 'preset' : 'custom',
-    preset: preset ?? PERSONALITY_PRESETS[0],
-    custom: preset ? '' : profile.personality,
-  };
+function avatarFits(avatar: AssistantAvatar): boolean {
+  if (typeof avatar === 'string') return true;
+  return avatar.value.trim() !== '' && (avatar.kind === 'emoji' ? graphemes(avatar.value) === 1 : [...avatar.value].length <= 2 && !CONTROL.test(avatar.value));
 }
 
-function avatarFrom(draft: Draft): AssistantAvatar {
-  if (draft.avatarKind === 'builtin') return draft.avatar;
-  return draft.avatarKind === 'emoji'
-    ? { kind: 'emoji', value: draft.emoji }
-    : { kind: 'initials', value: draft.initials };
-}
+type Reply = { text: string; model: string; persona: string };
 
-function profileFrom(draft: Draft): AssistantProfile {
-  return {
-    name: draft.name.trim(),
-    avatar: avatarFrom(draft),
-    personality: draft.personalityKind === 'preset' ? draft.preset : draft.custom,
-  };
-}
-
-function graphemes(value: string): string[] {
-  return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value),
-    (part) => part.segment);
-}
-
-function validName(value: string): boolean {
-  const trimmed = value.trim();
-  return trimmed.length > 0 && [...trimmed].length <= 24 && !CONTROL_CHARACTER.test(value);
-}
-
-function validEmoji(value: string): boolean {
-  const parts = graphemes(value);
-  if (parts.length !== 1) return false;
-  // A lone mark, joiner or control character is not a glyph the backend accepts as an emoji.
-  if (/^[\s\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}]/u.test(parts[0])) return false;
-  // The backend splits ZWJ sequences on the joiner, so one without a following glyph is refused there.
-  return parts[0].split('\u200d').every((segment) => segment !== '');
-}
-
-function validInitials(value: string): boolean {
-  const length = [...value].length;
-  return value.trim().length > 0 && length <= 2 && !CONTROL_CHARACTER.test(value);
-}
-
-function validPersonality(value: string): boolean {
-  return value.trim().length > 0 && [...value].length <= 300
-    && !CONTROL_CHARACTER.test(value) && !value.includes('```');
-}
-
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-/** Edit the local-only persona: name, avatar and personality, saved as one file. */
-export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsProps) {
+/** Built-in styles show a fixed sample at once. A custom style can only be shown by asking the model, which may be billed. */
+function Preview({ draft, reply, persona, generating, error, action }: {
+  draft: AssistantProfile; reply: Reply | null; persona: string; generating: boolean; error: string; action: ReactNode;
+}) {
   const { locale } = useI18n();
-  const copy = ASSISTANT_STRINGS[locale];
-  const persona = copy.persona;
-  const api = client ?? assistantApi;
+  const copy = SETTINGS_COPY[locale].persona;
+  const custom = !isPreset(draft.personality);
+  const { warmth, detail, lists, emoji } = draft.traits ?? {};
+  const [lead, reason, next] = copy.samples[isPreset(draft.personality) ? draft.personality : 'concise_engineer'];
+  const parts = [reason, detail === 'more' ? copy.extra : '', next].filter((part) => part && !(detail === 'less' && part === reason));
+  const note = custom ? reply && (reply.persona === persona ? copy.previewReal.replace('{model}', reply.model) : copy.previewStale) : copy.previewNote;
+  return <figure className="settings-preview persona-preview" data-persona-preview>
+    <div className="persona-preview__head"><figcaption>{copy.preview}</figcaption>{action}</div>
+    <p className="persona-preview__question">{copy.question}</p>
+    <div className="persona-preview__reply" data-stale={custom && reply !== null && reply.persona !== persona || undefined}>
+      <PersonaAvatar avatar={avatarFits(draft.avatar) ? draft.avatar : 'default'} name={draft.name} size={32} />
+      <div aria-live="polite">
+        <strong>{draft.name.trim()}</strong>
+        {generating ? <p>{copy.generating}</p> : custom ? reply ? <MarkdownView markdown={reply.text} locale={locale} /> : <p className="persona-preview__empty">{copy.previewEmpty}</p> : <>
+          <p>{warmth === 'more' && copy.warmLead}{emoji === 'more' && copy.emojiSample}{lead}</p>
+          {lists === 'more' ? <ul>{parts.map((part) => <li key={part}>{part}</li>)}</ul>
+            : <p>{parts.join(locale === 'zh' ? '' : ' ')}</p>}
+        </>}
+      </div>
+    </div>
+    {error && <p role="alert" className="settings-field-error">{error}</p>}
+    {note && !generating && <small>{note}</small>}
+  </figure>;
+}
+
+/** Who the assistant is and how it writes. What it should know about the user is on the Personalization page. */
+export function PersonaSettings({ client = assistantApi, model, onGenerated, onSaved, onToast }: PersonaSettingsProps) {
+  const { locale } = useI18n();
+  const strings = ASSISTANT_STRINGS[locale];
+  const copy = SETTINGS_COPY[locale].persona;
   const id = useId();
-  const titleId = `${id}-title`;
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [stored, setStored] = useState<AssistantProfile | null>(null);
+  const [draft, setDraft] = useState<AssistantProfile | null>(null);
   const [readOnly, setReadOnly] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState('');
-  // Choosing "Custom name" keeps the picker there while the user types, even before the text differs.
-  const [customName, setCustomName] = useState(false);
-  const nameInput = useRef<HTMLInputElement>(null);
-
+  const [reply, setReply] = useState<Reply | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   useEffect(() => {
-    let current = true;
-    setDraft(null);
-    setCustomName(false);
-    setReadOnly(false);
-    setSaved(false);
-    setError('');
-    void api.fetchProfile(locale).then(
-      (result: AssistantProfileResponse) => {
-        if (!current) return;
-        setDraft(draftFrom(result.profile));
-        setReadOnly(!result.path_available);
-      },
-      (cause: unknown) => {
-        if (current) setError(messageOf(cause));
-      },
-    );
-    return () => { current = false; };
-  }, [api, locale]);
-
-  function update(patch: Partial<Draft>) {
-    setSaved(false);
-    setError('');
-    setDraft((current) => current ? { ...current, ...patch } : current);
-  }
-
-  function choosePersonality(value: string) {
-    if (value === 'custom') update({ personalityKind: 'custom' });
-    else update({ personalityKind: 'preset', preset: value as PersonalityPresetId });
-  }
-
-  function problemIn(current: Draft): string {
-    if (!validName(current.name)) return persona.invalidName;
-    if (current.avatarKind === 'emoji' && !validEmoji(current.emoji)) return persona.invalidEmoji;
-    if (current.avatarKind === 'initials' && !validInitials(current.initials)) return persona.invalidInitials;
-    if (current.personalityKind === 'custom' && !validPersonality(current.custom)) {
-      return persona.invalidPersonality;
-    }
-    return '';
-  }
-
-  async function save() {
-    if (!draft || readOnly || busy) return;
-    const problem = problemIn(draft);
-    if (problem) {
-      setSaved(false);
-      setError(problem);
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const result = await api.putProfile(profileFrom(draft));
-      setDraft(draftFrom(result.profile));
+    let active = true;
+    setFailed(false);
+    client.fetchProfile(locale).then((result) => {
+      if (!active) return;
+      setStored(result.profile);
+      setDraft(result.profile);
       setReadOnly(!result.path_available);
-      setSaved(true);
-      onSaved?.(result.profile);
-      onToast?.(persona.saved, 'ok');
-    } catch (cause) {
-      // A 409 means the profile file cannot exist here; the block stays read-only.
-      if (cause instanceof ApiError && cause.code === 'PROFILE_PATH_UNAVAILABLE') {
-        setReadOnly(true);
-        setSaved(false);
-        setError('');
-      } else {
-        setSaved(false);
-        setError(messageOf(cause));
-        onToast?.(messageOf(cause), 'err');
-      }
+    }, () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [client, locale, attempt]);
+  useEffect(() => { notifyLandingData(); }, [draft, failed]);
+
+  const name = draft?.name.trim() ?? '';
+  const custom = draft !== null && !isPreset(draft.personality);
+  const problems = draft ? {
+    name: !name || [...name].length > 24 || CONTROL.test(draft.name),
+    avatar: !avatarFits(draft.avatar),
+    personality: custom && (!draft.personality.trim() || [...draft.personality].length > 300 || CONTROL.test(draft.personality) || draft.personality.includes('```')),
+  } : { name: false, avatar: false, personality: false };
+  const own = (profile: AssistantProfile) => JSON.stringify([profile.name.trim(), profile.avatar, profile.personality,
+    TRAITS.map((trait) => profile.traits?.[trait] ?? 'default')]);
+
+  useSettingsForm({
+    dirty: !readOnly && draft !== null && stored !== null && own(draft) !== own(stored),
+    blocked: Object.values(problems).some(Boolean),
+    save: async () => {
+      if (!draft || busy) return false;
+      setBusy(true);
+      try {
+        const { profile } = await client.putProfile({ name, avatar: draft.avatar, personality: draft.personality, traits: draft.traits ?? {} });
+        setStored(profile);
+        setDraft(profile);
+        onSaved?.(profile);
+        onToast?.(strings.persona.saved, 'ok');
+        return true;
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'PROFILE_PATH_UNAVAILABLE') setReadOnly(true);
+        else onToast?.(error instanceof Error ? error.message : String(error), 'err');
+        return false;
+      } finally { setBusy(false); }
+    },
+    discard: () => setDraft(stored),
+  });
+
+  if (!draft) return <SettingsGroup id="settings-persona" title={copy.title} scope="device" note={copy.hint} loading={!failed}>
+    <SettingsLoadState failed={failed} onRetry={() => setAttempt((count) => count + 1)} />
+  </SettingsGroup>;
+  const update = (patch: Partial<AssistantProfile>) => setDraft((current) => current && { ...current, ...patch });
+  const locked = readOnly || busy;
+  const text = typeof draft.avatar === 'string' ? null : draft.avatar.value;
+  async function generate() {
+    if (!draft) return;
+    const persona = own(draft);
+    setGenerating(true);
+    setPreviewError('');
+    try {
+      const result = await client.previewProfile({ ...draft, name }, locale);
+      setReply({ text: result.text, model: result.model, persona });
+    } catch (error) {
+      setPreviewError(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      setGenerating(false);
+      onGenerated?.();
     }
   }
-
-  const previewName = draft?.name.trim() || persona.names.default;
-  const previewAvatar: AssistantAvatar = draft ? avatarFrom(draft) : 'default';
-  // The custom tile previews whichever custom value the user has typed.
-  const customAvatar: AssistantAvatar | null = draft?.emoji
-    ? { kind: 'emoji', value: draft.emoji }
-    : draft?.initials ? { kind: 'initials', value: draft.initials } : null;
-  const recommended = draft && !customName
-    ? RECOMMENDED_NAMES.find((name) => persona.names[name] === draft.name) ?? ''
-    : '';
-
-  return <section id="settings-persona" className="persona-settings" data-persona-settings="true" aria-labelledby={titleId}>
-    <h4 id={titleId}>
-      <span>{persona.title}</span>
-      <span className="settings-scope-badge" data-scope="local">{copy.settings.localOnly}</span>
-    </h4>
-    {readOnly && <p className="persona-settings__hint" data-persona-readonly="true">
-      {copy.errors.PROFILE_PATH_UNAVAILABLE}
-    </p>}
-    {error && <p className="persona-settings__error" role="alert" data-persona-error="true">{error}</p>}
-
-    {draft && <>
-      <div className="persona-settings__preview">
-        <PersonaAvatar avatar={previewAvatar} name={previewName} size={48} />
-        <span className="persona-settings__preview-name" data-persona-preview-name="true">{previewName}</span>
-      </div>
-
-      <div className="persona-settings__grid">
-        <div className="persona-settings__field">
-          <Label htmlFor={`${id}-recommended-name`}>{persona.recommendedName}</Label>
-          <Select
-            id={`${id}-recommended-name`}
-            data-persona-recommended-name="true"
-            value={recommended}
-            disabled={readOnly || busy}
-            onChange={(event) => {
-              const chosen = RECOMMENDED_NAMES.find((name) => name === event.currentTarget.value);
-              if (chosen) {
-                setCustomName(false);
-                update({ name: persona.names[chosen] });
-                return;
-              }
-              // Custom: clear the recommended name and put the cursor in the name field.
-              setCustomName(true);
-              update({ name: '' });
-              nameInput.current?.focus();
-            }}
-          >
-            <option value="">{persona.customName}</option>
-            {RECOMMENDED_NAMES.map((name) => <option key={name} value={name}>{persona.names[name]}</option>)}
-          </Select>
+  const problem = (message: string) => <span role="alert" className="settings-field-error">{message}</span>;
+  return <SettingsGroup id="settings-persona" title={copy.title} scope="device" note={copy.hint}>
+    {readOnly && <p className="settings-placeholder">{strings.errors.PROFILE_PATH_UNAVAILABLE}</p>}
+    <div className="settings-item persona-identity" data-persona-settings="true">
+      <PersonaAvatar avatar={avatarFits(draft.avatar) ? draft.avatar : 'default'} name={name || strings.persona.names.default} size={64} />
+      <div className="persona-identity__fields">
+        <label className="settings-item__label" htmlFor={`${id}-name`}>{strings.persona.name}</label>
+        <Input id={`${id}-name`} data-persona-name="true" value={draft.name} disabled={locked} spellCheck={false} aria-invalid={problems.name || undefined}
+          onChange={(event) => update({ name: event.currentTarget.value })} />
+        {problems.name && problem(strings.persona.invalidName)}
+        <div className="persona-identity__avatars" role="radiogroup" aria-label={strings.persona.avatar}>
+          {BUILTIN_AVATARS.map((avatar) => <button key={avatar} type="button" role="radio" className="persona-identity__avatar"
+            aria-checked={draft.avatar === avatar} aria-label={strings.persona.avatars[avatar]} title={strings.persona.avatars[avatar]}
+            data-persona-builtin-avatar={avatar} disabled={locked} onClick={() => update({ avatar })}>
+            <PersonaAvatar avatar={avatar} name="" size={32} />
+          </button>)}
+          <Input className="persona-identity__text" data-persona-text-avatar="true" aria-label={copy.customAvatar} title={copy.customAvatarHint}
+            placeholder={copy.customAvatar} value={text ?? ''} disabled={locked} aria-invalid={problems.avatar || undefined}
+            onChange={(event) => update({ avatar: event.currentTarget.value ? textAvatar(event.currentTarget.value) : 'default' })} />
         </div>
-        <div className="persona-settings__field">
-          <Label htmlFor={`${id}-name`}>{persona.name}</Label>
-          <Input
-            ref={nameInput}
-            id={`${id}-name`}
-            data-persona-name="true"
-            value={draft.name}
-            readOnly={readOnly || busy}
-            spellCheck={false}
-            aria-invalid={error === persona.invalidName || undefined}
-            onChange={(event) => update({ name: event.currentTarget.value })}
-          />
-        </div>
+        {problems.avatar && problem(copy.customAvatarHint)}
       </div>
-
-      <fieldset className="persona-settings__group" disabled={readOnly || busy}>
-        <legend>{persona.avatar}</legend>
-        <div className="persona-settings__avatars" role="radiogroup" aria-label={persona.avatar}>
-          {BUILTIN_AVATARS.map((avatar) => <label
-            className="persona-settings__avatar"
-            key={avatar}
-            data-selected={draft.avatarKind === 'builtin' && draft.avatar === avatar ? 'true' : 'false'}
-          >
-            <input
-              type="radio"
-              name={`${id}-avatar`}
-              value={avatar}
-              data-persona-builtin-avatar={avatar}
-              checked={draft.avatarKind === 'builtin' && draft.avatar === avatar}
-              onChange={() => update({ avatarKind: 'builtin', avatar })}
-            />
-            <PersonaAvatar avatar={avatar} name={persona.avatars[avatar]} size={32} />
-            <span>{persona.avatars[avatar]}</span>
-          </label>)}
-          <label className="persona-settings__avatar" data-selected={draft.avatarKind !== 'builtin' ? 'true' : 'false'}>
-            <input
-              type="radio"
-              name={`${id}-avatar`}
-              value="custom"
-              data-persona-custom-avatar="true"
-              checked={draft.avatarKind !== 'builtin'}
-              // Reopen the custom kind the user filled in last; emoji when neither has a value.
-              onChange={() => update({ avatarKind: draft.initials && !draft.emoji ? 'initials' : 'emoji' })}
-            />
-            {customAvatar
-              ? <PersonaAvatar avatar={customAvatar} name={persona.customAvatar} size={32} />
-              : <span className="persona-settings__avatar-add" aria-hidden="true">+</span>}
-            <span>{persona.customAvatar}</span>
-          </label>
-        </div>
-        {draft.avatarKind !== 'builtin' && <div className="persona-settings__choices">
-          {(['emoji', 'initials'] as const).map((kind) => <label className="persona-settings__choice"
-            key={kind}>
-            <input
-              type="radio"
-              name={`${id}-avatar-kind`}
-              value={kind}
-              data-persona-avatar-kind={kind}
-              checked={draft.avatarKind === kind}
-              onChange={() => update({ avatarKind: kind })}
-            />
-            <span>{persona.avatarKinds[kind]}</span>
-          </label>)}
-        </div>}
-        {draft.avatarKind === 'emoji' && <div className="persona-settings__field">
-          {/* The Emoji / Initials choice above already names this field. */}
-          <Label className="sr-only" htmlFor={`${id}-emoji`}>{persona.avatarKinds.emoji}</Label>
-          <Input
-            id={`${id}-emoji`}
-            data-persona-emoji="true"
-            aria-invalid={error === persona.invalidEmoji || undefined}
-            value={draft.emoji}
-            readOnly={readOnly || busy}
-            spellCheck={false}
-            onChange={(event) => update({ emoji: event.currentTarget.value })}
-          />
-        </div>}
-        {draft.avatarKind === 'initials' && <div className="persona-settings__field">
-          {/* The Emoji / Initials choice above already names this field. */}
-          <Label className="sr-only" htmlFor={`${id}-initials`}>{persona.avatarKinds.initials}</Label>
-          <Input
-            id={`${id}-initials`}
-            data-persona-initials="true"
-            aria-invalid={error === persona.invalidInitials || undefined}
-            value={draft.initials}
-            readOnly={readOnly || busy}
-            spellCheck={false}
-            onChange={(event) => update({ initials: event.currentTarget.value })}
-          />
-        </div>}
-      </fieldset>
-
-      <div className="persona-settings__grid">
-        <div className="persona-settings__field">
-          <Label htmlFor={`${id}-personality`}>{persona.personality}</Label>
-          <Select
-            id={`${id}-personality`}
-            data-persona-personality="true"
-            value={draft.personalityKind === 'custom' ? 'custom' : draft.preset}
-            disabled={readOnly || busy}
-            onChange={(event) => choosePersonality(event.currentTarget.value)}
-          >
-            {PERSONALITY_PRESETS.map((preset) => <option key={preset} value={preset}>
-              {persona.presets[preset]}
-            </option>)}
-            <option value="custom">{persona.customPersonality}</option>
-          </Select>
-        </div>
-        {draft.personalityKind === 'custom' && <div className="persona-settings__field">
-          <Label htmlFor={`${id}-custom-personality`}>{persona.customPersonality}</Label>
-          <Textarea
-            id={`${id}-custom-personality`}
-            rows={3}
-            data-persona-custom-personality="true"
-            value={draft.custom}
-            readOnly={readOnly || busy}
-            spellCheck={false}
-            aria-invalid={error === persona.invalidPersonality || undefined}
-            onChange={(event) => update({ custom: event.currentTarget.value })}
-          />
-        </div>}
-      </div>
-
-      <div className="persona-settings__actions">
-        <Button data-persona-save="true" disabled={readOnly || busy} onClick={() => void save()}>
-          {copy.settings.save}
-        </Button>
-      </div>
-      {saved && <p className="persona-settings__saved" role="status" data-persona-saved="true">
-        {persona.saved}
-      </p>}
-    </>}
-  </section>;
+    </div>
+    <div className="settings-item settings-choice" data-stacked>
+      <span className="settings-item__label">{copy.style}</span>
+      <ChoiceCards label={copy.style} value={isPreset(draft.personality) ? draft.personality : 'custom'} disabled={locked}
+        onChange={(value) => update({ personality: value === 'custom' ? '' : value })}
+        options={([...PERSONALITY_PRESETS, 'custom'] as const).map((value) => ({ value, label: copy.styles[value][0], detail: copy.styles[value][1] }))} />
+      {custom && <><Textarea rows={3} data-persona-custom-personality="true" aria-label={strings.persona.customPersonality} value={draft.personality}
+        disabled={locked} aria-invalid={problems.personality || undefined} onChange={(event) => update({ personality: event.currentTarget.value })} />
+        {problems.personality && problem(strings.persona.invalidPersonality)}</>}
+      <Preview draft={draft} reply={reply} persona={own(draft)} generating={generating} error={custom ? previewError : ''}
+        action={custom && <ConfirmButton data-persona-generate="true" disabled={generating || Object.values(problems).some(Boolean)}
+          label={reply ? copy.generateAgain : copy.generate} consequence={copy.generateConfirm.replace('{model}', model ?? copy.noModel)}
+          confirmVariant="outline" confirmLabel={copy.generateGo} cancelLabel={copy.cancel} onConfirm={() => void generate()} />} />
+    </div>
+    {TRAITS.map((trait) => <SettingsRow key={trait} label={copy.traits[trait]}>
+      <Segmented<TraitLevel> aria-label={copy.traits[trait]} value={draft.traits?.[trait] ?? 'default'}
+        options={(['less', 'default', 'more'] as const).map((value) => ({ value, label: copy.levels[value], disabled: locked }))}
+        onChange={(level) => update({ traits: { ...draft.traits, [trait]: level } })} />
+    </SettingsRow>)}
+  </SettingsGroup>;
 }

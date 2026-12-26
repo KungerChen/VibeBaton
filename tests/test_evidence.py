@@ -65,6 +65,30 @@ class GateReceiptTests(unittest.TestCase):
                          [(2, "python hello.py", 0, True), (3, "false", 1, False)])
         self.assertEqual(evidence.gate_receipts([event(1, "milestone_passed")]), [])
 
+    def test_exit_zero_does_not_overrule_an_explicit_failure_or_an_empty_test_run(self) -> None:
+        command = "python -m unittest discover -s tests"
+        legacy = {"scope": "final", "target_id": "R", "command": command, "exit_code": 0}
+        empty = evidence.receipt_payload("final", "R", {
+            "command": command, "exit_code": 0, "passed": True, "duration_sec": 0.1,
+            "stdout": "Ran 0 tests in 0.01s\n" + "x" * 5000, "stderr": "",
+        })
+        self.assertTrue(empty["zero_tests"])
+        self.assertNotIn("Ran 0", empty["output_tail"])
+        for name, fields, passed in (
+            ("explicit failure", {"passed": False}, False),
+            ("empty run outside visible tail", empty, False),
+            ("legacy empty output", {"output_tail": "\x1b[32mNo tests found\x1b[0m"}, False),
+            ("legacy success", {"output_tail": "Ran 1 test"}, True),
+            ("suite missing verdict", {"gate_suite_id": "S1"}, False),
+            ("regression missing proof", {"regression_required": True}, False),
+        ):
+            with self.subTest(name=name):
+                table = evidence.derive_evidence(RFC, [event(1, "gate_receipt", {**legacy, **fields})])
+                row = table["criteria"][0]
+                self.assertEqual(row["receipts"][0]["passed"], passed)
+                self.assertEqual(row["result"], "passed" if passed else "failed")
+                self.assertEqual(table["summary"]["passed"], int(passed))
+
 
 class AcceptanceCriteriaTests(unittest.TestCase):
     def test_numbered_items_of_the_acceptance_section_with_their_continuation_lines(self) -> None:
@@ -79,6 +103,15 @@ class AcceptanceCriteriaTests(unittest.TestCase):
 class EvidenceTableTests(unittest.TestCase):
     def rows(self, events: list[dict]) -> dict:
         return evidence.derive_evidence(RFC, events)
+
+    def test_script_name_suffix_is_not_a_receipt_for_the_parent_script(self) -> None:
+        for citation, result in (("npm run test:e2e.", None), ("`npm run test:e2e`.", None),
+                                 ("npm run test.", "passed"), ("npm run test: must pass.", "passed")):
+            with self.subTest(citation=citation):
+                table = evidence.derive_evidence(
+                    "## Verification & Acceptance Criteria\n1. Run " + citation, [receipt(1, "npm run test", 0)],
+                )
+                self.assertEqual(table["criteria"][0]["result"], result)
 
     def test_three_states_and_only_receipts_count(self) -> None:
         table = self.rows([
@@ -95,7 +128,7 @@ class EvidenceTableTests(unittest.TestCase):
         # The command of the fenced block is cited by no criterion: it stays a run-level receipt.
         self.assertEqual([r["command"] for r in table["run_level_receipts"]], ["python hello.py"])
         self.assertEqual(table["summary"], {"criteria": 5, "passed": 1, "failed": 0, "files_only": 1, "not_linked": 3,
-                                            "receipts": 2, "bound_not_run": 0, "proposals": 0})
+                                            "receipts": 2, "bound_not_run": 0, "proposals": 0, "environment_error": 0})
         self.assertTrue(table["rfc_available"])
 
     def test_a_failed_receipt_is_failed_and_the_latest_receipt_of_a_command_decides(self) -> None:

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { LOCATION_TERM_IDS, STUDIO_LOCATIONS, type LocationParam, type StudioLocation } from './locations.gen';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LOCATION_TERM_IDS, MOVED_ADDRESSES, STUDIO_LOCATIONS, type LocationParam, type StudioLocation } from './locations.gen';
 
-export const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
+/** In the order the settings navigation lists them. */
+export const SETTINGS_SECTIONS = ['preferences', 'appearance', 'providers', 'assistant', 'personalization', 'workflow', 'notifications', 'remote', 'data'] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type RouteMeta = {
@@ -15,6 +16,9 @@ export type RunRoute = {
   runId: string;
   stage: 'build' | 'signoff';
   workspacePath?: string;
+  workspaceKey?: string;
+  decisionId?: string;
+  policyVersion?: number | string;
 } & RouteMeta;
 
 export type Route =
@@ -159,7 +163,8 @@ function parseSubs(
 }
 
 export function parseHash(hash: string, registry: readonly StudioLocation[] = STUDIO_LOCATIONS): Route {
-  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const address = hash.startsWith('#') ? hash.slice(1) : hash;
+  const raw = Object.hasOwn(MOVED_ADDRESSES, address) ? MOVED_ADDRESSES[address] : address;
   if (!raw) return { view: 'none' };
 
   const queryStart = raw.indexOf('?');
@@ -183,41 +188,34 @@ export function parseHash(hash: string, registry: readonly StudioLocation[] = ST
   if (!base) return { view: 'none' };
   if ('recipeHash' in page.params) return base;
 
-  const queryEntries = [...new URLSearchParams(rawQuery)];
-  const seen = new Set<string>();
-  let duplicate = false;
-  for (const [name] of queryEntries) {
-    if (seen.has(name)) duplicate = true;
-    seen.add(name);
+  const search = new URLSearchParams(rawQuery);
+  const query: Record<string, string> = Object.assign(Object.create(null), Object.fromEntries(search));
+  const duplicate = Object.keys(query).length !== search.size;
+  if (base.view === 'run') {
+    const { workspace, ws, decision, pv } = query;
+    if (search.getAll('workspace').length + search.getAll('ws').length > 1
+      || workspace === '' || (ws !== undefined && !safeKey(ws))) return { view: 'none' };
+    if (workspace) base.workspacePath = workspace;
+    if (ws) base.workspaceKey = ws;
+    for (const key of ['workspace', 'ws', 'decision', 'pv']) delete query[key];
+    if ((decision !== undefined && !decision.trim()) || (pv !== undefined && !pv.trim())
+      || (decision && (duplicate || Object.keys(query).length))) return { ...base, invalidParams: true };
+    if (decision) base.decisionId = decision;
+    if (pv) {
+      const version = Number(pv);
+      base.policyVersion = Number.isSafeInteger(version) && version >= 0 && String(version) === pv ? version : pv;
+    }
   }
-  const workspaceValues = queryEntries.filter(([name]) => name === 'workspace').map(([, value]) => value);
-  if (base.view === 'run' && workspaceValues.length > 1) return { view: 'none' };
-  const workspace = workspaceValues.length === 1 ? workspaceValues[0] : undefined;
-  if (base.view === 'run' && workspace === '') return { view: 'none' };
-
-  const invalidRoute = (): Route => (base.view === 'run' && workspace !== undefined
-    ? { ...base, workspacePath: workspace, invalidParams: true }
-    : { ...base, invalidParams: true });
-
-  if (duplicate) return invalidRoute();
-  if (base.view !== 'run' && workspaceValues.length > 0) return invalidRoute();
-
-  const query = Object.create(null) as Record<string, string>;
-  for (const [name, value] of queryEntries) {
-    if (name !== 'workspace') query[name] = value;
-  }
-  const subs = Object.keys(query).length > 0 ? parseSubs(page.entry, query, registry) : [];
-  if (subs === null) return invalidRoute();
-
-  if (subs.length === 0) {
-    return base.view === 'run' && workspace !== undefined ? { ...base, workspacePath: workspace } : base;
-  }
+  const subs = duplicate ? null : parseSubs(page.entry, query, registry);
+  if (!subs) return { ...base, invalidParams: true };
+  if (!subs.length) return base;
   const params: Record<string, string> = {};
   for (const sub of subs) Object.assign(params, sub.params);
-  const location = subs[subs.length - 1].entry.id;
-  return base.view === 'run' && workspace !== undefined
-    ? { ...base, workspacePath: workspace, location, params }
-    : { ...base, location, params };
+  return { ...base, location: subs[subs.length - 1].entry.id, params };
+}
+
+function safeKey(key: string): boolean {
+  return /^[a-zA-Z0-9_-]+$/.test(key);
 }
 
 function pageLocationId(route: Route): string | null {
@@ -245,7 +243,11 @@ export function locationOf(route: Route): string[] {
 
 function queryString(route: Destination): string {
   const pairs: [string, string][] = [];
-  if (route.view === 'run' && route.workspacePath) pairs.push(['workspace', route.workspacePath]);
+  if (route.view === 'run') {
+    if (route.workspaceKey && safeKey(route.workspaceKey)) pairs.push(['ws', route.workspaceKey]);
+    if (!route.invalidParams && route.decisionId) pairs.push(['decision', route.decisionId]);
+    if (!route.invalidParams && route.policyVersion !== undefined) pairs.push(['pv', String(route.policyVersion)]);
+  }
 
   if (!route.invalidParams) {
     const params: Record<string, string> = route.params ?? {};
@@ -272,11 +274,14 @@ function queryString(route: Destination): string {
       }
     }
     for (const [name, value] of Object.entries(params)) {
-      if (name !== 'workspace' && !seen.has(name)) pairs.push([name, value]);
+      if (!['workspace', 'ws', 'decision', 'pv'].includes(name) && !seen.has(name)) pairs.push([name, value]);
     }
   }
 
-  return pairs.length > 0 ? `?${new URLSearchParams(pairs).toString()}` : '';
+  const encoded = new URLSearchParams(pairs).toString();
+  if (!encoded) return '';
+  return '?' + (route.view === 'run' && (route.decisionId || route.policyVersion !== undefined)
+    ? encoded.replace(/\+/g, '%20') : encoded);
 }
 
 function pagePath(locationId: string, fallback: string): string {
@@ -310,17 +315,36 @@ function currentRoute(): Route {
   return parseHash(typeof window === 'undefined' ? '' : window.location?.hash ?? '');
 }
 
+/** Asked before the address changes. Returning true holds the change; `proceed` carries it out later. */
+export type LeaveGuard = (next: Route, proceed: () => void) => boolean;
+let leaveGuard: LeaveGuard | null = null;
+
+export function setLeaveGuard(guard: LeaveGuard | null): void {
+  leaveGuard = guard;
+}
+
 export function useHashRoute() {
   const [route, setRoute] = useState(currentRoute);
+  const remember = useRef(() => {});
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let shown = { hash: window.location?.hash, state: window.history?.state as unknown };
     const sync = () => {
       const next = currentRoute();
-      if (next.view === 'settings' && window.location.hash !== formatRoute(next)) {
+      const asked = window.location.hash;
+      // Back, Forward and typed addresses have already changed the URL: put it back while the user decides.
+      if (leaveGuard?.(next, () => { window.location.hash = asked; })) {
+        window.history.pushState(shown.state, '', shown.hash);
+        return;
+      }
+      if (next.view !== 'none' && (next.view === 'settings' || Object.hasOwn(MOVED_ADDRESSES, asked.slice(1)))
+        && asked !== formatRoute(next)) {
         window.history.replaceState(window.history.state, '', formatRoute(next));
       }
+      shown = { hash: window.location.hash, state: window.history?.state };
       setRoute(next);
     };
+    remember.current = () => { shown = { hash: window.location?.hash, state: window.history?.state }; };
     sync();
     window.addEventListener?.('hashchange', sync);
     window.addEventListener?.('popstate', sync);
@@ -330,12 +354,14 @@ export function useHashRoute() {
     };
   }, []);
 
-  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown }) => {
+  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown }): void => {
+    if (leaveGuard?.(next, () => navigate(next, opts))) return;
     const nextHash = formatRoute(next);
     if (typeof window !== 'undefined') {
       if (opts?.replace && window.history?.replaceState) window.history.replaceState(opts.state ?? null, '', nextHash);
       else if (opts?.state && window.history?.pushState) window.history.pushState(opts.state, '', nextHash);
       else if (window.location) window.location.hash = nextHash;
+      remember.current();
     }
     setRoute(parseHash(nextHash));
   }, []);

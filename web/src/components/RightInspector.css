@@ -76,23 +76,3 @@
 .right-inspector__report-body {
   min-width: 0;
 }
-
-.right-inspector__sources {
-  min-inline-size: 0;
-  margin: 0;
-  padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--muted) 45%, transparent);
-}
-
-.right-inspector__sources input[type='radio'] {
-  accent-color: var(--primary);
-}
-
-.right-inspector__error {
-  margin: 0;
-  color: var(--status-failed);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-}

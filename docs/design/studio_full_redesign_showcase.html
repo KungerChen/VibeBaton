@@ -1,0 +1,2305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibeBaton Studio 全站 UI 真实复刻与改版对比</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    *:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+    /* Real Studio dot-grid canvas texture using host semantic token */
+    .canvas-dots {
+      background-color: var(--content, var(--background));
+      background-image: radial-gradient(color-mix(in srgb, var(--muted-foreground) 32%, transparent) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+
+    /* Unified motion & interactive states */
+    .ui-btn, .ghost-ico, .pill-chip {
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+                  border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+                  color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+                  opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .ui-btn:active, .ghost-ico:active, .pill-chip:active { transform: scale(0.96); }
+    .ghost-ico[aria-pressed="true"],
+    [data-p3-tab-pick][aria-pressed="true"] { background: var(--secondary); color: var(--foreground); }
+    [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+    .is-locked { opacity: 0.6; }
+    .insp-panel { width: clamp(260px, 32%, 380px); }
+
+    /* Unified floating popovers & drawers */
+    .pop-card {
+      position: absolute;
+      z-index: 30;
+      margin-block: 0 !important;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      box-shadow: 0 12px 32px -10px color-mix(in srgb, var(--foreground) 18%, transparent);
+      transform-origin: top right;
+      transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+                  visibility 0s linear 0s;
+    }
+    .pop-card[data-dir="up"] { transform-origin: bottom center; }
+    .pop-card[data-dir="side"] { transform-origin: right center; }
+    .pop-card[data-open="false"] {
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-4px) scale(0.98);
+      pointer-events: none;
+      transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+                  visibility 0s linear 120ms;
+    }
+    .pop-card[data-dir="up"][data-open="false"] { transform: translateY(4px) scale(0.98); }
+    .pop-card[data-dir="side"][data-open="false"] { transform: translateX(10px); }
+
+    .scrim {
+      position: absolute; inset: 0; z-index: 25;
+      background: var(--backdrop, color-mix(in srgb, var(--background) 68%, transparent));
+      backdrop-filter: blur(2px);
+      transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .scrim[data-open="false"] { opacity: 0; pointer-events: none; }
+
+    /* Collapsible strips */
+    .collapse-grid {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .collapse-grid[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+    .collapse-inner { overflow: hidden; min-height: 0; }
+
+    /* Hover-reveal inline row actions */
+    .row-actions { opacity: 0; transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .hover-row:hover .row-actions,
+    .hover-row:focus-within .row-actions { opacity: 1; }
+    @media (hover: none), (pointer: coarse) { .row-actions { opacity: 1; } }
+
+    /* Breathing dots, edge flow & page enter */
+    @keyframes pulse-soft { 0%, 100% { opacity: 0.4; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.08); } }
+    @keyframes dash-flow { to { stroke-dashoffset: -24; } }
+    @keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+    .dot-breathe { animation: pulse-soft 2s ease-in-out infinite; }
+    .edge-flow { stroke-dasharray: 5 4; animation: dash-flow 1.2s linear infinite; }
+    .page-panel:not([hidden]) { animation: page-in 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+    .thin-scroll { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+    .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+
+    [data-reduce-motion="true"] *,
+    [data-reduce-motion="true"] *::before,
+    [data-reduce-motion="true"] *::after { transition-duration: 60ms !important; animation: none !important; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 60ms !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-5 min-h-screen text-xs">
+  <div id="studio-root" data-reduce-motion="false" class="max-w-[1360px] mx-auto space-y-4 min-w-0">
+
+    <!-- Global Control Bar -->
+    <header class="space-y-3 pb-3 border-b border-[var(--card-border)]">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <h1 class="text-base font-semibold text-[var(--foreground)] m-0">
+            VibeBaton Studio 全站真实复刻 vs 改版效果对比
+          </h1>
+          <p class="m-0 text-xs text-[var(--muted-foreground)]">
+            左侧/上方 1:1 复刻当前 Studio 真实界面与文案 · 右侧/下方展示对齐「助手」定稿语言的重构方案（支持单屏瞬切对照与窄窗验证）
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-0.5" role="group" aria-label="对比方式">
+            <button type="button" data-view-btn="stack" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">上下全宽对照</button>
+            <button type="button" data-view-btn="flip" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">单屏瞬切对照</button>
+            <button type="button" data-view-btn="side" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">左右并排</button>
+            <button type="button" data-view-btn="after" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">仅看改造后</button>
+          </div>
+
+          <!-- Instant flip toggle shown when viewMode === 'flip' -->
+          <div id="flip-bar" hidden class="inline-flex rounded-lg border border-[var(--primary)] bg-[var(--card)] p-0.5" role="group" aria-label="切换版本">
+            <button type="button" data-flip-btn="before" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">当前 Studio（改前）</button>
+            <button type="button" data-flip-btn="after" class="ui-btn h-7 px-2.5 rounded-md font-medium cursor-pointer">新版设计（改后）</button>
+          </div>
+
+          <button id="motion-toggle-btn" type="button" aria-pressed="false"
+            class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] font-medium cursor-pointer inline-flex items-center gap-1.5">
+            <span id="motion-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--primary)]"></span>
+            <span id="motion-label">动效正常</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 6-Page Tabs -->
+      <nav class="flex flex-wrap items-center gap-1.5" aria-label="Studio 页面切换">
+        <button type="button" data-page-tab="1" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">1 · 全局外壳与导航</button>
+        <button type="button" data-page-tab="2" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">2 · 蓝图立项（第 1 步）</button>
+        <button type="button" data-page-tab="3" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">3 · 运行监控（第 2 步·施工）</button>
+        <button type="button" data-page-tab="4" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">4 · 终审签收（第 3 步·验收）</button>
+        <button type="button" data-page-tab="5" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">5 · 工作流实验室</button>
+        <button type="button" data-page-tab="6" class="ui-btn h-7 px-3 rounded-lg border font-medium cursor-pointer">6 · 设置中心（6 分区）</button>
+      </nav>
+
+      <div id="page-brief" class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div id="page-brief-text" class="text-[var(--foreground)]"></div>
+        <span id="page-brief-badge" class="text-[var(--muted-foreground)] tabular-nums shrink-0"></span>
+      </div>
+    </header>
+
+    <!-- ==================== PAGE 1: APP SHELL & HEADERBAR ==================== -->
+    <section data-page-panel="1" class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">壳场景：</span>
+        <button type="button" data-p1-scene="workbench" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">工作台</button>
+        <button type="button" data-p1-scene="lab" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">工作流实验室</button>
+        <button type="button" data-p1-scene="playback" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">案例回放</button>
+        <button type="button" data-p1-scene="narrow" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">窄容器（助手停靠旁）</button>
+        <span class="text-[var(--border)]">|</span>
+        <span class="text-[var(--muted-foreground)]">浮层（双侧联动）：</span>
+        <button type="button" data-p1-float="none" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">收起</button>
+        <button type="button" data-p1-float="inbox" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">决策收件箱</button>
+        <button type="button" data-p1-float="palette" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">命令面板</button>
+        <button type="button" data-p1-float="briefing" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">离开期间动态</button>
+        <button type="button" data-p1-float="glossary" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">术语表</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p1-toast-ok" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">推 OK Toast (3s)</button>
+        <button id="p1-toast-err" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">推 ERR Toast (6s)</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 1 BEFORE (Real HeaderBar + Real DecisionInbox) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：HeaderBar + DecisionInbox + CommandPalette）</span>
+            <span class="text-[var(--muted-foreground)]">7 个文字按钮混排 · flex-wrap 窄屏跳行 · 多层框体</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[540px] flex flex-col">
+            <!-- Real HeaderBar -->
+            <div id="p1-before-header" class="bg-[var(--card)] border-b border-[var(--border)] shadow-sm px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-7 h-7 rounded-lg shadow-sm overflow-hidden shrink-0 inline-flex items-center justify-center bg-[var(--primary)] text-[var(--primary-foreground)]">
+                  <svg viewBox="0 0 32 32" class="w-7 h-7" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--primary)"/><g transform="rotate(-32 16 16)"><rect x="5" y="13" width="22" height="6" rx="3" fill="var(--chart-2, var(--warning))"/><rect x="5" y="13" width="9" height="6" rx="3" fill="var(--primary-foreground)"/></g></svg>
+                </span>
+                <span class="text-lg font-semibold tracking-tight text-[var(--foreground)]">VibeBaton</span>
+                <span id="p1-before-sep" class="text-[var(--muted-foreground)]">/</span>
+                <span id="p1-before-gname" class="rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-0.5 text-xs font-medium text-[var(--muted-foreground)] truncate max-w-[16rem]">标准多智能体评审链</span>
+                <span id="p1-before-mode-badge" class="hidden px-2 py-0.5 rounded-full border border-[var(--border)] text-xs text-[var(--muted-foreground)]">案例回放</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="p1-b-inbox-btn" type="button" class="h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--card)] inline-flex items-center gap-1.5 text-xs font-medium">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"><path d="M2.5 9.5h3l1 2h3l1-2h3v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3Zm0 0 1.2-5A1 1 0 0 1 4.7 3.7h6.6a1 1 0 0 1 1 .8l1.2 5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                  <span>决策收件箱</span>
+                  <span class="px-1.5 rounded bg-[var(--secondary)] tabular-nums">3</span>
+                  <span class="px-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">离开期间</span>
+                </button>
+                <button id="p1-b-back-btn" hidden type="button" class="h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-xs font-medium">返回工作台</button>
+                <button id="p1-b-guide-btn" hidden type="button" class="h-8 px-2.5 rounded-md text-xs text-[var(--muted-foreground)] inline-flex items-center gap-1">教程</button>
+                <button type="button" class="h-8 px-2 rounded-md text-xs text-[var(--muted-foreground)] inline-flex items-center gap-1">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"><path d="M3 2.5h8.5v11H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.3"/><path d="M5 5.5h4.5M5 8h4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                  <span>术语表</span>
+                </button>
+                <button type="button" class="h-8 px-2 rounded-md text-xs text-[var(--muted-foreground)] inline-flex items-center gap-1">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><rect x="2" y="4.5" width="12" height="7" rx="3.5" stroke="currentColor" stroke-width="1.3"/><circle cx="5.5" cy="8" r="2" fill="currentColor"/></svg>
+                  <span>术语透镜</span>
+                </button>
+                <span class="w-px h-4 bg-[var(--border)]"></span>
+                <button type="button" class="h-8 px-2 rounded-md text-xs text-[var(--muted-foreground)] inline-flex items-center gap-1.5">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.3"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                  <span class="p1-b-pal-lbl">命令面板</span>
+                  <kbd class="p1-b-pal-lbl text-[var(--muted-foreground)]">Ctrl+K</kbd>
+                </button>
+                <button id="p1-b-lab-btn" type="button" class="h-8 px-2 rounded-md text-xs text-[var(--muted-foreground)]">工作流实验室</button>
+                <button type="button" class="h-8 px-2 rounded-md text-xs text-[var(--muted-foreground)] inline-flex items-center gap-1">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                  <span>设置</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Main surface matching real Workbench/Offer/Inbox -->
+            <div class="flex-1 p-4 canvas-dots relative overflow-y-auto space-y-3">
+              <div id="p1-before-jump-note" hidden class="rounded-lg border border-[var(--warning)] bg-[var(--card)] px-3 py-2 text-[var(--warning)]">
+                窄宽度（助手停靠在旁）时 HeaderBar 折行，图名被 order:2 挤到第二行，下方内容整体下移 ~36px
+              </div>
+
+              <!-- Real SceneModeOffer before -->
+              <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 max-w-lg space-y-3 shadow-sm">
+                <div class="text-sm font-semibold">切换至场景推荐模式？</div>
+                <p class="m-0 text-[var(--muted-foreground)] leading-relaxed">根据项目类型自动匹配默认团队阵容与审查策略，可在设置中随时修改。</p>
+                <div class="rounded-lg border border-[var(--card-border)] divide-y divide-[var(--card-border)]">
+                  <div class="px-3 py-2 flex justify-between"><span class="font-medium">常规功能开发</span><span class="text-[var(--muted-foreground)]">claude-opus-5-5 @ high</span></div>
+                  <div class="px-3 py-2 flex justify-between"><span class="font-medium">快速定位修复</span><span class="text-[var(--muted-foreground)]">gpt-6.3-astra @ medium</span></div>
+                </div>
+                <div class="flex justify-end gap-2">
+                  <button type="button" class="h-8 px-3 rounded-md border border-[var(--border)] bg-[var(--card)]">暂不开启</button>
+                  <button type="button" class="h-8 px-3 rounded-md border border-[var(--border)] bg-[var(--card)]">开启场景模式</button>
+                </div>
+              </div>
+
+              <!-- Real DecisionInbox before -->
+              <div id="p1-before-inbox" hidden class="rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg w-[360px] p-2.5 space-y-2 ml-auto">
+                <div class="divide-y divide-[var(--card-border)]">
+                  <div class="py-2 flex items-start justify-between gap-2">
+                    <div>
+                      <div class="font-medium">待人工决策 · 任务 M3</div>
+                      <div class="text-[var(--muted-foreground)] font-mono">run_8f3a2c · 12 分钟前</div>
+                    </div>
+                    <button type="button" class="px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--background)] shrink-0">归档</button>
+                  </div>
+                  <div class="py-2 flex items-start justify-between gap-2">
+                    <div>
+                      <div class="font-medium">待最终验收 · 整次运行</div>
+                      <div class="text-[var(--muted-foreground)] font-mono">run_71d30b · 配额冷却中</div>
+                    </div>
+                    <button type="button" class="px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--background)] shrink-0">归档</button>
+                  </div>
+                </div>
+                <div class="pt-2 border-t border-[var(--card-border)] space-y-1.5">
+                  <button type="button" class="w-full py-1.5 rounded border border-[var(--card-border)] bg-[var(--secondary)] text-center font-medium">查看离开期间动态</button>
+                  <div class="text-[var(--muted-foreground)] text-center">只检查最近 20 次运行</div>
+                </div>
+              </div>
+
+              <!-- Real CommandPalette before -->
+              <div id="p1-before-palette" hidden class="mx-auto max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg p-3 space-y-2">
+                <div class="text-sm font-semibold">命令面板</div>
+                <input type="text" placeholder="搜索页面、运行、开关或术语" class="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs" />
+                <div class="space-y-1">
+                  <div class="p-2 rounded-lg border border-[var(--primary)] bg-[var(--secondary)] flex justify-between"><span>工作流实验室</span><span class="text-[var(--muted-foreground)]">前往</span></div>
+                  <div class="p-2 rounded-lg border border-[var(--card-border)] flex justify-between"><span>设置：项目配置</span><span class="text-[var(--muted-foreground)]">前往</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 1 AFTER -->
+        <div class="after-col space-y-2 min-w-0 flex flex-col items-end">
+          <div class="self-start w-full flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（44px 单行顶栏 + 28px 幽灵图标 + 统一浮层规范）</span>
+            <span class="text-[var(--muted-foreground)]">永不折行 · 窄宽自动收入 ⋯ · 全顶部层弹出与 Esc 回焦</span>
+          </div>
+          <div id="p1-after-frame" class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[540px] w-full flex flex-col transition-[width] duration-200">
+            <!-- 44px HeaderBar -->
+            <div class="h-11 px-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <button id="p1-back-btn" type="button" hidden title="返回工作台" aria-label="返回工作台"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M10 3.5 5.5 8 10 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <svg viewBox="0 0 32 32" class="w-5 h-5 shrink-0" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--primary)"/><g transform="rotate(-32 16 16)"><rect x="5" y="13" width="22" height="6" rx="3" fill="var(--chart-2, var(--warning))"/><rect x="5" y="13" width="9" height="6" rx="3" fill="var(--primary-foreground)"/></g></svg>
+                <span class="text-sm font-semibold text-[var(--foreground)] shrink-0">VibeBaton</span>
+                <span class="text-[var(--muted-foreground)]">/</span>
+                <span class="text-[13px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] truncate max-w-[16rem]" title="标准多智能体评审链">标准多智能体评审链</span>
+                <span id="p1-after-mode-pill" hidden class="inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-[var(--secondary)] text-xs shrink-0">
+                  <span id="p1-after-mode-dot" class="w-1.5 h-1.5 rounded-full"></span>
+                  <span id="p1-after-mode-text"></span>
+                </span>
+              </div>
+
+              <div class="flex items-center gap-0.5 shrink-0">
+                <button id="p1-inbox-trigger" type="button" title="决策收件箱" aria-haspopup="dialog" aria-expanded="false" aria-controls="p1-pop-inbox"
+                  class="ghost-ico relative w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M2.5 9.5h3l1 2h3l1-2h3v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3Zm0 0 1.2-5A1 1 0 0 1 4.7 3.7h6.6a1 1 0 0 1 1 .8l1.2 5" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                  <span id="p1-inbox-count" class="absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1 rounded-full bg-[var(--foreground)] text-[var(--background)] text-xs leading-4 text-center tabular-nums">3</span>
+                  <span class="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--warning)]" title="离开期间有未读动态"></span>
+                </button>
+                <button id="p1-palette-trigger" type="button" title="命令面板 ⌘K" aria-haspopup="dialog" aria-expanded="false" aria-controls="p1-pop-palette"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <button id="p1-lens-trigger" type="button" data-p1-hide-narrow="true" aria-pressed="false" title="术语透镜 Alt+T"
+                  class="ghost-ico relative w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <span class="font-medium text-xs">Aa</span>
+                  <span id="p1-lens-bar" hidden class="absolute bottom-0.5 inset-x-1.5 h-0.5 rounded-full bg-[var(--primary)]"></span>
+                </button>
+                <button id="p1-glossary-trigger" type="button" data-p1-hide-narrow="true" title="术语表" aria-haspopup="dialog" aria-expanded="false" aria-controls="p1-pop-glossary"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M3 2.5h8.5v11H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.4"/><path d="M5 5.5h4.5M5 8h4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <button id="p1-lab-trigger" type="button" data-p1-hide-narrow="true" title="工作流实验室"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M6 2.5h4M7 2.5v3.2L3.5 12a1 1 0 0 0 .85 1.5h7.3A1 1 0 0 0 12.5 12L9 5.7V2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button id="p1-overflow-trigger" type="button" hidden title="更多工具" aria-haspopup="menu" aria-expanded="false" aria-controls="p1-pop-overflow"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+                </button>
+                <span class="w-px h-4 bg-[var(--border)] mx-1"></span>
+                <button type="button" title="设置 ⌘," aria-label="设置"
+                  class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Borderless Main Surface -->
+            <div class="flex-1 p-5 overflow-y-auto space-y-5">
+              <div class="max-w-lg space-y-3">
+                <div class="text-sm font-semibold text-[var(--foreground)]">切换至场景推荐模式</div>
+                <p class="m-0 text-xs leading-relaxed text-[var(--muted-foreground)]">按项目规模自动匹配模型与审批策略；可在 <strong class="text-[var(--foreground)] font-medium">设置 › 项目配置 › 阵容配置</strong> 随时修改。</p>
+                <div class="border-t border-[var(--border)] divide-y divide-[var(--border)]">
+                  <div class="py-2 flex items-center justify-between">
+                    <span class="font-medium">常规功能开发</span>
+                    <span class="text-[var(--muted-foreground)]">claude-opus-5-5 · high</span>
+                  </div>
+                  <div class="py-2 flex items-center justify-between">
+                    <span class="font-medium">快速定位修复</span>
+                    <span class="text-[var(--muted-foreground)]">gpt-6.3-astra · medium</span>
+                  </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-1">
+                  <button type="button" class="ui-btn h-7 px-2.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">暂不开启</button>
+                  <button type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">开启场景模式</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Popovers anchored to #p1-after-frame (6px below 44px Header) -->
+            <div id="p1-pop-inbox" data-open="false" role="dialog" aria-label="决策收件箱" class="pop-card right-3 top-[50px] w-[352px] max-w-[calc(100%-24px)] p-2">
+              <div class="h-9 px-2 flex items-center justify-between gap-2 border-b border-[var(--border)]">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[13px] font-semibold">决策收件箱</span>
+                  <span id="p1-inbox-total" class="text-[var(--muted-foreground)] tabular-nums">3</span>
+                  <span id="p1-inbox-new" class="text-[var(--primary)]">· 2 条新</span>
+                </div>
+                <button type="button" data-p1-open-briefing class="ui-btn h-6 px-2 rounded-lg inline-flex items-center gap-1.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                  <span class="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"></span>
+                  <span>离开期间</span>
+                </button>
+              </div>
+              <div id="p1-inbox-list" class="py-1 space-y-0.5">
+                <div class="hover-row px-2 py-2 rounded-lg hover:bg-[var(--secondary)] flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium truncate">待人工决策 · 任务 M3</div>
+                    <div class="text-xs text-[var(--muted-foreground)] tabular-nums font-mono">#8f3a2c · 施工 · 12 分钟前</div>
+                  </div>
+                  <button type="button" data-p1-archive class="row-actions ui-btn w-6 h-6 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer shrink-0" title="归档" aria-label="归档">✕</button>
+                </div>
+                <div class="hover-row px-2 py-2 rounded-lg hover:bg-[var(--secondary)] flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium truncate">运行已暂停 · 配额冷却中</div>
+                    <div class="text-xs text-[var(--warning)] tabular-nums font-mono">#71d30b · 触发限流 · 25 分钟前</div>
+                  </div>
+                  <button type="button" data-p1-archive class="row-actions ui-btn w-6 h-6 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer shrink-0" title="归档" aria-label="归档">✕</button>
+                </div>
+                <div class="hover-row px-2 py-2 rounded-lg hover:bg-[var(--secondary)] flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium truncate">待最终验收 · 整次运行</div>
+                    <div class="text-xs text-[var(--muted-foreground)] tabular-nums font-mono">#6c1e90 · 验收 · 41 分钟前</div>
+                  </div>
+                  <button type="button" data-p1-archive class="row-actions ui-btn w-6 h-6 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer shrink-0" title="归档" aria-label="归档">✕</button>
+                </div>
+              </div>
+              <div id="p1-inbox-empty" hidden class="py-6 text-center space-y-1">
+                <div class="text-[13px] font-medium">当前无待处理运行</div>
+                <div class="text-[var(--muted-foreground)]">需要你拍板时会出现在这里</div>
+              </div>
+              <div class="px-2 pt-1.5 text-[var(--muted-foreground)]">只检查最近 20 次运行</div>
+            </div>
+
+            <div id="p1-pop-overflow" data-open="false" role="menu" aria-label="更多工具" class="pop-card right-3 top-[50px] w-44 p-1.5 space-y-0.5">
+              <button type="button" role="menuitem" data-p1-overflow="lens" class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">术语透镜</button>
+              <button type="button" role="menuitem" data-p1-overflow="glossary" class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">术语表</button>
+              <button type="button" role="menuitem" data-p1-overflow="lab" class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">工作流实验室</button>
+            </div>
+            <div id="p1-scrim" class="scrim" data-open="false"></div>
+
+            <div id="p1-pop-palette" data-open="false" role="dialog" aria-label="命令面板" class="pop-card inset-x-0 mx-auto top-[64px] w-[460px] max-w-[calc(100%-24px)] overflow-hidden" style="transform-origin: top center;">
+              <div class="h-11 px-3 border-b border-[var(--border)] flex items-center gap-2">
+                <svg class="w-4 h-4 text-[var(--muted-foreground)]" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                <input id="p1-palette-input" type="text" placeholder="搜索页面、运行、开关或术语…" class="flex-1 bg-transparent border-0 text-[13px] text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none" />
+                <kbd class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)]">Esc</kbd>
+              </div>
+              <div id="p1-palette-list" class="p-1.5 space-y-0.5">
+                <div class="px-2.5 pt-1 pb-0.5 text-[var(--muted-foreground)]">前往</div>
+                <div class="h-9 px-2.5 rounded-lg bg-[var(--secondary)] border-l-2 border-[var(--primary)] flex items-center justify-between">
+                  <span class="font-medium text-[13px]">工作流实验室</span>
+                  <kbd class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]">⌘⇧L</kbd>
+                </div>
+                <div class="h-9 px-2.5 rounded-lg hover:bg-[var(--secondary)] flex items-center justify-between">
+                  <span class="text-[13px]">设置：项目配置</span>
+                  <kbd class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]">⌘,</kbd>
+                </div>
+              </div>
+              <div id="p1-palette-empty" hidden class="py-8 text-center space-y-1">
+                <div class="text-[13px] font-medium">没有匹配项</div>
+                <div class="text-[var(--muted-foreground)]">试试搜索术语或设置项</div>
+              </div>
+              <div class="h-8 px-3 border-t border-[var(--border)] flex items-center justify-between text-[var(--muted-foreground)]">
+                <span>↑↓ 选择　↵ 执行　Esc 关闭</span>
+                <span class="tabular-nums">12 项</span>
+              </div>
+            </div>
+
+            <div id="p1-pop-briefing" data-open="false" role="dialog" aria-label="离开期间动态" class="pop-card inset-x-8 top-[56px] p-4 space-y-3" style="transform-origin: center;">
+              <div class="flex items-center justify-between border-b border-[var(--border)] pb-2.5">
+                <div>
+                  <div class="text-sm font-semibold">离开期间的动态</div>
+                  <div class="text-[var(--muted-foreground)] tabular-nums">自 6月12日 23:40 起</div>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="ui-btn h-7 px-2.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">全部标为已读</button>
+                  <button type="button" data-p1-close-float class="ui-btn w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                </div>
+              </div>
+              <div class="divide-y divide-[var(--border)]">
+                <div class="py-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="text-[13px] font-semibold">VibeBaton Assistant</span>
+                      <span class="px-2 py-0.5 rounded-full bg-[var(--secondary)]">验收</span>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">打开</button>
+                      <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">已读</button>
+                    </div>
+                  </div>
+                  <div class="tabular-nums text-[var(--muted-foreground)]">
+                    <span>5 完成</span> · <span class="text-[var(--error)]">1 失败</span> · <span class="text-[var(--warning)]">2 待人工决策</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="p1-pop-glossary" data-open="false" data-dir="side" role="dialog" aria-label="术语表" class="pop-card top-0 right-0 bottom-0 w-[400px] max-w-full rounded-none border-y-0 border-r-0 flex flex-col">
+              <div class="h-11 px-3 border-b border-[var(--border)] flex items-center gap-2">
+                <span class="font-semibold">术语表</span>
+                <input type="text" placeholder="搜索术语…" class="flex-1 bg-transparent border-b border-transparent focus:border-[var(--primary)] text-xs py-1 focus:outline-none" />
+                <button type="button" data-p1-close-float class="ui-btn w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+              </div>
+              <div class="flex-1 grid grid-cols-[128px_1fr] min-h-0">
+                <div class="border-r border-[var(--border)] p-1.5 space-y-0.5">
+                  <div class="h-8 px-2 rounded-lg bg-[var(--secondary)] font-medium flex items-center">接力棒</div>
+                  <div class="h-8 px-2 rounded-lg text-[var(--muted-foreground)] flex items-center">门禁校验</div>
+                </div>
+                <div class="p-3.5 space-y-2.5 overflow-y-auto">
+                  <div class="flex items-center justify-between">
+                    <span class="text-sm font-semibold">接力棒 (Baton)</span>
+                    <span class="inline-flex rounded-lg border border-[var(--card-border)] p-0.5">
+                      <span class="px-2 py-0.5 rounded bg-[var(--secondary)] font-medium">通俗</span>
+                      <span class="px-2 py-0.5 text-[var(--muted-foreground)]">专业</span>
+                    </span>
+                  </div>
+                  <p class="m-0 leading-relaxed">每次任务从规划、编码到审查逐棒交接，保留完整上下文回执。</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bottom-Center Toast Host -->
+            <div id="p1-toast-host" class="pointer-events-none absolute bottom-4 inset-x-0 flex flex-col items-center gap-1.5 z-40"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 2: BLUEPRINT (STEP 1) ==================== -->
+    <section data-page-panel="2" hidden class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">就绪状态：</span>
+        <button type="button" data-p2-ready="ready" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">就绪</button>
+        <button type="button" data-p2-ready="partial" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">部分就绪（2 项待处理）</button>
+        <button type="button" data-p2-ready="blocked" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">阻塞（无法发车）</button>
+        <span class="text-[var(--border)]">|</span>
+        <span class="text-[var(--muted-foreground)]">浮层与 Sheet：</span>
+        <button type="button" data-p2-overlay="none" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">主视图</button>
+        <button type="button" data-p2-overlay="readiness" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">就绪检查 Popover</button>
+        <button type="button" data-p2-overlay="setup" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">工作区与工具 Sheet</button>
+        <button type="button" data-p2-overlay="rfc" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">RFC 预览 Sheet</button>
+        <button type="button" data-p2-overlay="launch" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">发车确认弹窗</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p2-switch-dismiss" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">折叠规模建议条</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 2 BEFORE (Real GuidedWorkbench step=1 + Rail + Readiness + Brainstorm + LaunchBar) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：左侧 15rem 步骤栏 + 就绪大胶囊 + 多层嵌套卡片）</span>
+            <span class="text-[var(--muted-foreground)]">嵌套滚动 + 双标题发射卡 + 窄栏内联 RFC</span>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- Mini HeaderBar replica -->
+            <div class="h-11 px-4 border-b border-[var(--border)] bg-[var(--card)] flex items-center justify-between shrink-0">
+              <div class="flex items-center gap-2"><span class="font-semibold text-sm">VibeBaton</span><span class="text-[var(--muted-foreground)]">/</span><span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">工作台</span></div>
+              <div class="flex items-center gap-1.5 text-[var(--muted-foreground)]"><span>决策收件箱 3</span><span>术语表</span><span>术语透镜</span><span>命令面板</span><span>工作流实验室</span><span>设置</span></div>
+            </div>
+            <!-- GuidedWorkbench 2-col: 15rem Rail + Body -->
+            <div class="flex-1 min-h-0 grid grid-cols-[208px_1fr]">
+              <ol class="m-0 list-none border-r border-[var(--border)] bg-[var(--card)] p-3 space-y-2">
+                <li class="p-2 rounded-lg bg-[var(--accent)] flex items-start gap-2">
+                  <span class="w-6 h-6 rounded-full border border-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">1</span>
+                  <div><div class="font-semibold text-[13px]">蓝图</div><div class="text-[var(--muted-foreground)] leading-snug">描述目标需求，与架构模型敲定实施方案。</div></div>
+                </li>
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]">
+                  <span class="w-6 h-6 rounded-full border border-[var(--border)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">2</span>
+                  <div><div class="font-semibold text-[13px]">施工</div><div class="leading-snug">实时追踪各模型规划、编码、测试与评审进度。</div></div>
+                </li>
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]">
+                  <span class="w-6 h-6 rounded-full border border-[var(--border)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">3</span>
+                  <div><div class="font-semibold text-[13px]">验收</div><div class="leading-snug">审查产出与验证证据，决定是否合入主分支。</div></div>
+                </li>
+              </ol>
+
+              <div class="p-3.5 overflow-y-auto thin-scroll space-y-2.5">
+                <!-- ReadinessCapsule + QuotaStatus -->
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)]">开始新会话</button>
+                  <span class="px-2.5 py-1 rounded-full border border-[var(--warning)] bg-[var(--card)] text-[var(--warning)]">部分就绪 · 缺少工具：Codex；~/Projects/VibeBaton</span>
+                  <span class="px-2 py-1 rounded-full border border-[var(--card-border)] bg-[var(--card)]">Claude 5h 82% · 14:20 重置</span>
+                  <button type="button" class="w-7 h-7 rounded border border-[var(--card-border)] bg-[var(--card)]">↻</button>
+                </div>
+                <!-- CliSummaryBar -->
+                <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-2.5 flex items-center justify-between gap-2">
+                  <span class="font-semibold text-[13px]">AI CLI 工具</span>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--card-border)]">就绪 3</span>
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--warning)] text-[var(--warning)]">需登录 1</span>
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--card-border)]">未安装 0</span>
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--card-border)]">缺前置 0</span>
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--border)]">重新扫描</button>
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--border)]">详情</button>
+                  </div>
+                </div>
+                <!-- GuidedBrainstormStep 2-col cards -->
+                <div class="grid grid-cols-[1fr_240px] gap-2.5">
+                  <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-2.5 flex flex-col gap-2 h-[220px]">
+                    <div class="flex-1 overflow-y-auto space-y-2 border-b border-[var(--card-border)] pb-2">
+                      <div class="rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2">已拆解 M1~M3 接口契约与回归边界，建议启用中型接力。</div>
+                      <div class="rounded-lg border border-[var(--card-border)] bg-[var(--secondary)] p-2 ml-12">加上单测覆盖。</div>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 text-[var(--muted-foreground)]">
+                      <span>主架构模型：select [Claude Opus] [high] · 已选：<strong>Opus</strong></span>
+                      <button type="button" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">发送</button>
+                    </div>
+                  </div>
+                  <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-2.5 space-y-1.5">
+                    <div class="flex justify-between font-semibold"><span>项目蓝图</span><span>5/7</span></div>
+                    <div class="rounded border border-[var(--card-border)] bg-[var(--secondary)] p-1.5 flex justify-between"><span>目标</span><span class="text-[var(--link)]">编辑</span></div>
+                    <div class="rounded border border-[var(--border)] bg-[var(--secondary)] p-1.5">假设 (3) 灰框内联展开…</div>
+                    <div class="rounded border border-[var(--card-border)] p-1.5 text-[var(--muted-foreground)]">RFC 草稿在窄栏内联铺开…</div>
+                  </div>
+                </div>
+                <!-- GuidedLaunchBar -->
+                <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <div class="font-semibold text-[13px]">推荐方案</div>
+                      <div class="font-semibold text-sm">中型接力（4 角色协同）</div>
+                    </div>
+                    <button type="button" class="h-8 px-4 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">发车启动</button>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">工作流建议：[仅本次] 规模已变化 中→大 评审团 [切换] [忽略]</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 2 AFTER -->
+        <div class="after-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（44px 顶栏微徽章 + 去框背景排版 + 52px Sticky 发车坞）</span>
+            <span class="text-[var(--muted-foreground)]">工具与 RFC 进右侧 Sheet · 发车确认走独立弹窗 · 主列无缝滚动</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- 44px Header -->
+            <div class="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-sm font-semibold">蓝图</span>
+                <button id="p2-ready-pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="p2-pop-readiness"
+                  class="pill-chip h-6 px-2 rounded-full inline-flex items-center gap-1.5 text-xs hover:bg-[var(--secondary)] cursor-pointer">
+                  <span id="p2-ready-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"></span>
+                  <span id="p2-ready-text" class="tabular-nums">2 项待处理</span>
+                </button>
+                <span id="p2-quota-badge" class="h-6 px-2 rounded-full inline-flex items-center text-[var(--error)] tabular-nums">Claude 冷却 12:40</span>
+              </div>
+              <div class="flex items-center gap-0.5">
+                <button type="button" title="新会话" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M9.5 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M12.75 2.25a1.06 1.06 0 0 1 1.5 1.5L9 9l-2 .5.5-2 5.25-5.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" data-p2-toggle-setup title="工作区与工具 ⌘⇧," class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M9.5 2.5a3.5 3.5 0 0 0-4.7 4.7l-2.8 2.8a1 1 0 1 0 1.4 1.4l2.8-2.8a3.5 3.5 0 0 0 4.7-4.7L9.1 5.7 7.8 4.4 9.5 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" title="重新自检" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.7M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" title="更多" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Main Borderless Split -->
+            <div class="flex-1 min-h-0 grid grid-cols-[1fr_290px] gap-6 px-6 pt-4 overflow-y-auto thin-scroll">
+              <!-- Left: Borderless Brainstorm Column -->
+              <div class="flex flex-col justify-between gap-4 pb-4 min-w-0 max-w-[720px]">
+                <div class="space-y-4">
+                  <div class="space-y-1">
+                    <div class="text-xs text-[var(--muted-foreground)]">Claude Opus · 规划引导</div>
+                    <p class="m-0 text-[13px] leading-relaxed">已拆解 M1~M3 接口契约与回归边界，建议启用「中型 · 接力」保证单测与门禁覆盖。</p>
+                  </div>
+                  <div class="flex justify-end">
+                    <div class="max-w-[80%] rounded-2xl rounded-br-sm bg-[var(--secondary)] px-3.5 py-2 text-[13px]">加上端到端构建门禁校验，限制每个里程碑范围不漂移。</div>
+                  </div>
+                </div>
+                <!-- Unique bordered box: Composer Card -->
+                <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 space-y-2 focus-within:border-[var(--primary)]">
+                  <textarea rows="2" placeholder="描述你要做的项目…" class="w-full resize-none bg-transparent border-0 p-0 text-[13px] leading-relaxed focus:outline-none no-scrollbar"></textarea>
+                  <div class="flex items-center justify-between">
+                    <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">Opus · high ▾</button>
+                    <button type="button" aria-label="发送" class="ui-btn w-7 h-7 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] inline-flex items-center justify-center cursor-pointer">↑</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right: Borderless Sticky Blueprint Checklist -->
+              <aside class="border-l border-[var(--border)] pl-5 space-y-1 pb-4">
+                <div class="h-8 flex items-center justify-between">
+                  <span class="text-[13px] font-semibold">蓝图</span>
+                  <span class="text-[var(--muted-foreground)] tabular-nums">5/7</span>
+                </div>
+                <div class="divide-y divide-[var(--border)]">
+                  <div class="hover-row py-2.5 flex items-center justify-between gap-2">
+                    <span class="truncate"><span class="mr-1.5">✓</span>目标 · 助手遥测与重构</span>
+                    <button type="button" class="row-actions ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="编辑">✎</button>
+                  </div>
+                  <div class="hover-row py-2.5 flex items-center justify-between gap-2">
+                    <span class="truncate"><span class="text-[var(--warning)] mr-1.5">●</span>范围 · 前后端契约</span>
+                    <button type="button" class="row-actions ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="编辑">✎</button>
+                  </div>
+                  <div class="py-2.5 flex items-center justify-between">
+                    <span>假设 · <span class="tabular-nums">3</span></span>
+                    <span class="text-[var(--muted-foreground)]">▸</span>
+                  </div>
+                  <div class="py-2.5 flex items-center justify-between">
+                    <span>RFC 草稿</span>
+                    <button type="button" data-p2-open-rfc class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">预览 ›</button>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <!-- Collapsible WorkflowSwitchPill Strip -->
+            <div id="p2-switch-wrap" class="collapse-grid" data-open="true">
+              <div class="collapse-inner">
+                <div class="px-4 py-1.5 border-t border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+                  <span class="text-[var(--muted-foreground)]">↗ 建议改为 <strong class="text-[var(--foreground)] font-medium">大型 · 评审团</strong>（改动跨前后端模块）</span>
+                  <div class="flex items-center gap-1">
+                    <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] font-medium cursor-pointer">切换</button>
+                    <button id="p2-switch-close" type="button" class="ui-btn w-6 h-6 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 52px Sticky Launch Dock -->
+            <div class="h-[52px] px-4 border-t border-[var(--border)] bg-[var(--background)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-1">
+                <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] tabular-nums cursor-pointer">阵容 4 ▴</button>
+                <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">中型·接力 ▾</button>
+                <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">审批 标准 ▾</button>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="p2-not-ready-btn" type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--warning)] hover:bg-[var(--secondary)] tabular-nums cursor-pointer">⚠ 2 项待处理</button>
+                <button id="p2-launch-btn" type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">发车 ⌘⇧↵</button>
+              </div>
+            </div>
+
+            <!-- Popovers & Sheets -->
+            <div id="p2-pop-readiness" data-open="false" role="dialog" aria-label="发车就绪检查" class="pop-card left-12 top-10 w-[340px] max-w-[calc(100%-60px)] p-3 space-y-2" style="transform-origin: top left;">
+              <div class="font-semibold text-[13px]">发车就绪检查</div>
+              <div class="divide-y divide-[var(--border)]">
+                <div class="py-1.5 flex items-center justify-between">
+                  <span class="text-[var(--warning)]">Codex CLI 未完成登录</span>
+                  <button type="button" data-p2-toggle-setup class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">去处理 ›</button>
+                </div>
+                <div class="py-1.5 flex items-center justify-between gap-2">
+                  <code class="font-mono text-[var(--muted-foreground)] truncate">d:\Projects\VibeBaton</code>
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">复制</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="p2-sheet-setup" data-open="false" data-dir="side" role="dialog" aria-label="工作区与工具" class="pop-card top-0 right-0 bottom-0 w-[380px] max-w-full rounded-none border-y-0 border-r-0 px-3.5 pb-3 space-y-3">
+              <div class="h-11 flex items-center justify-between border-b border-[var(--border)]">
+                <span class="font-semibold text-sm">工作区与工具</span>
+                <button type="button" data-p2-close class="ui-btn w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+              </div>
+              <div class="divide-y divide-[var(--border)]">
+                <div class="py-2 flex items-center justify-between">
+                  <span>✓ 工作区 <code class="font-mono text-[var(--muted-foreground)]">main</code></span>
+                  <button type="button" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✎</button>
+                </div>
+                <div class="py-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-medium">工具 <span class="text-[var(--muted-foreground)]">3 就绪</span> · <span class="text-[var(--warning)] tabular-nums">1 待登录</span></span>
+                    <span>⟳ ⌄</span>
+                  </div>
+                  <div class="hover-row py-1 flex items-center justify-between">
+                    <span>codex · <code class="font-mono text-[var(--muted-foreground)]">v0.42</code></span>
+                    <span class="text-[var(--warning)]">待登录</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="p2-sheet-rfc" data-open="false" data-dir="side" role="dialog" aria-label="RFC 预览" class="pop-card top-0 right-0 bottom-0 w-[380px] max-w-full rounded-none border-y-0 border-r-0 px-3.5 pb-3 flex flex-col justify-between">
+              <div class="space-y-2.5">
+                <div class="h-11 flex items-center justify-between border-b border-[var(--border)]">
+                  <span class="font-semibold text-sm">00_RFC.md 预览</span>
+                  <div class="flex gap-1">
+                    <button type="button" class="ui-btn w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="复制">⧉</button>
+                    <button type="button" data-p2-close class="ui-btn w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                  </div>
+                </div>
+                <p class="m-0 leading-relaxed text-[var(--foreground)]">M1：助手遥测与缓存统计字段规范；M2：手动压缩路由与价格表补全；M3：前端界面重构与门禁回归。</p>
+              </div>
+              <div class="flex justify-end pt-2 border-t border-[var(--border)]">
+                <button type="button" data-p2-close class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">确认 RFC</button>
+              </div>
+            </div>
+
+            <div id="p2-scrim" class="scrim" data-open="false"></div>
+            <div id="p2-modal-launch" data-open="false" role="dialog" aria-modal="true" aria-label="确认发车" class="pop-card inset-x-0 mx-auto top-20 w-[480px] max-w-[calc(100%-32px)] p-4 space-y-3" style="transform-origin: center;">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-semibold">确认发车 · 中型接力</span>
+                <button type="button" data-p2-close class="ui-btn w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+              </div>
+              <div class="divide-y divide-[var(--border)] tabular-nums">
+                <div class="py-1.5 flex justify-between"><span class="text-[var(--muted-foreground)]">阵容</span><span>4 角色（Opus / Astra / Fable / DeepSeek）</span></div>
+                <div class="py-1.5 flex justify-between"><span class="text-[var(--muted-foreground)]">预算上限</span><span>最多 3 轮 · $8.00</span></div>
+                <div class="py-1.5 flex justify-between"><span class="text-[var(--muted-foreground)]">交叉评审</span><span>开启（L0+L1）</span></div>
+              </div>
+              <div class="flex justify-end gap-2">
+                <button type="button" data-p2-close class="ui-btn h-7 px-2.5 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">返回</button>
+                <button type="button" data-p2-close class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">确认发车</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 3: RUN BUILD STAGE (STEP 2) ==================== -->
+    <section data-page-panel="3" hidden class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">运行状态：</span>
+        <button type="button" data-p3-status="running" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">施工中</button>
+        <button type="button" data-p3-status="paused" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">配额暂停</button>
+        <button type="button" data-p3-status="failed" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">运行失败</button>
+        <button type="button" data-p3-status="done" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">待验收</button>
+        <span class="text-[var(--border)]">|</span>
+        <span class="text-[var(--muted-foreground)]">底坞 Tab：</span>
+        <button type="button" data-p3-tab="relay" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">接力泳道</button>
+        <button type="button" data-p3-tab="output" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">模型调用</button>
+        <button type="button" data-p3-tab="gates" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">门禁·2</button>
+        <button type="button" data-p3-tab="timeline" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">时间线</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p3-inspector-toggle" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">开关非模态 380px 检视器</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 3 BEFORE (Real Rail + Real Dot-Grid BatonNode Canvas + GuidedFailedBanner + Detached 32px Dock) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：左侧步骤栏 + 失败大横幅 + 点阵四层画布 + 独立 32px 底部日志条）</span>
+            <span class="text-[var(--muted-foreground)]">步骤栏占宽 240px · 失败横幅压低画布 140px · 节点详情模态遮挡实时进度</span>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <div class="h-11 px-4 border-b border-[var(--border)] bg-[var(--card)] flex items-center justify-between shrink-0">
+              <div class="flex items-center gap-2"><span class="font-semibold text-sm">VibeBaton</span><span class="text-[var(--muted-foreground)]">/</span><span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">运行 · run_8f3a2c</span></div>
+              <div class="flex items-center gap-2 text-[var(--muted-foreground)]"><span>决策收件箱 3</span><span>工作流实验室</span><span>设置</span></div>
+            </div>
+
+            <div class="grid grid-cols-[208px_1fr] flex-1 min-h-0">
+              <!-- Real 15rem Step Rail -->
+              <ol class="m-0 list-none border-r border-[var(--border)] bg-[var(--card)] p-3 space-y-2">
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]">
+                  <span class="w-6 h-6 rounded-full border border-[var(--foreground)] bg-[var(--secondary)] text-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">1</span>
+                  <div><div class="font-semibold text-[13px] text-[var(--foreground)]">蓝图</div><div class="leading-snug">描述目标需求，与架构模型敲定实施方案。</div></div>
+                </li>
+                <li class="p-2 rounded-lg bg-[var(--accent)] flex items-start gap-2">
+                  <span class="w-6 h-6 rounded-full border border-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">2</span>
+                  <div><div class="font-semibold text-[13px]">施工</div><div class="text-[var(--muted-foreground)] leading-snug">实时追踪各模型规划、编码、测试与评审进度。</div></div>
+                </li>
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]">
+                  <span class="w-6 h-6 rounded-full border border-[var(--border)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">3</span>
+                  <div><div class="font-semibold text-[13px]">验收</div><div class="leading-snug">审查产出与验证证据，决定是否合入主分支。</div></div>
+                </li>
+              </ol>
+
+              <div class="flex flex-col min-h-0">
+                <div class="px-4 py-2 border-b border-[var(--border)] bg-[var(--card)] flex items-center justify-between">
+                  <span class="text-[var(--muted-foreground)]">实时接力图 · 点击节点查看单次调用</span>
+                  <div class="flex gap-1.5">
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)]">时间机器</button>
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)]">导出案例</button>
+                  </div>
+                </div>
+
+                <!-- GuidedFailedBanner -->
+                <div id="p3-before-fail" hidden class="m-3 rounded-xl border border-[var(--error)] bg-[var(--card)] p-3 space-y-1.5 shrink-0">
+                  <div class="font-semibold text-[var(--error)] text-[13px]">运行失败 · M3 超时重试耗尽</div>
+                  <div class="text-[var(--muted-foreground)] font-mono">详情：Command exited with code 1 in tests/test_gates.py</div>
+                  <div class="flex gap-2 pt-0.5">
+                    <button type="button" class="h-7 px-3 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">重试本轮</button>
+                    <button type="button" class="h-7 px-3 rounded border border-[var(--border)]">停止并重新规划</button>
+                  </div>
+                </div>
+
+                <!-- Real Dot-Grid Canvas with real BatonNodes -->
+                <div class="flex-1 canvas-dots p-4 flex items-center justify-center overflow-hidden">
+                  <svg viewBox="0 0 680 140" class="w-full max-w-[680px] overflow-visible" aria-label="真实接力图画布">
+                    <path d="M160 70 C190 70 190 70 220 70" stroke="var(--muted-foreground)" stroke-width="1.6" fill="none"/>
+                    <path d="M380 70 C410 70 410 70 440 70" stroke="var(--primary)" stroke-width="2" fill="none"/>
+                    <g>
+                      <rect x="10" y="30" width="150" height="80" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                      <text x="24" y="54" fill="var(--foreground)" font-size="12" font-weight="600">L1 规划 · 架构</text>
+                      <text x="24" y="74" fill="var(--muted-foreground)" font-size="12">Claude / opus-5-5</text>
+                      <rect x="24" y="84" width="54" height="18" rx="9" fill="var(--secondary)"/>
+                      <text x="51" y="97" text-anchor="middle" fill="var(--foreground)" font-size="12">已通过</text>
+                    </g>
+                    <g>
+                      <rect x="220" y="30" width="160" height="80" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="1.8"/>
+                      <text x="234" y="54" fill="var(--foreground)" font-size="12" font-weight="600">L2 核心执行</text>
+                      <text x="234" y="74" fill="var(--muted-foreground)" font-size="12">Codex / gpt-6.3-astra</text>
+                      <rect x="234" y="84" width="54" height="18" rx="9" fill="var(--secondary)"/>
+                      <text x="261" y="97" text-anchor="middle" fill="var(--primary)" font-size="12">进行中</text>
+                    </g>
+                    <g>
+                      <rect x="440" y="30" width="150" height="80" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                      <text x="454" y="54" fill="var(--foreground)" font-size="12" font-weight="600">L0 最终签收</text>
+                      <text x="454" y="74" fill="var(--muted-foreground)" font-size="12">Claude / opus-5-5</text>
+                      <rect x="454" y="84" width="54" height="18" rx="9" fill="var(--secondary)"/>
+                      <text x="481" y="97" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">等待中</text>
+                    </g>
+                  </svg>
+                </div>
+
+                <!-- Real detached 32px BottomDock bar -->
+                <div class="border-t border-[var(--border)] bg-[var(--card)] px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--secondary)]">展开</button>
+                    <span class="text-[var(--primary)] font-medium truncate">task_started · builder 正在修改 gates.py</span>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--secondary)] tabular-nums">已用 04:12</span>
+                    <span class="px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--secondary)] tabular-nums">3/7</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 3 AFTER -->
+        <div class="after-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（移除步骤栏多出 240px 画布 · 失败进徽章 · 380px 非模态检视器 · 52px 合一底坞）</span>
+            <span class="text-[var(--muted-foreground)]">相对时间泳道 + 渐隐进行尾 + 门禁 2px 进度线</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- 44px Header -->
+            <div class="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-[var(--muted-foreground)]">蓝图 › <strong class="text-[var(--foreground)] font-semibold">施工</strong> › <span>验收</span></span>
+                <button type="button" class="ui-btn h-6 px-1.5 rounded-lg font-mono text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer" title="点击复制完整 Run ID">8f3a2c ⧉</button>
+                <button id="p3-status-pill" type="button" class="ui-btn h-6 px-2 rounded-full inline-flex items-center gap-1.5 hover:bg-[var(--secondary)] tabular-nums cursor-pointer">
+                  <span id="p3-status-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--foreground)] dot-breathe"></span>
+                  <span id="p3-status-label">施工中 3/7 · 04:12</span>
+                </button>
+              </div>
+              <div class="flex items-center gap-0.5 shrink-0">
+                <button type="button" title="时间机器 ⌘⇧H" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">⟲</button>
+                <button type="button" title="导出案例" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">⇩</button>
+                <button id="p3-inspect-ico" type="button" aria-pressed="true" title="检视器 ⌘I" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">▯</button>
+                <button type="button" title="底坞 ⌘J" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">▭</button>
+              </div>
+            </div>
+
+            <!-- Full-bleed Canvas + Non-Modal Inspector -->
+            <div class="flex-1 min-h-0 flex">
+              <div class="flex-1 min-w-0 p-4 canvas-dots flex overflow-x-auto no-scrollbar">
+                <svg viewBox="0 0 600 130" role="img" class="w-[600px] shrink-0 m-auto overflow-visible" aria-label="新版接力画布">
+                  <path d="M160 65 L220 65" stroke="var(--border)" stroke-width="1.6"/>
+                  <path id="p3-edge" d="M380 65 L440 65" stroke="var(--primary)" stroke-width="2" class="edge-flow"/>
+                  <g>
+                    <rect x="10" y="34" width="150" height="62" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                    <text x="24" y="58" fill="var(--foreground)" font-size="12" font-weight="600">L1 规划</text>
+                    <text x="24" y="78" fill="var(--muted-foreground)" font-size="12">✓ opus-5-5</text>
+                  </g>
+                  <g>
+                    <rect x="220" y="34" width="160" height="62" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="1.5"/>
+                    <text x="234" y="58" fill="var(--foreground)" font-size="12" font-weight="600">L2 核心执行</text>
+                    <text id="p3-node-sub" x="234" y="78" fill="var(--muted-foreground)" font-size="12">● gpt-6.3-astra</text>
+                  </g>
+                  <g>
+                    <rect x="440" y="34" width="150" height="62" rx="10" fill="var(--card)" stroke="var(--border)" opacity="0.6"/>
+                    <text x="454" y="58" fill="var(--muted-foreground)" font-size="12" font-weight="600">L0 验收</text>
+                    <text x="454" y="78" fill="var(--muted-foreground)" font-size="12">待交接</text>
+                  </g>
+                </svg>
+              </div>
+
+              <aside id="p3-inspector" class="insp-panel border-l border-[var(--border)] bg-[var(--background)] flex flex-col shrink-0">
+                <div class="h-11 px-3 border-b border-[var(--border)] flex items-center justify-between">
+                  <span class="font-semibold truncate">L2 · 核心执行</span>
+                  <button id="p3-inspector-close" type="button" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                </div>
+                <div class="p-3 space-y-3 overflow-y-auto thin-scroll divide-y divide-[var(--border)]">
+                  <div class="space-y-1">
+                    <div class="text-[var(--muted-foreground)] uppercase tracking-wider">概要</div>
+                    <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">模型</span><span class="font-mono">gpt-6.3-astra</span></div>
+                    <div class="flex justify-between tabular-nums"><span class="text-[var(--muted-foreground)]">耗时</span><span>01:42</span></div>
+                  </div>
+                  <div class="pt-2.5 space-y-1">
+                    <div class="text-[var(--muted-foreground)] uppercase tracking-wider">交接卡</div>
+                    <div class="hover-row flex items-center justify-between">
+                      <span>Planner → Builder</span>
+                      <button type="button" class="row-actions ui-btn h-6 px-1.5 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">输出</button>
+                    </div>
+                  </div>
+                  <div class="pt-2.5 space-y-1">
+                    <div class="text-[var(--muted-foreground)] uppercase tracking-wider">允许文件 · <span class="tabular-nums">4</span></div>
+                    <code class="block font-mono text-[var(--muted-foreground)] truncate">src/vibebaton/gates.py</code>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <!-- Unified Dock Panel above 52px Dock -->
+            <div class="border-t border-[var(--border)] bg-[var(--background)] px-4 py-2.5 h-[142px] overflow-y-auto thin-scroll">
+              <div id="p3-tab-relay" class="space-y-1.5">
+                <div class="flex items-center justify-between text-[var(--muted-foreground)] tabular-nums">
+                  <span>12 次调用 · 4 个模型</span>
+                  <span>0:00　　1:30　　3:00　　4:30</span>
+                </div>
+                <div class="grid grid-cols-[130px_1fr] items-center gap-2">
+                  <span class="font-mono truncate">opus-5-5 · L1</span>
+                  <div class="h-3 rounded bg-[var(--secondary)] w-[42%]"></div>
+                </div>
+                <div class="grid grid-cols-[130px_1fr] items-center gap-2">
+                  <span class="font-mono truncate">astra · L2</span>
+                  <div class="h-3 rounded w-[42%] ml-[40%]" style="background: linear-gradient(90deg, var(--foreground) 0%, transparent 100%); opacity: 0.45;"></div>
+                </div>
+              </div>
+              <pre id="p3-tab-output" hidden class="m-0 font-mono text-xs leading-relaxed text-[var(--foreground)]">[14:03:05] pytest tests/test_gates.py -k timeout
+PASSED 20/21 · checking timeout branch…</pre>
+              <div id="p3-tab-gates" hidden class="space-y-2">
+                <div class="flex items-center justify-between tabular-nums">
+                  <span>检查 2/3 · <code class="font-mono">npm.cmd run build</code></span>
+                  <span class="text-[var(--warning)]">04:08 / 05:00</span>
+                </div>
+                <div class="h-0.5 w-full bg-[var(--secondary)] rounded-full overflow-hidden">
+                  <div class="h-full bg-[var(--warning)] w-[83%]"></div>
+                </div>
+              </div>
+              <div id="p3-tab-timeline" hidden class="space-y-1 tabular-nums">
+                <div><span class="text-[var(--muted-foreground)] font-mono mr-2">14:03:05</span><strong class="font-medium">handoff</strong> builder 已提交 3 个文件</div>
+                <div class="border-l-2 border-[var(--error)] pl-2"><span class="text-[var(--muted-foreground)] font-mono mr-2">14:03:41</span><strong class="font-medium text-[var(--error)]">gate_fail</strong> timeout branch mismatch</div>
+              </div>
+            </div>
+
+            <!-- 52px Unified Dock -->
+            <div class="h-[52px] px-4 border-t border-[var(--border)] bg-[var(--background)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] truncate tabular-nums cursor-pointer">
+                  <span class="text-[var(--muted-foreground)] mr-1">14:03:05</span><strong class="font-medium">builder</strong> 提交 3 文件 ▴
+                </button>
+                <div class="flex items-center gap-0.5 text-[var(--muted-foreground)]">
+                  <button type="button" data-p3-tab-pick="timeline" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">时间线</button>
+                  <button type="button" data-p3-tab-pick="output" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">模型调用</button>
+                  <button type="button" data-p3-tab-pick="gates" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer tabular-nums">门禁 <span class="text-[var(--warning)]">2</span></button>
+                  <button type="button" data-p3-tab-pick="relay" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">接力泳道</button>
+                </div>
+              </div>
+              <button id="p3-primary-btn" type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium shrink-0 cursor-pointer">进入验收 ⌘↵</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 4: SIGN-OFF STAGE (STEP 3) ==================== -->
+    <section data-page-panel="4" hidden class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">验收态：</span>
+        <button type="button" data-p4-state="pending" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">待验收</button>
+        <button type="button" data-p4-state="annotated" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">已有批注·2</button>
+        <button type="button" data-p4-state="gatefail" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">1 门禁失败</button>
+        <button type="button" data-p4-state="merging" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">合并校验中</button>
+        <button type="button" data-p4-state="failed" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">运行失败</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p4-toggle-inspector" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">开关证据回执 Inspector</button>
+        <button id="p4-toggle-popover" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">添加行批注 Popover</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 4 BEFORE (Real Rail + .guided-sign-off 4-layer nested cards) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：左侧步骤栏 + 4 层嵌套验收卡片 + 散落按钮）</span>
+            <span class="text-[var(--muted-foreground)]">border-strong 结论卡 · 内联 &lt;details&gt; 原始输出 · 批注挤在 diff 底部</span>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <div class="h-11 px-4 border-b border-[var(--border)] bg-[var(--card)] flex items-center justify-between shrink-0">
+              <div class="flex items-center gap-2"><span class="font-semibold text-sm">VibeBaton</span><span class="text-[var(--muted-foreground)]">/</span><span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">验收 · run_8f3a2c</span></div>
+              <div class="flex items-center gap-2 text-[var(--muted-foreground)]"><span>决策收件箱 3</span><span>工作流实验室</span><span>设置</span></div>
+            </div>
+            <div class="grid grid-cols-[208px_1fr] flex-1 min-h-0">
+              <ol class="m-0 list-none border-r border-[var(--border)] bg-[var(--card)] p-3 space-y-2">
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]"><span class="w-6 h-6 rounded-full border border-[var(--foreground)] bg-[var(--secondary)] text-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">1</span><div><div class="font-semibold text-[13px] text-[var(--foreground)]">蓝图</div></div></li>
+                <li class="p-2 rounded-lg flex items-start gap-2 text-[var(--muted-foreground)]"><span class="w-6 h-6 rounded-full border border-[var(--foreground)] bg-[var(--secondary)] text-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">2</span><div><div class="font-semibold text-[13px] text-[var(--foreground)]">施工</div></div></li>
+                <li class="p-2 rounded-lg bg-[var(--accent)] flex items-start gap-2"><span class="w-6 h-6 rounded-full border border-[var(--foreground)] inline-flex items-center justify-center font-semibold shrink-0 tabular-nums">3</span><div><div class="font-semibold text-[13px]">验收</div><div class="text-[var(--muted-foreground)] leading-snug">审查产出与验证证据，决定是否合入主分支。</div></div></li>
+              </ol>
+
+              <div class="p-4 overflow-y-auto thin-scroll">
+                <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-3.5 space-y-3 shadow-sm max-w-[780px] mx-auto">
+                  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)] pb-2.5">
+                    <div class="flex items-center gap-2">
+                      <span class="font-semibold text-sm">最终验收签收</span>
+                      <span class="px-2 py-0.5 rounded bg-[var(--secondary)] font-mono">run_8f3a2c91…</span>
+                    </div>
+                    <span class="px-2.5 py-1 rounded border border-[var(--card-border)] text-[var(--link)]">查看报告 ↗</span>
+                  </div>
+                  <div class="rounded-xl border border-[var(--border)] p-3 space-y-1">
+                    <div class="font-semibold text-[13px]">已完成 9 项任务</div>
+                    <div class="text-[var(--muted-foreground)]">未完成 0 项（空状态图标占行）</div>
+                  </div>
+                  <div class="rounded-xl border border-[var(--card-border)] p-3 space-y-2">
+                    <div class="rounded bg-[var(--secondary)] p-2 text-[var(--muted-foreground)]">提示：核对下面证据准则，可展开查看原始验证命令与输出。</div>
+                    <div class="flex justify-between font-medium"><span>准则 1：单元测试全量通过</span><span>通过</span></div>
+                    <details class="rounded border border-[var(--card-border)] p-2">
+                      <summary class="cursor-pointer">原始输出</summary>
+                      <pre class="m-0 mt-1.5 font-mono">21 passed in 14.2s</pre>
+                    </details>
+                  </div>
+                  <div class="rounded-xl border border-[var(--card-border)] p-3 space-y-2">
+                    <div class="flex justify-between items-center">
+                      <div class="flex gap-1 border border-[var(--card-border)] rounded p-0.5">
+                        <span class="px-2 py-0.5 bg-[var(--secondary)] rounded">按优先级</span>
+                        <span class="px-2 py-0.5">按任务</span>
+                      </div>
+                      <span class="font-mono text-[var(--muted-foreground)]">23 文件 · +412 -87</span>
+                    </div>
+                    <div class="rounded border border-[var(--card-border)] p-2 font-mono">src/vibebaton/assistant.py</div>
+                  </div>
+                  <div class="flex flex-wrap justify-end gap-2 pt-1">
+                    <button type="button" disabled class="h-8 px-3 rounded border border-[var(--card-border)] opacity-50">查看诊断</button>
+                    <button type="button" class="h-8 px-3 rounded border border-[var(--border)]">要求修改</button>
+                    <button type="button" class="h-8 px-3 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">批准并合并</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 4 AFTER -->
+        <div class="after-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（去框三段主列 + 380px 回执/裁决 Inspector + 52px 状态驱动签收底坞）</span>
+            <span class="text-[var(--muted-foreground)]">点证据行看回执 · 行内 + 批注入底坞 · 合并校验自动锁表单</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- 44px Header -->
+            <div class="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-[var(--muted-foreground)]">蓝图 › 施工 › <strong class="text-[var(--foreground)] font-semibold">验收</strong></span>
+                <button type="button" class="ui-btn h-6 px-1.5 rounded-lg font-mono text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer" title="点击复制完整 Run ID">8f3a2c ⧉</button>
+                <span id="p4-head-pill" class="h-6 px-2 rounded-full inline-flex items-center gap-1.5 tabular-nums">
+                  <span id="p4-head-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--foreground)]"></span>
+                  <span id="p4-head-text">待验收</span>
+                </span>
+              </div>
+              <div class="flex items-center gap-0.5 shrink-0">
+                <button type="button" title="打开报告" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">↗</button>
+                <button type="button" title="版本时间机器" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">⟲</button>
+                <button type="button" title="在文件管理器显示" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">📁</button>
+                <button type="button" title="更多" class="ghost-ico w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">⋯</button>
+              </div>
+            </div>
+
+            <!-- Main Borderless 3 Sections + Optional Inspector -->
+            <div class="flex-1 min-h-0 flex">
+              <div id="p4-main" class="flex-1 min-w-0 px-6 py-4 overflow-y-auto thin-scroll divide-y divide-[var(--border)]">
+                <section class="pb-4 space-y-1.5 max-w-[820px]">
+                  <div id="p4-verdict" class="text-base font-semibold text-[var(--foreground)]">9 项任务完成，1 项门禁需要处理</div>
+                  <div class="tabular-nums text-[var(--muted-foreground)]">
+                    9/11 完成 · 23 文件 · <span class="text-[var(--success)]">+412</span> <span class="text-[var(--error)]">−87</span>
+                  </div>
+                </section>
+
+                <section class="py-4 space-y-2 max-w-[820px]">
+                  <div class="h-8 flex items-center justify-between">
+                    <span class="text-[13px] font-semibold">证据 <span class="text-[var(--muted-foreground)] font-normal tabular-nums ml-1">11</span></span>
+                    <button type="button" class="ui-btn w-6 h-6 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer" title="说明">ⓘ</button>
+                  </div>
+                  <div class="divide-y divide-[var(--border)]">
+                    <button type="button" data-p4-pick-ev class="w-full py-2.5 text-left hover:bg-[var(--secondary)] px-2 rounded-lg flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <div class="text-[13px]">单元测试全量通过</div>
+                        <div class="text-[var(--muted-foreground)]">验证后端遥测与缓存统计字段一致</div>
+                      </div>
+                      <span class="shrink-0 text-[var(--foreground)]">✓ 通过</span>
+                    </button>
+                    <button type="button" data-p4-pick-ev class="w-full py-2.5 text-left hover:bg-[var(--secondary)] px-2 rounded-lg flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <div class="text-[13px]">超限分支回归断言</div>
+                        <div class="text-[var(--muted-foreground)]">test_gates.py 超时退出路径校验</div>
+                      </div>
+                      <span class="shrink-0 text-[var(--error)] tabular-nums">✕ 失败 · exit 1</span>
+                    </button>
+                  </div>
+                </section>
+
+                <section class="py-4 space-y-2 max-w-[820px]">
+                  <div class="h-8 flex items-center justify-between">
+                    <span class="text-[13px] font-semibold">变更 <span class="text-[var(--muted-foreground)] font-normal tabular-nums ml-1">23 · <span class="text-[var(--success)]">+412</span> <span class="text-[var(--error)]">−87</span></span></span>
+                    <div class="flex items-center gap-2">
+                      <button type="button" class="h-6 border-b-2 border-[var(--foreground)] font-medium">按优先级</button>
+                      <button type="button" class="h-6 text-[var(--muted-foreground)]">按任务</button>
+                    </div>
+                  </div>
+                  <div class="hover-row py-1.5 flex items-center justify-between">
+                    <code class="font-mono">▸ src/vibebaton/assistant.py</code>
+                    <span class="row-actions flex items-center gap-1">
+                      <button type="button" class="w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="打开">↗</button>
+                    </span>
+                  </div>
+                  <div class="hover-row px-2 py-1 rounded font-mono flex items-center gap-3 cursor-pointer" style="background: color-mix(in srgb, var(--success) 8%, transparent);" data-p4-line role="button" tabindex="0" aria-label="为第 42 行添加批注">
+                    <span class="text-[var(--muted-foreground)] select-none tabular-nums">42 +</span>
+                    <span>prompt_tokens_details.cached_tokens</span>
+                  </div>
+                </section>
+
+                <section class="pt-3 max-w-[820px]">
+                  <button type="button" data-p4-pick-ev class="w-full py-1.5 flex items-center justify-between hover:bg-[var(--secondary)] px-2 rounded-lg cursor-pointer">
+                    <span>专家会审 · <span class="tabular-nums text-[var(--muted-foreground)]">12 提议 · 3 分歧</span></span>
+                    <span class="text-[var(--muted-foreground)]">→</span>
+                  </button>
+                </section>
+              </div>
+
+              <aside id="p4-inspector" hidden class="insp-panel border-l border-[var(--border)] bg-[var(--background)] flex flex-col shrink-0">
+                <div class="h-11 px-3 border-b border-[var(--border)] flex items-center justify-between">
+                  <span class="font-semibold">门禁回执</span>
+                  <button id="p4-inspector-close" type="button" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                </div>
+                <div class="p-3 space-y-2 overflow-y-auto">
+                  <div class="text-[var(--error)] font-medium">exit code 1</div>
+                  <code class="block font-mono text-[var(--muted-foreground)]">pytest tests/test_gates.py -k timeout</code>
+                  <pre class="m-0 font-mono text-xs leading-relaxed">AssertionError: expected timeout &gt; 0</pre>
+                </div>
+              </aside>
+            </div>
+
+            <div id="p4-comment-pop" data-open="false" role="dialog" aria-label="添加批注" class="pop-card left-6 bottom-16 w-[320px] p-3 space-y-2" data-dir="up">
+              <div class="flex justify-between text-[var(--muted-foreground)]">
+                <span class="font-mono">assistant.py : L42</span>
+                <button type="button" data-p4-close-pop class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+              </div>
+              <textarea rows="2" placeholder="填写修改意见…" class="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 text-xs focus:outline-none focus:border-[var(--primary)]"></textarea>
+              <div class="flex justify-end">
+                <button type="button" data-p4-close-pop class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">添加 ⌘↵</button>
+              </div>
+            </div>
+
+            <div class="h-[52px] px-4 border-t border-[var(--border)] bg-[var(--background)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] tabular-nums cursor-pointer">9/11 · <span class="text-[var(--error)]">1 失败</span> ▴</button>
+                <div class="flex items-center gap-0.5 text-[var(--muted-foreground)]">
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">门禁日志</button>
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer tabular-nums">批注 <span id="p4-ann-count"></span></button>
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer tabular-nums">待改 1</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button id="p4-secondary-btn" type="button" class="ui-btn h-7 px-2.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">要求修改</button>
+                <button id="p4-primary-btn" type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">批准并合并 ⌘↵</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 5: WORKFLOW LAB ==================== -->
+    <section data-page-panel="5" hidden class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">状态机：</span>
+        <button type="button" data-p5-mode="edit" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">编辑 · ⚠ 3</button>
+        <button type="button" data-p5-mode="error" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">编辑 · ✕ 2 错误</button>
+        <button type="button" data-p5-mode="playback" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">回放 · 播放中</button>
+        <button type="button" data-p5-mode="unsupported" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">回放 · 场景不支持</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p5-minimap-toggle" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">开关 MiniMap Popover</button>
+        <button id="p5-export-toggle" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">导出锚定菜单</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 5 BEFORE (Real LabHost: Banner + LeftSidebar + Dot-grid Canvas + 3 bottom islands + RightInspector) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：.lab-banner 色带 + 卡片左库 + 3 座底部浮岛撞车 + 双 Tab 右栏）</span>
+            <span class="text-[var(--muted-foreground)]">工作流广场 7 筛选胶囊 · 节点 squircle 格 · 3 张导入导出卡片 · PlaybackBar 压住画布</span>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- HeaderBar in Lab mode -->
+            <div class="h-11 px-4 border-b border-[var(--border)] bg-[var(--card)] flex items-center justify-between shrink-0">
+              <div class="flex items-center gap-2"><span class="font-semibold text-sm">VibeBaton</span><span class="text-[var(--muted-foreground)]">/</span><span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">标准多智能体评审链</span></div>
+              <div class="flex items-center gap-2">
+                <button type="button" class="h-7 px-2.5 rounded-md border border-[var(--border)]">返回工作台</button>
+                <span class="text-[var(--muted-foreground)]">教程</span><span class="text-[var(--muted-foreground)]">术语表</span><span class="text-[var(--muted-foreground)]">命令面板</span><span class="text-[var(--muted-foreground)]">设置</span>
+              </div>
+            </div>
+            <!-- .lab-banner -->
+            <div class="px-4 py-1.5 bg-[var(--accent)] border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <span class="text-[var(--foreground)]">工作流实验室（离线推演与编辑，不会改动真实仓库文件）</span>
+              <button type="button" class="h-7 px-3 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">带入工作台阵容</button>
+            </div>
+            <div class="flex-1 min-h-0 grid grid-cols-[248px_1fr_240px]">
+              <!-- Real LeftSidebar -->
+              <aside class="border-r border-[var(--border)] bg-[var(--card)] p-2.5 overflow-y-auto thin-scroll space-y-2.5">
+                <div class="flex justify-between font-semibold"><span>工作流广场</span><span class="text-[var(--muted-foreground)] tabular-nums">8</span></div>
+                <div class="flex flex-wrap gap-1">
+                  <span class="px-2 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)]">全部</span>
+                  <span class="px-2 py-0.5 rounded-full border border-[var(--border)]">本机就绪</span>
+                  <span class="px-2 py-0.5 rounded-full border border-[var(--border)]">单一厂商</span>
+                </div>
+                <div class="rounded-lg border border-[var(--primary)] bg-[var(--accent)] p-2 space-y-1">
+                  <div class="font-medium">标准多智能体评审链</div>
+                  <div class="flex flex-wrap gap-1"><span class="px-1.5 rounded bg-[var(--card)]">5 节点·6 连线</span><span class="px-1.5 rounded bg-[var(--card)]">进阶</span><span class="px-1.5 rounded bg-[var(--card)]">本机就绪</span></div>
+                </div>
+                <div class="font-semibold pt-1">节点面板</div>
+                <div class="grid grid-cols-2 gap-1.5">
+                  <div class="rounded-lg border border-[var(--card-border)] bg-[var(--secondary)] p-1.5 text-center">规划节点</div>
+                  <div class="rounded-lg border border-[var(--card-border)] bg-[var(--secondary)] p-1.5 text-center">执行节点</div>
+                </div>
+                <div class="font-semibold pt-1">导入与导出</div>
+                <div class="rounded-lg border border-[var(--card-border)] p-1.5 text-[var(--muted-foreground)]">导入配方或案例 · 导出配方 · 导出案例</div>
+                <div class="rounded-lg border border-[var(--warning)] p-1.5 text-[var(--warning)]">图校验：通过 · 3 条警告 ▾</div>
+              </aside>
+
+              <!-- Real Dot-Grid Canvas + 3 colliding bottom islands -->
+              <div class="canvas-dots relative p-3 flex flex-col justify-between overflow-hidden">
+                <svg viewBox="0 0 420 120" class="w-full max-w-[420px] m-auto overflow-visible" aria-label="实验室原画布">
+                  <path d="M135 60 L195 60" stroke="var(--muted-foreground)" stroke-width="1.6"/>
+                  <g>
+                    <rect x="10" y="25" width="125" height="70" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                    <text x="22" y="48" fill="var(--foreground)" font-size="12" font-weight="600">L1 规划</text>
+                    <text x="22" y="68" fill="var(--muted-foreground)" font-size="12">opus-5-5</text>
+                    <text x="22" y="84" fill="var(--muted-foreground)" font-size="12">in · out · rfc</text>
+                  </g>
+                  <g>
+                    <rect x="195" y="25" width="135" height="70" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                    <text x="207" y="48" fill="var(--foreground)" font-size="12" font-weight="600">L2 审阅</text>
+                    <text x="207" y="68" fill="var(--muted-foreground)" font-size="12">gpt-6.3-astra</text>
+                    <text x="207" y="84" fill="var(--muted-foreground)" font-size="12">approve · reject</text>
+                  </g>
+                </svg>
+                <div class="flex items-end justify-between gap-2">
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-1 flex flex-col gap-0.5 shadow-sm">
+                    <span>+</span><span>−</span><span>⤢</span><span>🔒</span>
+                  </div>
+                  <div class="flex-1 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2 shadow-sm space-y-1 text-center">
+                    <div class="flex flex-wrap items-center justify-center gap-1.5">
+                      <span class="px-2 py-0.5 rounded bg-[var(--secondary)]">演练剧本</span>
+                      <span>select [正常流转 ▾]</span>
+                      <span>⏮ ▶ ⏭ · 12/40</span>
+                      <span class="px-2 py-0.5 rounded bg-[var(--secondary)]">一期实录回放（60×）</span>
+                    </div>
+                    <div class="text-[var(--warning)] border-t border-[var(--card-border)] pt-1">切换至「旗舰四层链」查看熔断升级演示</div>
+                  </div>
+                  <div class="w-20 h-14 rounded-lg border border-[var(--border)] bg-[var(--card)] flex items-center justify-center text-[var(--muted-foreground)] shadow-sm">MiniMap</div>
+                </div>
+              </div>
+
+              <!-- Real RightInspector -->
+              <aside class="border-l border-[var(--border)] bg-[var(--card)] p-2.5 space-y-2.5">
+                <div class="grid grid-cols-2 rounded-lg border border-[var(--card-border)] p-0.5 text-center">
+                  <span class="py-1 rounded bg-[var(--secondary)] font-medium">属性检查</span>
+                  <span class="py-1 text-[var(--muted-foreground)]">运行轨迹</span>
+                </div>
+                <div class="rounded-xl border border-[var(--card-border)] bg-[var(--secondary)] p-2.5 grid grid-cols-2 gap-2 tabular-nums">
+                  <div><div class="text-[var(--muted-foreground)]">节点</div><div class="font-semibold">7</div></div>
+                  <div><div class="text-[var(--muted-foreground)]">连线</div><div class="font-semibold">9</div></div>
+                </div>
+                <fieldset class="rounded-lg border border-[var(--card-border)] p-2 text-[var(--muted-foreground)]">
+                  <legend class="px-1">配置来源</legend>
+                  <div>○ 预设默认　○ 自定义模型</div>
+                </fieldset>
+              </aside>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 5 AFTER -->
+        <div class="after-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（去色带横幅 · 无框库 · 画布唯一左下浮岛 + 按需 MiniMap · 52px 回放合一底坞）</span>
+            <span class="text-[var(--muted-foreground)]">⚠ 3 锚定报错定位 · 导入导出进顶栏 28px 图标 · 上下文驱动 Inspector</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden h-[560px] flex flex-col">
+            <!-- 44px Header -->
+            <div class="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-sm font-semibold">工作流实验室</span>
+                <span class="text-[var(--muted-foreground)]">/</span>
+                <span class="text-[var(--muted-foreground)] truncate">标准多智能体评审链 •</span>
+                <button id="p5-warn-pill" type="button" class="ui-btn h-6 px-2 rounded-full text-[var(--warning)] hover:bg-[var(--secondary)] tabular-nums cursor-pointer">⚠ 3</button>
+              </div>
+              <div class="flex items-center gap-0.5 shrink-0">
+                <button type="button" title="导入 ⌘I" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">⇪</button>
+                <button id="p5-export-btn" type="button" title="导出 ⌘E" aria-haspopup="menu" aria-expanded="false" aria-controls="p5-pop-export" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">⇩</button>
+                <button type="button" title="模型单价" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">¥</button>
+                <button type="button" title="教程与导览 ?" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">?</button>
+                <button id="p5-left-toggle" type="button" aria-pressed="true" title="左栏 ⌘\" class="ghost-ico w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">◧</button>
+                <button id="p5-right-toggle" type="button" aria-pressed="true" title="右栏 ⌘." class="ghost-ico w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">◨</button>
+              </div>
+            </div>
+
+            <!-- 3 Borderless Columns -->
+            <div class="flex-1 min-h-0 flex">
+              <aside id="p5-library" class="w-[228px] shrink-0 border-r border-[var(--border)] p-3 overflow-y-auto thin-scroll space-y-2">
+                <div class="h-8 flex items-center justify-between">
+                  <span class="font-semibold">配方 <span class="text-[var(--muted-foreground)] font-normal tabular-nums">12</span></span>
+                  <span class="text-[var(--muted-foreground)]">筛选 ⌃</span>
+                </div>
+                <div class="space-y-1">
+                  <div class="px-2 py-1.5 border-l-2 border-[var(--primary)]">
+                    <div class="flex justify-between"><span class="font-medium">标准多智能体评审链</span><span class="text-[var(--muted-foreground)]">进阶</span></div>
+                    <div class="text-[var(--muted-foreground)] tabular-nums">5 节点 · Claude、Codex</div>
+                  </div>
+                  <div class="px-2 py-1.5 rounded-lg hover:bg-[var(--secondary)]">
+                    <div class="flex justify-between"><span>旗舰四层链</span><span class="text-[var(--muted-foreground)]">专家</span></div>
+                    <div class="text-[var(--muted-foreground)] tabular-nums">7 节点 · $2.40</div>
+                  </div>
+                </div>
+                <div class="h-8 mt-2 flex items-center justify-between border-t border-[var(--border)]">
+                  <span class="font-semibold">节点 <span class="text-[var(--muted-foreground)] font-normal tabular-nums">7</span></span>
+                  <span class="text-[var(--muted-foreground)]">⌃</span>
+                </div>
+                <div class="space-y-0.5">
+                  <div class="hover-row h-7 px-2 rounded-lg hover:bg-[var(--secondary)] flex items-center justify-between">
+                    <span>◇ 规划节点</span>
+                    <button type="button" class="row-actions w-6 h-6 rounded-lg hover:bg-[var(--card)] cursor-pointer" title="添加到画布">+</button>
+                  </div>
+                  <div class="hover-row h-7 px-2 rounded-lg hover:bg-[var(--secondary)] flex items-center justify-between">
+                    <span>◇ 审阅节点</span>
+                    <button type="button" class="row-actions w-6 h-6 rounded-lg hover:bg-[var(--card)] cursor-pointer" title="添加到画布">+</button>
+                  </div>
+                </div>
+              </aside>
+
+              <!-- Clean Canvas + Single Bottom-Left Island -->
+              <div class="flex-1 min-w-0 canvas-dots relative p-4 flex items-center justify-center overflow-hidden">
+                <svg viewBox="0 0 380 120" class="w-[380px] shrink-0 overflow-visible" aria-label="实验室新版画布">
+                  <path d="M125 60 L205 60" stroke="var(--warning)" stroke-width="1.8" class="edge-flow"/>
+                  <text x="165" y="50" text-anchor="middle" fill="var(--warning)" font-size="12">retry</text>
+                  <g>
+                    <rect x="5" y="30" width="120" height="60" rx="10" fill="var(--card)" stroke="var(--border)"/>
+                    <text x="18" y="54" fill="var(--foreground)" font-size="12" font-weight="600">L1 规划</text>
+                    <text x="18" y="74" fill="var(--muted-foreground)" font-size="12">✓ Opus · ×1</text>
+                  </g>
+                  <g>
+                    <rect x="205" y="30" width="130" height="60" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="1.5"/>
+                    <text x="218" y="54" fill="var(--foreground)" font-size="12" font-weight="600">L2 审阅</text>
+                    <text x="218" y="74" fill="var(--muted-foreground)" font-size="12">Astra · ×2</text>
+                  </g>
+                </svg>
+
+                <div class="absolute left-3 bottom-3 h-8 px-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-sm inline-flex items-center gap-0.5">
+                  <button type="button" title="缩小" class="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">−</button>
+                  <button type="button" title="重置缩放" class="h-7 px-1.5 rounded-lg hover:bg-[var(--secondary)] tabular-nums cursor-pointer">100%</button>
+                  <button type="button" title="放大" class="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">+</button>
+                  <button type="button" class="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="适配视图">⤢</button>
+                  <button type="button" aria-pressed="false" class="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="锁定">🔒</button>
+                  <button id="p5-minimap-btn" type="button" aria-pressed="false" aria-controls="p5-pop-minimap" class="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] cursor-pointer" title="小地图">▦</button>
+                </div>
+
+                <div id="p5-pop-minimap" data-open="false" data-dir="up" class="pop-card left-3 bottom-[50px] w-[168px] h-[112px] p-2 flex flex-col justify-between">
+                  <div class="text-[var(--muted-foreground)]">画布缩略图</div>
+                  <div class="flex items-center gap-2 justify-center flex-1">
+                    <span class="w-7 h-4 rounded border border-[var(--border)] bg-[var(--secondary)]"></span>
+                    <span class="w-7 h-4 rounded border border-[var(--primary)] bg-[var(--secondary)]"></span>
+                  </div>
+                </div>
+              </div>
+
+              <aside id="p5-inspector" class="insp-panel shrink-0 border-l border-[var(--border)] flex flex-col">
+                <div class="h-11 px-3 border-b border-[var(--border)] flex items-center justify-between">
+                  <span class="font-semibold">审阅节点</span>
+                  <div class="flex items-center gap-0.5">
+                    <button type="button" title="返回" class="ui-btn w-6 h-6 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">←</button>
+                    <button type="button" title="扩展" class="ui-btn w-6 h-6 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">▭</button>
+                    <button id="p5-inspector-close" type="button" title="关闭" class="ui-btn w-6 h-6 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                  </div>
+                </div>
+                <div class="p-3 space-y-2.5 divide-y divide-[var(--border)]">
+                  <div class="space-y-1">
+                    <div class="text-[var(--muted-foreground)] uppercase">模型与时序</div>
+                    <div class="flex justify-between"><span>角色</span><span>L2 审阅</span></div>
+                    <div class="flex justify-between"><span>模型</span><span class="font-mono">gpt-6.3-astra</span></div>
+                  </div>
+                  <div class="pt-2 space-y-1">
+                    <div class="text-[var(--muted-foreground)] uppercase">就绪诊断</div>
+                    <div class="text-[var(--warning)] flex items-center justify-between">
+                      <span>⚠ 未登录</span>
+                      <button type="button" class="hover:underline cursor-pointer">修复</button>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <div id="p5-pop-export" data-open="false" role="menu" aria-label="导出" class="pop-card right-[132px] top-[50px] w-48 p-1.5 space-y-0.5">
+              <button type="button" role="menuitem" data-p5-close class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">下载配方 JSON</button>
+              <button type="button" role="menuitem" data-p5-close class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">复制分享链接</button>
+              <button type="button" role="menuitem" data-p5-close class="w-full h-7 px-2 rounded-lg text-left hover:bg-[var(--secondary)] cursor-pointer">导出案例包</button>
+            </div>
+
+            <!-- 52px Unified Lab Dock -->
+            <div class="h-[52px] px-4 border-t border-[var(--border)] bg-[var(--background)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <button id="p5-summary-chip" type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] tabular-nums cursor-pointer">7 节点 · 9 连线 ▴</button>
+                <div id="p5-transport" hidden class="flex items-center gap-1.5 tabular-nums">
+                  <button type="button" aria-label="上一步" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">⏮</button>
+                  <button type="button" aria-label="暂停" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">⏸</button>
+                  <button type="button" aria-label="下一步" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">⏭</button>
+                  <span class="w-20 h-1 rounded-full bg-[var(--secondary)] overflow-hidden inline-block"><span class="block h-full w-1/3 bg-[var(--primary)]"></span></span>
+                  <span>12/40</span>
+                  <span class="text-[var(--muted-foreground)]">1×</span>
+                </div>
+                <div class="flex items-center gap-1 text-[var(--muted-foreground)] tabular-nums">
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">轨迹 · 40</button>
+                  <button id="p5-issue-tab" type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--warning)] hover:bg-[var(--secondary)] cursor-pointer">问题 · 3</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button id="p5-sec-btn" type="button" class="ui-btn h-7 px-2.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">回放</button>
+                <button id="p5-pri-btn" type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">带入工作台阵容 ⌘↵</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 6: SETTINGS CENTRE ==================== -->
+    <section data-page-panel="6" hidden class="page-panel space-y-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="text-[var(--muted-foreground)]">分区：</span>
+        <button type="button" data-p6-sec="prefs" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">偏好设置</button>
+        <button type="button" data-p6-sec="tools" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">助手 / 工具与服务</button>
+        <button type="button" data-p6-sec="project" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">项目配置</button>
+        <span class="text-[var(--border)]">|</span>
+        <span class="text-[var(--muted-foreground)]">环境/保存态：</span>
+        <button type="button" data-p6-state="clean" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">干净</button>
+        <button type="button" data-p6-state="dirty" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">3 项未保存</button>
+        <button type="button" data-p6-state="running" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">构建运行中</button>
+        <button type="button" data-p6-state="nonlocal" class="ui-btn h-7 px-2.5 rounded-lg border font-medium cursor-pointer">独立演示只读</button>
+        <span class="text-[var(--border)]">|</span>
+        <button id="p6-inspect-btn" type="button" class="ui-btn h-7 px-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] cursor-pointer">开关设置内 Inspector</button>
+      </div>
+
+      <div class="compare-grid grid grid-cols-1 gap-5 items-start">
+        <!-- Page 6 BEFORE (Real 6-section SettingsCentre) -->
+        <div class="before-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">改造前（当前真实 Studio：6 分区平铺导航 + ScopeBadge 重复胶囊 + 独立 &lt;form&gt; 保存 + 嵌套 &lt;details&gt;）</span>
+            <span class="text-[var(--muted-foreground)]">偏好设置 / 通知 / 工具与服务 / 助手 / 项目配置 / 本机数据</span>
+          </div>
+          <div class="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden h-[560px] flex flex-col">
+            <div class="h-12 px-4 border-b border-[var(--card-border)] flex items-center justify-between shrink-0">
+              <span class="font-semibold text-base">设置</span>
+              <span class="w-7 h-7 rounded border border-[var(--border)] inline-flex items-center justify-center">✕</span>
+            </div>
+            <div class="flex-1 min-h-0 grid grid-cols-[190px_1fr]">
+              <nav class="border-r border-[var(--card-border)] p-3 space-y-1.5 overflow-y-auto">
+                <div class="px-2.5 py-1.5 rounded-md border border-[var(--primary)] bg-[var(--secondary)] font-medium">偏好设置</div>
+                <div class="px-2.5 py-1.5 rounded-md text-[var(--muted-foreground)]">通知</div>
+                <div class="px-2.5 py-1.5 rounded-md text-[var(--muted-foreground)]">工具与服务</div>
+                <div class="px-2.5 py-1.5 rounded-md text-[var(--muted-foreground)]">助手</div>
+                <div class="px-2.5 py-1.5 rounded-md text-[var(--muted-foreground)]">项目配置</div>
+                <div class="px-2.5 py-1.5 rounded-md text-[var(--muted-foreground)]">本机数据</div>
+              </nav>
+              <div class="p-4 space-y-3 overflow-y-auto thin-scroll">
+                <div class="rounded-xl border border-[var(--card-border)] p-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-semibold text-[13px]">外观与阅读辅助 <span class="ml-1 px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] font-normal">仅此设备</span></span>
+                  </div>
+                  <p class="m-0 text-[var(--muted-foreground)]">改动立即生效，仅保存在当前浏览器。</p>
+                  <div class="divide-y divide-[var(--card-border)]">
+                    <div class="py-2 flex items-center justify-between"><div><div class="font-medium">汇报口吻</div><div class="text-[var(--muted-foreground)]">调整汇报进度时的语气。</div></div><span>select [干脆直接（默认） ▾]</span></div>
+                    <div class="py-2 flex items-center justify-between"><span>已认识的词：12</span><button type="button" class="px-2 py-1 rounded border border-[var(--border)]">重置</button></div>
+                  </div>
+                </div>
+                <div class="rounded-xl border border-[var(--card-border)] p-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-semibold text-[13px]">项目默认角色阵容 <span class="ml-1 px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] font-normal">项目默认</span></span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--card-border)] p-2.5 flex items-center justify-between gap-2">
+                    <span>L1 规划 · select [Anthropic] [opus] [high]</span>
+                    <button type="button" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">保存</button>
+                  </div>
+                  <details class="rounded-lg border border-[var(--card-border)] p-2.5">
+                    <summary>OpenCode API（嵌套 &lt;details&gt; 展开）</summary>
+                    <details class="mt-2 pl-2"><summary>用量明细（4 格统计块）</summary></details>
+                  </details>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Page 6 AFTER -->
+        <div class="after-col space-y-2 min-w-0">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center h-6 px-2.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">改造后（按本机/项目分段导航 · 图形作用域替代胶囊 · 28px 统一控件 · 双轨保存与 52px 脏底坞）</span>
+            <span class="text-[var(--muted-foreground)]">长表单/密钥/OpenCode 明细进 Inspector · 运行中自动锁定项目区</span>
+          </div>
+          <div class="relative rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg overflow-hidden h-[560px] flex flex-col">
+            <!-- 44px Header -->
+            <div class="h-11 px-4 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2">
+                <span class="text-sm font-semibold">设置</span>
+                <span class="text-[var(--muted-foreground)]">/</span>
+                <span id="p6-cur-sec-name" class="text-[var(--muted-foreground)]">偏好设置</span>
+                <span id="p6-head-badge" hidden class="h-6 px-2 rounded-full inline-flex items-center gap-1.5 text-[var(--warning)]">
+                  <span class="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"></span>
+                  <span id="p6-head-badge-txt">运行中</span>
+                </span>
+              </div>
+              <div class="flex items-center gap-0.5">
+                <button type="button" title="搜索 /" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <button type="button" title="更多" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">⋯</button>
+                <button type="button" title="关闭 Esc" class="ghost-ico w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-pointer">✕</button>
+              </div>
+            </div>
+
+            <div class="flex-1 min-h-0 flex">
+              <nav class="w-[196px] border-r border-[var(--border)] p-3 space-y-3 overflow-y-auto thin-scroll shrink-0" aria-label="设置分组">
+                <div class="h-7 px-2 rounded-lg bg-[var(--background)] flex items-center justify-between text-[var(--muted-foreground)]">
+                  <span>搜索设置…</span>
+                  <kbd class="px-1 rounded border border-[var(--card-border)]">/</kbd>
+                </div>
+                <div class="space-y-0.5">
+                  <div class="px-2 pb-1 text-[var(--muted-foreground)] uppercase tracking-wider">仅此设备</div>
+                  <button type="button" data-p6-nav="prefs" class="w-full h-7 px-2 rounded-lg text-left flex items-center justify-between cursor-pointer"><span>偏好设置</span></button>
+                  <button type="button" data-p6-nav="tools" class="w-full h-7 px-2 rounded-lg text-left flex items-center justify-between cursor-pointer"><span>助手与工具</span><span class="text-[var(--warning)] tabular-nums">2</span></button>
+                </div>
+                <div class="space-y-0.5">
+                  <div class="px-2 pb-1 text-[var(--muted-foreground)] uppercase tracking-wider">项目默认</div>
+                  <button type="button" data-p6-nav="project" class="w-full h-7 px-2 rounded-lg text-left flex items-center justify-between cursor-pointer">
+                    <span>项目配置</span>
+                    <span id="p6-dirty-nav-dot" hidden class="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"></span>
+                  </button>
+                </div>
+              </nav>
+
+              <div class="flex-1 min-w-0 flex flex-col">
+                <div id="p6-content-scroll" class="flex-1 px-6 py-4 overflow-y-auto thin-scroll space-y-6">
+                  <div id="p6-sec-prefs" class="space-y-4 max-w-[640px]">
+                    <div>
+                      <div class="h-8 flex items-center justify-between">
+                        <span class="text-[13px] font-semibold inline-flex items-center gap-1.5">外观与阅读 <span title="仅保存在此浏览器" class="text-[var(--muted-foreground)] text-xs font-normal">(本机)</span></span>
+                      </div>
+                      <div class="divide-y divide-[var(--border)]">
+                        <div class="min-h-11 py-2 flex items-center justify-between gap-3">
+                          <div>
+                            <div class="text-[13px] font-medium">主题</div>
+                            <div class="text-[var(--muted-foreground)]">浅色或深色界面</div>
+                          </div>
+                          <div class="inline-flex rounded-lg bg-[var(--secondary)] p-0.5" role="radiogroup" aria-label="主题">
+                            <button type="button" role="radio" aria-checked="true" data-p6-theme="light" class="h-6 px-2.5 rounded-md bg-[var(--background)] font-medium cursor-pointer">浅色</button>
+                            <button type="button" role="radio" aria-checked="false" data-p6-theme="dark" class="h-6 px-2.5 rounded-md text-[var(--muted-foreground)] cursor-pointer">深色</button>
+                            <button type="button" role="radio" aria-checked="false" data-p6-theme="auto" class="h-6 px-2.5 rounded-md text-[var(--muted-foreground)] cursor-pointer">跟随系统</button>
+                          </div>
+                        </div>
+                        <div class="min-h-11 py-2 flex items-center justify-between gap-3">
+                          <div>
+                            <div class="text-[13px] font-medium">汇报口吻</div>
+                            <div class="text-[var(--muted-foreground)]">调整汇报进度时的语气</div>
+                          </div>
+                          <button type="button" class="h-7 px-2.5 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">干脆直接（默认） ▾</button>
+                        </div>
+                        <div class="min-h-11 py-2 flex items-center justify-between gap-3">
+                          <div>
+                            <div class="text-[13px] font-medium">术语透镜</div>
+                            <div class="text-[var(--muted-foreground)]">已认识 <span class="tabular-nums">12</span> 个词</div>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <button type="button" class="h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">清空</button>
+                            <button id="p6-lens-switch" type="button" role="switch" aria-checked="true" aria-label="术语透镜" class="w-9 h-5 rounded-full bg-[var(--primary)] p-0.5 flex justify-end cursor-pointer">
+                              <span class="w-4 h-4 rounded-full bg-[var(--background)]"></span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="p6-sec-tools" hidden class="space-y-4 max-w-[640px]">
+                    <div class="h-8 flex items-center justify-between">
+                      <span class="text-[13px] font-semibold">助手与凭据 <span title="仅保存于本机" class="text-[var(--muted-foreground)] font-normal">(本机)</span></span>
+                      <button type="button" class="ui-btn h-6 px-2 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">测试连接</button>
+                    </div>
+                    <div class="text-[var(--muted-foreground)] tabular-nums">本月 128 次 · 1.2M tokens · $3.40</div>
+                    <div class="divide-y divide-[var(--border)]">
+                      <div class="hover-row min-h-11 py-2 flex items-center justify-between">
+                        <div>
+                          <div class="font-mono">ANTHROPIC_API_KEY</div>
+                          <div class="text-[var(--muted-foreground)]">✓ 已设置 ···a1b2</div>
+                        </div>
+                        <div class="row-actions flex gap-1">
+                          <button type="button" data-p6-open-insp class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">编辑</button>
+                          <button type="button" class="h-6 px-2 rounded-lg text-[var(--error)] hover:bg-[var(--secondary)] cursor-pointer">移除</button>
+                        </div>
+                      </div>
+                      <button type="button" data-p6-open-insp class="w-full min-h-11 py-2 flex items-center justify-between hover:bg-[var(--secondary)] px-1.5 rounded-lg cursor-pointer">
+                        <span>OpenCode API · ✓ 已连接 · <span class="tabular-nums text-[var(--muted-foreground)]">142 模型</span></span>
+                        <span class="text-[var(--muted-foreground)]">›</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div id="p6-sec-project" hidden class="space-y-4 max-w-[640px]">
+                    <div id="p6-nonlocal-empty" hidden class="py-10 text-center space-y-2">
+                      <div class="text-[13px] font-medium">连接本地工作区后可用</div>
+                      <button type="button" class="ui-btn h-7 px-3 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">查看连接方式</button>
+                    </div>
+                    <div id="p6-project-body" class="space-y-3">
+                      <div class="h-8 flex items-center justify-between">
+                        <span class="text-[13px] font-semibold">角色阵容 <span title="写入项目配置，团队共享" class="text-[var(--muted-foreground)] font-normal">(项目默认)</span></span>
+                      </div>
+                      <div class="divide-y divide-[var(--border)]">
+                        <div class="min-h-11 py-2 flex items-center justify-between gap-2">
+                          <span class="font-medium">L1 规划</span>
+                          <div class="flex items-center gap-1">
+                            <button type="button" data-p6-mark-dirty class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">Anthropic ▾</button>
+                            <button type="button" data-p6-mark-dirty class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">claude-opus-5-5 ▾</button>
+                            <button type="button" data-p6-mark-dirty class="relative h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">high ▾<span class="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--warning)]" title="未校验"></span></button>
+                          </div>
+                        </div>
+                        <div class="min-h-11 py-2 flex items-center justify-between gap-2">
+                          <span class="font-medium">L2 执行</span>
+                          <div class="flex items-center gap-1">
+                            <button type="button" data-p6-mark-dirty class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">Codex ▾</button>
+                            <button type="button" data-p6-mark-dirty class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">gpt-6.3-astra ▾</button>
+                            <button type="button" data-p6-mark-dirty class="h-6 px-2 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">xhigh ▾</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="p6-dirty-dock" hidden class="h-[52px] px-4 border-t border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+                  <button type="button" class="ui-btn h-6 px-2 rounded-lg hover:bg-[var(--secondary)] tabular-nums cursor-pointer">3 项未保存 ▴</button>
+                  <div class="flex items-center gap-2">
+                    <button id="p6-discard-btn" type="button" class="ui-btn h-7 px-2.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer">放弃</button>
+                    <button id="p6-save-btn" type="button" class="ui-btn h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium tabular-nums cursor-pointer">保存 · 3 ⌘S</button>
+                  </div>
+                </div>
+              </div>
+
+              <aside id="p6-inspector" hidden class="insp-panel border-l border-[var(--border)] flex flex-col shrink-0">
+                <div class="h-11 px-3 border-b border-[var(--border)] flex items-center justify-between">
+                  <span class="font-semibold">OpenCode API 用量</span>
+                  <button id="p6-insp-close" type="button" class="ui-btn w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer">✕</button>
+                </div>
+                <div class="p-3 space-y-2.5 tabular-nums">
+                  <div class="flex justify-between text-[var(--muted-foreground)]"><span>周期</span><span>30d ▾</span></div>
+                  <div class="flex justify-between"><span>总请求</span><span>1,482 次</span></div>
+                  <div class="flex justify-between"><span>估算费用</span><span>$14.20</span></div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    const $id = (id) => document.getElementById(id);
+    const $all = (sel) => document.querySelectorAll(sel);
+
+    const PAGE_BRIEFS = {
+      1: {
+        title: '全局外壳与导航：44px 永不折行顶栏 · 28px SVG 幽灵图标 · 统一 12px 浮层/去框动态/双时长 Toast',
+        badge: 'HeaderBar · DecisionInbox · CommandPalette · OvernightBriefing · Glossary · Toast',
+      },
+      2: {
+        title: '蓝图立项页（第 1 步）：去掉多处卡片嵌套，正文直接落背景 · 微徽章 + 6px 浮层替换超长就绪胶囊 · 52px Sticky 发车坞',
+        badge: 'GuidedSetupStep · ReadinessCapsule · GuidedBrainstormStep · GuidedLaunchBar',
+      },
+      3: {
+        title: '运行监控页（第 2 步·施工）：释放左侧 240px 步骤栏 · 失败大横幅收进顶栏徽章 · 非模态推挤检视器 · 52px 日志行动合一底坞',
+        badge: 'GuidedWorkbench · Relay Canvas · BatonNode · BottomDock · RelaySwimlanes',
+      },
+      4: {
+        title: '终审签收页（第 3 步·验收）：去掉 4 层套卡 · 结论/证据/变更三段无框分节 · 回执与批注进 Inspector/Popover · 状态驱动底坞',
+        badge: 'GuidedSignOffPanel · SignOffOutcomeCard · EvidenceMatrix · SignoffDiffViewer',
+      },
+      5: {
+        title: '工作流实验室：去掉色带横幅 · 无框配方库 + 画布左下单一浮岛（MiniMap 按需） · 播放控制合入 52px 底坞',
+        badge: 'LabHost · LeftSidebar · CanvasWorkspace · PlaybackBar · RightInspector',
+      },
+      6: {
+        title: '设置中心：6 分区按仅此设备 / 项目默认归类 · 图形作用域替代重复 ScopeBadge · 28px 统一控件 · 双轨保存与脏底坞',
+        badge: 'SettingsCentre · Preferences · ProviderTools · AssistantSettings · ProjectDefaults',
+      },
+    };
+
+    let activePage = 1;
+    let viewMode = 'stack';
+    let flipSide = 'after';
+    let reduceMotion = false;
+
+    function styleToggle(selector, key, activeVal) {
+      $all(selector).forEach((btn) => {
+        const on = String(btn.dataset[key]) === String(activeVal);
+        btn.setAttribute('aria-pressed', String(on));
+        btn.style.background = on ? 'var(--primary)' : 'var(--card)';
+        btn.style.color = on ? 'var(--primary-foreground)' : 'var(--foreground)';
+        btn.style.borderColor = on ? 'var(--primary)' : 'var(--card-border)';
+      });
+    }
+
+    function applyViewMode() {
+      $id('flip-bar').hidden = viewMode !== 'flip';
+      $all('.compare-grid').forEach((g) => {
+        g.classList.toggle('xl:grid-cols-2', viewMode === 'side');
+        g.classList.toggle('xl:grid-cols-1', viewMode !== 'side');
+      });
+      $all('.before-col').forEach((el) => {
+        el.hidden = viewMode === 'after' || (viewMode === 'flip' && flipSide === 'after');
+      });
+      $all('.after-col').forEach((el) => {
+        el.hidden = viewMode === 'flip' && flipSide === 'before';
+      });
+      $all('[data-view-btn]').forEach((btn) => {
+        const on = btn.dataset.viewBtn === viewMode;
+        btn.setAttribute('aria-pressed', String(on));
+        btn.style.background = on ? 'var(--primary)' : 'transparent';
+        btn.style.color = on ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+      });
+      $all('[data-flip-btn]').forEach((btn) => {
+        const on = btn.dataset.flipBtn === flipSide;
+        btn.setAttribute('aria-pressed', String(on));
+        btn.style.background = on ? 'var(--primary)' : 'transparent';
+        btn.style.color = on ? 'var(--primary-foreground)' : 'var(--foreground)';
+      });
+    }
+
+    function switchPage(n) {
+      activePage = Number(n);
+      closeFloats();
+      $all('[data-page-panel]').forEach((sec) => {
+        sec.hidden = Number(sec.dataset.pagePanel) !== activePage;
+      });
+      styleToggle('[data-page-tab]', 'pageTab', activePage);
+      const brief = PAGE_BRIEFS[activePage];
+      $id('page-brief-text').textContent = brief.title;
+      $id('page-brief-badge').textContent = brief.badge;
+    }
+
+    $all('[data-page-tab]').forEach((b) => b.addEventListener('click', () => switchPage(b.dataset.pageTab)));
+    $all('[data-view-btn]').forEach((b) => b.addEventListener('click', () => { viewMode = b.dataset.viewBtn; applyViewMode(); }));
+    $all('[data-flip-btn]').forEach((b) => b.addEventListener('click', () => { flipSide = b.dataset.flipBtn; applyViewMode(); }));
+
+    $id('motion-toggle-btn').addEventListener('click', () => {
+      reduceMotion = !reduceMotion;
+      $id('studio-root').dataset.reduceMotion = String(reduceMotion);
+      $id('motion-toggle-btn').setAttribute('aria-pressed', String(reduceMotion));
+      $id('motion-label').textContent = reduceMotion ? '已模拟 Reduced-Motion' : '动效正常';
+      $id('motion-dot').style.background = reduceMotion ? 'var(--warning)' : 'var(--primary)';
+    });
+
+    /* ==================== PAGE 1 ==================== */
+    let p1Scene = 'workbench';
+    let p1Float = 'none';
+    function renderP1() {
+      const narrow = p1Scene === 'narrow';
+      const inLab = p1Scene === 'lab';
+      $id('p1-before-mode-badge').classList.toggle('hidden', p1Scene !== 'playback');
+      $id('p1-before-jump-note').hidden = !narrow;
+      $id('p1-b-inbox-btn').hidden = inLab;
+      $id('p1-b-lab-btn').hidden = inLab;
+      $id('p1-b-back-btn').hidden = !inLab;
+      $id('p1-b-guide-btn').hidden = !inLab;
+      $all('.p1-b-pal-lbl').forEach((el) => { el.hidden = narrow; });
+      $id('p1-before-header').style.width = narrow ? '380px' : '100%';
+      $id('p1-after-frame').style.width = narrow ? '380px' : '100%';
+
+      $id('p1-before-inbox').hidden = p1Float !== 'inbox';
+      $id('p1-before-palette').hidden = p1Float !== 'palette';
+
+      $id('p1-back-btn').hidden = !inLab;
+      const pill = $id('p1-after-mode-pill');
+      pill.hidden = !(inLab || p1Scene === 'playback');
+      if (!pill.hidden) {
+        $id('p1-after-mode-dot').style.background = p1Scene === 'playback' ? 'var(--warning)' : 'var(--muted-foreground)';
+        $id('p1-after-mode-text').textContent = p1Scene === 'playback' ? '案例回放' : '实验室';
+      }
+      $all('[data-p1-hide-narrow]').forEach((el) => { el.hidden = narrow; });
+      $id('p1-overflow-trigger').hidden = !narrow;
+      const labBtn = $id('p1-lab-trigger');
+      labBtn.title = inLab ? '教程' : '工作流实验室';
+      labBtn.setAttribute('aria-label', labBtn.title);
+      if (!narrow && p1Float === 'overflow') p1Float = 'none';
+
+      const floats = {
+        inbox: $id('p1-pop-inbox'),
+        palette: $id('p1-pop-palette'),
+        briefing: $id('p1-pop-briefing'),
+        glossary: $id('p1-pop-glossary'),
+        overflow: $id('p1-pop-overflow'),
+      };
+      Object.entries(floats).forEach(([k, el]) => {
+        const open = k === p1Float;
+        el.dataset.open = String(open);
+        el.inert = !open;
+      });
+      $id('p1-scrim').dataset.open = String(p1Float === 'palette' || p1Float === 'briefing');
+      $id('p1-inbox-trigger').setAttribute('aria-expanded', String(p1Float === 'inbox'));
+      $id('p1-palette-trigger').setAttribute('aria-expanded', String(p1Float === 'palette'));
+      $id('p1-glossary-trigger').setAttribute('aria-expanded', String(p1Float === 'glossary'));
+      $id('p1-overflow-trigger').setAttribute('aria-expanded', String(p1Float === 'overflow'));
+
+      styleToggle('[data-p1-scene]', 'p1Scene', p1Scene);
+      styleToggle('[data-p1-float]', 'p1Float', p1Float);
+    }
+    $all('[data-p1-scene]').forEach((b) => b.addEventListener('click', () => { p1Scene = b.dataset.p1Scene; renderP1(); }));
+    $all('[data-p1-float]').forEach((b) => b.addEventListener('click', () => { p1Float = b.dataset.p1Float; renderP1(); }));
+    $id('p1-inbox-trigger').addEventListener('click', () => { p1Float = p1Float === 'inbox' ? 'none' : 'inbox'; renderP1(); });
+    $id('p1-palette-trigger').addEventListener('click', () => { p1Float = p1Float === 'palette' ? 'none' : 'palette'; renderP1(); if (p1Float === 'palette') $id('p1-palette-input').focus(); });
+    $id('p1-glossary-trigger').addEventListener('click', () => { p1Float = p1Float === 'glossary' ? 'none' : 'glossary'; renderP1(); });
+    $id('p1-overflow-trigger').addEventListener('click', () => { p1Float = p1Float === 'overflow' ? 'none' : 'overflow'; renderP1(); });
+    $all('[data-p1-overflow]').forEach((b) => b.addEventListener('click', () => {
+      const k = b.dataset.p1Overflow;
+      p1Float = k === 'glossary' ? 'glossary' : 'none';
+      if (k === 'lens') $id('p1-lens-trigger').click();
+      renderP1();
+    }));
+    $id('p1-lens-trigger').addEventListener('click', () => {
+      const on = $id('p1-lens-trigger').getAttribute('aria-pressed') !== 'true';
+      $id('p1-lens-trigger').setAttribute('aria-pressed', String(on));
+      $id('p1-lens-bar').hidden = !on;
+    });
+    $all('[data-p1-open-briefing]').forEach((b) => b.addEventListener('click', () => { p1Float = 'briefing'; renderP1(); }));
+    $all('[data-p1-close-float]').forEach((b) => b.addEventListener('click', () => { p1Float = 'none'; renderP1(); }));
+    $all('[data-p1-archive]').forEach((b) => b.addEventListener('click', () => {
+      const row = b.closest('.hover-row');
+      if (row) row.remove();
+      const left = $id('p1-inbox-list').querySelectorAll('.hover-row').length;
+      $id('p1-inbox-count').textContent = String(left);
+      $id('p1-inbox-count').hidden = left === 0;
+      $id('p1-inbox-total').textContent = String(left);
+      $id('p1-inbox-new').hidden = left === 0;
+      $id('p1-inbox-empty').hidden = left > 0;
+    }));
+    $id('p1-palette-input').addEventListener('input', (e) => {
+      const q = e.target.value.trim();
+      const empty = q.length > 0 && !['工作流实验室', '设置：项目配置'].some((s) => s.includes(q));
+      $id('p1-palette-list').hidden = empty;
+      $id('p1-palette-empty').hidden = !empty;
+    });
+
+    function pushToast(kind, msg) {
+      const host = $id('p1-toast-host');
+      while (host.children.length >= 3) host.firstElementChild.remove();
+      const item = document.createElement('div');
+      item.className = 'pointer-events-auto h-9 px-3 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-md inline-flex items-center gap-2 text-xs';
+      item.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+      item.innerHTML = `<span style="color:${kind === 'err' ? 'var(--error)' : 'var(--success)'}">${kind === 'err' ? '✕' : '✓'}</span><span>${msg}</span>`;
+      let tid = null;
+      const startTimer = () => {
+        clearTimeout(tid);
+        tid = window.setTimeout(() => item.remove(), kind === 'err' ? 6000 : 3000);
+      };
+      if (kind === 'err') {
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'w-6 h-6 rounded-lg hover:bg-[var(--secondary)] cursor-pointer';
+        closeBtn.textContent = '✕';
+        closeBtn.setAttribute('aria-label', '关闭');
+        closeBtn.onclick = () => item.remove();
+        item.appendChild(closeBtn);
+      }
+      item.addEventListener('mouseenter', () => clearTimeout(tid));
+      item.addEventListener('mouseleave', startTimer);
+      host.appendChild(item);
+      startTimer();
+    }
+    $id('p1-toast-ok').addEventListener('click', () => pushToast('ok', '配置已保存'));
+    $id('p1-toast-err').addEventListener('click', () => pushToast('err', '归档失败，请重试'));
+
+    /* ==================== PAGE 2 ==================== */
+    let p2Ready = 'partial';
+    let p2Overlay = 'none';
+    function renderP2() {
+      const dot = $id('p2-ready-dot');
+      const txt = $id('p2-ready-text');
+      const notReady = $id('p2-not-ready-btn');
+      const launch = $id('p2-launch-btn');
+      if (p2Ready === 'ready') {
+        dot.style.background = 'var(--muted-foreground)';
+        txt.textContent = '就绪';
+        notReady.hidden = true;
+      } else if (p2Ready === 'partial') {
+        dot.style.background = 'var(--warning)';
+        txt.textContent = '2 项待处理';
+        notReady.hidden = false;
+      } else {
+        dot.style.background = 'var(--error)';
+        txt.textContent = '无法发车';
+        notReady.hidden = false;
+      }
+      const map = {
+        readiness: $id('p2-pop-readiness'),
+        setup: $id('p2-sheet-setup'),
+        rfc: $id('p2-sheet-rfc'),
+        launch: $id('p2-modal-launch'),
+      };
+      Object.entries(map).forEach(([k, el]) => {
+        const open = k === p2Overlay;
+        el.dataset.open = String(open);
+        el.inert = !open;
+      });
+      $id('p2-scrim').dataset.open = String(p2Overlay === 'launch');
+      $id('p2-ready-pill').setAttribute('aria-expanded', String(p2Overlay === 'readiness'));
+      $id('p2-quota-badge').hidden = p2Ready === 'ready';
+      notReady.textContent = p2Ready === 'blocked' ? '✕ 查看阻塞原因' : '⚠ 2 项待处理';
+      notReady.style.color = p2Ready === 'blocked' ? 'var(--error)' : 'var(--warning)';
+      setDisabled(launch, p2Ready === 'blocked');
+      styleToggle('[data-p2-ready]', 'p2Ready', p2Ready);
+      styleToggle('[data-p2-overlay]', 'p2Overlay', p2Overlay);
+    }
+    $all('[data-p2-ready]').forEach((b) => b.addEventListener('click', () => { p2Ready = b.dataset.p2Ready; renderP2(); }));
+    $all('[data-p2-overlay]').forEach((b) => b.addEventListener('click', () => { p2Overlay = b.dataset.p2Overlay; renderP2(); }));
+    $id('p2-ready-pill').addEventListener('click', () => { p2Overlay = p2Overlay === 'readiness' ? 'none' : 'readiness'; renderP2(); });
+    $id('p2-not-ready-btn').addEventListener('click', () => { p2Overlay = p2Overlay === 'readiness' ? 'none' : 'readiness'; renderP2(); });
+    $all('[data-p2-toggle-setup]').forEach((b) => b.addEventListener('click', () => { p2Overlay = p2Overlay === 'setup' ? 'none' : 'setup'; renderP2(); }));
+    $all('[data-p2-open-rfc]').forEach((b) => b.addEventListener('click', () => { p2Overlay = 'rfc'; renderP2(); }));
+    $id('p2-launch-btn').addEventListener('click', () => {
+      if (p2Ready === 'blocked') { p2Overlay = 'readiness'; renderP2(); }
+      else { p2Overlay = 'launch'; renderP2(); }
+    });
+    $all('[data-p2-close]').forEach((b) => b.addEventListener('click', () => { p2Overlay = 'none'; renderP2(); }));
+    function setSwitchStrip(open) { const w = $id('p2-switch-wrap'); w.dataset.open = String(open); w.inert = !open; }
+    $id('p2-switch-close').addEventListener('click', () => setSwitchStrip(false));
+    $id('p2-switch-dismiss').addEventListener('click', () => setSwitchStrip($id('p2-switch-wrap').dataset.open !== 'true'));
+
+    /* ==================== PAGE 3 ==================== */
+    let p3Status = 'running';
+    let p3Tab = 'relay';
+    let p3Insp = true;
+    function renderP3() {
+      $id('p3-before-fail').hidden = p3Status !== 'failed';
+      const dot = $id('p3-status-dot');
+      const lbl = $id('p3-status-label');
+      const pri = $id('p3-primary-btn');
+      const nodeSub = $id('p3-node-sub');
+      dot.classList.toggle('dot-breathe', p3Status === 'running');
+      if (p3Status === 'running') {
+        dot.style.background = 'var(--foreground)';
+        lbl.textContent = '施工中 3/7 · 04:12';
+        pri.textContent = '进入验收 ⌘↵';
+        nodeSub.textContent = '● gpt-6.3-astra';
+      } else if (p3Status === 'paused') {
+        dot.style.background = 'var(--warning)';
+        lbl.textContent = '已暂停 · 配额';
+        pri.textContent = '继续 ⌘↵';
+        nodeSub.textContent = '⏸ gpt-6.3-astra';
+      } else if (p3Status === 'failed') {
+        dot.style.background = 'var(--error)';
+        lbl.textContent = '失败 · 1';
+        pri.textContent = '重试 ⌘↵';
+        nodeSub.textContent = '✕ gpt-6.3-astra';
+      } else {
+        dot.style.background = 'var(--foreground)';
+        lbl.textContent = '已完成 7/7';
+        pri.textContent = '进入验收 ⌘↵';
+        nodeSub.textContent = '✓ gpt-6.3-astra';
+      }
+      ['relay', 'output', 'gates', 'timeline'].forEach((t) => {
+        $id(`p3-tab-${t}`).hidden = t !== p3Tab;
+      });
+      $all('[data-p3-tab-pick]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.p3TabPick === p3Tab));
+      });
+      setDisabled(pri, p3Status === 'running');
+      $id('p3-edge').classList.toggle('edge-flow', p3Status === 'running');
+      $id('p3-edge').setAttribute('stroke', p3Status === 'failed' ? 'var(--error)' : 'var(--primary)');
+      $id('p3-inspector').hidden = !p3Insp;
+      $id('p3-inspect-ico').setAttribute('aria-pressed', String(p3Insp));
+      styleToggle('[data-p3-status]', 'p3Status', p3Status);
+      styleToggle('[data-p3-tab]', 'p3Tab', p3Tab);
+    }
+    $all('[data-p3-status]').forEach((b) => b.addEventListener('click', () => { p3Status = b.dataset.p3Status; renderP3(); }));
+    $all('[data-p3-tab]').forEach((b) => b.addEventListener('click', () => { p3Tab = b.dataset.p3Tab; renderP3(); }));
+    $all('[data-p3-tab-pick]').forEach((b) => b.addEventListener('click', () => { p3Tab = b.dataset.p3TabPick; renderP3(); }));
+    $id('p3-inspector-toggle').addEventListener('click', () => { p3Insp = !p3Insp; renderP3(); });
+    $id('p3-inspect-ico').addEventListener('click', () => { p3Insp = !p3Insp; renderP3(); });
+    $id('p3-inspector-close').addEventListener('click', () => { p3Insp = false; renderP3(); });
+
+    /* ==================== PAGE 4 ==================== */
+    let p4State = 'pending';
+    function renderP4() {
+      const dot = $id('p4-head-dot');
+      const txt = $id('p4-head-text');
+      const sec = $id('p4-secondary-btn');
+      const pri = $id('p4-primary-btn');
+      const verd = $id('p4-verdict');
+      dot.classList.toggle('dot-breathe', p4State === 'merging');
+      sec.hidden = false;
+      if (p4State === 'pending') {
+        dot.style.background = 'var(--foreground)';
+        txt.textContent = '待验收';
+        sec.textContent = '要求修改';
+        pri.textContent = '批准并合并 ⌘↵';
+        verd.textContent = '9 项任务完成，1 项门禁需要处理';
+      } else if (p4State === 'annotated') {
+        dot.style.background = 'var(--foreground)';
+        txt.textContent = '待验收';
+        sec.textContent = '批准并合并';
+        pri.textContent = '提交修改 · 2 ⌘↵';
+        verd.textContent = '9 项任务完成，已附 2 条修改批注';
+      } else if (p4State === 'gatefail') {
+        dot.style.background = 'var(--error)';
+        txt.textContent = '1 门禁失败';
+        sec.textContent = '要求修改';
+        pri.textContent = '批准并合并 ⌘↵';
+        verd.textContent = '存在 1 项门禁失败，暂不可直接合并';
+      } else if (p4State === 'merging') {
+        dot.style.background = 'var(--foreground)';
+        txt.textContent = '合并中';
+        sec.hidden = true;
+        pri.textContent = '校验 2/4';
+        verd.textContent = '正在执行合并后门禁校验…';
+      } else {
+        dot.style.background = 'var(--error)';
+        txt.textContent = '失败';
+        sec.textContent = '查看诊断';
+        pri.textContent = '重试 ⌘↵';
+        verd.textContent = '根因：tests/test_gates.py 超时退出分支断言失败';
+      }
+      const merging = p4State === 'merging';
+      setDisabled(pri, p4State === 'gatefail' || merging);
+      pri.setAttribute('aria-busy', String(merging));
+      $id('p4-main').inert = merging;
+      $id('p4-main').classList.toggle('is-locked', merging);
+      if (merging) setPop('p4-comment-pop', false);
+      $id('p4-ann-count').textContent = p4State === 'annotated' ? '2' : '';
+      styleToggle('[data-p4-state]', 'p4State', p4State);
+    }
+    $all('[data-p4-state]').forEach((b) => b.addEventListener('click', () => { p4State = b.dataset.p4State; renderP4(); }));
+    $all('[data-p4-pick-ev]').forEach((b) => b.addEventListener('click', () => { $id('p4-inspector').hidden = false; }));
+    $id('p4-inspector-close').addEventListener('click', () => { $id('p4-inspector').hidden = true; });
+    $id('p4-toggle-inspector').addEventListener('click', () => { $id('p4-inspector').hidden = !$id('p4-inspector').hidden; });
+    const toggleP4Pop = () => setPop('p4-comment-pop', $id('p4-comment-pop').dataset.open !== 'true');
+    $all('[data-p4-line]').forEach((b) => {
+      b.addEventListener('click', toggleP4Pop);
+      b.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleP4Pop(); }
+      });
+    });
+    $id('p4-toggle-popover').addEventListener('click', toggleP4Pop);
+    $all('[data-p4-close-pop]').forEach((b) => b.addEventListener('click', () => setPop('p4-comment-pop', false)));
+
+    /* ==================== PAGE 5 ==================== */
+    let p5Mode = 'edit';
+    function renderP5() {
+      const warn = $id('p5-warn-pill');
+      const trans = $id('p5-transport');
+      const sum = $id('p5-summary-chip');
+      const sec = $id('p5-sec-btn');
+      const pri = $id('p5-pri-btn');
+      trans.hidden = !(p5Mode === 'playback' || p5Mode === 'unsupported');
+      sum.textContent = trans.hidden ? '7 节点 · 9 连线 ▴' : '正常流转 · 1× ▴';
+      if (p5Mode === 'edit') {
+        warn.textContent = '⚠ 3'; warn.style.color = 'var(--warning)';
+        sec.textContent = '回放';
+        pri.textContent = '带入工作台阵容 ⌘↵';
+      } else if (p5Mode === 'error') {
+        warn.textContent = '✕ 2'; warn.style.color = 'var(--error)';
+        sec.textContent = '回放';
+        pri.textContent = '定位问题 · 2';
+      } else if (p5Mode === 'playback') {
+        warn.textContent = '● 回放'; warn.style.color = 'var(--foreground)';
+        sec.textContent = '退出回放 Esc';
+        pri.textContent = '带入工作台阵容 ⌘↵';
+      } else {
+        warn.textContent = '⚠ 场景不支持'; warn.style.color = 'var(--warning)';
+        sec.textContent = '退出回放';
+        pri.textContent = '切换至 旗舰四层链';
+      }
+      const issue = $id('p5-issue-tab');
+      issue.hidden = p5Mode === 'playback';
+      issue.textContent = p5Mode === 'error' ? '问题 · 2' : p5Mode === 'unsupported' ? '问题 · 1' : '问题 · 3';
+      issue.style.color = p5Mode === 'error' ? 'var(--error)' : 'var(--warning)';
+      setDisabled(sec, p5Mode === 'error');
+      trans.inert = p5Mode === 'unsupported';
+      trans.classList.toggle('is-locked', p5Mode === 'unsupported');
+      styleToggle('[data-p5-mode]', 'p5Mode', p5Mode);
+    }
+    $all('[data-p5-mode]').forEach((b) => b.addEventListener('click', () => { p5Mode = b.dataset.p5Mode; renderP5(); }));
+    $id('p5-minimap-btn').addEventListener('click', () => setPop('p5-pop-minimap', $id('p5-pop-minimap').dataset.open !== 'true'));
+    $id('p5-minimap-toggle').addEventListener('click', () => $id('p5-minimap-btn').click());
+    $id('p5-export-btn').addEventListener('click', () => setPop('p5-pop-export', $id('p5-pop-export').dataset.open !== 'true'));
+    $id('p5-export-toggle').addEventListener('click', () => $id('p5-export-btn').click());
+    $all('[data-p5-close]').forEach((b) => b.addEventListener('click', () => setPop('p5-pop-export', false)));
+    [['p5-left-toggle', 'p5-library'], ['p5-right-toggle', 'p5-inspector']].forEach(([btnId, panelId]) => {
+      $id(btnId).addEventListener('click', () => {
+        const on = $id(btnId).getAttribute('aria-pressed') !== 'true';
+        $id(btnId).setAttribute('aria-pressed', String(on));
+        $id(panelId).hidden = !on;
+      });
+    });
+    $id('p5-inspector-close').addEventListener('click', () => $id('p5-right-toggle').click());
+
+    /* ==================== PAGE 6 ==================== */
+    let p6Sec = 'prefs';
+    let p6State = 'clean';
+    let p6Insp = false;
+    function renderP6() {
+      const names = { prefs: '偏好设置', tools: '助手与工具', project: '项目配置' };
+      $id('p6-cur-sec-name').textContent = names[p6Sec];
+      ['prefs', 'tools', 'project'].forEach((s) => {
+        $id(`p6-sec-${s}`).hidden = s !== p6Sec;
+      });
+      $all('[data-p6-nav]').forEach((btn) => {
+        const on = btn.dataset.p6Nav === p6Sec;
+        btn.style.background = on ? 'var(--secondary)' : '';
+        btn.style.fontWeight = on ? '600' : '400';
+        if (on) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+      });
+      $id('p6-dirty-dock').hidden = p6State !== 'dirty';
+      $id('p6-dirty-nav-dot').hidden = p6State !== 'dirty';
+      $id('p6-head-badge').hidden = !(p6State === 'running' || p6State === 'nonlocal');
+      $id('p6-head-badge-txt').textContent = p6State === 'running' ? '运行中' : '只读';
+      const locked = p6State === 'running';
+      $id('p6-project-body').inert = locked;
+      $id('p6-project-body').classList.toggle('is-locked', locked);
+      $id('p6-nonlocal-empty').hidden = !(p6Sec === 'project' && p6State === 'nonlocal');
+      $id('p6-project-body').hidden = p6Sec === 'project' && p6State === 'nonlocal';
+      $id('p6-inspector').hidden = !p6Insp;
+
+      styleToggle('[data-p6-sec]', 'p6Sec', p6Sec);
+      styleToggle('[data-p6-state]', 'p6State', p6State);
+    }
+    $all('[data-p6-sec]').forEach((b) => b.addEventListener('click', () => { p6Sec = b.dataset.p6Sec; renderP6(); }));
+    $all('[data-p6-nav]').forEach((b) => b.addEventListener('click', () => { p6Sec = b.dataset.p6Nav; renderP6(); }));
+    $all('[data-p6-state]').forEach((b) => b.addEventListener('click', () => { p6State = b.dataset.p6State; renderP6(); }));
+    $all('[data-p6-mark-dirty]').forEach((b) => b.addEventListener('click', () => {
+      if (p6State === 'running' || p6State === 'nonlocal') return;
+      p6State = 'dirty';
+      renderP6();
+    }));
+    $id('p6-discard-btn').addEventListener('click', () => { p6State = 'clean'; renderP6(); });
+    $id('p6-save-btn').addEventListener('click', () => { p6State = 'clean'; renderP6(); });
+    $all('[data-p6-open-insp]').forEach((b) => b.addEventListener('click', () => { p6Insp = true; renderP6(); }));
+    $id('p6-inspect-btn').addEventListener('click', () => { p6Insp = !p6Insp; renderP6(); });
+    $id('p6-insp-close').addEventListener('click', () => { p6Insp = false; renderP6(); });
+    $all('[data-p6-theme]').forEach((btn) => btn.addEventListener('click', () => {
+      $all('[data-p6-theme]').forEach((item) => {
+        const on = item === btn;
+        item.setAttribute('aria-checked', String(on));
+        item.classList.toggle('bg-[var(--background)]', on);
+        item.classList.toggle('font-medium', on);
+        item.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+    }));
+    $id('p6-lens-switch').addEventListener('click', () => {
+      const btn = $id('p6-lens-switch');
+      const on = btn.getAttribute('aria-checked') !== 'true';
+      btn.setAttribute('aria-checked', String(on));
+      btn.style.background = on ? 'var(--primary)' : 'var(--muted-foreground)';
+      btn.classList.toggle('justify-end', on);
+      btn.classList.toggle('justify-start', !on);
+    });
+
+    /* ==================== GLOBAL FLOAT / A11Y LAYER ==================== */
+    function setDisabled(el, on) {
+      el.style.opacity = '';
+      if (on) el.setAttribute('aria-disabled', 'true');
+      else el.removeAttribute('aria-disabled');
+    }
+    const POP_TRIGGER = { 'p5-pop-export': 'p5-export-btn', 'p5-pop-minimap': 'p5-minimap-btn' };
+    function setPop(id, open) {
+      const pop = $id(id);
+      pop.dataset.open = String(open);
+      pop.inert = !open;
+      const trig = POP_TRIGGER[id] ? $id(POP_TRIGGER[id]) : null;
+      if (trig) trig.setAttribute(id === 'p5-pop-minimap' ? 'aria-pressed' : 'aria-expanded', String(open));
+    }
+    function closeFloats() {
+      let closed = false;
+      if (p1Float !== 'none') { p1Float = 'none'; renderP1(); closed = true; }
+      if (p2Overlay !== 'none') { p2Overlay = 'none'; renderP2(); closed = true; }
+      ['p4-comment-pop', 'p5-pop-export'].forEach((id) => {
+        if ($id(id).dataset.open === 'true') { setPop(id, false); closed = true; }
+      });
+      return closed;
+    }
+    function closeInspector() {
+      if (activePage === 3 && p3Insp) { p3Insp = false; renderP3(); return true; }
+      if (activePage === 4 && !$id('p4-inspector').hidden) { $id('p4-inspector').hidden = true; return true; }
+      if (activePage === 6 && p6Insp) { p6Insp = false; renderP6(); return true; }
+      return false;
+    }
+    let lastTrigger = null;
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('button, [role="button"]');
+      if (btn && !btn.closest('.pop-card')) lastTrigger = btn;
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (closeFloats() || closeInspector()) {
+        e.preventDefault();
+        if (lastTrigger && lastTrigger.isConnected) lastTrigger.focus();
+      }
+    });
+    const TOGGLE_TRIGGERS = '#p1-inbox-trigger,#p1-palette-trigger,#p1-glossary-trigger,#p1-overflow-trigger,[data-p1-open-briefing],#p2-ready-pill,#p2-not-ready-btn,[data-p2-toggle-setup],[data-p2-open-rfc],#p2-launch-btn,[data-p4-line],#p4-toggle-popover,#p5-export-btn,#p5-export-toggle';
+    document.addEventListener('pointerdown', (e) => {
+      if (e.target.closest(`.pop-card[data-open="true"], .page-panel > div:first-child, ${TOGGLE_TRIGGERS}`)) return;
+      closeFloats();
+    });
+    ['p4-comment-pop', 'p5-pop-export', 'p5-pop-minimap'].forEach((id) => setPop(id, false));
+    $all('#studio-root button:not([aria-label])').forEach((b) => {
+      const t = b.getAttribute('title') || (b.textContent.trim() === '✕' ? '关闭' : '');
+      if (t) b.setAttribute('aria-label', t);
+    });
+
+    /* Initial Boot */
+    switchPage(1);
+    applyViewMode();
+    renderP1();
+    renderP2();
+    renderP3();
+    renderP4();
+    renderP5();
+    renderP6();
+  </script>
+</body>
+</html>

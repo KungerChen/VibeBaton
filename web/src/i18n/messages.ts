@@ -8,1034 +8,1002 @@ import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeTy
 
 export type Locale = 'en' | 'zh';
 
-// M3 Guided contract: all new Guided leaf copy lives under guided.m3.
-// The recommendation reason names match the server's workflow.<reason_code> keys.
-const GUIDED_M3_EN = {
-  stepper: {
-    aria: 'Guided progress',
-    setup: 'Workspace',
-    blueprint: 'Blueprint',
-    build: 'Build',
-    signoff: 'Sign-off',
-    current: 'Current step',
-    completed: 'Completed step',
-  },
-  cliSummary: {
-    title: 'Coding tools',
-    ready: 'Ready',
-    needsSignIn: 'Sign-in needed',
-    missing: 'Not installed',
-    prerequisite: 'Prerequisite needed',
-    scan: 'Scan tools',
-    scanning: 'Scanning tools...',
-    rescan: 'Scan again',
-    details: 'Show tool details',
-    empty: 'No coding tools found yet.',
-  },
-  installConfirm: {
-    title: 'Install coding tool?',
-    description: 'This runs the installation command shown below on this computer.',
-    command: 'Installation command',
-    confirm: 'Install',
-    cancel: 'Cancel',
-    installing: 'Installing...',
-    success: 'Installation finished. Scan again to check readiness.',
-    failed: 'Installation failed.',
-  },
-  signin: {
-    title: 'Sign in to continue',
-    description: 'Complete sign-in in the opened window, then scan again.',
-    action: 'Open sign-in',
-    opening: 'Opening sign-in...',
-    highlight: 'Sign-in is required for this tool.',
-    failed: 'Could not open sign-in.',
-  },
-  l0Model: {
-    label: 'Architect model',
-    auto: 'Automatic selection',
-    selected: 'Selected model',
-    unavailable: 'No ready models found.',
-    loading: 'Loading models...',
-    failed: 'Could not load models.',
-    retry: 'Retry loading models',
-    change: 'Change model',
-  },
-  brainstorm: {
-    respondingModel: 'Responded with',
-    requestedModel: 'Requested model',
-    modelUnknown: 'Model not reported',
-    offlineGuard: 'The online draft was preserved. The latest reply could not be generated online.',
-    retry: 'Retry online',
-    retrying: 'Retrying...',
-    preservedDraft: 'Your current draft is preserved.',
-    stale: 'The session changed during this turn. Reload it before retrying.',
-    workspaceChanged: 'The workspace changed. Reopen the original project before sending again.',
-    reload: 'Reload session',
-  },
-  launch: {
-    title: 'Ready to build',
-    action: 'Start build',
-    launching: 'Starting build...',
-    retry: 'Retry start',
-    confirm: 'Confirm and start',
-    blocked: 'Complete the blueprint and select a ready team before starting.',
-    uncertain: 'The start result is unknown. Retry with the same request to check.',
-    preflightFailed: 'The selected team is no longer ready. Review the available options.',
-    activeRun: 'A build is already active.',
-    flowLean: 'Lean flow: one model builds it and another reviews it, with no separate planning step. The checks and your final sign-off still run.',
-    flowFull: 'Full flow: the work is planned first, then built and reviewed.',
-    flowFullSmall: 'Full flow: the work is planned first. Small projects are split into fewer tasks and skip the per-task review; the tests and the final check still run.',
+function textFor(locale: Locale) {
+  return (en: string, zh: string) => locale === 'en' ? en : zh;
+}
+
+function launchMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Ready to build', '准备开始施工'),
+    upgrades: {
+      title: text('Newer models available', '有更新的型号'),
+      unverified: text('Not verified on this device', '未经本机验证'),
+      effort: text('Thinking effort', '思考强度'),
+      samePrice: text('Price unchanged', '价格不变'),
+      noPrice: text('Price unavailable', '暂无价格'),
+      rates: text('Input / output / cached input (USD per million tokens)', '输入 / 输出 / 缓存输入（美元每百万词元）'),
+      all: text('Replace all', '全部更换'),
+      choose: text('Choose individually', '逐个选择'),
+      apply: text('Replace selected models', '更换选中型号'),
+      skip: text('Skip this time', '这次不换'),
+      dismiss: text('Do not remind me again', '不再提醒'),
+      queryFailed: text('Could not check for newer models. You can still start.', '查询新型号失败，仍可开始施工。'),
+      dismissFailed: text('Could not save your reminder preference.', '保存提醒偏好失败。'),
+      projectFailed: text('Could not update project models.', '更新项目型号失败。'),
+      projectSkipped: text('Project models skipped', '已跳过项目型号'),
+      sceneFailed: text('Could not save scenes. Earlier project changes are still in effect.', '场景保存失败，已写入的项目更改仍然生效。'),
+      scopeRunOnly: text('This run only', '仅本次运行'),
+      scopeProjectRole: text('Project role', '项目角色'),
+      scopeProjectFallback: text('Project fallback', '项目备用'),
+      scopeDeviceScene: text('Device scenes', '本机场景'),
+      saveHint: text('Only checked project or device items are saved; run-only items stay in this run.', '仅勾选的项目或本机项会保存，仅本次运行项不写入磁盘。'),
+      statusApplied: text('Applied', '已应用'),
+      statusPending: text('Pending', '待应用'),
+      statusFailed: text('Failed', '失败'),
+      conflict: text('Upgrade preview changed. Refresh before applying.', '升级预览已变化，请刷新后再应用。'),
+      refresh: text('Refresh preview', '刷新预览'),
+    },
+    action: text('Review and start', '核对并启动'),
+    launching: text('Starting build...', '正在开始施工……'),
+    retry: text('Retry start', '重试启动'),
+    confirm: text('Confirm and start', '确认并启动'),
+    blocked: text('Complete the blueprint and select a ready team before starting.', '请先完成蓝图并选择已就绪的阵容。'),
+    uncertain: text('The start result is unknown. Retry with the same request to check.', '启动状态未确认，请重试同一请求。'),
+    notSent: text('The start request was not sent. Check the blueprint before retrying.', '启动请求尚未发送。请核对蓝图后重试。'),
+    draftConflict: text('The current RFC differs from the saved start request.', '当前蓝图正文与已保存的启动请求不一致。'),
+    requestChanged: text('The saved start request changed while you were editing.', '编辑期间，已保存的启动请求发生了变化。'),
+    sessionConflict: text('Another window or device updated this session.', '另一窗口或设备已更新当前会话。'),
+    resolveConflict: text('Copy any draft you want to keep. Check whether the original request started, then refresh or start a new session.',
+      '请先复制需要保留的草稿，核对原请求是否已启动，再刷新页面或开始新会话。'),
+    preflightFailed: text(
+      'Launch checks failed. Review the team and settings before confirming again.',
+      '施工前检查未通过，请核对阵容和设置后重新确认。',
+    ),
+    notReadyTitle: text('Some roles cannot start', '部分角色无法启动'),
+    notReady: {
+      notInstalled: (tool: string, role: string) => text(
+        `${tool} for ${role} is not installed`,
+        `${role} 的 ${tool} 未安装`,
+      ),
+      notAuthenticated: (tool: string, role: string, command: string) => text(
+        `${tool} for ${role} is not signed in. Run \`${command}\` in a terminal.`,
+        `${role} 的 ${tool} 未登录：在终端运行 \`${command}\``,
+      ),
+      notAuthenticatedPrompt: (tool: string, role: string, command: string) => text(
+        `${tool} for ${role} is not signed in. Run \`${command}\` and follow the prompts to sign in.`,
+        `${role} 的 ${tool} 未登录：运行 \`${command}\` 并按提示登录`,
+      ),
+      missingKey: (tool: string, role: string, key: string) => text(
+        `${tool} for ${role} is missing an API key. Check ${key}.`,
+        `${role} 的 ${tool} 缺少密钥：检查 ${key}`,
+      ),
+      unknown: (tool: string, role: string) => text(
+        `${tool} for ${role} is unavailable. Run \`baton doctor\` to check.`,
+        `${role} 的 ${tool} 不可用，请运行 \`baton doctor\` 检查`,
+      ),
+    },
+    fallbackTitle: text('Using fallback models', '已使用备用模型'),
+    fallbackOnly: (role: string, provider: string, fallback: string) => text(
+      `${role} is using fallback ${fallback} because ${provider} is not ready.`,
+      `${role} 的主工具 ${provider} 未就绪，本次运行改用备用 ${fallback}。`,
+    ),
+    flowLean: text(
+      'Lean flow: one model builds it and another reviews it, with no separate planning step. The checks and your final sign-off still run.',
+      '精简流程：跳过规划，直接施工与审查，测试和验收照常。',
+    ),
+    flowFull: text('Full flow: the work is planned first, then built and reviewed.', '完整流程：先做规划，再施工和审查。'),
+    flowFullSmall: text(
+      'Full flow: the work is planned first. Small projects are split into fewer tasks and skip the per-task review; the tests and the final check still run.',
+      '完整流程：先规划再施工。小项目精简拆解并省去逐项评审，测试与最终验收照常。',
+    ),
     flowWhy: {
-      size_not_small: 'The lean flow is only for small projects.',
-      panel_mode: 'The lean flow is not used while the specialist panel is on.',
-      no_verification_command: 'The lean flow needs a check command in the document that can run as written.',
-      lean_flow_off: 'You turned the lean flow off for this run.',
+      size_not_small: text('The lean flow is only for small projects.', '精简流程仅适用于小型项目。'),
+      panel_mode: text('The lean flow is not used while the specialist panel is on.', '开启专家小组时不可使用精简流程。'),
+      no_verification_command: text(
+        'The lean flow needs a check command in the document that can run as written.',
+        '精简流程要求文档包含可执行的检查命令。',
+      ),
+      lean_flow_off: text('You turned the lean flow off for this run.', '本次运行已关闭精简流程。'),
     },
-    flowChecking: 'Checking which flow this run will use...',
-    flowInherited: 'A revision keeps the flow setting of the previous run.',
-    leanSwitch: 'Use the lean flow',
-    thisRunOnly: 'This run only',
-    projectDefault: 'Project default',
-    confirmTitle: 'Check what this run will use',
-    confirmDocument: 'Document',
-    untitled: 'Untitled document',
-    confirmTeam: 'Team',
-    confirmMode: 'How it runs',
-    modePanel: 'Specialist panel first, then automatic build',
-    confirmFlow: 'Flow',
-    confirmBudget: 'Budget',
-    budgetLoading: 'Loading...',
-    budgetUnavailable: 'Could not read the project budget.',
-    changeBudget: 'Change project defaults',
-    lineupByBudget: (budget: string) => `Lineup recommended for "${budget}" budget`,
-    lineupCustomBudget: 'Custom lineup - does not change with the budget profile',
-    missingSections: 'The document is missing these sections: {sections}. You can still start the build.',
-    back: 'Back',
-    bindingsTitle: 'Acceptance checks',
-    bindingsNote: 'Confirm which gate commands check each numbered criterion, or clear a row to check it yourself.',
-    bindingsLoading: 'Proposing gate bindings...',
-    bindingsUnavailable: 'No binding proposal available. You can still launch or bind commands yourself.',
-    bindingsNone: 'No numbered criteria or verification commands in this RFC.',
-    bindingsClear: 'Clear',
-    bindingsNoBinding: 'No binding, checked by a person',
-  },
-  lineup: {
-    title: 'Team lineup',
-    description: 'Pick a tool, model and thinking effort for each role. Changes here apply to this run only; save the team below to reuse it.',
-    leanNote: 'The lean flow calls only these two roles. Turn the lean flow off below to change the others.',
-    open: 'Adjust team',
-    close: 'Close team lineup',
-    role: 'Role',
-    provider: 'Tool',
-    model: 'Model',
-    effort: 'Thinking effort',
-    defaultModel: 'Tool default',
-    preset: 'Workflow preset',
-    useRecommendation: 'Use recommended team',
-    save: 'Apply team',
-    cancel: 'Cancel',
-    unavailable: 'This selection is not ready.',
-    missing: 'No complete team is available.',
-    changed: 'Team updated.',
-  },
-  recommendation: {
-    title: 'Recommended plan',
-    fallback: 'A fallback was selected',
-    size: 'Project size',
-    small: 'Small',
-    medium: 'Medium',
-    large: 'Large',
-    sizeWords: { small: 'small', medium: 'medium-sized', large: 'large' },
-    unknownSize: 'Size not specified',
-    unknownReason: 'Review the recommended workflow and team.',
-    mode: 'Workflow',
-    interactive: 'Interactive',
-    overnight: 'Automatic build',
-    panel: 'Specialist panel',
-    panelHelp: 'Before building, several models review the plan from different angles. Safer, but slower and uses more credits.',
-    panelUnavailable: 'Not available right now: ',
-    panelPartial: 'Some specialists are not ready ({names}); the panel would run with the others.',
-    panelMembers: 'Specialists for this run:',
-    panelRanking: 'Picked by Arena leaderboard ranks as of {date} (Arena, CC BY 4.0).',
-    panelCustom: 'You chose these specialists.',
-    panelEdit: 'Change specialists',
-    panelEditNote: 'Pick the tool, model and thinking effort for each angle. The three angles stay the same.',
-    panelSameModel: 'All the specialists are the same model. Pick a different model for at least one of them, or the run cannot start.',
-    panelReset: 'Use the recommended specialists',
-    panelAutoTeam: 'Auto-assemble specialists next time',
-    panelAutoTeamHint: 'On by default. Your edits always win for this run; turn off to reuse your last custom specialists next time.',
-    panelSaveReminder: 'Specialist lineup changed. Save a profile in project settings to restore it in one click next time.',
-    panelRestoreLast: 'Restore last custom specialists',
-    panelPerspectives: { 'UX & Copy': 'UX & Copy', 'Visual & Structure': 'Visual & Structure', 'Source & Safety': 'Source & Safety' } as Record<string, string>,
-    substitutions: 'Provider substitutions',
-    previousTeam: 'Previous team retained',
-    sizeChanged: 'Project size changed',
-    headlines: {
-      small_eco: 'This is a {size} project, so a lean team will build it automatically.',
-      medium_relay: 'This is a {size} project, so the team below will build it automatically.',
-      large_panel: 'This is a {size} project, so specialists review the plan first and the team below builds it automatically.',
-      large_relay: 'This is a {size} project. The team below will build it automatically; the specialist panel is not fully ready.',
-      custom_lineup_kept: 'This is a {size} project, and your own team below will build it automatically.',
-      no_lineup: 'No ready team yet. Connect a coding tool in Workspace first.',
+    flowChecking: text('Checking which flow this run will use...', '正在确定运行流程…'),
+    flowInherited: text('A revision keeps the flow setting of the previous run.', '修订沿用上一次运行的流程设置。'),
+    leanSwitch: text('Use the lean flow', '使用精简流程'),
+    pauseAfterPlan: text('Pause after planning', '规划完成后暂停'),
+    pauseAfterPlanHint: text(
+      'The run pauses once the plan is ready so you can change task and milestone models, then confirm to start building.',
+      '规划完成后暂停，以便调整各任务模型后再开始施工。',
+    ),
+    thisRunOnly: text('This run only', '仅本次运行'),
+    projectDefault: text('Project default', '项目默认'),
+    approvalPolicy: text('Approval policy', '审批策略'),
+    confirmTitle: text('Check what this run will use', '确认运行配置'),
+    confirmDocument: text('Document', '文档'),
+    confirmStart: text('Starts from', '施工起点'),
+    startLoading: text('Reading...', '读取中……'),
+    startFailed: text("Couldn't read the starting commit", '起点读取失败'),
+    startRevision: text("The previous run's result", '上一轮运行的成果'),
+    startOtherBranch: text('Commits found only on {branch}, the current branch, are left out', '当前分支 {branch} 独有的提交不包含在内'),
+    startUncommitted: text('Uncommitted changes left out: {count}', '{count} 项未提交改动不包含在内'),
+    startMissing: text('Branch {branch} does not exist. Set base_branch in .baton/baton.toml.', '分支 {branch} 不存在，需在 .baton/baton.toml 中设置 base_branch'),
+    untitled: text('Untitled document', '未命名文档'),
+    confirmTeam: text('Team', '阵容'),
+    confirmMode: text('How it runs', '执行方式'),
+    modePanel: text('Specialist panel first, then automatic build', '先专家小组，再自动施工'),
+    confirmFlow: text('Flow', '流程'),
+    confirmBudget: text('Budget profile', '预算档位'),
+    budgetLoading: text('Loading...', '正在读取……'),
+    budgetUnavailable: text('Could not read the project budget.', '无法读取项目预算。'),
+    changeBudget: text('Change in Workflow', '去「工作流」修改'),
+    lineupByBudget: (budget: string) => text(`Lineup recommended for "${budget}" budget`, `阵容按「${budget}」档推荐`),
+    lineupCustomBudget: text('Custom lineup - does not change with the budget profile', '手动调整的阵容，不随预算档位变化'),
+    missingSections: text(
+      'The document is missing these sections: {sections}. You can still start the build.',
+      '文档缺少以下章节：{sections}。仍可开始施工。',
+    ),
+    back: text('Back', '返回'),
+    bindingsTitle: text('Acceptance checks', '验收检查绑定'),
+    bindingsNote: text(
+      'Confirm which check commands verify each numbered criterion; clear a row to check it yourself.',
+      '指定每条验收条件对应的检查命令，留空则改为人工核查。',
+    ),
+    bindingsLoading: text('The architect model is matching check commands to the criteria...', '架构模型正在为验收条件匹配检查命令…'),
+    bindingsUnavailable: text(
+      'No suggestion came back. You can still start, or tick the commands yourself.',
+      '未能获取自动建议，可直接启动或手动勾选命令。',
+    ),
+    bindingsNone: text('The document has no numbered acceptance criteria or runnable check commands.', '文档中无编号验收条件或可执行检查命令。'),
+    bindingsClear: text('Clear', '清空'),
+    bindingsNoBinding: text('No binding, checked by a person', '无绑定，由人工核查'),
+    defaultLineupNotice: text('This project has no config of its own yet, so the default lineup is used', '当前项目尚未配置独立阵容，将使用默认阵容'),
+    defaultLineupOpenConfig: text('Open Workflow', '去「工作流」'),
+  };
+}
+
+function workspaceMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    readiness: {
+      ready: text('Ready', '已就绪'),
+      partial: text('Partly ready', '部分可用'),
+      cooldown: text('Provider cooling down', '服务商冷却中'),
+      pendingCount: text('Pending: {count}', '待处理 {count} 项'),
+      /** On the readiness pill, which sits beside the decision inbox and its own count. */
+      blocked: text('Cannot build yet', '暂不可施工'),
+      checking: text('Checking...', '正在检查…'),
+      checkingHint: text('Checking your project folder and coding tools...', '正在检查项目文件夹和编程工具…'),
+      refresh: text('Check again', '重新检查'),
+      panelTitle: text('Workspace & tools', '工作区与工具'),
+      hide: text('Hide', '收起'),
+      done: text('Done', '完成'),
+      noGit: text('Version history is off for this folder', '当前文件夹还没开启版本记录'),
+      noCommits: text('This project has no first save point yet', '当前仓库尚无初始提交'),
+      noTeam: text('No coding tool is ready', '暂无就绪的编程工具'),
+      toolsUnavailable: text('Not ready: {tools}', '未就绪：{tools}'),
+      checkFailed: text('The folder and tools could not be checked', '无法检查文件夹和工具'),
+      launchBlocked: text('The build cannot start yet: {reason}', '暂无法开始施工：{reason}'),
+      openSetup: text('Open workspace & tools', '打开工作区与工具'),
     },
-    reasons: {
-      size_from_model: 'The architect model sized this as a {size} project.',
-      size_estimated: 'Judged a {size} project from what the blueprint lists.',
-      size_defaulted_to_medium: 'No size was given, so it is treated as medium-sized.',
-      small_eco: 'Planning and review keep strong models; the building work uses faster, cheaper ones.',
-      medium_relay: 'Planning, implementation, and milestone review use dedicated roles.',
-      large_panel: 'Every specialist is ready, so the panel can review the plan first.',
-      large_relay: 'The tactical planner breaks down the work before implementation and milestone review.',
-      effort_adjusted: 'A saved thinking-effort setting was not offered by its tool, so it was changed to one that is.',
-      custom_lineup_kept: 'You changed the team yourself, so it is kept as it is.',
-      eco_model_unavailable: 'No lighter model is ready, so the regular team is used.',
-      provider_substituted: 'A tool that is not ready was replaced with a ready one.',
-      no_ready_provider: 'No tool is ready. Set up a coding tool or an API key in Workspace.',
-      lineup_unavailable: 'A complete ready team could not be put together.',
-      synthesizer_not_configured: 'The panel has no summarizing model set up.',
-      synthesizer_provider_unavailable: 'The tool that summarizes the panel is not ready.',
-      synthesizer_credentials_missing: 'The tool that summarizes the panel needs an API key.',
-      panelist_unavailable: 'No panel specialist is ready.',
-      panel_needs_two_models: 'The specialist panel needs at least two different models, and only one is ready. Reviewing with the same model again adds little.',
-      panelist_not_ready: 'Some panel specialists are not ready: {names}.',
+    folder: {
+      pickFolder: text('Choose project folder', '选择项目文件夹'),
+      applyPath: text('Open', '打开'),
+      resetPath: text('Keep current', '取消切换'),
+      pathPending: text('Still on {path}. Open the new path to continue.', '当前项目仍为 {path}，打开新路径后可继续'),
+      pathPlaceholder: text('Or paste a folder path and press Enter', '或粘贴文件夹路径，按回车打开'),
+      currentFolder: text('Current project folder', '当前项目文件夹'),
+      browsing: text('Opening folder picker...', '正在打开文件夹选择窗口……'),
+      switchingFolder: text('Switching project folder and scanning tools...', '正在切换项目文件夹并扫描工具……'),
+      initializingGit: text('Turning on version history...', '正在开启版本记录……'),
+      gitReady: text('Version history is on. Every change can be reviewed and undone.', '版本记录已开启，每一处改动都可审阅、可撤销。'),
+      gitMissing: text(
+        'This folder does not track version history yet. Turn it on so every change can be undone.',
+        '当前文件夹尚未开启版本记录。开启后，每处改动均可审阅与撤销。',
+      ),
+      initGit: text('Turn on version history', '开启版本记录'),
+      firstCommitMissing: text(
+        'This project has no first save point yet, and the build starts from one. The button below creates an empty first save point; your files are not added or changed.',
+        '项目尚无初始提交，需先创建一个空提交作为起点（不会改动现有文件）。',
+      ),
+      createFirstCommit: text('Create first save point', '创建初始存档'),
+      creatingFirstCommit: text('Creating the first save point...', '正在创建初始存档…'),
+      firstCommitDone: text('First save point created.', '初始存档已创建。'),
+      continueNeedsHistory: text(
+        'Finish setting up version history above first; the build needs it to start.',
+        '先完成上方的版本记录准备，才能开始施工。',
+      ),
     },
-  },
-  workflowSwitch: {
-    label: 'Workflow',
-    switchToPanel: 'Use specialist panel',
-    switchToOvernight: 'Build without the panel',
-    switchAction: 'Switch workflow',
-    dismiss: 'Dismiss',
-    panel: 'Specialist panel',
-    overnight: 'Automatic build',
-    interactive: 'Interactive',
-    disabled: 'This workflow is not ready.',
-    changed: 'Workflow updated.',
-  },
-  humanGate: {
-    title: 'Decision needed',
-    description: 'Review the current decision before continuing.',
-    task: 'Task',
-    run: 'Run',
-    note: 'Your note',
-    approve: 'Approve',
-    reject: 'Request changes',
-    submit: 'Submit decision',
-    submitting: 'Submitting...',
-    close: 'Close',
-    stale: 'This decision is no longer available. Refresh the run.',
-    failed: 'Could not submit the decision.',
-  },
-  failed: {
-    title: 'Build failed',
-    description: 'Review the failure details and decide how to continue.',
-    details: 'Failure details',
-    noDetails: 'No failure details were reported.',
-    retry: 'Retry failed work',
-    replan: 'Stop & replan',
-    stopping: 'Stopping...',
-    replanHint: 'Stop the run, then revise the blueprint using the failure context.',
-    decisionTitle: (shortId: string) => `Run ${shortId} failed and needs a decision from you`,
-    retryHint: 'Retry runs the failed tasks and milestones again with fresh attempts. Work that already passed is kept.',
-    later: 'Decide later',
-  },
-  diagnosis: {
-    title: 'Failure diagnosis',
-    failedTask: 'Failed task',
-    moreTasks: (count: number) => `Plus ${count} more`,
-    attempts: 'Attempts',
-    modelTime: 'Model time',
-    lastExitCode: 'Last exit code',
-    notRecorded: 'Not recorded',
-    loading: 'Reading the diagnosis...',
-    loadFailed: 'The diagnosis could not be read.',
-    none: 'No diagnosis yet.',
-    running: 'A model is diagnosing this failure. The result appears here when it is ready.',
-    starting: 'Starting the diagnosis...',
-    failedStatus: 'The diagnosis did not finish.',
-    skipped: 'The failure was not diagnosed.',
-    superseded: 'This diagnosis belongs to an earlier failure and is kept for reading only.',
-    reasons: {
-      read_only_violation: 'The model tried to change files, so its result was discarded.',
-      isolation_error: 'A read-only copy of the repository could not be prepared.',
-      provider_error: 'The model call failed.',
-      invalid_output: 'The model reply could not be read.',
-      interrupted: 'The diagnosis stopped before it reported back.',
-      limit_reached: 'The run has reached its usage limit.',
-      disabled: 'Automatic diagnosis is off for this project.',
-      no_read_only_target: 'No configured model can run read-only.',
+    feedback: {
+      folderSelected: text('Project folder updated.', '项目文件夹已切换。'),
+      gitEnabledDone: text('Version history turned on.', '版本记录已开启。'),
     },
-    categories: {
-      transient: 'Likely transient',
-      deterministic: 'Repeats every time',
-      undetermined: 'Cause unclear',
+  };
+}
+
+const WORKSPACE_EN = workspaceMessages('en');
+const WORKSPACE_ZH = workspaceMessages('zh');
+
+function signOffDetailMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Review and sign off', '检查并验收'),
+    baseBranch: text('Base branch', '基准分支'),
+    baseSha: text('Base at launch', '启动时基准提交'),
+    startSha: text('Run start', '本次起始提交'),
+    resultSha: text('Run result', '本次结果提交'),
+    currentBaseSha: text('Current base', '当前基准提交'),
+    mergedSha: text('Merged commit', '合并提交'),
+    parentRun: text('Previous run', '上一次运行'),
+    currentRun: text('Current run', '当前运行'),
+    approve: text('Approve & merge', '验收并合并'),
+    merging: text('Merging...', '正在合并……'),
+    merged: text('Changes merged.', '改动已合并。'),
+    reintegrated: text('Changes were integrated with the updated base and merged.', '改动已与更新后的基准整合，并已合并。'),
+    gateFailed: text('Not merged. The base branch was not updated.', '未执行合并，基准分支保持不变。'),
+    conflict: text('Changes conflict with the current base.', '改动与当前基准存在冲突。'),
+    background: {
+      progressLabel: text('Approval progress', '批准进度'),
+      integrating: text('Integrating the result with the latest base...', '正在将结果集成至最新基准分支…'),
+      gating: (index: number, total: number) => text(
+        `Running check ${index} of ${total} on the integrated result`,
+        `正在执行集成后检查（${index}/${total}）`,
+      ),
+      keepWorktree: text('Do not change the local workspace until the approval finishes.', '批准完成前，请不要修改本地工作区。'),
+      progressUnavailable: text('Cannot read the approval progress right now. Retrying...', '暂时无法读取批准进度，正在重试…'),
+      interrupted: text(
+        'The last approval stopped before it finished (Studio may have restarted). The base may already include this result; check it before approving again.',
+        '上次合并意外中断，基准分支可能已包含部分改动，请核对后再重新批准。',
+      ),
+      failedAt: (time: string) => text(`The last approval, started ${time}, did not finish:`, `上次批准（${time} 发起）未完成：`),
+      couldNotRun: (reason: string) => text(`could not run: ${reason}`, `无法运行：${reason}`),
     },
-    caveat: 'Model analysis, may be wrong',
-    analysisBy: (model: string) => `Analysis by ${model}`,
-    diagnose: 'Ask a model to diagnose',
-    rediagnose: 'Diagnose again',
-    viewFull: 'View full diagnosis and ask',
-    retryWithNote: 'Retry with a note',
-    retryWithScope: (count: number) => count === 1
-      ? 'Add 1 file to the allowed paths and retry'
-      : `Add ${count} files to the allowed paths and retry`,
-    retryWithTimeout: (seconds: number) => `Extend the gate timeout to ${seconds} seconds and retry`,
-    confirm: {
-      title: 'Confirm before retrying',
-      task: 'Task',
-      addPaths: 'Files added to the allowed paths',
-      timeout: 'New gate timeout',
-      timeoutValue: (from: number, to: number) => `From ${from} to ${to} seconds per gate run`,
-      note: 'Note passed to the executor',
-      noteFromDiagnosis: 'Written by the diagnosis and forwarded by you.',
-      noteFromYou: 'Written by you.',
-      noNote: 'No note is added.',
-      recorded: 'This is recorded in the run history. The gate runs again before the task can pass.',
-      submit: 'Confirm and retry',
-      cancel: 'Cancel',
-      working: 'Retrying...',
-    },
-    dialog: {
-      title: (shortId: string) => `Failure diagnosis for run ${shortId}`,
-      factsTitle: 'Run record (deterministic)',
-      analysisTitle: 'Model analysis',
-      chatTitle: 'Follow-up questions',
-      modelChoice: 'Diagnosis model',
-      readOnly: 'This conversation is read-only and never changes the repository. Confirm any fix in the side panel.',
-      avoidsFailedModel: 'Avoids the model that failed',
-      sameAsFailedModel: 'Same model as the one that failed',
-      rediagnose: 'Diagnose again with the selected model',
-      noReport: 'No report yet.',
-      question: 'Your question',
-      send: 'Send',
-      sending: 'Sending...',
-      chatUnavailable: 'Questions open once the current diagnosis is complete.',
-      modelLabel: 'Model',
-    },
-    facts: {
-      status: 'Run status',
-      mode: 'Mode',
-      startedAt: 'Started',
-      finishedAt: 'Finished',
-      earlierRetries: 'Earlier retries',
-      task: 'Task',
-      exitCodes: 'Gate exit codes',
-      verifyCmd: 'Verification command',
-      allowedPaths: 'Allowed paths',
-      anyPath: 'Any path',
-      outOfScope: 'Failing tests outside the allowed paths',
-      none: 'None',
-      lastError: 'Last error',
-      calls: 'Model calls',
-      gateOutput: 'Last gate output',
-    },
-    errors: {
-      RUN_NOT_FAILED: 'The run is no longer failed. Refresh it to see where it stands.',
-      DIAGNOSIS_IN_PROGRESS: 'A diagnosis is already running for this run.',
-      DIAGNOSIS_STALE: 'This diagnosis belongs to an earlier failure, so the diagnosis was read again. Choose from the latest one, or retry without it.',
-      RUN_LIMIT_REACHED: 'The run has reached its usage limit, so no model was called.',
-      NO_READ_ONLY_TARGET: 'No ready model can run a read-only diagnosis.',
-      PROVIDER_ERROR: 'The model call failed. Try again or pick another model.',
-      UNKNOWN_DIAGNOSIS: 'This diagnosis is not complete or no longer exists. Read the diagnosis again.',
-      RUN_BUSY: 'The run is busy or another run is active in this repository. Wait for it to finish, then retry.',
-    },
-    requestRejected: (detail: string) => `The server rejected this request: ${detail}`,
-  },
-  signOff: {
-    title: 'Review and sign off',
-    baseBranch: 'Base branch',
-    baseSha: 'Base at launch',
-    startSha: 'Run start',
-    resultSha: 'Run result',
-    currentBaseSha: 'Current base',
-    mergedSha: 'Merged commit',
-    parentRun: 'Previous run',
-    currentRun: 'Current run',
-    approve: 'Approve & merge',
-    merging: 'Merging...',
-    merged: 'Changes merged.',
-    reintegrated: 'Changes were integrated with the updated base and merged.',
-    gateFailed: 'Not merged. The base branch was not updated.',
-    conflict: 'Changes conflict with the current base.',
-    changedFiles: 'Changed files',
-    verification: 'Verification result',
-    verificationPassed: 'Passed',
-    baselineMissing: 'Not recorded',
-    actionFailed: 'Could not complete the action. The original error is available below.',
-    revertGuidance: 'Review newer commits before reverting this merge so those changes are preserved.',
-    verificationFailed: 'Failed',
-    noGates: 'No gate records',
-    verificationNotReturned: 'Not returned',
-    verificationNotReturnedHint: 'The response did not include check results.',
+    changedFiles: text('Changed files', '改动文件'),
+    verification: text('Verification result', '验证结果'),
+    verificationPassed: text('Passed', '通过'),
+    baselineMissing: text('Not recorded', '未记录基准提交'),
+    actionFailed: text('Could not complete the action. The original error is available below.', '操作未能完成，可展开查看错误原文。'),
+    revertGuidance: text(
+      'Run the command below in a terminal to revert only this merge and keep later commits; replace <merge-commit> with the Merged commit shown above.',
+      '可在终端运行以下命令撤销本次合并（保留后续提交），注意将 <merge-commit> 替换为上方的合并提交。',
+    ),
+    verificationFailed: text('Failed', '失败'),
+    noGates: text('No gate records', '无门禁记录'),
+    verificationNotReturned: text('Not returned', '未返回'),
+    verificationNotReturnedHint: text('The response did not include check results.', '响应未返回检查结果。'),
     outcome: {
-      title: 'What was completed and what remains',
-      completed: 'Completed',
-      incomplete: 'Incomplete or needs checking',
-      itemCount: (n: number) => String(n),
-      expand: (n: number) => 'Show all (' + n + ' items)',
-      collapse: 'Show fewer',
-      originals: 'Original records',
-      noCompleted: 'No completed items recorded.',
-      noIncomplete: 'No unfinished items recorded.',
-      evidencePending: 'Acceptance checks are still being read.',
-      translating: (count: number) => `Translating ${count} ${count === 1 ? 'item' : 'items'} written in Chinese.`,
-      translationUnavailable: 'Translation is not available right now, so some items are shown as written.',
-      evidenceUnavailable: 'Acceptance check records are unavailable.',
-      untitled: 'Untitled task',
-      files: 'Related files',
-      commands: 'Verification commands',
-      automatedCheck: 'the automated check',
-      fileCount: (count: number) => count === 1 ? '1 file changed' : count + ' files changed',
-      direct: (done: number, pending: number) => done + ' complete, ' + pending + ' to finish or check.',
-      friendly: (pending: number): string => pending ? 'Start with the items still to finish or check.' : 'Review the results below when you are ready.',
-      strict: 'Acceptance items require a recorded passing check.',
-      running: 'The run is in progress.',
-      ready: 'The run is ready for sign-off.',
-      paused: 'The run is paused.',
-      waiting: 'The run is waiting for your input.',
-      stopped: 'The run stopped after a failure.',
-      superseded: 'A newer run took over.',
-      merged: 'The run is complete.',
-      taskFailed: 'The task failed',
-      taskPending: 'Still to do',
-      taskRunning: 'Still running',
-      taskWaiting: 'Waiting for input',
-      taskSkipped: 'Skipped',
-      checkFailed: 'The check failed',
-      filesOnly: 'Related files changed. An automated check still needs to run.',
-      boundNotRun: 'The selected check has yet to run.',
-      unlinked: 'Still needs a check or manual review.',
+      title: text('What was completed and what remains', '本次完成与未完成'),
+      completed: text('Completed', '已完成'),
+      incomplete: text('Incomplete or needs checking', '未完成（待确认）'),
+      itemCount: (n: number) => text(String(n), n + ' 项'),
+      expand: (n: number) => text('Show all (' + n + ' items)', '展开全部（共 ' + n + ' 项）'),
+      collapse: text('Show fewer', '收起'),
+      originals: text('Original records', '查看原始记录'),
+      noCompleted: text('No completed items recorded.', '暂未记录已完成事项。'),
+      noIncomplete: text('No unfinished items recorded.', '暂未记录未完成事项。'),
+      evidencePending: text('Acceptance checks are still being read.', '正在读取验收检查记录。'),
+      translating: (count: number) => text(
+        `Translating ${count} ${count === 1 ? 'item' : 'items'} written in Chinese.`,
+        `正在翻译 ${count} 条英文记录。`,
+      ),
+      translationUnavailable: text(
+        'Translation is not available right now, so some items are shown as written.',
+        '暂时无法翻译，部分条目显示英文原文。',
+      ),
+      evidenceUnavailable: text('Acceptance check records are unavailable.', '目前无法读取验收检查记录。'),
+      untitled: text('Untitled task', '未命名任务'),
+      files: text('Related files', '相关文件'),
+      commands: text('Verification commands', '验证命令'),
+      automatedCheck: text('the automated check', '自动检查'),
+      fileCount: (count: number) => text(count === 1 ? '1 file changed' : count + ' files changed', '改动 ' + count + ' 个文件'),
+      direct: (done: number, pending: number) => text(
+        done + ' complete, ' + pending + ' to finish or check.',
+        '已完成 ' + done + ' 项，另有 ' + pending + ' 项待完成或核对。',
+      ),
+      friendly: (pending: number): string => text(
+        pending ? 'Start with the items still to finish or check.' : 'Review the results below when you are ready.',
+        pending ? '建议优先查看待完成或待核对事项。' : '可查看下方记录了解本次交付详情。',
+      ),
+      strict: text('Acceptance items require a recorded passing check.', '验收条件以有记录的通过结果为准。'),
+      running: text('The run is in progress.', '本次运行正在进行。'),
+      ready: text('The run is ready for sign-off.', '本次运行等待最终验收。'),
+      paused: text('The run is paused.', '本次运行已暂停。'),
+      waiting: text('The run is waiting for your input.', '本次运行等待人工处理。'),
+      stopped: text('The run stopped after a failure.', '本次运行遇到问题后停止。'),
+      superseded: text('A newer run took over.', '后续运行已接替本次运行。'),
+      merged: text('The run is complete.', '本次运行已结束。'),
+      taskFailed: text('The task failed', '任务执行失败'),
+      taskPending: text('Still to do', '尚未完成'),
+      taskRunning: text('Still running', '仍在执行'),
+      taskWaiting: text('Waiting for input', '等待人工处理'),
+      taskSkipped: text('Skipped', '本次跳过'),
+      checkFailed: text('The check failed', '检查未通过'),
+      checkEnvironmentError: text('Checks could not run', '检查无法运行'),
+      filesOnly: text('Related files changed. An automated check still needs to run.', '已修改相关文件，尚未运行自动检查命令。'),
+      boundNotRun: text('The selected check has yet to run.', '已绑定的检查命令尚未运行。'),
+      unlinked: text('Still needs a check or manual review.', '还需要检查命令或人工核对。'),
     },
     dirtyWorktree: {
-      title: 'Local workspace has unsaved changes',
-      explain: 'Merging now could overwrite these local files. Save them safely first, then continue merging.',
-      modifiedTag: 'Modified',
-      untrackedTag: 'New file',
-      batonConfigTag: 'VibeBaton config',
-      moreFiles: (count: number) => `and ${count} more file(s)`,
-      showAll: 'Show all files',
-      stashAndMerge: 'Stash local changes & merge',
-      stashHint: 'Your local edits will be safely tucked away (not deleted), and you can restore them with one click after merging.',
-      manualCommandLabel: 'Or run in your terminal:',
-      copyCommand: 'Copy command',
-      copied: 'Copied',
-      stashedNotice: (count: number) => `Your ${count} local file(s) were safely stashed before merging and were not lost.`,
-      restoreStash: 'Restore stashed changes',
-      restoringStash: 'Restoring...',
-      stashRestored: 'Your stashed local changes have been restored to the workspace.',
-      stashConflict: 'Some restored files conflicted with the merged code. Your stash is still preserved in Git; check these files:',
-      stashNotFound: 'The saved stash entry was already restored or removed.',
+      title: text('Uncommitted changes in the project, nothing was merged', '工作区存在未提交改动，已中止合并'),
+      modifiedTag: text('Modified', '已修改'),
+      untrackedTag: text('New file', '新文件'),
+      batonConfigTag: text('VibeBaton config', 'VibeBaton 配置'),
+      moreFiles: (count: number) => text(`and ${count} more file(s)`, `以及另外 ${count} 个文件`),
+      showAll: text('Show all files', '展开全部文件'),
+      stashAndMerge: text('Stash local changes & merge', '暂存本地改动并继续合并'),
+      stashHint: text(
+        'Your local edits will be safely tucked away (not deleted), and you can restore them with one click after merging.',
+        '本地改动将暂存至 Git Stash，合并后可一键恢复。',
+      ),
+      manualCommandLabel: text('Or run in your terminal:', '或在终端手动运行：'),
+      copyCommand: text('Copy command', '复制命令'),
+      copied: text('Copied', '已复制'),
+      stashedNotice: (count: number) => text(
+        `Your ${count} local file(s) were safely stashed before merging and were not lost.`,
+        `合并前已暂存 ${count} 个本地文件。`,
+      ),
+      restoreStash: text('Restore stashed changes', '恢复暂存改动'),
+      restoringStash: text('Restoring...', '正在恢复…'),
+      stashRestored: text('Your stashed local changes have been restored to the workspace.', '已将暂存的本地改动恢复至工作区。'),
+      stashConflict: text(
+        'Some restored files conflicted with the merged code. Your stash is still preserved in Git; check these files:',
+        '恢复暂存时部分文件与合并代码冲突，暂存记录仍保留在 Git 中，请检查以下文件：',
+      ),
+      stashNotFound: text('The saved stash entry was already restored or removed.', '该暂存记录已被恢复或清理。'),
     },
-  },
-  revision: {
-    title: 'Request changes',
-    note: 'Describe the changes',
-    placeholder: 'What should change?',
-    submit: 'Start revision',
-    submitting: 'Starting revision...',
-    required: 'Describe the requested changes.',
-    created: 'Revision started.',
-    context: 'Previous failure context',
-    parent: 'Previous run',
-    child: 'Revision run',
-    inheritedWorkflow: 'The revision uses the previous run\'s workflow and team; the server checks their readiness again.',
-  },
-  rollback: {
-    title: 'Roll back changes',
-    mode: 'Choose what to restore',
-    revertRevision: 'Undo latest revision',
-    abandonAll: 'Abandon all revisions',
-    undo: 'Undo merged changes',
-    serverChecksHead: 'The server checks the current branch head before undoing the merge.',
-    confirm: 'Confirm rollback',
-    cancel: 'Cancel',
-    working: 'Rolling back...',
-    restored: 'Restored to commit',
-    paused: 'The run is paused after rollback. Resume it or replan the blueprint.',
-    moved: 'The base has advanced. Review the suggested revert guidance.',
-  },
-  drift: {
-    title: 'The base branch changed',
-    description: 'The result will be integrated with the current base and its checks rerun before merge.',
-    conflict: 'Resolve the listed conflicts before trying again.',
-    gateFailed: 'Review the failed checks before trying again.',
-    baseMoved: 'The base changed during approval. Retry to check the latest commit.',
-    branchMoved: 'The run changed during approval. Refresh it before trying again.',
-    dirty: 'Commit or stash workspace changes before approval.',
-  },
-  session: {
-    loading: 'Loading session...',
-    loadFailed: 'Could not load the session.',
-    saveFailed: 'Could not save the session. Retry before continuing.',
-    retrySave: 'Retry saving',
-    unsavedDraft: 'This tab has unsaved blueprint edits for this project.',
-    restoreDraft: 'Restore blueprint draft',
-    reset: 'Start a new session',
-    resetConfirm: 'Discard the saved draft and start a new session? This does not stop an existing run.',
-    cancel: 'Cancel',
-    confirmReset: 'Discard and reset',
-    draftTitle: 'Blueprint draft',
-    resetFailed: 'Could not reset the session. Try again.',
-  },
-  errors: {
-    RUN_SUPERSEDED: 'This run has been replaced by a newer run.',
-    RUN_STALE: 'The run changed. Refresh its status and try again.',
-    RUN_BUSY: 'The run is busy. Wait for the current operation to finish.',
-    STOP_PENDING: 'The stop is still settling. Retry after the work stops.',
-    INTEGRATION_CONFLICT: 'The result conflicts with the current base.',
-    GATE_FAILED: 'An integration check failed.',
-    GATE_EXECUTION_FAILED: 'An integration check could not run.',
-    INVALID_GATES: 'The configured checks could not be read.',
-    BASE_MOVED: 'The base changed during approval. Retry approval.',
-    BASE_CHECKED_OUT: 'The base branch is checked out in another worktree.',
-    DIRTY_WORKTREE: 'Commit or stash workspace changes first.',
-    MERGE_NOT_HEAD: 'The base has advanced beyond this merge. Review the revert guidance.',
-    LAUNCH_KEY_CONFLICT: 'This launch request belongs to another run.',
-    LAUNCH_FAILED: 'The build could not be started.',
-    REVISION_FAILED: 'The revision could not be started.',
-    INTEGRATION_FAILED: 'The result could not be integrated.',
-    GIT_ERROR: 'The Git operation failed.',
-    LAUNCH_PREFLIGHT: 'The selected workflow is no longer ready.',
-    READINESS_UNAVAILABLE: 'Provider readiness could not be checked.',
-    SESSION_IO_ERROR: 'The session could not be read or saved.',
-    BRAINSTORM_SESSION_CHANGED: 'The session changed during this turn. Reload it before retrying.',
-    unknown: 'The operation failed. Review the details and try again.',
-  },
-  readiness: {
-    ready: 'Ready',
-    partial: 'Partly ready',
-    blocked: 'Blocked',
-    checking: 'Checking...',
-    checkingHint: 'Checking your project folder and coding tools...',
-    refresh: 'Check again',
-    panelTitle: 'Workspace & tools',
-    hide: 'Hide',
-    done: 'Done',
-    noGit: 'Version history is off for this folder',
-    noCommits: 'This project has no first save point yet',
-    noTeam: 'No coding tool is ready',
-    toolsUnavailable: 'Not ready: {tools}',
-    checkFailed: 'The folder and tools could not be checked',
-    launchBlocked: 'The build cannot start yet: {reason}',
-    openSetup: 'Open workspace & tools',
-  },
-};
+  };
+}
+
+function diagnosisMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Failure diagnosis', '失败诊断'),
+    failedTask: text('Failed task', '失败任务'),
+    moreTasks: (count: number) => text(`Plus ${count} more`, `另有 ${count} 个`),
+    attempts: text('Attempts', '尝试次数'),
+    modelTime: text('Model time', '模型用时'),
+    lastExitCode: text('Last gate exit code', '最后门禁退出码'),
+    notRecorded: text('Not recorded', '未记录'),
+    loading: text('Reading the diagnosis...', '正在读取诊断……'),
+    loadFailed: text('The diagnosis could not be read.', '无法读取诊断。'),
+    none: text('No diagnosis yet.', '尚未诊断。'),
+    running: text('A model is diagnosing this failure. The result appears here when it is ready.', '正在诊断失败原因…'),
+    starting: text('Starting the diagnosis...', '正在发起诊断……'),
+    failedStatus: text('The diagnosis did not finish.', '诊断未完成。'),
+    skipped: text('The failure was not diagnosed.', '本次失败未执行诊断。'),
+    superseded: text('This diagnosis belongs to an earlier failure and is kept for reading only.', '该诊断属于较早的失败记录，仅供查看。'),
+    reasons: {
+      read_only_violation: text('The model tried to change files, so its result was discarded.', '模型试图修改文件，结果已作废。'),
+      isolation_error: text('A read-only copy of the repository could not be prepared.', '无法准备仓库的只读副本。'),
+      provider_error: text('The model call failed.', '模型调用失败。'),
+      invalid_output: text('The model reply could not be read.', '无法读取模型的回复。'),
+      interrupted: text('The diagnosis stopped before it reported back.', '诊断在返回结果前中断。'),
+      limit_reached: text('The run has reached its usage limit.', '运行已达到用量上限。'),
+      disabled: text('Automatic diagnosis is off for this project.', '本项目关闭了自动诊断。'),
+      no_read_only_target: text('No configured model can run read-only.', '当前配置的模型均不支持只读模式。'),
+    },
+    categories: {
+      transient: text('Likely transient', '疑似偶发'),
+      deterministic: text('Repeats every time', '稳定复现'),
+      undetermined: text('Cause unclear', '原因不明'),
+    },
+    caveat: text('Model analysis, may be wrong', '模型分析，可能有误'),
+    analysisBy: (model: string) => text(`Analysis by ${model}`, `分析模型：${model}`),
+    diagnose: text('Ask a model to diagnose', '发起模型诊断'),
+    rediagnose: text('Diagnose again', '重新诊断'),
+    viewFull: text('View full diagnosis and ask', '查看完整诊断与追问'),
+    retryWithNote: text('Retry with a note', '带说明重试'),
+    retryWithScope: (count: number) => text(
+      count === 1
+        ? 'Add 1 file to the allowed paths and retry'
+        : `Add ${count} files to the allowed paths and retry`,
+      `将 ${count} 个文件加入白名单并重试`,
+    ),
+    retryWithTimeout: (seconds: number) => text(
+      `Extend the gate timeout to ${seconds} seconds and retry`,
+      `将门禁超时延长至 ${seconds} 秒并重试`,
+    ),
+    confirm: {
+      title: text('Confirm before retrying', '重试前确认'),
+      task: text('Task', '任务'),
+      addPaths: text('Files added to the allowed paths', '加入白名单的文件'),
+      timeout: text('New gate timeout', '新的门禁超时'),
+      timeoutValue: (from: number, to: number) => text(
+        `From ${from} to ${to} seconds per gate run`,
+        `每次门禁最长从 ${from} 秒延长到 ${to} 秒`,
+      ),
+      note: text('Note passed to the executor', '附给执行模型的说明'),
+      noteFromDiagnosis: text('Written by the diagnosis and forwarded by you.', '由诊断生成，经确认后附加。'),
+      noteFromYou: text('Written by you.', '人工撰写。'),
+      noNote: text('No note is added.', '不附加说明。'),
+      recorded: text(
+        'This is recorded in the run history. The gate runs again before the task can pass.',
+        '本次操作将记入历史，重试后会重新执行门禁检查。',
+      ),
+      submit: text('Confirm and retry', '确认并重试'),
+      cancel: text('Cancel', '取消'),
+      working: text('Retrying...', '正在重试…'),
+    },
+    dialog: {
+      title: (shortId: string) => text(`Failure diagnosis for run ${shortId}`, `运行 ${shortId} 的失败诊断`),
+      factsTitle: text('Run record (logged facts, not model output)', '运行记录（系统记录，非模型推断）'),
+      analysisTitle: text('Model analysis', '模型分析'),
+      chatTitle: text('Follow-up questions', '追问'),
+      modelChoice: text('Diagnosis model', '诊断模型'),
+      readOnly: text(
+        'Follow-up questions are read-only and never change the repository. To retry or adjust, close this dialog and confirm in the failed-run card.',
+        '追问为只读模式，不会改动仓库。如需重试或调整，请关闭弹窗后在外层确认。',
+      ),
+      avoidsFailedModel: text('The diagnosis model differs from the executor that failed', '诊断模型与失败时的执行模型不同'),
+      sameAsFailedModel: text(
+        'The diagnosis model is the executor that failed and may share its blind spots',
+        '诊断模型与失败执行模型相同，可能存在相同盲点',
+      ),
+      rediagnose: text('Diagnose again with the selected model', '用所选模型重新诊断'),
+      noReport: text('No report yet.', '暂无诊断报告。'),
+      question: text('Your question', '追问内容'),
+      send: text('Send', '发送'),
+      sending: text('Sending...', '正在发送……'),
+      chatUnavailable: text('Questions open once the current diagnosis is complete.', '当前诊断完成后才能追问。'),
+      modelLabel: text('Model', '模型'),
+    },
+    facts: {
+      status: text('Run status', '运行状态'),
+      mode: text('Mode', '模式'),
+      startedAt: text('Started', '开始时间'),
+      finishedAt: text('Finished', '结束时间'),
+      earlierRetries: text('Earlier retries', '此前重试次数'),
+      task: text('Task', '任务'),
+      exitCodes: text('Gate exit codes', '门禁退出码'),
+      verifyCmd: text('Verification command', '验证命令'),
+      allowedPaths: text('Allowed paths', '白名单'),
+      anyPath: text('Any path', '不限制'),
+      outOfScope: text('Failing tests outside the allowed paths', '白名单外的失败测试'),
+      none: text('None', '无'),
+      lastError: text('Last error', '最后错误'),
+      calls: text('Model calls', '模型调用'),
+      gateOutput: text('Last gate output', '最后一次门禁输出'),
+    },
+    errors: {
+      RUN_NOT_FAILED: text('The run is no longer failed. Refresh it to see where it stands.', '运行已不在失败状态，请刷新查看最新情况。'),
+      DIAGNOSIS_IN_PROGRESS: text('A diagnosis is already running for this run.', '本次运行已有诊断正在进行。'),
+      DIAGNOSIS_STALE: text(
+        'This diagnosis belongs to an earlier failure, so the diagnosis was read again. Choose from the latest one, or retry without it.',
+        '当前诊断已过期，已自动刷新最新结果，请重新选择或直接重试。',
+      ),
+      RUN_LIMIT_REACHED: text('The run has reached its usage limit, so no model was called.', '运行已达用量上限，未调用模型。'),
+      NO_READ_ONLY_TARGET: text('No ready model can run a read-only diagnosis.', '无支持只读诊断的就绪模型。'),
+      PROVIDER_ERROR: text('The model call failed. Try again or pick another model.', '模型调用失败，请重试或切换模型。'),
+      UNKNOWN_DIAGNOSIS: text(
+        'This diagnosis is not complete or no longer exists. Read the diagnosis again.',
+        '该诊断尚未完成或已不存在，请刷新诊断状态。',
+      ),
+      RUN_BUSY: text(
+        'The run is busy or another run is active in this repository. Wait for it to finish, then retry.',
+        '当前运行正忙，或本仓库存在其他进行中的运行，请等待结束后重试。',
+      ),
+    },
+    requestRejected: (detail: string) => text(`The server rejected this request: ${detail}`, `服务端拒绝了请求：${detail}`),
+  };
+}
+
+function revisionMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Request changes', '提出修改'),
+    note: text('Describe the changes', '描述需要修改的内容'),
+    placeholder: text('What should change?', '需要修改什么？'),
+    submit: text('Start revision', '开始修改'),
+    submitting: text('Starting revision...', '正在开始修改……'),
+    required: text('Describe the requested changes.', '请描述需要修改的内容。'),
+    created: text('Revision started.', '修改任务已启动。'),
+    context: text('Previous failure context', '之前的失败上下文'),
+    parent: text('Previous run', '上一次运行'),
+    child: text('Revision run', '修改后的运行'),
+    inheritedWorkflow: text(
+      'The revision uses the previous run\'s workflow and team; the server checks their readiness again.',
+      '修订沿用上一次运行的工作流和阵容，服务端会再次检查其就绪状态。',
+    ),
+  };
+}
+
+function lineupMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Team lineup', '阵容'),
+    firstUse: {
+      title: text('Recommended lineup', '推荐阵容'),
+      accept: text('Use recommended lineup', '使用推荐阵容'),
+      manual: text('Configure it myself', '我自己配置'),
+      saving: text('Saving lineup...', '正在保存阵容……'),
+      failed: text('Could not save the lineup. Please try again.', '保存阵容失败，请重试。'),
+      blocked: text('Go back to accept the recommended lineup or change a role here.', '请回上一步接受推荐阵容，或在这里修改一个角色。'),
+      autoTeamHint: text('Confirm a lineup in Guided Studio first.', '请先在引导里确认阵容。'),
+      newModel: text('New model available', '有新型号'),
+    },
+    description: text(
+      'Pick a tool, model and thinking effort for each role, for this run only. To reuse the team later, open Settings > Workflow and choose Save current lineup.',
+      '配置本次运行各角色的工具、模型与思考强度（长期复用请在「设置 → 工作流」保存）。',
+    ),
+    leanNote: text(
+      'The lean flow calls only these two roles. Turn the lean flow off above to change the others.',
+      '精简流程仅使用以下两个角色；如需调整其他角色，请先关闭精简流程。',
+    ),
+    open: text('Adjust team', '调整阵容'),
+    close: text('Close team lineup', '关闭阵容'),
+    role: text('Role', '角色'),
+    provider: text('Tool', '工具'),
+    channel: text('Channel', '渠道'),
+    model: text('Model', '模型'),
+    effort: text('Thinking effort', '思考强度'),
+    defaultModel: text('Tool default', '工具默认'),
+    preset: text('Workflow preset', '工作流预设'),
+    save: text('Apply team', '应用阵容'),
+    cancel: text('Cancel', '取消'),
+    unavailable: text('This selection is not ready.', '此选项尚未就绪。'),
+    missing: text('No complete team is available.', '没有可用的完整阵容。'),
+    changed: text('Team updated.', '阵容已更新。'),
+    sceneMode: {
+      domains: {
+        backend: text('Backend', '后端'),
+        frontend: text('Frontend', '前端'),
+        copy: text('Writing', '文案'),
+      },
+      scenes: {
+        backend_core: text('Backend core', '后端核心'),
+        backend_bulk: text('Backend bulk', '后端批量'),
+        frontend_core: text('Frontend core', '前端核心'),
+        frontend_bulk: text('Frontend bulk', '前端批量'),
+        copy_core: text('Writing core', '文案核心'),
+        copy_bulk: text('Writing bulk', '文案批量'),
+      },
+      slots: {
+        review: text('Review', '评审'),
+        execute: text('Build', '执行'),
+      },
+      sceneColumn: text('Task type', '任务类型'),
+      useLineup: text('Lineup default', '沿用阵容'),
+      offer: {
+        title: text('Turn on task routing?', '开启任务分工？'),
+        intro: (models: number, families: number) => text(
+          `Found ${models} usable models across ${families} families. When on, build and per-task review route to the models below by task type.`,
+          `检测到 ${families} 家厂商共 ${models} 个可用模型，开启后将按任务类型自动分配执行与评审模型。`,
+        ),
+        fallback: text(
+          'When a routed model is unavailable, the lineup model for that role takes over.',
+          '分工模型不可用时，自动回退至阵容中对应角色的模型。',
+        ),
+        ranking: (date: string) => text(
+          `Some picks were filled using the ${date} Arena leaderboard.`,
+          `部分推荐位已按 ${date} 的 Arena 榜单自动补位。`,
+        ),
+        where: (settingsName: string, section: string, group: string) => text(
+          `Change or toggle this anytime in ${settingsName} > ${section} > ${group}.`,
+          `之后可在「${settingsName} > ${section} > ${group}」中随时开关或调整。`,
+        ),
+        turnOn: text('Turn on', '开启'),
+        keepOff: text('Keep off', '保持关闭'),
+        saveFailed: text('Could not save. Please try again.', '保存失败，请重试。'),
+      },
+      launchLine: text(
+        'Task routing on: build and per-task review route by task type, with lineup fallback.',
+        '任务分工已开启：执行和逐任务评审按任务类型分配，不可用时切回阵容。',
+      ),
+      launchAdjust: text('Adjust', '调整'),
+      settings: {
+        switchLabel: text('Task routing', '任务分工'),
+        switchDescription: text(
+          'Route build and per-task review by task type. Falls back to the lineup when unavailable.',
+          '按任务类型分配执行和逐任务评审模型，不可用时改用阵容。',
+        ),
+        model: text('Model', '模型'),
+        effort: text('Effort', '思考强度'),
+        cellLabel: (scene: string, slot: string, field: string) => text(
+          `${scene}, ${slot}, ${field}`,
+          `${scene}的${slot}${field}`,
+        ),
+        fallbackNote: (core: string, bulk: string, review: string) => text(
+          `Unassigned or unavailable slots use the lineup: ${core} for core build, ${bulk} for bulk build, ${review} for review.`,
+          `未单独指定或模型不可用时按阵容兜底：核心执行用「${core}」，批量执行用「${bulk}」，评审用「${review}」。`,
+        ),
+        coreReviewNote: text(
+          'A core review slot left on the lineup default gets no per-task review; the milestone review covers it.',
+          '核心任务的评审设为「沿用阵容」时不做逐任务评审，由里程碑评审把关。',
+        ),
+        dropped: (scene: string, slot: string, target: string) => text(
+          `${scene} (${slot}): ${target} is unavailable; using lineup.`,
+          `${scene}（${slot}）：${target} 暂不可用，已改用阵容。`,
+        ),
+        adjusted: (scene: string, slot: string, before: string, after: string) => text(
+          `${scene} (${slot}): ${before} changed to ${after} (the saved setting is not supported).`,
+          `${scene}（${slot}）：${before} 已调整为 ${after}（原设置不受支持）。`,
+        ),
+        restore: text('Reset to recommended', '恢复推荐分工'),
+      },
+    },
+  };
+}
+
+// The recommendation reason names match the server's workflow.<reason_code> keys.
+function recommendationMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Recommended plan', '推荐方案'),
+    fallback: text('A fallback was selected', '已选择备用方案'),
+    size: text('Project size', '项目规模'),
+    small: text('Small', '小型'),
+    medium: text('Medium', '中型'),
+    large: text('Large', '大型'),
+    sizeWords: {
+      small: text('small', '小型'),
+      medium: text('medium-sized', '中型'),
+      large: text('large', '大型'),
+    },
+    unknownReason: text('Review the recommended workflow and team.', '请检查推荐的工作流和阵容。'),
+    mode: text('Workflow', '工作流'),
+    interactive: text('Interactive', '交互模式'),
+    overnight: text('Automatic build', '自动施工'),
+    panel: text('Specialist panel', '专家小组'),
+    panelHelp: text(
+      'Before building, several models review the plan from different angles. Safer, but slower and uses more credits.',
+      '施工前由多个模型从不同维度审阅计划，结果更稳妥，但耗时更长、消耗更多额度。',
+    ),
+    panelUnavailable: text('Not available right now: ', '暂不可用：'),
+    panelPartial: text(
+      'Some specialists are not ready ({names}); the panel would run with the others.',
+      '部分专家未就绪（{names}），开启后将由其余专家审阅。',
+    ),
+    panelMembers: text('Specialists for this run:', '本次运行的专家：'),
+    panelRanking: text(
+      'Picked by Arena leaderboard ranks as of {date} (Arena, CC BY 4.0).',
+      '按 Arena 排行榜 {date} 的排名选出（数据来自 Arena，CC BY 4.0）。',
+    ),
+    panelCustom: text('You chose these specialists.', '当前为手动配置的专家阵容。'),
+    panelEdit: text('Change specialists', '调整专家'),
+    panelEditNote: text(
+      'Pick the tool, model and thinking effort for each angle. The three angles stay the same.',
+      '为各审阅维度配置工具、模型与思考强度（审阅维度固定不变）。',
+    ),
+    panelSameModel: text(
+      'All the specialists are the same model. Pick a different model for at least one of them, or the run cannot start.',
+      '专家成员不能全部使用同一模型，请至少为一名专家更换模型。',
+    ),
+    panelReset: text('Use the recommended specialists', '恢复推荐专家'),
+    panelAutoTeam: text('Auto-assemble specialists next time', '下次自动组队'),
+    panelAutoTeamHint: text(
+      'On by default. Your edits always win for this run; turn off to reuse your last custom specialists next time.',
+      '默认自动组队（本次手动调整始终优先），关闭后下次沿用上次配置。',
+    ),
+    panelSaveReminder: text(
+      'These specialists apply to this run only. Once the run starts they are remembered, so you can restore them next time in one click.',
+      '仅用于本次运行，启动后会自动记住，下次可一键恢复。',
+    ),
+    panelRestoreLast: text('Restore last custom specialists', '恢复上次手动配置'),
+    crossReviewHelp: text(
+      "After the specialists report, one specialist per model reads the other models' reports, endorses or challenges each point with evidence, and then the synthesizer combines them.",
+      '各专家先互审报告并附证据提出支持或质疑，再交由汇总模型裁决。',
+    ),
+    panelPerspectives: {
+      'UX & Copy': text('UX & Copy', '体验与文案'),
+      'Visual & Structure': text('Visual & Structure', '视觉与结构'),
+      'Source & Safety': text('Source & Safety', '事实与严谨性'),
+    } as Record<string, string>,
+    substitutions: text('Provider substitutions', '服务商替换'),
+    sizeChanged: text('Project size changed', '项目规模已变化'),
+    headlines: {
+      small_eco: text(
+        'This is a {size} project, so a lean team will build it automatically.',
+        '评估为{size}项目，建议使用精简阵容自动施工。',
+      ),
+      medium_relay: text(
+        'This is a {size} project, so the team below will build it automatically.',
+        '评估为{size}项目，建议使用下方阵容自动施工。',
+      ),
+      large_panel: text(
+        'This is a {size} project, so specialists review the plan first and the team below builds it automatically.',
+        '评估为{size}项目，建议先由专家小组审阅计划，再由下方阵容自动施工。',
+      ),
+      large_relay: text(
+        'This is a {size} project. The team below will build it automatically; the specialist panel is not fully ready.',
+        '评估为{size}项目，建议直接自动施工（专家小组尚未完全就绪）。',
+      ),
+      custom_lineup_kept: text(
+        'This is a {size} project, and your own team below will build it automatically.',
+        '评估为{size}项目，将按手动配置的阵容自动施工。',
+      ),
+      no_lineup: text('No ready team yet. Connect a coding tool in Workspace first.', '暂无就绪阵容，请先在「工作区」配置编程工具。'),
+    },
+    reasons: {
+      size_from_model: text('The architect model sized this as a {size} project.', '架构模型评估为{size}项目。'),
+      size_estimated: text('Judged a {size} project from what the blueprint lists.', '根据蓝图内容评估为{size}项目。'),
+      size_defaulted_to_medium: text('No size was given, so it is treated as medium-sized.', '未指定项目规模，默认按中型处理。'),
+      small_eco: text(
+        'Planning and review keep strong models; the building work uses faster, cheaper ones.',
+        '规划与评审使用高阶模型，编码执行使用更快速、经济的模型。',
+      ),
+      medium_relay: text('Planning, implementation, and milestone review use dedicated roles.', '规划、施工和里程碑评审由各自的角色负责。'),
+      large_panel: text('Every specialist is ready, so the panel can review the plan first.', '所有专家都已就绪，可以先审阅计划。'),
+      large_relay: text(
+        'The tactical planner breaks down the work before implementation and milestone review.',
+        '战术规划角色先拆解任务，执行和里程碑评审角色再接力。',
+      ),
+      effort_adjusted: text(
+        'A saved thinking-effort setting was not offered by its tool, so it was changed to one that is.',
+        '已保存阵容中的部分思考强度不受当前工具支持，已自动调整为兼容档位。',
+      ),
+      custom_lineup_kept: text('You changed the team yourself, so it is kept as it is.', '已保留手动调整的阵容配置。'),
+      project_roles_kept: text('Roles you changed in Settings use those models if the tool is ready and can do the work.', '设置中改过的角色，工具可用且能胜任时，用设置里的模型。'),
+      eco_model_unavailable: text('No lighter model is ready, so the regular team is used.', '无就绪的轻量模型，已切换为常规阵容。'),
+      provider_substituted: text('A tool that is not ready was replaced with a ready one.', '部分工具未就绪，已自动替换为可用工具。'),
+      no_ready_provider: text(
+        'No tool is ready. Set up a coding tool or an API key in Workspace.',
+        '暂无就绪工具，请在「工作区」配置编程工具或 API 密钥。',
+      ),
+      lineup_unavailable: text('A complete ready team could not be put together.', '无法组建完整的就绪阵容。'),
+      synthesizer_not_configured: text('The panel has no summarizing model set up.', '专家小组未配置汇总模型。'),
+      synthesizer_provider_unavailable: text('The tool that summarizes the panel is not ready.', '专家小组汇总工具未就绪。'),
+      synthesizer_credentials_missing: text('The tool that summarizes the panel needs an API key.', '专家小组的汇总工具缺少接口密钥。'),
+      panelist_unavailable: text('No panel specialist is ready.', '专家小组无就绪成员。'),
+      panel_needs_two_models: text(
+        'The specialist panel needs at least two different models, and only one is ready. Reviewing with the same model again adds little.',
+        '专家小组至少需要两个不同模型，目前仅有一个可用。',
+      ),
+      panelist_not_ready: text('Some panel specialists are not ready: {names}.', '以下专家未就绪：{names}。'),
+    },
+  };
+}
+
+function launchPolicyMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Subscription-only mode', '仅用已确认套餐'),
+    description: text(
+      'When on, this run uses subscription tools only. If one hits its limit, it will not switch to a pay-as-you-go API channel.',
+      '开启后，本次运行只使用已确认有套餐的服务商；额度用尽或限流时，不会切换到按量计费的 API。',
+    ),
+    fallbackTitle: text('Channel fallback order', '服务商备用顺序'),
+    fallbackAria: text('Channel fallback summary', '服务商备用摘要'),
+    empty: text('No roles in this lineup yet.', '当前阵容还没有角色。'),
+    blockedTitle: text('This lineup includes pay-as-you-go channels', '当前阵容包含按量计费的服务商'),
+    blockedBody: text(
+      'Turn the switch off, or change these channels to subscription tools before starting.',
+      '请关闭此开关，或先将以下服务商换成套餐工具后再启动。',
+    ),
+  };
+}
+
+// M3 Guided contract: all new Guided leaf copy lives under guided.m3.
+function guidedM3Messages(locale: Locale) {
+  const text = textFor(locale);
+  const recommendation = recommendationMessages(locale);
+  const sessionChanged = text(
+    'The session changed during this turn. Reload it before retrying.',
+    '本轮进行期间会话发生变化，请重新加载后再试。',
+  );
+  return {
+    stepper: {
+      aria: text('Guided progress', '引导进度'),
+      setup: text('Workspace', '工作区'),
+      blueprint: text('Blueprint', '蓝图'),
+      build: text('Build', '施工'),
+      signoff: text('Sign-off', '验收'),
+      current: text('Current step', '当前步骤'),
+      completed: text('Completed step', '已完成步骤'),
+    },
+    cliSummary: {
+      title: text('Coding tools', '编程工具'),
+      ready: text('Ready', '已就绪'),
+      needsSignIn: text('Sign-in needed', '需要登录'),
+      missing: text('Not installed', '未安装'),
+      prerequisite: text('Prerequisite needed', '缺少前置依赖'),
+      scan: text('Scan tools', '扫描工具'),
+      scanning: text('Scanning tools...', '正在扫描工具……'),
+      rescan: text('Scan again', '重新扫描'),
+      details: text('Show tool details', '查看工具详情'),
+      hideDetails: text('Hide tool details', '收起工具详情'),
+      empty: text('No coding tools found yet.', '尚未找到编程工具。'),
+    },
+    installConfirm: {
+      title: text('Install coding tool?', '安装编程工具？'),
+      description: text(
+        'This runs the command below on this computer. After it installs, you usually still need to click Sign in.',
+        '将在本机运行下面这条命令。装好后一般还要点「登录」完成授权。',
+      ),
+      command: text('Installation command', '安装命令'),
+      confirm: text('Install', '安装'),
+      cancel: text('Cancel', '取消'),
+      installing: text('Installing...', '正在安装……'),
+      success: text('Installation finished. Scan again to check readiness.', '安装已完成，请重新扫描以检查状态。'),
+      failed: text('Installation failed.', '安装失败。'),
+    },
+    signin: {
+      title: text('Sign in to continue', '登录后继续'),
+      description: text('Complete sign-in in the opened window, then scan again.', '在打开的窗口中完成登录，然后重新扫描。'),
+      action: text('Open sign-in', '打开登录'),
+      opening: text('Opening sign-in...', '正在打开登录……'),
+      highlight: text('Sign-in is required for this tool.', '此工具需要登录。'),
+      failed: text('Could not open sign-in.', '无法打开登录窗口。'),
+    },
+    l0Model: {
+      label: text('Architect model', '架构模型'),
+      auto: text('Automatic selection', '自动选择'),
+      selected: text('Selected model', '已选模型'),
+      unavailable: text('No ready models found.', '没有找到就绪模型。'),
+      loading: text('Loading models...', '正在加载模型……'),
+      failed: text('Could not load models.', '无法加载模型。'),
+      retry: text('Retry loading models', '重新加载模型'),
+      change: text('Change model', '切换模型'),
+      recommended: text('Recommended', '推荐'),
+      toolNotReady: text('Tool not ready', '工具未就绪'),
+    },
+    brainstorm: {
+      respondingModel: text('Responded with', '实际回复模型'),
+      modelUnknown: text('Model not reported', '未报告模型'),
+      offlineGuard: text(
+        'The model did not reply this time; the blueprint keeps the previous round.',
+        '模型这次没有回复，蓝图保持上一轮的内容。',
+      ),
+      retry: text('Try again', '重试'),
+      retrying: text('Retrying...', '正在重试……'),
+      stale: sessionChanged,
+      workspaceChanged: text(
+        'The workspace changed. Reopen the original project before sending again.',
+        '工作区已切换。请重新打开原项目后再发送。',
+      ),
+      reload: text('Reload session', '重新加载会话'),
+    },
+    launch: launchMessages(locale),
+    launchPolicy: launchPolicyMessages(locale),
+    lineup: lineupMessages(locale),
+    recommendation,
+    workflowSwitch: {
+      label: recommendation.mode,
+      switchToPanel: text('Switch to specialist panel', '改用专家小组'),
+      switchToOvernight: text('Switch to automatic build', '改用自动施工'),
+      switchToInteractive: text('Switch to interactive', '改用交互模式'),
+      switchAction: text('Switch workflow', '切换工作流'),
+      dismiss: text('Keep current', '保持当前'),
+      panel: recommendation.panel,
+      overnight: recommendation.overnight,
+      interactive: recommendation.interactive,
+      disabled: text('The specialist panel is not available right now.', '专家小组暂不可用。'),
+      changed: text('Workflow updated.', '工作流已更新。'),
+    },
+    humanGate: {
+      title: text('Decision needed', '需要决策'),
+      description: text('Review the current decision before continuing.', '继续之前，请检查当前决策。'),
+      task: text('Task', '任务'),
+      run: text('Run', '运行'),
+      note: text('Your note', '决策说明'),
+      approve: text('Approve', '通过'),
+      reject: text('Request changes', '提出修改'),
+      submit: text('Submit decision', '提交决策'),
+      submitting: text('Submitting...', '正在提交……'),
+      close: text('Close', '关闭'),
+      stale: text('This decision is no longer available. Refresh the run.', '此决策已不可用，请刷新运行状态。'),
+      failed: text('Could not submit the decision.', '无法提交决策。'),
+    },
+    failed: {
+      title: text('Build failed', '施工失败'),
+      description: text('Review the failure details and decide how to continue.', '查看失败详情，决定如何继续。'),
+      details: text('Failure details', '失败详情'),
+      noDetails: text('No failure details were reported.', '未上报失败详情。'),
+      retry: text('Retry failed work', '重试失败任务'),
+      replan: text('Stop & replan', '停止并重新规划'),
+      stopping: text('Stopping...', '正在停止…'),
+      replanHint: text('Stop the run, then revise the blueprint using the failure context.', '停止运行后，结合失败上下文修改蓝图。'),
+      decisionTitle: (shortId: string) => text(
+        `Run ${shortId} failed and needs a decision from you`,
+        `运行 ${shortId} 已失败，需人工决策`,
+      ),
+      retryHint: text(
+        'Retry runs the failed tasks and milestones again with fresh attempts. Work that already passed is kept.',
+        '重置失败任务与里程碑的重试次数并重跑，已通过部分保持不变。',
+      ),
+      later: text('Decide later', '稍后处理'),
+    },
+    diagnosis: diagnosisMessages(locale),
+    signOff: signOffDetailMessages(locale),
+    revision: revisionMessages(locale),
+    rollback: {
+      title: text('Roll back changes', '回退改动'),
+      mode: text('Choose what to restore', '选择恢复范围'),
+      revertRevision: text('Undo latest revision', '撤销最近一次修改'),
+      abandonAll: text('Abandon all revisions', '放弃全部修改'),
+      undo: text('Undo merged changes', '撤销已合并改动'),
+      serverChecksHead: text(
+        'If the base branch has newer commits after the merge, nothing is undone and a manual revert command is shown instead.',
+        '若基准分支已有新提交，将取消自动撤销并给出手动命令。',
+      ),
+      confirm: text('Confirm rollback', '确认回退'),
+      cancel: text('Cancel', '取消'),
+      working: text('Rolling back...', '正在回退……'),
+      restored: text('Restored to commit', '已恢复到提交'),
+      paused: text('The run is paused after rollback. Resume it or replan the blueprint.', '回退后运行已暂停，可以继续运行或重新规划蓝图。'),
+      moved: text(
+        'The base branch has newer commits after this merge, so it cannot be undone automatically.',
+        '合并后基准分支已有新提交，无法自动撤销。',
+      ),
+    },
+    drift: {
+      title: text('The base branch changed', '基准分支发生变化'),
+      description: text(
+        'The result will be integrated with the current base and its checks rerun before merge.',
+        '合并前将改动与当前基准整合，并重新运行检查。',
+      ),
+      conflict: text(
+        'The conflict was found in an isolated worktree; your project folder was not changed. Resolve the conflicts in the files below, then try again.',
+        '在隔离工作树中检测到冲突（未改动项目目录），请解决以下文件冲突后重试。',
+      ),
+      gateFailed: text('After integrating with the latest base, the checks below failed.', '与最新基准整合后，以下检查未通过。'),
+      baseMoved: text('The base changed during approval. Retry to check the latest commit.', '验收期间基准分支发生变化，请重试以检查最新提交。'),
+      dirty: text('Commit or stash workspace changes before approval.', '验收前请提交或暂存工作区改动。'),
+    },
+    session: {
+      loading: text('Loading session...', '正在加载会话……'),
+      loadFailed: text('Could not load the session.', '无法加载会话。'),
+      saveFailed: text('Could not save the session. Retry before continuing.', '无法保存会话，请重试后再继续。'),
+      retrySave: text('Retry saving', '重试保存'),
+      checkLaunch: text('Could not verify the saved start request. Recheck the session or refresh the page if it changed.',
+        '无法确认已保存的启动请求。请重新核对会话，如会话已变化，请刷新页面。'),
+      recheck: text('Recheck session', '重新核对会话'),
+      unsavedDraft: text('This tab has unsaved blueprint edits for this project.', '此标签页保留了该项目尚未保存的蓝图编辑。'),
+      unsavedModel: (model: string) => text(`Unsaved model selection (${model}).`, `尚未保存的模型选择（${model}）。`),
+      restoreDraft: text('Restore blueprint draft', '恢复蓝图草稿'),
+      restoreModel: text('Restore model selection', '恢复模型选择'),
+      restoreDraftAndModel: text('Restore blueprint draft and model selection', '恢复蓝图草稿和模型选择'),
+      keptDraft: text('Your other plan is kept. Start a new session to go on with it.', '另一份计划已保留，开始新会话即可继续。'),
+      reset: text('Start a new session', '开始新会话'),
+      resetConfirm: text(
+        'Discard the saved draft and start a new session? This does not stop an existing run.',
+        '丢弃已保存草稿并开始新会话？已有运行不会因此停止。',
+      ),
+      cancel: text('Cancel', '取消'),
+      confirmReset: text('Discard and reset', '丢弃并重置'),
+    },
+    errors: {
+      RUN_SUPERSEDED: text('This run has been replaced by a newer run.', '此运行已被新的运行替代。'),
+      RUN_STALE: text('The run changed. Refresh its status and try again.', '运行状态已变化，请刷新后重试。'),
+      RUN_BUSY: text('The run is busy. Wait for the current operation to finish.', '运行正忙，请等待当前操作完成。'),
+      STOP_PENDING: text('The stop is still settling. Retry after the work stops.', '停止请求仍在处理中，请等待任务停止后重试。'),
+      INTEGRATION_CONFLICT: text('The result conflicts with the current base.', '结果与当前基准存在冲突。'),
+      GATE_FAILED: text('An integration check failed.', '整合后的检查失败。'),
+      GATE_EXECUTION_FAILED: text('An integration check could not run.', '整合后的检查无法运行。'),
+      INVALID_GATES: text('The configured checks could not be read.', '无法读取已配置的检查。'),
+      BASE_MOVED: text('The base changed during approval. Retry approval.', '验收期间基准发生变化，请重新验收。'),
+      BASE_CHECKED_OUT: text('The base branch is checked out in another worktree.', '基准分支已在其他工作树中检出。'),
+      DIRTY_WORKTREE: text('Commit or stash workspace changes first.', '请先提交或暂存工作区改动。'),
+      MERGE_NOT_HEAD: text(
+        'The base has advanced beyond this merge. Review the revert guidance.',
+        '基准分支已有后续提交，请查看撤销建议。',
+      ),
+      LAUNCH_KEY_CONFLICT: text('This launch request belongs to another run.', '此启动请求属于另一次运行。'),
+      LAUNCH_FAILED: text('The build could not be started.', '无法开始施工。'),
+      REVISION_FAILED: text('The revision could not be started.', '无法启动修改任务。'),
+      INTEGRATION_FAILED: text('The result could not be integrated.', '无法整合运行结果。'),
+      GIT_ERROR: text('The Git operation failed.', '版本控制操作失败。'),
+      LAUNCH_PREFLIGHT: text('The selected workflow is no longer ready.', '所选工作流已不再就绪。'),
+      READINESS_UNAVAILABLE: text('Provider readiness could not be checked.', '无法检查服务商是否就绪。'),
+      SESSION_IO_ERROR: text('The session could not be read or saved.', '无法读取或保存会话。'),
+      BRAINSTORM_SESSION_CHANGED: sessionChanged,
+      unknown: text('The operation failed. Review the details and try again.', '操作失败，请查看详情后重试。'),
+    },
+    readiness: locale === 'en' ? WORKSPACE_EN.readiness : WORKSPACE_ZH.readiness,
+  };
+}
+
+const GUIDED_M3_EN = guidedM3Messages('en');
 
 type StringShape<T> = T extends string ? string
   : T extends (...args: never[]) => string ? T
   : { [K in keyof T]: StringShape<T[K]> };
 export type GuidedM3Messages = StringShape<typeof GUIDED_M3_EN>;
-const GUIDED_M3_ZH: GuidedM3Messages = {
-  stepper: {
-    aria: '引导进度',
-    setup: '工作区',
-    blueprint: '蓝图',
-    build: '施工',
-    signoff: '验收',
-    current: '当前步骤',
-    completed: '已完成步骤',
-  },
-  cliSummary: {
-    title: '编程工具',
-    ready: '已就绪',
-    needsSignIn: '需要登录',
-    missing: '未安装',
-    prerequisite: '缺少前置依赖',
-    scan: '扫描工具',
-    scanning: '正在扫描工具……',
-    rescan: '重新扫描',
-    details: '查看工具详情',
-    empty: '尚未找到编程工具。',
-  },
-  installConfirm: {
-    title: '安装编程工具？',
-    description: '将在本机运行下方显示的安装命令。',
-    command: '安装命令',
-    confirm: '安装',
-    cancel: '取消',
-    installing: '正在安装……',
-    success: '安装已完成，请重新扫描以检查状态。',
-    failed: '安装失败。',
-  },
-  signin: {
-    title: '登录后继续',
-    description: '在打开的窗口中完成登录，然后重新扫描。',
-    action: '打开登录',
-    opening: '正在打开登录……',
-    highlight: '此工具需要登录。',
-    failed: '无法打开登录窗口。',
-  },
-  l0Model: {
-    label: '架构模型',
-    auto: '自动选择',
-    selected: '已选模型',
-    unavailable: '没有找到就绪模型。',
-    loading: '正在加载模型……',
-    failed: '无法加载模型。',
-    retry: '重新加载模型',
-    change: '切换模型',
-  },
-  brainstorm: {
-    respondingModel: '实际回复模型',
-    requestedModel: '请求的模型',
-    modelUnknown: '未报告模型',
-    offlineGuard: '在线草稿已保留，本次未能生成在线回复。',
-    retry: '重试在线生成',
-    retrying: '正在重试……',
-    preservedDraft: '当前草稿已保留。',
-    stale: '本轮进行期间会话发生变化，请重新加载后再试。',
-    workspaceChanged: '工作区已切换。请重新打开原项目后再发送。',
-    reload: '重新加载会话',
-  },
-  launch: {
-    title: '准备开始施工',
-    action: '开始施工',
-    launching: '正在启动施工……',
-    retry: '重试启动',
-    confirm: '确认并启动',
-    blocked: '请先完成蓝图并选择已就绪的团队。',
-    uncertain: '启动结果尚不确定，请使用同一请求重试以确认。',
-    preflightFailed: '所选团队已不再就绪，请检查可用选项。',
-    activeRun: '已有施工正在进行。',
-    flowLean: '精简流程：一个模型施工、另一个模型审查，不单独做规划；检查和最后的验收照常进行。',
-    flowFull: '完整流程：先做规划，再施工和审查。',
-    flowFullSmall: '完整流程：先做规划。小项目会少拆任务、省去逐任务审校，测试和最终把关照常进行。',
-    flowWhy: {
-      size_not_small: '精简流程只用于小项目。',
-      panel_mode: '开着专家小组时不用精简流程。',
-      no_verification_command: '精简流程需要文档里有能直接运行的检查命令。',
-      lean_flow_off: '你为本次运行关掉了精简流程。',
-    },
-    flowChecking: '正在确认本次运行用哪种流程……',
-    flowInherited: '修订沿用上一次运行的流程设置。',
-    leanSwitch: '用精简流程',
-    thisRunOnly: '仅本次运行',
-    projectDefault: '项目默认',
-    confirmTitle: '核对本次运行将使用的设置',
-    confirmDocument: '文档',
-    untitled: '未命名文档',
-    confirmTeam: '团队',
-    confirmMode: '执行方式',
-    modePanel: '先专家小组，再自动施工',
-    confirmFlow: '流程',
-    confirmBudget: '预算',
-    budgetLoading: '正在读取……',
-    budgetUnavailable: '读不到项目预算。',
-    changeBudget: '修改项目默认配置',
-    lineupByBudget: (budget) => `阵容按「${budget}」档推荐`,
-    lineupCustomBudget: '手动调整的阵容，不随预算档位变化',
-    missingSections: '文档还缺这些章节：{sections}。仍可以开始施工。',
-    back: '返回',
-    bindingsTitle: '验收检查绑定',
-    bindingsNote: '确认每条编号验收条件由哪些门禁命令检查，或清空该行改由人工核查。',
-    bindingsLoading: '正在提议门禁绑定...',
-    bindingsUnavailable: '暂无可用的绑定提议，你仍可直接发车或手动勾选命令。',
-    bindingsNone: '当前 RFC 中没有编号验收条件或验证命令。',
-    bindingsClear: '清空',
-    bindingsNoBinding: '无绑定，由人工核查',
-  },
-  lineup: {
-    title: '团队阵容',
-    description: '为每个角色选择工具、型号和思考强度。这里的改动只用于本次运行；想以后再用，可以在下面保存团队。',
-    leanNote: '精简流程只用到这两个角色。要调整其他角色，先在下面关掉精简流程。',
-    open: '调整团队',
-    close: '关闭团队阵容',
-    role: '角色',
-    provider: '工具',
-    model: '型号',
-    effort: '思考强度',
-    defaultModel: '工具默认',
-    preset: '工作流预设',
-    useRecommendation: '使用推荐团队',
-    save: '应用团队',
-    cancel: '取消',
-    unavailable: '此选项尚未就绪。',
-    missing: '没有可用的完整团队。',
-    changed: '团队已更新。',
-  },
-  recommendation: {
-    title: '推荐方案',
-    fallback: '已选择备用方案',
-    size: '项目规模',
-    small: '小型',
-    medium: '中型',
-    large: '大型',
-    sizeWords: { small: '小', medium: '中等规模的', large: '大' },
-    unknownSize: '未指定规模',
-    unknownReason: '请检查推荐的工作流和团队。',
-    mode: '工作流',
-    interactive: '交互模式',
-    overnight: '自动施工',
-    panel: '专家小组',
-    panelHelp: '开工前先让几个模型从不同角度审一遍计划，更稳妥，但更慢、更费额度。',
-    panelUnavailable: '暂不可用：',
-    panelPartial: '有专家还没就绪（{names}），开启后会由其余专家审阅。',
-    panelMembers: '本次运行的专家：',
-    panelRanking: '按 Arena 排行榜 {date} 的排名选出（数据来自 Arena，CC BY 4.0）。',
-    panelCustom: '这几位专家是你自己选的。',
-    panelEdit: '调整专家',
-    panelEditNote: '为每个角度选择工具、模型和思考强度。三个角度本身不变。',
-    panelSameModel: '几位专家用的是同一个模型。请至少给其中一位换一个模型，否则无法开始。',
-    panelReset: '恢复推荐的专家',
-    panelAutoTeam: '下次自动组队',
-    panelAutoTeamHint: '默认开启。本次手配始终优先；关闭后，下次默认沿用你上一次手配的专家。',
-    panelSaveReminder: '已手动调整专家阵容。在项目设置里保存后，下次可以直接恢复。',
-    panelRestoreLast: '恢复上次手配的专家',
-    panelPerspectives: { 'UX & Copy': '体验与文案', 'Visual & Structure': '视觉与结构', 'Source & Safety': '事实与严谨性' } as Record<string, string>,
-    substitutions: '供应方替换',
-    previousTeam: '已保留原团队',
-    sizeChanged: '项目规模已变化',
-    headlines: {
-      small_eco: '这是个{size}项目，建议用精简团队自动施工。',
-      medium_relay: '这是个{size}项目，建议由下面的团队自动施工。',
-      large_panel: '这是个{size}项目，建议先请专家小组审阅计划，再由下面的团队自动施工。',
-      large_relay: '这是个{size}项目，建议由下面的团队自动施工；专家小组还没完全就绪。',
-      custom_lineup_kept: '这是个{size}项目，会按你自己定的团队自动施工。',
-      no_lineup: '还没有就绪的团队，请先在「工作区」连接一个编程工具。',
-    },
-    reasons: {
-      size_from_model: '架构模型判断这是个{size}项目。',
-      size_estimated: '根据蓝图里列出的内容，估计这是个{size}项目。',
-      size_defaulted_to_medium: '没有给出规模，按中等规模处理。',
-      small_eco: '规划和把关用强模型，动手干活用更快、更省的模型。',
-      medium_relay: '规划、施工和里程碑审校由各自的角色负责。',
-      large_panel: '所有专家都已就绪，可以先审阅计划。',
-      large_relay: '战术规划角色先拆解任务，执行和里程碑审校角色再接力。',
-      effort_adjusted: '保存的团队里有工具不支持的思考强度，已换成它支持的档位。',
-      custom_lineup_kept: '你亲手调整过团队，所以原样保留。',
-      eco_model_unavailable: '没有就绪的轻量模型，改用常规团队。',
-      provider_substituted: '有工具没就绪，已换成就绪的工具。',
-      no_ready_provider: '还没有就绪的工具，请在「工作区」设置编程工具或接口密钥。',
-      lineup_unavailable: '凑不出一支完整的就绪团队。',
-      synthesizer_not_configured: '专家小组没有设置汇总模型。',
-      synthesizer_provider_unavailable: '专家小组的汇总工具还没就绪。',
-      synthesizer_credentials_missing: '专家小组的汇总工具缺少接口密钥。',
-      panelist_unavailable: '专家小组里没有就绪的专家。',
-      panel_needs_two_models: '专家小组需要至少两个不同的模型，现在只有一个可用。同一个模型再审一遍，帮助不大。',
-      panelist_not_ready: '有专家还没就绪：{names}。',
-    },
-  },
-  workflowSwitch: {
-    label: '工作流',
-    switchToPanel: '使用专家小组',
-    switchToOvernight: '不用专家小组，直接自动施工',
-    switchAction: '切换',
-    dismiss: '忽略',
-    panel: '专家小组',
-    overnight: '自动施工',
-    interactive: '交互模式',
-    disabled: '此工作流尚未就绪。',
-    changed: '工作流已更新。',
-  },
-  humanGate: {
-    title: '需要决策',
-    description: '继续之前，请检查当前决策。',
-    task: '任务',
-    run: '运行',
-    note: '你的说明',
-    approve: '通过',
-    reject: '提出修改',
-    submit: '提交决策',
-    submitting: '正在提交……',
-    close: '关闭',
-    stale: '此决策已不可用，请刷新运行状态。',
-    failed: '无法提交决策。',
-  },
-  failed: {
-    title: '施工失败',
-    description: '查看失败详情，决定如何继续。',
-    details: '失败详情',
-    noDetails: '没有报告失败详情。',
-    retry: '重试失败任务',
-    replan: '停止并重新规划',
-    stopping: '正在停止……',
-    replanHint: '停止运行后，结合失败上下文修改蓝图。',
-    decisionTitle: (shortId: string) => `运行 ${shortId} 失败了，需要你做决定`,
-    retryHint: '重试会让失败的任务和里程碑重新获得尝试次数再跑一遍，已通过的部分保留。',
-    later: '稍后处理',
-  },
-  diagnosis: {
-    title: '失败诊断',
-    failedTask: '失败任务',
-    moreTasks: (count: number) => `另有 ${count} 个`,
-    attempts: '尝试次数',
-    modelTime: '模型用时',
-    lastExitCode: '最后退出码',
-    notRecorded: '未记录',
-    loading: '正在读取诊断……',
-    loadFailed: '无法读取诊断。',
-    none: '尚未诊断。',
-    running: '模型正在诊断这次失败，完成后结果会显示在这里。',
-    starting: '正在发起诊断……',
-    failedStatus: '诊断没有完成。',
-    skipped: '这次失败没有诊断。',
-    superseded: '这份诊断属于更早的一次失败，只保留查看。',
-    reasons: {
-      read_only_violation: '模型试图修改文件，结果已作废。',
-      isolation_error: '无法准备仓库的只读副本。',
-      provider_error: '模型调用失败。',
-      invalid_output: '无法读取模型的回复。',
-      interrupted: '诊断在返回结果前中断了。',
-      limit_reached: '运行已达到用量上限。',
-      disabled: '本项目关闭了自动诊断。',
-      no_read_only_target: '已配置的模型都不能以只读方式运行。',
-    },
-    categories: {
-      transient: '可能是偶发',
-      deterministic: '每次都会复现',
-      undetermined: '原因不明',
-    },
-    caveat: '模型分析，可能有误',
-    analysisBy: (model: string) => `分析模型：${model}`,
-    diagnose: '让模型诊断',
-    rediagnose: '重新诊断',
-    viewFull: '查看完整诊断与追问',
-    retryWithNote: '带说明重试',
-    retryWithScope: (count: number) => `把 ${count} 个文件加入白名单后重试`,
-    retryWithTimeout: (seconds: number) => `延长门禁超时到 ${seconds} 秒后重试`,
-    confirm: {
-      title: '重试前确认',
-      task: '任务',
-      addPaths: '加入白名单的文件',
-      timeout: '新的门禁超时',
-      timeoutValue: (from: number, to: number) => `每次门禁最长从 ${from} 秒延长到 ${to} 秒`,
-      note: '交给执行模型的说明',
-      noteFromDiagnosis: '由诊断撰写，经你转交。',
-      noteFromYou: '由你撰写。',
-      noNote: '不附加说明。',
-      recorded: '这次处置会记入运行历史。任务通过前门禁会重新运行。',
-      submit: '确认并重试',
-      cancel: '取消',
-      working: '正在重试……',
-    },
-    dialog: {
-      title: (shortId: string) => `运行 ${shortId} 的失败诊断`,
-      factsTitle: '运行记录（确定性）',
-      analysisTitle: '模型分析',
-      chatTitle: '追问',
-      modelChoice: '诊断模型',
-      readOnly: '对话只读，不会修改仓库；处置需在抽屉里确认。',
-      avoidsFailedModel: '已避开失败执行模型',
-      sameAsFailedModel: '与失败执行模型相同',
-      rediagnose: '用所选模型重新诊断',
-      noReport: '还没有报告。',
-      question: '你的问题',
-      send: '发送',
-      sending: '正在发送……',
-      chatUnavailable: '当前诊断完成后才能追问。',
-      modelLabel: '模型',
-    },
-    facts: {
-      status: '运行状态',
-      mode: '模式',
-      startedAt: '开始时间',
-      finishedAt: '结束时间',
-      earlierRetries: '此前重试次数',
-      task: '任务',
-      exitCodes: '门禁退出码',
-      verifyCmd: '验证命令',
-      allowedPaths: '白名单',
-      anyPath: '不限制',
-      outOfScope: '白名单外的失败测试',
-      none: '无',
-      lastError: '最后错误',
-      calls: '模型调用',
-      gateOutput: '最后一次门禁输出',
-    },
-    errors: {
-      RUN_NOT_FAILED: '运行已不在失败状态，请刷新查看最新情况。',
-      DIAGNOSIS_IN_PROGRESS: '这次运行已有诊断在进行中。',
-      DIAGNOSIS_STALE: '这份诊断属于更早的一次失败，已重新读取诊断。请按最新的诊断选择，或不带诊断直接重试。',
-      RUN_LIMIT_REACHED: '运行已达到用量上限，没有调用模型。',
-      NO_READ_ONLY_TARGET: '没有就绪的模型能以只读方式诊断。',
-      PROVIDER_ERROR: '模型调用失败，请重试或换一个模型。',
-      UNKNOWN_DIAGNOSIS: '这份诊断尚未完成或已不存在，请重新读取诊断。',
-      RUN_BUSY: '运行正忙，或本仓库有另一条运行正在进行。请等它结束后再重试。',
-    },
-    requestRejected: (detail: string) => `服务端拒绝了这个请求：${detail}`,
-  },
-  signOff: {
-    title: '检查并验收',
-    baseBranch: '基准分支',
-    baseSha: '启动时基准提交',
-    startSha: '本次起始提交',
-    resultSha: '本次结果提交',
-    currentBaseSha: '当前基准提交',
-    mergedSha: '合并提交',
-    parentRun: '上一次运行',
-    currentRun: '当前运行',
-    approve: '验收并合并',
-    merging: '正在合并……',
-    merged: '改动已合并。',
-    reintegrated: '改动已与更新后的基准整合，并已合并。',
-    gateFailed: '没有合并，基准分支没有更新。',
-    conflict: '改动与当前基准存在冲突。',
-    changedFiles: '改动文件',
-    verification: '验证结果',
-    verificationPassed: '通过',
-    baselineMissing: '未记录基准提交',
-    actionFailed: '操作未能完成，可展开查看错误原文。',
-    revertGuidance: '请先核对合并后的提交，撤销时保留后续改动。',
-    verificationFailed: '失败',
-    noGates: '无门禁记录',
-    verificationNotReturned: '未返回',
-    verificationNotReturnedHint: '响应里没有检查结果。',
-    outcome: {
-      title: '本次完成与未完成',
-      completed: '已完成',
-      incomplete: '未完成（待确认）',
-      itemCount: (n) => n + ' 项',
-      expand: (n) => '展开全部（共 ' + n + ' 项）',
-      collapse: '收起',
-      originals: '查看原始记录',
-      noCompleted: '暂未记录已完成事项。',
-      noIncomplete: '暂未记录未完成事项。',
-      evidencePending: '正在读取验收检查记录。',
-      translating: (count: number) => `正在翻译 ${count} 条英文记录。`,
-      translationUnavailable: '暂时无法翻译，部分条目显示英文原文。',
-      evidenceUnavailable: '目前无法读取验收检查记录。',
-      untitled: '未命名任务',
-      files: '相关文件',
-      commands: '验证命令',
-      automatedCheck: '自动检查',
-      fileCount: (count) => '改动 ' + count + ' 个文件',
-      direct: (done, pending) => '已完成 ' + done + ' 项，另有 ' + pending + ' 项待完成或核对。',
-      friendly: (pending) => pending ? '可以先看还需要完成或核对的事项。' : '可以查看下方记录，了解本次交付。',
-      strict: '验收条件以有记录的通过结果为准。',
-      running: '本次运行正在进行。',
-      ready: '本次运行等待最终验收。',
-      paused: '本次运行已暂停。',
-      waiting: '本次运行等待人工处理。',
-      stopped: '本次运行遇到问题后停止。',
-      superseded: '后续运行已接替本次运行。',
-      merged: '本次运行已结束。',
-      taskFailed: '任务执行失败',
-      taskPending: '尚未完成',
-      taskRunning: '仍在执行',
-      taskWaiting: '等待人工处理',
-      taskSkipped: '本次跳过',
-      checkFailed: '检查未通过',
-      filesOnly: '改了相关文件，还没跑自动检查命令确认。',
-      boundNotRun: '选好的检查命令还没运行。',
-      unlinked: '还需要检查命令或人工核对。',
-    },
-    dirtyWorktree: {
-      title: '本地工作区有尚未保存的改动',
-      explain: '现在直接合并可能会覆盖你本地还没提交的文件。先安全收好这些改动，再继续合并即可。',
-      modifiedTag: '已修改',
-      untrackedTag: '新文件',
-      batonConfigTag: 'VibeBaton 配置',
-      moreFiles: (count) => `以及另外 ${count} 个文件`,
-      showAll: '展开全部文件',
-      stashAndMerge: '暂存本地改动并继续合并',
-      stashHint: '你的本地改动会被安全暂存（不会丢失），合并完成后可一键恢复。',
-      manualCommandLabel: '或自己在终端运行：',
-      copyCommand: '复制命令',
-      copied: '已复制',
-      stashedNotice: (count) => `合并前已帮你安全暂存了 ${count} 个本地文件（未丢失）。`,
-      restoreStash: '恢复刚才暂存的改动',
-      restoringStash: '正在恢复……',
-      stashRestored: '刚才暂存的本地改动已恢复到工作区。',
-      stashConflict: '恢复时部分文件与刚合并的代码发生冲突，暂存记录仍保留在 Git 中，请查看以下文件：',
-      stashNotFound: '该暂存记录已被恢复或清理。',
-    },
-  },
-  revision: {
-    title: '提出修改',
-    note: '描述需要修改的内容',
-    placeholder: '需要修改什么？',
-    submit: '开始修改',
-    submitting: '正在开始修改……',
-    required: '请描述需要修改的内容。',
-    created: '修改任务已启动。',
-    context: '之前的失败上下文',
-    parent: '上一次运行',
-    child: '修改后的运行',
-    inheritedWorkflow: '修订沿用上一次运行的工作流和团队，服务端会再次检查其就绪状态。',
-  },
-  rollback: {
-    title: '回退改动',
-    mode: '选择恢复范围',
-    revertRevision: '撤销最近一次修改',
-    abandonAll: '放弃全部修改',
-    undo: '撤销已合并改动',
-    serverChecksHead: '撤销合并前，服务端会检查当前分支头。',
-    confirm: '确认回退',
-    cancel: '取消',
-    working: '正在回退……',
-    restored: '已恢复到提交',
-    paused: '回退后运行已暂停，可以继续运行或重新规划蓝图。',
-    moved: '基准分支已有新提交，请查看建议的撤销方式。',
-  },
-  drift: {
-    title: '基准分支发生变化',
-    description: '合并前将改动与当前基准整合，并重新运行检查。',
-    conflict: '请先解决列出的冲突，再重试。',
-    gateFailed: '请检查失败的检查项后重试。',
-    baseMoved: '验收期间基准分支发生变化，请重试以检查最新提交。',
-    branchMoved: '验收期间运行发生变化，请刷新后重试。',
-    dirty: '验收前请提交或暂存工作区改动。',
-  },
-  session: {
-    loading: '正在加载会话……',
-    loadFailed: '无法加载会话。',
-    saveFailed: '无法保存会话，请重试后再继续。',
-    retrySave: '重试保存',
-    unsavedDraft: '此标签页保留了该项目尚未保存的蓝图编辑。',
-    restoreDraft: '恢复蓝图草稿',
-    reset: '开始新会话',
-    resetConfirm: '丢弃已保存草稿并开始新会话？已有运行不会因此停止。',
-    cancel: '取消',
-    confirmReset: '丢弃并重置',
-    draftTitle: '蓝图草稿',
-    resetFailed: '重置会话失败，请重试。',
-  },
-  errors: {
-    RUN_SUPERSEDED: '此运行已被新的运行替代。',
-    RUN_STALE: '运行状态已变化，请刷新后重试。',
-    RUN_BUSY: '运行正忙，请等待当前操作完成。',
-    STOP_PENDING: '停止请求仍在处理中，请等待任务停止后重试。',
-    INTEGRATION_CONFLICT: '结果与当前基准存在冲突。',
-    GATE_FAILED: '整合后的检查失败。',
-    GATE_EXECUTION_FAILED: '整合后的检查无法运行。',
-    INVALID_GATES: '无法读取已配置的检查。',
-    BASE_MOVED: '验收期间基准发生变化，请重新验收。',
-    BASE_CHECKED_OUT: '基准分支已在其他工作树中检出。',
-    DIRTY_WORKTREE: '请先提交或暂存工作区改动。',
-    MERGE_NOT_HEAD: '基准分支已有后续提交，请查看撤销建议。',
-    LAUNCH_KEY_CONFLICT: '此启动请求属于另一次运行。',
-    LAUNCH_FAILED: '无法启动施工。',
-    REVISION_FAILED: '无法启动修改任务。',
-    INTEGRATION_FAILED: '无法整合运行结果。',
-    GIT_ERROR: '版本控制操作失败。',
-    LAUNCH_PREFLIGHT: '所选工作流已不再就绪。',
-    READINESS_UNAVAILABLE: '无法检查供应方是否就绪。',
-    SESSION_IO_ERROR: '无法读取或保存会话。',
-    BRAINSTORM_SESSION_CHANGED: '本轮进行期间会话发生变化，请重新加载后再试。',
-    unknown: '操作失败，请查看详情后重试。',
-  },
-  readiness: {
-    ready: '已就绪',
-    partial: '部分可用',
-    blocked: '有阻塞',
-    checking: '正在检查……',
-    checkingHint: '正在检查项目文件夹和编程工具……',
-    refresh: '重新检查',
-    panelTitle: '工作区与工具',
-    hide: '收起',
-    done: '完成',
-    noGit: '这个文件夹还没开启版本记录',
-    noCommits: '项目还没有第一个保存点',
-    noTeam: '还没有就绪的编程工具',
-    toolsUnavailable: '未就绪：{tools}',
-    checkFailed: '无法检查文件夹和工具',
-    launchBlocked: '暂时不能开始施工：{reason}',
-    openSetup: '打开工作区与工具',
-  },
-};
+const GUIDED_M3_ZH: GuidedM3Messages = guidedM3Messages('zh');
 
 type CredentialKey = 'GEMINI_API_KEY' | 'DEEPSEEK_API_KEY' | 'OPENAI_API_KEY' | 'OPENCODE_API_KEY' | 'ANTHROPIC_API_KEY'
   | 'CLAUDE_CODE_OAUTH_TOKEN' | 'VIBEBATON_ASSISTANT_API_KEY';
+
+/** The refusals of `PUT /api/runs/{id}/node-models` that the node model editor explains. */
+export type NodeModelErrorCode = 'NODE_NOT_EDITABLE' | 'RUN_STALE' | 'RUN_SUPERSEDED' | 'PROVIDER_NOT_READY'
+  | 'unknown_provider' | 'http_provider_cannot_edit' | 'invalid_model' | 'invalid_request';
 
 export const ATTENTION_TITLE_KEYS = {
   waiting_human: 'waitingHuman',
@@ -1047,4417 +1015,2752 @@ export const ATTENTION_TITLE_KEYS = {
 
 type AttentionTitleKey = (typeof ATTENTION_TITLE_KEYS)[AttentionCategory];
 
-const APPROVAL_POLICY_EN = {
-  projectTitle: 'Default approval policy',
-  runTitle: 'Run approval policy',
-  currentPreset: 'Selected preset',
-  presets: {
-    step_by_step: 'Step by step',
-    smart_guard: 'Smart guard',
-    final_gate_only: 'Final gate only',
-    custom: 'Custom',
-  } satisfies Record<ApprovalPreset, string>,
-  recommended: 'Recommended',
-  required: 'Always on',
-  gates: 'Approval gates',
-  enabledGates: 'Enabled human approval gates',
-  gateCount: (enabled: number, total: number) => `Enabled ${enabled} of ${total}`,
-  kindLabels: {
-    task_scope_amendment: 'Task scope amendment',
-    milestone_amendment: 'Milestone amendment',
-    milestone_signoff: 'Milestone sign-off',
-    final_merge: 'Final approval before merging into main',
-    merge_conflict: 'Merge conflict',
-    general: 'General decision',
-  } satisfies Record<ApprovalGate | DecisionKind, string>,
-  hardFloor: 'The physical whitelist and symlink guard enforce file boundaries. The [limits] fuse pauses the run at its configured caps. Unresolved Git merge conflicts require a human decision. Final merge requires human approval.',
-  changeForLaunch: 'Change policy for this launch',
-  changeForRun: 'Change policy for this run',
-  useProjectDefault: 'Use project default',
-  useInheritedPolicy: 'Use inherited policy',
-  save: 'Save approval policy',
-  saved: 'Approval policy saved',
-  saveFailed: 'Could not save the approval policy',
-  unavailable: 'Approval policy unavailable',
-  version: (version: number) => `Policy version ${version}`,
-  decisionChanged: 'The decision or approval policy changed. Review the latest state and try again.',
-  autoApproveSameKind: 'Auto-approve the same kind for the rest of this run',
-  applyPolicyAndContinue: (count: number) => `Apply new policy to ${count} ${count === 1 ? 'item' : 'items'} and continue`,
-  effects: {
-    task_scope_amendment: 'Send eligible scope gaps to milestone close-out for repair.',
-    milestone_amendment: 'Retry repairs within the approved scope up to the review retry limit.',
-    milestone_signoff: 'Record the milestone sign-off so the next milestone can start.',
-    merge_conflict: 'Resolve the Git merge conflict before continuing.',
-    general: 'Review the blocker and decide whether the run can continue.',
-  } satisfies Record<DecisionKind, string>,
-  humanApproval: 'Human approval',
-  policyAutoHandled: 'Policy auto-handled',
-  openDeferrals: (count: number) => `Open scope deferrals (${count})`,
-  eventLabels: {
-    scope_deferred: 'Scope deferred',
-    scope_deferred_resolved: 'Scope deferral resolved',
-    auto_approved: 'Auto-approved by policy',
-    approval_policy_updated: 'Approval policy updated',
-    waiting_human_decision: 'Waiting for human decision',
-    milestone_signoff_recorded: 'Milestone sign-off recorded',
-    scope_deferred_fix_started: 'Deferred scope repair started',
-    scope_deferred_fix_finished: 'Deferred scope repair finished',
-  },
-};
-
-const APPROVAL_POLICY_ZH: StringShape<typeof APPROVAL_POLICY_EN> = {
-  projectTitle: '默认审批策略',
-  runTitle: '本次运行审批策略',
-  currentPreset: '当前档位',
-  presets: {
-    step_by_step: '步步确认',
-    smart_guard: '智能托管',
-    final_gate_only: '仅终验把关',
-    custom: '自定义',
-  },
-  recommended: '推荐',
-  required: '始终开启',
-  gates: '审批关卡',
-  enabledGates: '已开启的人工审批点',
-  gateCount: (enabled, total) => `已开启 ${enabled}/${total} 项`,
-  kindLabels: {
-    task_scope_amendment: '任务范围修订',
-    milestone_amendment: '里程碑范围修订',
-    milestone_signoff: '里程碑签字',
-    final_merge: '合入主分支前最终验收',
-    merge_conflict: '合并冲突',
-    general: '一般裁决',
-  },
-  hardFloor: '物理路径白名单和符号链接拦截始终生效。触及 [limits] 硬限额时运行暂停。未解决的 Git 合并冲突需要人工裁决。最终合入需要人工批准。',
-  changeForLaunch: '调整本次发车的审批策略',
-  changeForRun: '调整本次运行的审批策略',
-  useProjectDefault: '使用项目默认策略',
-  useInheritedPolicy: '使用继承的策略',
-  save: '保存审批策略',
-  saved: '审批策略已保存',
-  saveFailed: '无法保存审批策略',
-  unavailable: '暂无审批策略',
-  version: (version) => `策略版本 ${version}`,
-  decisionChanged: '等待项或审批策略已变更。请核对最新状态后重试。',
-  autoApproveSameKind: '本次运行后续同类卡点自动放行',
-  applyPolicyAndContinue: (count) => `按新策略放行 ${count} 项并继续`,
-  effects: {
-    task_scope_amendment: '将符合条件的范围缺口转交里程碑收口补齐。',
-    milestone_amendment: '在已批准范围内继续修复，直至通过审校或达到重试上限。',
-    milestone_signoff: '登记里程碑签字，允许进入下一里程碑。',
-    merge_conflict: '先解决 Git 合并冲突，再继续运行。',
-    general: '查看阻塞原因并决定是否继续运行。',
-  },
-  humanApproval: '人工批准',
-  policyAutoHandled: '策略自动处理',
-  openDeferrals: (count) => `未销账的范围挂账（${count} 项）`,
-  eventLabels: {
-    scope_deferred: '范围缺口已挂账',
-    scope_deferred_resolved: '范围挂账已销账',
-    auto_approved: '已按策略自动放行',
-    approval_policy_updated: '审批策略已更新',
-    waiting_human_decision: '等待人工裁决',
-    milestone_signoff_recorded: '已登记里程碑签字',
-    scope_deferred_fix_started: '开始补齐范围缺口',
-    scope_deferred_fix_finished: '范围缺口补齐流程已结束',
-  },
-};
-
-const SETTINGS_EN = {
-  title: 'Settings',
-  preferences: 'Preferences',
-  notifications: 'Notifications',
-  providers: 'Tools & services',
-  project: 'Project',
-  data: 'This device',
-  device: 'This device only',
-  projectDefault: 'Project default',
-  theme: 'Theme',
-  dark: 'Dark',
-  light: 'Light',
-  language: 'Language',
-  motion: 'Motion',
-  expression: {
-    title: 'Expression style',
-    reset: 'Restore defaults',
-    tone: { title: 'Base style and tone', help: 'Choose how the sign-off summary addresses you.', options: {
-      direct: 'Direct (default)', friendly: 'Warm and guiding', strict: 'Strict review',
-    } },
-    clarity: { title: 'Plain language level', help: 'Choose how much technical detail to show.', options: {
-      plain: 'Simple (plain language)', balanced: 'Balanced (with key files)', technical: 'Technical (IDs and commands)',
-    } },
-    structure: { title: 'Headings and lists', help: 'Choose how the completed and pending items are laid out.', options: {
-      bullets: 'Concise list (default)', compact: 'Compact paragraph', detailed: 'Detailed sections',
-    } },
-  },
-  system: 'Follow system',
-  reduced: 'Reduce motion',
-  lens: 'Term Lens',
-  resetWords: 'Reset the words I know',
-  knownWordsHelp: 'This browser keeps the words you know in',
-  browserStorage: 'local storage',
-  permission: 'Browser notifications',
-  granted: 'Allowed',
-  denied: 'Blocked',
-  default: 'Permission needed',
-  unsupported: 'Unavailable',
-  test: 'Test configured channels',
-  testing: 'Testing...',
-  projectChannels: 'Project channels (baton.toml)',
-  deniedHelp: 'Allow notifications for this site in your browser settings.',
-  noChannels: 'No notification channel is configured in baton.toml',
-  sent: 'Sent',
-  failed: 'Failed',
-  skipped: 'Skipped',
-  env: 'Environment variables',
-  envHelp: 'Studio reads API keys from environment variables on this machine. It never stores or displays their values.',
-  set: 'Set',
-  unset: 'Not set',
-  doctor: 'Health check',
-  doctorOk: 'Check passed',
-  doctorFailed: 'Check failed',
-  cases: 'Imported cases',
-  emptyCases: 'No imported cases',
-  remove: 'Remove',
-  version: 'Version',
-  connection: 'Connection',
-  workspace: 'Workspace',
-  localOnly: 'Connect to a local workspace to use these controls.',
-  saveCurrent: 'Save current lineup',
-  saveDefaults: 'Save project roles as a lineup',
-  noProfiles: 'No saved lineups',
-  unknown: 'Unknown',
-  working: 'Working...',
-  on: 'On',
-  off: 'Off',
-  layout: {
-    appearance: 'Appearance', sound: 'Sound', reading: 'Reading aids',
-    deviceNote: 'Saved in this browser. They only affect this device.',
-    themeHelp: 'Light or dark interface.',
-    languageHelp: 'The language of Studio and of the summaries it writes.',
-    motionHelp: 'Follow the system setting or turn most animations off.',
-    soundHelp: 'A short sound when a run needs you or finishes.',
-    typewriterHelp: 'Show replies as if they were being typed instead of all at once.',
-    lensHelp: 'Mark technical terms and explain them when you point at them.',
-    knownWords: 'Words you know',
-    notificationsHelp: 'Studio alerts you in this browser when a run needs you or finishes.',
-    browserNotifications: 'Show browser notifications on this device',
-    browserNotificationsAsk: 'Turning this on asks the browser for permission.',
-    browserNotificationsOff: 'Studio does not show browser notifications. The browser permission is unchanged.',
-    browserPermission: 'Browser permission',
-    channelsHelp: 'Sends a test message through each channel set up in baton.toml.',
-    runTest: 'Send test',
-    check: 'Check',
-    scanGroup: 'Scanning',
-    budgetHelp: 'Whether automatic model and effort choices lean toward cost or quality.',
-    doctorHelp: 'Runs a quick check of each configured tool (its version or sign-in status) to confirm it starts.',
-    testResult: 'Test result',
-    runPolicy: 'Run policy', rolesAndModels: 'Roles and models', diagnosis: 'Failure diagnosis',
-    projectNote: 'Saved to .baton/baton.toml in this repository and used by later runs.',
-    role: 'Role',
-    limitsSummaryNone: 'No limits',
-    limitsEdit: 'Edit limits',
-    deviceData: 'This device',
-    lineups: 'Saved lineups', pricing: 'Model pricing',
-    pricingHelp: 'Prices per million tokens that Studio uses to estimate costs.',
-    pricingOpen: 'View and edit',
-    resetHelp: 'Discards the saved blueprint draft for this project. Runs that already started keep going.',
-    about: 'About',
-    loading: 'Loading...',
-  },
-  appliesImmediately: 'Choices and switches save as soon as you change them. A form shows its Save button once it has unsaved changes.',
-  channelNames: { webhook: 'Webhook', desktop_toast: 'Desktop notification', terminal_bell: 'Terminal bell' },
-  reasonText: {
-    not_configured: 'Not configured', not_windows: 'Only available on Windows', not_a_tty: 'No terminal attached',
-    invalid_url: 'Invalid address', delivery_failed: 'Delivery failed', unresolved: 'Address could not be resolved',
-    toast_failed: 'The notification could not be shown', bell_failed: 'The bell could not ring', failed: 'Failed',
-    skipped: 'Skipped', unknown: 'Unknown reason',
-  },
-  effortNames: { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra' },
-  cliScanCache: {
-    label: 'Reuse the CLI scan for (minutes)',
-    help: 'Opening this page or the assistant reuses a recent scan instead of checking every AI coding tool again. Rescan always checks again. 0 checks every time.',
-    save: 'Save',
-    saved: 'CLI scan setting saved',
-    invalid: 'Enter a whole number from 0 to 1440.',
-    loadFailed: 'The CLI scan setting could not be read.',
-  },
-  diagnosis: {
-    title: 'Failure diagnosis',
-    autoDiagnose: 'Diagnose failures automatically (read-only)',
-    autoDiagnoseHelp: 'After a run fails, a different model reads the failure in a read-only copy of the repository and suggests what to do. Each diagnosis is a model call that counts toward the run limits.',
-    autoApply: 'Apply the suggested action after a diagnosis',
-    autoApplyHelp: 'When this is off, every suggested action waits for you to confirm it.',
-    loadFailed: 'The diagnosis settings could not be read.',
-    saved: 'Diagnosis settings saved',
-    confirm: {
-      title: 'Apply suggested actions without asking?',
-      consequence: 'While a run is unattended overnight, the engine may follow the suggested action on its own: add files to the allowed paths of a task or extend the gate timeout, then retry. Retries call models and cost money.',
-      oncePerFailure: 'At most one action is applied for each failure.',
-      replanNeedsYou: 'Stopping and replanning always needs your confirmation.',
-      mergeNeedsYou: 'You still review and accept the final merge.',
-      enable: 'Enable anyway',
-      cancel: 'Cancel',
+function approvalPolicyMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    projectTitle: text('Default approval policy', '默认审批策略'),
+    runTitle: text('Run approval policy', '本次运行审批策略'),
+    currentPreset: text('Selected preset', '当前档位'),
+    presets: {
+      step_by_step: text('Step by step', '步步确认'),
+      smart_guard: text('Smart guard', '智能托管'),
+      final_gate_only: text('Final gate only', '仅最终验收把关'),
+      custom: text('Custom', '自定义'),
+    } satisfies Record<ApprovalPreset, string>,
+    recommended: text('Recommended', '推荐'),
+    required: text('Always on', '始终开启'),
+    gates: text('Approval gates', '审批关卡'),
+    enabledGates: text('Enabled human approval gates', '已开启的人工审批点'),
+    gateCount: (enabled: number, total: number) => text(`Enabled ${enabled} of ${total}`, `已开启 ${enabled}/${total} 项`),
+    kindLabels: {
+      task_scope_amendment: text('Task scope amendment', '任务范围修订'),
+      milestone_amendment: text('Milestone amendment', '里程碑范围修订'),
+      milestone_signoff: text('Milestone sign-off', '里程碑验收'),
+      final_merge: text('Final approval before merging into main', '合并到主分支前最终验收'),
+      merge_conflict: text('Merge conflict', '合并冲突'),
+      general: text('General decision', '一般裁决'),
+    } satisfies Record<ApprovalGate | Exclude<DecisionKind, 'plan_signoff'>, string>,
+    hardFloor: text(
+      "Always on, whatever the preset: changes stay inside each task's allowed paths (physical whitelist) and the symlink guard blocks links that escape them; the run pauses at a run limit ([limits]); Git merge conflicts and the final merge always need your decision.",
+      '所有档位均强制生效：严守路径白名单与符号链接隔离，触及上限自动暂停，合并冲突与最终合并均需人工确认。',
+    ),
+    changeForLaunch: text('Change approval policy', '调整审批策略'),
+    changeForRun: text('Change policy for this run', '调整本次运行的审批策略'),
+    useProjectDefault: text('Use project default', '使用项目默认策略'),
+    useInheritedPolicy: text('Use inherited policy', '沿用继承策略'),
+    save: text('Save approval policy', '保存审批策略'),
+    saved: text('Approval policy saved', '审批策略已保存'),
+    saveFailed: text('Could not save the approval policy', '无法保存审批策略'),
+    unavailable: text('Approval policy unavailable', '暂无审批策略'),
+    version: (version: number) => text(`Policy version ${version}`, `策略版本 ${version}`),
+    decisionChanged: text(
+      'The decision or approval policy changed. Review the latest state and try again.',
+      '等待项或审批策略已变更。请核对最新状态后重试。',
+    ),
+    autoApproveSameKind: text(
+      'Auto-approve this kind for the rest of this run, including ones already waiting (project default unchanged)',
+      '本次运行自动放行同类审批（含当前待处理项，不影响项目默认）',
+    ),
+    applyPolicyAndContinue: (count: number) => text(
+      `Apply new policy to ${count} ${count === 1 ? 'item' : 'items'} and continue`,
+      `按新策略放行 ${count} 项并继续`,
+    ),
+    effects: {
+      task_scope_amendment: text('Send eligible scope gaps to milestone close-out for repair.', '将范围缺口延后至里程碑收口时统一补齐。'),
+      milestone_amendment: text('Retry repairs within the approved scope up to the review retry limit.', '在已批准范围内继续修复，直至通过评审或达到重试上限。'),
+      milestone_signoff: text('Record the milestone sign-off so the next milestone can start.', '登记里程碑验收，允许进入下一里程碑。'),
+      merge_conflict: text('Resolve the Git merge conflict before continuing.', '先解决 Git 合并冲突，再继续运行。'),
+      general: text('Review the blocker and decide whether the run can continue.', '查看阻塞原因并决定是否继续运行。'),
+    } satisfies Record<Exclude<DecisionKind, 'plan_signoff'>, string>,
+    humanApproval: text('Human approval', '人工批准'),
+    policyAutoHandled: text('Policy auto-handled', '策略自动处理'),
+    openDeferrals: (count: number) => text(`Open scope deferrals (${count})`, `待补齐的范围缺口（${count} 项）`),
+    eventLabels: {
+      scope_deferred: text('Scope deferred', '范围缺口已延后'),
+      scope_deferred_resolved: text('Scope deferral resolved', '延后的范围缺口已补齐'),
+      auto_approved: text('Auto-approved by policy', '已按策略自动放行'),
+      approval_policy_updated: text('Approval policy updated', '审批策略已更新'),
+      waiting_human_decision: text('Waiting for human decision', '等待人工裁决'),
+      milestone_signoff_recorded: text('Milestone sign-off recorded', '已登记里程碑验收'),
+      scope_deferred_fix_started: text('Deferred scope repair started', '开始补齐范围缺口'),
+      scope_deferred_fix_finished: text('Deferred scope repair finished', '范围缺口补齐流程已结束'),
     },
-  },
-};
-const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
-  title: '设置',
-  preferences: '偏好设置',
-  notifications: '通知',
-  providers: '工具与服务',
-  project: '项目配置',
-  data: '本机数据',
-  device: '仅此设备',
-  projectDefault: '项目默认',
-  theme: '主题',
-  dark: '深色',
-  light: '浅色',
-  language: '语言',
-  motion: '动效',
-  expression: {
-    title: '表达风格',
-    reset: '恢复默认',
-    tone: { title: '基础风格和语气', help: '选择验收摘要汇报进度的口吻。', options: {
-      direct: '干脆直接（默认）', friendly: '温和引导', strict: '严谨审校',
-    } },
-    clarity: { title: '通俗程度', help: '选择验收摘要显示多少技术细节。', options: {
-      plain: '简单（通俗易懂）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
-    } },
-    structure: { title: '标题和列表', help: '选择完成事项和待核对事项的排版。', options: {
-      bullets: '精简清单（默认）', compact: '紧凑段落', detailed: '展开分节详情',
-    } },
-  },
-  system: '跟随系统',
-  reduced: '减少动效',
-  lens: '术语透镜',
-  resetWords: '重置我认识的词',
-  knownWordsHelp: '你认识的词保存在浏览器的',
-  browserStorage: '本地存储',
-  permission: '浏览器通知',
-  granted: '已允许',
-  denied: '已阻止',
-  default: '尚未授权',
-  unsupported: '不可用',
-  test: '测试已配置的通道',
-  testing: '正在测试…',
-  projectChannels: '项目通知通道（baton.toml）',
-  deniedHelp: '请在浏览器的网站设置中允许本站发送通知。',
-  noChannels: '未在 baton.toml 中配置通知通道',
-  sent: '已发送',
-  failed: '失败',
-  skipped: '已跳过',
-  env: '环境变量',
-  envHelp: 'Studio 从本机的环境变量读取 API 密钥，不会保存或显示密钥值。',
-  set: '已设置',
-  unset: '未设置',
-  doctor: '连通性自检',
-  doctorOk: '检查通过',
-  doctorFailed: '检查失败',
-  cases: '已导入的案例',
-  emptyCases: '暂无已导入的案例',
-  remove: '移除',
-  version: '版本',
-  connection: '连接',
-  workspace: '工作区',
-  localOnly: '连接到本地工作区后即可使用这些控件。',
-  saveCurrent: '保存当前阵容',
-  saveDefaults: '将项目角色保存为阵容',
-  noProfiles: '暂无已保存的阵容',
-  unknown: '未知',
-  working: '处理中…',
-  on: '已开启',
-  off: '已关闭',
-  layout: {
-    appearance: '外观', sound: '声音', reading: '阅读辅助',
-    deviceNote: '保存在本机浏览器里，只影响这台设备。',
-    themeHelp: '浅色或深色界面。',
-    languageHelp: '界面和验收摘要使用的语言。',
-    motionHelp: '跟随系统设置，或关闭大部分动画。',
-    soundHelp: '运行需要你处理或结束时，播放一声提示音。',
-    typewriterHelp: '回复逐字显示，而不是一次整段出现。',
-    lensHelp: '标出专业术语，指向时显示解释。',
-    knownWords: '已认识的词',
-    notificationsHelp: '运行需要你处理或结束时，在这个浏览器里提醒你。',
-    browserNotifications: '在此设备接收浏览器通知',
-    browserNotificationsAsk: '打开后浏览器会询问是否允许通知。',
-    browserNotificationsOff: 'Studio 不会弹出浏览器通知，浏览器权限保持不变。',
-    browserPermission: '浏览器权限',
-    channelsHelp: '通过 baton.toml 里配置的每个通道发送一条测试消息。',
-    runTest: '发送测试',
-    check: '自检',
-    scanGroup: '扫描',
-    budgetHelp: '自动选择模型和思考强度时，偏向省钱还是偏向质量。',
-    doctorHelp: '对每个已配置的工具做一次快速检查（版本或登录状态），确认它能正常启动。',
-    testResult: '测试结果',
-    runPolicy: '运行策略', rolesAndModels: '角色与模型', diagnosis: '失败诊断',
-    projectNote: '保存到本仓库的 .baton/baton.toml，后续运行都会使用。',
-    role: '角色',
-    limitsSummaryNone: '未设上限',
-    limitsEdit: '修改上限',
-    deviceData: '本机',
-    lineups: '已保存的阵容', pricing: '模型单价',
-    pricingHelp: 'Studio 估算费用时使用的每百万 Token 单价。',
-    pricingOpen: '查看与编辑',
-    resetHelp: '丢弃本项目已保存的蓝图草稿，已经开始的运行不受影响。',
-    about: '关于',
-    loading: '加载中…',
-  },
-  appliesImmediately: '单选和开关一改就会保存；需要填写的表单有改动后才会出现「保存」按钮。',
-  channelNames: { webhook: 'Webhook 回调', desktop_toast: '桌面通知', terminal_bell: '终端提示音' },
-  reasonText: {
-    not_configured: '未配置', not_windows: '仅支持 Windows', not_a_tty: '没有连接终端',
-    invalid_url: '地址无效', delivery_failed: '发送失败', unresolved: '无法解析地址',
-    toast_failed: '通知无法显示', bell_failed: '提示音无法播放', failed: '失败',
-    skipped: '已跳过', unknown: '原因未知',
-  },
-  effortNames: { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极致' },
-  cliScanCache: {
-    label: '扫描结果保留时长（分钟）',
-    help: '在这段时间内，打开本页或助手会直接沿用上次的扫描结果，不再逐个检查编程工具。点「重新扫描」总会重新检查。填 0 表示每次都重新扫描。',
-    save: '保存',
-    saved: '扫描设置已保存',
-    invalid: '请输入 0 到 1440 之间的整数。',
-    loadFailed: '无法读取扫描设置。',
-  },
-  diagnosis: {
-    title: '失败诊断',
-    autoDiagnose: '失败后自动诊断（只读）',
-    autoDiagnoseHelp: '运行失败后，由另一个模型在仓库的只读副本里分析失败并给出建议。每次诊断都是一次模型调用，计入运行上限。',
-    autoApply: '诊断后直接执行建议的处置',
-    autoApplyHelp: '关闭时，每个建议的处置都要你确认后才执行。',
-    loadFailed: '无法读取失败诊断设置。',
-    saved: '失败诊断设置已保存',
-    confirm: {
-      title: '要直接执行建议的处置吗？',
-      consequence: '隔夜无人值守时，模型的建议可能被自动执行：扩大任务白名单、延长门禁超时并重试，这会产生模型花费。',
-      oncePerFailure: '每次失败至多自动执行一次。',
-      replanNeedsYou: '停止并重新规划始终需要你确认。',
-      mergeNeedsYou: '最终合并仍需你验收。',
-      enable: '仍要开启',
-      cancel: '取消',
-    },
-  },
-};
-
-const PALETTE_EN = {
-  open: 'Command palette',
-  placeholder: 'Type to find a place or a switch',
-  results: 'Results',
-  empty: 'Nothing matches.',
-  groups: {
-    inbox: 'Waiting for you',
-    navigation: 'Go to',
-    switches: 'Switches',
-    runs: 'Recent runs',
-    terms: 'Glossary terms',
-  },
-  commands: {
-    'nav.blueprint': 'Blueprint',
-    'nav.build': 'Build',
-    'nav.signoff': 'Sign-Off',
-    'nav.lab': 'Workflow Lab',
-    'nav.workbench': 'Back to workbench',
-    'settings.preferences': `${SETTINGS_EN.title}: ${SETTINGS_EN.preferences}`,
-    'settings.notifications': `${SETTINGS_EN.title}: ${SETTINGS_EN.notifications}`,
-    'settings.providers': `${SETTINGS_EN.title}: ${SETTINGS_EN.providers}`,
-    'settings.assistant': `${SETTINGS_EN.title}: Assistant`,
-    'settings.project': `${SETTINGS_EN.title}: ${SETTINGS_EN.project}`,
-    'settings.data': `${SETTINGS_EN.title}: ${SETTINGS_EN.data}`,
-    'dock.timeline': 'Dock: Timeline',
-    'dock.terminal': 'Dock: Terminal',
-    'dock.gates': 'Dock: Gates',
-    'dock.relay': 'Dock: Relay',
-    'nav.glossary': 'Glossary',
-    'nav.briefing': 'Since you left',
-    'switch.termLens': SETTINGS_EN.lens,
-    'switch.theme': SETTINGS_EN.theme,
-    'switch.language': SETTINGS_EN.language,
-    'switch.sound': 'Sounds',
-    'switch.motion': SETTINGS_EN.motion,
-    'switch.typewriter': 'Typewriter effect',
-  },
-};
-
-const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
-  open: '命令面板',
-  placeholder: '输入以查找页面或开关',
-  results: '结果',
-  empty: '没有匹配项。',
-  groups: {
-    inbox: '等你处理',
-    navigation: '前往',
-    switches: '开关',
-    runs: '最近运行',
-    terms: '术语',
-  },
-  commands: {
-    'nav.blueprint': '蓝图',
-    'nav.build': '施工',
-    'nav.signoff': '验收',
-    'nav.lab': '工作流实验室',
-    'nav.workbench': '返回工作台',
-    'settings.preferences': `${SETTINGS_ZH.title}：${SETTINGS_ZH.preferences}`,
-    'settings.notifications': `${SETTINGS_ZH.title}：${SETTINGS_ZH.notifications}`,
-    'settings.providers': `${SETTINGS_ZH.title}：${SETTINGS_ZH.providers}`,
-    'settings.assistant': `${SETTINGS_ZH.title}：助手`,
-    'settings.project': `${SETTINGS_ZH.title}：${SETTINGS_ZH.project}`,
-    'settings.data': `${SETTINGS_ZH.title}：${SETTINGS_ZH.data}`,
-    'dock.timeline': '底栏：时间线',
-    'dock.terminal': '底栏：终端',
-    'dock.gates': '底栏：门禁',
-    'dock.relay': '底栏：接力泳道',
-    'nav.glossary': '术语表',
-    'nav.briefing': '离开期间',
-    'switch.termLens': SETTINGS_ZH.lens,
-    'switch.theme': SETTINGS_ZH.theme,
-    'switch.language': SETTINGS_ZH.language,
-    'switch.sound': '声音',
-    'switch.motion': SETTINGS_ZH.motion,
-    'switch.typewriter': '打字机效果',
-  },
-};
-
-export interface Messages {
-  approvalPolicy: StringShape<typeof APPROVAL_POLICY_EN>;
-  settings: StringShape<typeof SETTINGS_EN>;
-  palette: StringShape<typeof PALETTE_EN>;
-  landing: { unavailable: string; pendingSelection: string } & Record<ReasonCode, string>;
-  docTitle: string;
-  header: {
-    localConnected: string;
-    standaloneDemo: string;
-    languageAria: string;
-    guideButton: string;
-    switchToLight: string;
-    switchToDark: string;
-    soundButtonAria: string;
-    soundTitle: string;
-    soundToggleLabel: string;
-    soundVolumeLabel: string;
-    soundPreview: string;
-    soundOn: string;
-    soundOff: string;
-    modeReplay: string;
-    /** Navigation between the workbench and the offline workflow lab. */
-    lab: string;
-    backToWorkbench: string;
-    projectDefaults: string;
-  };
-  tabs: {
-    ariaLabel: string;
-    canvas: string;
-    sidebar: string;
-    inspector: string;
-  };
-  splitPane: {
-    sidebarHandleLabel: string;
-    inspectorHandleLabel: string;
-    resizeHint: string;
-  };
-  sidebar: {
-    presetsTitle: string;
-    nodePaletteTitle: string;
-    importExportTitle: string;
-    importButton: string;
-    exportButton: string;
-    shareButton: string;
-    validationTitle: string;
-    notValidated: string;
-    valid: string;
-    validWithWarnings(count: number): string;
-    invalidWithErrors(count: number): string;
-    presetCounts(nodes: number, edges: number): string;
-    difficulty: Record<string, string>;
-    roleMustBeString(index: number): string;
-    liveRunTitle: string;
-    liveRunHint: string;
-    liveRunTasks(passed: number, total: number): string;
-    liveRunActiveBadge: string;
-  };
-  transfer: {
-    sectionTitle: string;
-    sectionSubtitle: string;
-    recipeBadge: string;
-    caseBadge: string;
-    importCard: { title: string; desc: string };
-    exportRecipeCard: { title: string; desc: string };
-    exportCaseCard: { title: string; desc: string };
-    importModal: {
-      title: string;
-      dropHint: string;
-      pasteLabel: string;
-      detectRecipe: string;
-      detectCase: string;
-      invalid: string;
-      nodes: string;
-      edges: string;
-      duration: string;
-      tasks: string;
-      validationOk: string;
-      validationFail: string;
-      redactionClean: string;
-      redactionWarn: string;
-      applyRecipe: string;
-      loadCase: string;
-      overwriteWarning: string;
-    };
-    exportRecipeModal: {
-      title: string;
-      assurance: string;
-      download: string;
-      copyJson: string;
-      copyLink: string;
-      copied: string;
-      previewToggle: string;
-      counts(nodes: number, edges: number): string;
-      manualCopyHint: string;
-    };
-    exportCaseModal: {
-      title: string;
-      titleLabel: string;
-      includeReviews: string;
-      anonymize: string;
-      checklistTitle: string;
-      secrets: string;
-      paths: string;
-      emails: string;
-      ips: string;
-      diffs: string;
-      stacks: string;
-      verifiedClean: string;
-      notClean: string;
-      download: string;
-      copyJson: string;
-      copied: string;
-      defaultTitle: string;
-      previewReplay: string;
-      loading: string;
-      error: string;
-    };
-    playback: {
-      tutorialTooltip: string;
-      startPrefix: string;
-      switcherLabel: string;
-      importAnother: string;
-      resetTutorial: string;
-      summaryPill(
-        elapsed: string,
-        passed: number,
-        total: number,
-        options?: { separator?: string; clean?: boolean },
-      ): string;
-    };
-  };
-  nodeTypes: Record<NodeType, string>;
-  nodeStates: Partial<Record<ExecutionState, string>>;
-  nodeCard: {
-    parallelWorkersTitle: string;
-    microReview: string;
-  };
-  liveClock: {
-    live: string;
-    liveBadgeLabel: string;
-  };
-  attention: Record<AttentionTitleKey, string> & {
-    humanAttentionRequired: string;
-    approve: string;
-    reject: string;
-    resume: string;
-    viewBattleReport: string;
-    enableDesktopAlerts: string;
-    notificationsEnabled: string;
-    notificationsBlocked: string;
-    dismiss: string;
-    rejectNotePlaceholder: string;
-    fallbackDetails: Record<AttentionCategory, string>;
-    docTitlePrefix: string;
-    badges: Record<AttentionCategory, string>;
-  };
-  playback: {
-    scenarioAria: string;
-    scenarios: Record<Scenario, string>;
-    scenarioModeBadge: string;
-    scenarioDescriptions: Record<Scenario, string>;
-    scenarioUnsupported: Record<Exclude<Scenario, 'happy_path'>, (presetName: string) => string>;
-    switchScenarioPreset(presetName: string, scriptLabel: string): string;
-    replayButton: string;
-    replayTitle: string;
-    exitReplay: string;
-    play: string;
-    pause: string;
-    stepBack: string;
-    stepForward: string;
-    reset: string;
-    speedAria(speed: number): string;
-    stepCount(step: number, total: number): string;
-    ready: string;
-    traceKinds: Record<TraceKind, string>;
-  };
-  inspector: {
-    asideAria: string;
-    tablistAria: string;
-    tabInspector: string;
-    tabTrace: string;
-    detailsId: string;
-    detailsName: string;
-    detailsDifficulty: string;
-    detailsDescription: string;
-    detailsNodes: string;
-    detailsEdges: string;
-    emptyHint: string;
-    openTraceLive: string;
-    nodeHeadingPrefix: string;
-    edgeHeadingPrefix: string;
-    fields: {
-      label: string;
-      role: string;
-      provider: string;
-      model: string;
-      maxLoops: string;
-      sourceHandle: string;
-      targetHandle: string;
-    };
-    saveHotReload: string;
-    canvasImmediateNote: string;
-    demoHotSwapHintPrefix: string;
-    demoHotSwapHintSuffix: string;
-    traceTitle: string;
-    traceAria: string;
-    noTrace: string;
-    liveSectionAria: string;
-    liveTitle: string;
-    reconnecting: string;
-    runSyncing: string;
-    runSyncFailed: string;
-    runHistoryLabel: string;
-    runHistoryOption(id: string, status: string, passed: number, total: number, elapsed: string): string;
-    stageTimingTitle: string;
-    modelRuntimeTitle: string;
-    billingTitle: string;
-    billingTotalCost(usd: string): string;
-    billingTokens(prompt: string, completion: string, cached: string): string;
-    billingPerModel(prompt: string, completion: string): string;
-    billingExactBadge: string;
-    /** Shown instead of an amount when no call reported a cost, in every cost display. */
-    billingNotReported: string;
-    billingCoverage(reported: number, total: number): string;
-    totalElapsed(elapsed: string): string;
-    estimatedTag: string;
-    callCount(count: number): string;
-    avgDuration(avg: string): string;
-    taskDetailHint: string;
-    taskDetailTitle: string;
-    taskDetailModel: string;
-    taskDetailDuration: string;
-    taskDetailCounters(heal: number, reject: number, escalated: number): string;
-    taskDetailFiles: string;
-    taskDetailLastError: string;
-    taskDetailEvents: string;
-    taskDetailNoEvents: string;
-    startRealRun: string;
-    battleReport: string;
-    pauseRun: string;
-    resumeRun: string;
-    decisionNote: string;
-    approve: string;
-    reject: string;
-    tasksAria: string;
-    table: {
-      id: string;
-      title: string;
-      tier: string;
-      status: string;
-      assignee: string;
-    };
-    noTasks: string;
-    noRuns: string;
-    runStatuses: Record<string, string>;
-    eventLogTitle: string;
-    eventLogAria: string;
-    mergeConflictEventKinds: {
-      merge_conflict_detected: string;
-      merge_conflict_resolved: string;
-      merge_conflict_failed: string;
-    };
-    noEvents: string;
-    originalNote: string;
-    planningStageLabel: string;
-    /** Stage timing label for the 00_PANEL phase. */
-    panelStageLabel: string;
-    /** Live-graph node labels for panel-mode runs. */
-    liveGraphNodes: {
-      specialist: string;
-      synthesizer: string;
-    };
-    modalReportTitle: string;
-    reportRendered: string;
-    reportRaw: string;
-    reportCopy: string;
-    copiedInline: string;
-    rfcSourceLegend: string;
-    rfcMarkdownOption: string;
-    rfcRepoPathOption: string;
-    rfcMarkdownAria: string;
-    rfcRepoPathAria: string;
-    runModeLabel: string;
-    runModes: {
-      overnight: string;
-      interactive: string;
-    };
-    cancel: string;
-    startRun: string;
-    errors: {
-      enterRelativePath: string;
-    };
-    modalCloseAria: string;
-  };
-  toasts: {
-    imported(name: string): string;
-    loadedShared(name: string): string;
-    invalidShared(reason: string): string;
-    shareCopied: string;
-    shareUpdatedBar: string;
-    replayLoaded: string;
-    unknownPreset(id: string): string;
-    savedRole(role: string, model: string): string;
-    reportCopied: string;
-  };
-  quickStart: {
-    title: string;
-    subtitle: string;
-    tablistAria: string;
-    tabQuickStart: string;
-    tabLegend: string;
-    tabTutorial: string;
-    steps: {
-      tryStarterTitle: string;
-      tryStarterDesc: string;
-      watchReplayTitle: string;
-      watchReplayDesc: string;
-      inspectNodeTitle: string;
-      inspectNodeDesc: string;
-    };
-    tutorialChapters: readonly {
-      title: string;
-      summary: string;
-      points: readonly string[];
-    }[];
-    legendTiersTitle: string;
-    legendTiers: readonly { key: string; name: string; desc: string }[];
-    legendEdgesTitle: string;
-    legendEdges: readonly { tone: 'normal' | 'retry' | 'escalate'; name: string; desc: string }[];
-    shortcutsTitle: string;
-    shortcuts: readonly { keys: string; desc: string }[];
-    dontShowAgain: string;
-    getStarted: string;
-  };
-  tour: {
-    startTourButton: string;
-    startTourBanner: string;
-    stepProgress(current: number, total: number): string;
-    next: string;
-    prev: string;
-    skip: string;
-    finish: string;
-    clickHint: string;
-    steps: Record<TourStepId, { title: string; description: string; hint: string }>;
-  };
-  tutorialDiagrams: {
-    relayCaption: string;
-    relayAria: string;
-    guidedFlowCaption: string;
-    guidedFlowAria: string;
-    sandboxCaption: string;
-    sandboxAria: string;
-    l0User: string;
-    l1Planner: string;
-    l3Workers: string;
-    mechanicalGate: string;
-    l2Reviewer: string;
-    finalMerge: string;
-    budgetRecipe: string;
-    wizardGuards: string;
-    liveSync: string;
-    bilingualReport: string;
-    worktrees: string;
-    whitelistRevert: string;
-    mainBranch: string;
-  };
-  recipePlaza: {
-    title: string;
-    filters: Record<'all' | 'ready_on_host' | Exclude<PresetCategory, 'general'>, string>;
-    hostReady: string;
-    hostMissing: string;
-    costTiers: Record<CostTier, string>;
-  };
-  budgetProfile: {
-    label: string;
-    options: Record<BudgetProfile, { label: string; tooltip: string }>;
-  };
-  pricing: {
-    title: string;
-    openButton: string;
-    syncButton: string;
-    lastSynced: string;
-    neverSynced: string;
-    autoSyncEvery24h: string;
-    stale: string;
-    syncing: string;
-    syncFailed: string;
-    columns: Record<'model' | 'source' | 'input' | 'cached' | 'output' | 'actions', string>;
-    unit: string;
-    sourceCustom: string;
-    sourceOfficialCache: string;
-    sourceBuiltin: string;
-    edit: string;
-    save: string;
-    cancel: string;
-    resetToOfficial: string;
-    invalidNumber: string;
-    saved: string;
-    saveFailed: string;
-    close: string;
-    searchLabel: string;
-    searchPlaceholder: string;
-    clearSearch: string;
-    searchCount(shown: number, total: number): string;
-    noMatches: string;
-    previousPage: string;
-    nextPage: string;
-    pricePage(page: number, total: number): string;
-  };
-  nodeReadiness: {
-    statuses: Record<'ready' | 'cooldown' | 'missing', string>;
-    doctorButton: string;
-    doctorTimeout: string;
-    latency(milliseconds: number): string;
-    installHint: string;
-    dshInstallHint: string;
-    pinModelOverride: string;
-  };
-  credentials: {
-    title: string;
-    keyLabels: Record<CredentialKey, string>;
-    save: string;
-    clear: string;
-    help: string;
-    notSet: string;
-    fromEnv: string;
-    savedAs: string;
-    set: string;
-    replace: string;
-    cancel: string;
-    placeholder: string;
-    savedToast: string;
-    clearedToast: string;
-    check: string;
-    checking: string;
-    verify: Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>;
-    reasons: Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>;
-  };
-  wizard: {
-    fields: {
-      goal: string;
-      constraints: string;
-    };
-    readinessScore(score: number): string;
-    warnings: {
-      title: string;
-      missingSections: string;
-      missingVerificationCommand: string;
-      unsafeForOvernight: string;
-      ambiguityMarker(marker: string): string;
-      questionInHeading: string;
-      shortGoal: string;
-      unnumberedAcceptance: string;
-    };
-    runModes: Record<'overnight' | 'interactive', string>;
-  };
-  guided: {
-    m3: GuidedM3Messages;
-    limits: {
-      title: string;
-      none: string;
-      unavailable: string;
-      description: string;
-      fields: Record<'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd', string>;
-      costHint: string;
-      save: string;
-      saved: string;
-      invalidWhole: (field: string) => string;
-      invalidNumber: (field: string) => string;
-      value: {
-        max_invocations: (n: number) => string;
-        max_model_minutes: (n: string) => string;
-        max_reported_cost_usd: (usd: string) => string;
-      };
-      usage: {
-        max_invocations: (used: string, max: string) => string;
-        max_model_minutes: (used: string, max: string) => string;
-        max_reported_cost_usd: (used: string, max: string) => string;
-      };
-      unreported: (n: number) => string;
-      badge: string;
-      pause: {
-        max_invocations: (used: string, max: string) => string;
-        max_model_minutes: (used: string, max: string) => string;
-        max_reported_cost_usd: (used: string, max: string) => string;
-      };
-      resume: {
-        max_invocations: (n: number) => string;
-        max_model_minutes: (n: string) => string;
-        max_reported_cost_usd: (usd: string) => string;
-      };
-      resumeRemoved: string;
-    };
-    steps: readonly { title: string; hint: string }[];
-    workbench: {
-      stepsAria: string;
-      waitingForRun: string;
-      nodeHint: string;
-      pausedBanner: string;
-      executorRecoveredBanner: string;
-      resumeRun: string;
-      newBlueprint: string;
-      currentTeamPrefix: string;
-    };
-    setup: {
-      pickFolder: string;
-      applyPath: string;
-      currentFolder: string;
-      browsing: string;
-      switchingFolder: string;
-      initializingGit: string;
-      gitReady: string;
-      gitMissing: string;
-      initGit: string;
-      firstCommitMissing: string;
-      createFirstCommit: string;
-      creatingFirstCommit: string;
-      firstCommitDone: string;
-      continueNeedsHistory: string;
-      scanClis: string;
-      aiTools: string;
-      checkingStatus: string;
-      rescan: string;
-      scanning: string;
-      scanSummary: (ready: number, total: number) => string;
-      filterAll: string;
-      filterReady: string;
-      filterNeedsSetup: string;
-      install: string;
-      installing: string;
-      installConsent: string;
-      login: string;
-      openingLogin: string;
-      needsLogin: string;
-      ready: string;
-      missing: string;
-      tiers: { official: string; community: string };
-      lineupReady: string;
-      lineupMissing: string;
-      presetRecommended: string;
-      presetAllProvider: (provider: string) => string;
-      customizeRoles: string;
-      hideCustomizeRoles: string;
-      resetLineup: string;
-      customBadge: string;
-      useLineup: string;
-      useCustomLineup: string;
-      savedProfilesTitle: string;
-      saveProfilePlaceholder: string;
-      saveProfileButton: string;
-      savingProfile: string;
-      profileSaved(name: string): string;
-      profileApplied(name: string): string;
-      deleteProfileAria(name: string): string;
-      lastUsedBadge: string;
-      lastUsedNamedBadge(name: string): string;
-      installedDone: string;
-      folderSelected: string;
-      gitEnabledDone: string;
-      effortUnverified: string;
-      effortUnverifiedTitle: string;
-      savedTeamCorrected: (changes: string) => string;
-      apiKeysTitle: string;
-      apiKeysSummary: (configured: number, total: number) => string;
-      apiKeysShow: string;
-      apiKeysHide: string;
-      apiKeysNote: string;
-      apiKeyPlaceholder: string;
-      apiKeySaving: string;
-      apiKeySaved: string;
-      apiKeyEnvSource: string;
-      apiKeyMissing: string;
-      needsApiKeyForTeam: (envKey: string) => string;
-      configureApiKeyAction: string;
-      teamNeedsApiKeyNote: (names: string, keys: string) => string;
-      syncModels: string;
-      syncingModels: string;
-      modelsSyncedDone: (added: number) => string;
-      modelsDailyHint: string;
-      modelsSyncFailed: string;
-      providerColumnLabel: string;
-      modelColumnLabel: string;
-      effortColumnLabel: string;
-      modelGroupLatest: string;
-      modelGroupLegacy: string;
-      effortUnsupported: string;
-      /** Switch beside the effort for a model whose tool offers the fast tier. */
-      speedFast: string;
-      speedFastHint: string;
-    };
-    brainstorm: {
-      openTitle: string;
-      openHint: string;
-      examplesTitle: string;
-      moreExamples: string;
-      inputPlaceholder: string;
-      inputHint: string;
-      send: string;
-      notSure: string;
-      typewriter: string;
-      restart: string;
-      waitUnderstanding: string;
-      waitDrafting: string;
-      waitSlow: string;
-      blueprintTitle: string;
-      emptyCard: string;
-      progress: (clear: number, total: number) => string;
-      progressAssumed: (count: number) => string;
-      items: { what: string; who: string; scope: string; limits: string; done: string };
-      statuses: { clear: string; assumed: string; open: string };
-      editItem: string;
-      editPrefill: (item: string) => string;
-      assumptionsTitle: string;
-      notReadyMissing: (items: string) => string;
-      notReadyCheck: string;
-      notReadyLineup: string;
-      offlineNotice: string;
-      liveFailed: (reason: string) => string;
-      retry: string;
-      confirmLaunch: string;
-      launching: string;
-      showRfc: string;
-      hideRfc: string;
-    };
-    crossReview: {
-      switchLabel: string;
-      ineligibleReasons: Record<CrossReviewIneligibleReason, string>;
-      title: string;
-      seats: string;
-      synthesizer: string;
-      plannedCallsChange(before: number, after: number): string;
-      limitsInEffect: string;
-      costNote: string;
-      confirmEnable: string;
-      cancel: string;
-      planChanged: string;
-      endorse: string;
-      challenge: string;
-      notReviewed: string;
-      codeContentUnverified: string;
-      synthesizerVerdict: string;
-    };
-    /** The Blueprint fast lane for people who already have their RFC written. */
-    pasteRfc: {
-      title: string;
-      editTitle: string;
-      hint: string;
-      switchToPaste: string;
-      switchToEdit: string;
-      switchToChat: string;
-      previewTitle: string;
-      previewEmpty: string;
-      reviewDraftLaunch: string;
-      recommending: string;
-      recommendFailed: string;
-      retry: string;
-      dropTooLarge: string;
-      dropNotText: string;
-      draftActions: {
-        formatWithModel: string;
-        fillTemplate: string;
-        appendMissingSections: string;
-        viewTemplate: string;
-        copyTemplate: string;
-        copyFormattingPrompt: string;
-        carryDraftIntoChat: string;
-        clipboardUnavailable: string;
-        templateAlreadyComplete: string;
-      };
-      format: {
-        start: string;
-        elapsedSeconds: (seconds: number) => string;
-        adopt: string;
-        downloadMd: string;
-        restoreOriginal: string;
-        confirmRestoreTitle: string;
-        confirmRestoreBody: string;
-        noReadyModel: string;
-        failed: string;
-      };
-    };
-    nodeDetail: {
-      title: string;
-      summary: string;
-      model: string;
-      elapsed: string;
-      cost: string;
-      tests: string;
-      changedFiles: string;
-      verdict: string;
-      close: string;
-      statuses: Record<string, string>;
-      testStatuses: Record<string, string>;
-      verdicts: Record<string, string>;
-    };
-    decision: {
-      title: string;
-      intro: string;
-      submit: string;
-      submitting: string;
-      noteLabel: string;
-      kindPlanAmendment: string;
-      kindMergeConflict: string;
-      kindGeneral: string;
-      gatePassed: string;
-      gateFailed: string;
-      progressLabel: string;
-      blockerLabel: string;
-      allowedPathsLabel: string;
-      suggestedFixLabel: string;
-      detailsToggle: (count: number) => string;
-    };
-    /** Build: the read-only relay graph, the context drawer and the handoff card. */
-    relay: {
-      legendAria: string;
-      legendRecorded: string;
-      legendPlanned: string;
-      drawerAria: string;
-      details: string;
-      unknown: string;
-      notRecorded: string;
-      handoffsFailed: string;
-      retry: string;
-      decisionTitle(taskId: string): string;
-      replyToTask(taskId: string): string;
-      /** Names the run a task decision belongs to, next to its short ID. */
-      inRun: string;
-      viewingRun: string;
-      backToCurrent: string;
-      backToBlueprint: string;
-      loadingRun(shortId: string): string;
-      loadRunFailed(shortId: string): string;
-      /** A decision of the whole run, for example a milestone review asking to change the plan. */
-      runDecisionTitle(shortId: string): string;
-      runDecisionMilestone(milestoneId: string): string;
-      runDecisionHint: string;
-      approveRun(shortId: string): string;
-      rejectRun(shortId: string): string;
-      overview: {
-        title: string;
-        hint: string;
-        statuses: Record<string, string>;
-        statusOther(status: string): string;
-        tasksDone(done: number, total: number): string;
-        holder(names: string): string;
-        noHolder: string;
-        runId: string;
-        runStatus: string;
-        pauseRun(shortId: string): string;
-        resumeRun(shortId: string): string;
-        stopRun(shortId: string): string;
-        exportCase: string;
-        planLint: {
-          title: string;
-          warnings: string;
-          info: string;
-          undetermined: string;
-          none: string;
-          noRecord: string;
-          relinted: string;
-          failed: string;
-          expand: string;
-          collapse: string;
-          checks: Record<PlanLintCheck, string>;
-        };
-      };
-      panelTrace: {
-        loading: string;
-        loadFailed: string;
-        noRecord: string;
-        noRecordForMember: string;
-        failedTitle: string;
-        noErrorRecorded: string;
-        unstructured: string;
-        reportUnavailable: string;
-        truncated(bytes: number): string;
-        headings: Record<'finding' | 'recommendation' | 'risk', string>;
-        noneUnderHeading: string;
-        citedPaths: string;
-        notFound: string;
-        byline: string;
-        adoptedIn(topic: string): string;
-        turnedDownIn(topic: string): string;
-        conflictIn(topic: string): string;
-        notReferenced: string;
-        reasonLabel: string;
-        noReason: string;
-        fullReport: string;
-        decisionsMissing: string;
-        decisionsMalformed: string;
-        decisionsErrorLabel: string;
-        decisionsHaveInvalid: string;
-        noDisagreement: string;
-        disagreementsTitle: string;
-        otherDecisionsTitle: string;
-        decisionLabel: string;
-        ruleLabel: string;
-        rules: Record<'code_truth_and_security' | 'simplicity' | 'ux_refinement' | 'project_rule' | 'unspecified', string>;
-        sideAdopted: string;
-        sideTurnedDown: string;
-        noneAdopted: string;
-        invalidRefsTitle: string;
-        invalidRole: Record<'adopted' | 'turned_down' | 'conflict', string>;
-        openProposal(id: string, perspective: string): string;
-        masterSpecTitle: string;
-        masterSpecUnavailable: string;
-        countsLine(proposals: number, decisions: number, disagreements: number): string;
-      };
-      node: {
-        states: Record<ExecutionState, string>;
-        kinds: Record<string, string>;
-        portsTitle: string;
-        ports: Record<string, string>;
-        status: string;
-        role: string;
-        cost: string;
-        skippedInLean: string;
-        notCalled: string;
-        noModelCall: string;
-      };
-      handoff: {
-        eyebrow: string;
-        recorded(time: string): string;
-        unknownStatus: string;
-        recordedSummary(from: string, to: string): string;
-        unknownSummary: string;
-        deliverables: string;
-        sides: { from: string; to: string };
-        callStatus: string;
-        viewPrompt: string;
-        viewOutput: string;
-        loading: string;
-        truncated: string;
-        changedFiles: string;
-        noChangedFiles: string;
-        gates: string;
-        noReceipts: string;
-        exitCode(code: number): string;
-        receiptPassed: string;
-        receiptFailed: string;
-        scopes: Record<'task' | 'milestone' | 'merge' | 'final', string>;
-        outputTail: string;
-        review: string;
-        reviewer: string;
-        takeover: string;
-        takeoverStatus: string;
-        takeoverHolder: string;
-        blocked: string;
-        noBlocked: string;
-      };
-    };
-    /** Build and Sign-Off: the bottom dock with the latest event, the timeline, model calls and gate receipts. */
-    evidence: {
-      title: string;
-      plainGuide: string;
-      plainLabel: string;
-      note: string;
-      summary(passed: number, failed: number, total: number): string;
-      criterion: string;
-      evidenceColumn: string;
-      states: Record<'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
-      passedNote: string;
-      failedNote: string;
-      filesOnlyNote: string;
-      notLinkedNote: string;
-      boundNotRunNote: string;
-      exitCodeOkHint: string;
-      exitCodeFailHint: string;
-      plainTokens: {
-        testCommand: string;
-        buildCommand: string;
-        apiCall: string;
-        file: string;
-        command: string;
-      };
-      boundCommands: string;
-      proposalAwaiting: string;
-      confirmBinding: string;
-      confirmFailed: string;
-      tickRow(index: number): string;
-      requestChangesForTicked: string;
-      changeNoteHeader: string;
-      runLevelFiles: string;
-      runLevelFilesNote: string;
-      noRunLevelFiles: string;
-      openTask(taskId: string): string;
-      receipts(count: number): string;
-      files: string;
-      runLevel: string;
-      runLevelNote: string;
-      noRunLevel: string;
-      noCriteria: string;
-      noRfc: string;
-      noReceiptsAtAll: string;
-      loading: string;
-      failed: string;
-      retry: string;
-    };
-    dock: {
-      aria: string;
-      expand: string;
-      collapse: string;
-      noEvents: string;
-      tabsAria: string;
-      tabs: Record<'timeline' | 'terminal' | 'gates' | 'relay', string>;
-      timelineLimit(limit: number): string;
-      terminalNote(limit: number): string;
-      noCalls: string;
-      output: string;
-      prompt: string;
-      viewMarkdown: string;
-      viewRaw: string;
-      viewModeAria: string;
-      gatesNote: string;
-      gatesFailed: string;
-      relayNote: string;
-      relayFailed: string;
-    };
-    signOff: {
-      title: string;
-      testsPassed: string;
-      testsSummary(passed: number, total: number): string;
-      changedFiles: string;
-      battleReport: string;
-      approve: string;
-      revise: string;
-      reviseNote: string;
-      rollback: string;
-      working: string;
-      rollbackHint: string;
-      rollbackConfirm: string;
-      done: string;
-      revisedDone: string;
-      rolledBackDone: string;
-      kpiTests: string;
-      kpiFiles: string;
-      kpiCost: string;
-      workspaceLocation: string;
-      openFolder: string;
-      openFile: string;
-      revealFile: string;
-      openFailed: string;
-      deliverablesTitle: string;
-      deliverablesEmpty: string;
-      battleReportInline: string;
-      battleReportToggleShow: string;
-      battleReportToggleHide: string;
-      battleReportLoading: string;
-      battleReportFailed: string;
-      copyReport: string;
-      copiedReport: string;
-    };
-    errors: {
-      dirtyWorkingTree: string;
-      notReadyForFinalGate: string;
-      rollbackRequiresCompleted: string;
-      rollbackMovedPastMerge: string;
-      emptyReviseNote: string;
-      requestTimedOut: string;
-    };
-    route: {
-      unknownRun(shortId: string): string;
-    };
-    labLineup: {
-      notice: string;
-      waiting: string;
-      discard: string;
-      kept(roles: string): string;
-    };
-    timeMachine: {
-      title: string;
-      railAria: string;
-      kinds: {
-        original_base: string;
-        previous_revision: string;
-        pre_merge: string;
-        middle: string;
-        current: string;
-        child: string;
-      };
-      reasons: {
-        middle: string;
-        current: string;
-        newer: string;
-        merged: string;
-        not_settled: string;
-        base_moved: string;
-        read_only: string;
-        sha_missing: string;
-      };
-      previewTitle: string;
-      branch: string;
-      fromSha: string;
-      toSha: string;
-      dropped: string;
-      kept: string;
-      droppedMergeOnly: string;
-      keptBranchAndResult: string;
-      keptParentChain: string;
-      keptBaseCommit: string;
-      rfcTitle: string;
-      currentRfc: string;
-      targetRfc: string;
-      rfcLoading: string;
-      rfcIdentical: string;
-      rfcMissing: string;
-      rfcNoneForBase: string;
-      rfcSameRevision: string;
-      rfcError: string;
-      rfcTruncated: string;
-      onlyInCurrent: string;
-      onlyInTarget: string;
-    };
-    inbox: {
-      label: string;
-      buttonAria(count: number): string;
-      empty: string;
-      windowNote(window: number): string;
-      kinds: Record<'waiting_human' | 'ready_for_final_gate' | 'failed' | 'paused' | 'long_cooldown', string>;
-      targetTask(taskId: string): string;
-      targetMilestone(milestoneId: string): string;
-      targetSignOff: string;
-      targetRun: string;
-    };
-    briefing: {
-      title: string;
-      markAria: string;
-      entryLabel: string;
-      loading: string;
-      noCursor: string;
-      empty: string;
-      since(when: string): string;
-      runSince(when: string): string;
-      markAll: string;
-      markRun: string;
-      openBuild: string;
-      openSignOff: string;
-      eventCount(count: number): string;
-      range(first: string, last: string): string;
-      counts: {
-        run_completed: string;
-        run_failed: string;
-        run_paused: string;
-        run_resumed: string;
-        milestones_passed: string;
-        milestones_rejected: string;
-        tasks_passed: string;
-        tasks_failed: string;
-        tasks_escalated: string;
-        gate_passed: string;
-        gate_failed: string;
-        decisions_resolved: string;
-        diagnoses: string;
-        failure_actions: string;
-        failure_actions_auto: string;
-        diagnosis_activity: string;
-        plan_lint_warnings: string;
-        other: string;
-      };
-      notableTitle: string;
-      notableNone: string;
-      notableMore(shown: number, total: number): string;
-      exitCode(code: number): string;
-      waitingTitle: string;
-    };
-    swimlanes: {
-      aria: string;
-      unknownModel: string;
-      openEnded: string;
-      duration(sec: string): string;
-      callsSummary(calls: number, models: number): string;
-    };
-  };
-  lab: {
-    banner: string;
-    launchWithLineup: string;
-  };
-  projectDefaults: {
-    title: string;
-    scope: string;
-    description: string;
-    budget: string;
-    rolesTitle: string;
-    provider: string;
-    model: string;
-    effort: string;
-    customModelOption: string;
-    customModelInput: string;
-    customModelTag: string;
-    save: string;
-    saving: string;
-    loadFailed: string;
-  };
-  glossary: {
-    open: string;
-    title: string;
-    all: string;
-    close: string;
-    search: string;
-    plain: string;
-    pro: string;
-    related: string;
-    gotIt: string;
-    empty: string;
   };
 }
 
+function diagnosisSettingsMessages(locale: Locale) {
+  const text = textFor(locale);
+  const diagnosis = locale === 'en' ? GUIDED_M3_EN.diagnosis : GUIDED_M3_ZH.diagnosis;
+  return {
+    title: diagnosis.title,
+    autoDiagnose: text('Diagnose failures automatically (read-only)', '失败后自动诊断（只读）'),
+    autoDiagnoseHelp: text(
+      'After a run fails, a different model reads the failure in a read-only copy of the repository and suggests what to do. Each diagnosis is a model call that counts toward the run limits.',
+      '运行失败后，由另一个模型在只读副本中分析原因并给出建议（计入调用上限）。',
+    ),
+    model: diagnosis.dialog.modelChoice,
+    modelHelp: text(
+      'Defaults to automatic selection (prefers a model different from the failed executor). Changing this takes effect on the next diagnosis; if the chosen model is unavailable, it falls back to automatic selection.',
+      '默认按系统顺序自动选择（优先与失败执行器异构）。修改后下次自动诊断立即生效；若所选模型当前不可用，将自动回退到默认顺序。',
+    ),
+    modelAuto: text('Automatic (default order)', '自动（按默认顺序）'),
+    modelNeedsAuto: text('Used only when automatic diagnosis is on.', '仅在开启「失败后自动诊断」时生效。'),
+    autoApply: text('Apply the suggested action after a diagnosis', '自动执行诊断建议'),
+    autoApplyHelp: text('When this is off, every suggested action waits for you to confirm it.', '关闭后，所有诊断建议均需人工确认。'),
+    autoApplyNeedsAuto: text(
+      'Acts only on suggestions from automatic diagnosis, so it has no effect while that is off.',
+      '仅在开启「自动诊断」时生效。',
+    ),
+    loadFailed: text('The diagnosis settings could not be read.', '无法读取失败诊断设置。'),
+    saved: text('Diagnosis settings saved', '失败诊断设置已保存'),
+    confirm: {
+      title: text('Apply suggested actions without asking?', '允许自动执行诊断建议？'),
+      consequence: text(
+        'While a run is unattended overnight, the engine may follow the suggested action on its own: add files to the allowed paths of a task or extend the gate timeout, then retry. Retries call models and cost money.',
+        '无人值守时，系统可能按建议自动放宽路径白名单、延长门禁超时并重试，会产生额外模型费用。',
+      ),
+      oncePerFailure: text('At most one action is applied for each failure.', '每次失败至多自动执行一次。'),
+      replanNeedsYou: text('Stopping and replanning always needs your confirmation.', '停止并重新规划始终需人工确认。'),
+      mergeNeedsYou: text('You still review and accept the final merge.', '最终合并仍需人工验收。'),
+      enable: text('Enable anyway', '仍要开启'),
+      cancel: diagnosis.confirm.cancel,
+    },
+  };
+}
+
+function notificationSettingsMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    default: text('Permission needed', '尚未授权'),
+    unsupported: text('Unavailable', '不可用'),
+    test: text('Notification channel test', '通知通道测试'),
+    testing: text('Testing...', '正在测试…'),
+    noChannels: text(
+      'No channel is configured. Set up a webhook, Windows desktop notification or terminal bell in the repository baton.toml, then test again.',
+      '未检测到已配置的通道。在仓库的 baton.toml 中配置 Webhook、Windows 桌面通知或终端响铃后再测试。',
+    ),
+    sent: text('Sent', '已发送'),
+    failed: text('Failed', '失败'),
+    skipped: text('Skipped', '已跳过'),
+    quietHoursSaved: text('Notification settings saved.', '通知设置已保存。'),
+    quietHoursLoadFailed: text('Could not load notification settings.', '无法加载通知设置。'),
+    quietHoursConflict: text('Workspace changed elsewhere. Local edits were kept; please review and save again.', '工作区已在别处切换，已保留本地修改，请核对后再保存。'),
+    quietHoursSaveFailed: text('Could not save notification settings.', '保存通知设置失败。'),
+    quietHoursLocalOnly: text('Settings can only be changed on the local desktop.', '通知设置仅支持在本机桌面端修改。'),
+  };
+}
+
+function notificationChannelMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    channelNames: {
+      webhook: text('Webhook', 'Webhook 回调'),
+      desktop_toast: text('Desktop notification', '桌面通知'),
+      terminal_bell: text('Terminal bell', '终端提示音'),
+    },
+    reasonText: {
+      not_configured: text('Not configured', '未配置'),
+      not_windows: text('Only available on Windows', '仅支持 Windows'),
+      not_a_tty: text('No terminal attached', '未连接终端'),
+      invalid_url: text('Invalid address', '地址无效'),
+      delivery_failed: text('Delivery failed', '发送失败'),
+      unresolved: text('Address could not be resolved', '无法解析地址'),
+      toast_failed: text('The notification could not be shown', '通知无法显示'),
+      bell_failed: text('The bell could not ring', '提示音无法播放'),
+      failed: text('Failed', '失败'),
+      skipped: text('Skipped', '已跳过'),
+      unknown: text('Unknown reason', '原因未知'),
+    },
+  };
+}
+
+function settingsMessages(locale: Locale) {
+  const text = textFor(locale);
+  const guided = locale === 'en' ? GUIDED_M3_EN : GUIDED_M3_ZH;
+  return {
+    title: text('Settings', '设置'),
+    preferences: text('General', '常规'),
+    appearance: text('Appearance', '外观'),
+    notifications: text('Notifications', '通知'),
+    providers: text('Providers', '配置'),
+    assistant: text('Assistant', '助手'),
+    personalization: text('Personalization', '个性化'),
+    workflow: text('Workflow', '工作流'),
+    remote: text('Remote control', '远程控制'),
+    data: text('System', '系统'),
+    intros: {
+      preferences: text('The project Studio opens, where its data is kept, language and sound.', '默认项目、数据目录、语言和声音。'),
+      appearance: text('Applies to this browser only.', '仅对当前浏览器生效。'),
+      providers: text('The model providers runs and the assistant can use.', '施工和助手可使用的模型供应商。'),
+      assistant: text('Its model, persona and behavior.', '助手的模型、人设和行为。'),
+      personalization: text('How the assistant and summaries adapt to you.', '助手和摘要的表达偏好。'),
+      workflow: text('Saved to .baton/baton.toml in this project and used by later runs. Can be changed for a single launch.', '保存在本项目的 .baton/baton.toml，作为后续施工的默认值，启动时可单独调整。'),
+      notifications: text('What to notify about, how, and when not to.', '通知的事项、方式和免打扰时段。'),
+      remote: text('Follow progress and answer requests from your phone. Off by default: Studio then opens on this computer only.', '用手机查看进度、处理待办。默认关闭，仅限本机访问。'),
+      data: text('Launch, version details and experiments.', '启动、版本信息和实验功能。'),
+    },
+    search: {
+      placeholder: text('Search settings', '搜索设置'),
+      results: text('Search results', '搜索结果'),
+      none: text('No matching setting.', '没有找到这项设置。'),
+    },
+    saveBar: {
+      label: text('Unsaved changes', '未保存的改动'),
+      dirty: text('You have unsaved changes.', '有改动还没保存。'),
+      leaving: text('Save your changes before leaving?', '离开前要保存这些改动吗？'),
+      blocked: text('Fix the fields marked in red first.', '先改好标红的项。'),
+      save: text('Save', '保存'),
+      discard: text('Discard', '放弃'),
+      saving: text('Saving...', '保存中…'),
+      saveAndLeave: text('Save and leave', '保存并离开'),
+      discardAndLeave: text('Leave without saving', '不保存，直接离开'),
+      stay: text('Stay', '留在这里'),
+    },
+    runningNotice: text('Changes take effect at the next launch.', '修改将在下次开始施工时生效'),
+    device: text('This device only', '仅此设备'),
+    projectDefault: guided.launch.projectDefault,
+    theme: text('Theme', '主题'),
+    dark: text('Dark', '深色'),
+    light: text('Light', '浅色'),
+    language: text('Language', '语言'),
+    expression: {
+      title: text('Sign-off style', '验收风格'),
+    },
+    system: text('Follow system', '跟随系统'),
+    full: text('Always on', '始终开启'),
+    reduced: text('Reduce motion', '减少动效'),
+    lens: text('Term Lens', '术语透镜'),
+    resetWords: text('Reset', '重置'),
+    knownWordsHelp: text('This browser keeps the words you know in', '已标记为认识的术语保存在浏览器的'),
+    knownWordsMarked: text('Terms you mark as known in an explanation are no longer marked; reset to mark them again.', '标为「我认识」的术语将不再高亮，重置后恢复。'),
+    browserStorage: text('local storage', '本地存储'),
+    ...notificationSettingsMessages(locale),
+    env: text('API keys', 'API 密钥'),
+    envHelp: text('Only tools that call a model with an API key need one; tools you sign in to on the command line do not. Saved keys stay on this computer and their values are never shown.', '仅使用 API 密钥的工具需要填写，命令行登录的工具无需填写。密钥只保存在本机，不显示明文。'),
+    set: text('Set', '已设置'),
+    unset: text('Not set', '未设置'),
+    doctor: text('Health check', '连通性自检'),
+    doctorOk: text('Check passed', '检查通过'),
+    doctorFailed: text('Check failed', '检查失败'),
+    cases: text('Imported cases', '已导入的案例'),
+    emptyCases: text('No imported cases. Cases you import in the Lab appear here.', '暂无已导入案例，在「实验室」导入后将显示于此。'),
+    remove: text('Remove', '移除'),
+    version: text('Version', '版本'),
+    connection: text('Mode', '运行模式'),
+    workspace: text('Workspace', '工作区'),
+    localOnly: text('Connect to a local workspace to use these controls.', '连接本地工作区后可用。'),
+    saveCurrent: text('Save current lineup', '保存当前阵容'),
+    saveDefaults: text('Save project roles as a lineup', '将项目角色保存为阵容'),
+    noProfiles: text('No saved lineups. Save the current role and model setup as a lineup to apply it in one click when you launch.', '暂无已保存阵容。可将当前角色模型配置存为阵容，启动时一键应用。'),
+    unknown: text('Unknown', '未知'),
+    working: text('Working...', '处理中…'),
+    on: text('On', '已开启'),
+    off: text('Off', '已关闭'),
+    layout: {
+      appearance: text('Appearance', '外观'), sound: text('Sound', '声音'), reading: text('Reading aids', '阅读辅助'),
+      languageHelp: text('The language of Studio and of the summaries it writes.', '界面和验收摘要使用的语言。'),
+      motionHelp: text('Follow the system setting, keep full animations on, or turn most animations off.', '控制界面过渡与动画效果。'),
+      soundHelp: text('Plays a sound when a run needs you or finishes, and when you switch between light and dark.', '在任务等待处理、运行结束或切换主题时播放提示音。'),
+      typewriterHelp: text('Assistant and brainstorm replies appear as if typed.', '助手和头脑风暴的回复逐字显示。'),
+      lensHelp: text('Mark technical terms and explain them when you point at them.', '标出专业术语，指向时显示解释。'),
+      knownWords: text('Words you know', '已认识的词'),
+      runTestAgain: text('Test again', '重新测试'),
+      runTest: text('Send test', '发送测试'),
+      check: text('Check', '自检'),
+      budgetHelp: text('Whether automatic model and effort choices lean toward cost or quality.', '自动选择模型与思考强度时的成本与质量偏好。'),
+      doctorHelp: text('Checks that each tool configured in baton.toml starts and is signed in.', '检查 baton.toml 中配置的各工具是否可正常启动并已登录。'),
+      doctorItem: text('baton.toml entry: {name}', 'baton.toml 配置项：{name}'),
+      testResult: text('Test result', '测试结果'),
+      rolesAndModels: text('Roles and models', '角色与模型'), diagnosis: guided.diagnosis.title,
+      role: text('Role', '角色'),
+      limitsSummaryNone: text('No limits', '未设上限'),
+      lineups: text('Saved lineups', '已保存的阵容'), pricing: text('Model pricing', '模型单价'),
+      pricingHelp: text('Price per million tokens, used only for Studio cost estimates; it does not change what providers charge.', '每百万 Token 单价，只用于 Studio 估算费用，不影响各家实际计费。'),
+      autoTeam: text('Auto-assemble panel specialists', '专家会诊自动组队'),
+      autoTeamHelp: text('When on, each expert panel picks its specialists for you (you can still adjust them that time); when off, your last hand-picked specialists are reused.', '开启后自动推荐专家阵容（发起时仍可调整），关闭则沿用上次手动配置。'),
+      pricingOpen: text('View and edit', '查看与编辑'),
+      about: text('About', '关于'),
+      loading: text('Loading...', '加载中…'),
+      loadFailed: text('Could not load these settings.', '读取失败。'),
+      retry: text('Retry', '重试'),
+      saved: text('Saved', '已保存'),
+      lineupNameTaken: text('Another lineup now uses this name, so it cannot be brought back. Delete that one first.', '已经有同名的阵容，没法恢复。先删掉那一个再撤销。'),
+      lineupDeleted: (name: string) => locale === 'en' ? `Deleted "${name}"` : `已删除「${name}」`,
+      undo: text('Undo', '撤销'),
+    },
+    ...notificationChannelMessages(locale),
+    effortNames: {
+      minimal: text('Minimal', '极低'),
+      low: text('Low', '低'),
+      medium: text('Medium', '中'),
+      high: text('High', '高'),
+      xhigh: text('XHigh', '超高'),
+      max: text('Max', '最高'),
+      ultra: text('Ultra', '极致'),
+    },
+    regression: {
+      foldTitle: text('Developer options', '开发选项'),
+      foldHelp: text('Python test acceleration, for developing VibeBaton itself.', 'Python 测试加速，仅用于开发 VibeBaton。'),
+      label: text('Speed up Python tests', '加速 Python 测试'),
+      version: text('Local version', '本地版本'),
+      fingerprint: text('Build ID', '运行标识'),
+      passed: text('Startup checks passed', '启动自检通过'),
+      unverified: text('Unverified', '未验证'),
+      protections: text('Planning, dispatch, test discovery and receipt verification', '计划生成 · 执行调度 · 测试发现 · 回执核对'),
+      verify: text('Start Studio from its desktop shortcut to verify the local version and all four protections.', '请从桌面快捷方式启动 Studio，核验本地版本和四层防护。'),
+      windows: text('On by default. VibeBaton full and targeted tests prefer WSL2; Windows-required tests and Linux-skipped supplemental checks run locally on Windows. If WSL2 preflight is unavailable, the reason and Windows fallback are stated before testing.', '默认开启。VibeBaton 的全量和定向测试优先使用 WSL2；Windows 必须项和 Linux 跳过项的补测在 Windows 本机执行。WSL2 预检不可用时，会在测试前说明原因并改用 Windows。'),
+      off: text('Full and targeted VibeBaton tests run on Windows. Turn this on to prefer WSL2 when available.', 'VibeBaton 的全量和定向测试都在 Windows 运行。开启后优先使用 WSL2；WSL2 不可用时改用 Windows。'),
+      linux: text('Linux runs VibeBaton tests natively in parallel. Acceleration stays on and cannot be turned off.', 'Linux 原生并行运行 VibeBaton 测试；加速始终开启，无法关闭。'),
+      other: text('This system runs tests in parallel by default.', '当前系统默认使用原生并行测试。'),
+      next: text('Commands stay unchanged. Applies to the next run, which shows the actual test platform and any fallback reason in its output and gate log; runs already in progress are not switched.', '命令保持不变。设置对下次运行生效，命令输出和 Studio 门禁日志会显示实际测试平台及回退原因；正在运行的测试不会被切换。'),
+      loadFailed: text('Could not load the acceleration setting.', '无法读取加速设置。'),
+      saveFailed: text('Could not save the acceleration setting.', '无法保存加速设置。'),
+      saved: text('Acceleration setting saved', '加速设置已保存'),
+    },
+    ptyQuota: {
+      label: text('Probe CLI terminal quota', '启动 CLI 终端额度探测'),
+      help: text('Reads remaining Claude and Codex quota from a background terminal.', '在后台终端读取 Claude 和 Codex 的剩余额度。'),
+      auto: text('Auto probe', '自动探测'),
+      autoHelp: text('Probes again when the quota panel opens after the interval.', '超过间隔后打开额度面板时自动探测。'),
+      interval: text('Probe interval', '探测间隔'),
+      intervalHelp: text('1 to 1440', '1 到 1440'),
+      save: text('Save', '保存'),
+      invalid: text('Enter a whole number from 1 to 1440.', '请输入 1 到 1440 之间的整数。'),
+      minutes: text('min', '分钟'),
+      saved: text('Quota probe setting saved', '额度探测设置已保存'),
+      saveFailed: text('Could not save the quota probe setting.', '无法保存额度探测设置。'),
+      loadFailed: text('Could not load the quota probe setting.', '无法读取额度探测设置。'),
+    },
+    cliScanCache: {
+      label: text('Reuse the CLI scan for (minutes)', '扫描结果保留时长（分钟）'),
+      help: text('Checking the coding tools on this computer takes a few seconds, so a recent result is reused for this long. 0 checks every time; Rescan always checks again.', '在此时间内复用上次扫描结果以加快加载。填 0 则每次重新检查，也可随时手动「重新扫描」。'),
+      save: text('Save', '保存'),
+      saved: text('CLI scan setting saved', '扫描设置已保存'),
+      invalid: text('Enter a whole number from 0 to 1440.', '请输入 0 到 1440 之间的整数。'),
+      loadFailed: text('The CLI scan setting could not be read.', '无法读取扫描设置。'),
+    },
+    providerCards: {
+      statusUsable: text('Ready to use', '可以使用'),
+      statusViaApi: text('Usable through the API', '可通过 API 使用'),
+      statusUnverified: text('Sign-in not verified', '登录未核实'),
+      statusKeySet: text('Key set, not checked', '密钥已保存，未自检'),
+      statusKeyMissing: text('Key missing', '缺少密钥'),
+      statusNeedsLogin: text('Sign-in needed', '需要登录'),
+      statusMissing: text('Not installed', '未安装'),
+      statusChecking: text('Scanning...', '检测中…'),
+      statusTesting: text('Running the check...', '正在自检…'),
+      statusFailed: text('Check failed', '自检未通过'),
+      statusUntested: text('Not checked yet', '未自检'),
+      statusUnknown: text('Unknown', '状态未知'),
+      hintUnverified: text('Installed. Run Check to confirm it works.', '已安装，可通过自检确认登录状态。'),
+      hintUnverifiedNoCheck: text('Installed. A sign-in problem would only show on the first call.', '已安装，首次调用时验证登录。'),
+      hintViaApi: text('The command-line tool is not ready, so models run on the API key.', '命令行工具不可用，改用 API 密钥。'),
+      hintKeySet: text('Run Check to confirm the key works.', '可通过自检确认密钥有效。'),
+      hintKeyMissing: text('Set a key to use it.', '设置密钥后可用。'),
+      hintFailed: text('Make sure the tool starts, is signed in and has network access, then check again.', '确认工具可启动、已登录且网络正常，再重新自检。'),
+      details: text('Keys, channels and models', '密钥、接入方式和模型'),
+      cliReady: text('CLI: Ready', 'CLI：已就绪'),
+      cliNeedsSetup: text('CLI: Needs setup', 'CLI：待配置'),
+      cliChecking: text('CLI: Checking', 'CLI：检测中'),
+      httpReady: text('HTTP: Ready', 'HTTP：已就绪'),
+      httpUnset: text('HTTP: Not set', 'HTTP：未配置'),
+      httpUnknown: text('HTTP: Unknown', 'HTTP：未知'),
+      channelCli: text('CLI channel', '命令行接入'),
+      channelHttp: text('HTTP channel', 'HTTP 接入'),
+      healthVerified: text('Health: Verified', '连通：已核实'),
+      healthUnchecked: text('Health: Unchecked', '连通：待核实'),
+      healthOffline: text('Health: Unavailable', '连通：未就绪'),
+      keyFromEnv: text('Environment', '环境变量'),
+      keySaved: text('Saved', '已保存'),
+      keyNotSet: text('Not set', '未设置'),
+      notInstalled: (count: number) => locale === 'en' ? `Not installed (${count})` : `未安装的工具（${count}）`,
+      closeKeyPopover: text('Close', '收起'),
+      modelsCount: (count: number) =>
+        locale === 'en' ? `${count} ${count === 1 ? 'model' : 'models'}` : `${count} 个模型`,
+      contextSummary: (range: string) =>
+        locale === 'en' ? `Context ${range}` : `上下文 ${range}`,
+      contextUnknown: text('Window unknown', '窗口未知'),
+      viewModels: text('Models', '查看模型'),
+      noModels: text('No models in this channel', '这种接入方式暂无模型'),
+      modelsPopoverTitle: (channel: string) =>
+        locale === 'en' ? `Models on ${channel}` : `${channel} 可用模型`,
+    },
+    diagnosis: diagnosisSettingsMessages(locale),
+    desktop: {
+      title: text('Desktop & Server', '桌面启动与服务'),
+      showConsoleLabel: text('Show console window on launch', '启动时显示控制台窗口'),
+      showConsoleHelp: text('Open a terminal window with server logs when starting Studio from the desktop. Applies on next launch.', '开启后，从桌面启动 Studio 时弹出命令行窗口查看日志，下次启动生效'),
+      consoleSaved: text('Startup setting saved', '启动设置已保存'),
+      restartLabel: text('Restart Studio', '重启 Studio'),
+      restartHelp: text('Rebuild frontend assets if needed and restart the local server without interrupting running tasks.', '按需重建前端并重启本地服务，不影响后台施工任务'),
+      restartButton: text('Restart Studio', '重启 Studio'),
+      restartConfirmTitle: text('Restart Studio?', '确认重启 Studio？'),
+      restartConfirmBody: text('This restarts the local Studio server and reloads the page. Background execution continues uninterrupted.', '将重启本地服务并刷新页面，正在执行的后台施工任务不受影响。'),
+      restartConfirmAction: text('Restart', '确认重启'),
+      restartCancel: text('Cancel', '取消'),
+      restartingTitle: text('Restarting Studio...', '正在重启 Studio…'),
+      restartingHint: text('The page will reload automatically once ready.', '服务就绪后将自动刷新页面'),
+      restartFailed: text('Failed to restart Studio', '重启请求失败'),
+    },
+  };
+}
+
+const SETTINGS_EN = settingsMessages('en');
+const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = settingsMessages('zh');
+
+function paletteMessages(locale: Locale) {
+  const text = textFor(locale);
+  const settings = locale === 'en' ? SETTINGS_EN : SETTINGS_ZH;
+  const separator = text(': ', '：');
+  return {
+    open: text('Command palette', '命令面板'),
+    placeholder: text('Search places, runs, switches or terms', '搜索页面、运行、开关或术语'),
+    results: text('Results', '结果'),
+    empty: text('Nothing matches.', '没有匹配项。'),
+    groups: {
+      inbox: text('Waiting for you', '待处理'),
+      navigation: text('Go to', '前往'),
+      switches: text('Switches', '开关'),
+      runs: text('Recent runs', '最近运行'),
+      terms: text('Glossary terms', '术语'),
+      settings: text('Settings', '设置项'),
+    },
+    commands: {
+      'nav.blueprint': text('Blueprint', '蓝图'),
+      'nav.build': text('Build', '施工'),
+      'nav.signoff': text('Sign-Off', '验收'),
+      'nav.lab': text('Workflow Lab', '工作流实验室'),
+      'nav.workbench': text('Back to workbench', '返回工作台'),
+      'settings.preferences': `${settings.title}${separator}${settings.preferences}`,
+      'settings.notifications': `${settings.title}${separator}${settings.notifications}`,
+      'settings.providers': `${settings.title}${separator}${settings.providers}`,
+      'settings.assistant': `${settings.title}${separator}${text('Assistant', '助手')}`,
+      'settings.data': `${settings.title}${separator}${settings.data}`,
+      'settings.remote': `${settings.title}${separator}${settings.remote}`,
+      'settings.appearance': `${settings.title}${separator}${settings.appearance}`,
+      'settings.personalization': `${settings.title}${separator}${settings.personalization}`,
+      'settings.workflow': `${settings.title}${separator}${settings.workflow}`,
+      'dock.timeline': text('Dock: Timeline', '底栏：时间线'),
+      'dock.terminal': text('Dock: Model calls', '底栏：模型调用'),
+      'dock.gates': text('Dock: Gates', '底栏：门禁'),
+      'dock.relay': text('Dock: Relay', '底栏：接力泳道'),
+      'nav.glossary': text('Glossary', '术语表'),
+      'nav.briefing': text('Activity since you left', '离开期间的动态'),
+    },
+  };
+}
+
+const PALETTE_EN = paletteMessages('en');
+const PALETTE_ZH: StringShape<typeof PALETTE_EN> = paletteMessages('zh');
+
+/** A milestone or task of the sign-off diff with its title, or the ID alone when it has no title. English stays ASCII. */
+const planItemEn = (id: string, title: string): string => (title ? `${id} - ${title}` : `${id}`);
+const planItemZh = (id: string, title: string): string => (title ? `${id} · ${title}` : `${id}`);
+
+const NODE_STATES_EN: Partial<Record<ExecutionState, string>> = {
+  active: 'RUN',
+  retrying: 'RETRY',
+  escalated: 'ESC',
+  passed: 'OK',
+  failed: 'FAIL',
+};
+
+const TUTORIAL_CHAPTERS_EN: readonly {
+  title: string;
+  summary: string;
+  points: readonly string[];
+}[] = [
+  {
+    title: '1. Plain-language architecture (the relay race)',
+    summary: 'VibeBaton passes work down a relay. Each tier of models takes the part it is suited to.',
+    points: [
+      'L0 (You + Architect): Settle the requirements and check commands in Blueprint, then read the battle report in Sign-off and decide whether to merge to main.',
+      'L1 (Planner & Milestone Reviewer): Splits the RFC into ordered milestones and verifies every milestone integration.',
+      'L2 (Core work & per-task review): Takes the core tasks, picks up L3 tasks that escalate after getting stuck, and reviews the code of each routine task.',
+      'L3 (OpenCode Go Workers): Runs routine modules fast in parallel using isolated Git worktrees and file whitelists.',
+      'Mechanical gate: Free local tests and static checks catch basic mistakes first; only then does L2 review the work.',
+    ],
+  },
+  {
+    title: '2. Your first real run in the workbench',
+    summary: 'Real work happens in the workbench in three steps: Blueprint, Build, Sign-off. Use Back to workbench in the header to begin.',
+    points: [
+      'Blueprint: pick the project folder and connect an AI tool, talk the goal through with the architect model (or paste a finished RFC), check the team and budget, then click Review and start.',
+      'Build: the task map updates as work progresses; click any step to see what happened there. You are alerted when a decision needs you.',
+      'Sign-off: read the battle report and changed files, then Approve & merge or Request changes. After merging you can still roll back until the main branch gets a new commit.',
+    ],
+  },
+  {
+    title: '3. Beginner FAQ & troubleshooting',
+    summary: 'The most common questions when you start out.',
+    points: [
+      'Q: How does the Lab canvas relate to real runs? The Lab only simulates and never runs anything; the task map of a real run is on the Build page of the workbench. To reuse a Lab lineup, click Launch with this lineup in the banner.',
+      'Q: How do I spend the least? In the Blueprint launch bar, click Change project defaults and set the budget profile to Eco. You can rehearse first in the Lab with Starter 2-Tier Flow or OpenCode Go Bulk Factory.',
+      'Q: What happens on 429 rate limits or timeouts? Only that provider pauses in cooldown while sibling workers continue and stuck tasks auto-escalate.',
+      'Q: Is my main branch safe overnight? Yes - work happens inside isolated Git worktrees on dev and awaits human final approval.',
+    ],
+  },
+];
+
+const LEGEND_TIERS_EN: readonly { key: string; name: string; desc: string }[] = [
+  { key: 'L0', name: 'L0 - brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
+  { key: 'L1', name: 'L1 - planner & milestone gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
+  { key: 'L2', name: 'L2 - critical & micro review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
+  { key: 'L3', name: 'L3 - parallel bulk workers', desc: 'Runs high-concurrency routine implementation tasks via OpenCode Go.' },
+  { key: 'GATE', name: 'Mechanical gate', desc: 'Runs deterministic unit tests & lint checks before spending review quota.' },
+  { key: 'MERGE', name: 'Milestone merge', desc: 'Verifies file whitelists and squash-merges completed worktrees.' },
+];
+
+const LEGEND_EDGES_EN: readonly { tone: 'normal' | 'retry' | 'escalate'; name: string; desc: string }[] = [
+  { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, solid copper once traversed).' },
+  { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); the Max loops set on the retry edge itself caps the rounds; if the edge has none, the setting on a node in the loop applies.' },
+  { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
+];
+
+const SHORTCUTS_EN: readonly { keys: string; desc: string }[] = [
+  { keys: 'Space', desc: 'Play or pause simulation playback' },
+  { keys: 'Left / Right', desc: 'Step backward or forward one frame' },
+  { keys: 'Delete / Backspace', desc: 'Remove selected canvas node or edge' },
+  { keys: 'Ctrl / Cmd + K', desc: 'Open the command palette to search pages and actions (anywhere)' },
+  { keys: 'Alt + T', desc: 'Toggle Term Lens (anywhere)' },
+];
+
+const GUIDED_STEPS_EN: readonly { title: string; hint: string }[] = [
+  { title: 'Blueprint', hint: 'Describe what you want to build and shape the plan with the architect model.' },
+  { title: 'Build', hint: 'Watch the models plan, write, test, and review each task.' },
+  { title: 'Sign-Off', hint: 'Review the result and decide whether it lands on your main branch.' },
+];
+
+function runLimitMessages(locale: Locale) {
+  const text = textFor(locale);
+  const unit = (n: number) => n === 1 ? 'invocation' : 'invocations';
+  const countInvocations = (n: number) => text(`${n} ${unit(n)}`, `${n} 次调用`);
+  return {
+    title: text('Run limits', '运行上限'),
+    none: text('No limits', '不设上限'),
+    unavailable: text('Could not read the project run limits.', '无法读取项目运行上限。'),
+    description: text(
+      'A run pauses and waits for you when it reaches a limit. Changes apply the next time a run starts or resumes.',
+      '运行触及上限时将自动暂停并等待人工处理，修改将在下次启动或恢复运行时生效。',
+    ),
+    fields: {
+      max_invocations: text('Model invocations', '模型调用次数'),
+      max_model_minutes: text('Model working minutes', '模型工作分钟数'),
+      max_reported_cost_usd: text('Reported cost limit (USD)', '已上报费用上限（美元）'),
+    } satisfies Record<'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd', string>,
+    costHint: text(
+      '0 or empty means no limit. Only cost that models report is counted; an invocation that reports no cost adds nothing.',
+      '填 0 或留空表示不设上限。费用仅统计模型主动上报的部分。',
+    ),
+    save: text('Save run limits', '保存运行上限'),
+    saved: text('Run limits saved.', '运行上限已保存。'),
+    invalidWhole: (field: string) => text(`${field} must be a whole number, 0 or more.`, `${field}必须是不小于 0 的整数。`),
+    invalidNumber: (field: string) => text(`${field} must be a number, 0 or more.`, `${field}必须是不小于 0 的数字。`),
+    value: {
+      max_invocations: countInvocations,
+      max_model_minutes: (n: string) => text(`${n} model min`, `${n} 分钟模型工作时间`),
+      max_reported_cost_usd: (usd: string) => text(`${usd} reported cost`, `${usd} 已上报费用`),
+    },
+    usage: {
+      max_invocations: (used: string, max: string) => text(`${used} of ${max} invocations`, `已用 ${used} / ${max} 次调用`),
+      max_model_minutes: (used: string, max: string) => text(`${used} of ${max} model minutes`, `已用 ${used} / ${max} 分钟模型工作时间`),
+      max_reported_cost_usd: (used: string, max: string) => text(`${used} of ${max} reported cost`, `已上报费用 ${used} / ${max}`),
+    },
+    unreported: (n: number) => countInvocations(n) + text(' without reported cost', '未上报费用'),
+    badge: text('Limit reached', '触及上限'),
+    pause: {
+      max_invocations: (used: string, max: string) => text(
+        `Paused at the invocation limit: ${used} of ${max} invocations used.`,
+        `已触及调用次数上限并暂停：已用 ${used} / ${max} 次调用。`,
+      ),
+      max_model_minutes: (used: string, max: string) => text(
+        `Paused at the model time limit: ${used} of ${max} model minutes used.`,
+        `已触及模型工作时间上限并暂停：已用 ${used} / ${max} 分钟。`,
+      ),
+      max_reported_cost_usd: (used: string, max: string) => text(
+        `Paused at the reported cost limit: ${used} of ${max} reported cost used.`,
+        `已触及已上报费用上限并暂停：已上报 ${used}，上限 ${max}。`,
+      ),
+    },
+    resume: {
+      max_invocations: (n: number) => text(`Resume and allow ${n} more ${unit(n)}`, `继续运行并再允许 ${n} 次调用`),
+      max_model_minutes: (n: string) => text(`Resume and allow ${n} more model minutes`, `继续运行并再允许 ${n} 分钟模型工作时间`),
+      max_reported_cost_usd: (usd: string) => text(`Resume and allow ${usd} more reported cost`, `继续运行并再允许 ${usd} 已上报费用`),
+    },
+    resumeRemoved: text('Resume (limit removed)', '继续运行（该上限已移除）'),
+  };
+}
+
+function signOffSummaryMessages(locale: Locale) {
+  const text = textFor(locale);
+  const detail = locale === 'en' ? GUIDED_M3_EN.signOff : GUIDED_M3_ZH.signOff;
+  return {
+    title: text('Final Sign-Off', '最终验收'),
+    testsPassed: text('All tasks completed', '全部任务已完成'),
+    testsSummary: (passed: number, total: number) => text(`${passed}/${total} tasks completed`, `${passed}/${total} 个任务已完成`),
+    changedFiles: text('Changed files', '改动的文件'),
+    battleReport: text('Open Battle Report', '打开战报'),
+    approve: text('Approve & merge', '批准并合并'),
+    approveInto: (branch: string) => text(`Approve & merge into ${branch}`, `批准并合并到 ${branch}`),
+    revise: text('Request changes', '要求修改'),
+    reviseNote: text('Write what should change (required)', '填写修改意见（必填）'),
+    reviseHint: text(
+      'Submitting marks this run as superseded and returns to the blueprint with your note filled in; adjust the spec there, then launch again.',
+      '提交后将附带修改意见返回蓝图，调整规格后重新启动。',
+    ),
+    reviseSubmit: text('Send back to blueprint', '退回蓝图修改'),
+    rollback: text('Roll back', '回滚'),
+    working: text('Processing...', '正在处理…'),
+    /** The bar that stays at the bottom of the page: what is still open, what approving does, and the actions. */
+    bar: {
+      label: text('Sign-off actions', '验收操作'),
+      criteria: (passed: number, failed: number, pending: number) => locale === 'en'
+        ? `Acceptance criteria: ${[`${passed} passed`, `${failed} failed`, ...(pending ? [`${pending} for you to check`] : [])].join(', ')}`
+        : `验收条件：${[`${passed} 条通过`, `${failed} 条未通过`, ...(pending ? [`${pending} 条要你核对`] : [])].join('，')}`,
+      failed: (count: number) => text(`${count} ${count === 1 ? 'criterion' : 'criteria'} failed`, `${count} 条验收条件未通过`),
+      pending: (count: number) => text(
+        `${count} ${count === 1 ? 'criterion' : 'criteria'} still for you to check`, `还有 ${count} 条验收条件要你核对`),
+      allPassed: (count: number) => text(
+        count === 1 ? 'The acceptance criterion passed' : `All ${count} acceptance criteria passed`, `${count} 条验收条件都已通过`),
+      noCriteria: text('No numbered criteria to compare with, so check the changes yourself', '没有编号的验收条件，请自己核对改动'),
+      gateFailed: text('A run-level gate failed', '有运行级门禁未通过'),
+      noGateFailed: text('No gate failed', '没有门禁失败'),
+      impact: (files: number, branch: string | null) => text(
+        `Approving merges ${files} changed ${files === 1 ? 'file' : 'files'} into ${branch ?? 'the base branch'}`,
+        `批准后，${files} 个文件的改动会合并到 ${branch ?? '基准分支'}`),
+      archived: text('Archived runs cannot be approved', '已归档的运行不能批准'),
+      loading: text('Reading the run...', '正在读取运行信息…'),
+      notReady: (status: string) => text(`Status is "${status}", so it cannot be approved now`, `当前状态是「${status}」，暂时不能批准`),
+      technical: text('Technical details and revision history', '技术细节与修订历史'),
+      undo: text('Undo in revision history', '到修订历史中撤销'),
+    },
+    rollbackConfirm: text(
+      'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
+      '确定回滚本次合并？主分支将恢复至批准前状态。再次点击「回滚」确认，按 Esc 取消。',
+    ),
+    done: text(
+      'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
+      '已合并到主分支。在主分支有新提交前可随时回滚，初始备份标签也将保留。',
+    ),
+    revisedDone: text('Sent back with your notes. The run is paused until you resume it.', '已附意见退回，运行已暂停。'),
+    kpiTests: text('Tasks completed', '完成的任务'),
+    kpiFiles: detail.changedFiles,
+    kpiCost: text('Total spend', '本次总花费'),
+    kpiHumanInterventions: text('Human interventions', '人工介入'),
+    interventionDecision: text('decisions', '决策'),
+    interventionFailureAction: text('failure actions', '失败处置'),
+    interventionRunControl: text('run control', '运行控制'),
+    interventionOutcome: text('rework or rollbacks', '返工/回滚'),
+    interventionPolicy: text('policy changes', '策略修改'),
+    interventionScopeExtension: text('scope extensions', '放宽文件范围'),
+    interventionRequiredSignoffs: (count: number) => text(
+      `plus ${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
+      `另有验收 ${count} 次`,
+    ),
+    interventionNone: text('fully unattended', '全程无人值守'),
+    interventionExcludesNote: text('Excludes files edited or Git commands run outside Studio', '不含在 Studio 外手动改文件或操作 Git'),
+    openFolder: text('Open folder', '打开项目文件夹'),
+    openFile: text('Open', '打开'),
+    revealFile: text('Locate', '定位目录'),
+    openFailed: text('Could not open this path locally.', '本地无法打开该路径，请确认文件是否仍存在。'),
+    deliverablesTitle: text('What was built', '最终交付成果'),
+    originalRecords: text('Original records', '原始记录'),
+    sectionVerdict: text('Verdict', '结论'),
+    sectionEvidence: text('Evidence', '证据'),
+    sectionChanges: text('Changes', '变更'),
+    viewDetail: text('View', '查看'),
+    battleReportInline: text('Battle Report', '战报摘要'),
+    battleReportLoading: text('Loading battle report...', '正在加载战报……'),
+    battleReportFailed: text('Could not load inline battle report.', '在线战报加载失败，可点击右上角「打开战报」查看。'),
+    copyReport: text('Copy report', '复制战报'),
+    copiedReport: detail.dirtyWorktree.copied,
+  };
+}
+
+function unattendedMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    create: text('New project', '新建项目'),
+    createHint: text(
+      'Enter an absolute path outside any Git repository. The folder must be empty or new.',
+      '请输入 Git 仓库外的绝对路径。文件夹须为空或尚未创建。',
+    ),
+    title: text('Unattended mode', '无人值守'),
+    description: text(
+      'Automatically retry temporary failures, add related tests to scope or extend a timed-out check. You still confirm launch and merge.',
+      '遇到临时故障时自动重试，必要时将相关测试加入修改范围或延长已超时的检查。开始施工和合并仍需你确认。',
+    ),
+    confirmNodeBudget: text('Ask when a node runs out of repair attempts', '多次返工确认'),
+    notSaved: text('Run started, but the preference for future limits could not be saved.', '已开始施工，未能保存下次使用推荐值的偏好。'),
+    useRecommended: text('Use recommended limits from now on', '以后按推荐值执行'),
+    limits: text('Phase limits', '本期上限'),
+    rework: text('Rework attempts', '返工次数'),
+    reported_cost_usd: text('Reported cost (USD)', '已报费用（美元）'),
+    warn: text('Warn at', '提醒线'),
+    stop: text('Pause at', '停车线'),
+    remaining: text('Remaining', '剩余量'),
+    warnOnly: text('Reminder only', '只提醒，不停车'),
+    historyCoverage: text('Past calls with reported costs', '历史计费覆盖率'),
+    coverage: text('Calls with reported costs this phase', '本期计费覆盖率'),
+    costHint: text('Only costs reported by models count toward the limit.', '费用只统计模型报告的部分。'),
+    UNATTENDED_PREVIEW_CHANGED: text(
+      'Recommendations or settings changed. Review the updated limits and confirm launch again.',
+      '推荐值或配置已变化，请核对最新上限并重新确认开始施工。',
+    ),
+    checklist: text('What happened during the run', '中途发生了什么'),
+    addedPaths: text('Files added to scope', '新增到修改范围的文件'),
+    test_modified: text('Test changed', '修改了测试文件'),
+    test_deleted: text('Test deleted', '删除了测试文件'),
+    verify_cmd: text('Verification command changed', '修改了验证命令'),
+    config: text('Project configuration changed', '修改了项目配置'),
+    out_of_scope: text('Change outside scope', '改动超出范围'),
+    assertion_removed: text('Assertion removed', '删除了断言'),
+    skip_added: text('Test skip added', '新增了跳过测试的设置'),
+    unresolved: text('Unresolved issues', '仍未解决的事项'),
+    outlier: text('Exclude this revision chain from recommendations as an outlier', '将整条修订链标为异常，不计入推荐'),
+    change: (before: string, after: string) => text(
+      `Before exclusion: ${before}. After exclusion: ${after}.`,
+      `标记前为 ${before}，标记后为 ${after}。`,
+    ),
+    UNATTENDED_CHECKLIST_CHANGED: text(
+      'The merge commit changed. Review the new checklist and sign off again.',
+      '待合并的提交已变化，请查看新清单并重新验收。',
+    ),
+  };
+}
+
+function attentionMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    humanAttentionRequired: text('Human attention required', '需要人工处理'),
+    waitingHuman: text('Approval needed', '等待审批'),
+    readyForFinalGate: text('Ready to merge', '等待合并'),
+    failed: text('Run failed', '运行失败'),
+    paused: text('Run paused', '运行暂停'),
+    longCooldown: text('Provider quota cooldown', '服务商配额冷却中'),
+    approve: text('Approve', '批准'),
+    reject: text('Reject', '拒绝'),
+    resume: text('Resume', '恢复运行'),
+    dismiss: text('Dismiss', '关闭提醒'),
+    fallbackDetails: {
+      waiting_human: text('The run is waiting for a human decision.', '运行正在等待人工裁决。'),
+      ready_for_final_gate: text('All milestones passed and the run is ready for final review.', '全部里程碑已通过，等待验收。'),
+      failed: text('The run stopped because of an error.', '运行因错误而停止。'),
+      paused: text('The run is paused.', '运行当前处于暂停状态。'),
+      long_cooldown: text('A task is waiting for its provider quota to recover.', '任务正在等待服务商配额恢复。'),
+    } satisfies Record<AttentionCategory, string>,
+    docTitlePrefix: text('[! ', '[⚠ 提醒 '),
+    badges: {
+      waiting_human: text('Human decision', '人工裁决'),
+      ready_for_final_gate: text('Final gate', '验收'),
+      failed: text('Failed', '失败'),
+      paused: text('Paused', '暂停'),
+      long_cooldown: text('Quota cooldown', '配额冷却'),
+    } satisfies Record<AttentionCategory, string>,
+  } satisfies Record<AttentionTitleKey, string> & Record<string, unknown>;
+}
+
+const ATTENTION = { en: attentionMessages('en'), zh: attentionMessages('zh') };
+
+function decisionMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Your decision is needed', '待人工决策'),
+    submit: text('Submit decision', '提交决定'),
+    submitApprove: ATTENTION[locale].approve,
+    submitReject: text('Reject and pause the run', '拒绝并暂停运行'),
+    submitting: text('Submitting...', '正在提交…'),
+    noteLabel: text('Note for the team (optional)', '给模型的备注（可选）'),
+    kindPlanAmendment: text('Scope conflict: task plan exceeds allowed files', '范围限制：任务需求超出允许修改的文件范围'),
+    kindMergeConflict: text('Merge conflict needs review', '合并冲突：需要人工确认如何处理'),
+    kindGeneral: text('Confirmation needed', '需要人工确认'),
+    gatePassed: text('Gate passed', '门禁已通过'),
+    gateFailed: text('Gate failed', '门禁未通过'),
+    progressLabel: text('Reviewer summary', '评审小结'),
+    blockerLabel: text('Where it is stuck', '阻塞原因'),
+    allowedPathsLabel: text('Files this task is allowed to edit', '允许修改的文件范围'),
+    suggestedFixLabel: text('Reviewer suggestion', '评审建议'),
+    detailsToggle: (count: number) => text(`Issues the reviewer raised (${count})`, `评审指出的问题（${count} 项）`),
+    exemptLead: (version: number) => text(
+      `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
+      `按新审批策略（版本 ${version}），以下卡点已自动放行，无需逐项批准：`,
+    ),
+    authExpired: {
+      unknownTool: text('The provider', '该服务商'),
+      login: (tool: string, command: string) => text(
+        `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
+        `${tool} 登录已失效：请在终端运行 \`${command}\`，再选「批准」`,
+      ),
+      apiKey: (tool: string, key: string) =>
+        text(`${tool} login has expired: check ${key}, then continue`, `${tool} 登录已失效：请检查 ${key}，再选「批准」`),
+      relogin: (tool: string) => text(`${tool} login has expired: sign in again, then continue`, `${tool} 登录已失效：请重新登录，再选「批准」`),
+      stillNotReady: text('Still not signed in', '仍未登录'),
+    },
+    separationNotice: text(
+      'No model meets the review separation rule. Writing and reviewing need different models.',
+      '没有符合评审职责分离要求的模型，写代码和评审须由不同模型完成。',
+    ),
+    fixBlockedNotice: text(
+      'Every model that may fix this milestone has already reviewed it. On the computer, choose another fix model for this milestone, then redo it.',
+      '能修复该里程碑的模型都已参与评审。请先在电脑上为该里程碑更换修复模型，再选「重做当前节点」。',
+    ),
+    newReviewer: text('New review model', '新的评审模型'),
+    gateEnvironmentError: {
+      notice: (command: string, reason: string) => text(
+        `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
+        `门禁命令 ${command} 启动失败（${reason}），请排除故障，再选「批准」。`,
+      ),
+    },
+    /** The stop after planning that the launch option asks for; not an approval gate. */
+    planSignoff: {
+      title: text('Plan ready', '规划已完成'),
+      hint: text(
+        'Before the first task starts, you can open a task or milestone on the canvas to change its models. "Pause for now" pauses the run; resuming it later starts the build without asking again.',
+        '开工前可在画布点击任务或里程碑调整模型，确认无误后即可开始施工。',
+      ),
+      approve: text('Confirm and start building', '确认并开始施工'),
+      approveHint: text('Starts the first task with the current model settings.', '按当前模型设置开始第一个任务。'),
+      reject: text('Pause for now', '先暂停'),
+      rejectHint: text('The run pauses. Resuming it starts the build without asking again.', '运行会暂停。之后继续运行时直接开始施工，不再询问。'),
+      effect: text('Start building with the current plan.', '按当前规划开始施工。'),
+      /** The task panel's back button while this decision is open; it returns to the decision card. */
+      back: text('Back to plan confirmation', '返回规划确认'),
+    },
+  };
+}
+
+function failureRecoveryMessages(locale: Locale) {
+  const text = textFor(locale);
+  const lineup = locale === 'en' ? GUIDED_M3_EN.lineup : GUIDED_M3_ZH.lineup;
+  const invalidBase = text(
+    'Current branch or base does not match the milestone branch. Switch back before handing back.',
+    '当前分支或基准与里程碑分支不一致，请切回原里程碑分支后再交还。',
+  );
+  return {
+    retryWithModel: text('Retry with another model', '换模型重试'),
+    confirmTitle: text('Confirm retry with another model', '确认换模型重试'),
+    modelLabel: lineup.model,
+    effortLabel: lineup.effort,
+    modelNoteLabel: text('Note for the model (optional)', '给模型的说明（可选）'),
+    scopeNote: text('Only this retry uses the selected model; later tasks keep their assigned models.', '仅本次重试改用所选模型，后续任务保持原模型分工。'),
+    submitRetry: text('Retry with this model', '用所选模型重试'),
+    cancel: text('Cancel', '取消'),
+    failedSuffix: text(' (failed)', '（上次失败）'),
+    manualTakeover: text('Manual takeover', '人工接手'),
+    noWorktreeHint: text(
+      'No takeover worktree yet. Prepare one to edit and commit locally, then hand back to resume.',
+      '尚未准备接手目录。创建后可在本地修改并提交，再交还继续运行。',
+    ),
+    prepare: text('Prepare worktree', '准备接手目录'),
+    preparing: text('Preparing...', '准备中...'),
+    worktreePath: text('Worktree path', '接手目录'),
+    milestoneBranch: text('Milestone branch', '里程碑分支'),
+    copy: text('Copy', '复制'),
+    copied: text('Copied', '已复制'),
+    status: {
+      invalidBase,
+      dirty: (count: number) => text(
+        `${count} uncommitted ${count === 1 ? 'file' : 'files'} detected. Commit or discard changes before handing back.`,
+        `检测到 ${count} 个未提交文件。请先提交或还原改动后再交还。`,
+      ),
+      ahead: (count: number) =>
+        text(`${count} new ${count === 1 ? 'commit' : 'commits'} ready to hand back.`, `检测到 ${count} 个新提交，可以交还并继续运行。`),
+      awaitingCommit: text(
+        'Edit and commit in this worktree, then hand it back to resume from automated checks and milestone review.',
+        '在该目录修改并提交（git commit）后点击「交还并继续」，将从自动检查和里程碑评审恢复运行。',
+      ),
+    },
+    reviewNoteLabel: text('Note for milestone review (optional)', '给里程碑评审的说明（可选）'),
+    loadFailed: text('Could not load the available retry and takeover options.', '无法读取换模型重试和人工接手选项。'),
+    refresh: text('Refresh status', '刷新状态'),
+    handBack: text('Hand back & continue', '交还并继续'),
+    errors: {
+      WORKTREE_DIRTY: text(
+        'The takeover worktree has uncommitted changes. Commit or discard them before continuing.',
+        '接手目录有未提交的改动。请先提交或还原改动后再继续。',
+      ),
+      NO_HANDOFF_COMMIT: text('Commit your changes in the takeover worktree before handing it back.', '请在接手目录提交改动后再交还。'),
+      INVALID_HANDOFF_BASE: invalidBase,
+      RUN_NOT_FAILED: text('The run is no longer in a failed state. Refresh its status.', '当前运行已离开失败状态，请刷新状态。'),
+      RUN_BUSY: text(
+        'The run is busy or waiting for a decision. Check its status before trying again.',
+        '当前运行正在处理任务或等待决策，请查看运行状态后再试。',
+      ),
+      HANDOFF_UNAVAILABLE: text('Manual takeover is unavailable for this run.', '当前运行无法人工接手。'),
+      WORKSPACE_CHANGED: text('The workspace changed. Check the active workspace before trying again.', '工作区已切换，请确认当前工作区后再试。'),
+      RUN_LIMIT_REACHED: text('The run reached its usage limit. Check the limit before trying again.', '运行已达用量上限，请先检查限额。'),
+      UNCONFIRMED: text('Could not confirm the result. Check the run status before trying again.', '无法确认操作结果，请先查看运行状态再决定是否重试。'),
+      PROVIDER_NOT_READY: text(
+        'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
+        '所选模型的服务商尚未就绪。请选择其他模型，或在「工作区」检查连接。',
+      ),
+      INVALID_INPUT: text('Check the input (notes are limited to 4,000 characters) and try again.', '输入参数无效（说明最多 4,000 字），请检查后再试。'),
+    },
+  };
+}
+
+function inboxMessages(locale: Locale) {
+  const text = textFor(locale);
+  const archived = text('Archived', '已归档');
+  return {
+    label: text('Inbox', '决策收件箱'),
+    buttonAria: (count: number) => count > 0
+      ? text(`Decision inbox (${count} open)`, `决策收件箱（${count} 项待处理）`)
+      : text('Decision inbox (empty)', '决策收件箱（空）'),
+    empty: text('No runs currently need your input.', '当前无待处理运行。'),
+    windowNote: (window: number) => text(`Covers only the latest ${window} runs`, `只检查最近 ${window} 次运行`),
+    kinds: {
+      waiting_human: text('Human decision', '待人工决策'),
+      ready_for_final_gate: text('Ready for sign-off', '待最终验收'),
+      failed: ATTENTION[locale].failed,
+      paused: ATTENTION[locale].paused,
+      long_cooldown: text('Quota cooldown', '配额冷却中'),
+    } satisfies Record<AttentionCategory, string>,
+    targetTask: (taskId: string) => text(`Task ${taskId}`, `任务 ${taskId}`),
+    targetMilestone: (milestoneId: string) => text(`Milestone ${milestoneId}`, `里程碑 ${milestoneId}`),
+    targetSignOff: text('Final sign-off', '最终验收'),
+    targetRun: text('Whole run', '整次运行'),
+    archive: text('Archive', '归档'),
+    unarchive: text('Unarchive', '取消归档'),
+    archived,
+    archivedToast: archived,
+    unarchivedToast: text('Unarchived', '已取消归档'),
+    projectChanged: text('The workspace changed. Check the archive status in the original project.', '工作区已切换，请回到原项目查看归档状态。'),
+    archiveAria: (runId: string) => text(`Archive run ${runId}`, `归档运行 ${runId}`),
+  };
+}
+
+function briefingMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Since you left', '离开期间'),
+    markAria: text('New activity since you left', '离开期间有新动态'),
+    entryLabel: text('View since you left', '查看离开期间动态'),
+    loading: text('Loading activity...', '正在加载动态…'),
+    loadFailed: text('Could not load updates since you left.', '无法读取离开期间动态。'),
+    inFlightReview: (target: string) => text(`Independent review still running (${target})`, `独立评审仍在进行（${target}）`),
+    staleWorkspace: text('The workspace changed; this decision link is stale.', '工作区已切换，原待办链接已过期。'),
+    stalePolicy: text('Approval policy changed; this decision link is stale.', '审批策略已变更，原待办链接已过期。'),
+    staleHandled: text('This decision was already handled; the link is stale.', '该待办已处理，原链接已过期。'),
+    backToInbox: text('Back to Inbox', '回到收件箱'),
+    noCursor: text(
+      'No time away is recorded yet. Switch away from or close Studio and come back, and this lists what happened meanwhile.',
+      '暂无离开记录。切走或关闭 Studio 后再次返回，将在此汇总期间动态。',
+    ),
+    empty: text('No new events since then.', '此后无新事件。'),
+    since: (when: string) => text(`Since ${when}`, `自 ${when} 起`),
+    runSince: (when: string) => text(`This run was read up to ${when}; only later events are listed`, `本次运行已读至 ${when}，仅显示此后的事件`),
+    markAll: text('Mark all as read', '全部标为已读'),
+    markRun: text('Mark as read', '标为已读'),
+    openBuild: text('Open in Build', '在施工中打开'),
+    openSignOff: text('Open in Sign-Off', '在验收中打开'),
+    eventCount: (count: number) => text(`${count} ${count === 1 ? 'event' : 'events'}`, `${count} 个事件`),
+    range: (first: string, last: string) => text(`${first} to ${last}`, `从 ${first} 到 ${last}`),
+    humanInterventions: (count: number) => text(`Human interventions ${count}`, `人工介入 ${count} 次`),
+    counts: {
+      run_completed: text('Run completed', '运行完成'),
+      run_failed: ATTENTION[locale].failed,
+      run_paused: text('Run paused', '运行暂停'),
+      run_resumed: text('Run resumed', '运行恢复'),
+      milestones_passed: text('Milestones passed', '里程碑通过'),
+      milestones_rejected: text('Milestones rejected', '里程碑退回'),
+      tasks_passed: text('Tasks passed', '任务通过'),
+      tasks_failed: text('Tasks failed', '任务失败'),
+      tasks_escalated: text('Tasks escalated', '任务升级'),
+      gate_passed: text('Gate receipts passed', '门禁回执通过'),
+      gate_failed: text('Gate receipts failed', '门禁回执失败'),
+      decisions_resolved: text('Human decisions resolved', '人工决策已处理'),
+      diagnoses: text('Failure diagnoses', '失败诊断'),
+      failure_actions: text('Retries you started after a failure', '手动失败重试'),
+      failure_actions_auto: text('Retries the engine applied under the project setting', '自动失败重试'),
+      diagnosis_activity: text('Other diagnosis records', '其他诊断记录'),
+      plan_lint_warnings: text('Plan check warnings', '计划体检警告'),
+      other: text('Other events', '其他事件'),
+    },
+    notableTitle: text('Notable events', '重点事件'),
+    notableNone: text('No notable events', '暂无重点事件'),
+    notableMore: (shown: number, total: number) =>
+      text(`Showing ${shown} of ${total} notable events`, `显示 ${shown} 条，共 ${total} 条重点事件`),
+    exitCode: (code: number) => text(`Exit code ${code}`, `退出码 ${code}`),
+    /** A gate command that could not start: its reason replaces the exit code. */
+    couldNotRun: (reason: string) => text(`Could not run: ${reason}`, `无法运行：${reason}`),
+    waitingTitle: text('Waiting now', '当前等待事项'),
+  };
+}
+
+function projectDefaultsMessages(locale: Locale) {
+  const text = textFor(locale);
+  const launch = locale === 'en' ? GUIDED_M3_EN.launch : GUIDED_M3_ZH.launch;
+  return {
+    title: text('Project defaults', '项目默认配置'),
+    scope: launch.projectDefault,
+    description: text(
+      'Changes here write to .baton/baton.toml for future runs in this repository.',
+      '以下修改将写入当前仓库的 .baton/baton.toml，作为后续运行的默认配置。',
+    ),
+    budget: launch.confirmBudget,
+    provider: text('Provider', '服务商'),
+    channel: text('Channel', '渠道'),
+    model: text('Model', '模型'),
+    effort: text('Effort', '思考强度'),
+    effortDefault: text('Model default', '模型默认'),
+    policyHelp: text('Which checkpoints pause a run until you approve.', '配置运行中需暂停等待人工批准的关卡。'),
+    customModelTag: text('Custom', '自定义'),
+    save: text('Save role', '保存角色配置'),
+    saving: text('Saving...', '保存中…'),
+    loadFailed: text('Could not load project defaults.', '无法加载项目默认配置。'),
+    worktreePresets: {
+      title: text('Task worktree presets', '任务工作树预置'),
+      note: text(
+        'Writes [worktree] in .baton/baton.toml so every task worktree reuses shared dependencies and receives test configs.',
+        '配置任务工作树自动共享的依赖目录与复制的测试文件（写入 [worktree]）。',
+      ),
+      sharedDirsLabel: text('Shared dependency directories', '共享依赖目录'),
+      sharedDirsHelp: text(
+        'One relative path per line (e.g. .venv, web/node_modules). Linked into each task worktree without copying.',
+        '每行填一个相对路径（如 .venv、web/node_modules），以目录联接挂载进工作树，不重复拷贝。',
+      ),
+      copyFilesLabel: text('Copied test configuration files', '复制测试配置文件'),
+      copyFilesHelp: text(
+        'One relative path per line (e.g. .env.test). Unmodified copies stay hidden from git diffs and task commits.',
+        '每行填一个相对路径（如 .env.test），未改动时不会污染 git 状态或被提交进分支。',
+      ),
+      copyFilesSecurityNote: text(
+        'Task models can read files copied into the worktree. Only include local test configs here, never production secrets.',
+        '任务模型可读取所列文件，切勿放入生产密钥。',
+      ),
+      candidatesLabel: text('Detected in workspace:', '工作区自动探测到：'),
+      applyRecommended: text('Apply recommended presets', '应用推荐预置'),
+      applySuccess: text('Recommended worktree presets saved.', '已保存推荐的工作树预置。'),
+      editableVenvWarning: (dirs: string) => text(
+        `Editable install detected in ${dirs} pointing to the main workspace; VibeBaton puts each task worktree src/ and root first on PYTHONPATH so gates import worktree code.`,
+        `${dirs} 包含指向主仓库的可编辑安装。系统已优先加载工作树路径，确保门禁测试的是工作树代码。`,
+      ),
+      missingPathsWarning: (paths: string) => text(`Not found in workspace: ${paths}`, `当前工作区未找到以下配置路径：${paths}`),
+      legacyFallbackNote: text(
+        'Using default web/node_modules sharing until [worktree] is saved explicitly.',
+        '尚未自定义 [worktree] 配置，当前默认共享 web/node_modules。',
+      ),
+      save: text('Save worktree presets', '保存工作树预置'),
+      saving: text('Saving...', '保存中…'),
+      saved: text('Worktree presets saved.', '工作树预置已保存。'),
+      loadFailed: text('Could not load worktree presets.', '无法加载工作树预置配置。'),
+    },
+  };
+}
+
+const NODE_STATES_ZH: typeof NODE_STATES_EN = {
+  active: '● 运行中',
+  retrying: '↻ 重试中',
+  escalated: '▲ 已升级',
+  passed: '✓ 通过',
+  failed: '✕ 失败',
+};
+
+const TUTORIAL_CHAPTERS_ZH: typeof TUTORIAL_CHAPTERS_EN = [
+  {
+    title: '1. 一分钟看懂 VibeBaton（大模型接力工厂）',
+    summary: '把开发拆成流水线接力赛：规划、编码、测试、评审各司其职，只在关键节点花高阶模型额度。',
+    points: [
+      'L0（用户 + 架构模型）：在「蓝图」对齐需求与验收命令，在「验收」审阅战报并决定是否合并到主分支。',
+      'L1（规划师 & 里程碑评审）：把需求拆成带依赖关系的里程碑和任务，并在每个里程碑合并前把关整体验收。',
+      'L2（核心执行与逐项评审）：负责核心任务、接管 L3 阻塞升级的任务，并逐项审查常规任务代码。',
+      'L3（OpenCode Go 并发工人）：在独立 Git Worktree 沙盒目录里高并发开发常规模块，改错不会污染主工作区。',
+      '机械门禁：先运行本地测试与静态检查拦截低级错误，通过后再交由 L2 评审，兼顾成本与质量。',
+    ],
+  },
+  {
+    title: '2. 在工作台跑第一个真实任务',
+    summary: '真实开发在工作台完成，分为蓝图、施工、验收三步。点击顶栏「返回工作台」即可开始。',
+    points: [
+      '蓝图：选择项目目录并连接编程工具，与架构模型对齐需求（也可直接粘贴已有 RFC），确认阵容与预算后点击「核对并启动」。',
+      '施工：任务地图随进度实时更新，点击任意节点可查看执行详情；需要人工决策时将发送提醒。',
+      '验收：审阅战报与文件变更，选择「批准并合并」或「要求修改」；合并后在主分支产生新提交前支持一键回滚。',
+    ],
+  },
+  {
+    title: '3. 新手常见问题排查（FAQ）',
+    summary: '刚上手时最常见的几个问题。',
+    points: [
+      '问：实验室画布与真实运行有什么关系？答：实验室仅用于模拟推演，不会实际执行；真实运行的任务地图位于工作台「施工」页。如需沿用实验室阵容，可点击顶部横幅的「使用该阵容创建蓝图」。',
+      '问：如何降低成本？答：在蓝图页启动栏点击「修改项目默认配置」，将预算档位设为「节省」；也可先在实验室使用「极简入门双层流」或「OpenCode Go 批量工厂」推演。',
+      '问：半夜触发 429 限流或模型卡死怎么办？答：系统只把限流服务商送入冷却池，其他工具照常工作；同一任务多次不过会自动阶梯升档到更强模型。',
+      '问：AI 是否会破坏 main 主分支？答：不会。所有改动均在隔离工作树与 dev 分支内进行，受文件路径白名单物理约束，最终须经人工（L0）确认方可合并到主干。',
+    ],
+  },
+];
+
+const LEGEND_TIERS_ZH: typeof LEGEND_TIERS_EN = [
+  { key: 'L0', name: 'L0 · 头脑风暴与验收', desc: '在开工前对齐规格需求，并在最终合并前由你验收把关。' },
+  { key: 'L1', name: 'L1 · 规划与里程碑评审', desc: '将主规格拆解为无环任务图，并在里程碑合并前把关质量。' },
+  { key: 'L2', name: 'L2 · 核心攻坚与逐项评审', desc: '负责核心架构编写、熔断升级接管以及常规任务的逐项评审。' },
+  { key: 'L3', name: 'L3 · 并发批量执行', desc: '通过 OpenCode Go 高并发完成大量常规模块与单元测试开发。' },
+  { key: 'GATE', name: '机械测试门禁', desc: '先运行本地单测与静态检查拦截低级缺陷，节省上层评审额度。' },
+  { key: 'MERGE', name: '里程碑分支合并', desc: '自动校验文件改动白名单并执行工作树压缩合并。' },
+];
+
+const LEGEND_EDGES_ZH: typeof LEGEND_EDGES_EN = [
+  { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为铜色实线）。' },
+  { tone: 'retry', name: '本地自愈 / 退回修改', desc: '门禁失败或评审驳回时的退回路径。重试上限优先取连线的「最大循环」，未设置时取节点配置。' },
+  { tone: 'escalate', name: '熔断升级专家接管', desc: '升级交接路径（标有「升级」），在低成本节点连续阻塞时自动转交专家级模型。' },
+];
+
+const SHORTCUTS_ZH: typeof SHORTCUTS_EN = [
+  { keys: 'Space', desc: '播放或暂停当前工作流动画回放' },
+  { keys: '← / →', desc: '单步后退或前进一帧轨迹事件' },
+  { keys: 'Delete / Backspace', desc: '删除当前选中的节点或连线' },
+  { keys: 'Ctrl / ⌘ + K', desc: '打开命令面板，搜索页面和操作（全站）' },
+  { keys: 'Alt + T', desc: '开关术语透镜（全站）' },
+];
+
+const GUIDED_STEPS_ZH: typeof GUIDED_STEPS_EN = [
+  { title: '蓝图', hint: '描述目标需求，与架构模型敲定实施方案。' },
+  { title: '施工', hint: '实时追踪各模型规划、编码、测试与评审进度。' },
+  { title: '验收', hint: '审查产出与验证证据，决定是否合并到主分支。' },
+];
+
+function messages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    unattended: unattendedMessages(locale),
+    launch: {
+      reviewSeparation: {
+        title: text('Review separation', '评审职责分离'),
+        relaxed: text('Relaxed', '宽松'),
+        default: text('Default', '默认'),
+        strict: text('Strict', '严格'),
+        relaxedHint: text('Writers may review their own changes.', '允许编写模型评审自己的改动。'),
+        defaultHint: text('Use a different milestone reviewer from the last integrated writer.', '里程碑评审模型须与最后写入并合并代码的模型不同。'),
+        strictHint: text('Exclude all writers from task and milestone reviews within their scope.', '任务和里程碑评审均排除相应范围内所有写过代码的模型。'),
+        inactive: text('Too few eligible models to enforce separation.', '可用模型不足，暂不执行分离策略。'),
+        upgrade: text('We recommend default separation for this existing project.', '建议为这个旧项目启用默认分离策略。'),
+        useDefault: text('Use default', '启用默认策略'),
+        dismiss: text('Do not remind me again', '不再提醒'),
+        converge: text('Apply suggested reviewers', '一键调整评审阵容'),
+        unresolved: text('Some conflicts still need a reviewer.', '部分冲突仍需手动选择评审模型。'),
+        saving: text('Saving review policy...', '正在保存评审策略…'),
+        saveFailed: text('Could not save the review policy.', '评审策略保存失败。'),
+      },
+    },
+    nodeModel: {
+      reviewSeparation: {
+        title: text('Review conflicts', '评审冲突'),
+        self_review: text('The writer cannot review its own changes.', '编写模型不能评审自己的改动。'),
+        cross_node: text('The reviewer also wrote code in an upstream node.', '评审模型参与了上游节点的代码编写。'),
+        unsatisfiable: text('No eligible reviewer is available.', '没有符合要求的评审模型。'),
+        alternatives: text('Suggested reviewers', '建议的评审模型'),
+        previewFailed: text('Could not check review conflicts.', '无法检查评审冲突。'),
+      },
+    },
+    signoff: {
+      reviewSeparation: {
+        waived: {
+          title: text('One-time review separation waiver', '单次评审分离豁免'),
+          detail: text('A person allowed the same model to perform a separate review for this round.', '本轮经人工授权，允许同一模型另行执行评审。'),
+        },
+      },
+    },
+    approvalPolicy: approvalPolicyMessages(locale),
+    settings: locale === 'en' ? SETTINGS_EN : SETTINGS_ZH,
+    palette: locale === 'en' ? PALETTE_EN : PALETTE_ZH,
+    modelPicker: {
+      placeholder: text('Choose a model', '选择模型'),
+      search: text('Search models', '搜索模型'),
+      auto: text('Auto', '自动选择'),
+      custom: (model: string) => text(`Use custom model: ${model}`, `使用自定义模型：${model}`),
+      empty: text('No matching models', '没有匹配的模型'),
+      cooldown: text('Cooling down', '冷却中'),
+      metered_locked: text('Metered billing locked', '已锁定按量计费'),
+      not_ready: text('Readiness unknown', '就绪状态未知'),
+    },
+    landing: {
+      unavailable: text('This place cannot be opened right now: {reason}. Staying at {parent}.', '无法打开目标位置：{reason}，已停留在{parent}'),
+      pendingSelection: text('Handle the pending decision first; the selected task will show afterwards', '请先处理待决事项，处理后会显示所选任务'),
+      needs_local: text('Needs a local Studio connection', '需要连接本机 Studio'),
+      not_in_lab: text('Unavailable in Workflow Lab', '工作流实验室内不可用'),
+      stage_mismatch: text('Run stage has changed', '运行阶段已变化'),
+      no_decision: text('No decision is waiting', '当前没有待处理的决策'),
+      section_missing: text('Section is unavailable', '找不到对应的区块'),
+      item_missing: text('Item could not be found', '找不到指定的条目'),
+      timeout: text('Loading timed out', '加载超时'),
+      invalid_params: text('Invalid parameters', '参数无效'),
+      only_latest_failure: text('Only the latest failure is available', '仅可查看最近一次失败'),
+    } satisfies { unavailable: string; pendingSelection: string } & Record<ReasonCode, string>,
+    docTitle: text('VibeBaton - Multi-Agent Workflow Canvas', 'VibeBaton — 多智能体工作流画布'),
+    header: {
+      localConnected: text('Local mode', '本地模式'),
+      standaloneDemo: text('Standalone demo', '独立演示模式'),
+      guideButton: text('Guide', '教程'),
+      soundTitle: text('Interface sounds', '界面音效'),
+      soundToggleLabel: text('Sound effects', '开启音效'),
+      soundVolumeLabel: text('Volume', '音量'),
+      soundPreview: text('Preview', '试听'),
+      modeReplay: text('Replay', '案例回放'),
+      /** Navigation between the workbench and the offline workflow lab. */
+      lab: text('Workflow Lab', '工作流实验室'),
+      backToWorkbench: text('Back to workbench', '返回工作台'),
+      projectDefaults: text('Project defaults', '项目默认配置'),
+      more: text('More', '更多'),
+    },
+    tabs: {
+      ariaLabel: text('Workspace views', '工作区视图'),
+      canvas: text('Canvas', '画布'),
+      sidebar: text('Sidebar', '侧边栏'),
+      inspector: text('Inspector', '属性检查'),
+    },
+    splitPane: {
+      sidebarHandleLabel: text('Resize sidebar', '调整侧边栏宽度'),
+      inspectorHandleLabel: text('Resize inspector', '调整属性检查面板宽度'),
+      resizeHint: text('Double-click to reset the pane width.', '双击恢复面板默认宽度。'),
+    },
+    sidebar: {
+      nodePaletteTitle: text('Node palette', '节点面板'),
+      validationTitle: text('Validation', '图校验'),
+      notValidated: text('Not validated', '未校验'),
+      valid: text('Valid', '校验通过'),
+      validWithWarnings: (count: number) =>
+        locale === 'en' ? `Valid - ${count} warnings` : `通过 · ${count} 条警告`,
+      invalidWithErrors: (count: number) =>
+        locale === 'en' ? `Invalid - ${count} errors` : `无效 · ${count} 条错误`,
+      presetCounts: (nodes: number, edges: number) =>
+        locale === 'en' ? `${nodes} nodes - ${edges} edges` : `${nodes} 节点 · ${edges} 连线`,
+      difficulty: {
+        beginner: text('Beginner', '入门'),
+        intermediate: text('Intermediate', '进阶'),
+        pro: text('Pro', '专业'),
+        expert: text('Expert', '专家'),
+        live: text('Live', '实时'),
+      } as Record<string, string>,
+      roleMustBeString: (index: number) =>
+        locale === 'en' ? `nodes[${index}].role must be a string` : `第 ${index} 个节点的角色字段必须为字符串`,
+      liveRunTitle: text('Live run workflow', '实时运行工作流'),
+      liveRunTasks: (passed: number, total: number) =>
+        locale === 'en' ? `${passed}/${total} tasks` : `${passed}/${total} 个任务`,
+    },
+    transfer: {
+      sectionTitle: text('Save, import & share', '工作流配方与案例分享'),
+      sectionSubtitle: text('A recipe (.baton.json) is the workflow itself, saved as a file or link. A run case (.baton-case.json) is a recorded run you can import and replay on the canvas.', '配方（.baton.json）用于保存或分享工作流结构，案例（.baton-case.json）用于导出并在画布回放运行记录。'),
+      importCard: {
+        title: text('Import recipe or case', '导入配方或案例'),
+        desc: text('Load a file or paste JSON or a recipe link.', '选择文件、粘贴 JSON 或配方链接。'),
+      },
+      exportRecipeCard: {
+        title: text('Export recipe', '导出配方'),
+        desc: text('Save or share the current workflow.', '保存或分享当前工作流。'),
+      },
+      exportCaseCard: {
+        title: text('Export run case', '导出运行案例'),
+        desc: text('Create a replay case with sensitive details removed.', '生成已脱敏的运行回放。'),
+      },
+      importModal: {
+        title: text('Import recipe or case', '导入配方或案例'),
+        dropHint: text('Drop a .baton.json or .baton-case.json file here, or choose a file.', '将 .baton.json 或 .baton-case.json 文件拖到此处，或点击选择文件。'),
+        pasteLabel: text('Paste JSON or a recipe link', '粘贴 JSON 或配方链接'),
+        detectRecipe: text('Recipe detected', '已识别配方'),
+        detectCase: text('Run case detected', '已识别运行案例'),
+        invalid: text('Enter a valid recipe, case, or recipe link.', '请输入有效的配方、案例或配方链接。'),
+        nodes: text('Nodes', '节点'),
+        edges: text('Edges', '连线'),
+        duration: text('Duration', '耗时'),
+        tasks: text('Tasks', '任务'),
+        validationOk: text('Validation passed', '校验通过'),
+        validationFail: text('Validation failed', '校验失败'),
+        redactionClean: text('Redaction verified', '脱敏检查通过'),
+        redactionWarn: text('Review redaction', '请检查脱敏结果'),
+        applyRecipe: text('Apply recipe to canvas', '将配方应用到画布'),
+        loadCase: text('Load & replay case', '加载并回放案例'),
+        overwriteWarning: text('Continuing will replace the current canvas.', '继续操作将替换当前画布。'),
+        errors: {
+          sizeLimit: text('Transfer payload exceeds the 4 MB size limit.', '导入内容超过 4 MB 大小上限。'),
+          notTransfer: text('Enter a recipe, replay case, or recipe share link.', '请输入配方、回放案例或配方分享链接。'),
+          brokenLink: text('The recipe link is incomplete or damaged. Copy it again.', '配方链接不完整或已损坏，请重新复制。'),
+          caseSchema: text('Case bundle must have schema_version baton-case/v1.', '案例文件的 schema_version 必须为 baton-case/v1。'),
+          caseFields: text('Case bundle requires case_id, title, summary, and created_at strings.', '案例文件缺少 case_id、title、summary 或 created_at 文本字段。'),
+          caseTutorialFlag: text('isOfficialTutorial must be a boolean.', 'isOfficialTutorial 必须为布尔值。'),
+          caseMeta: text('Case meta requires run metrics, models, stages, and billing.', '案例 meta 缺少运行指标、模型、阶段或计费信息。'),
+          caseRedaction: text('Case redaction_report requires all redaction counts and a clean flag.', '案例 redaction_report 缺少各项脱敏计数或 clean 标记。'),
+          caseTraceEmpty: text('Case trace must contain at least one event.', '案例轨迹至少需包含一个事件。'),
+          caseTraceEvent: text('Each trace event requires a numeric seq and timestamp, a kind, and replay fields.', '每个轨迹事件都需要数值型 seq 和 timestamp、kind 以及回放字段。'),
+          unreachableNode: (id: string) =>
+            locale === 'en' ? `Unreachable node '${id}'` : `节点“${id}”无法从任何入口到达`,
+          // English mirrors the validator's own wording, so English output is unchanged.
+          graph: {
+            notObject: (path: string) =>
+              locale === 'en' ? `${path} must be a JSON object` : `${path} 必须是 JSON 对象`,
+            missingField: (path: string, name: string) =>
+              locale === 'en' ? `${path} is missing required field '${name}'` : `${path} 缺少必填字段“${name}”`,
+            wrongType: (path: string, name: string, type: string) =>
+              locale === 'en' ? `${path}.${name} must have type ${type}` : `${path}.${name} 的类型必须是 ${type}`,
+            unknownNodeType: (type: string, path: string) =>
+              locale === 'en' ? `Unknown node type '${type}' at ${path}.type` : `${path}.type 的节点类型“${type}”无法识别`,
+            badPosition: (path: string) =>
+              locale === 'en' ? `${path}.position must have finite numeric x and y` : `${path}.position 的 x 和 y 必须是有限的数字`,
+            handlesNotStrings: (path: string) =>
+              locale === 'en' ? `${path} handles must be strings` : `${path} 的端口名必须是字符串`,
+            maxLoopsNotInteger: (path: string) =>
+              locale === 'en' ? `${path}.max_loops must be an integer` : `${path}.max_loops 必须是整数`,
+            noNodes: text('Workflow graph must contain at least one node', '工作流至少需包含一个节点'),
+            duplicateNode: (id: string) =>
+              locale === 'en' ? `Duplicate node id '${id}'` : `节点 ID“${id}”重复`,
+            duplicateEdge: (id: string) =>
+              locale === 'en' ? `Duplicate edge id '${id}'` : `连线 ID“${id}”重复`,
+            danglingSource: (edge: string, node: string) =>
+              locale === 'en' ? `Edge '${edge}' has dangling source '${node}'` : `连线“${edge}”的起点“${node}”不存在`,
+            danglingTarget: (edge: string, node: string) =>
+              locale === 'en' ? `Edge '${edge}' has dangling target '${node}'` : `连线“${edge}”的终点“${node}”不存在`,
+            noEntry: text('Workflow graph has no entry nodes', '工作流没有入口节点'),
+            unboundedCycle: (path: string) =>
+              locale === 'en' ? `Unbounded cycle without max_loops >= 1: ${path}` : `循环未设置有效的 max_loops（须 ≥ 1）：${path}`,
+          },
+        },
+      },
+      exportRecipeModal: {
+        title: text('Export recipe', '导出配方'),
+        assurance: text('Contains the workflow structure and every node setting as shown on the canvas, including models and gate commands. No run records or project files. Check the JSON preview before sharing.', '包含流程结构与画布节点配置（含模型与门禁命令），不含运行记录与项目文件。分享前建议在 JSON 预览中核对。'),
+        download: text('Download .baton.json', '下载 .baton.json'),
+        copyJson: text('Copy JSON', '复制 JSON'),
+        copyLink: text('Copy recipe link', '复制配方链接'),
+        copied: text('Copied to clipboard', '已复制到剪贴板'),
+        previewToggle: text('JSON preview', '预览 JSON'),
+        counts: (nodes: number, edges: number) =>
+          locale === 'en' ? `${nodes} ${nodes === 1 ? 'node' : 'nodes'} - ${edges} ${edges === 1 ? 'edge' : 'edges'}` : `${nodes} 个节点 · ${edges} 条连线`,
+        manualCopyHint: text('Copy the selected text below.', '请手动复制下方内容。'),
+      },
+      exportCaseModal: {
+        title: text('Export run case', '导出运行案例'),
+        titleLabel: text('Case title', '案例标题'),
+        includeReviews: text('Include sanitized review summaries', '包含已脱敏的评审摘要'),
+        anonymize: text('Anonymize run ID', '匿名化运行 ID'),
+        checklistTitle: text('Redaction checklist', '脱敏检查清单'),
+        secrets: text('Secrets redacted', '已遮蔽密钥'),
+        paths: text('Paths anonymized', '已匿名化路径'),
+        emails: text('Emails redacted', '已遮蔽邮箱地址'),
+        ips: text('Private IP addresses redacted', '已遮蔽内网 IP 地址'),
+        diffs: text('Raw diffs removed', '已移除原始代码差异'),
+        stacks: text('Stack traces removed', '已移除堆栈追踪'),
+        verifiedClean: text('Redaction verified', '脱敏检查通过'),
+        notClean: text('Review redaction before sharing', '分享前请检查脱敏结果'),
+        download: text('Download .baton-case.json', '下载 .baton-case.json'),
+        copyJson: text('Copy case JSON', '复制案例 JSON'),
+        copied: text('Copied', '已复制'),
+        defaultTitle: text('Run replay', '运行回放'),
+        previewReplay: text('Preview in replay player', '在播放器中预览'),
+        loading: text('Preparing run case...', '正在生成运行案例…'),
+        error: text('Could not prepare the run case.', '生成运行案例失败。'),
+      },
+      playback: {
+        startPrefix: text('Start: ', '开始回放：'),
+        switcherLabel: text('Choose a replay case', '选择回放案例'),
+        importAnother: text('Import another case', '导入其他案例'),
+        summaryPill: (elapsed: string, passed: number, total: number, { separator = text(' | ', ' · '), clean = true } = {}) =>
+          locale === 'en' ? [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator) : [elapsed, `${passed}/${total} 项任务`, clean ? '脱敏回放' : '请检查脱敏结果'].join(separator),
+      },
+    },
+    nodeTypes: {
+      planner_node: text('Planner', '规划'),
+      router_node: text('Router', '路由'),
+      worker_node: text('Worker', '执行'),
+      gate_node: text('Gate', '门禁'),
+      reviewer_node: text('Reviewer', '评审'),
+      merge_node: text('Merge', '合并'),
+      human_gate_node: text('Human gate', '人工验收'),
+    } satisfies Record<NodeType, string>,
+    nodeStates: locale === 'en' ? NODE_STATES_EN : NODE_STATES_ZH,
+    nodeCard: {
+      parallelWorkersTitle: text('Parallel workers', '并发执行数'),
+      microReview: text('Micro review', '逐项评审'),
+      /** Marks a node whose models were chosen by hand for this run. */
+      manual: text('Custom model', '自选模型'),
+    },
+    canvas: {
+      controls: text('Map controls', '画布控制'),
+      zoomIn: text('Zoom in', '放大'),
+      zoomOut: text('Zoom out', '缩小'),
+      fitView: text('Fit the whole map', '适应画面'),
+      interactive: text('Lock or unlock editing', '锁定或解锁编辑'),
+      minimap: text('Minimap', '小地图'),
+      nodeHelp: text('Press Enter to show its details.', '按回车查看详情。'),
+    },
+    liveClock: {
+      live: text('LIVE', '实时计时'),
+      liveBadgeLabel: text('Live timer running', '计时进行中'),
+    },
+    attention: ATTENTION[locale],
+    playback: {
+      scenarioAria: text('Scenario', '仿真场景'),
+      scenarios: {
+        happy_path: text('Happy path', '正常流转'),
+        gate_retry: text('Gate retry', '门禁重试'),
+        escalate: text('Escalate', '熔断升级'),
+      } satisfies Record<Scenario, string>,
+      scenarioModeBadge: text('Dry-run script', '演练剧本（只读演示）'),
+      scenarioDescriptions: {
+        happy_path: text('Rehearses a smooth pass where coding and checks succeed on the first try (read-only preview, uses no quota).', '模拟编写与测试一次通过、直达人工验收的流程（只读演示，不消耗额度）。'),
+        gate_retry: text('Rehearses a failed check on attempt 1 so you can see the automatic fix-and-retest loop.', '模拟首次测试失败后，自动打回修复并重测的闭环流程。'),
+        escalate: text('Rehearses a tough review finding on attempt 1 so you can see the task handed off to a stronger model.', '模拟常规模型受阻时，自动升级交由更强模型接手的流程。'),
+      } satisfies Record<Scenario, string>,
+      scenarioUnsupported: {
+        gate_retry: (presetName) =>
+          locale === 'en' ? `"${presetName}" has no failed-check retry loop, so it follows the same path as Happy path.` : `当前「${presetName}」预设未配置测试失败重试路径，推演流程与「正常流转」相同。`,
+        escalate: (presetName) =>
+          locale === 'en' ? `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy path.` : `当前「${presetName}」预设未配置评审升级路径，推演流程与「正常流转」相同。`,
+      } satisfies Record<Exclude<Scenario, 'happy_path'>, (presetName: string) => string>,
+      switchScenarioPreset: (presetName: string, scriptLabel: string) =>
+        locale === 'en' ? `Switch to "${presetName}" to preview ${scriptLabel}` : `切换至「${presetName}」查看${scriptLabel}演示`,
+      replayButton: text('Stage 1 real-run replay (60x)', '一期实录回放（60×）'),
+      replayTitle: text('VibeBaton\'s real record of building its own Stage 1: 107 minutes replayed at 60x', 'VibeBaton 首期自举开发实录：107 分钟 60 倍速回放'),
+      exitReplay: text('Exit replay', '退出回放'),
+      play: text('Play', '播放'),
+      pause: text('Pause', '暂停'),
+      stepBack: text('Step back', '单步后退'),
+      stepForward: text('Step forward', '单步前进'),
+      reset: text('Reset playback', '重置回放'),
+      speedAria: (speed: number) =>
+        locale === 'en' ? `Playback speed ${speed}x` : `回放倍速 ${speed}x`,
+      stepCount: (step: number, total: number) =>
+        locale === 'en' ? `Step ${step} / ${total}` : `步骤 ${step} / ${total}`,
+      ready: text('Ready', '就绪'),
+      waitValidation: text('Rehearsal starts once the workflow passes validation', '工作流校验通过后才能推演'),
+      traceKinds: {
+        node_started: text('Node started', '节点启动'),
+        node_completed: text('Node completed', '节点完成'),
+        node_failed: text('Node failed', '节点失败'),
+        edge_traversed: text('Edge traversed', '连线流转'),
+        loop_limit_reached: text('Loop limit reached', '达到循环上限'),
+        graph_completed: text('Workflow completed', '流程完成'),
+        graph_halted: text('Workflow halted', '流程中止'),
+      } satisfies Record<TraceKind, string>,
+    },
+    inspector: {
+      asideAria: text('Workflow inspector', '工作流属性面板'),
+      tablistAria: text('Workflow inspector views', '属性检查视图'),
+      tabInspector: text('Inspector', '属性检查'),
+      tabTrace: text('Rehearsal & replay trace', '推演与回放轨迹'),
+      detailsId: text('ID', '编号'),
+      detailsNodes: text('Nodes', '节点数'),
+      detailsEdges: text('Edges', '连线数'),
+      emptyHint: text('Click a node or edge on the canvas to edit its name, role, model and loop limit.', '点击画布上的节点或连线，可修改名称、角色、模型和循环次数。'),
+      nodeHeadingPrefix: text('Node', '节点'),
+      edgeHeadingPrefix: text('Edge', '连线'),
+      fields: {
+        label: text('Label', '名称'),
+        role: text('Role', '角色'),
+        provider: text('Provider', '服务商'),
+        model: text('Model', '模型'),
+        maxLoops: text('Max loops', '最大循环'),
+        sourceHandle: text('Route condition (source handle)', '流转条件（源端口）'),
+        sourceHandlePlaceholder: text('e.g. pass, fail, critical', '如 pass、fail、critical'),
+        targetHandle: text('Target handle', '目标端口'),
+        targetHandlePlaceholder: text('usually in', '通常为 in'),
+      },
+      saveHotReload: text('Save to baton.toml (Hot-Reload)', '保存到 baton.toml（热重载）'),
+      canvasImmediateNote: text('Edits here change only this Lab recipe, not your project. To change each role\'s default model, go to Settings > Workflow.', '此处修改仅影响实验室配方。如需修改项目默认模型，请前往「设置 → 工作流」。'),
+      traceTitle: text('Trace', '执行轨迹'),
+      traceAria: text('Simulation trace', '仿真轨迹'),
+      noTrace: text('No trace yet.', '暂无轨迹数据。'),
+      reconnecting: text('reconnecting...', '重连中…'),
+      runSyncing: text('Loading selected run...', '正在加载选中运行…'),
+      runSyncFailed: text('Selected run failed to load. Refresh or choose another run.', '选中运行加载失败，请刷新或切换其他运行。'),
+      runHistoryLabel: text('Run history', '历史运行切换'),
+      runHistoryOption: (id: string, status: string, passed: number, total: number, elapsed: string) =>
+        locale === 'en' ? `${id} - ${status} (${passed}/${total} - ${elapsed})` : `${id} · ${status}（${passed}/${total} 任务 · ${elapsed}）`,
+      stageTimingTitle: text('Stage timing', '阶段耗时明细'),
+      modelRuntimeTitle: text('Model runtime', '模型运行统计'),
+      billingTotalCost: (usd: string) =>
+        locale === 'en' ? `Total cost ${usd}` : `总费用 ${usd}`,
+      billingTokens: (prompt: string, completion: string, cached: string) =>
+        locale === 'en' ? `Prompt ${prompt} - Completion ${completion} - Cached ${cached}` : `输入 ${prompt} · 输出 ${completion} · 缓存 ${cached}`,
+      billingPerModel: (prompt: string, completion: string) =>
+        locale === 'en' ? `Prompt ${prompt} - Completion ${completion}` : `输入 ${prompt} · 输出 ${completion}`,
+      /** Shown instead of an amount when no call reported a cost, in every cost display. */
+      billingNotReported: text('Not reported', '未上报'),
+      billingCoverage: (reported: number, total: number) =>
+        locale === 'en' ? `${reported} of ${total} calls reported usage` : `${total} 次调用中 ${reported} 次上报了用量`,
+      totalElapsed: (elapsed: string) =>
+        locale === 'en' ? `Total: ${elapsed}` : `总耗时：${elapsed}`,
+      estimatedTag: text('est.', '推算'),
+      callCount: (count: number) =>
+        locale === 'en' ? `${count} calls` : `${count} 次调用`,
+      avgDuration: (avg: string) =>
+        locale === 'en' ? `avg ${avg}` : `均耗 ${avg}`,
+      taskDetailCounters: (heal: number, reject: number, escalated: number) =>
+        locale === 'en' ? `Fixed and retried itself ${heal} - Sent back by review ${reject} - Handed to a stronger role ${escalated}` : `自愈重试 ${heal} 次 · 评审退回 ${reject} 次 · 升级接管 ${escalated} 次`,
+      taskDetailFiles: text('Files it may change', '允许改动的文件'),
+      taskDetailLastError: text('Latest error', '最近一次错误'),
+      taskDetailEvents: text('Events of this task', '任务事件'),
+      taskDetailNoEvents: text('No events recorded for this task yet.', '当前任务暂无事件记录。'),
+      startRealRun: text('Go to Guided mode to start a run', '前往引导模式开始施工'),
+      battleReport: text('Battle Report', '战报'),
+      pauseRun: text('Pause', '暂停'),
+      resumeRun: text('Resume', '恢复'),
+      decisionNote: text('Decision note (optional)', '审批备注（可选）'),
+      approve: text('Approve', '批准'),
+      reject: text('Reject', '驳回'),
+      tasksAria: text('Run tasks', '任务列表'),
+      table: {
+        id: text('ID', '编号'),
+        title: text('Title', '标题'),
+        tier: text('Tier', '层级'),
+        status: text('Status', '状态'),
+        assignee: text('Assignee', '执行角色'),
+      },
+      noTasks: text('No tasks yet.', '暂无任务。'),
+      runStatuses: {
+        PLANNING: text('Planning', '规划中'),
+        IN_PROGRESS: text('In progress', '进行中'),
+        REVIEWING: text('Reviewing', '评审中'),
+        GATE_CHECKING: text('Gate checking', '门禁检查中'),
+        COOLDOWN: text('Quota cooldown', '配额冷却中'),
+        RUNNING: text('Running', '运行中'),
+        PAUSED: text('Paused', '已暂停'),
+        WAITING_HUMAN: text('Waiting for human', '等待人工审批'),
+        READY_FOR_FINAL_GATE: text('Ready for final gate', '等待验收'),
+        COMPLETED: text('Completed', '已完成'),
+        FAILED: text('Failed', '已失败'),
+        HALTED: text('Halted', '已中止'),
+        SUPERSEDED: text('Superseded', '已被接替'),
+        SKIPPED: text('Skipped', '已跳过'),
+        IDLE: text('Idle', '空闲'),
+        PASSED: text('Passed', '已通过'),
+        PENDING: text('Pending', '排队中'),
+        REJECTED: text('Rejected', '已驳回'),
+        CANCELLED: text('Cancelled', '已取消'),
+        ESCALATED: text('Escalated', '已升级'),
+        UNKNOWN: text('Unknown', '未知状态'),
+      } as Record<string, string>,
+      eventLogAria: text('Run event log', '运行事件日志'),
+      mergeConflictEventKinds: {
+        merge_conflict_detected: text('Merge conflict detected', '检测到合并冲突'),
+        merge_conflict_resolved: text('Merge conflict resolved', '合并冲突已解决'),
+        merge_conflict_failed: text('Merge conflict resolution failed', '合并冲突解决失败'),
+      },
+      noEvents: text('No events yet.', '暂无事件。'),
+      originalNote: text('Original note', '查看原文'),
+      planningStageLabel: text('01_PLAN', '01_PLAN · 规划'),
+      /** Stage timing label for the 00_PANEL phase. */
+      panelStageLabel: text('Specialist panel', '专家会诊'),
+      /** Live-graph node labels for panel-mode runs. */
+      liveGraphNodes: {
+        specialist: text('Specialist', '会诊专家'),
+        synthesizer: text('Synthesizer', '综合裁决'),
+      },
+      modalReportTitle: text('Battle Report', '战报详情'),
+      reportRendered: text('Rendered', '渲染视图'),
+      reportRaw: text('Raw Markdown', '原始 Markdown'),
+      reportCopy: text('Copy Markdown', '复制 Markdown'),
+      copiedInline: text('Copied', '已复制'),
+      rfcMarkdownOption: text('RFC markdown', 'RFC Markdown 文本'),
+      runModes: {
+        overnight: text('overnight', '通宵无人值守'),
+        interactive: text('interactive', '交互式'),
+      },
+      cancel: text('Cancel', '取消'),
+      startRun: text('Start run', '立即启动'),
+      errors: {
+        enterRelativePath: text('Enter a path relative to the repository.', '请输入相对于仓库根目录的路径。'),
+      },
+      modalCloseAria: text('Close dialog', '关闭弹窗'),
+      panelCloseAria: text('Close panel', '关闭面板'),
+    },
+    toasts: {
+      dismiss: text('Dismiss', '关闭提示'),
+      imported: (name: string) =>
+        locale === 'en' ? `Imported ${name}` : `已导入工作流：${name}`,
+      loadedShared: (name: string) =>
+        locale === 'en' ? `Loaded shared recipe: ${name}` : `已加载分享工作流：${name}`,
+      invalidShared: (reason: string) =>
+        locale === 'en' ? `Invalid shared recipe link: ${reason}` : `无效的分享链接：${reason}`,
+      replayLoaded: text('Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded', '已加载一期真实自举回放（v0.2.0 · 107 分钟 @ 60×）'),
+      unknownPreset: (id: string) =>
+        locale === 'en' ? `Unknown preset '${id}'` : `未知预置工作流 '${id}'`,
+      reportCopied: text('Battle report copied to clipboard', '已复制战报 Markdown 到剪贴板'),
+    },
+    quickStart: {
+      title: text('Quick start & tutorial', '快速开始与新手教程'),
+      subtitle: text('VibeBaton has a team of models build software as a relay: settle the plan in Blueprint, let it build, then you sign off and merge. This is the Lab: everything here is a simulation and never touches your project. To do real work, use Back to workbench in the header.', '通过蓝图规划、自动施工、验收合并完成开发。实验室仅用于模拟推演（不改动项目），真实运行请点击顶栏「返回工作台」。'),
+      tablistAria: text('Guide sections', '教程分页'),
+      tabQuickStart: text('Quick start', '快速开始'),
+      tabLegend: text('Legend & shortcuts', '图例与快捷键'),
+      tabTutorial: text('Tutorial', '详细教程'),
+      steps: {
+        tryStarterTitle: text('Play the Starter 2-Tier Flow simulation', '播放「极简入门双层流」模拟'),
+        tryStarterDesc: text('Switch the canvas to the minimal OpenCode Go two-tier workflow and play one run that goes smoothly.', '将画布切换为 OpenCode Go 极简双层工作流，播放完整接力演示。'),
+        watchReplayTitle: text('Watch a real development replay (60x)', '观看一次真实开发回放（60× 快放）'),
+        watchReplayDesc: text('The real record of VibeBaton building itself: 3 milestones, gate catches and one escalation.', 'VibeBaton 自举开发的真实记录：含 3 个里程碑、门禁拦截与一次升级。'),
+        inspectNodeTitle: text('Inspect and edit a worker node', '查看并修改一个执行节点'),
+        inspectNodeDesc: text('Select a worker node on the canvas and change its tool and model on the right. Share the edited workflow with Export recipe on the left.', '选中画布上的执行节点，在右侧面板修改其工具与模型；完成后可在左侧「导出配方」分享。'),
+      },
+      tutorialChapters: locale === 'en' ? TUTORIAL_CHAPTERS_EN : TUTORIAL_CHAPTERS_ZH,
+      legendTiersTitle: text('Tier roles & responsibilities', '层级与职责说明'),
+      legendTiers: locale === 'en' ? LEGEND_TIERS_EN : LEGEND_TIERS_ZH,
+      legendEdgesTitle: text('What the edge colours mean', '连线颜色说明'),
+      legendEdges: locale === 'en' ? LEGEND_EDGES_EN : LEGEND_EDGES_ZH,
+      shortcutsTitle: text('Shortcuts & tips', '常用快捷键'),
+      shortcuts: locale === 'en' ? SHORTCUTS_EN : SHORTCUTS_ZH,
+      dontShowAgain: text("Don't open automatically when I enter the Lab", '下次进入实验室时不再自动弹出'),
+      getStarted: text('Get started', '开始使用'),
+    },
+    tour: {
+      startTourButton: text('Start tour', '开始导览'),
+      startTourBanner: text('Follow the highlights for a 1-minute look around the Lab.', '跟随高亮引导，1 分钟了解实验室主要区域。'),
+      stepProgress: (current: number, total: number) =>
+        locale === 'en' ? `Step ${current} / ${total}` : `第 ${current} 步，共 ${total} 步`,
+      next: text('Next', '下一步'),
+      prev: text('Back', '上一步'),
+      skip: text('Skip', '跳过'),
+      finish: text('Finish', '完成'),
+      clickHint: text('Click the highlight or Next to continue; try things out after the tour.', '点击高亮区域或「下一步」继续，导览结束后可自由操作。'),
+      steps: {
+        'live-run-card': {
+          title: text('Live run workflow', '实时运行工作流'),
+          description: text('Follow the selected run and its milestones on the canvas.', '在画布上跟踪选中运行的里程碑进度。'),
+          hint: text('Click the live run card to open its workflow.', '点击实时运行卡片打开对应的工作流。'),
+        },
+        'budget-profile': {
+          title: text('Budget profile', '预算档位'),
+          description: text('Set cost and reasoning preferences for local runs.', '为本地运行设置成本和思考强度偏好。'),
+          hint: text('Compare Eco, Balanced, and Max Quality.', '查看节省、均衡和质量优先三个档位。'),
+        },
+        'recipe-plaza': {
+          title: text('Recipe Plaza', '工作流广场'),
+          description: text('Browse workflow presets by project type or local readiness.', '按项目类型或本机就绪状态筛选工作流预设。'),
+          hint: text('After the tour, click a preset to load it onto the canvas.', '导览结束后，点击任意预设即可加载至画布。'),
+        },
+        'canvas-workspace': {
+          title: text('Canvas and playback', '画布与回放'),
+          description: text('View and edit the workflow graph and play a simulation with the playback bar below.', '查看和编辑工作流图，用下方回放条播放模拟。'),
+          hint: text('After the tour, select a node or try the playback bar.', '导览结束后可选中节点编辑，或使用回放条体验推演。'),
+        },
+        'demo-playback': {
+          title: text('Real development replay', '真实开发回放'),
+          description: text('Even offline, watch the real record of VibeBaton building itself.', '离线状态下也可查看 VibeBaton 自举开发的真实运行记录。'),
+          hint: text('After the tour, use Replay to load the record, then step through its events.', '结束后点「回放」加载记录，再逐步查看事件。'),
+        },
+        'inspector-live-tab': {
+          title: text('Rehearsal & replay trace', '推演与回放轨迹'),
+          description: text('Lists each event in the replay; click one to jump to that step. Real runs are on the Build page of the workbench.', '按时间顺序列出回放事件，点击即可跳转至对应步骤。真实运行请在工作台「施工」页查看。'),
+          hint: text('After the tour, click this tab to see the trace.', '导览结束后点击该页签即可查看轨迹。'),
+        },
+        'start-real-run-btn': {
+          title: text('Start a run', '开始运行'),
+          description: text('Runs start in Guided mode, which shows the team, flow and budget for you to confirm before anything starts.', '所有真实运行均从引导模式启动，启动前将展示阵容、流程与预算供确认。'),
+          hint: text('Click the button to go to Guided mode.', '点击此按钮进入引导模式。'),
+        },
+        'header-controls': {
+          title: text('Header', '顶栏'),
+          description: text('Go back to the workbench, reopen the guide, look up the glossary, open the command palette (Ctrl+K) or toggle Term Lens. Language, theme and sound are in Settings.', '提供返回工作台、教程、术语表、命令面板（Ctrl+K）与术语透镜入口；语言、主题与音效可在「设置」中调整。'),
+          hint: text('Click Guide any time to return to this guide.', '可随时点击「教程」重新打开指南。'),
+        },
+      } satisfies Record<TourStepId, { title: string; description: string; hint: string }>,
+    },
+    tutorialDiagrams: {
+      relayCaption: text('The four-tier relay from planning to final approval.', '从任务规划到人工验收的四层协作流程。'),
+      relayAria: text('The user sets the goal, the planner defines tasks, OpenCode Go workers implement them, and mechanical checks and code review precede final user approval.', '用户确定目标，规划师拆分任务，OpenCode Go 执行节点实现需求，机械门禁和代码评审通过后由用户验收合并。'),
+      guidedFlowCaption: text('From blueprint to sign-off merge.', '从制定蓝图到验收合并。'),
+      guidedFlowAria: text('Settle the plan and team in Blueprint, confirm to start building, follow progress on the task map, then read the battle report and decide whether to merge.', '在蓝图中确定方案与阵容，确认后开始施工，通过任务地图跟踪进度，最终审阅战报并决定是否合并。'),
+      sandboxCaption: text('Parallel worktrees and path whitelist checks protect the main branch.', '并行工作树与路径白名单保护主分支。'),
+      sandboxAria: text('Workers edit in isolated Git worktrees. The path whitelist guard reverts out-of-scope changes, and merges to the main branch require final approval.', '执行节点在隔离的 Git 工作树中修改代码，路径白名单回退越界改动，合并到主分支前须通过人工验收。'),
+      l0User: text('L0 (user)', 'L0 用户'),
+      l1Planner: text('L1 planner', 'L1 规划师'),
+      l3Workers: text('L3 OpenCode Go workers', 'L3 OpenCode Go 批量执行'),
+      mechanicalGate: text('Mechanical gate', '机械门禁'),
+      l2Reviewer: text('L2 reviewer', 'L2 评审'),
+      finalMerge: text('L0 final merge', 'L0 验收并合并'),
+      budgetRecipe: text('Blueprint + team', '蓝图与阵容'),
+      wizardGuards: text('Confirm and build', '确认并开始施工'),
+      liveSync: text('Build: task map', '施工：任务地图'),
+      bilingualReport: text('Report + sign-off merge', '战报与验收合并'),
+      worktrees: text('Isolated Git worktrees', '隔离的 Git 工作树'),
+      whitelistRevert: text('Path whitelist revert', '路径白名单回退'),
+      mainBranch: text('Protected main branch', '受保护的主分支'),
+    },
+    recipePlaza: {
+      title: text('Recipe Plaza', '工作流广场'),
+      filters: {
+        all: text('All', '全部'),
+        ready_on_host: text('Ready on host', '本机就绪'),
+        same_family: text('Single vendor', '单一厂商'),
+        bulk_batch: text('Bulk batch', '批量处理'),
+        small_project: text('Small project', '小型项目'),
+        audit: text('Audit', '审计'),
+        panel: text('Panel & execute', '会诊协作'),
+      } satisfies Record<'all' | 'ready_on_host' | Exclude<PresetCategory, 'general'>, string>,
+      hostReady: text('Ready on host', '本机就绪'),
+      hostMissing: text('Missing on host', '本机未就绪'),
+      costTiers: { low: text('Low cost', '费用低'), medium: text('Medium cost', '费用中'), high: text('High cost', '费用高') } satisfies Record<CostTier, string>,
+    },
+    budgetProfile: {
+      label: text('Budget profile', '预算档位'),
+      options: {
+        eco: { label: text('Eco', '节省'), tooltip: text('Favor lower-cost models and reasoning settings.', '优先选择成本较低的模型和思考强度。') },
+        balanced: { label: text('Balanced', '均衡'), tooltip: text('Balance cost and reasoning effort across tasks.', '根据任务平衡成本与思考强度。') },
+        max_quality: { label: text('Max quality', '质量优先'), tooltip: text('Favor the strongest available models and highest reasoning effort.', '优先选择能力更强的可用模型和更高的思考强度。') },
+      } satisfies Record<BudgetProfile, { label: string; tooltip: string }>,
+    },
+    pricing: {
+      title: text('Model pricing', '模型单价'),
+      openButton: text('Model pricing', '模型单价'),
+      syncButton: text('Sync official prices', '立即同步官方价'),
+      lastSynced: text('Last synced', '最近同步'),
+      neverSynced: text('Never synced', '尚未同步'),
+      autoSyncEvery24h: text('Auto-sync every 24 hours', '每 24 小时自动同步'),
+      stale: text('Cache is stale', '缓存已过期'),
+      syncing: text('Syncing prices...', '正在同步价格…'),
+      syncFailed: text('Could not sync official prices', '官方价格同步失败'),
+      columns: {
+        model: text('Model', '模型'),
+        source: text('Source', '来源'),
+        input: text('Input', '输入'),
+        cached: text('Cached input', '缓存输入'),
+        output: text('Output', '输出'),
+        actions: text('Actions', '操作'),
+      } satisfies Record<'model' | 'source' | 'input' | 'cached' | 'output' | 'actions', string>,
+      unit: text('USD / 1M tokens', '美元 / 百万 Token'),
+      sourceCustom: text('Custom', '自定义'),
+      sourceOfficialCache: text('Official cache', '官方缓存'),
+      sourceBuiltin: text('Built-in', '内置官方价'),
+      edit: text('Edit', '编辑'),
+      save: text('Save', '保存'),
+      cancel: text('Cancel', '取消'),
+      resetToOfficial: text('Reset to official', '恢复官方价'),
+      saved: text('Prices saved', '单价已保存'),
+      saveFailed: text('Could not save custom prices', '保存自定义单价失败'),
+      close: text('Close', '关闭'),
+      searchLabel: text('Search models', '搜索模型'),
+      searchPlaceholder: text('Search model name, e.g. claude, gemini, gpt...', '输入模型关键词筛选，例如 claude、gemini、gpt...'),
+      clearSearch: text('Clear', '清空'),
+      searchCount: (shown: number, total: number) =>
+        locale === 'en' ? (shown === total ? `${total} models` : `Showing ${shown} of ${total}`) : (shown === total ? `共 ${total} 个模型` : `匹配 ${shown} / ${total} 个`),
+      noMatches: text('No models match your search.', '没有匹配该关键词的模型。'),
+    },
+    nodeReadiness: {
+      statuses: { ready: text('Ready', '就绪'), cooldown: text('Cooldown', '冷却中'), missing: text('Missing', '缺失') } satisfies Record<'ready' | 'cooldown' | 'missing', string>,
+      doctorButton: text('Test connection (5s)', '测试连通（5 秒）'),
+      demoResultNote: text('Demo mode: simulated result', '演示模式，结果为模拟'),
+      doctorTimeout: text('Probe timed out after 5 seconds.', '探测在 5 秒后超时。'),
+      latency: (milliseconds: number) =>
+        locale === 'en' ? `${milliseconds} ms latency` : `延迟 ${milliseconds} 毫秒`,
+      installHint: text('Setup hint', '配置提示'),
+      dshInstallHint: text('Install the DeepSeek Harness CLI and configure your DeepSeek Harness Gateway Key.', '请安装 DeepSeek Harness CLI 并配置 DeepSeek Harness 网关密钥。'),
+      pinModelOverride: text('Pin model override', '固定模型覆盖设置'),
+    },
+    credentials: {
+      title: text('API keys', 'API 密钥'),
+      keyLabels: {
+        GEMINI_API_KEY: text('Gemini API Key', 'Gemini API 密钥'),
+        DEEPSEEK_API_KEY: text('DeepSeek API Key (DeepSeek Harness)', 'DeepSeek API 密钥（DeepSeek Harness）'),
+        OPENAI_API_KEY: text('OpenAI API Key', 'OpenAI API 密钥'),
+        OPENCODE_API_KEY: text('DeepSeek Harness Gateway Key', 'DeepSeek Harness 网关密钥'),
+        ANTHROPIC_API_KEY: text('Anthropic API Key', 'Anthropic API 密钥'),
+        CLAUDE_CODE_OAUTH_TOKEN: text('Claude Code token (from claude setup-token)', 'Claude Code 长期令牌（claude setup-token 生成）'),
+        VIBEBATON_ASSISTANT_API_KEY: text('Assistant API Key (HTTP endpoint)', '助手 API 密钥（HTTP 端点）'),
+      } satisfies Record<CredentialKey, string>,
+      save: text('Save', '保存'),
+      clear: text('Clear', '清除'),
+      help: text('Kept on this computer only, never in a repository; after saving only a masked value is shown. Check sends one read-only request and uses no chat quota.', '仅保存在本机，不写入仓库，保存后脱敏显示。「检查」仅发起只读校验，不消耗额度。'),
+      notSet: text('Not set', '未设置'),
+      fromEnv: text('Set by an environment variable', '已由环境变量提供'),
+      savedAs: text('Saved', '已保存'),
+      set: text('Set', '设置'),
+      replace: text('Replace', '更换'),
+      cancel: text('Cancel', '取消'),
+      clearConfirm: (name: string) => locale === 'en'
+        ? `Clear ${name}? Tools and models that rely on it stop working, and Studio keeps no copy. To restore it you must paste it again.`
+        : `清除「${name}」？依赖它的工具和模型会停用。Studio 不留备份，恢复时要重新粘贴。`,
+      clearConfirmAction: text('Clear key', '确认清除'),
+      placeholder: text('Paste the key or token', '粘贴密钥或令牌'),
+      savedToast: text('Credential saved', '凭据已保存'),
+      clearedToast: text('Credential cleared', '凭据已清除'),
+      check: text('Check', '检查'),
+      checking: text('Checking...', '正在检查…'),
+      verify: {
+        valid: text('Valid', '有效'),
+        invalid: text('Invalid: check that the key is correct and still active', '无效：请核对密钥是否正确或已失效'),
+        unknown: text('Could not confirm', '无法确认'),
+        not_set: text('Not set', '未设置'),
+        unsupported: text('This key cannot be checked online', '此密钥无法在线检查'),
+      } satisfies Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>,
+      reasons: {
+        network: text('Service unreachable; check your network or proxy', '无法连接服务，请检查网络或代理配置'),
+        rate_limited: text('Rate limited, try again later', '请求过于频繁，稍后再试'),
+        unexpected_status: text('Unexpected response', '服务返回了意外的响应'),
+        workspace_required: text('The key was accepted, but calls must name a workspace. Enter the Anthropic workspace ID below, then check again', '密钥已通过认证，但调用时必须指定工作区。请在下方填写 Anthropic 工作区 ID 后再检查'),
+        no_endpoint: text('No HTTP endpoint is set for the assistant', '助手未设置 HTTP 端点'),
+      } satisfies Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>,
+      workspace: {
+        label: text('Anthropic workspace ID', 'Anthropic 工作区 ID'),
+        help: text('Needed only for an organization-scoped Anthropic key. Copy it from the ID column on the Workspaces page of the Claude Console. Stored on this device and sent only to api.anthropic.com.', '仅组织级 Anthropic 密钥需要，可在 Claude 控制台 Workspaces 页复制（以 wrkspc_ 开头）。仅存本机，仅用于请求 api.anthropic.com。'),
+        placeholder: text('For example, wrkspc_...', '例如 wrkspc_...'),
+        saved: text('Workspace ID saved', '工作区 ID 已保存'),
+        cleared: text('Workspace ID cleared', '工作区 ID 已清除'),
+      },
+    },
+    wizard: {
+      fields: {
+        goal: text('Goal', '目标'),
+        constraints: text('Constraints', '约束'),
+      },
+      readinessScore: (score: number) =>
+        locale === 'en' ? `Readiness Score - ${score}/100` : `就绪评分 · ${score}/100`,
+      warnings: {
+        title: text('Warnings', '警告'),
+        missingSections: text('Missing RFC sections', '缺少的 RFC 章节'),
+        missingVerificationCommand: text('Add a verification command to check the run automatically.', '添加验证命令以自动检查运行结果。'),
+        unsafeForOvernight: text('Resolve the RFC readiness issues before starting an overnight run.', '请处理就绪检查发现的问题，再启动通宵运行。'),
+        ambiguityMarker: (marker: string) =>
+          locale === 'en' ? `Replace the ambiguous marker "${marker}" with a concrete requirement.` : `用具体要求替换含义不明确的标记「${marker}」。`,
+        questionInHeading: text('Rewrite the question in the RFC heading as a clear requirement.', '请将 RFC 标题中的问题改写为明确的要求。'),
+        shortGoal: text('Write a goal of at least 40 characters.', '目标描述请不少于 40 字。'),
+        unnumberedAcceptance: text('Number the acceptance criteria.', '请为每条验收标准编号。'),
+      },
+      runModes: { overnight: text('Overnight', '通宵无人值守'), interactive: text('Interactive', '交互式') } satisfies Record<'overnight' | 'interactive', string>,
+    },
+    guided: {
+      m3: locale === 'en' ? GUIDED_M3_EN : GUIDED_M3_ZH,
+      limits: runLimitMessages(locale),
+      workbench: {
+        stepsAria: text('Guided steps', '引导步骤'),
+        waitingForRun: text('Starting the build. The task map appears as soon as the plan is ready...', '正在开始施工，计划就绪后将显示任务地图…'),
+        issueCount: text('Setup issues: {count}', '环境问题 {count} 项'),
+        setupNeededTitle: text('A few things to set up before you write the blueprint', '写蓝图前，先把这些准备好'),
+        teamNotAccepted: text('No team has been confirmed yet. Accept the suggested one or pick the models yourself.', '还没确认阵容。可以接受推荐阵容，也可以自己选模型。'),
+        stageNotReached: text('Not reached yet', '还没到这一步'),
+        stageLookBack: text('Look back at this stage', '回看这个阶段'),
+        stageReturn: text('Return to this stage', '回到这个阶段'),
+        /** Looking back at an earlier stage of the shown run: nothing can be changed there. */
+        lookBack: {
+          building: text('Read-only. The blueprint cannot be changed while the build is running.', '只读，施工中不能修改。'),
+          built: text('Read-only. The build is done.', '只读，施工已经结束。'),
+          backToBuild: text('Back to the build', '返回施工'),
+          backToSignoff: text('Back to sign-off', '返回验收'),
+          rfcLoading: text('Loading the blueprint...', '正在读取蓝图…'),
+          rfcMissing: text('This run kept no blueprint text.', '这次运行没有留下蓝图原文。'),
+          rfcFailed: text('Could not load the blueprint.', '没能读取蓝图。'),
+          rfcTruncated: text('The blueprint is long, so only the first part is shown.', '蓝图较长，只显示前面一部分。'),
+          team: text('Team', '阵容'),
+          teamSoFar: text('Only roles that have worked so far are listed.', '只列出已经参与的角色。'),
+          teamNone: text('No role has started yet.', '还没有角色开始工作。'),
+        },
+        nodeHint: text('Read-only map: click any step or line to see what happened there.', '点击任意节点或连线查看详情'),
+        pausedBanner: text('The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.', '运行已暂停，可随时继续或停止并重新规划。'),
+        executorRecoveredBanner: text('The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.', '后台进程意外中断，已暂停并保留进度，点击「继续运行」可断点续跑。'),
+        archivedNotice: text('Archived (read-only)', '已归档，当前为只读状态'),
+        resumeRun: text('Resume run', '继续运行'),
+      },
+      steps: locale === 'en' ? GUIDED_STEPS_EN : GUIDED_STEPS_ZH,
+      setup: {
+        ...locale === 'en' ? WORKSPACE_EN.folder : WORKSPACE_ZH.folder,
+        nextStepNote: text("Once the blueprint takes shape in the next step, a workflow and team are recommended for the project's size; you can then change any role's model below the chat, or load a saved team.", '生成蓝图后会按项目规模推荐阵容，届时可随时调整或套用已保存阵容。'),
+        scanClis: text('Scan AI coding tools', '扫描 AI 编程工具'),
+        aiTools: text('AI coding tools', 'AI 编程工具'),
+        checkingStatus: text('Checking', '检测中'),
+        rescan: text('Rescan', '重新扫描'),
+        scanning: text('Scanning this computer...', '正在扫描本机……'),
+        scanSummary: (ready: number, total: number) =>
+          locale === 'en' ? `${ready}/${total} set up` : `已配置 ${ready}/${total}`,
+        filterAll: text('All', '全部'),
+        filterReady: text('Set up', '已配置'),
+        filterNeedsSetup: text('Needs setup', '待配置'),
+        install: text('Install', '安装'),
+        installing: text('Installing...', '正在安装……'),
+        login: text('Sign in', '登录'),
+        openingLogin: text('Opening sign-in...', '正在打开登录窗口……'),
+        needsLogin: text('Sign-in needed', '需要登录'),
+        ready: text('Ready', '已就绪'),
+        loginUnverified: text('Login unverified', '未核实登录'),
+        loginUnverifiedForTool: (tool: string) =>
+          locale === 'en' ? `${tool}: Login unverified` : `${tool}：未核实登录`,
+        missing: text('Not installed', '未安装'),
+        keysMissing: text('Key missing', '缺少密钥'),
+        keysJoiner: text('or', '或'),
+        downloadPrereq: (name: string) =>
+          locale === 'en' ? `Download ${name}` : `下载 ${name}`,
+        installPrereq: (name: string) =>
+          locale === 'en' ? `Install ${name}` : `安装 ${name}`,
+        prereqInstallNote: text('Running it accepts the package license terms. The system may ask for permission', '执行后将接受软件包的许可协议，系统可能要求确认权限'),
+        prereqRestartNeeded: text('Installed, restart Studio to use it', '已安装，重启 Studio 后生效'),
+        tiers: { official: text('Official', '官方'), community: text('Community', '社区') },
+        lineupReady: text('Your lineup is ready.', '阵容已就绪。'),
+        presetAllProvider: (provider: string) =>
+          locale === 'en' ? `All ${provider}` : `全部使用 ${provider}`,
+        customizeRoles: text('Customize roles', '自定义角色分工'),
+        useLineup: text('Continue to Blueprint', '进入下一步：共创蓝图'),
+        savedProfilesTitle: text('Saved lineups', '已保存的阵容'),
+        saveProfilePlaceholder: text('Name this lineup (e.g. Ultra + Codex)', '给当前阵容命名（如 Ultra 主力 + Codex 攻坚）'),
+        profileSaved: (name: string) =>
+          locale === 'en' ? `Saved lineup "${name}".` : `已保存阵容「${name}」。`,
+        profileApplied: (name: string) =>
+          locale === 'en' ? `Applied saved lineup "${name}".` : `已切换为「${name}」阵容。`,
+        deleteProfileAria: (name: string) =>
+          locale === 'en' ? `Delete saved lineup ${name}` : `删除已保存的阵容 ${name}`,
+        lastUsedNamedBadge: (name: string) =>
+          locale === 'en' ? `Last Used: ${name}` : `上次使用：${name}`,
+        ...locale === 'en' ? WORKSPACE_EN.feedback : WORKSPACE_ZH.feedback,
+        effortUnverified: text('Unverified', '未经核实'),
+        effortUnverifiedTitle: text('No tool or provider data confirms these levels; they are a safe default.', '未能获取工具或服务方规格，当前档位为保守默认值。'),
+        savedTeamCorrected: (changes: string) =>
+          locale === 'en' ? `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.` : `已保存阵容中存在不支持的思考强度配置，已自动调整：${changes}。`,
+        apiKeysSummary: (configured: number, total: number) =>
+          locale === 'en' ? `${configured}/${total} configured` : `已配置 ${configured}/${total}`,
+        needsApiKeyForTeam: (envKey: string) =>
+          locale === 'en' ? `Installed, but ${envKey} is missing: add it in Settings > Providers to use it in your team.` : `已安装，缺少 ${envKey}：在「设置 → 配置」配置后即可加入阵容。`,
+        teamNeedsApiKeyNote: (names: string, keys: string) =>
+          locale === 'en' ? `${names} installed, but ${keys} is missing: add it in Settings > Providers to use it in your team.` : `已安装 ${names}，缺少 ${keys}：在「设置 → 配置」配置后即可选用。`,
+        syncModels: text('Check latest models', '检查最新模型'),
+        syncingModels: text('Checking models...', '正在检查更新…'),
+        modelsSyncedDone: (added: number) =>
+          locale === 'en' ? (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.') : (added > 0 ? `已检查模型库，新增 ${added} 个模型。` : '模型库已是最新。'),
+        modelsSyncFailed: text('Could not refresh the model list right now. Showing the last saved list; it will retry every hour.', '模型列表更新失败，暂显示上次缓存版本，后续将每小时自动重试。'),
+        modelGroupLatest: text('Latest recommended', '最新推荐模型'),
+        effortUnsupported: text('This tool does not let you adjust thinking effort.', '该工具不支持调整思考强度。'),
+        /** Switch beside the effort for a model whose tool offers the fast tier. */
+        speedFast: text('Fast', '快速'),
+        speedFastHint: text('About 2x faster replies; uses more of your plan quota.', '回复约快 2 倍，消耗更多订阅额度。'),
+      },
+      brainstorm: {
+        openTitle: text('Tell me in one sentence what you want to make', '简要描述目标需求'),
+        openHint: text('No need to have it all worked out. I will ask one short question at a time.', '无需一次写全，系统将逐步提问补全细节。'),
+        examplesTitle: text('Or start from an example:', '或从示例开始：'),
+        moreExamples: text('More ideas', '更多灵感'),
+        inputPlaceholder: text('For example: add a button that exports the order list to a spreadsheet', '例如：加一个按钮，把订单列表导出成表格'),
+        inputHint: text('Enter to send, Shift+Enter for a new line', 'Enter 发送，Shift+Enter 换行'),
+        send: text('Send', '发送'),
+        notSure: text("I'm not sure, you decide", '暂不确定，由 AI 拟定'),
+        restart: text('Start over', '重新开始'),
+        restartConfirm: text('Clear this conversation and the blueprint draft?', '确认清空本次对话与蓝图草稿？'),
+        restartConfirmBody: text('This cannot be undone. Runs already in progress are not affected.', '清空后无法恢复，进行中的运行不受影响。'),
+        restartConfirmAction: text('Clear and start over', '清空并重新开始'),
+        waitUnderstanding: text('Reading your idea...', '正在分析需求…'),
+        waitDrafting: text('Updating the blueprint, this usually takes 10-40 seconds...', '正在整理蓝图，通常需要 10–40 秒…'),
+        waitSlow: text('Taking longer than usual, still working on it...', '耗时较长，仍在整理中…'),
+        blueprintTitle: text('Blueprint', '蓝图'),
+        emptyCard: text('Your blueprint lights up here, item by item, as we talk.', '随着需求明确，蓝图条目将逐步生成。'),
+        progress: (clear: number, total: number) =>
+          locale === 'en' ? `Clear: ${clear}/${total}` : `已明确 ${clear}/${total}`,
+        progressAssumed: (count: number) =>
+          locale === 'en' ? `, ${count} picked by the AI for you` : `，AI 默认假设 ${count} 项`,
+        items: {
+          what: text('What to make', '目标功能'),
+          who: text('Who it is for', '目标用户'),
+          scope: text('How far this round goes', '功能范围'),
+          limits: text('What must not change', '修改边界'),
+          done: text('How we know it is done', '验收标准'),
+        },
+        statuses: { clear: text('Clear', '已明确'), assumed: text('Picked by the AI for you', 'AI 默认假设'), open: text('Not discussed yet', '待明确') },
+        editItem: text('Change', '修改'),
+        editPrefill: (item: string) =>
+          locale === 'en' ? `About "${item}", I want to change it to: ` : `关于「${item}」，调整为：`,
+        assumptionsTitle: text('The AI picked these for you. Check them before you start; to change one, click Change on that item above.', '以下为 AI 默认假设，开工前请核对，有误可点击对应项修改。'),
+        notReadyMissing: (items: string) =>
+          locale === 'en' ? `Still to talk about: ${items}.` : `尚有待明确项：${items}。`,
+        notReadyCheck: text('One thing is missing: a way to check the work is done, such as a test command. Tell the AI how you would check it, or let it pick one.', '缺少验收方式（如测试命令），请补充或由 AI 代为拟定。'),
+        notReadyLineup: text('Connect an AI tool in Workspace before starting.', '请先在「工作区」连接一个 AI 工具，再开工。'),
+        offlineNotice: text('No AI tool answered, so this blueprint was put together from your own words. Connect a tool in Workspace to get follow-up questions.', '暂无可用 AI 工具，当前蓝图仅基于输入原文整理。连接工具后可继续细化。'),
+        liveFailed: (reason: string) =>
+          locale === 'en' ? `The AI did not answer this time, so this draft was put together from your own words. Reason: ${reason}` : `本次 AI 响应失败，以下为基于输入原文整理的草稿。原因：${reason}`,
+        retry: text('Try again', '重试'),
+        launching: text('Starting the build...', '正在开始施工…'),
+        showRfc: text('Show technical document', '查看技术文档'),
+        hideRfc: text('Hide technical document', '收起技术文档'),
+      },
+      crossReview: {
+        switchLabel: text('Cross-review', '交叉复核'),
+        ineligibleReasons: {
+          single_model: text('Cross-review needs at least two different models. Change the model of one specialist above.', '交叉复核需至少两种不同模型，请在上方「调整专家」中更换其中一位的模型。'),
+          too_many_models: text('Cross-review supports up to three distinct models.', '交叉复核最多支持三种模型。'),
+          ineligible: text('Cross-review needs a ready synthesizer and two or three different models.', '交叉复核需配置 1 个就绪的汇总模型及 2–3 种不同模型。'),
+        } satisfies Record<CrossReviewIneligibleReason, string>,
+        title: text('Enable cross-review', '开启交叉复核'),
+        seats: text('Specialists', '参与的专家'),
+        synthesizer: text('Synthesizer', '汇总模型'),
+        plannedCallsChange: (before: number, after: number) =>
+          locale === 'en' ? `Planned calls ${before} -> ${after}` : `计划调用 ${before} -> ${after} 次`,
+        limitsInEffect: text('Run limits', '运行上限'),
+        costNote: text("Each model reads the other specialists' reports once more, which uses more tokens or subscription quota.", '各模型需额外审阅一轮其他专家报告，将增加 token 或订阅额度消耗。'),
+        confirmEnable: text('Confirm enable', '确认开启'),
+        cancel: text('Cancel', '取消'),
+        planChanged: text('The cross-review plan changed. Confirm the updated plan to continue.', '交叉复核计划已变更，请确认更新后的计划。'),
+        endorse: text('Endorse', '支持'),
+        challenge: text('Challenge', '质疑'),
+        notReviewed: text('Not reviewed', '未复核'),
+        codeContentUnverified: text('Code content unverified', '代码内容未核实'),
+      },
+      /** The Blueprint fast lane for people who already have their RFC written. */
+      pasteRfc: {
+        title: text('Already have a written plan (an RFC)? Paste it here', '已有方案（RFC）？直接粘贴导入'),
+        editTitle: text('Edit the existing plan (RFC) directly', '在原方案（RFC）基础上直接修改'),
+        hint: text('Paste or type the whole document, or drop a .md or .txt file onto the box. It is checked as you go; no chat needed.', '支持直接输入、粘贴，或拖入 .md / .txt 文件，实时校验无需对话。'),
+        switchToPaste: text('Paste an RFC instead', '改为粘贴 RFC'),
+        switchToEdit: text('Edit the RFC directly', '直接修改原 RFC'),
+        switchToChat: text('Describe it in a chat instead', '改为对话描述'),
+        previewTitle: text('Preview', '预览'),
+        previewEmpty: text('Your document shows here as you paste or type it.', '粘贴或输入后，文档预览将在此显示。'),
+        reviewDraftLaunch: text('Prepare to launch this draft', '使用当前草稿准备启动'),
+        recommending: text('Working out the team for this document...', '正在根据文档推荐阵容…'),
+        recommendFailed: text('Could not work out the team for this document.', '未能根据文档推荐阵容。'),
+        retry: text('Try again', '重试'),
+        dropTooLarge: text('This file is too large. Drop a text file under 256 KB.', '文件过大，请拖入 256 KB 以内的文本文件。'),
+        dropNotText: text('Only text files (.md or .txt) can be dropped here.', '仅支持拖入文本文件（.md 或 .txt）。'),
+        dropSkipped: text('Only one file can be dropped here. The rest were not read.', '仅支持拖入一个文件，其余未读取。'),
+        draftActions: {
+          formatWithModel: text('Format with model', '用模型整理 RFC'),
+          fillTemplate: text('Fill template', '填入模板'),
+          appendMissingSections: text('Append missing sections', '补齐缺失章节'),
+          viewTemplate: text('View template', '查看模板'),
+          copyTemplate: text('Copy template', '复制模板'),
+          copyFormattingPrompt: text('Copy formatting prompt', '复制整理提示词'),
+          carryDraftIntoChat: text('Carry draft into chat', '带草稿转入对话'),
+          clipboardUnavailable: text('Clipboard unavailable. Select and copy the text manually.', '剪贴板不可用，请手动选择并复制文本。'),
+          templateAlreadyComplete: text('All template sections are present.', '五个模板章节均已存在。'),
+        },
+        format: {
+          start: text('Start formatting', '开始整理'),
+          elapsedSeconds: (seconds: number) =>
+            locale === 'en' ? `Formatting... ${seconds}s` : `正在整理，已用 ${seconds} 秒`,
+          adopt: text('Adopt', '采用'),
+          downloadMd: text('Download .md', '下载 .md'),
+          restoreOriginal: text('Restore original', '恢复原稿'),
+          confirmRestoreTitle: text('Restore original draft?', '恢复原稿？'),
+          confirmRestoreBody: text('This will replace the edits you made after adopting the preview.', '恢复原稿会覆盖采用预览后手动修改的内容。'),
+          noReadyModel: text('No ready models available.', '当前无就绪模型。'),
+          failed: text('Formatting failed. Try again.', '整理失败，请重试。'),
+        },
+      },
+      nodeDetail: {
+        title: text('Task details', '任务详情'),
+        summary: text('What happened', '执行摘要'),
+        model: text('Model', '模型'),
+        elapsed: text('Time spent', '耗时'),
+        cost: text('Cost', '成本'),
+        tests: text('Tests', '测试'),
+        changedFiles: text('Changed files', '改动的文件'),
+        verdict: text('Reviewer verdict', '评审结论'),
+        close: text('Close', '关闭'),
+        backToOverview: text('Back to run overview', '返回运行总览'),
+        loadFailed: text('Could not load the task details', '任务详情加载失败'),
+        statuses: {
+          PENDING: text('PENDING', '待运行'),
+          RUNNING: text('RUNNING', '运行中'),
+          GATE_CHECKING: text('Gate checking', '门禁检查中'),
+          REVIEWING: text('REVIEWING', '评审中'),
+          COOLDOWN: text('COOLDOWN', '限流冷却中'),
+          WAITING_HUMAN: text('Waiting human', '待人工决策'),
+          PASSED: text('PASSED', '已通过'),
+          FAILED: text('FAILED', '失败'),
+          SKIPPED: text('SKIPPED', '已跳过'),
+        } as Record<string, string>,
+        testStatuses: {
+          passed: text('passed', '已通过'),
+          failed: text('failed', '未通过'),
+          not_run: text('not run', '尚未运行'),
+          not_configured: text('not configured', '未配置测试命令'),
+        } as Record<string, string>,
+        verdicts: {
+          PASS: text('PASS', '通过'),
+          MINOR_FIX: text('Minor fix', '建议小幅修改'),
+          MAJOR_REWORK: text('Major rework', '需要返工'),
+          PLAN_AMENDMENT: text('Plan amendment', '需要调整计划'),
+        } as Record<string, string>,
+      },
+      decision: decisionMessages(locale),
+      /** Build: the read-only relay graph, the context drawer and the handoff card. */
+      relay: {
+        legendAria: text('What the lines mean', '连线的含义'),
+        legendRecorded: text('Solid: an event records this handoff', '实线：已实际发生'),
+        legendPlanned: text('Dashed: drawn from the plan only, no event records a handoff', '虚线：计划路径（尚未触发）'),
+        drawerAria: text('Details for what you selected', '所选对象的说明'),
+        locate: text('Go to the current step', '定位到当前节点'),
+        nodeRole: text('step', '节点'),
+        waitingForYou: text('Waiting for you', '等待你决定'),
+        handoffAria: (from: string, to: string) =>
+          locale === 'en' ? `Handoff from ${from} to ${to}` : `从「${from}」交接给「${to}」`,
+        nodeHandoffs: text('Handoffs', '上下游交接'),
+        receivedFrom: text('From', '来自'),
+        passedTo: text('To', '交给'),
+        details: text('Technical details', '技术细节'),
+        unknown: text('Unknown', '未知'),
+        notRecorded: text('Not recorded', '未记录'),
+        handoffsFailed: text('Could not load the handoff records. Lines without a loaded record stay dashed.', '交接记录加载失败，暂以虚线显示计划路径。'),
+        retry: text('Try again', '重试'),
+        failureRecovery: failureRecoveryMessages(locale),
+        /** Models chosen by hand for one task or milestone that has not run yet. */
+        nodeModels: {
+          taskTitle: text('Models for this task', '任务模型'),
+          milestoneTitle: text('Models for this milestone', '里程碑模型'),
+          taskHint: text('Changes apply when this task starts.', '修改将在任务启动时生效。'),
+          milestoneHint: text('Changes apply starting with the next review or fix.', '改动从下一次评审或修复起生效。'),
+          executeModel: text('Execution model', '执行模型'),
+          taskReviewModel: text('Per-task review model', '逐任务评审模型'),
+          taskReviewNote: text('Used only if this task has its own review.', '仅在该任务启用逐任务评审时生效。'),
+          reviewModel: text('Review model', '评审模型'),
+          fixModel: text('Fix model', '修复模型'),
+          model: text('Model', '模型'),
+          effort: text('Thinking effort', '思考强度'),
+          useDefault: text('Use default', '沿用默认'),
+          apply: text('Apply', '应用'),
+          reset: text('Reset to defaults', '恢复默认'),
+          saveFailed: text('Could not save model settings.', '未能保存模型设置。'),
+          errors: {
+            NODE_NOT_EDITABLE: text('This task has started or this milestone has finished, so its models can no longer be changed.', '任务已开始或里程碑已结束，无法再修改模型。'),
+            RUN_STALE: text('This run has finished, so models can no longer be changed.', '本次运行已结束，无法修改模型。'),
+            RUN_SUPERSEDED: text('This run was replaced by a newer one, so models can no longer be changed.', '本次运行已被新运行替代，无法修改模型。'),
+            PROVIDER_NOT_READY: text('That tool is not ready. Check it in Workspace & tools, then try again.', '该工具尚未就绪，请在「工作区与工具」中检查后重试。'),
+            unknown_provider: text('That tool is not set up for this project.', '当前项目未配置该工具。'),
+            http_provider_cannot_edit: text('This model can only review, not execute tasks or fix. Choose another model.', '该模型仅支持评审，无法执行任务或修复，请更换其他模型。'),
+            invalid_model: text('This model or thinking effort is not available. Choose one from the list.', '该模型或思考强度不可用，请从列表中重新选择。'),
+            invalid_request: text('Could not apply this change. Refresh and try again.', '无法应用本次修改，请刷新后重试。'),
+          } satisfies Record<NodeModelErrorCode, string>,
+        },
+        decisionTitle: (taskId: string) =>
+          locale === 'en' ? `Task ${taskId} needs a decision from you` : `任务 ${taskId} 待人工决策`,
+        replyToTask: (taskId: string) =>
+          locale === 'en' ? `Reply to task ${taskId}` : `回复任务 ${taskId}`,
+        /** Names the run a task decision belongs to, next to its short ID. */
+        inRun: text('Run', '运行'),
+        viewingRun: text('You are viewing another run', '正在查看另一次运行'),
+        backToCurrent: text('Back to the current run', '回到当前运行'),
+        backToBlueprint: text('Back to the blueprint', '回到蓝图'),
+        loadingRun: (shortId: string) =>
+          locale === 'en' ? `Loading run ${shortId}...` : `正在读取运行 ${shortId}…`,
+        loadRunFailed: (shortId: string) =>
+          locale === 'en' ? `Could not load run ${shortId}.` : `无法加载运行 ${shortId}。`,
+        /** A decision of the whole run, for example a milestone review asking to change the plan. */
+        runDecisionTitle: (shortId: string) =>
+          locale === 'en' ? `Run ${shortId} needs a decision from you` : `运行 ${shortId} 待人工决策`,
+        runDecisionMilestone: (milestoneId: string) =>
+          locale === 'en' ? `The review of milestone ${milestoneId} asks for your call.` : `里程碑 ${milestoneId} 评审待人工裁决。`,
+        runDecisionHint: text('Approve to let the run go on, or reject to pause it. A note for the team is optional.', '批准后继续运行，驳回将暂停。'),
+        approveRun: text('Approve and let the run continue', '批准并继续运行'),
+        rejectRun: text('Reject and pause the run', '驳回并暂停运行'),
+        overview: {
+          title: text('Run overview', '运行总览'),
+          statuses: {
+            PLANNING: text('The team is planning the work.', '正在规划工作。'),
+            RUNNING: text('The team is working on the tasks.', '各模型正在完成任务。'),
+            WAITING_HUMAN: text('The team is waiting for your decision.', '等待人工决策。'),
+            PAUSED: text('The run is paused.', '运行已暂停。'),
+            FAILED: text('The run stopped because something failed.', '运行因异常中止。'),
+            READY_FOR_FINAL_GATE: text('The work is done and waits for your sign-off.', '施工已完成，等待最终验收。'),
+            COMPLETED: text('The run is finished.', '运行已结束。'),
+            SUPERSEDED: text('A newer run replaced this one.', '本次运行已被新运行取代。'),
+          } as Record<string, string>,
+          statusOther: (status: string) =>
+            locale === 'en' ? `The run reports the status ${status}.` : `当前状态：${status}`,
+          tasksDone: (done: number, total: number) =>
+            locale === 'en' ? `${done} of ${total} tasks done` : `已完成 ${done} / ${total} 个任务`,
+          holder: (names: string) =>
+            locale === 'en' ? `Working now: ${names}` : `正在进行：${names}`,
+          noHolder: text('No step is working right now.', '当前无进行中的环节'),
+          runStatus: text('Status code', '状态代码'),
+          pauseRun: text('Pause the run', '暂停运行'),
+          resumeRun: text('Resume the run', '继续运行'),
+          stopRun: text('Stop the run and return to the blueprint', '停止运行并回到蓝图'),
+          exportCase: text('Export anonymized case', '导出脱敏案例'),
+          planLint: {
+            title: text('Plan check', '计划体检'),
+            warnings: text('Warnings', '警告'),
+            info: text('Notes', '提示'),
+            undetermined: text('Undetermined', '未能判定'),
+            none: text('No issues found', '未发现问题'),
+            noRecord: text('This run has no plan check record', '本次运行无计划体检记录'),
+            relinted: text('Rechecked after the plan changed', '计划变更后重新体检'),
+            failed: text('Plan check failed', '计划体检出错'),
+            expand: text('Show details', '展开'),
+            collapse: text('Hide details', '收起'),
+            checks: {
+              verify_scope: text('Verify command outside the whitelist', '验证命令超出白名单'),
+              criterion_unscheduled: text('Bound command not scheduled', '绑定命令未安排运行'),
+              criterion_unbound: text('Criterion not bound', '验收条件未绑定'),
+              parallel_overlap: text('Parallel task whitelists overlap', '并行任务白名单重叠'),
+              empty_scope: text('Empty whitelist', '白名单为空'),
+            } satisfies Record<PlanLintCheck, string>,
+          },
+        },
+        panelTrace: {
+          loading: text('Loading the consultation record...', '正在读取会诊记录…'),
+          loadFailed: text('The consultation record could not be loaded.', '会诊记录读取失败。'),
+          noRecord: text('No structured consultation record exists for this run.', '本次运行无结构化会诊记录。'),
+          noRecordForMember: text('The consultation record has no entry for this specialist.', '会诊记录中无该专家条目。'),
+          failedTitle: text('This specialist failed. Recorded error:', '该专家调用失败。记录的错误：'),
+          noErrorRecorded: text('No error text was recorded.', '未记录错误信息。'),
+          unstructured: text('This report did not follow the required structure, so it could not be split into proposals. Full text:', '报告格式不规范，无法拆分为提议，以下为原文：'),
+          reportUnavailable: text('The report file could not be read.', '报告文件无法读取。'),
+          truncated: (bytes: number) =>
+            locale === 'en' ? `Showing the first 200,000 bytes of ${bytes}.` : `仅显示前 200,000 字节（共 ${bytes} 字节）。`,
+          headings: {
+            finding: text('Findings', '发现'),
+            recommendation: text('Recommendations', '建议'),
+            risk: text('Risks and open questions', '风险与未决问题'),
+          } satisfies Record<'finding' | 'recommendation' | 'risk', string>,
+          noneUnderHeading: text('None', '无'),
+          citedPaths: text('Cited paths', '引用路径'),
+          notFound: text('not found', '未找到'),
+          byline: text('Synthesizer:', '综合裁决：'),
+          adoptedIn: (topic: string) =>
+            locale === 'en' ? `adopted in ${topic}` : `在「${topic}」中采纳`,
+          turnedDownIn: (topic: string) =>
+            locale === 'en' ? `turned down in ${topic}` : `在「${topic}」中未采纳`,
+          conflictIn: (topic: string) =>
+            locale === 'en' ? `named as both adopted and turned down in ${topic}; recorded as invalid` : `在「${topic}」中同时被列为采纳与未采纳，记为无效`,
+          notReferenced: text('Not referenced by the synthesizer', '综合裁决未引用'),
+          reasonLabel: text('Reason:', '理由：'),
+          noReason: text('No reason given.', '未给出理由。'),
+          fullReport: text('Full report', '完整报告'),
+          decisionsMissing: text('The synthesizer returned no decision list. The master spec is used as written.', '综合裁决没有返回决策清单，主规格按原文使用。'),
+          decisionsMalformed: text('The synthesizer returned a decision list that could not be read. The master spec is used as written.', '综合裁决返回的决策清单无法解析，主规格按原文使用。'),
+          decisionsErrorLabel: text('Decision list error', '决策清单错误'),
+          decisionsHaveInvalid: text('Some decisions name proposals that do not exist. Those references are marked invalid.', '部分决策引用了不存在的提议，已标为无效。'),
+          noDisagreement: text('No disagreement was recorded.', '未记录任何分歧。'),
+          disagreementsTitle: text('Disagreements', '分歧'),
+          otherDecisionsTitle: text('Other decisions', '其他决策'),
+          decisionLabel: text('Decision:', '决定：'),
+          ruleLabel: text('Rule applied:', '依据规则：'),
+          rules: {
+            code_truth_and_security: text('Verified code truth and security', '已核实的代码事实与安全'),
+            simplicity: text('Simplicity', '简单优先'),
+            ux_refinement: text('UX refinement', '体验打磨'),
+            project_rule: text('Project rule', '项目仲裁规则'),
+            unspecified: text('Not stated', '未说明'),
+          } satisfies Record<'code_truth_and_security' | 'simplicity' | 'ux_refinement' | 'project_rule' | 'unspecified', string>,
+          sideAdopted: text('Adopted (as stated by the synthesizer)', '已采纳'),
+          sideTurnedDown: text('Turned down (as stated by the synthesizer)', '未采纳'),
+          noneAdopted: text('No proposal adopted.', '未采纳任何提议。'),
+          invalidRefsTitle: text('Invalid proposal references', '无效的提议引用'),
+          invalidRole: {
+            adopted: text('named as adopted; no such proposal', '列为采纳，但无此提议'),
+            turned_down: text('named as turned down; no such proposal', '列为未采纳，但无此提议'),
+            conflict: text('named as both adopted and turned down', '同时列为采纳与未采纳'),
+          } satisfies Record<'adopted' | 'turned_down' | 'conflict', string>,
+          openProposal: (id: string, perspective: string) =>
+            locale === 'en' ? `Open proposal ${id} from ${perspective}` : `打开 ${perspective} 的提议 ${id}`,
+          masterSpecTitle: text('Master spec', '主规格'),
+          masterSpecUnavailable: text('The master spec file could not be read.', '主规格文件无法读取。'),
+          countsLine: (proposals: number, decisions: number, disagreements: number) =>
+            locale === 'en' ? `${proposals} proposals, ${decisions} decisions, ${disagreements} disagreements` : `${proposals} 条提议，${decisions} 项决策，${disagreements} 处分歧`,
+        },
+        node: {
+          states: {
+            idle: text('Not started yet', '未开始'),
+            active: text('Working now', '正在进行'),
+            passed: text('Done', '已完成'),
+            retrying: text('Retrying or paused', '正在重试或已暂停'),
+            escalated: text('Handed up for a stronger review', '已升级至高阶评审'),
+            failed: text('Failed', '失败'),
+          } satisfies Record<ExecutionState, string>,
+          kinds: {
+            router_node: text('This step sends each task to the worker for its tier.', '按任务级别分派执行者'),
+            gate_node: text('This step runs checks before work continues.', '运行自动检查，通过后继续'),
+            planner_node: text('This step turns the blueprint into tasks.', '将蓝图拆解为任务图'),
+            reviewer_node: text('This step reviews the finished tasks of one milestone before the work moves on.', '评审里程碑内已完成的任务'),
+            human_gate_node: text('This is the last check before the result lands on your main branch.', '合并到主分支前的最终人工验收'),
+            worker_node: text('This expert gives an opinion before the plan is made.', '制定计划前提供专家意见'),
+            merge_node: text('This step combines the expert opinions into one input for the plan.', '汇总各位专家意见作为规划输入'),
+          } as Record<string, string>,
+          status: text('Status', '状态'),
+          role: text('Role', '角色'),
+          cost: text('Cost', '成本'),
+          portsTitle: text('Connections', '连接端口'),
+          ports: {
+            in: text('Receives work from the previous step.', '接收上一步的工作。'), fix: text('Receives work sent back for changes.', '接收退回修改的工作。'),
+            dag: text('Sends the task map.', '传出任务地图。'), critical: text('Sends a critical task.', '分派关键任务。'), routine: text('Sends a routine task.', '分派常规任务。'),
+            rfc: text('Sends the written plan.', '传出书面方案。'), out: text('Sends the result to the next step.', '将结果传递至下一步。'),
+            pass: text('Checks passed. Work can continue.', '检查通过，可以继续。'), approve: text('The review accepted the work.', '评审通过。'),
+            fail: text('A check failed. The work needs attention.', '检查失败，需要处理。'), reject: text('The review declined the work.', '评审驳回。'),
+            minor_fix: text('Sends the work back for a small change.', '退回做小幅修改。'), escalate: text('Asks for a higher-level review.', '交给更高层级评审。'),
+          } as Record<string, string>,
+          skippedInLean: text('Skipped in lean flow (no planner call)', '精简流程已跳过（未调用规划模型）'),
+          notCalled: text('Not called', '未调用'),
+          noModelCall: text('No model call', '无模型调用'),
+        },
+        handoff: {
+          eyebrow: text('Handoff', '交接'),
+          recorded: (time: string) =>
+            locale === 'en' ? `Handoff recorded - ${time}` : `已记录交接 · ${time}`,
+          unknownStatus: text('Unknown: no event records this handoff', '暂无交接记录'),
+          recordedSummary: (from: string, to: string) =>
+            locale === 'en' ? `${from} handed the work on to ${to}.` : `${from} 已移交至 ${to}。`,
+          unknownSummary: text('This line follows the plan only. Each item below shows what was recorded, or says Unknown.', '此为计划路径，尚未触发实际交接。'),
+          deliverables: text('Model calls', '模型调用'),
+          sides: { from: text('Handing over', '交出方'), to: text('Taking over', '接手方') },
+          callStatus: text('Result', '结果'),
+          viewPrompt: text('View prompt', '查看提示词'),
+          viewOutput: text('View output', '查看输出'),
+          loading: text('Loading...', '正在读取…'),
+          truncated: text('Only the first part is shown.', '仅展示前段内容。'),
+          changedFiles: text('Changed files', '改动文件'),
+          noChangedFiles: text('No changed files', '无改动文件'),
+          gates: text('Gate checks', '门禁'),
+          noReceipts: text('No gate receipts', '无门禁回执'),
+          exitCode: (code: number) =>
+            locale === 'en' ? `exit code ${code}` : `退出码 ${code}`,
+          /** A gate command that could not start: its reason replaces the exit code. */
+          couldNotRun: (reason: string) =>
+            locale === 'en' ? `Could not run: ${reason}` : `无法运行：${reason}`,
+          receiptPassed: text('Passed', '通过'),
+          receiptFailed: text('Failed', '失败'),
+          scopes: {
+            task: text('Task check', '任务检查'),
+            milestone: text('Milestone gate', '里程碑门禁'),
+            merge: text('Merge gate', '合并门禁'),
+            final: text('Final approval', '验收'),
+          } satisfies Record<'task' | 'milestone' | 'merge' | 'final', string>,
+          outputTail: text('End of the output', '输出末尾'),
+          review: text('Review verdict', '评审结论'),
+          reviewer: text('Reviewer', '评审方'),
+          takeover: text('Current progress', '当前进展'),
+          takeoverStatus: text('Status', '状态'),
+          takeoverHolder: text('Handled by', '负责者'),
+          blocked: text('Latest error', '最近一次错误'),
+          noBlocked: text('No error recorded', '无错误记录'),
+        },
+      },
+      /** Build and Sign-Off: the bottom dock with the latest event, the timeline, model calls and gate receipts. */
+      evidence: {
+        title: text('Acceptance criteria and their evidence', '验收条件与证据'),
+        plainGuide: text('Left: each acceptance criterion in the blueprint. Right: the evidence found. Green means every linked gate passed, red means one failed; gray rows were not verified automatically and need your own check.', '对照验收条件与检查证据：绿标为门禁通过，红标为失败，灰标需人工确认。'),
+        plainLabel: text('In plain words:', '通俗说明：'),
+        note: text('A row is linked only when its own text names a gate command or a file word for word. Nothing is guessed.', '仅当验收条件明确提及命令或文件时才自动关联。'),
+        summary: (passed: number, failed: number, total: number, environmentError?: number) =>
+          locale === 'en' ? `${passed} of ${total} criteria have a gate receipt that passed`
+          + (failed > 0 ? `; ${failed} have a gate receipt that failed` : '')
+          + (environmentError && environmentError > 0 ? `; ${environmentError} could not run because of the environment` : '') : `共 ${total} 条验收条件：${passed} 条门禁通过`
+            + (failed > 0 ? `，${failed} 条门禁失败` : '')
+            + (environmentError && environmentError > 0 ? `，${environmentError} 条因环境异常未运行` : ''),
+        criterion: text('Criterion', '验收条件'),
+        evidenceColumn: text('Evidence', '证据'),
+        states: {
+          receipt_passed: text('Gate receipt: passed', '门禁回执：通过'),
+          receipt_failed: text('Gate receipt: failed', '门禁回执：失败'),
+          receipt_environment_error: text('Could not run', '环境无法运行'),
+          files_only: text('Changed files only', '仅有改动文件'),
+          not_linked: text('Not linked', '未关联'),
+          bound_not_run: text('Bound, not run', '已绑定但未运行'),
+        } satisfies Record<'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run', string>,
+        passedNote: text('Automated checks ran and passed, confirming this requirement is met.', '关联检查已全部通过。'),
+        failedNote: text('Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.', '自动检查未通过，可查看详情或勾选发起修改。'),
+        environmentErrorNote: text('The automated check could not start because of the environment, so this requirement is neither passed nor failed. Open the details below and fix the environment, then run the check again.', '检查因环境异常未能启动，请修复环境后重跑。'),
+        filesOnlyNote: text('This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.', '已改动相关文件，但未经自动检查验证。'),
+        notLinkedNote: text('This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.', '未关联自动检查，请人工核对效果。'),
+        boundNotRunNote: text('Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.', '已绑定检查命令，本次运行尚未执行。'),
+        exitCodeOkHint: text('(normal)', '（正常）'),
+        exitCodeFailHint: text('(error)', '（报错）'),
+        plainTokens: {
+          testCommand: text('automated tests', '自动化测试'),
+          buildCommand: text('build or code check', '构建或代码检查'),
+          apiCall: text('API request', '后台接口'),
+          file: text('file', '相关文件'),
+          command: text('automated check', '自动检查命令'),
+        },
+        boundCommands: text('Bound commands:', '已绑定命令：'),
+        proposalAwaiting: text('Model proposal, awaiting confirmation', '模型提议，等待确认'),
+        confirmBinding: text('Confirm this binding', '确认绑定'),
+        confirmFailed: text('Could not confirm this binding.', '绑定确认失败。'),
+        tickRow: (index: number) =>
+          locale === 'en' ? `Select criterion ${index} for rework` : `勾选第 ${index} 条发起返工`,
+        requestChangesForTicked: text('Request changes for the ticked criteria', '针对勾选条件要求修改'),
+        changeNoteHeader: text('Criteria to address:', '需处理的验收条件：'),
+        runLevelFiles: text('Run-level changed files', '运行级改动文件'),
+        runLevelFilesNote: text('Files changed in this run that no acceptance criterion above named directly.', '以下文件在本次运行中被改动，但未在上方验收条件中明确提及。'),
+        noRunLevelFiles: text('None.', '无。'),
+        openTask: (taskId: string) =>
+          locale === 'en' ? `Task ${taskId}` : `任务 ${taskId}`,
+        receipts: (count: number) =>
+          locale === 'en' ? `Receipts (${count})` : `回执（${count}）`,
+        files: text('Files:', '文件：'),
+        runLevel: text('Run-level receipts', '运行级回执'),
+        runLevelFailed: (count: number) => locale === 'en' ? `${count} failed` : `${count} 条未通过`,
+        runLevelNote: text('These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.', '本次已执行、但未直接关联具体验收条件的检查。'),
+        noRunLevel: text('None.', '无。'),
+        noCriteria: text('The blueprint of this run has no numbered acceptance criteria.', '本次运行蓝图中无编号验收条件。'),
+        noRfc: text('The blueprint saved with this run could not be read, so there are no rows.', '未能读取本次运行保存的蓝图，无法列出验收条件。'),
+        noReceiptsAtAll: text('This run recorded no gate receipts. Nothing here counts as passed.', '本次运行无门禁检查记录，所有条件均需人工核对。'),
+        loading: text('Loading the evidence...', '正在读取证据…'),
+        failed: text('Could not load the evidence.', '证据加载失败。'),
+        retry: text('Try again', '重试'),
+      },
+      dock: {
+        aria: text('Run activity', '运行动态'),
+        expand: text('Expand', '展开'),
+        collapse: text('Collapse', '收起'),
+        noEvents: text('No events yet', '暂无事件'),
+        tabsAria: text('Run activity views', '运行动态视图'),
+        tabs: {
+          timeline: text('Timeline', '时间线'),
+          terminal: text('Model calls', '模型调用'),
+          gates: text('Gates', '门禁'),
+          relay: text('Relay', '接力泳道'),
+        } satisfies Record<'timeline' | 'terminal' | 'gates' | 'relay', string>,
+        timelineLimit: (limit: number) =>
+          locale === 'en' ? `Shows the latest ${limit} events only` : `只显示最近 ${limit} 条事件`,
+        terminalNote: (limit: number) =>
+          locale === 'en' ? `Calls from the latest ${limit} events only` : `只含最近 ${limit} 条事件里的调用`,
+        noCalls: text('No model calls among these events', '当前事件中无模型调用'),
+        output: text('Output', '输出'),
+        prompt: text('Prompt', '提示词'),
+        viewMarkdown: text('Formatted', '排版'),
+        viewRaw: text('Raw', '原文'),
+        viewModeAria: text('Output display mode', '输出显示模式'),
+        gatesNote: text('Gate checks from this run', '本次运行的门禁结果'),
+        gatesFailed: text('Could not load the gate receipts.', '门禁回执加载失败。'),
+        relayNote: text('Model call timeline', '各模型调用时间线'),
+        relayFailed: text('Could not load the relay timeline.', '无法加载接力泳道时间线。'),
+        enterSignOff: text('Go to sign-off', '进入验收'),
+        signOffNotReady: text('Available once the run is ready for sign-off.', '运行到达验收阶段后才能进入。'),
+        actionBusy: text('The run is updating. Try again in a moment.', '运行状态正在更新，请稍后再试。'),
+        newestEvent: (count: number) =>
+          locale === 'en' ? `Go to the latest event, ${count} new` : `回到最新事件，新增 ${count} 条`,
+      },
+      signOff: {
+        ...signOffSummaryMessages(locale),
+        /** The code changes of the run on the sign-off page, and line notes on them. */
+        diff: {
+          title: text('Code changes', '代码改动'),
+          fileCount: (count: number) =>
+            locale === 'en' ? `${count} ${count === 1 ? 'file' : 'files'}` : `${count} 个文件`,
+          lineCounts: (additions: number, deletions: number) =>
+            locale === 'en' ? `${additions} ${additions === 1 ? 'line' : 'lines'} added, ${deletions} ${deletions === 1 ? 'line' : 'lines'} removed` : `增加 ${additions} 行，删除 ${deletions} 行`,
+          noChanges: text('This run made no code changes.', '本轮没有代码改动。'),
+          unavailable: {
+            legacy_run: text('This run was started by an older version, so its code changes cannot be shown here.', '本次运行由旧版本发起，暂不支持在此展示代码改动。'),
+            no_result: text('This run has no finished result yet, so there are no code changes to show.', '本次运行尚未生成最终结果，暂无代码改动可展示。'),
+            commits_missing: text('Commits from this run are no longer in the repository, so code changes cannot be shown.', '仓库中未找到本次运行的提交记录，无法展示代码改动。'),
+          },
+          loadError: text('Could not load code changes. You can still see the full list of changed files below.', '无法加载代码改动，但下方仍显示完整的改动文件列表。'),
+          viewLabel: text('View', '查看方式'),
+          viewPriority: text('By priority', '按优先级'),
+          viewTask: text('By task', '按任务'),
+          /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
+          milestoneHeading: (milestoneId: string, title: string) =>
+            locale === 'en' ? `Milestone ${planItemEn(milestoneId, title)}` : `里程碑 ${planItemZh(milestoneId, title)}`,
+          taskHeading: (taskId: string, title: string) =>
+            locale === 'en' ? `Task ${planItemEn(taskId, title)}` : `任务 ${planItemZh(taskId, title)}`,
+          milestoneFixes: text('Milestone fixes', '里程碑修复'),
+          otherChanges: text('Other changes', '其他改动'),
+          reasons: {
+            reviewFlaggedTask: (taskId: string, title: string) =>
+              locale === 'en' ? `Flagged in review: task ${planItemEn(taskId, title)}` : `评审标记：任务 ${planItemZh(taskId, title)}`,
+            reviewFlaggedMilestone: (milestoneId: string, title: string) =>
+              locale === 'en' ? `Flagged in review: milestone ${planItemEn(milestoneId, title)}` : `评审标记：里程碑 ${planItemZh(milestoneId, title)}`,
+            reworkedTask: (taskId: string, title: string) =>
+              locale === 'en' ? `Reworked: task ${planItemEn(taskId, title)}` : `返修：任务 ${planItemZh(taskId, title)}`,
+            reworkedMilestone: (milestoneId: string, round: number, title: string) =>
+              locale === 'en' ? `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}` : `返修：里程碑 ${planItemZh(milestoneId, title)}，第 ${round} 轮`,
+            coreTask: (taskId: string, title: string) =>
+              locale === 'en' ? `Core task: ${planItemEn(taskId, title)}` : `核心任务：${planItemZh(taskId, title)}`,
+            docs: text('Docs or generated', '文档或生成文件'),
+            test: text('Tests', '测试'),
+            routine: text('Routine', '常规改动'),
+          },
+          binary: text('Binary file. Its content is not shown.', '二进制文件，不显示内容。'),
+          noHunks: text('No text changes to show (for example, only file permissions changed).', '无文本内容改动（可能仅变更了文件权限）。'),
+          deferred: text('This file has many changes, so its content is hidden by default.', '该文件改动较多，默认折叠。'),
+          loadFull: text('Load changes', '加载改动'),
+          loadingFull: text('Loading...', '正在加载…'),
+          loadFailed: text('Could not load changes for this file.', '无法加载该文件的改动。'),
+          retry: text('Try again', '重试'),
+          truncated: text('This file is too long. Only the first part is shown.', '该文件较长，仅展示前段内容。'),
+          lineClipped: text('line too long, clipped', '此行过长，已截断'),
+          annotateLineNew: (line: number) =>
+            locale === 'en' ? `Add a note on line ${line} (after the change)` : `为改后第 ${line} 行添加批注`,
+          annotateLineOld: (line: number) =>
+            locale === 'en' ? `Add a note on line ${line} (before the change)` : `为改前第 ${line} 行添加批注`,
+          /** Read out on a line that a note covers. */
+          lineAnnotated: text('Has a note', '该行已有批注'),
+          rangeNew: (start: number, end: number) =>
+            locale === 'en' ? `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)` : `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改后）`,
+          rangeOld: (start: number, end: number) =>
+            locale === 'en' ? `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)` : `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改前）`,
+          noteLabel: text('Your note', '批注'),
+          save: text('Save note', '保存批注'),
+          cancel: text('Cancel', '取消'),
+          edit: text('Edit', '编辑'),
+          remove: text('Delete', '删除'),
+          charCount: (count: number, limit: number) =>
+            locale === 'en' ? `${count}/${limit} characters` : `${count}/${limit} 个字符`,
+          notesTitle: (count: number) =>
+            locale === 'en' ? `Line notes (${count})` : `逐行批注（${count}）`,
+          notesHint: text('Click a line number to add a note. To select multiple lines, hold Shift and click another line number in the same column (before or after) within the same change block.', '点击行号添加批注，按住 Shift 点击同侧另一行号可多选。'),
+          /** In the action bar next to the note count: approving does not send the notes. */
+          notesApproveHint: text('Notes are sent only with a change request. Approving does not include them.', '批注仅在要求修改时随意见提交，批准合并时不会附带。'),
+          noteOptional: text('Describe the overall change (optional when you have line notes)', '填写总体修改意见（已有批注时可选）'),
+          /** In the open revise box: the line notes are sent along with the change request. */
+          notesIncluded: (count: number) =>
+            locale === 'en' ? `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.` : `已附带 ${count} 条逐行批注，将随修改意见一同提交。`,
+          storageUnavailable: text('Cannot save locally. Unsubmitted notes will be lost if you refresh or close this page.', '无法暂存到本机，刷新或关闭页面后未提交的批注会丢失。'),
+          limitCount: (limit: number) =>
+            locale === 'en' ? `You have reached the ${limit}-note limit. Delete a note before adding another.` : `批注已达 ${limit} 条上限，请先删除一条再添加。`,
+          limitText: (limit: number) =>
+            locale === 'en' ? `A note can be at most ${limit} characters.` : `一条批注最多 ${limit} 个字符。`,
+          limitCompiled: (limit: number) =>
+            locale === 'en' ? `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.` : `全部批注总计超过 ${limit} 个字符，请精简后再提交。`,
+        },
+      },
+      errors: {
+        dirtyWorkingTree: text('The working tree has uncommitted changes (dirty working tree). Commit or stash them, then try again.', '工作区有未提交改动，请先提交或暂存（git stash）后重试。'),
+        notReadyForFinalGate: text('This run is not waiting for final sign-off anymore. Refresh to see its latest status.', '当前运行已不在等待验收阶段，请刷新查看最新状态。'),
+        rollbackRequiresCompleted: text('Rollback is available only right after a merge approval.', '只有在刚批准并合并后才能执行回滚。'),
+        rollbackMovedPastMerge: text('Your main branch already has newer commits after this merge, so automatic rollback stopped safely.', '主分支已有后续提交，无法自动回滚。'),
+        emptyReviseNote: text('Please write a short note telling the team what to change.', '请先填写需要修改的内容。'),
+        requestTimedOut: text('The request got no answer in time.', '请求超时，未收到响应。'),
+        subscriptionOnly: text('This model is billed by use, and this run only uses confirmed plans. Choose another one.', '该模型按量计费，本次运行只使用已确认的套餐，请换一个。'),
+        openDecision: text('Answer the open question first.', '还有待办没有答复，请先处理。'),
+        remoteLaunchOff: text('This device cannot start runs. To allow it, turn on "Allow starting runs from mobile" in Settings on the computer.', '这台设备不能发起施工。需要的话，在电脑的设置里打开「允许手机发起施工」。'),
+      },
+      route: {
+        unknownRun: (shortId: string) =>
+          locale === 'en' ? `Run ${shortId} was not found in this workspace.` : `当前工作区未找到运行 ${shortId}。`,
+      },
+      labLineup: {
+        notice: text('Lineup from the Lab - this run only', '已套用实验室阵容（仅限本次运行）'),
+        waiting: text('A Lab lineup is ready and will apply to your next blueprint.', '已准备来自工作流实验室的阵容，将在下一个蓝图中应用。'),
+        discard: text('Discard Lab lineup', '丢弃实验室阵容'),
+        kept: (roles: string) =>
+          locale === 'en' ? `Kept current selection for unavailable roles: ${roles}.` : `以下不可用角色保留了当前选择：${roles}。`,
+      },
+      timeMachine: {
+        title: text('Revision history (pick one to roll back)', '修订历史（点选一版可回退）'),
+        afterRollback: text('After the rollback this run will be paused.', '回退后本次运行会变为「已暂停」。'),
+        railAria: text('Run lineage targets', '运行谱系回退目标'),
+        kinds: {
+          original_base: text('Original base before all revisions', '全部修订前的原始基线'),
+          previous_revision: text('Previous revision result', '上一版修订结果'),
+          pre_merge: text('Base branch before merge', '合并前的基准分支'),
+          middle: text('Earlier ancestor revision', '更早的祖先修订'),
+          current: text('Current revision', '当前修订'),
+          child: text('Newer child revision', '更新的子修订'),
+        },
+        reasons: {
+          middle: text('Only the immediate parent revision or the original base can be restored directly.', '仅支持直接回退到紧邻的上一版修订或最初的原始基线。'),
+          current: text('This is the revision currently shown.', '当前正在查看该修订。'),
+          newer: text('This is a newer child revision.', '该项为后续产生的新修订。'),
+          merged: text('Already merged; only undoing the merge on the base branch is available.', '改动已合并，目前仅支持撤销基准分支上的合并提交。'),
+          not_settled: text('Wait until this run settles at Sign-Off or Paused before rolling back.', '请等待运行进入待验收或已暂停状态后再执行回退。'),
+          base_moved: text('The base branch has new commits past this merge; automatic undo is disabled.', '基准分支已有更新的提交，自动撤销合并已停用。'),
+          read_only: text('This run is read-only and cannot be rolled back here.', '当前运行为只读状态，不支持回退。'),
+          sha_missing: text('Commit SHA was not recorded for this target.', '该目标未记录提交哈希，无法回退。'),
+        },
+        previewTitle: text('Rollback preview', '回退预览'),
+        branch: text('Branch to move', '将移动的分支'),
+        fromSha: text('Current commit', '当前提交'),
+        toSha: text('Restore to commit', '恢复到提交'),
+        dropped: text('Dropped', '将被丢弃'),
+        kept: text('Kept', '将被保留'),
+        droppedMergeOnly: text('Merge commit on the base branch only', '仅丢弃基准分支上的合并提交'),
+        keptBranchAndResult: text('Run branch and its result commit', '保留运行分支及其结果提交'),
+        keptBaseCommit: text('Original base commit', '保留最初的原始基线提交'),
+        rfcTitle: text('Blueprint comparison', '蓝图快照对比'),
+        currentRfc: text('Current revision blueprint', '当前修订蓝图'),
+        targetRfc: text('Target revision blueprint', '目标修订蓝图'),
+        rfcLoading: text('Loading saved blueprint snapshots...', '正在加载已保存的蓝图快照...'),
+        rfcIdentical: text('Both revisions saved the same blueprint text.', '两版修订保存的蓝图内容完全相同。'),
+        rfcMissing: text('No saved blueprint snapshot was found for this run.', '未找到该运行保存的蓝图快照。'),
+        rfcNoneForBase: text('The original base predates this run chain and has no blueprint snapshot.', '原始基线早于当前运行链，无对应蓝图快照。'),
+        rfcSameRevision: text('Undoing the merge keeps the same revision blueprint.', '撤销合并仍处于同一版修订，蓝图无变化。'),
+        rfcError: text('Could not load the blueprint snapshot.', '无法读取蓝图快照。'),
+        rfcTruncated: text('Snapshot truncated to the maximum preview size.', '快照超出预览上限，已截断显示。'),
+        onlyInCurrent: text('Lines only in current revision', '仅当前修订包含的行'),
+        onlyInTarget: text('Lines only in target revision', '仅目标修订包含的行'),
+      },
+      inbox: inboxMessages(locale),
+      briefing: briefingMessages(locale),
+      swimlanes: {
+        aria: text('Model relay swimlanes', '模型接力泳道'),
+        unknownModel: text('Unknown model', '未知模型'),
+        openEnded: text('End not recorded', '未记录结束时间'),
+        duration: (sec: string) =>
+          locale === 'en' ? `Duration: ${sec}` : `耗时：${sec}`,
+        callsSummary: (calls: number, models: number) =>
+          locale === 'en' ? `${calls} call(s) across ${models} model lane(s)` : `共 ${models} 条模型泳道、${calls} 次调用`,
+      },
+      liveOutput: {
+        title: text('Live output', '实时输出'),
+        regionAria: text('Live output of the model call', '模型调用的实时输出'),
+        raw: text('Raw output', '原始输出'),
+        backToLatest: text('Back to latest', '回到最新'),
+        noCall: text('No model call has started here yet.', '暂无模型调用。'),
+        unavailable: text('This call has no live output.', '本次调用无实时输出。'),
+        waiting: text('The call is running but has printed nothing yet. Some tools only print when they finish.', '运行中，暂无输出（部分工具仅在结束时输出）'),
+        receiving: text('Receiving events. Waiting for text or a tool call.', '已收到模型事件，正在等待正文或工具调用。'),
+        ended: text('This call has ended.', '本次调用已结束。'),
+        capped: text('The output is too long. The rest was not recorded.', '输出过长，后续内容已截断'),
+        earlierOmitted: text('Earlier output is not shown.', '较早的输出已省略。'),
+      },
+      /** How much work an open decision holds up; at least one of the three counts is above zero. */
+      blockedScope: locale === 'en'
+        ? (inMilestone: number, laterMilestones: number, laterTasks: number) => {
+          const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+          const later = laterMilestones > 0
+            ? `${count(laterMilestones, 'later milestone')}${laterTasks > 0 ? ` with ${count(laterTasks, 'task')}` : ''}`
+            : laterTasks > 0 ? count(laterTasks, 'later task') : '';
+          const here = inMilestone > 0 ? `${count(inMilestone, 'task')} in this milestone` : '';
+          return `Holds up ${[here, later].filter(Boolean).join(', plus ')}.`;
+        }
+        : (inMilestone: number, laterMilestones: number, laterTasks: number) => {
+          const here = inMilestone > 0 ? `阻塞本里程碑 ${inMilestone} 个任务` : '';
+          const later = [laterMilestones > 0 ? `${laterMilestones} 个里程碑` : '', laterTasks > 0 ? `${laterTasks} 个任务` : '']
+            .filter(Boolean).join('、');
+          return [here, later ? `后续还有 ${later}等待执行` : ''].filter(Boolean).join('，');
+        },
+      quota: {
+        sectionTitle: text('Provider Quotas', '服务商配额'),
+        pillReset: (provider: string, clock: string) =>
+          locale === 'en' ? `${provider}: resets ${clock}` : `${provider} ${clock} 重置`,
+        pillCooldown: (provider: string, remaining: string) =>
+          locale === 'en' ? `${provider}: cooldown ${remaining}` : `${provider} 冷却剩余 ${remaining}`,
+        pillBilling: (provider: string) =>
+          locale === 'en' ? `${provider}: credit exhausted` : `${provider} 额度耗尽`,
+        drawerWaitingReset: (provider: string, remaining: string, clock: string) =>
+          locale === 'en' ? `${provider} waiting for quota reset in ${remaining} (at ${clock}); auto-resumes then, or switch model above.` : `${provider} 冷却中，剩余 ${remaining}（预计 ${clock} 重置，也可在上方换模型继续）`,
+        drawerCooldown: (provider: string, remaining: string) =>
+          locale === 'en' ? `${provider} rate-limited; retrying in ${remaining}.` : `${provider} 限流冷却中，剩余 ${remaining} 后自动重试。`,
+        drawerBilling: (provider: string) =>
+          locale === 'en' ? `${provider} credit or monthly cap exhausted; top up or switch provider.` : `${provider} 余额或月度硬上限已耗尽，请充值或改派其他服务商。`,
+      },
+      remoteAccess: {
+        groupTitle: text('Access and pairing', '访问与配对'),
+        groupNote: text('Pair your phone over Tailscale, an HTTPS tunnel, or approved LAN access.', '通过 Tailscale、HTTPS 隧道或经确认的局域网在手机端配对使用 Studio。'),
+        enableLabel: text('Enable remote authentication', '开启远程访问认证'),
+        enableDesc: text('Remote devices must pair with a one-time code. This browser stays signed in.', '开启后，外部设备需扫码配对才能访问，当前浏览器保持登录。'),
+        enableHintDesktop: text('Once enabled, reopen Studio in other browsers on this computer using the VibeBaton Studio launcher.', '开启后，本机的其他浏览器需要通过 VibeBaton Studio 启动器重新打开 Studio。'),
+        loopbackBindNote: (port: number) =>
+          locale === 'en' ? `Studio is currently bound to 127.0.0.1:${port}. Use a local tunnel (e.g. Cloudflare Tunnel) or restart with baton ui --host 0.0.0.0 --port ${port} for Tailscale/LAN.` : `当前仅监听本机 127.0.0.1:${port}（走本机隧道无需重启）。若需 Tailscale 或局域网直连，请改用 baton ui --host 0.0.0.0 --port ${port} 启动。`,
+        plaintextLanLabel: text('Allow plaintext LAN HTTP', '允许局域网明文 HTTP 访问'),
+        plaintextLanWarning: text('Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.', '局域网明文 HTTP 存在配对码与会话泄露风险，建议优先使用 Tailscale 或 HTTPS 隧道。'),
+        remoteFinalizeLabel: text('Allow approving final merge from mobile', '允许手机端批准合并'),
+        remoteFinalizeWarning: text('Disabled by default so mobile only approves run decisions, retries, or revision requests. Mobile shows the target branch and candidate commit before approval; confirm again if the target changes.', '默认关闭。关闭后，手机端仅可查看进度、处理卡点、换模型重试或提修改意见，不能直接合并。手机端批准前会显示目标分支与候选提交；目标变化时需重新确认。'),
+        remoteLaunchLabel: text('Allow starting runs from mobile', '允许手机发起施工'),
+        remoteLaunchWarning: text('Off by default. The acceptance commands of a spec run on this computer, so turning this on lets paired devices run commands here.', '默认关闭。需求里的验收命令会直接在这台电脑上运行，打开后，已配对的设备就能在这里运行命令。'),
+        urlLabel: text('Address encoded in QR link', '二维码访问地址'),
+        urlCustom: text('Custom address', '自定义地址'),
+        urlPlaceholder: text('https://studio.example.com', '示例：https://studio.example.com'),
+        generateQr: text('Generate Phone Pairing QR', '生成手机配对二维码'),
+        generatingQr: text('Generating QR...', '正在生成二维码…'),
+        qrTitle: text('Scan with Phone Camera', '使用手机扫码配对'),
+        qrExpires: (remaining: string) =>
+          locale === 'en' ? `One-time code expires in ${remaining}` : `一次性配对码将在 ${remaining} 后失效`,
+        qrExpired: text('Pairing code expired; generate a new QR code.', '配对码已过期，请重新生成。'),
+        manualCodeLabel: text('One-time code', '一次性配对码'),
+        copyLink: text('Copy pairing link', '复制配对链接'),
+        copiedLink: text('Copied', '已复制'),
+        copyLinkFailed: text('Could not copy the link. Scan the QR code or enter the code manually.', '链接复制失败，请扫描二维码或手动输入配对码。'),
+        devicesTitle: (count: number) =>
+          locale === 'en' ? `Paired devices (${count})` : `已配对设备（${count} 台）`,
+        noDevices: text('No paired mobile sessions.', '暂无已配对的远程设备。'),
+        desktopSessionTag: text('This computer', '本机'),
+        currentSessionTag: text('Current', '当前'),
+        revokeAll: text('Revoke all devices', '全部吊销下线'),
+        revokeAllHint: text('Only phones will be signed out. Desktop sessions stay active.', '「全部吊销下线」只会吊销手机会话。'),
+        revokeAllConfirm: (count: number) => locale === 'en'
+          ? `Sign out ${count} ${count === 1 ? 'phone' : 'phones'}? They lose access right away and must scan a new code to pair again. Runs are not affected.`
+          : `吊销 ${count} 台手机？它们会立刻断开，要重新扫码配对才能再用。运行不受影响。`,
+        revokeAllConfirmAction: text('Revoke all', '确认吊销'),
+        revokeAllCancel: text('Cancel', '取消'),
+        revokeOne: text('Revoke', '移除'),
+        cannotRevokeCurrent: text('This is the session this window is using, so it cannot be removed here.', '这是当前窗口正在使用的会话，不能在这里移除。'),
+        desktopOnlyNote: text('Remote access settings can only be changed on desktop localhost.', '远程访问设置仅限在本机桌面端修改。'),
+        loginTitle: text('Pair This Device', '手机端扫码配对'),
+        loginSubtitle: text('Enter the 12-character one-time code from VibeBaton Desktop Settings -> Remote control.', '请输入桌面端「设置 → 远程控制」中显示的一次性 12 位配对码。'),
+        desktopUseHereTitle: text('Use on this computer', '在这台电脑上使用'),
+        desktopUseHereBody: text('Reopen Studio from the VibeBaton Studio launcher or run baton open in a terminal.', '请从 VibeBaton Studio 启动器重新打开 Studio，或在终端运行 baton open。'),
+        desktopCodeExpired: text('This code has expired. Please reopen Studio.', '口令已失效，请重新打开 Studio。'),
+        plaintextBlocked: text('Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.', '局域网明文 HTTP 访问已禁用。请改用 Tailscale / HTTPS 隧道，或在桌面端设置中勾选允许明文局域网。'),
+        codeLabel: text('Pairing code', '一次性配对码'),
+        loginButton: text('Unlock Studio', '解锁 Studio'),
+        pairingInProgress: text('Verifying pairing code...', '正在验证配对码…'),
+        invalidCode: text('Pairing code is invalid or expired. Generate a fresh code on desktop.', '配对码无效或已过期，请在桌面端重新生成。'),
+        rateLimited: (seconds: number) =>
+          locale === 'en' ? `Too many failed attempts. Wait ${seconds}s before trying again.` : `尝试失败次数过多，请等待 ${seconds} 秒后再试。`,
+        mobileStatusTitle: text('Run Status', '运行状态'),
+        mobileInboxTitle: text('Action Required', '待办决策与恢复'),
+        mobileProgressTitle: text('Live Progress', '实时进展'),
+        mobileSignOffTitle: text('Final Sign-Off', '验收'),
+        mobileOutputHeading: text('Latest Model Output', '最新模型实时输出'),
+        mobileEventsHeading: text('Timeline Events', '关键时间线事件'),
+        mobileNoOutput: text('No active call output yet.', '当前暂无运行中输出。'),
+        mobileDiffHeading: (count: number) =>
+          locale === 'en' ? `Changed files (${count}, sorted by risk)` : `改动文件（共 ${count} 个，按风险排序）`,
+        mobileShowDiff: text('Show diff', '展开改动'),
+        mobileHideDiff: text('Hide diff', '收起'),
+        mobileDiffUnavailable: text('Code diff is unavailable for this run.', '当前运行暂不支持查看代码差异。'),
+        mobileRemoteFinalizeDisabled: text('Final merge approval from mobile is disabled in Desktop Settings. Review here or switch to Desktop to merge.', '未开启手机端合并权限。可先提交修改意见，或返回桌面端批准合并。'),
+        mobileSignOut: text('Lock', '锁定退出'),
+        mobileDecisionNote: text('Optional note for the team', '附言（可选）'),
+        mobileRetryNote: text('Hint for retry', '重试提示（可选）'),
+        mobileModelLabel: text('Retry model', '改用模型重跑'),
+        mobileRetryButton: text('Retry run', '重新运行'),
+        mobileApproveMerge: text('Approve & merge in background', '批准并在后台合并'),
+        mobileApproveMergeInto: (branch: string) => text(`Merge into ${branch}`, `合并到 ${branch}`),
+        mobileMergeProject: text('Project', '项目'),
+        mobileMergeBranch: text('Target branch', '目标分支'),
+        mobileMergeCommit: text('Candidate commit', '候选提交'),
+        mobileMergeUnknown: text('This run has no recorded target branch or candidate commit. Check it on Desktop before merging.', '此运行缺少目标分支或候选提交，请回桌面端核对后再合并。'),
+        mobileMergeLoadFailed: text('Could not load the merge target. Retry before merging.', '无法读取合并目标，请重试后再合并。'),
+        mobileMergeRetry: text('Retry', '重试'),
+        mobileMergeDrifted: text('The merge target changed. Check the new branch and candidate commit, then confirm again.', '合并目标已变化，请核对新的目标分支和候选提交后重新确认。'),
+        mobileReviseButton: text('Request changes', '要求修改'),
+        mobileRevisePlaceholder: text('Describe what needs to change before merging...', '填写需要调整的问题…'),
+        mobileNoActiveRun: text('No run selected yet. Start one on desktop or pick a recent run above.', '当前未选中运行，请在顶部选择历史运行或在桌面端启动。'),
+        mobileDesktopSettings: text('Settings', '设置'),
+        mobileRunLoading: text('Loading this run...', '正在加载这次运行…'),
+        mobileRunLoadFailed: text('Could not load this run.', '没能加载这次运行。'),
+        mobileReconnecting: text('Connection lost. Reconnecting...', '连接已断开，正在重连…'),
+        mobileRunSelect: text('Choose a run', '选择运行'),
+        mobileTasksLabel: text('Tasks', '任务进度'),
+        mobileElapsedLabel: text('Elapsed', '总耗时'),
+        mobileCostLabel: text('Cost', '费用'),
+        mobileRunIdLabel: text('Run ID', '运行编号'),
+        mobileRequestedFiles: text('Files it asks to change', '申请改动的文件'),
+        mobileMergeConfirmTitle: (branch: string) => text(`Merge into ${branch}?`, `合并到 ${branch}？`),
+        mobileMergeConfirmBody: (branch: string) => text(
+          `The run's result below goes into ${branch} of this project. If ${branch} has moved on since the run started, it is integrated and checked again first.`,
+          `下面是这次运行的结果，会合并到本项目的 ${branch} 分支。如果 ${branch} 在运行期间有新提交，会先整合并重跑检查，通过后才合并。`,
+        ),
+        mobileMergeConfirm: text('Merge', '确认合并'),
+        mobileMergeCancel: text('Cancel', '取消'),
+        mobileMergeFailed: text('Nothing was merged', '没有合并'),
+        mobileDirtyTitle: text('Nothing was merged: the project has uncommitted changes', '没有合并：项目里有未提交的改动'),
+        mobileDirtyBody: text(
+          'Merging could overwrite these files. Commit or stash them on your computer, then approve again.',
+          '合并可能覆盖这些文件。请先在电脑上提交或暂存，再回来批准。',
+        ),
+        mobileMoreFiles: (count: number) => text(`and ${count} more`, `另有 ${count} 个文件`),
+      },
+    },
+    lab: {
+      reviewSeparation: {
+        title: text('Review separation', '评审职责分离'),
+        upstreamWriters: text('Upstream writers', '上游编写节点'),
+        notEvaluated: text('Not evaluated', '未评估'),
+        unrestricted: text('Unrestricted', '不限制'),
+        unknown: text('Insufficient model information', '模型信息不足'),
+        conflict: text('Review conflict', '评审冲突'),
+        ok: text('Separated', '已分离'),
+      },
+      banner: text('Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.', '实验室：用于设计与推演工作流，不会实际执行或改动项目文件。'),
+      launchWithLineup: text('Use this lineup in Blueprint', '使用该阵容创建蓝图'),
+    },
+    projectDefaults: projectDefaultsMessages(locale),
+    glossary: {
+      loading: text('Loading glossary...', '正在加载术语…'),
+      loadFailed: text('Could not load glossary.', '术语加载失败。'),
+      retry: text('Retry', '重试'),
+      open: text('Glossary', '术语表'),
+      title: text('Glossary', '术语表'),
+      all: text('All', '全部'),
+      close: text('Close', '关闭'),
+      search: text('Search terms...', '搜索术语…'),
+      plain: text('In plain words', '通俗解读'),
+      pro: text('Technical detail', '技术定义'),
+      related: text('Related terms', '相关术语'),
+      gotIt: text('Got it, stop marking', '已知晓，不再标出'),
+      empty: text('No matching terms.', '无匹配术语。'),
+    },
+  };
+}
+
+export type Messages = ReturnType<typeof messages>;
+
 export const MESSAGES: Record<Locale, Messages> = {
-  en: {
-    approvalPolicy: APPROVAL_POLICY_EN,
-    settings: SETTINGS_EN,
-    palette: PALETTE_EN,
-    landing: {
-      unavailable: 'This place cannot be opened right now: {reason}. Staying at {parent}.',
-      pendingSelection: 'Handle the pending decision first; the selected task will show afterwards',
-      needs_local: 'Needs a local Studio connection',
-      not_in_lab: 'Unavailable in Workflow Lab',
-      stage_mismatch: 'Run stage has changed',
-      no_decision: 'No decision is waiting',
-      section_missing: 'Section is unavailable',
-      item_missing: 'Item could not be found',
-      timeout: 'Loading timed out',
-      invalid_params: 'Invalid parameters',
-      only_latest_failure: 'Only the latest failure is available',
-    },
-    docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
-    header: {
-      localConnected: 'Local mode',
-      standaloneDemo: 'Standalone demo',
-      languageAria: 'Interface language',
-      guideButton: 'Guide',
-      switchToLight: 'Switch to light theme',
-      switchToDark: 'Switch to dark theme',
-      soundButtonAria: 'Liquid sound effects settings',
-      soundTitle: 'Interface sounds',
-      soundToggleLabel: 'Sound effects',
-      soundVolumeLabel: 'Volume',
-      soundPreview: 'Preview',
-      soundOn: 'On',
-      soundOff: 'Off',
-      modeReplay: 'Replay',
-      lab: 'Workflow Lab',
-      backToWorkbench: 'Back to workbench',
-      projectDefaults: 'Project defaults',
-    },
-    tabs: {
-      ariaLabel: 'Workspace views',
-      canvas: 'Canvas',
-      sidebar: 'Sidebar',
-      inspector: 'Inspector',
-    },
-    splitPane: {
-      sidebarHandleLabel: 'Resize sidebar',
-      inspectorHandleLabel: 'Resize inspector',
-      resizeHint: 'Double-click to reset the pane width.',
-    },
-    sidebar: {
-      presetsTitle: 'Presets',
-      nodePaletteTitle: 'Node palette',
-      importExportTitle: 'Import / export',
-      importButton: 'Import .baton.json',
-      exportButton: 'Export JSON',
-      shareButton: 'Share link',
-      validationTitle: 'Validation',
-      notValidated: 'Not validated',
-      valid: 'Valid',
-      validWithWarnings: (count) => `Valid - ${count} warnings`,
-      invalidWithErrors: (count) => `Invalid - ${count} errors`,
-      presetCounts: (nodes, edges) => `${nodes} nodes - ${edges} edges`,
-      difficulty: {
-        beginner: 'Beginner',
-        intermediate: 'Intermediate',
-        pro: 'Pro',
-        expert: 'Expert',
-        live: 'Live',
-      },
-      roleMustBeString: (index) => `nodes[${index}].role must be a string`,
-      liveRunTitle: 'Live run workflow',
-      liveRunHint: 'Click to view real milestones & tasks on canvas',
-      liveRunTasks: (passed, total) => `${passed}/${total} tasks`,
-      liveRunActiveBadge: 'Live sync',
-    },
-    transfer: {
-      sectionTitle: 'Save, import & share',
-      sectionSubtitle: 'Recipes (.baton.json) save workflows. Run cases (.baton-case.json) replay recorded runs.',
-      recipeBadge: 'Recipe',
-      caseBadge: 'Run case',
-      importCard: {
-        title: 'Import recipe or case',
-        desc: 'Load a file or paste JSON or a recipe link.',
-      },
-      exportRecipeCard: {
-        title: 'Export recipe',
-        desc: 'Save or share the current workflow.',
-      },
-      exportCaseCard: {
-        title: 'Export run case',
-        desc: 'Create a replay case with sensitive details removed.',
-      },
-      importModal: {
-        title: 'Import recipe or case',
-        dropHint: 'Drop a .baton.json or .baton-case.json file here, or choose a file.',
-        pasteLabel: 'Paste JSON or a recipe link',
-        detectRecipe: 'Recipe detected',
-        detectCase: 'Run case detected',
-        invalid: 'Enter a valid recipe, case, or recipe link.',
-        nodes: 'Nodes',
-        edges: 'Edges',
-        duration: 'Duration',
-        tasks: 'Tasks',
-        validationOk: 'Validation passed',
-        validationFail: 'Validation failed',
-        redactionClean: 'Redaction verified',
-        redactionWarn: 'Review redaction',
-        applyRecipe: 'Apply recipe to canvas',
-        loadCase: 'Load & replay case',
-        overwriteWarning: 'Continuing will replace the current canvas.',
-      },
-      exportRecipeModal: {
-        title: 'Export recipe',
-        assurance: 'Recipes save workflow structure and model routing.',
-        download: 'Download .baton.json',
-        copyJson: 'Copy JSON',
-        copyLink: 'Copy recipe link',
-        copied: 'Copied to clipboard',
-        previewToggle: 'JSON preview',
-        counts: (nodes, edges) => `${nodes} ${nodes === 1 ? 'node' : 'nodes'} - ${edges} ${edges === 1 ? 'edge' : 'edges'}`,
-        manualCopyHint: 'Copy the selected text below.',
-      },
-      exportCaseModal: {
-        title: 'Export run case',
-        titleLabel: 'Case title',
-        includeReviews: 'Include sanitized review summaries',
-        anonymize: 'Anonymize run ID',
-        checklistTitle: 'Redaction checklist',
-        secrets: 'Secrets redacted',
-        paths: 'Paths anonymized',
-        emails: 'Emails redacted',
-        ips: 'Private IP addresses redacted',
-        diffs: 'Raw diffs removed',
-        stacks: 'Stack traces removed',
-        verifiedClean: 'Redaction verified',
-        notClean: 'Review redaction before sharing',
-        download: 'Download .baton-case.json',
-        copyJson: 'Copy case JSON',
-        copied: 'Copied',
-        defaultTitle: 'Run replay',
-        previewReplay: 'Preview in replay player',
-        loading: 'Preparing run case...',
-        error: 'Could not prepare the run case.',
-      },
-      playback: {
-        tutorialTooltip: 'Practice playback with Stage 1. Choose Import recipe or case to open a shared .baton-case.json file.',
-        startPrefix: 'Start: ',
-        switcherLabel: 'Choose a replay case',
-        importAnother: 'Import another case',
-        resetTutorial: 'Return to Stage 1 tutorial',
-        summaryPill: (elapsed, passed, total, { separator = ' | ', clean = true } = {}) =>
-          [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator),
-      },
-    },
-    nodeTypes: {
-      planner_node: 'Planner',
-      router_node: 'Router',
-      worker_node: 'Worker',
-      gate_node: 'Gate',
-      reviewer_node: 'Reviewer',
-      merge_node: 'Merge',
-      human_gate_node: 'Human gate',
-    },
-    nodeStates: {
-      active: 'RUN',
-      retrying: 'RETRY',
-      escalated: 'ESC',
-      passed: 'OK',
-      failed: 'FAIL',
-    },
-    nodeCard: {
-      parallelWorkersTitle: 'Parallel workers',
-      microReview: 'Micro review',
-    },
-    liveClock: {
-      live: 'LIVE',
-      liveBadgeLabel: 'Live timer running',
-    },
-    attention: {
-      humanAttentionRequired: 'Human attention required',
-      waitingHuman: 'Human decision required',
-      readyForFinalGate: 'Ready for final gate',
-      failed: 'Run failed',
-      paused: 'Run paused',
-      longCooldown: 'Provider quota cooldown',
-      approve: 'Approve',
-      reject: 'Reject',
-      resume: 'Resume',
-      viewBattleReport: 'View Battle Report',
-      enableDesktopAlerts: 'Enable desktop alerts',
-      notificationsEnabled: 'Desktop alerts enabled',
-      notificationsBlocked: 'Desktop alerts blocked',
-      dismiss: 'Dismiss',
-      rejectNotePlaceholder: 'Reason for rejection',
-      fallbackDetails: {
-        waiting_human: 'The run is waiting for a human decision.',
-        ready_for_final_gate: 'All milestones passed and the run is ready for final review.',
-        failed: 'The run stopped because of an error.',
-        paused: 'The run is paused.',
-        long_cooldown: 'A task is waiting for its provider quota to recover.',
-      },
-      docTitlePrefix: '[! ',
-      badges: {
-        waiting_human: 'Human decision',
-        ready_for_final_gate: 'Final gate',
-        failed: 'Failed',
-        paused: 'Paused',
-        long_cooldown: 'Quota cooldown',
-      },
-    },
-    playback: {
-      scenarioAria: 'Scenario',
-      scenarios: {
-        happy_path: 'Happy path',
-        gate_retry: 'Gate retry',
-        escalate: 'Escalate',
-      },
-      scenarioModeBadge: 'Dry-run script',
-      scenarioDescriptions: {
-        happy_path: 'Rehearses a smooth pass where coding and checks succeed on the first try (read-only preview, uses no quota).',
-        gate_retry: 'Rehearses a failed check on attempt 1 so you can see the automatic fix-and-retest loop.',
-        escalate: 'Rehearses a tough review finding on attempt 1 so you can see the task handed off to a stronger model.',
-      },
-      scenarioUnsupported: {
-        gate_retry: (presetName) => `"${presetName}" has no failed-check retry loop, so it follows the same path as Happy path.`,
-        escalate: (presetName) => `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy path.`,
-      },
-      switchScenarioPreset: (presetName, scriptLabel) => `Switch to "${presetName}" to preview ${scriptLabel}`,
-      replayButton: 'Tutorial: Stage 1 (60x)',
-      replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 - 107m @ 60x)',
-      exitReplay: 'Exit replay',
-      play: 'Play',
-      pause: 'Pause',
-      stepBack: 'Step back',
-      stepForward: 'Step forward',
-      reset: 'Reset playback',
-      speedAria: (speed) => `Playback speed ${speed}x`,
-      stepCount: (step, total) => `Step ${step} / ${total}`,
-      ready: 'Ready',
-      traceKinds: {
-        node_started: 'Node started',
-        node_completed: 'Node completed',
-        node_failed: 'Node failed',
-        edge_traversed: 'Edge traversed',
-        loop_limit_reached: 'Loop limit reached',
-        graph_completed: 'Workflow completed',
-        graph_halted: 'Workflow halted',
-      },
-    },
-    inspector: {
-      asideAria: 'Workflow inspector',
-      tablistAria: 'Workflow inspector views',
-      tabInspector: 'Inspector',
-      tabTrace: 'Trace & live run',
-      detailsId: 'ID',
-      detailsName: 'Name',
-      detailsDifficulty: 'Difficulty',
-      detailsDescription: 'Description',
-      detailsNodes: 'Nodes',
-      detailsEdges: 'Edges',
-      emptyHint: 'Click any node or edge on the canvas to inspect or hot-swap its model.',
-      openTraceLive: 'Open trace & live run',
-      nodeHeadingPrefix: 'Node',
-      edgeHeadingPrefix: 'Edge',
-      fields: {
-        label: 'Label',
-        role: 'Role',
-        provider: 'Provider',
-        model: 'Model',
-        maxLoops: 'Max loops',
-        sourceHandle: 'Source handle',
-        targetHandle: 'Target handle',
-      },
-      saveHotReload: 'Save to baton.toml (Hot-Reload)',
-      canvasImmediateNote: 'Field edits update this Lab recipe only. Change role defaults in Project defaults in the workbench.',
-      demoHotSwapHintPrefix: 'Run ',
-      demoHotSwapHintSuffix: ' locally to hot-swap models',
-      traceTitle: 'Trace',
-      traceAria: 'Simulation trace',
-      noTrace: 'No trace yet.',
-      liveSectionAria: 'Live run',
-      liveTitle: 'Live run',
-      reconnecting: 'reconnecting...',
-      runSyncing: 'Loading selected run...',
-      runSyncFailed: 'Selected run failed to load. Refresh or choose another run.',
-      runHistoryLabel: 'Run history',
-      runHistoryOption: (id, status, passed, total, elapsed) => `${id} - ${status} (${passed}/${total} - ${elapsed})`,
-      stageTimingTitle: 'Stage timing',
-      modelRuntimeTitle: 'Model runtime',
-      billingTitle: 'Token usage & cost',
-      billingTotalCost: (usd) => `Total cost ${usd}`,
-      billingTokens: (prompt, completion, cached) => `Prompt ${prompt} - Completion ${completion} - Cached ${cached}`,
-      billingPerModel: (prompt, completion) => `Prompt ${prompt} - Completion ${completion}`,
-      billingExactBadge: 'Exact billing',
-      billingNotReported: 'Not reported',
-      billingCoverage: (reported, total) => `${reported} of ${total} calls reported usage`,
-      totalElapsed: (elapsed) => `Total: ${elapsed}`,
-      estimatedTag: 'est.',
-      callCount: (count) => `${count} calls`,
-      avgDuration: (avg) => `avg ${avg}`,
-      taskDetailHint: 'Click any task row to inspect gates, files, and audit logs',
-      taskDetailTitle: 'Task audit details',
-      taskDetailModel: 'Assigned model',
-      taskDetailDuration: 'Duration',
-      taskDetailCounters: (heal, reject, escalated) => `Self-heal ${heal} - Review fix ${reject} - Escalations ${escalated}`,
-      taskDetailFiles: 'Allowed files',
-      taskDetailLastError: 'Latest gate / error note',
-      taskDetailEvents: 'Task audit events',
-      taskDetailNoEvents: 'No task-specific audit events recorded.',
-      startRealRun: 'Go to Guided mode to start a run',
-      battleReport: 'Battle Report',
-      pauseRun: 'Pause',
-      resumeRun: 'Resume',
-      decisionNote: 'Decision note (optional)',
-      approve: 'Approve',
-      reject: 'Reject',
-      tasksAria: 'Run tasks',
-      table: {
-        id: 'ID',
-        title: 'Title',
-        tier: 'Tier',
-        status: 'Status',
-        assignee: 'Assignee',
-      },
-      noTasks: 'No tasks yet.',
-      noRuns: 'No runs yet.',
-      runStatuses: {
-        PLANNING: 'Planning',
-        IN_PROGRESS: 'In progress',
-        REVIEWING: 'Reviewing',
-        GATE_CHECKING: 'Gate checking',
-        COOLDOWN: 'Quota cooldown',
-        RUNNING: 'Running',
-        PAUSED: 'Paused',
-        WAITING_HUMAN: 'Waiting for human',
-        READY_FOR_FINAL_GATE: 'Ready for final gate',
-        COMPLETED: 'Completed',
-        FAILED: 'Failed',
-        HALTED: 'Halted',
-        SUPERSEDED: 'Superseded',
-        SKIPPED: 'Skipped',
-        IDLE: 'Idle',
-        PASSED: 'Passed',
-        PENDING: 'Pending',
-        REJECTED: 'Rejected',
-        CANCELLED: 'Cancelled',
-        ESCALATED: 'Escalated',
-        UNKNOWN: 'Unknown',
-      },
-      eventLogTitle: 'Event log',
-      eventLogAria: 'Run event log',
-      mergeConflictEventKinds: {
-        merge_conflict_detected: 'Merge conflict detected',
-        merge_conflict_resolved: 'Merge conflict resolved',
-        merge_conflict_failed: 'Merge conflict resolution failed',
-      },
-      noEvents: 'No events yet.',
-      originalNote: 'Original note',
-      planningStageLabel: '01_PLAN',
-      panelStageLabel: 'Specialist panel',
-      liveGraphNodes: {
-        specialist: 'Specialist',
-        synthesizer: 'Synthesizer',
-      },
-      modalReportTitle: 'Battle Report',
-      reportRendered: 'Rendered',
-      reportRaw: 'Raw Markdown',
-      reportCopy: 'Copy Markdown',
-      copiedInline: 'Copied',
-      rfcSourceLegend: 'RFC source',
-      rfcMarkdownOption: 'RFC markdown',
-      rfcRepoPathOption: 'Repo path',
-      rfcMarkdownAria: 'RFC markdown',
-      rfcRepoPathAria: 'Repo path',
-      runModeLabel: 'Mode',
-      runModes: {
-        overnight: 'overnight',
-        interactive: 'interactive',
-      },
-      cancel: 'Cancel',
-      startRun: 'Start run',
-      errors: {
-        enterRelativePath: 'Enter a path relative to the repository.',
-      },
-      modalCloseAria: 'Close dialog',
-    },
-    toasts: {
-      imported: (name) => `Imported ${name}`,
-      loadedShared: (name) => `Loaded shared recipe: ${name}`,
-      invalidShared: (reason) => `Invalid shared recipe link: ${reason}`,
-      shareCopied: 'Shareable link copied to clipboard',
-      shareUpdatedBar: 'Shareable URL updated in address bar',
-      replayLoaded: 'Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded',
-      unknownPreset: (id) => `Unknown preset '${id}'`,
-      savedRole: (role, model) => `Saved ${role} -> ${model} (hot-reloaded)`,
-      reportCopied: 'Battle report copied to clipboard',
-    },
-    quickStart: {
-      title: 'Quick start & tutorial',
-      subtitle: 'Pass one task down a relay of models: plan, build, check, sign off. Click a step below to try it.',
-      tablistAria: 'Guide sections',
-      tabQuickStart: 'Quick start',
-      tabLegend: 'Legend & shortcuts',
-      tabTutorial: 'Tutorial',
-      steps: {
-        tryStarterTitle: '1. Run starter 2-tier flow demo',
-        tryStarterDesc: 'Load the minimal DSH starter workflow and animate Happy Path playback.',
-        watchReplayTitle: '2. Watch the Stage 1 real run (60x)',
-        watchReplayDesc: 'Replay how VibeBaton built itself across 3 milestones, catching bugs and auto-escalating.',
-        inspectNodeTitle: '3. Inspect & hot-swap models',
-        inspectNodeDesc: 'Select a worker card on the canvas to edit its provider/model or share via #recipe link.',
-      },
-      tutorialChapters: [
-        {
-          title: '1. Plain-language architecture (the relay race)',
-          summary: 'VibeBaton passes work down a relay. Each tier of models takes the part it is suited to.',
-          points: [
-            'L0 (You + Architect): Align the goal and constraints up front, then review the Battle Report before merging to main.',
-            'L1 (Planner & Milestone Reviewer): Splits the RFC into ordered milestones and verifies every milestone integration.',
-            'L3 (DSH Workers): Runs routine modules fast in parallel using isolated Git worktrees and file whitelists.',
-            'Mechanical Gate + L2 Reviewer: Deterministic unit tests and lint run first before spending senior review quota.',
-          ],
-        },
-        {
-          title: '2. Your first real run in 5 steps',
-          summary: 'Go from an idea to verified code cleanly from either the Studio UI or Windows PowerShell.',
-          points: [
-            'Step 1 - Pick a Budget & Preset: Choose Eco, Balanced, or Max Quality and select a green "Ready on Host" workflow on the left.',
-            'Step 2 - Click "Go to Guided mode to start a run": Guided mode checks the workspace and your local tools, then you describe the project in a chat or paste a finished RFC.',
-            'Step 3 - Confirm Team, Flow & Budget: The launch card lists the document, each role\'s tool and model, the flow and the project budget; check them, then confirm to start.',
-            'Step 4 - Watch Live Canvas Sync: Click the top-left "Live Run Workflow" card to see live tasks glow in real time.',
-            'Step 5 - Inspect Battle Report & Sign Off: Check Stage Timing, Model Runtime, and approve L0 merge only when tests pass.',
-          ],
-        },
-        {
-          title: '3. Beginner FAQ & troubleshooting',
-          summary: 'Quick answers for first-time builders running VibeBaton locally.',
-          points: [
-            'Q: Why did the canvas show a static preset while running? Click the top-left "Live Run Workflow" card to switch the canvas to live task nodes.',
-            'Q: How do I minimize API spend? Use "Starter 2-Tier Flow" or "DSH Bulk Factory" paired with the Eco budget profile.',
-            'Q: What happens on 429 rate limits or timeouts? Only that provider pauses in cooldown while sibling workers continue and stuck tasks auto-escalate.',
-            'Q: Is my main branch safe overnight? Yes - work happens inside isolated Git worktrees on dev and awaits human final approval.',
-          ],
-        },
-      ],
-      legendTiersTitle: 'Tier roles & responsibilities',
-      legendTiers: [
-        { key: 'L0', name: 'L0 - brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
-        { key: 'L1', name: 'L1 - planner & milestone gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
-        { key: 'L2', name: 'L2 - critical & micro review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
-        { key: 'L3', name: 'L3 - parallel bulk workers', desc: 'Runs high-concurrency routine implementation tasks via DSH.' },
-        { key: 'GATE', name: 'Mechanical gate', desc: 'Runs deterministic unit tests & lint checks before spending review quota.' },
-        { key: 'MERGE', name: 'Milestone merge', desc: 'Verifies file whitelists and squash-merges completed worktrees.' },
-      ],
-      legendEdgesTitle: 'Baton flow edge semantics',
-      legendEdges: [
-        { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
-        { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Feedback loop (labeled fail, reject, or minor_fix) bounded by max_loops for automated retry or review fixes.' },
-        { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
-      ],
-      shortcutsTitle: 'Shortcuts & tips',
-      shortcuts: [
-        { keys: 'Space', desc: 'Play or pause simulation playback' },
-        { keys: 'Left / Right', desc: 'Step backward or forward one frame' },
-        { keys: 'Delete / Backspace', desc: 'Remove selected canvas node or edge' },
-      ],
-      dontShowAgain: "Don't show automatically on startup",
-      getStarted: 'Get started',
-    },
-    tour: {
-      startTourButton: 'Start 1-minute interactive tour',
-      startTourBanner: 'Follow the highlighted controls to explore the Studio.',
-      stepProgress: (current, total) => `Step ${current} / ${total}`,
-      next: 'Next',
-      prev: 'Back',
-      skip: 'Skip',
-      finish: 'Finish',
-      clickHint: 'Click the highlighted area to continue.',
-      steps: {
-        'live-run-card': {
-          title: 'Live run workflow',
-          description: 'Follow the selected run and its milestones on the canvas.',
-          hint: 'Click the live run card to open its workflow.',
-        },
-        'budget-profile': {
-          title: 'Budget profile',
-          description: 'Set cost and reasoning preferences for local runs.',
-          hint: 'Compare Eco, Balanced, and Max Quality.',
-        },
-        'recipe-plaza': {
-          title: 'Recipe Plaza',
-          description: 'Browse workflow presets by project type or local readiness.',
-          hint: 'Select a preset to load it onto the canvas.',
-        },
-        'canvas-workspace': {
-          title: 'Canvas and playback',
-          description: 'Inspect the workflow graph, play a simulation, or follow a live run.',
-          hint: 'Select a node or try the playback controls.',
-        },
-        'demo-playback': {
-          title: 'Stage 1 Replay',
-          description: 'Watch the recorded four-tier workflow run without a local server.',
-          hint: 'Use Replay to load the recorded run, then step through its events.',
-        },
-        'inspector-live-tab': {
-          title: 'Trace & live run',
-          description: 'Review simulation events and monitor runs in local mode.',
-          hint: 'Open the highlighted tab to view the trace.',
-        },
-        'start-real-run-btn': {
-          title: 'Start a run',
-          description: 'Runs start in Guided mode, which shows the team, flow and budget for you to confirm before anything starts.',
-          hint: 'Click the button to go to Guided mode.',
-        },
-        'header-controls': {
-          title: 'Studio Controls',
-          description: 'Switch language or theme, adjust audio, and reopen the guide.',
-          hint: 'Use Guide to return to the tutorial.',
-        },
-      },
-    },
-    tutorialDiagrams: {
-      relayCaption: 'The four-tier relay from planning to final approval.',
-      relayAria: 'The user sets the goal, the planner defines tasks, DSH workers implement them, and mechanical checks and code review precede final user approval.',
-      guidedFlowCaption: 'From budget and recipe selection to the run report.',
-      guidedFlowAria: 'Choose a budget and recipe, start the run from Guided mode after checking its team and flow, follow the live run on the canvas, and review the bilingual report before final approval.',
-      sandboxCaption: 'Parallel worktrees and path whitelist checks protect the main branch.',
-      sandboxAria: 'Workers edit in isolated Git worktrees. The path whitelist guard reverts out-of-scope changes, and merges to the main branch require final approval.',
-      l0User: 'L0 (user)',
-      l1Planner: 'L1 planner',
-      l3Workers: 'L3 DSH workers',
-      mechanicalGate: 'Mechanical gate',
-      l2Reviewer: 'L2 reviewer',
-      finalMerge: 'L0 final merge',
-      budgetRecipe: 'Budget + recipe',
-      wizardGuards: 'Guided launch + confirm',
-      liveSync: 'Live run + canvas sync',
-      bilingualReport: 'Bilingual report + L0 Sign-Off',
-      worktrees: 'Isolated Git worktrees',
-      whitelistRevert: 'Path whitelist revert',
-      mainBranch: 'Protected main branch',
-    },
-    recipePlaza: {
-      title: 'Recipe Plaza',
-      filters: {
-        all: 'All',
-        ready_on_host: 'Ready on host',
-        same_family: 'Same-Family',
-        bulk_batch: 'Bulk batch',
-        small_project: 'Small project',
-        audit: 'Audit',
-        panel: 'Panel & execute',
-      },
-      hostReady: 'Ready on host',
-      hostMissing: 'Missing on host',
-      costTiers: { low: 'Low', medium: 'Medium', high: 'High' },
-    },
-    budgetProfile: {
-      label: 'Budget profile',
-      options: {
-        eco: { label: 'Eco', tooltip: 'Favor lower-cost models and reasoning settings.' },
-        balanced: { label: 'Balanced', tooltip: 'Balance cost and reasoning effort across tasks.' },
-        max_quality: { label: 'Max quality', tooltip: 'Favor the strongest available models and highest reasoning effort.' },
-      },
-    },
-    pricing: {
-      title: 'Model pricing',
-      openButton: 'Model pricing',
-      syncButton: 'Sync official prices',
-      lastSynced: 'Last synced',
-      neverSynced: 'Never synced',
-      autoSyncEvery24h: 'Auto-sync every 24 hours',
-      stale: 'Cache is stale',
-      syncing: 'Syncing prices...',
-      syncFailed: 'Could not sync official prices',
-      columns: {
-        model: 'Model',
-        source: 'Source',
-        input: 'Input',
-        cached: 'Cached input',
-        output: 'Output',
-        actions: 'Actions',
-      },
-      unit: 'USD / 1M tokens',
-      sourceCustom: 'Custom',
-      sourceOfficialCache: 'Official cache',
-      sourceBuiltin: 'Built-in',
-      edit: 'Edit',
-      save: 'Save',
-      cancel: 'Cancel',
-      resetToOfficial: 'Reset to official',
-      invalidNumber: 'Enter a finite, non-negative number.',
-      saved: 'Prices saved',
-      saveFailed: 'Could not save custom prices',
-      close: 'Close',
-      searchLabel: 'Search models',
-      searchPlaceholder: 'Search model name, e.g. claude, gemini, gpt...',
-      clearSearch: 'Clear',
-      searchCount: (shown, total) => (shown === total ? `${total} models` : `Showing ${shown} of ${total}`),
-      noMatches: 'No models match your search.',
-      previousPage: 'Previous page',
-      nextPage: 'Next page',
-      pricePage: (page, total) => 'Page ' + page + ' of ' + total,
-    },
-    nodeReadiness: {
-      statuses: { ready: 'Ready', cooldown: 'Cooldown', missing: 'Missing' },
-      doctorButton: '5s Doctor',
-      doctorTimeout: 'Probe timed out after 5 seconds.',
-      latency: (milliseconds) => `${milliseconds} ms latency`,
-      installHint: 'Setup hint',
-      dshInstallHint: 'Install the DeepSeek Harness CLI and configure your DSH Gateway Key.',
-      pinModelOverride: 'Pin model override',
-    },
-    credentials: {
-      title: 'Credentials setup',
-      keyLabels: {
-        GEMINI_API_KEY: 'Gemini API Key',
-        DEEPSEEK_API_KEY: 'DeepSeek API Key (DSH)',
-        OPENAI_API_KEY: 'OpenAI API Key',
-        OPENCODE_API_KEY: 'DSH Gateway Key',
-        ANTHROPIC_API_KEY: 'Anthropic API Key',
-        CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
-        VIBEBATON_ASSISTANT_API_KEY: 'Assistant API Key (HTTP endpoint)',
-      },
-      save: 'Save',
-      clear: 'Clear',
-      help: 'Saved in the credentials file on this computer, outside any repository. Studio never shows a saved value again.',
-      notSet: 'Not set',
-      fromEnv: 'Set by an environment variable',
-      savedAs: 'Saved',
-      set: 'Set',
-      replace: 'Replace',
-      cancel: 'Cancel',
-      placeholder: 'Paste the key or token',
-      savedToast: 'Credential saved',
-      clearedToast: 'Credential cleared',
-      check: 'Check',
-      checking: 'Checking...',
-      verify: {
-        valid: 'Valid: the service accepted this key',
-        invalid: 'Invalid: the service rejected this key',
-        unknown: 'Could not confirm',
-        not_set: 'Not set',
-        unsupported: 'This key cannot be checked online',
-      },
-      reasons: {
-        network: 'Service unreachable',
-        rate_limited: 'Rate limited, try again later',
-        unexpected_status: 'Unexpected response',
-        workspace_required: 'The key was accepted, but calls must name a workspace (anthropic-workspace-id)',
-        no_endpoint: 'No HTTP endpoint is set for the assistant',
-      },
-    },
-    wizard: {
-      fields: {
-        goal: 'Goal',
-        constraints: 'Constraints',
-      },
-      readinessScore: (score) => `Readiness Score - ${score}/100`,
-      warnings: {
-        title: 'Warnings',
-        missingSections: 'Missing RFC sections',
-        missingVerificationCommand: 'Add a verification command to check the run automatically.',
-        unsafeForOvernight: 'Resolve the RFC readiness issues before starting an overnight run.',
-        ambiguityMarker: (marker) => `Replace the ambiguous marker "${marker}" with a concrete requirement.`,
-        questionInHeading: 'Rewrite the question in the RFC heading as a clear requirement.',
-        shortGoal: 'Write a goal of at least 40 characters.',
-        unnumberedAcceptance: 'Number the acceptance criteria.',
-      },
-      runModes: { overnight: 'Overnight', interactive: 'Interactive' },
-    },
-    guided: {
-      m3: GUIDED_M3_EN,
-      limits: {
-        title: 'Run limits',
-        none: 'No limits',
-        unavailable: 'Could not read the project run limits.',
-        description: 'A run pauses and waits for you when it reaches a limit. Changes apply the next time a run starts or resumes. 0 or empty means no limit.',
-        fields: {
-          max_invocations: 'Model invocations',
-          max_model_minutes: 'Model working minutes',
-          max_reported_cost_usd: 'Reported cost (USD)',
-        },
-        costHint: 'Only cost that models report is counted. An invocation that reports no cost adds nothing.',
-        save: 'Save run limits',
-        saved: 'Run limits saved.',
-        invalidWhole: (field) => `${field} must be a whole number, 0 or more.`,
-        invalidNumber: (field) => `${field} must be a number, 0 or more.`,
-        value: {
-          max_invocations: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'}`,
-          max_model_minutes: (n) => `${n} model min`,
-          max_reported_cost_usd: (usd) => `${usd} reported cost`,
-        },
-        usage: {
-          max_invocations: (used, max) => `${used} of ${max} invocations`,
-          max_model_minutes: (used, max) => `${used} of ${max} model minutes`,
-          max_reported_cost_usd: (used, max) => `${used} of ${max} reported cost`,
-        },
-        unreported: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'} without reported cost`,
-        badge: 'Limit reached',
-        pause: {
-          max_invocations: (used, max) => `Paused at the invocation limit: ${used} of ${max} invocations used.`,
-          max_model_minutes: (used, max) => `Paused at the model time limit: ${used} of ${max} model minutes used.`,
-          max_reported_cost_usd: (used, max) => `Paused at the reported cost limit: ${used} of ${max} reported cost used.`,
-        },
-        resume: {
-          max_invocations: (n) => `Resume and allow ${n} more ${n === 1 ? 'invocation' : 'invocations'}`,
-          max_model_minutes: (n) => `Resume and allow ${n} more model minutes`,
-          max_reported_cost_usd: (usd) => `Resume and allow ${usd} more reported cost`,
-        },
-        resumeRemoved: 'Resume (limit removed)',
-      },
-      workbench: {
-        stepsAria: 'Guided steps',
-        waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
-        nodeHint: 'Click any step on the map, or the line between two steps, to read what happened there in plain words. The map only shows the run; nothing here changes it.',
-        pausedBanner: 'The run is paused. You can resume where it stopped or start a new blueprint.',
-        executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
-        resumeRun: 'Resume run',
-        newBlueprint: 'Start new Blueprint',
-        currentTeamPrefix: 'Current team:',
-      },
-      steps: [
-        { title: 'Blueprint', hint: 'Describe what you want to build and shape the plan with the architect model.' },
-        { title: 'Build', hint: 'Watch the models plan, write, test, and review each task.' },
-        { title: 'Sign-Off', hint: 'Review the result and decide whether it lands on your main branch.' },
-      ],
-      setup: {
-        pickFolder: 'Choose project folder',
-        applyPath: 'Apply path',
-        currentFolder: 'Current project folder',
-        browsing: 'Opening folder picker...',
-        switchingFolder: 'Switching project folder and scanning tools...',
-        initializingGit: 'Turning on version history...',
-        gitReady: 'Version history is on. Every change can be reviewed and undone.',
-        gitMissing: 'This folder does not track version history yet. Turn it on so every change can be undone.',
-        initGit: 'Turn on version history',
-        firstCommitMissing: 'This project has no first save point yet, so the build cannot start. Create one with a click; your files stay as they are.',
-        createFirstCommit: 'Create first save point',
-        creatingFirstCommit: 'Creating the first save point...',
-        firstCommitDone: 'First save point created.',
-        continueNeedsHistory: 'Turn on version history above first; the build needs it to start.',
-        scanClis: 'Scan AI coding tools',
-        aiTools: 'AI coding tools',
-        checkingStatus: 'Checking',
-        rescan: 'Rescan',
-        scanning: 'Scanning this computer...',
-        scanSummary: (ready, total) => `${ready}/${total} ready`,
-        filterAll: 'All',
-        filterReady: 'Ready',
-        filterNeedsSetup: 'Needs setup',
-        install: 'Install',
-        installing: 'Installing...',
-        installConsent: 'Allow VibeBaton to run this install command:',
-        login: 'Sign in',
-        openingLogin: 'Opening sign-in...',
-        needsLogin: 'Sign-in needed',
-        ready: 'Ready',
-        missing: 'Not installed',
-        tiers: { official: 'Official', community: 'Community' },
-        lineupReady: 'Your lineup is ready.',
-        lineupMissing: 'Install or sign in to at least one AI coding tool to build a lineup.',
-        presetRecommended: 'Recommended',
-        presetAllProvider: (provider) => `All ${provider}`,
-        customizeRoles: 'Customize roles',
-        hideCustomizeRoles: 'Hide role editor',
-        resetLineup: 'Reset to recommended',
-        customBadge: 'Customized',
-        useLineup: 'Continue to Blueprint',
-        useCustomLineup: 'Continue with this team',
-        savedProfilesTitle: 'Saved lineups',
-        saveProfilePlaceholder: 'Name this lineup (e.g. Ultra + Codex)',
-        saveProfileButton: 'Save lineup',
-        savingProfile: 'Saving...',
-        profileSaved: (name) => `Saved lineup "${name}".`,
-        profileApplied: (name) => `Applied saved lineup "${name}".`,
-        deleteProfileAria: (name) => `Delete saved lineup ${name}`,
-        lastUsedBadge: 'Last used',
-        lastUsedNamedBadge: (name) => `Last Used: ${name}`,
-        installedDone: 'Installed and rescanned.',
-        folderSelected: 'Project folder updated.',
-        gitEnabledDone: 'Version history turned on.',
-        effortUnverified: 'Unverified',
-        effortUnverifiedTitle: 'No tool or provider data confirms these levels; they are a safe default.',
-        savedTeamCorrected: (changes) => `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.`,
-        apiKeysTitle: 'API keys (optional)',
-        apiKeysSummary: (configured, total) => `${configured}/${total} configured`,
-        apiKeysShow: 'Configure API keys',
-        apiKeysHide: 'Hide API keys',
-        apiKeysNote: 'Want to run models with an API key (Gemini, DeepSeek, OpenAI, Anthropic) instead of signing in to CLIs? Paste it here - stored locally on this computer only.',
-        apiKeyPlaceholder: 'Paste API key...',
-        apiKeySaving: 'Saving & rescanning...',
-        apiKeySaved: 'API key updated and team rescanned.',
-        apiKeyEnvSource: 'Environment',
-        apiKeyMissing: 'Not set',
-        needsApiKeyForTeam: (envKey) => `CLI installed - add ${envKey} on the host machine to use it in your team.`,
-        configureApiKeyAction: 'Set API key',
-        teamNeedsApiKeyNote: (names, keys) => `${names} detected locally - add ${keys} on the host machine to include it in your team.`,
-        syncModels: 'Check latest models',
-        syncingModels: 'Checking models...',
-        modelsSyncedDone: (added) => (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.'),
-        modelsDailyHint: 'Auto-checks daily; retired models are removed automatically.',
-        modelsSyncFailed: 'Could not refresh the model list right now. Showing the last saved list; it will retry every hour.',
-        providerColumnLabel: 'Provider',
-        modelColumnLabel: 'Model',
-        effortColumnLabel: 'Thinking effort',
-        modelGroupLatest: 'Latest recommended',
-        modelGroupLegacy: 'More models',
-        effortUnsupported: 'This tool does not let you adjust thinking effort.',
-        speedFast: 'Fast',
-        speedFastHint: 'About 2x faster replies; uses more of your plan quota.',
-      },
-      brainstorm: {
-        openTitle: 'Tell me in one sentence what you want to make',
-        openHint: 'No need to have it all worked out. I will ask one short question at a time.',
-        examplesTitle: 'Or start from an example:',
-        moreExamples: 'More ideas',
-        inputPlaceholder: 'For example: add a button that exports the order list to a spreadsheet',
-        inputHint: 'Enter to send, Shift+Enter for a new line',
-        send: 'Send',
-        notSure: "I'm not sure, you decide",
-        typewriter: 'Typing effect',
-        restart: 'Start over',
-        waitUnderstanding: 'Reading your idea...',
-        waitDrafting: 'Updating the blueprint, this usually takes 10-40 seconds...',
-        waitSlow: 'Taking longer than usual, still working on it...',
-        blueprintTitle: 'Blueprint',
-        emptyCard: 'Your blueprint lights up here, item by item, as we talk.',
-        progress: (clear, total) => `Clear: ${clear}/${total}`,
-        progressAssumed: (count) => `, ${count} picked by the AI for you`,
-        items: {
-          what: 'What to make',
-          who: 'Who it is for',
-          scope: 'How far this round goes',
-          limits: 'What must not change',
-          done: 'How we know it is done',
-        },
-        statuses: { clear: 'Clear', assumed: 'Picked by the AI for you', open: 'Not discussed yet' },
-        editItem: 'Change',
-        editPrefill: (item) => `About "${item}", I want to change it to: `,
-        assumptionsTitle: 'Before you start: the AI picked these for you. Change any that are wrong.',
-        notReadyMissing: (items) => `Still to talk about: ${items}.`,
-        notReadyCheck: 'One thing is missing: a way to check the work is done, such as a test command. Tell the AI how you would check it, or let it pick one.',
-        notReadyLineup: 'Connect an AI tool in Workspace before starting.',
-        offlineNotice: 'No AI tool answered, so this blueprint was put together from your own words. Connect a tool in Workspace to get follow-up questions.',
-        liveFailed: (reason) => `The AI did not answer this time, so this draft was put together from your own words. Reason: ${reason}`,
-        retry: 'Try again',
-        confirmLaunch: 'Confirm Blueprint & start building',
-        launching: 'Starting the build...',
-        showRfc: 'Show technical document',
-        hideRfc: 'Hide technical document',
-      },
-      crossReview: {
-        switchLabel: 'Cross-review',
-        ineligibleReasons: {
-          single_model: 'Cross-review requires at least two distinct ready models.',
-          too_many_models: 'Cross-review supports up to three distinct models.',
-          ineligible: 'Cross-review requires a ready synthesizer and two or three distinct ready models.',
-        },
-        title: 'Enable cross-review',
-        seats: 'Expert seats',
-        synthesizer: 'Synthesizer',
-        plannedCallsChange: (before, after) => `Planned calls ${before} -> ${after}`,
-        limitsInEffect: 'Limits in effect',
-        costNote: 'Reading additional reports may use more tokens or subscription quota.',
-        confirmEnable: 'Confirm enable',
-        cancel: 'Cancel',
-        planChanged: 'The cross-review plan changed. Confirm the updated plan to continue.',
-        endorse: 'Endorse',
-        challenge: 'Challenge',
-        notReviewed: 'Not reviewed',
-        codeContentUnverified: 'Code content unverified',
-        synthesizerVerdict: 'Synthesizer verdict',
-      },
-      pasteRfc: {
-        title: 'Already have a written plan (an RFC)? Paste it here',
-        editTitle: 'Edit the existing plan (RFC) directly',
-        hint: 'Paste or type the whole document, or drop a .md or .txt file onto the box. It is checked as you go; no chat needed.',
-        switchToPaste: 'Paste an RFC instead',
-        switchToEdit: 'Edit the RFC directly',
-        switchToChat: 'Describe it in a chat instead',
-        previewTitle: 'Preview',
-        previewEmpty: 'Your document shows here as you paste or type it.',
-        reviewDraftLaunch: 'Prepare to launch this draft',
-        recommending: 'Working out the team for this document...',
-        recommendFailed: 'Could not work out the team for this document.',
-        retry: 'Try again',
-        dropTooLarge: 'This file is too large. Drop a text file under 256 KB.',
-        dropNotText: 'Only text files (.md or .txt) can be dropped here.',
-        draftActions: {
-          formatWithModel: 'Format with model',
-          fillTemplate: 'Fill template',
-          appendMissingSections: 'Append missing sections',
-          viewTemplate: 'View template',
-          copyTemplate: 'Copy template',
-          copyFormattingPrompt: 'Copy formatting prompt',
-          carryDraftIntoChat: 'Carry draft into chat',
-          clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
-          templateAlreadyComplete: 'All template sections are present.',
-        },
-        format: {
-          start: 'Start formatting',
-          elapsedSeconds: (seconds) => `Formatting... ${seconds}s`,
-          adopt: 'Adopt',
-          downloadMd: 'Download .md',
-          restoreOriginal: 'Restore original',
-          confirmRestoreTitle: 'Restore original draft?',
-          confirmRestoreBody: 'This will replace the edits you made after adopting the preview.',
-          noReadyModel: 'No ready models available.',
-          failed: 'Formatting failed. Try again.',
-        },
-      },
-      nodeDetail: {
-        title: 'Task details',
-        summary: 'What happened',
-        model: 'Model',
-        elapsed: 'Time spent',
-        cost: 'Cost',
-        tests: 'Tests',
-        changedFiles: 'Changed files',
-        verdict: 'Reviewer verdict',
-        close: 'Close',
-        statuses: {
-          PENDING: 'PENDING',
-          RUNNING: 'RUNNING',
-          GATE_CHECKING: 'Gate checking',
-          REVIEWING: 'REVIEWING',
-          COOLDOWN: 'COOLDOWN',
-          WAITING_HUMAN: 'Waiting human',
-          PASSED: 'PASSED',
-          FAILED: 'FAILED',
-          SKIPPED: 'SKIPPED',
-        },
-        testStatuses: {
-          passed: 'passed',
-          failed: 'failed',
-          not_run: 'not run',
-          not_configured: 'not configured',
-        },
-        verdicts: {
-          PASS: 'PASS',
-          MINOR_FIX: 'Minor fix',
-          MAJOR_REWORK: 'Major rework',
-          PLAN_AMENDMENT: 'Plan amendment',
-        },
-      },
-      decision: {
-        title: 'Your decision is needed',
-        intro: 'The run paused here and needs your call. Read the summary below, pick an option, then submit.',
-        submit: 'Submit decision',
-        submitting: 'Submitting...',
-        noteLabel: 'Note for the team (optional)',
-        kindPlanAmendment: 'Scope conflict: task plan exceeds allowed files',
-        kindMergeConflict: 'Merge conflict needs review',
-        kindGeneral: 'Confirmation needed',
-        gatePassed: 'Automated self-test passed',
-        gateFailed: 'Automated self-test failed',
-        progressLabel: 'What is already done',
-        blockerLabel: 'Why it paused for your call',
-        allowedPathsLabel: 'Files this task is allowed to edit',
-        suggestedFixLabel: 'Reviewer suggestion',
-        detailsToggle: (count: number) => `View technical conflict details (${count})`,
-      },
-      relay: {
-        legendAria: 'What the lines mean',
-        legendRecorded: 'Solid: an event records this handoff',
-        legendPlanned: 'Dashed: drawn from the plan only, no event records a handoff',
-        drawerAria: 'Details for what you selected',
-        details: 'Technical details',
-        unknown: 'Unknown',
-        notRecorded: 'Not recorded',
-        handoffsFailed: 'Could not load the handoff records. Lines without a loaded record stay dashed.',
-        retry: 'Try again',
-        decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
-        replyToTask: (taskId) => `Reply to task ${taskId}`,
-        inRun: 'Run',
-        viewingRun: 'Viewing run',
-        backToCurrent: 'Back to the current run',
-        backToBlueprint: 'Back to the blueprint',
-        loadingRun: (shortId) => `Loading run ${shortId}...`,
-        loadRunFailed: (shortId) => `Could not load run ${shortId}.`,
-        runDecisionTitle: (shortId) => `Run ${shortId} needs a decision from you`,
-        runDecisionMilestone: (milestoneId) => `The review of milestone ${milestoneId} asks for your call.`,
-        runDecisionHint: 'Approve to let the run go on, or reject to pause it. A note for the team is optional.',
-        approveRun: (shortId) => `Approve and let run ${shortId} continue`,
-        rejectRun: (shortId) => `Reject and pause run ${shortId}`,
-        overview: {
-          title: 'Run overview',
-          hint: 'Click any step on the map, or the line between two steps, to see what happened there.',
-          statuses: {
-            PLANNING: 'The team is planning the work.',
-            RUNNING: 'The team is working on the tasks.',
-            WAITING_HUMAN: 'The team is waiting for your decision.',
-            PAUSED: 'The run is paused.',
-            FAILED: 'The run stopped because something failed.',
-            READY_FOR_FINAL_GATE: 'The work is done and waits for your sign-off.',
-            COMPLETED: 'The run is finished.',
-            SUPERSEDED: 'A newer run replaced this one.',
-          },
-          statusOther: (status) => `The run reports the status ${status}.`,
-          tasksDone: (done, total) => `${done} of ${total} tasks done`,
-          holder: (names) => `Working now: ${names}`,
-          noHolder: 'No step is working right now.',
-          runId: 'Run ID',
-          runStatus: 'Status code',
-          pauseRun: (shortId) => `Pause run ${shortId}`,
-          resumeRun: (shortId) => `Resume run ${shortId}`,
-          stopRun: (shortId) => `Stop run ${shortId} and return to the blueprint`,
-          exportCase: 'Export anonymized case',
-          planLint: {
-            title: 'Plan check',
-            warnings: 'Warnings',
-            info: 'Notes',
-            undetermined: 'Undetermined',
-            none: 'No issues found',
-            noRecord: 'This run has no plan check record',
-            relinted: 'Rechecked after the plan changed',
-            failed: 'Plan check failed',
-            expand: 'Show details',
-            collapse: 'Hide details',
-            checks: {
-              verify_scope: 'Verify command outside the whitelist',
-              criterion_unscheduled: 'Bound command not scheduled',
-              criterion_unbound: 'Criterion not bound',
-              parallel_overlap: 'Parallel task whitelists overlap',
-              empty_scope: 'Empty whitelist',
-            },
-          },
-        },
-        panelTrace: {
-          loading: 'Loading the consultation record...',
-          loadFailed: 'The consultation record could not be loaded.',
-          noRecord: 'No structured consultation record exists for this run.',
-          noRecordForMember: 'The consultation record has no entry for this specialist.',
-          failedTitle: 'This specialist failed. Recorded error:',
-          noErrorRecorded: 'No error text was recorded.',
-          unstructured: 'This report did not follow the required structure, so it could not be split into proposals. Full text:',
-          reportUnavailable: 'The report file could not be read.',
-          truncated: (bytes) => `Showing the first 200,000 bytes of ${bytes}.`,
-          headings: {
-            finding: 'Findings',
-            recommendation: 'Recommendations',
-            risk: 'Risks and open questions',
-          },
-          noneUnderHeading: 'None',
-          citedPaths: 'Cited paths',
-          notFound: 'not found',
-          byline: 'Synthesizer:',
-          adoptedIn: (topic) => `adopted in ${topic}`,
-          turnedDownIn: (topic) => `turned down in ${topic}`,
-          conflictIn: (topic) => `named as both adopted and turned down in ${topic}; recorded as invalid`,
-          notReferenced: 'Not referenced by the synthesizer',
-          reasonLabel: 'Reason:',
-          noReason: 'No reason given.',
-          fullReport: 'Full report',
-          decisionsMissing: 'The synthesizer returned no decision list. The master spec is used as written.',
-          decisionsMalformed: 'The synthesizer returned a decision list that could not be read. The master spec is used as written.',
-          decisionsErrorLabel: 'Decision list error',
-          decisionsHaveInvalid: 'Some decisions name proposals that do not exist. Those references are marked invalid.',
-          noDisagreement: 'No disagreement was recorded.',
-          disagreementsTitle: 'Disagreements',
-          otherDecisionsTitle: 'Other decisions',
-          decisionLabel: 'Decision:',
-          ruleLabel: 'Rule applied:',
-          rules: {
-            code_truth_and_security: 'Verified code truth and security',
-            simplicity: 'Simplicity',
-            ux_refinement: 'UX refinement',
-            project_rule: 'Project rule',
-            unspecified: 'Not stated',
-          },
-          sideAdopted: 'Adopted (as stated by the synthesizer)',
-          sideTurnedDown: 'Turned down (as stated by the synthesizer)',
-          noneAdopted: 'No proposal adopted.',
-          invalidRefsTitle: 'Invalid proposal references',
-          invalidRole: {
-            adopted: 'named as adopted; no such proposal',
-            turned_down: 'named as turned down; no such proposal',
-            conflict: 'named as both adopted and turned down',
-          },
-          openProposal: (id, perspective) => `Open proposal ${id} from ${perspective}`,
-          masterSpecTitle: 'Master spec',
-          masterSpecUnavailable: 'The master spec file could not be read.',
-          countsLine: (proposals, decisions, disagreements) =>
-            `${proposals} proposals, ${decisions} decisions, ${disagreements} disagreements`,
-        },
-        node: {
-          states: {
-            idle: 'Not started yet',
-            active: 'Working now',
-            passed: 'Done',
-            retrying: 'Retrying or paused',
-            escalated: 'Handed up for a stronger review',
-            failed: 'Failed',
-          },
-          kinds: {
-            router_node: 'This step sends each task to the worker for its tier.',
-            gate_node: 'This step runs checks before work continues.',
-            planner_node: 'This step turns the blueprint into tasks.',
-            reviewer_node: 'This step reviews the finished tasks of one milestone before the work moves on.',
-            human_gate_node: 'This is the last check before the result lands on your main branch.',
-            worker_node: 'This expert gives an opinion before the plan is made.',
-            merge_node: 'This step combines the expert opinions into one input for the plan.',
-          },
-          status: 'Status',
-          role: 'Role',
-          cost: 'Cost',
-          portsTitle: 'Connections',
-          ports: {
-            in: 'Receives work from the previous step.', fix: 'Receives work sent back for changes.',
-            dag: 'Sends the task map.', critical: 'Sends a critical task.', routine: 'Sends a routine task.',
-            rfc: 'Sends the written plan.', out: 'Sends the result to the next step.',
-            pass: 'Checks passed. Work can continue.', approve: 'The review accepted the work.',
-            fail: 'A check failed. The work needs attention.', reject: 'The review declined the work.',
-            minor_fix: 'Sends the work back for a small change.', escalate: 'Asks for a higher-level review.',
-          },
-          skippedInLean: 'Skipped in lean flow (no planner call)',
-          notCalled: 'Not called',
-          noModelCall: 'No model call',
-        },
-        handoff: {
-          eyebrow: 'Handoff',
-          recorded: (time) => `Recorded by an event at ${time}`,
-          unknownStatus: 'Unknown: no event records this handoff',
-          recordedSummary: (from, to) => `${from} handed the work on to ${to}.`,
-          unknownSummary: 'This line follows the plan only. Each item below shows what was recorded, or says Unknown.',
-          deliverables: 'Deliverables',
-          sides: { from: 'Handing over', to: 'Taking over' },
-          callStatus: 'Result',
-          viewPrompt: 'View prompt',
-          viewOutput: 'View output',
-          loading: 'Loading...',
-          truncated: 'Only the first part is shown.',
-          changedFiles: 'Changed files',
-          noChangedFiles: 'No changed files',
-          gates: 'Gate checks',
-          noReceipts: 'No gate receipts',
-          exitCode: (code) => `exit code ${code}`,
-          receiptPassed: 'Passed',
-          receiptFailed: 'Failed',
-          scopes: { task: 'Task check', milestone: 'Milestone gate', merge: 'Merge gate', final: 'Final approval' },
-          outputTail: 'End of the output',
-          review: 'Review verdict',
-          reviewer: 'Reviewer',
-          takeover: 'Takeover',
-          takeoverStatus: 'Status',
-          takeoverHolder: 'Holder',
-          blocked: 'Blocking reason',
-          noBlocked: 'None recorded',
-        },
-      },
-      evidence: {
-        title: 'Acceptance criteria and their evidence',
-        plainGuide: 'How to read this table: the left column lists each requirement from your plan, and the right column shows what the system verified. Only rows with passing automated checks are marked green; gray rows still need your own check.',
-        plainLabel: 'In plain words:',
-        note: 'One row for each numbered criterion in the blueprint of this run. A row is linked only when its own text names a gate command or a changed file word for word. Nothing here is guessed.',
-        summary: (passed, failed, total) => `${passed} of ${total} criteria have a gate receipt that passed`
-          + (failed > 0 ? `; ${failed} have a gate receipt that failed` : ''),
-        criterion: 'Criterion',
-        evidenceColumn: 'Evidence',
-        states: {
-          receipt_passed: 'Gate receipt: passed',
-          receipt_failed: 'Gate receipt: failed',
-          files_only: 'Changed files only',
-          not_linked: 'Not linked',
-          bound_not_run: 'Bound, not run',
-        },
-        passedNote: 'Automated checks ran and passed, confirming this requirement is met.',
-        failedNote: 'Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.',
-        filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
-        notLinkedNote: 'This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.',
-        boundNotRunNote: 'Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.',
-        exitCodeOkHint: '(normal)',
-        exitCodeFailHint: '(error)',
-        plainTokens: {
-          testCommand: 'automated tests',
-          buildCommand: 'build or code check',
-          apiCall: 'API request',
-          file: 'file',
-          command: 'automated check',
-        },
-        boundCommands: 'Bound commands:',
-        proposalAwaiting: 'Model proposal, awaiting confirmation',
-        confirmBinding: 'Confirm this binding',
-        confirmFailed: 'Could not confirm this binding.',
-        tickRow: (index) => `Select criterion ${index} for rework`,
-        requestChangesForTicked: 'Request changes for the ticked criteria',
-        changeNoteHeader: 'Criteria to address:',
-        runLevelFiles: 'Run-level changed files',
-        runLevelFilesNote: 'Files changed in this run that no acceptance criterion above named directly.',
-        noRunLevelFiles: 'None.',
-        openTask: (taskId) => `Task ${taskId}`,
-        receipts: (count) => `Receipts (${count})`,
-        files: 'Files:',
-        runLevel: 'Run-level receipts',
-        runLevelNote: 'These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.',
-        noRunLevel: 'None.',
-        noCriteria: 'The blueprint of this run has no numbered acceptance criteria.',
-        noRfc: 'The blueprint saved with this run could not be read, so there are no rows.',
-        noReceiptsAtAll: 'This run recorded no gate receipts. Nothing here counts as passed.',
-        loading: 'Loading the evidence...',
-        failed: 'Could not load the evidence.',
-        retry: 'Try again',
-      },
-      dock: {
-        aria: 'Run activity',
-        expand: 'Expand',
-        collapse: 'Collapse',
-        noEvents: 'No events yet',
-        tabsAria: 'Run activity views',
-        tabs: { timeline: 'Timeline', terminal: 'Terminal', gates: 'Gates', relay: 'Relay' },
-        timelineLimit: (limit) => `Shows the latest ${limit} events only`,
-        terminalNote: (limit) => `The prompt and output saved for each model call, not a live stream. Only calls among the latest ${limit} events are listed.`,
-        noCalls: 'No model calls among these events',
-        output: 'Output',
-        prompt: 'Prompt',
-        viewMarkdown: 'Formatted',
-        viewRaw: 'Raw',
-        viewModeAria: 'Output display mode',
-        gatesNote: 'Every gate receipt recorded for this run',
-        gatesFailed: 'Could not load the gate receipts.',
-        relayNote: 'Every model call recorded across all events of this run',
-        relayFailed: 'Could not load the relay timeline.',
-      },
-      signOff: {
-        title: 'Final Sign-Off',
-        testsPassed: 'All tasks completed',
-        testsSummary: (passed, total) => `${passed}/${total} tasks completed`,
-        changedFiles: 'Changed files',
-        battleReport: 'Open Battle Report',
-        approve: 'Approve & merge',
-        revise: 'Request changes',
-        reviseNote: 'Tell the team what to change (required)',
-        rollback: 'Roll back',
-        working: 'Processing...',
-        rollbackHint: 'Available after approval while no newer commits land on your main branch.',
-        rollbackConfirm: 'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
-        done: 'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
-        revisedDone: 'Sent back with your notes. The run is paused until you resume it.',
-        rolledBackDone: 'Rolled back. Your main branch is back where it was before approval.',
-        kpiTests: 'Tasks completed',
-        kpiFiles: 'Changed files',
-        kpiCost: 'Total spend',
-        workspaceLocation: 'Output folder',
-        openFolder: 'Open folder',
-        openFile: 'Open',
-        revealFile: 'Locate',
-        openFailed: 'Could not open this path locally.',
-        deliverablesTitle: 'What was built',
-        deliverablesEmpty: 'No task deliverables reported yet.',
-        battleReportInline: 'Battle Report',
-        battleReportToggleShow: 'Expand report',
-        battleReportToggleHide: 'Collapse report',
-        battleReportLoading: 'Loading battle report...',
-        battleReportFailed: 'Could not load inline battle report.',
-        copyReport: 'Copy report',
-        copiedReport: 'Copied',
-      },
-      errors: {
-        dirtyWorkingTree: 'Some files have unsaved changes (dirty working tree). Commit or stash them, then try again.',
-        notReadyForFinalGate: 'This run is not waiting for final sign-off anymore. Refresh to see its latest status.',
-        rollbackRequiresCompleted: 'Rollback is available only right after a merge approval.',
-        rollbackMovedPastMerge: 'Your main branch already has newer commits after this merge, so automatic rollback stopped safely.',
-        emptyReviseNote: 'Please write a short note telling the team what to change.',
-        requestTimedOut: 'The request got no answer in time.',
-      },
-      route: {
-        unknownRun: (shortId) => `Run ${shortId} was not found in this workspace.`,
-      },
-      labLineup: {
-        notice: 'Lineup from the Lab - this run only',
-        waiting: 'A Lab lineup is ready and will apply to your next blueprint.',
-        discard: 'Discard Lab lineup',
-        kept: (roles) => `Kept current selection for unavailable roles: ${roles}.`,
-      },
-      timeMachine: {
-        title: 'Revision history',
-        railAria: 'Run lineage targets',
-        kinds: {
-          original_base: 'Original base before all revisions',
-          previous_revision: 'Previous revision result',
-          pre_merge: 'Base branch before merge',
-          middle: 'Earlier ancestor revision',
-          current: 'Current revision',
-          child: 'Newer child revision',
-        },
-        reasons: {
-          middle: 'Only the immediate parent revision or the original base can be restored directly.',
-          current: 'This is the revision currently shown.',
-          newer: 'This is a newer child revision.',
-          merged: 'Already merged; only undoing the merge on the base branch is available.',
-          not_settled: 'Wait until this run settles at Sign-Off or Paused before rolling back.',
-          base_moved: 'The base branch has new commits past this merge; automatic undo is disabled.',
-          read_only: 'This run is read-only and cannot be rolled back here.',
-          sha_missing: 'Commit SHA was not recorded for this target.',
-        },
-        previewTitle: 'Rollback preview',
-        branch: 'Branch to move',
-        fromSha: 'Current commit',
-        toSha: 'Restore to commit',
-        dropped: 'Dropped',
-        kept: 'Kept',
-        droppedMergeOnly: 'Merge commit on the base branch only',
-        keptBranchAndResult: 'Run branch and its result commit',
-        keptParentChain: 'Parent revision result and earlier commits',
-        keptBaseCommit: 'Original base commit',
-        rfcTitle: 'Blueprint comparison',
-        currentRfc: 'Current revision blueprint',
-        targetRfc: 'Target revision blueprint',
-        rfcLoading: 'Loading saved blueprint snapshots...',
-        rfcIdentical: 'Both revisions saved the same blueprint text.',
-        rfcMissing: 'No saved blueprint snapshot was found for this run.',
-        rfcNoneForBase: 'The original base predates this run chain and has no blueprint snapshot.',
-        rfcSameRevision: 'Undoing the merge keeps the same revision blueprint.',
-        rfcError: 'Could not load the blueprint snapshot.',
-        rfcTruncated: 'Snapshot truncated to the maximum preview size.',
-        onlyInCurrent: 'Lines only in current revision',
-        onlyInTarget: 'Lines only in target revision',
-      },
-      inbox: {
-        label: 'Inbox',
-        buttonAria: (count) => (count > 0 ? `Decision inbox (${count} open)` : 'Decision inbox (empty)'),
-        empty: 'No runs currently need your input.',
-        windowNote: (window) => `Derived from the latest ${window} runs`,
-        kinds: {
-          waiting_human: 'Human decision',
-          ready_for_final_gate: 'Ready for sign-off',
-          failed: 'Run failed',
-          paused: 'Run paused',
-          long_cooldown: 'Provider cooldown',
-        },
-        targetTask: (taskId) => `Task ${taskId}`,
-        targetMilestone: (milestoneId) => `Milestone ${milestoneId}`,
-        targetSignOff: 'Final sign-off',
-        targetRun: 'Run overview',
-      },
-      briefing: {
-        title: 'Since you left',
-        markAria: 'New activity since you left',
-        entryLabel: 'View since you left',
-        loading: 'Loading activity...',
-        noCursor: 'No earlier visit is recorded.',
-        empty: 'No new events since then.',
-        since: (when) => `Since ${when}`,
-        runSince: (when) => `For this run since ${when}`,
-        markAll: 'Mark all as read',
-        markRun: 'Mark as read',
-        openBuild: 'Open in Build',
-        openSignOff: 'Open in Sign-Off',
-        eventCount: (count) => `${count} ${count === 1 ? 'event' : 'events'}`,
-        range: (first, last) => `${first} to ${last}`,
-        counts: {
-          run_completed: 'Run completed',
-          run_failed: 'Run failed',
-          run_paused: 'Run paused',
-          run_resumed: 'Run resumed',
-          milestones_passed: 'Milestones passed',
-          milestones_rejected: 'Milestones rejected',
-          tasks_passed: 'Tasks passed',
-          tasks_failed: 'Tasks failed',
-          tasks_escalated: 'Tasks escalated',
-          gate_passed: 'Gate receipts passed',
-          gate_failed: 'Gate receipts failed',
-          decisions_resolved: 'Human decisions resolved',
-          diagnoses: 'Failure diagnoses',
-          failure_actions: 'Retries you started after a failure',
-          failure_actions_auto: 'Retries the engine applied under the project setting',
-          diagnosis_activity: 'Other diagnosis records',
-          plan_lint_warnings: 'Plan check warnings',
-          other: 'Other events',
-        },
-        notableTitle: 'Notable events',
-        notableNone: 'No notable events',
-        notableMore: (shown, total) => `Showing ${shown} of ${total} notable events`,
-        exitCode: (code) => `Exit code ${code}`,
-        waitingTitle: 'Waiting now',
-      },
-      swimlanes: {
-        aria: 'Model relay swimlanes',
-        unknownModel: 'Unknown model',
-        openEnded: 'End not recorded',
-        duration: (sec) => `Duration: ${sec}`,
-        callsSummary: (calls, models) => `${calls} call(s) across ${models} model lane(s)`,
-      },
-    },
-    lab: {
-      banner: 'Simulation & Recipe Lab - nothing here runs on or writes to your project',
-      launchWithLineup: 'Launch with this lineup',
-    },
-    projectDefaults: {
-      title: 'Project defaults',
-      scope: 'Project default',
-      description: 'Changes here write to .baton/baton.toml for future runs in this repository.',
-      budget: 'Budget profile',
-      rolesTitle: 'Role defaults',
-      provider: 'Provider',
-      model: 'Model',
-      effort: 'Effort',
-      customModelOption: 'Custom model...',
-      customModelInput: 'Custom model ID',
-      customModelTag: 'Custom',
-      save: 'Save role',
-      saving: 'Saving...',
-      loadFailed: 'Could not load project defaults.',
-    },
-    glossary: {
-      open: 'Glossary',
-      title: 'Glossary',
-      all: 'All',
-      close: 'Close',
-      search: 'Search terms...',
-      plain: 'In plain words',
-      pro: 'Technical detail',
-      related: 'Related terms',
-      gotIt: 'Got it',
-      empty: 'No matching terms.',
-    },
-  },
-  zh: {
-    approvalPolicy: APPROVAL_POLICY_ZH,
-    settings: SETTINGS_ZH,
-    palette: PALETTE_ZH,
-    landing: {
-      unavailable: '这个位置现在打不开：{reason}，已停在{parent}',
-      pendingSelection: '请先处理待决事项，处理后会显示所选任务',
-      needs_local: '需要连接本机 Studio',
-      not_in_lab: '工作流实验室内不可用',
-      stage_mismatch: '运行阶段已变化',
-      no_decision: '当前没有待处理的决策',
-      section_missing: '找不到对应的区块',
-      item_missing: '找不到指定的条目',
-      timeout: '加载超时',
-      invalid_params: '参数无效',
-      only_latest_failure: '仅可查看最近一次失败',
-    },
-    docTitle: 'VibeBaton — 多智能体工作流画布',
-    header: {
-      localConnected: '本地模式',
-      standaloneDemo: '独立演示模式',
-      languageAria: '界面语言',
-      guideButton: '教程',
-      switchToLight: '切换到浅色模式',
-      switchToDark: '切换到深色模式',
-      soundButtonAria: '液体切换音效设置',
-      soundTitle: '界面音效',
-      soundToggleLabel: '开启音效',
-      soundVolumeLabel: '音量',
-      soundPreview: '试听',
-      soundOn: '已开启',
-      soundOff: '默认关闭',
-      modeReplay: '案例回放',
-      lab: '工作流实验室',
-      backToWorkbench: '返回工作台',
-      projectDefaults: '项目默认配置',
-    },
-    tabs: {
-      ariaLabel: '工作区视图',
-      canvas: '画布',
-      sidebar: '侧边栏',
-      inspector: '属性检查',
-    },
-    splitPane: {
-      sidebarHandleLabel: '调整侧边栏宽度',
-      inspectorHandleLabel: '调整属性检查面板宽度',
-      resizeHint: '双击恢复面板默认宽度。',
-    },
-    sidebar: {
-      presetsTitle: '预置工作流',
-      nodePaletteTitle: '节点面板',
-      importExportTitle: '导入与导出',
-      importButton: '导入 .baton.json',
-      exportButton: '导出 JSON',
-      shareButton: '分享链接',
-      validationTitle: '图校验',
-      notValidated: '未校验',
-      valid: '校验通过',
-      validWithWarnings: (count) => `通过 · ${count} 条警告`,
-      invalidWithErrors: (count) => `无效 · ${count} 条错误`,
-      presetCounts: (nodes, edges) => `${nodes} 节点 · ${edges} 连线`,
-      difficulty: {
-        beginner: '入门',
-        intermediate: '进阶',
-        pro: '专业',
-        expert: '专家',
-        live: '实时',
-      },
-      roleMustBeString: (index) => `第 ${index} 个节点的角色字段必须为字符串`,
-      liveRunTitle: '实时运行工作流',
-      liveRunHint: '点击查看真实里程碑与任务 DAG',
-      liveRunTasks: (passed, total) => `${passed}/${total} 个任务`,
-      liveRunActiveBadge: '实时同步',
-    },
-    transfer: {
-      sectionTitle: '工作流配方与案例分享',
-      sectionSubtitle: '配方（.baton.json）保存工作流，运行案例（.baton-case.json）用于回放运行记录。',
-      recipeBadge: '配方',
-      caseBadge: '运行案例',
-      importCard: {
-        title: '导入配方或案例',
-        desc: '选择文件、粘贴 JSON 或配方链接。',
-      },
-      exportRecipeCard: {
-        title: '导出配方',
-        desc: '保存或分享当前工作流。',
-      },
-      exportCaseCard: {
-        title: '导出运行案例',
-        desc: '生成已脱敏的运行回放。',
-      },
-      importModal: {
-        title: '导入配方或案例',
-        dropHint: '将 .baton.json 或 .baton-case.json 文件拖到此处，或点击选择文件。',
-        pasteLabel: '粘贴 JSON 或配方链接',
-        detectRecipe: '已识别配方',
-        detectCase: '已识别运行案例',
-        invalid: '请输入有效的配方、案例或配方链接。',
-        nodes: '节点',
-        edges: '连线',
-        duration: '耗时',
-        tasks: '任务',
-        validationOk: '校验通过',
-        validationFail: '校验失败',
-        redactionClean: '脱敏检查通过',
-        redactionWarn: '请检查脱敏结果',
-        applyRecipe: '将配方应用到画布',
-        loadCase: '加载并回放案例',
-        overwriteWarning: '继续操作将替换当前画布。',
-      },
-      exportRecipeModal: {
-        title: '导出配方',
-        assurance: '配方保存工作流结构和模型路由。',
-        download: '下载 .baton.json',
-        copyJson: '复制 JSON',
-        copyLink: '复制配方链接',
-        copied: '已复制到剪贴板',
-        previewToggle: '预览 JSON',
-        counts: (nodes, edges) => `${nodes} 个节点 · ${edges} 条连线`,
-        manualCopyHint: '请手动复制下方内容。',
-      },
-      exportCaseModal: {
-        title: '导出运行案例',
-        titleLabel: '案例标题',
-        includeReviews: '包含已脱敏的审校摘要',
-        anonymize: '匿名化运行 ID',
-        checklistTitle: '脱敏检查清单',
-        secrets: '已遮蔽密钥',
-        paths: '已匿名化路径',
-        emails: '已遮蔽邮箱地址',
-        ips: '已遮蔽内网 IP 地址',
-        diffs: '已移除原始代码差异',
-        stacks: '已移除堆栈追踪',
-        verifiedClean: '脱敏检查通过',
-        notClean: '分享前请检查脱敏结果',
-        download: '下载 .baton-case.json',
-        copyJson: '复制案例 JSON',
-        copied: '已复制',
-        defaultTitle: '运行回放',
-        previewReplay: '在播放器中预览',
-        loading: '正在生成运行案例…',
-        error: '生成运行案例失败。',
-      },
-      playback: {
-        tutorialTooltip: '用一期示范练习回放操作。选择「导入配方或案例」即可打开共享的 .baton-case.json 文件。',
-        startPrefix: '开始回放：',
-        switcherLabel: '选择回放案例',
-        importAnother: '导入其他案例',
-        resetTutorial: '返回一期示范教程',
-        summaryPill: (elapsed, passed, total, { separator = ' · ', clean = true } = {}) =>
-          [elapsed, `${passed}/${total} 项任务`, clean ? '脱敏回放' : '请检查脱敏结果'].join(separator),
-      },
-    },
-    nodeTypes: {
-      planner_node: '规划',
-      router_node: '路由',
-      worker_node: '执行',
-      gate_node: '门禁',
-      reviewer_node: '审校',
-      merge_node: '合入',
-      human_gate_node: '人工终审',
-    },
-    nodeStates: {
-      active: '● 运行中',
-      retrying: '↻ 重试中',
-      escalated: '▲ 已升级',
-      passed: '✓ 通过',
-      failed: '✕ 失败',
-    },
-    nodeCard: {
-      parallelWorkersTitle: '并发执行数',
-      microReview: '微审',
-    },
-    liveClock: {
-      live: '实时计时',
-      liveBadgeLabel: '计时进行中',
-    },
-    attention: {
-      humanAttentionRequired: '需要人工处理',
-      waitingHuman: '等待人工裁决',
-      readyForFinalGate: '待终审合入',
-      failed: '运行失败',
-      paused: '运行已暂停',
-      longCooldown: '供应方配额冷却中',
-      approve: '批准',
-      reject: '拒绝',
-      resume: '恢复运行',
-      viewBattleReport: '查看战报',
-      enableDesktopAlerts: '启用桌面提醒',
-      notificationsEnabled: '桌面提醒已启用',
-      notificationsBlocked: '桌面提醒已被阻止',
-      dismiss: '关闭提醒',
-      rejectNotePlaceholder: '填写拒绝理由',
-      fallbackDetails: {
-        waiting_human: '运行正在等待人工裁决。',
-        ready_for_final_gate: '全部里程碑已通过，等待终审。',
-        failed: '运行因错误而停止。',
-        paused: '运行当前处于暂停状态。',
-        long_cooldown: '任务正在等待供应方配额恢复。',
-      },
-      docTitlePrefix: '[⚠ 提醒 ',
-      badges: {
-        waiting_human: '人工裁决',
-        ready_for_final_gate: '终审',
-        failed: '失败',
-        paused: '暂停',
-        long_cooldown: '配额冷却',
-      },
-    },
-    playback: {
-      scenarioAria: '仿真场景',
-      scenarios: {
-        happy_path: '正常流转',
-        gate_retry: '门禁重试',
-        escalate: '熔断升级',
-      },
-      scenarioModeBadge: '演练剧本（只读演示）',
-      scenarioDescriptions: {
-        happy_path: '排练「一路顺利」：假设写代码和自动测试一次通过，直接走到人工验收（只读排练，不花额度、不改文件）。',
-        gate_retry: '排练「测试报错返工」：假设自动测试第一次没过，看流程图如何打回让 AI 自动改好重测。',
-        escalate: '排练「搞不定换高手」：假设 AI 检查员发现问题棘手，看任务如何转交给更高级别的模型接手。',
-      },
-      scenarioUnsupported: {
-        gate_retry: (presetName) => `当前「${presetName}」模板没有设测试失败打回环节，所以走法与「正常流转」相同。`,
-        escalate: (presetName) => `当前「${presetName}」模板没有设 AI 检查员升级环节，所以走法与「正常流转」相同。`,
-      },
-      switchScenarioPreset: (presetName, scriptLabel) => `切换到「${presetName}」看${scriptLabel}演示`,
-      replayButton: '示范教程：一期真跑',
-      replayTitle: '回放真实一期自举记录（run-20261121-044454-3b1845 · 107 分钟 @ 60×）',
-      exitReplay: '退出回放',
-      play: '播放',
-      pause: '暂停',
-      stepBack: '单步后退',
-      stepForward: '单步前进',
-      reset: '重置回放',
-      speedAria: (speed) => `回放倍速 ${speed}x`,
-      stepCount: (step, total) => `步骤 ${step} / ${total}`,
-      ready: '就绪',
-      traceKinds: {
-        node_started: '节点启动',
-        node_completed: '节点完成',
-        node_failed: '节点失败',
-        edge_traversed: '连线流转',
-        loop_limit_reached: '达到循环上限',
-        graph_completed: '流程完成',
-        graph_halted: '流程中止',
-      },
-    },
-    inspector: {
-      asideAria: '工作流属性面板',
-      tablistAria: '属性检查视图',
-      tabInspector: '属性检查',
-      tabTrace: '轨迹与实时运行',
-      detailsId: '编号',
-      detailsName: '名称',
-      detailsDifficulty: '难度',
-      detailsDescription: '说明',
-      detailsNodes: '节点数',
-      detailsEdges: '连线数',
-      emptyHint: '点击画布上的任意节点或连线，即可查看属性或热切换模型。',
-      openTraceLive: '查看轨迹与实时运行',
-      nodeHeadingPrefix: '节点',
-      edgeHeadingPrefix: '连线',
-      fields: {
-        label: '名称',
-        role: '角色',
-        provider: '供应方',
-        model: '模型',
-        maxLoops: '最大循环',
-        sourceHandle: '源端口',
-        targetHandle: '目标端口',
-      },
-      saveHotReload: '保存到 baton.toml（热重载）',
-      canvasImmediateNote: '修改字段只会更新当前工作流实验室配方；角色默认配置请在工作台的「项目默认配置」中修改。',
-      demoHotSwapHintPrefix: '本地运行 ',
-      demoHotSwapHintSuffix: ' 即可实时热切换模型',
-      traceTitle: '执行轨迹',
-      traceAria: '仿真轨迹',
-      noTrace: '暂无轨迹数据。',
-      liveSectionAria: '实时运行',
-      liveTitle: '实时运行',
-      reconnecting: '重连中…',
-      runSyncing: '正在加载选中运行…',
-      runSyncFailed: '选中运行加载失败，请刷新或切换其他运行。',
-      runHistoryLabel: '历史运行切换',
-      runHistoryOption: (id, status, passed, total, elapsed) => `${id} · ${status}（${passed}/${total} 任务 · ${elapsed}）`,
-      stageTimingTitle: '阶段耗时明细',
-      modelRuntimeTitle: '模型运行统计',
-      billingTitle: 'Token 用量与费用',
-      billingTotalCost: (usd) => `总费用 ${usd}`,
-      billingTokens: (prompt, completion, cached) => `输入 ${prompt} · 输出 ${completion} · 缓存 ${cached}`,
-      billingPerModel: (prompt, completion) => `输入 ${prompt} · 输出 ${completion}`,
-      billingExactBadge: '精确计费',
-      billingNotReported: '未上报',
-      billingCoverage: (reported, total) => `${total} 次调用中 ${reported} 次上报了用量`,
-      totalElapsed: (elapsed) => `总耗时：${elapsed}`,
-      estimatedTag: '推算',
-      callCount: (count) => `${count} 次调用`,
-      avgDuration: (avg) => `均耗 ${avg}`,
-      taskDetailHint: '点击任意任务行可展开门禁、白名单与审校事件详情',
-      taskDetailTitle: '任务审计详情',
-      taskDetailModel: '分配模型',
-      taskDetailDuration: '耗时',
-      taskDetailCounters: (heal, reject, escalated) => `自愈 ${heal} 次 · 退修 ${reject} 次 · 升级 ${escalated} 次`,
-      taskDetailFiles: '允许修改白名单',
-      taskDetailLastError: '最近门禁 / 异常记录',
-      taskDetailEvents: '该任务审计事件',
-      taskDetailNoEvents: '暂无该任务的专项审计事件。',
-      startRealRun: '去引导模式开始运行',
-      battleReport: '战报',
-      pauseRun: '暂停',
-      resumeRun: '恢复',
-      decisionNote: '审批备注（可选）',
-      approve: '批准',
-      reject: '驳回',
-      tasksAria: '任务列表',
-      table: {
-        id: '编号',
-        title: '标题',
-        tier: '层级',
-        status: '状态',
-        assignee: '执行角色',
-      },
-      noTasks: '暂无任务。',
-      noRuns: '暂无运行记录。',
-      runStatuses: {
-        PLANNING: '规划中',
-        IN_PROGRESS: '进行中',
-        REVIEWING: '审校中',
-        GATE_CHECKING: '门禁检查中',
-        COOLDOWN: '配额冷却中',
-        RUNNING: '运行中',
-        PAUSED: '已暂停',
-        WAITING_HUMAN: '等待人工审批',
-        READY_FOR_FINAL_GATE: '待终审合入',
-        COMPLETED: '已完成',
-        FAILED: '已失败',
-        HALTED: '已中止',
-        SUPERSEDED: '已由后续运行接替',
-        SKIPPED: '已跳过',
-        IDLE: '空闲',
-        PASSED: '已通过',
-        PENDING: '排队中',
-        REJECTED: '已驳回',
-        CANCELLED: '已取消',
-        ESCALATED: '已升级',
-        UNKNOWN: '未知状态',
-      },
-      eventLogTitle: '事件日志',
-      eventLogAria: '运行事件日志',
-      mergeConflictEventKinds: {
-        merge_conflict_detected: '检测到合并冲突',
-        merge_conflict_resolved: '合并冲突已解决',
-        merge_conflict_failed: '合并冲突解决失败',
-      },
-      noEvents: '暂无事件。',
-      originalNote: '查看原文',
-      planningStageLabel: '01_PLAN · 规划',
-      panelStageLabel: '专家会诊',
-      liveGraphNodes: {
-        specialist: '会诊专家',
-        synthesizer: '综合裁决',
-      },
-      modalReportTitle: '战报详情',
-      reportRendered: '渲染视图',
-      reportRaw: '原始 Markdown',
-      reportCopy: '复制 Markdown',
-      copiedInline: '已复制',
-      rfcSourceLegend: 'RFC 来源',
-      rfcMarkdownOption: 'RFC Markdown 文本',
-      rfcRepoPathOption: '仓库路径',
-      rfcMarkdownAria: 'RFC Markdown 内容',
-      rfcRepoPathAria: '仓库相对路径',
-      runModeLabel: '运行模式',
-      runModes: {
-        overnight: '通宵无人值守',
-        interactive: '交互式',
-      },
-      cancel: '取消',
-      startRun: '立即启动',
-      errors: {
-        enterRelativePath: '请输入相对于仓库根目录的路径。',
-      },
-      modalCloseAria: '关闭弹窗',
-    },
-    toasts: {
-      imported: (name) => `已导入工作流：${name}`,
-      loadedShared: (name) => `已加载分享工作流：${name}`,
-      invalidShared: (reason) => `无效的分享链接：${reason}`,
-      shareCopied: '已复制分享链接到剪贴板',
-      shareUpdatedBar: '已将分享链接更新至地址栏',
-      replayLoaded: '已加载一期真实自举回放（v0.2.0 · 107 分钟 @ 60×）',
-      unknownPreset: (id) => `未知预置工作流 '${id}'`,
-      savedRole: (role, model) => `已保存 ${role} → ${model}（热重载生效）`,
-      reportCopied: '已复制战报 Markdown 到剪贴板',
-    },
-    quickStart: {
-      title: '快速开始与新手教程',
-      subtitle: '把一项任务交给一组模型接力完成：规划、施工、检查、签收。点下方任一卡片试一下。',
-      tablistAria: '教程分页',
-      tabQuickStart: '快速开始',
-      tabLegend: '图例与快捷键',
-      tabTutorial: '详细教程',
-      steps: {
-        tryStarterTitle: '1. 运行「极简入门双层流」演示',
-        tryStarterDesc: '加载低成本 DSH 双层工作流，并播放正常流转接力动画。',
-        watchReplayTitle: '2. 观看一期自举 60× 真实回放',
-        watchReplayDesc: '重温 VibeBaton 在 3 个里程碑中的真实自举轨迹、门禁拦截与熔断升级过程。',
-        inspectNodeTitle: '3. 编辑节点配置与模型热切换',
-        inspectNodeDesc: '选中画布上的执行节点，可在右侧修改模型或通过 #recipe 链接分享整套工作流。',
-      },
-      tutorialChapters: [
-        {
-          title: '1. 一分钟看懂 VibeBaton（大模型接力工厂）',
-          summary: '把开发拆成流水线接力赛：规划、编码、测试、审校各司其职，只在关键节点花高阶模型额度。',
-          points: [
-            'L0（你 + 总控大脑）：开工前头脑风暴对齐需求与验收命令，全部完成通过后再看战报签字合并主分支。',
-            'L1（规划师 & 里程碑审校）：把需求拆成带依赖关系的里程碑和任务，并在每个里程碑合入前把关整体验收。',
-            'L3（DSH 并发工人）：在独立 Git Worktree 沙盒目录里高并发开发常规模块，改错不会污染主工作区。',
-            '机械门禁 + L2 审校：先免费跑本地测试和静态检查抓低级错误，全过后再请高阶审校官把关，省钱又稳。',
-          ],
-        },
-        {
-          title: '2. 五步跑通首次真实任务',
-          summary: '无需记忆复杂命令，跟随侧边栏和引导模式五步就能启动一个安全的通宵或交互任务。',
-          points: [
-            '第 1 步（选预算与绿色预设）：左侧选择「节省 / 均衡 / 质量优先」预算档位，挑一个显示绿色「本机就绪」的工作流。',
-            '第 2 步（点「去引导模式开始运行」）：引导模式先核对工作区和本机工具是否就绪，然后用对话说清需求，或者直接粘贴写好的 RFC。',
-            '第 3 步（核对团队、流程和预算）：发车卡会列出文档、每个角色用的工具和型号、本次流程和项目预算，核对无误后再确认启动。',
-            '第 4 步（画布实时同步看板）：发车或已有运行后，点击左上角「实时运行工作流」卡片，中间画布会实时亮起每个里程碑和任务节点。',
-            '第 5 步（查看战报与 L0 终审合入）：任务收官后可点开中文战报、阶段耗时、模型耗时与单任务审计详情，确认无误后再合并主分支。',
-          ],
-        },
-        {
-          title: '3. 新手常见问题排查（FAQ）',
-          summary: '遇到困惑先看这里，覆盖 90% 的初上手疑问。',
-          points: [
-            '问：为什么运行中左侧和中间画布没有自动显示真实任务？答：预设栏显示的是工作流蓝图，请点击左上角「实时运行工作流」卡片切换到真实任务 DAG 画布。',
-            '问：怎么配置最省钱？答：新手建议选择「极简入门双层流」或「DSH 批量工厂」，并将预算档位切到「节省」。',
-            '问：半夜触发 429 限流或模型卡死怎么办？答：系统只把限流供应方送入冷却池，其他工具照常工作；同一任务多次不过会自动阶梯升档到更强模型。',
-            '问：AI 会不会把我的 main 主分支改乱？答：不会。所有改动都只在隔离工作树与 dev 分支内运行，且受文件白名单物理限制，最后必须由你 L0 确认才合入主干。',
-          ],
-        },
-      ],
-      legendTiersTitle: '层级与职责说明',
-      legendTiers: [
-        { key: 'L0', name: 'L0 · 头脑风暴与终审', desc: '在开工前对齐规格需求，并在最终合并前由用户签字把关。' },
-        { key: 'L1', name: 'L1 · 规划与里程碑评审', desc: '将主规格拆解为无环任务图，并在里程碑合入前把关质量。' },
-        { key: 'L2', name: 'L2 · 核心攻坚与微观审校', desc: '负责核心架构编写、熔断升级接管以及常规任务的逐项审校。' },
-        { key: 'L3', name: 'L3 · 并发批量执行', desc: '通过 DSH 高并发完成大量常规模块与单元测试开发。' },
-        { key: 'GATE', name: '机械测试门禁', desc: '先运行本地单测与静态检查拦截低级缺陷，节省上层审校额度。' },
-        { key: 'MERGE', name: '里程碑分支合入', desc: '自动校验文件改动白名单并执行工作树压缩合并。' },
-      ],
-      legendEdgesTitle: '语义流转边说明',
-      legendEdges: [
-        { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为中性实线）。' },
-        { tone: 'retry', name: '本地自愈 / 退回修改', desc: '回环修复路径（标有「失败」「驳回」或「返修」），在 max_loops 次数限制内驱动自动修 bug 与复检。' },
-        { tone: 'escalate', name: '熔断升级专家接管', desc: '升级交接路径（标有「升级」），在低成本节点连续阻塞时自动转交专家级模型。' },
-      ],
-      shortcutsTitle: '常用快捷键',
-      shortcuts: [
-        { keys: 'Space', desc: '播放或暂停当前工作流动画回放' },
-        { keys: '← / →', desc: '单步后退或前进一帧轨迹事件' },
-        { keys: 'Delete / Backspace', desc: '删除当前选中的节点或连线' },
-      ],
-      dontShowAgain: '下次打开不再自动弹出',
-      getStarted: '开始使用',
-    },
-    tour: {
-      startTourButton: '开始 1 分钟交互式导览',
-      startTourBanner: '跟随高亮提示，熟悉工作台的主要操作。',
-      stepProgress: (current, total) => `第 ${current} 步，共 ${total} 步`,
-      next: '下一步',
-      prev: '上一步',
-      skip: '跳过',
-      finish: '完成',
-      clickHint: '点击高亮区域继续。',
-      steps: {
-        'live-run-card': {
-          title: '实时运行工作流',
-          description: '在画布上跟踪选中运行的里程碑进度。',
-          hint: '点击实时运行卡片打开对应的工作流。',
-        },
-        'budget-profile': {
-          title: '预算档位',
-          description: '为本地运行设置成本和思考强度偏好。',
-          hint: '查看节省、均衡和质量优先三个档位。',
-        },
-        'recipe-plaza': {
-          title: '工作流广场',
-          description: '按项目类型或本机就绪状态筛选工作流预设。',
-          hint: '选择一个预设，将它加载到画布。',
-        },
-        'canvas-workspace': {
-          title: '画布与回放',
-          description: '查看工作流图、播放模拟轨迹或跟踪实时运行。',
-          hint: '选中一个节点，或试用回放控件。',
-        },
-        'demo-playback': {
-          title: '第一阶段回放',
-          description: '在离线演示中观看四层工作流的运行记录。',
-          hint: '点击「回放」加载运行记录，然后逐步查看事件。',
-        },
-        'inspector-live-tab': {
-          title: '轨迹与实时运行',
-          description: '查看模拟事件，并在本地模式下监控真实运行。',
-          hint: '打开高亮标签页查看轨迹。',
-        },
-        'start-real-run-btn': {
-          title: '开始运行',
-          description: '运行都从引导模式开始，开工前会列出团队、流程和预算让你确认。',
-          hint: '点击这个按钮前往引导模式。',
-        },
-        'header-controls': {
-          title: '工作台控件',
-          description: '切换语言和主题、调整声音或重新打开教程。',
-          hint: '点击「教程」可以回到指南。',
-        },
-      },
-    },
-    tutorialDiagrams: {
-      relayCaption: '从任务规划到人工终审的四层协作流程。',
-      relayAria: '用户确定目标，规划师拆分任务，DSH 执行节点实现需求，机械门禁和代码审校通过后由用户终审合并。',
-      guidedFlowCaption: '从选择预算和工作流到查看战报。',
-      guidedFlowAria: '选择预算和工作流，在引导模式里核对团队和流程后发车，在画布上跟踪实时运行，最后查看双语战报并签字。',
-      sandboxCaption: '并行工作树与路径白名单保护主分支。',
-      sandboxAria: '执行节点在隔离的 Git 工作树中修改代码，路径白名单回退越界改动，合入主分支前须通过人工终审。',
-      l0User: 'L0 用户',
-      l1Planner: 'L1 规划师',
-      l3Workers: 'L3 DSH 批量执行',
-      mechanicalGate: '机械门禁',
-      l2Reviewer: 'L2 审校',
-      finalMerge: 'L0 终审合并',
-      budgetRecipe: '预算与工作流',
-      wizardGuards: '引导发车与确认',
-      liveSync: '实时运行与画布同步',
-      bilingualReport: '双语战报与 L0 签字',
-      worktrees: '隔离的 Git 工作树',
-      whitelistRevert: '路径白名单回退',
-      mainBranch: '受保护的主分支',
-    },
-    recipePlaza: {
-      title: '工作流广场',
-      filters: {
-        all: '全部',
-        ready_on_host: '本机就绪',
-        same_family: '同家族',
-        bulk_batch: '批量处理',
-        small_project: '小型项目',
-        audit: '审计',
-        panel: '会诊协作',
-      },
-      hostReady: '本机就绪',
-      hostMissing: '本机未就绪',
-      costTiers: { low: '低', medium: '中', high: '高' },
-    },
-    budgetProfile: {
-      label: '预算档位',
-      options: {
-        eco: { label: '节省', tooltip: '优先选择成本较低的模型和思考强度。' },
-        balanced: { label: '均衡', tooltip: '根据任务平衡成本与思考强度。' },
-        max_quality: { label: '质量优先', tooltip: '优先选择能力更强的可用模型和更高的思考强度。' },
-      },
-    },
-    pricing: {
-      title: '模型单价',
-      openButton: '模型单价',
-      syncButton: '立即同步官方价',
-      lastSynced: '最近同步',
-      neverSynced: '尚未同步',
-      autoSyncEvery24h: '每 24 小时自动同步',
-      stale: '缓存已过期',
-      syncing: '正在同步价格…',
-      syncFailed: '官方价格同步失败',
-      columns: {
-        model: '模型',
-        source: '来源',
-        input: '输入',
-        cached: '缓存输入',
-        output: '输出',
-        actions: '操作',
-      },
-      unit: '美元 / 百万 Token',
-      sourceCustom: '自定义',
-      sourceOfficialCache: '官方缓存',
-      sourceBuiltin: '内置官方价',
-      edit: '编辑',
-      save: '保存',
-      cancel: '取消',
-      resetToOfficial: '恢复官方价',
-      invalidNumber: '请输入有限的非负数。',
-      saved: '单价已保存',
-      saveFailed: '保存自定义单价失败',
-      close: '关闭',
-      searchLabel: '搜索模型',
-      searchPlaceholder: '输入模型关键词筛选，例如 claude、gemini、gpt...',
-      clearSearch: '清空',
-      searchCount: (shown, total) => (shown === total ? `共 ${total} 个模型` : `匹配 ${shown} / ${total} 个`),
-      noMatches: '没有匹配该关键词的模型。',
-      previousPage: '上一页',
-      nextPage: '下一页',
-      pricePage: (page, total) => '第 ' + page + ' / ' + total + ' 页',
-    },
-    nodeReadiness: {
-      statuses: { ready: '就绪', cooldown: '冷却中', missing: '缺失' },
-      doctorButton: '5 秒诊断',
-      doctorTimeout: '探测在 5 秒后超时。',
-      latency: (milliseconds) => `延迟 ${milliseconds} 毫秒`,
-      installHint: '配置提示',
-      dshInstallHint: '请安装 DeepSeek Harness CLI 并配置 DSH 网关密钥。',
-      pinModelOverride: '固定模型覆盖设置',
-    },
-    credentials: {
-      title: '凭据设置',
-      keyLabels: {
-        GEMINI_API_KEY: 'Gemini API 密钥',
-        DEEPSEEK_API_KEY: 'DeepSeek API 密钥（DSH）',
-        OPENAI_API_KEY: 'OpenAI API 密钥',
-        OPENCODE_API_KEY: 'DSH 网关密钥',
-        ANTHROPIC_API_KEY: 'Anthropic API 密钥',
-        CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code 长期令牌（claude setup-token 生成）',
-        VIBEBATON_ASSISTANT_API_KEY: '助手 API 密钥（HTTP 端点）',
-      },
-      save: '保存',
-      clear: '清除',
-      help: '保存在本机的凭据文件里，不在任何仓库中。保存后 Studio 不会再显示原值。',
-      notSet: '未设置',
-      fromEnv: '已由环境变量提供',
-      savedAs: '已保存',
-      set: '设置',
-      replace: '更换',
-      cancel: '取消',
-      placeholder: '粘贴密钥或令牌',
-      savedToast: '凭据已保存',
-      clearedToast: '凭据已清除',
-      check: '检查',
-      checking: '正在检查…',
-      verify: {
-        valid: '有效：服务已接受此密钥',
-        invalid: '无效：服务拒绝了此密钥',
-        unknown: '无法确认',
-        not_set: '未设置',
-        unsupported: '此密钥无法在线检查',
-      },
-      reasons: {
-        network: '连不上服务',
-        rate_limited: '请求过于频繁，稍后再试',
-        unexpected_status: '服务返回了意外的响应',
-        workspace_required: '密钥已通过认证，但调用时必须指定工作区（anthropic-workspace-id）',
-        no_endpoint: '助手未设置 HTTP 端点',
-      },
-    },
-    wizard: {
-      fields: {
-        goal: '目标',
-        constraints: '约束',
-      },
-      readinessScore: (score) => `就绪评分 · ${score}/100`,
-      warnings: {
-        title: '警告',
-        missingSections: '缺少的 RFC 章节',
-        missingVerificationCommand: '添加验证命令以自动检查运行结果。',
-        unsafeForOvernight: '请处理就绪检查发现的问题，再启动通宵运行。',
-        ambiguityMarker: (marker) => `用具体要求替换含义不明确的标记「${marker}」。`,
-        questionInHeading: '请将 RFC 标题中的问题改写为明确的要求。',
-        shortGoal: '请将目标扩写至至少 40 个字符。',
-        unnumberedAcceptance: '请为每条验收标准编号。',
-      },
-      runModes: { overnight: '通宵无人值守', interactive: '交互式' },
-    },
-    guided: {
-      m3: GUIDED_M3_ZH,
-      limits: {
-        title: '运行上限',
-        none: '不设上限',
-        unavailable: '读不到项目的运行上限。',
-        description: '运行触及上限时会暂停并等你处理。修改在下次启动或继续运行时生效。填 0 或留空表示不设上限。',
-        fields: {
-          max_invocations: '模型调用次数',
-          max_model_minutes: '模型工作分钟数',
-          max_reported_cost_usd: '已上报费用（美元）',
-        },
-        costHint: '只统计模型上报的费用；未上报费用的调用不计入。',
-        save: '保存运行上限',
-        saved: '运行上限已保存。',
-        invalidWhole: (field) => `${field}必须是不小于 0 的整数。`,
-        invalidNumber: (field) => `${field}必须是不小于 0 的数字。`,
-        value: {
-          max_invocations: (n) => `${n} 次调用`,
-          max_model_minutes: (n) => `${n} 分钟模型工作时间`,
-          max_reported_cost_usd: (usd) => `${usd} 已上报费用`,
-        },
-        usage: {
-          max_invocations: (used, max) => `已用 ${used} / ${max} 次调用`,
-          max_model_minutes: (used, max) => `已用 ${used} / ${max} 分钟模型工作时间`,
-          max_reported_cost_usd: (used, max) => `已上报费用 ${used} / ${max}`,
-        },
-        unreported: (n) => `${n} 次调用未上报费用`,
-        badge: '触及上限',
-        pause: {
-          max_invocations: (used, max) => `已触及调用次数上限并暂停：已用 ${used} / ${max} 次调用。`,
-          max_model_minutes: (used, max) => `已触及模型工作时间上限并暂停：已用 ${used} / ${max} 分钟。`,
-          max_reported_cost_usd: (used, max) => `已触及已上报费用上限并暂停：已上报 ${used}，上限 ${max}。`,
-        },
-        resume: {
-          max_invocations: (n) => `继续运行并再允许 ${n} 次调用`,
-          max_model_minutes: (n) => `继续运行并再允许 ${n} 分钟模型工作时间`,
-          max_reported_cost_usd: (usd) => `继续运行并再允许 ${usd} 已上报费用`,
-        },
-        resumeRemoved: '继续运行（该上限已移除）',
-      },
-      workbench: {
-        stepsAria: '引导步骤',
-        waitingForRun: '正在启动施工，计划就绪后这里会显示任务地图……',
-        nodeHint: '点地图上的任意一步，或两步之间的连线，用通俗的话查看那里发生了什么。地图只用来查看，在这里不会改动它。',
-        pausedBanner: '运行已暂停，你可以从暂停处继续运行，或重新制定一份蓝图。',
-        executorRecoveredBanner: '后台执行进程意外中断，运行已自动暂停并保留当前进度。点击“继续运行”可从断点续跑。',
-        resumeRun: '继续运行',
-        newBlueprint: '重新制定蓝图',
-        currentTeamPrefix: '当前团队：',
-      },
-      steps: [
-        { title: '蓝图', hint: '说说你想做什么，和架构模型一起把方案定下来。' },
-        { title: '施工', hint: '查看各个模型如何规划、编写、测试并评审每个任务。' },
-        { title: '验收', hint: '检查成果，决定是否合入你的主分支。' },
-      ],
-      setup: {
-        pickFolder: '选择项目文件夹',
-        applyPath: '应用路径',
-        currentFolder: '当前项目文件夹',
-        browsing: '正在打开文件夹选择窗口……',
-        switchingFolder: '正在切换项目文件夹并扫描工具……',
-        initializingGit: '正在开启版本记录……',
-        gitReady: '版本记录已开启，每一处改动都可审阅、可撤销。',
-        gitMissing: '这个文件夹还没有开启版本记录。开启后，每一处改动都可以撤销。',
-        initGit: '开启版本记录',
-        firstCommitMissing: '这个项目还没有第一份存档，无法开始施工。点一下就能创建，你的文件不会被改动。',
-        createFirstCommit: '创建第一份存档',
-        creatingFirstCommit: '正在创建第一份存档……',
-        firstCommitDone: '第一份存档已创建。',
-        continueNeedsHistory: '请先在上方开启版本记录，施工需要它才能开始。',
-        scanClis: '扫描 AI 编程工具',
-        aiTools: 'AI 编程工具',
-        checkingStatus: '检测中',
-        rescan: '重新扫描',
-        scanning: '正在扫描本机……',
-        scanSummary: (ready, total) => `已就绪 ${ready}/${total}`,
-        filterAll: '全部',
-        filterReady: '已就绪',
-        filterNeedsSetup: '待配置',
-        install: '安装',
-        installing: '正在安装……',
-        installConsent: '允许 VibeBaton 执行以下安装命令：',
-        login: '登录',
-        openingLogin: '正在打开登录窗口……',
-        needsLogin: '需要登录',
-        ready: '已就绪',
-        missing: '未安装',
-        tiers: { official: '官方', community: '社区' },
-        lineupReady: '阵容已就绪。',
-        lineupMissing: '请至少安装并登录一个 AI 编程工具来组成阵容。',
-        presetRecommended: '推荐搭配',
-        presetAllProvider: (provider) => `全部使用 ${provider}`,
-        customizeRoles: '自定义角色分工',
-        hideCustomizeRoles: '收起角色分工',
-        resetLineup: '恢复推荐搭配',
-        customBadge: '已自定义',
-        useLineup: '进入下一步：共创蓝图',
-        useCustomLineup: '使用当前搭配，进入下一步',
-        savedProfilesTitle: '已保存的阵容',
-        saveProfilePlaceholder: '给当前阵容命名（如 Ultra 主力 + Codex 攻坚）',
-        saveProfileButton: '保存分工方案',
-        savingProfile: '正在保存…',
-        profileSaved: (name) => `已保存分工方案「${name}」。`,
-        profileApplied: (name) => `已切换为「${name}」分工方案。`,
-        deleteProfileAria: (name) => `删除已保存的阵容 ${name}`,
-        lastUsedBadge: '上次使用',
-        lastUsedNamedBadge: (name) => `上次使用：${name}`,
-        installedDone: '安装完成并已重新扫描。',
-        folderSelected: '项目文件夹已切换。',
-        gitEnabledDone: '版本记录已开启。',
-        effortUnverified: '未经核实',
-        effortUnverifiedTitle: '没有读到工具或服务方的数据，这几档是保守的默认值。',
-        savedTeamCorrected: (changes) => `之前保存的团队里有工具不支持的思考强度，已自动改正：${changes}。`,
-        apiKeysTitle: 'API 密钥（可选，使用 API 时在此配置）',
-        apiKeysSummary: (configured, total) => `已配置 ${configured}/${total}`,
-        apiKeysShow: '配置 API 密钥',
-        apiKeysHide: '收起 API 密钥',
-        apiKeysNote: '想直接用 API 密钥（如 Gemini、DeepSeek、OpenAI、Anthropic）而不用登录命令行工具？直接在这里粘贴保存即可，密钥仅存在本机，不会上传到代码仓库。',
-        apiKeyPlaceholder: '粘贴 API 密钥……',
-        apiKeySaving: '正在保存并重新扫描……',
-        apiKeySaved: 'API 密钥已更新，已重新扫描团队。',
-        apiKeyEnvSource: '环境变量',
-        apiKeyMissing: '未设置',
-        needsApiKeyForTeam: (envKey) => `已检测到 CLI，但在本机环境中设置 ${envKey} 后才能加入团队。`,
-        configureApiKeyAction: '去填写 API 密钥',
-        teamNeedsApiKeyNote: (names, keys) => `检测到本机已安装 ${names}，在本机环境中设置 ${keys} 后即可在团队中选用。`,
-        syncModels: '检查最新模型',
-        syncingModels: '正在检查更新……',
-        modelsSyncedDone: (added) => (added > 0 ? `已检查模型库，新增 ${added} 个模型。` : '模型库已是最新。'),
-        modelsDailyHint: '每天自动检查一次最新模型，已下架的模型会自动移除。',
-        modelsSyncFailed: '暂时没能更新模型列表，先显示上次保存的版本，之后每小时会自动重试。',
-        providerColumnLabel: '提供方',
-        modelColumnLabel: '模型',
-        effortColumnLabel: '思考强度',
-        modelGroupLatest: '最新推荐模型',
-        modelGroupLegacy: '更多可选模型',
-        effortUnsupported: '这个工具不支持调整思考强度。',
-        speedFast: '快速',
-        speedFastHint: '回复约快 2 倍，消耗更多订阅额度。',
-      },
-      brainstorm: {
-        openTitle: '用一句话说说你想做什么',
-        openHint: '不用一次想清楚，我会一次只问一个小问题。',
-        examplesTitle: '或者从一个例子开始：',
-        moreExamples: '更多灵感',
-        inputPlaceholder: '例如：加一个按钮，把订单列表导出成表格',
-        inputHint: 'Enter 发送，Shift+Enter 换行',
-        send: '发送',
-        notSure: '我不确定，你帮我定',
-        typewriter: '打字效果',
-        restart: '重新开始',
-        waitUnderstanding: '正在理解你的想法……',
-        waitDrafting: '正在整理蓝图，通常需要 10–40 秒……',
-        waitSlow: '比平时久一些，还在努力整理……',
-        blueprintTitle: '蓝图',
-        emptyCard: '聊着聊着，蓝图会在这里一项项亮起来。',
-        progress: (clear, total) => `已明确 ${clear}/${total}`,
-        progressAssumed: (count) => `，AI 代你假设了 ${count} 项`,
-        items: {
-          what: '做什么',
-          who: '给谁用',
-          scope: '做到什么程度',
-          limits: '不能动什么',
-          done: '怎么算完成',
-        },
-        statuses: { clear: '已明确', assumed: 'AI 代你假设', open: '还没聊到' },
-        editItem: '改一下',
-        editPrefill: (item) => `关于「${item}」，我想改成：`,
-        assumptionsTitle: '开工前请知悉：下面几项是 AI 代你定的，不合适可以先改一下。',
-        notReadyMissing: (items) => `还有这些没聊到：${items}。`,
-        notReadyCheck: '还差一个确认「做完了」的办法，比如一条测试命令。直接告诉 AI 你想怎么检查，或者让它帮你定。',
-        notReadyLineup: '请先在「工作区」连接一个 AI 工具，再开工。',
-        offlineNotice: '暂时没有 AI 工具回应，这份蓝图是根据你的原话整理的。在「工作区」连接工具后，模型会继续追问细节。',
-        liveFailed: (reason) => `这次 AI 没有成功回应，下面是根据你的原话整理的草稿。原因：${reason}`,
-        retry: '重试',
-        confirmLaunch: '确认蓝图并开始施工',
-        launching: '正在启动施工……',
-        showRfc: '查看技术文档',
-        hideRfc: '收起技术文档',
-      },
-      crossReview: {
-        switchLabel: '交叉复核',
-        ineligibleReasons: {
-          single_model: '交叉复核至少需要两种就绪型号。',
-          too_many_models: '交叉复核最多支持三种型号。',
-          ineligible: '交叉复核需要一位就绪的综合者和两到三种就绪型号。',
-        },
-        title: '开启交叉复核',
-        seats: '专家席位',
-        synthesizer: '综合者',
-        plannedCallsChange: (before, after) => `计划调用 ${before} -> ${after} 次`,
-        limitsInEffect: '生效限额',
-        costNote: '读取额外报告可能消耗更多 token 或订阅额度。',
-        confirmEnable: '确认开启',
-        cancel: '取消',
-        planChanged: '交叉复核计划已变更，请确认更新后的计划。',
-        endorse: '支持',
-        challenge: '质疑',
-        notReviewed: '未复核',
-        codeContentUnverified: '代码内容未核实',
-        synthesizerVerdict: '综合裁决',
-      },
-      pasteRfc: {
-        title: '已经写好方案（RFC）了？直接粘贴在这里',
-        editTitle: '在原方案（RFC）基础上直接修改',
-        hint: '粘贴或直接输入完整文档，也可以把 .md 或 .txt 文件拖进框里。边输入边检查，不用对话。',
-        switchToPaste: '改为粘贴 RFC',
-        switchToEdit: '直接修改原 RFC',
-        switchToChat: '改为对话描述',
-        previewTitle: '预览',
-        previewEmpty: '粘贴或输入后，文档会显示在这里。',
-        reviewDraftLaunch: '为这份草稿准备发车',
-        recommending: '正在为这份文档安排团队……',
-        recommendFailed: '没能为这份文档安排团队。',
-        retry: '重试',
-        dropTooLarge: '文件太大了，请拖入 256 KB 以内的文本文件。',
-        dropNotText: '这里只能拖入文本文件（.md 或 .txt）。',
-        draftActions: {
-          formatWithModel: '用模型整理 RFC',
-          fillTemplate: '填入模板',
-          appendMissingSections: '补齐缺失章节',
-          viewTemplate: '查看模板',
-          copyTemplate: '复制模板',
-          copyFormattingPrompt: '复制整理提示词',
-          carryDraftIntoChat: '带草稿转入对话',
-          clipboardUnavailable: '剪贴板不可用，请手动选择并复制文本。',
-          templateAlreadyComplete: '五个模板章节均已存在。',
-        },
-        format: {
-          start: '开始整理',
-          elapsedSeconds: (seconds) => `正在整理，已用 ${seconds} 秒`,
-          adopt: '采用',
-          downloadMd: '下载 .md',
-          restoreOriginal: '恢复原稿',
-          confirmRestoreTitle: '恢复原稿？',
-          confirmRestoreBody: '恢复原稿会覆盖采用预览后手动修改的内容。',
-          noReadyModel: '当前没有就绪的型号。',
-          failed: '整理失败，请重试。',
-        },
-      },
-      nodeDetail: {
-        title: '任务详情',
-        summary: '发生了什么',
-        model: '模型',
-        elapsed: '耗时',
-        cost: '成本',
-        tests: '测试',
-        changedFiles: '改动的文件',
-        verdict: '评审结论',
-        close: '关闭',
-        statuses: {
-          PENDING: '待运行',
-          RUNNING: '运行中',
-          GATE_CHECKING: '门禁检查中',
-          REVIEWING: '评审中',
-          COOLDOWN: '限流冷却中',
-          WAITING_HUMAN: '需要你的决定',
-          PASSED: '已通过',
-          FAILED: '失败',
-          SKIPPED: '已跳过',
-        },
-        testStatuses: {
-          passed: '已通过',
-          failed: '未通过',
-          not_run: '尚未运行',
-          not_configured: '未配置测试命令',
-        },
-        verdicts: {
-          PASS: '通过',
-          MINOR_FIX: '建议小幅修改',
-          MAJOR_REWORK: '需要返工',
-          PLAN_AMENDMENT: '需要调整计划',
-        },
-      },
-      decision: {
-        title: '需要你来决定',
-        intro: '运行在这个任务上暂停了，请结合下方进展与卡点说明做出选择。',
-        submit: '提交决定',
-        submitting: '正在提交……',
-        noteLabel: '给团队的备注（可选）',
-        kindPlanAmendment: '范围限制：任务要求超出了本任务允许修改的文件范围',
-        kindMergeConflict: '合并冲突：需要人工确认如何处理',
-        kindGeneral: '需要人工确认',
-        gatePassed: '自动自测已通过',
-        gateFailed: '自动自测未通过',
-        progressLabel: '当前已完成情况',
-        blockerLabel: '为什么停下来等你拍板',
-        allowedPathsLabel: '本任务仅被允许修改的文件',
-        suggestedFixLabel: '审校建议',
-        detailsToggle: (count: number) => `展开具体技术冲突与建议（${count} 项）`,
-      },
-      relay: {
-        legendAria: '连线的含义',
-        legendRecorded: '实线：有事件记录这次交接',
-        legendPlanned: '虚线：只按计划画出，没有事件记录交接',
-        drawerAria: '所选对象的说明',
-        details: '技术细节',
-        unknown: '未知',
-        notRecorded: '未记录',
-        handoffsFailed: '没能读取交接记录。没有读到记录的连线仍画成虚线。',
-        retry: '重试',
-        decisionTitle: (taskId) => `任务 ${taskId} 需要你做一个决定`,
-        replyToTask: (taskId) => `回复任务 ${taskId}`,
-        inRun: '运行',
-        viewingRun: '正在查看运行',
-        backToCurrent: '回到当前运行',
-        backToBlueprint: '回到蓝图',
-        loadingRun: (shortId) => `正在读取运行 ${shortId}……`,
-        loadRunFailed: (shortId) => `没能读取运行 ${shortId}。`,
-        runDecisionTitle: (shortId) => `运行 ${shortId} 需要你做一个决定`,
-        runDecisionMilestone: (milestoneId) => `里程碑 ${milestoneId} 的评审需要你拍板。`,
-        runDecisionHint: '批准后运行继续；驳回会暂停运行。可以给团队留一句备注。',
-        approveRun: (shortId) => `批准，让运行 ${shortId} 继续`,
-        rejectRun: (shortId) => `驳回并暂停运行 ${shortId}`,
-        overview: {
-          title: '运行总览',
-          hint: '点地图上的任意一步，或两步之间的连线，查看那里发生了什么。',
-          statuses: {
-            PLANNING: '团队正在规划工作。',
-            RUNNING: '团队正在完成各项任务。',
-            WAITING_HUMAN: '团队在等你做决定。',
-            PAUSED: '运行已暂停。',
-            FAILED: '运行因为出错而停下了。',
-            READY_FOR_FINAL_GATE: '工作已完成，等你验收。',
-            COMPLETED: '运行已结束。',
-            SUPERSEDED: '这次运行已被更新的运行取代。',
-          },
-          statusOther: (status) => `运行报告的状态是 ${status}。`,
-          tasksDone: (done, total) => `已完成 ${done} / ${total} 个任务`,
-          holder: (names) => `正在进行：${names}`,
-          noHolder: '现在没有正在进行的环节。',
-          runId: '运行 ID',
-          runStatus: '状态代码',
-          pauseRun: (shortId) => `暂停运行 ${shortId}`,
-          resumeRun: (shortId) => `继续运行 ${shortId}`,
-          stopRun: (shortId) => `停止运行 ${shortId} 并回到蓝图`,
-          exportCase: '导出脱敏案例',
-          planLint: {
-            title: '计划体检',
-            warnings: '警告',
-            info: '提示',
-            undetermined: '未能判定',
-            none: '未发现问题',
-            noRecord: '本运行没有计划体检记录',
-            relinted: '计划变更后重新体检',
-            failed: '计划体检出错',
-            expand: '展开',
-            collapse: '收起',
-            checks: {
-              verify_scope: '验证命令超出白名单',
-              criterion_unscheduled: '绑定命令未安排运行',
-              criterion_unbound: '验收条件未绑定',
-              parallel_overlap: '并行任务白名单重叠',
-              empty_scope: '白名单为空',
-            },
-          },
-        },
-        panelTrace: {
-          loading: '正在读取会诊记录…',
-          loadFailed: '会诊记录读取失败。',
-          noRecord: '此运行没有结构化的会诊记录。',
-          noRecordForMember: '会诊记录中没有这位专家的条目。',
-          failedTitle: '该专家调用失败。记录的错误：',
-          noErrorRecorded: '未记录错误信息。',
-          unstructured: '该报告未按规定结构书写，无法拆分为提议。全文：',
-          reportUnavailable: '报告文件无法读取。',
-          truncated: (bytes) => `仅显示前 200,000 字节（共 ${bytes} 字节）。`,
-          headings: {
-            finding: '发现',
-            recommendation: '建议',
-            risk: '风险与未决问题',
-          },
-          noneUnderHeading: '无',
-          citedPaths: '引用路径',
-          notFound: '未找到',
-          byline: '综合裁决称：',
-          adoptedIn: (topic) => `在“${topic}”中采纳`,
-          turnedDownIn: (topic) => `在“${topic}”中未采纳`,
-          conflictIn: (topic) => `在“${topic}”中同时被列为采纳与未采纳，记为无效`,
-          notReferenced: '综合裁决未引用',
-          reasonLabel: '理由：',
-          noReason: '未给出理由。',
-          fullReport: '完整报告',
-          decisionsMissing: '综合裁决没有返回决策清单，主规格按原文使用。',
-          decisionsMalformed: '综合裁决返回的决策清单无法解析，主规格按原文使用。',
-          decisionsErrorLabel: '决策清单错误',
-          decisionsHaveInvalid: '部分决策引用了不存在的提议，这些引用已标为无效。',
-          noDisagreement: '未记录任何分歧。',
-          disagreementsTitle: '分歧',
-          otherDecisionsTitle: '其他决策',
-          decisionLabel: '决定：',
-          ruleLabel: '依据规则：',
-          rules: {
-            code_truth_and_security: '已核实的代码事实与安全',
-            simplicity: '简单优先',
-            ux_refinement: '体验打磨',
-            project_rule: '项目仲裁规则',
-            unspecified: '未说明',
-          },
-          sideAdopted: '采纳（综合裁决所述）',
-          sideTurnedDown: '未采纳（综合裁决所述）',
-          noneAdopted: '未采纳任何提议。',
-          invalidRefsTitle: '无效的提议引用',
-          invalidRole: {
-            adopted: '列为采纳，但无此提议',
-            turned_down: '列为未采纳，但无此提议',
-            conflict: '同时列为采纳与未采纳',
-          },
-          openProposal: (id, perspective) => `打开 ${perspective} 的提议 ${id}`,
-          masterSpecTitle: '主规格',
-          masterSpecUnavailable: '主规格文件无法读取。',
-          countsLine: (proposals, decisions, disagreements) =>
-            `${proposals} 条提议，${decisions} 项决策，${disagreements} 处分歧`,
-        },
-        node: {
-          states: {
-            idle: '还没开始',
-            active: '正在进行',
-            passed: '已完成',
-            retrying: '正在重试或已暂停',
-            escalated: '已交给更强的评审',
-            failed: '失败',
-          },
-          kinds: {
-            router_node: '这一步按任务级别分派给相应的执行者。',
-            gate_node: '这一步运行检查，决定工作能否继续。',
-            planner_node: '这一步把蓝图拆成任务。',
-            reviewer_node: '这一步在工作继续之前，评审一个里程碑里做完的任务。',
-            human_gate_node: '这是结果合入主分支前的最后一道检查。',
-            worker_node: '这位专家在制定计划前给出意见。',
-            merge_node: '这一步把各位专家的意见合成计划的一份输入。',
-          },
-          status: '状态',
-          role: '角色',
-          cost: '成本',
-          portsTitle: '连接端口',
-          ports: {
-            in: '接收上一步的工作。', fix: '接收退回修改的工作。',
-            dag: '传出任务地图。', critical: '分派关键任务。', routine: '分派常规任务。',
-            rfc: '传出书面方案。', out: '把结果传给下一步。',
-            pass: '检查通过，可以继续。', approve: '评审接受了这项工作。',
-            fail: '检查失败，需要处理。', reject: '评审拒绝了这项工作。',
-            minor_fix: '退回做小幅修改。', escalate: '交给更高层级评审。',
-          },
-          skippedInLean: '精简流程已跳过（未调用规划模型）',
-          notCalled: '未调用',
-          noModelCall: '无模型调用',
-        },
-        handoff: {
-          eyebrow: '交接',
-          recorded: (time) => `有事件记录，记录时间 ${time}`,
-          unknownStatus: '未知：没有事件记录这次交接',
-          recordedSummary: (from, to) => `${from} 把工作交给了 ${to}。`,
-          unknownSummary: '这条线只是按计划画出的。下面每一项列出记录到的内容，没有记录的写“未知”。',
-          deliverables: '交付物',
-          sides: { from: '交出方', to: '接手方' },
-          callStatus: '结果',
-          viewPrompt: '查看提示词',
-          viewOutput: '查看输出',
-          loading: '正在读取……',
-          truncated: '只显示前一部分。',
-          changedFiles: '改动文件',
-          noChangedFiles: '没有改动文件',
-          gates: '门禁',
-          noReceipts: '没有门禁回执',
-          exitCode: (code) => `退出码 ${code}`,
-          receiptPassed: '通过',
-          receiptFailed: '失败',
-          scopes: { task: '任务检查', milestone: '里程碑门禁', merge: '合并门禁', final: '终审' },
-          outputTail: '输出末尾',
-          review: '评审结论',
-          reviewer: '评审方',
-          takeover: '接管状态',
-          takeoverStatus: '状态',
-          takeoverHolder: '持有者',
-          blocked: '阻塞原因',
-          noBlocked: '没有记录',
-        },
-      },
-      evidence: {
-        title: '验收条件与证据',
-        plainGuide: '怎么看这张表：左边是蓝图里约定的每一项验收要求，右边是系统查到的实际证据。只有自动检查全部通过才会标绿；标灰的条目表示还没有自动验证，需要你结合实际效果人工确认。',
-        plainLabel: '通俗说明：',
-        note: '本次运行的蓝图里每条编号的验收条件占一行。只有条件自己的文字里逐字写了某条门禁命令或某个改动文件，才算有关联。这里没有任何推测。',
-        summary: (passed, failed, total) => `${total} 条验收条件中，${passed} 条有通过的门禁回执`
-          + (failed > 0 ? `，${failed} 条的门禁回执是失败` : ''),
-        criterion: '验收条件',
-        evidenceColumn: '证据',
-        states: {
-          receipt_passed: '有门禁回执：通过',
-          receipt_failed: '有门禁回执：失败',
-          files_only: '仅有改动文件',
-          not_linked: '未关联',
-          bound_not_run: '已绑定但未运行',
-        },
-        passedNote: '系统已自动运行检查并全部通过，这条要求已验证达成。',
-        failedNote: '自动检查没有通过，这条要求尚未满足。可以展开下方检查详情，或勾选此项让团队修改。',
-        filesOnlyNote: '这次运行改动了这条条件提到的文件。改了文件不等于检查过，所以不计入通过。',
-        notLinkedNote: '这条要求没有关联自动检查或具体文件，系统无法自动判定，需要你亲自核对实际效果。',
-        boundNotRunNote: '已为这条要求指定检查命令，但这次运行尚未执行，因此暂不计入通过。',
-        exitCodeOkHint: '（正常）',
-        exitCodeFailHint: '（报错）',
-        plainTokens: {
-          testCommand: '自动化测试',
-          buildCommand: '构建或代码检查',
-          apiCall: '后台接口',
-          file: '相关文件',
-          command: '自动检查命令',
-        },
-        boundCommands: '已绑定命令：',
-        proposalAwaiting: '模型提议，等待确认',
-        confirmBinding: '确认此绑定',
-        confirmFailed: '无法确认此绑定。',
-        tickRow: (index) => `勾选第 ${index} 条发起返工`,
-        requestChangesForTicked: '针对勾选条件要求修改',
-        changeNoteHeader: '需处理的验收条件：',
-        runLevelFiles: '运行级改动文件',
-        runLevelFilesNote: '本次运行改动了这些文件，但上面的验收条件里没有点名提到它们。',
-        noRunLevelFiles: '无。',
-        openTask: (taskId) => `任务 ${taskId}`,
-        receipts: (count) => `回执（${count}）`,
-        files: '文件：',
-        runLevel: '运行级回执',
-        runLevelNote: '这些自动检查在本次运行中已经执行过，但没有和上面某一条具体要求直接对应，列在这里供你参考。',
-        noRunLevel: '没有。',
-        noCriteria: '本次运行的蓝图里没有编号的验收条件。',
-        noRfc: '没能读到随本次运行保存的蓝图，所以没有可列的条件。',
-        noReceiptsAtAll: '这次运行没有记录任何门禁回执。这里没有任何一项算作通过。',
-        loading: '正在读取证据……',
-        failed: '没能读取证据。',
-        retry: '重试',
-      },
-      dock: {
-        aria: '运行动态',
-        expand: '展开',
-        collapse: '收起',
-        noEvents: '还没有事件',
-        tabsAria: '运行动态视图',
-        tabs: { timeline: '时间线', terminal: '终端', gates: '门禁', relay: '接力泳道' },
-        timelineLimit: (limit) => `只显示最近 ${limit} 条事件`,
-        terminalNote: (limit) => `这里是每次模型调用落盘的提示词和输出，不是实时滚动的输出；只覆盖最近 ${limit} 条事件里的调用`,
-        noCalls: '这些事件里没有模型调用',
-        output: '输出',
-        prompt: '提示词',
-        viewMarkdown: '排版',
-        viewRaw: '原文',
-        viewModeAria: '输出显示模式',
-        gatesNote: '该运行记录的全部门禁回执',
-        gatesFailed: '没能读取门禁回执。',
-        relayNote: '本次运行全部事件中记录的每一次模型调用',
-        relayFailed: '无法加载接力泳道时间线。',
-      },
-      signOff: {
-        title: '最终验收',
-        testsPassed: '全部任务已完成',
-        testsSummary: (passed, total) => `${passed}/${total} 个任务已完成`,
-        changedFiles: '改动的文件',
-        battleReport: '打开战报',
-        approve: '批准并合并',
-        revise: '要求修改',
-        reviseNote: '告诉团队需要改什么（必填）',
-        rollback: '回滚',
-        working: '正在处理……',
-        rollbackHint: '批准并合并后可用；若主分支已有新提交则自动锁定。',
-        rollbackConfirm: '确定回滚这次合并吗？主分支将恢复到批准之前的状态。再次点击「回滚」确认，按 Esc 取消。',
-        done: '已合入你的主分支。在主分支出现新提交之前仍可回滚；本次运行开始时创建的备份标签会保留作为恢复点。',
-        revisedDone: '已附意见退回，运行将暂停，直到你重新启动。',
-        rolledBackDone: '已回滚，主分支已恢复到批准前的状态。',
-        kpiTests: '完成的任务',
-        kpiFiles: '产物文件',
-        kpiCost: '本次总花费',
-        workspaceLocation: '产物目录',
-        openFolder: '打开项目文件夹',
-        openFile: '打开',
-        revealFile: '定位目录',
-        openFailed: '本地无法打开该路径，请确认文件是否仍存在。',
-        deliverablesTitle: '最终交付成果',
-        deliverablesEmpty: '暂未上报细分任务成果。',
-        battleReportInline: '战报摘要',
-        battleReportToggleShow: '展开战报',
-        battleReportToggleHide: '收起战报',
-        battleReportLoading: '正在加载战报……',
-        battleReportFailed: '在线战报加载失败，可点击右上角「打开战报」查看。',
-        copyReport: '复制战报',
-        copiedReport: '已复制',
-      },
-      errors: {
-        dirtyWorkingTree: '有文件改动尚未提交（dirty working tree）。请先提交或暂存，再重试。',
-        notReadyForFinalGate: '当前运行已不在等待终审阶段，请刷新查看最新状态。',
-        rollbackRequiresCompleted: '只有在刚批准并合并后才能执行回滚。',
-        rollbackMovedPastMerge: '主分支在本次合并后已有新提交，为保护后续改动，系统已停止自动回滚。',
-        emptyReviseNote: '请先填写需要团队修改的内容。',
-        requestTimedOut: '请求超时，没有等到回应。',
-      },
-      route: {
-        unknownRun: (shortId) => `当前工作区未找到运行 ${shortId}。`,
-      },
-      labLineup: {
-        notice: '来自工作流实验室的阵容 —— 仅用于本次运行',
-        waiting: '已准备来自工作流实验室的阵容，将在下一个蓝图中应用。',
-        discard: '丢弃实验室阵容',
-        kept: (roles) => `以下不可用角色保留了当前选择：${roles}。`,
-      },
-      timeMachine: {
-        title: '修订历史',
-        railAria: '运行谱系回退目标',
-        kinds: {
-          original_base: '全部修订前的原始基线',
-          previous_revision: '上一版修订结果',
-          pre_merge: '合并前的基准分支',
-          middle: '更早的祖先修订',
-          current: '当前修订',
-          child: '更新的子修订',
-        },
-        reasons: {
-          middle: '仅支持直接回退到紧邻的上一版修订或最初的原始基线。',
-          current: '这是当前正在查看的修订。',
-          newer: '这是后续产生的新修订。',
-          merged: '改动已合并；此时只能撤销基准分支上的合并提交。',
-          not_settled: '请等待运行进入待验收或已暂停状态后再执行回退。',
-          base_moved: '基准分支已有更新的提交，自动撤销合并已停用。',
-          read_only: '此运行为只读状态，不能在此执行回退。',
-          sha_missing: '该目标未记录提交哈希，无法回退。',
-        },
-        previewTitle: '回退预览',
-        branch: '将移动的分支',
-        fromSha: '当前提交',
-        toSha: '恢复到提交',
-        dropped: '将被丢弃',
-        kept: '将被保留',
-        droppedMergeOnly: '仅丢弃基准分支上的合并提交',
-        keptBranchAndResult: '保留运行分支及其结果提交',
-        keptParentChain: '保留上一版修订结果及更早提交',
-        keptBaseCommit: '保留最初的原始基线提交',
-        rfcTitle: '蓝图快照对比',
-        currentRfc: '当前修订蓝图',
-        targetRfc: '目标修订蓝图',
-        rfcLoading: '正在加载已保存的蓝图快照...',
-        rfcIdentical: '两版修订保存的蓝图内容完全相同。',
-        rfcMissing: '未找到该运行保存的蓝图快照。',
-        rfcNoneForBase: '原始基线早于本条运行链，没有对应的蓝图快照。',
-        rfcSameRevision: '撤销合并仍处于同一版修订，蓝图无变化。',
-        rfcError: '无法读取蓝图快照。',
-        rfcTruncated: '快照超出预览上限，已截断显示。',
-        onlyInCurrent: '仅当前修订包含的行',
-        onlyInTarget: '仅目标修订包含的行',
-      },
-      inbox: {
-        label: '决策收件箱',
-        buttonAria: (count) => (count > 0 ? `决策收件箱（${count} 项待处理）` : '决策收件箱（空）'),
-        empty: '当前没有需要你处理的运行。',
-        windowNote: (window) => `按最近 ${window} 次运行推导`,
-        kinds: {
-          waiting_human: '待人工决策',
-          ready_for_final_gate: '待最终验收',
-          failed: '运行失败',
-          paused: '运行已暂停',
-          long_cooldown: '提供方冷却中',
-        },
-        targetTask: (taskId) => `任务 ${taskId}`,
-        targetMilestone: (milestoneId) => `里程碑 ${milestoneId}`,
-        targetSignOff: '最终验收',
-        targetRun: '运行总览',
-      },
-      briefing: {
-        title: '离开期间',
-        markAria: '离开期间有新动态',
-        entryLabel: '查看离开期间动态',
-        loading: '正在加载动态……',
-        noCursor: '没有记录更早的访问。',
-        empty: '此后没有新事件。',
-        since: (when) => `起算时间：${when}`,
-        runSince: (when) => `此运行起算时间：${when}`,
-        markAll: '全部标为已读',
-        markRun: '标为已读',
-        openBuild: '在施工中打开',
-        openSignOff: '在验收中打开',
-        eventCount: (count) => `${count} 个事件`,
-        range: (first, last) => `从 ${first} 到 ${last}`,
-        counts: {
-          run_completed: '运行完成',
-          run_failed: '运行失败',
-          run_paused: '运行暂停',
-          run_resumed: '运行恢复',
-          milestones_passed: '里程碑通过',
-          milestones_rejected: '里程碑退回',
-          tasks_passed: '任务通过',
-          tasks_failed: '任务失败',
-          tasks_escalated: '任务升级',
-          gate_passed: '门禁回执通过',
-          gate_failed: '门禁回执失败',
-          decisions_resolved: '人工决定已解决',
-          diagnoses: '失败诊断',
-          failure_actions: '你发起的失败后重试',
-          failure_actions_auto: '引擎按项目设置执行的重试',
-          diagnosis_activity: '其他诊断记录',
-          plan_lint_warnings: '计划体检警告',
-          other: '其他事件',
-        },
-        notableTitle: '重点事件',
-        notableNone: '没有重点事件',
-        notableMore: (shown, total) => `显示 ${shown} 条，共 ${total} 条重点事件`,
-        exitCode: (code) => `退出码 ${code}`,
-        waitingTitle: '当前等待事项',
-      },
-      swimlanes: {
-        aria: '模型接力泳道',
-        unknownModel: '未知模型',
-        openEnded: '未记录结束时间',
-        duration: (sec) => `耗时：${sec}`,
-        callsSummary: (calls, models) => `共 ${models} 条模型泳道、${calls} 次调用`,
-      },
-    },
-    lab: {
-      banner: '工作流推演与配方实验室 —— 这里的任何操作都不会在项目中运行或写入项目文件',
-      launchWithLineup: '用这套阵容去工作台发车',
-    },
-    projectDefaults: {
-      title: '项目默认配置',
-      scope: '项目默认',
-      description: '这里的修改会写入当前仓库的 .baton/baton.toml，作为后续运行的默认配置。',
-      budget: '预算档位',
-      rolesTitle: '角色默认配置',
-      provider: '提供方',
-      model: '模型',
-      effort: '思考强度',
-      customModelOption: '自定义模型…',
-      customModelInput: '自定义模型名',
-      customModelTag: '自定义',
-      save: '保存此角色',
-      saving: '保存中…',
-      loadFailed: '无法加载项目默认配置。',
-    },
-    glossary: {
-      open: '术语表',
-      title: '术语表',
-      all: '全部',
-      close: '关闭',
-      search: '搜索术语……',
-      plain: '通俗解读',
-      pro: '技术定义',
-      related: '相关术语',
-      gotIt: '我认识了',
-      empty: '没有匹配的术语。',
-    },
-  },
+  en: messages('en'),
+  zh: messages('zh'),
 };

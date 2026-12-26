@@ -9,6 +9,8 @@ import { assistantApi } from '../assistant/api';
 import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { SETTINGS_COPY } from './copy';
+import { defaultOpenCodeApiClient as openCode, OpenCodeApiSettings } from './OpenCodeApiSettings';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
 import { markTermKnown, getKnownTermIds } from '../term/termStore';
@@ -63,7 +65,7 @@ function resolveRelativeImports(fromPath: string, source: string): string[] {
   return results;
 }
 
-const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
+const SETTINGS_SECTIONS = ['preferences', 'appearance', 'providers', 'assistant', 'personalization', 'workflow', 'notifications', 'remote', 'data'] as const;
 
 describe('settings hash routes (#/settings/<section>)', () => {
   test('parses and formats all settings sections', () => {
@@ -106,35 +108,21 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     }
   });
 
-  test('preferences section hosts personal controls with device scope label', () => {
-    const prefs = sectionSource('preferences');
+  test('personal controls are split over General, Appearance and Personalization', () => {
     const allProd = productionSources.map(([, source]) => source).join('\n');
-    const serializedMessages = JSON.stringify(MESSAGES);
-
-    expect(serializedMessages).toContain('This device only');
-    expect(serializedMessages).toContain('仅此设备');
-
-    // Theme, language, sound & volume, motion, typewriter, Term Lens switch, reset known words
-    expect(prefs).toMatch(/\buseTheme\b/);
-    expect(prefs).toMatch(/\b(useI18n|setLocale)\b/);
-    expect(prefs).toMatch(/\bsetSoundEnabled\b/);
-    expect(prefs).toMatch(/\bsetSoundVolume\b/);
-    expect(prefs).toMatch(/vibebaton\.motion/);
-    expect(prefs).toMatch(/vibebaton\.guided\.typewriter|TYPEWRITER_STORAGE_KEY/);
-    expect(prefs).toMatch(/vibebaton\.termLens/);
-    expect(prefs).toMatch(/vibebaton\.termLens\.known/);
-    expect(prefs).toMatch(/scope|This device only|仅此设备/);
-
-    expect(allProd).toContain('vibebaton.motion');
-    expect(allProd).toContain('vibebaton.termLens');
-    expect(allProd).toContain('vibebaton.termLens.known');
+    expect(JSON.stringify(MESSAGES)).toContain('This device only');
+    expect(sources['./General.tsx']).toMatch(/\bsetLocale\b[\s\S]*\bsetSoundEnabled\b[\s\S]*\bsetSoundVolume\b/);
+    expect(sources['./General.tsx']).toMatch(/\bdefault_workspace\b[\s\S]*\bdata_dir\b/);
+    expect(sources['./Appearance.tsx']).toMatch(/\bsetMotionPreference\b[\s\S]*\bsetTypewriterOn\b/);
+    expect(sources['./Personalization.tsx']).toMatch(/\bsetExpressionStyle\b[\s\S]*\bsetTermLensOn\b[\s\S]*\bMemoryDrawer\b/);
+    for (const key of ['vibebaton.motion', 'vibebaton.termLens', 'vibebaton.termLens.known']) expect(allProd).toContain(key);
   });
 
   test('notifications section hosts browser permission and channel test; the sound preview lives with the sound setting', () => {
     const notifs = sectionSource('notifications');
     expect(notifs).toMatch(/Notification|requestPermission/);
     expect(notifs).not.toMatch(/\bpreviewSound\b/);
-    expect(sectionSource('preferences')).toMatch(/\bpreviewSound\b/);
+    expect(sources['./General.tsx']).toMatch(/\bpreviewSound\b/);
     expect(notifs).toMatch(/\btestNotifications\b|\/api\/notifications\/test/);
   });
 
@@ -185,10 +173,11 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(project).toMatch(/\bsaveCustomPricing\b/);
   });
 
-  test('data section hosts imported cases, guided session reset, and version/connection/workspace info', () => {
+  test('data section hosts imported cases and version/connection/workspace info; the blueprint owns its own reset', () => {
     const data = sectionSource('data');
     expect(data).toMatch(/vibebaton\.importedCases\.v1|SAVED_CASES_KEY/);
-    expect(data).toMatch(/\bresetGuidedSession\b/);
+    expect(data).not.toMatch(/\bresetGuidedSession\b/);
+    expect(sources['../guided/GuidedWorkbench.tsx']).toMatch(/\bconfirmReset\b/);
     expect(data).toMatch(/\bversion\b/);
     expect(data).toMatch(/\bgetWorkspaceInfo\b|workspace/);
   });
@@ -214,19 +203,21 @@ describe('launch card, API key, single-overlay, and storage key invariants', () 
   });
 
   // 2026-12-07: the user approved a write-only credentials editor in Settings, replacing the Phase 4
-  // "no key input in Studio" rule. Only that one component may accept or save a key, and only as a password field.
-  test('only the settings credentials editor accepts API keys, write-only', () => {
-    const setupSource = sources['../guided/GuidedSetupStep.tsx'] ?? '';
-    const editor = './CredentialSettings.tsx';
-    for (const [label, source] of [['../guided/GuidedSetupStep.tsx', setupSource], ...settingsFiles]) {
-      if (label === editor) continue;
+  // "no key input in Studio" rule. 2026-12-22: the assistant's own key moved from its page to the custom provider.
+  // Only these two may accept a key, and only as a password field that never shows a stored value.
+  test('only the credential rows and the custom provider accept API keys, write-only', () => {
+    const editors = ['./CredentialSettings.tsx', './CustomProvider.tsx'];
+    for (const [label, source] of [['../guided/GuidedSetupStep.tsx', sources['../guided/GuidedSetupStep.tsx'] ?? ''], ...settingsFiles]) {
+      if (editors.includes(label)) continue;
       expect(source, label).not.toContain('type="password"');
       expect(source, label).not.toMatch(/\bsaveCredentials?\s*\(/);
     }
-    const editorSource = sources[editor] ?? '';
-    expect(editorSource).toContain('type="password"');
-    expect(editorSource).toContain('autoComplete="off"');
-    expect(editorSource, 'the editor shows masked status only').not.toMatch(/value=\{status/);
+    for (const editor of editors) {
+      const source = sources[editor] ?? '';
+      expect(source, editor).toContain('type="password"');
+      expect(source, editor).toContain('autoComplete="off"');
+      expect(source, `${editor} shows masked status only`).not.toMatch(/value=\{(?:status|config)/);
+    }
   });
 
   test('lib/overlay.ts exists and is wired into Modal, GlossaryDrawer, DecisionInbox, and SettingsCentre', () => {
@@ -299,7 +290,7 @@ describe('mounted Settings Centre', () => {
   }
   afterEach(async () => { await act(async () => root?.unmount()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  test.each(['en', 'zh'] as const)('renders all eight device preference groups and all section destinations in %s', async (locale) => {
+  test.each(['en', 'zh'] as const)('renders all device preference groups and section destinations in %s', async (locale) => {
     setup(locale);
     const msg = MESSAGES[locale];
     storage.setItem('vibebaton.theme', 'light');
@@ -317,41 +308,31 @@ describe('mounted Settings Centre', () => {
       await click(find((el) => el.attributes['data-settings-nav'] === section));
       expect(props.onNavigate).toHaveBeenLastCalledWith(section);
     }
-    // Every preference is per device, so the page says so once instead of on each group.
-    const groups = collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'));
-    expect(groups.map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent)).toEqual([
-      msg.settings.layout.appearance, msg.settings.expression.title, msg.settings.layout.sound, msg.settings.layout.reading,
-    ]);
-    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
-    for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
-      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
-    const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
-    expect(styleFields.map((el) => el.attributes['data-pref-expression'])).toEqual(['tone', 'clarity', 'structure']);
-    expect(styleFields.map((el) => propsOf(el).value)).toEqual(['direct', 'plain', 'bullets']);
-    const styleReset = () => collectElements(dialog, (el) => 'data-reset-expression-style' in el.attributes);
-    expect(styleReset()).toHaveLength(0);
-    await act(async () => {
-      (propsOf(styleFields[0]).onChange as Function)({ currentTarget: { value: 'friendly' } });
-    });
-    expect(JSON.parse(storage.getItem('vibebaton.expressionStyle.v1')!)).toEqual({
-      tone: 'friendly', clarity: 'plain', structure: 'bullets',
-    });
-    expect(styleReset()).toHaveLength(1);
-    await click(styleReset()[0]);
-    expect(propsOf(styleFields[0]).value).toBe('direct');
-    expect(styleReset()).toHaveLength(0);
-    const typewriter = find((el) => propsOf(el)['aria-label'] === msg.guided.brainstorm.typewriter);
+    const titles = () => collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'))
+      .map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent);
+    const own = SETTINGS_COPY[locale];
+    expect(titles()).toEqual([own.storage.title, own.languageAndSound]);
+    for (const text of [msg.settings.intros.preferences, msg.settings.language, msg.header.soundTitle]) expect(container.textContent).toContain(text);
+
+    await renderSection('appearance');
+    expect(titles()).toEqual([own.theme.title, own.motion.title]);
+    for (const text of [msg.settings.theme, own.fonts.ui, own.fonts.code, own.motion.motion]) expect(container.textContent).toContain(text);
+    const typewriter = find((el) => propsOf(el)['aria-label'] === own.motion.typing);
     expect(typewriter.attributes['aria-checked']).toBe('false');
     await click(typewriter);
     expect(storage.getItem('vibebaton.guided.typewriter')).toBe('on');
+    await renderSection('personalization');
+    expect(titles()).toEqual([own.instructions.title, own.signoff.title, own.lens.title, own.memory.title]);
     const lens = find((el) => propsOf(el)['aria-label'] === msg.settings.lens);
     expect(lens.attributes['aria-checked']).toBe('true');
     expect(storage.getItem('vibebaton.termLens')).toBeNull();
-    await click(lens);
-    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    // Known words are managed while the lens is on; turning the lens off hides that row.
     expect(container.textContent).toContain(msg.settings.layout.knownWords + (locale === 'zh' ? '（1）' : ' (1)'));
     await click(button(msg.settings.resetWords));
     expect(getKnownTermIds()).toEqual([]);
+    await click(lens);
+    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    expect(container.textContent).not.toContain(msg.settings.layout.knownWords);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
     await act(async () => {
@@ -362,6 +343,71 @@ describe('mounted Settings Centre', () => {
     expect(props.onClose).toHaveBeenCalledTimes(2);
     expect(collectElements(dialog, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
+
+  test.each(['en', 'zh'] as const)('navigation is one list of nine sections, each with an icon and no headings, in %s', async (locale) => {
+    setup(locale);
+    props.mode = 'demo';
+    const copy = MESSAGES[locale].settings;
+    for (const section of SETTINGS_SECTIONS) {
+      await renderSection(section);
+      const nav = find((el) => el.tagName === 'NAV');
+      const items = collectElements(nav, (el) => el.hasAttribute('data-settings-nav'));
+      expect(items.map((el) => el.getAttribute('data-settings-nav'))).toEqual(SETTINGS_SECTIONS);
+      expect(items.map((el) => el.textContent)).toEqual(SETTINGS_SECTIONS.map((item) => copy[item]));
+      for (const item of items) expect(collectElements(item, (el) => el.tagName.toUpperCase() === 'SVG')).toHaveLength(1);
+      // Only the item names are written in the navigation.
+      expect(nav.textContent).toBe(items.map((el) => el.textContent).join(''));
+      expect(items.filter((el) => el.getAttribute('aria-current') === 'page').map((el) => el.getAttribute('data-settings-nav'))).toEqual([section]);
+    }
+  });
+
+  test('a running build adds a passive notice to the local project section and blocks nothing', async () => {
+    setup('zh');
+    const text = '修改将在下次开始施工时生效';
+    const notices = () => collectElements(container, (el) => el.getAttribute('role') === 'status' && el.textContent === text);
+    const controls = () => collectElements(find((el) => el.getAttribute('class') === 'settings-content'),
+      (el) => ['BUTTON', 'INPUT', 'SELECT', 'FIELDSET'].includes(el.tagName)).map((el) => !!propsOf(el).disabled);
+    await renderSection('workflow');
+    expect(notices()).toHaveLength(0);
+    const idle = controls();
+    expect(idle).toContain(false);
+    props.running = true;
+    await renderSection('workflow');
+    expect(notices()).toHaveLength(1);
+    expect(controls()).toEqual(idle);
+    expect(collectElements(container, (el) => el.tagName === 'DIALOG')).toHaveLength(1);
+    await renderSection('data');
+    expect(notices()).toHaveLength(0);
+    props.mode = 'demo';
+    await renderSection('workflow');
+    expect(notices()).toHaveLength(0);
+  });
+
+  function mockAssistant() {
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
+      mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      probes: {}, api_key_masked: '',
+      advanced: { context_window_tokens: 128_000, compact_ratio: 0.8, tool_call_cap: 50, max_message_chars: 100_000, session_idle_hours: 24 },
+    });
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({
+      source: 'custom', providers: [], readiness: [], models: [], allow_manual: true, clis: [
+        { name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] },
+      ],
+    });
+    vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+  }
+
+  test.each(SETTINGS_SECTIONS)(
+    'a clean %s section has no primary action', async (section) => {
+      setup();
+      mockAssistant();
+      props.running = true;
+      await renderSection(section);
+      // Nothing is waiting to be saved, so there is no Save anywhere.
+      expect(collectElements(container, (el) => el.hasAttribute('data-assistant-save') || el.hasAttribute('data-settings-savebar'))).toHaveLength(0);
+      expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
+    });
 
   test('permission and channel tests display only the allowed names, statuses and reason codes, including all-skipped channels', async () => {
     setup();
@@ -400,11 +446,17 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: { codex_sub: {}, openai_http: {} } } as never);
     const scan = vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: ['OPENAI_API_KEY'] }, lineup: null } as never);
     const doctor = vi.spyOn(client, 'doctorRole').mockResolvedValue({ ok: true } as never);
+    const catalog = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
     vi.spyOn(client, 'listCredentials').mockResolvedValue([
       { provider_key: 'OPENAI_API_KEY', configured: true, source: 'env', masked: '' },
       { provider_key: 'ANTHROPIC_API_KEY', configured: false, source: 'none', masked: '' },
     ]);
+    vi.spyOn(client, 'getAnthropicWorkspace').mockResolvedValue({ workspace_id: 'wrkspc_01Saved000000' });
     await renderSection('providers');
+    expect(catalog).toHaveBeenCalled();
+    expect(collectElements(container, (el) => el.attributes['data-channel-models'] === 'openai_http')[0]?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.modelsCount(4));
+    expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
     expect(container.textContent).toContain(`OPENAI_API_KEY · ${MESSAGES.en.credentials.fromEnv}`);
     expect(container.textContent).toContain(`ANTHROPIC_API_KEY · ${MESSAGES.en.credentials.notSet}`);
     // No key field is open until the user chooses Set; a key set by the environment cannot be edited here.
@@ -418,45 +470,124 @@ describe('mounted Settings Centre', () => {
     await click(find((el) => el.attributes['data-credential-check'] === 'OPENAI_API_KEY'));
     expect(verify).toHaveBeenCalledWith('OPENAI_API_KEY');
     expect(container.textContent).toContain(`${MESSAGES.en.credentials.verify.invalid} (HTTP 401)`);
+    // The workspace field belongs to an Anthropic key, so it stays hidden while that key is not set.
+    expect(collectElements(container, (el) => el.attributes['data-anthropic-workspace'] !== undefined)).toHaveLength(0);
     await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
-    expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
+    expect(container.textContent).toContain(MESSAGES.en.settings.providerCards.statusUsable);
     await click(button(MESSAGES.en.guided.setup.rescan));
     expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  test('OpenCode credentials stay write-only and refresh models after saving', async () => {
+    setup();
+    const key = 'OPENCODE_API_KEY';
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([
+      { provider_key: key, configured: false, source: 'none', masked: '' },
+    ]);
+    const save = vi.spyOn(client, 'saveCredentials').mockResolvedValue([
+      { provider_key: key, configured: true, source: 'local_file', masked: '****1234' },
+    ]);
+    const status = { configured: false, api_key_masked: '', use_go: true, me: null,
+      me_error: '', models_count: 0, models_cached_at: null };
+    vi.spyOn(openCode, 'getStatus').mockResolvedValueOnce(status).mockResolvedValue({
+      ...status, configured: true, api_key_masked: '****1234',
+    });
+    vi.spyOn(openCode, 'getModels').mockResolvedValue({
+      use_go: true, provider_bucket: 'go', source: 'cache', cached_at: 0, models: [],
+    });
+    vi.spyOn(openCode, 'getUsage').mockRejectedValue(new Error('Usage unavailable'));
+    const update = vi.spyOn(openCode, 'updateSettings').mockResolvedValue(status);
+    await act(async () => root.render(createElement(I18nProvider, {
+      children: createElement(OpenCodeApiSettings, { credentials: { client } }),
+    })));
+    const edit = () => click(find((el) => el.attributes['data-credential-edit'] === key));
+    const input = () => find((el) => el.attributes['data-credential-input'] === key);
+    await edit();
+    const field = input();
+    const form = find((el) => el.tagName === 'FORM');
+    const submit = find((el) => el.tagName === 'BUTTON' && propsOf(el).type === 'submit');
+    expect(propsOf(field)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
+    expect(propsOf(submit).disabled).toBe(true);
+    await act(async () => {
+      (propsOf(field).onChange as (event: unknown) => void)({ currentTarget: { value: ' fixture-1234 ' } });
+    });
+    await act(async () => (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }));
+    expect({ credentials: save.mock.calls, settings: update.mock.calls }).toEqual({
+      credentials: [[{ [key]: 'fixture-1234' }]], settings: [],
+    });
+    await edit();
+    expect(propsOf(input()).value).toBe('');
+    expect(container.textContent).toContain('****1234');
+    expect(container.textContent).not.toContain('fixture-1234');
+    expect(openCode.getModels).toHaveBeenLastCalledWith({ useGo: true, refresh: true });
+  });
+
+  test('the Anthropic workspace ID is a plain, editable field right under a set Anthropic key', async () => {
+    setup();
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo' } as never);
+    vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ drivers: [] } as never);
+    vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: {} } as never);
+    vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: [] }, lineup: null } as never);
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([
+      { provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: 'sk-a••••AAAA' },
+      { provider_key: 'OPENAI_API_KEY', configured: false, source: 'none', masked: '' },
+    ]);
+    vi.spyOn(client, 'getAnthropicWorkspace').mockResolvedValue({ workspace_id: 'wrkspc_01Saved000000' });
+    await renderSection('providers');
+    const form = find((el) => el.attributes['data-anthropic-workspace'] !== undefined);
+    const field = collectElements(form, (el) => el.tagName === 'INPUT')[0];
+    expect(field.attributes.type).toBeUndefined();
+    expect(propsOf(field).value).toBe('wrkspc_01Saved000000');
+    const update = vi.spyOn(client, 'updateAnthropicWorkspace').mockResolvedValueOnce({ workspace_id: 'wrkspc_01Newer000000' });
+    await act(async () => { (propsOf(field).onChange as (e: unknown) => void)({ currentTarget: { value: ' wrkspc_01Newer000000 ' } }); });
+    await act(async () => { (propsOf(form).onSubmit as (e: unknown) => void)({ preventDefault() {} }); });
+    expect(update).toHaveBeenCalledWith('wrkspc_01Newer000000');
   });
 
   test('project budget, role defaults, profiles and custom prices show their storage scope', async () => {
     setup();
     vi.spyOn(client, 'getModelCatalog').mockRejectedValue(new Error());
     props.lineup = { roles: { critical_executor: 'codex_sub' }, model_overrides: { critical_executor: 'codex_sub:gpt-6@high' } };
+    vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({
+      profiles: [], last_used: { ...props.lineup, profile_id: null, profile_name: null, panel_auto_team: true, updated_at: 1 },
+    });
     const save = vi.spyOn(client, 'saveLineupProfile');
     const remove = vi.spyOn(client, 'deleteLineupProfile');
     const saveLastUsed = vi.spyOn(client, 'saveLastUsedLineup').mockResolvedValue({
       profiles: [], last_used: { ...props.lineup, profile_id: null, profile_name: null, panel_auto_team: false, updated_at: 1 },
     });
-    await renderSection('project');
-    for (const key of ['eco', 'balanced', 'performance']) find((el) => el.attributes['data-budget-option'] === key);
-    expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
-    expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.settings.layout.runPolicy)).textContent)
-      .toContain(MESSAGES.en.settings.projectDefault);
-    // Saved lineups and model pricing live on this device, so they sit under the device data section.
-    await renderSection('data');
-    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.pricing]) {
-      expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
+    await renderSection('workflow');
+    for (const key of ['eco', 'balanced', 'max_quality'] as const) {
+      find((el) => el.attributes.role === 'radio'
+        && el.textContent.includes(MESSAGES.en.budgetProfile.options[key].label));
     }
+    // In the order a run meets them.
+    expect(collectElements(container, (el) => el.tagName === 'H3').map((el) => el.textContent.replace(/(Project default|This device only)$/, ''))).toEqual([
+      MESSAGES.en.settings.layout.rolesAndModels, SETTINGS_COPY.en.workflow.automatic, MESSAGES.en.guided.setup.savedProfilesTitle,
+      SETTINGS_COPY.en.workflow.approvals, SETTINGS_COPY.en.workflow.limits, MESSAGES.en.settings.layout.diagnosis,
+      MESSAGES.en.projectDefaults.worktreePresets.title,
+    ]);
+    expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.guided.setup.savedProfilesTitle)).textContent).toContain('This device only');
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.pricing);
     const autoTeamSwitch = find((el) => el.attributes.role === 'switch'
-      && propsOf(el)['aria-label'] === MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
+      && propsOf(el)['aria-label'] === MESSAGES.en.settings.layout.autoTeam);
     expect(autoTeamSwitch.attributes['aria-checked']).toBe('true');
     await click(autoTeamSwitch);
-    expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false }));
+    expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false, updated_at: 1 }));
     expect(autoTeamSwitch.attributes['aria-checked']).toBe('false');
     const name = find((el) => el.attributes.placeholder === MESSAGES.en.guided.setup.saveProfilePlaceholder);
     await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'My team' } }); });
     const form = find((el) => el.tagName === 'FORM' && el.textContent.includes(MESSAGES.en.settings.saveCurrent));
     await act(async () => { (propsOf(form).onSubmit as Function)({ preventDefault() {} }); });
-    expect(save).toHaveBeenCalledWith({ name: 'My team', ...props.lineup });
-    await click(find((el) => el.tagName === 'BUTTON' && el.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('My team')));
-    expect(remove).toHaveBeenCalledWith('demo-profile');
+    expect(save).toHaveBeenCalledWith({ name: 'My team', ...props.lineup, create_only: true });
+    const first = (await save.mock.results[0].value).profile;
+    await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'MY TEAM' } }); });
+    await act(async () => { (propsOf(form).onSubmit as Function)({ preventDefault() {} }); });
+    expect(save).toHaveBeenLastCalledWith({ name: 'MY TEAM', ...props.lineup, id: first.id, updated_at: first.updated_at });
+    const latest = (await save.mock.results[1].value).profile;
+    await click(find((el) => el.tagName === 'BUTTON' && el.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('MY TEAM')));
+    expect(remove).toHaveBeenCalledWith('demo-profile', latest.updated_at);
     expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
 
@@ -487,6 +618,9 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
     vi.spyOn(api, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
     const team = { ready: true, source: 'cli' as const, roles: { brainstorm_and_final_gate: 'codex_sub' }, notes_en: '', notes_zh: '' };
+    vi.spyOn(api, 'getLineupProfiles').mockResolvedValue({
+      profiles: [], last_used: { roles: team.roles, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1 },
+    });
     const readiness = { drivers: [], http_api_keys_present: [], scanned_at: 1 };
     const scan = vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({ scan: readiness, lineup: { ...team, ready: false } });
     const recommendation = { mode: 'overnight', size: 'medium', preset: null,
@@ -505,6 +639,7 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(structuredClone(session) as never);
     await act(async () => root.render(createElement(App)));
     expect(location.hash).toBe('#/settings/preferences');
+    await click(find((el) => el.attributes['data-settings-nav'] === 'appearance'));
     await click(button(MESSAGES.en.settings.reduced));
     expect(storage.getItem('vibebaton.motion')).toBe('reduced');
     expect(document.documentElement.dataset.motion).toBe('reduced');
@@ -519,7 +654,7 @@ describe('mounted Settings Centre', () => {
     const draft = 'Keep these unsent changes while I check my tools.';
     await act(async () => { (propsOf(composer).onChange as Function)({ currentTarget: { value: draft }, target: { value: draft } }); });
     await click(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.providers));
-    expect(location.hash).toBe('#/settings/providers');
+    expect(location.hash).toBe('#/settings/providers?group=tools');
     const scansBeforeClose = scan.mock.calls.length;
     scan.mockResolvedValue({ scan: readiness, lineup: team });
     await click(find((el) => 'data-settings-close' in el.attributes));
@@ -530,39 +665,22 @@ describe('mounted Settings Centre', () => {
     expect(collectElements(container, (el) => el.attributes.class?.includes('failure--launch-blocked'))).toHaveLength(0);
   });
 
-  test('data lists device cases, confirms session reset, and shows workspace and version', async () => {
+  test('data lists device cases and shows workspace and version', async () => {
     setup();
     storage.setItem(SAVED_CASES_KEY, JSON.stringify([goldenCase]));
     const workspace = { path: '/sample', generation: 5 };
-    const getWorkspaceInfo = vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ ...workspace, is_git_repo: true } as never);
-    const reset = vi.spyOn(client, 'resetGuidedSession').mockResolvedValue({} as never);
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ ...workspace, is_git_repo: true } as never);
     client.health = { version: '4.2.1' };
     await renderSection('data');
     for (const text of [goldenCase.title, 'This device only', '/sample', '4.2.1', MESSAGES.en.header.localConnected]) expect(container.textContent).toContain(text);
     await click(button(MESSAGES.en.settings.remove));
     expect(JSON.parse(storage.getItem(SAVED_CASES_KEY)!)).toEqual([]);
-    await click(button(MESSAGES.en.guided.m3.session.reset));
-    expect(reset).not.toHaveBeenCalled();
-    await click(button(MESSAGES.en.guided.m3.session.confirmReset));
-    expect(reset).toHaveBeenCalledExactlyOnceWith(workspace);
-    expect(getWorkspaceInfo).toHaveBeenCalledOnce();
   });
 
-  test('Assistant mounts local persona and memory settings with one primary action', async () => {
+  test('Assistant mounts the local persona and Save turns primary after an edit', async () => {
     setup('zh');
     props.running = true;
-    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
-      mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
-      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
-      probes: {}, api_key_masked: '',
-      advanced: { context_window_tokens: 128_000, compact_ratio: 0.8, tool_call_cap: 50, max_message_chars: 100_000, session_idle_hours: 24 },
-    });
-    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({
-      source: 'custom', providers: [], readiness: [], models: [], allow_manual: true, clis: [
-        { name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] },
-      ],
-    });
-    vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+    mockAssistant();
     const profile = { name: '米拉', avatar: 'book', personality: 'concise_engineer' } as const;
     const response = { profile, path_available: true, scope: 'local' } as const;
     const fetchProfile = vi.spyOn(assistantApi, 'fetchProfile').mockResolvedValue(response);
@@ -577,15 +695,20 @@ describe('mounted Settings Centre', () => {
     expect(section.textContent).toContain(ASSISTANT_STRINGS.zh.settings.sharedQuota);
     const persona = find((el) => el.hasAttribute('data-persona-settings'));
     expect(section.contains(persona)).toBe(true);
-    expect(persona.textContent).toContain(ASSISTANT_STRINGS.zh.persona.title);
-    expect(persona.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
+    expect(section.textContent).toContain(SETTINGS_COPY.zh.persona.title);
     expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
-    expect(propsOf(find((el) => el.getAttribute('data-assistant-advanced-field') === 'memory_inject_chars')).value)
-      .toBe('3000');
-    await click(find((el) => el.hasAttribute('data-persona-save')));
-    expect(putProfile).toHaveBeenCalledExactlyOnceWith(profile);
-    expect(updatePanel).toHaveBeenCalledExactlyOnceWith(profile);
-    expect(collectElements(section, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(1);
+    const primaries = () => collectElements(container, (el) => el.attributes['data-primary'] === 'true');
+    expect(primaries()).toHaveLength(0);
+    const renamed = { ...profile, name: '小薇' };
+    putProfile.mockResolvedValue({ ...response, profile: renamed });
+    await act(async () => { (propsOf(find((el) => el.hasAttribute('data-persona-name'))).onChange as (event: object) => void)({ currentTarget: { value: '小薇' } }); });
+    await click(primaries()[0]);
+    expect(putProfile).toHaveBeenCalledExactlyOnceWith({ ...renamed, traits: {} });
+    expect(updatePanel).toHaveBeenCalledExactlyOnceWith(renamed);
+    expect(primaries()).toHaveLength(0);
+    const cap = find((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap');
+    await act(async () => { (propsOf(cap).onChange as (event: object) => void)({ target: { value: '7' }, currentTarget: { value: '7' } }); });
+    expect(primaries()).toHaveLength(1);
   });
 
   test('keeps local persona settings reachable when assistant configuration fails to load', async () => {
@@ -597,7 +720,7 @@ describe('mounted Settings Centre', () => {
       path_available: true, scope: 'local',
     });
     await renderSection('assistant');
-    expect(find((el) => el.hasAttribute('data-assistant-error')).textContent).toContain('Configuration unavailable');
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.loadFailed);
     expect(propsOf(find((el) => el.hasAttribute('data-persona-name'))).value).toBe('Mira');
   });
 });

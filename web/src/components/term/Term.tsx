@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { GLOSSARY_BY_ID } from '../../data/glossary';
+import { GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
 import { isInsideForbiddenZone } from './matcher';
 import { useTermRegistry } from './TermHost';
 import { useUnknownTerm } from './termStore';
@@ -22,6 +22,6 @@ function Anchor({ id, children, explicit = true }: Props) {
 
 export function Term({ id, children, explicit }: Props) {
   const enabled = useUnknownTerm(id);
-  if (!enabled || GLOSSARY_BY_ID[id]?.id !== id) return <>{children}</>;
+  if (!enabled || GLOSSARY_INDEX_BY_ID[id]?.id !== id) return <>{children}</>;
   return <Anchor id={id} explicit={explicit}>{children}</Anchor>;
 }

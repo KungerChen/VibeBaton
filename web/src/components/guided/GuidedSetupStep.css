@@ -35,6 +35,10 @@
   justify-content: space-between;
 }
 
+.guided-setup__row--spread > .guided-setup__title {
+  margin-inline-end: auto;
+}
+
 .guided-setup__row--wrap {
   flex-wrap: wrap;
 }
@@ -53,29 +57,11 @@
   color: var(--muted-foreground);
 }
 
-.guided-setup__filters,
 .guided-setup__team-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-}
-
-.guided-setup__chip {
-  padding: 4px 12px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: var(--fs-meta);
-  cursor: pointer;
-}
-
-.guided-setup__chip[aria-pressed='true'] {
-  background: var(--selected-bg);
-  color: var(--selected-fg);
-  font-weight: var(--fw-strong);
 }
 
 .guided-setup__version {
@@ -97,6 +83,75 @@
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
   overflow-wrap: anywhere;
+}
+
+.guided-setup__first-use {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.guided-setup__role-grid-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.guided-setup__role-grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--fs-body);
+}
+
+.guided-setup__role-grid th,
+.guided-setup__role-grid td {
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.guided-setup__role-grid thead th {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.guided-setup__role-grid thead th:first-child {
+  width: 22%;
+}
+
+.guided-setup__role-grid thead th:nth-child(2) {
+  width: 22%;
+}
+
+.guided-setup__role-grid thead th:nth-child(3) {
+  width: 34%;
+}
+
+.guided-setup__role-grid thead th:nth-child(4) {
+  width: 22%;
+}
+
+.guided-setup__role-grid tbody th {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.guided-setup__role-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+@container (max-width: 24rem) {
+  .guided-setup__role-grid th,
+  .guided-setup__role-grid td {
+    padding: 0.25rem;
+  }
 }
 
 .guided-setup__role-label {
@@ -165,6 +220,15 @@
   color: var(--status-waiting);
 }
 
+.guided-setup__presets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.25rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--border);
+}
+
 .guided-setup__next {
   color: var(--muted-foreground);
 }
@@ -227,7 +291,8 @@
 
 .guided-setup__driver .guided-setup__pill[data-status='installed_unauthenticated'],
 .guided-setup__driver .guided-setup__pill[data-status='missing'],
-.guided-setup__driver .guided-setup__pill[data-status='prereq_missing'] {
+.guided-setup__driver .guided-setup__pill[data-status='prereq_missing'],
+.guided-setup__driver .guided-setup__pill[data-status='keys_missing'] {
   color: var(--status-waiting);
 }
 
@@ -297,34 +362,4 @@
   background: var(--secondary);
   color: var(--foreground);
   font-size: var(--fs-body);
-}
-
-.guided-setup__api-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.guided-setup__api-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  padding: 0.75rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--muted);
-}
-
-.guided-setup__api-row--highlight {
-  border-color: var(--selected-border);
-  box-shadow: 0 0 0 2px var(--ring);
-}
-
-.guided-setup__api-row code {
-  font-family: inherit;
-  font-size: var(--fs-meta);
-  color: var(--muted-foreground);
 }

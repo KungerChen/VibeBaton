@@ -147,18 +147,34 @@
   color: var(--muted-foreground);
 }
 
-/* The native arrow hugs the right border and cannot be moved, so draw a chevron with the theme's muted color
-   (two 1.5px strokes) and keep the same inset as the text on the left. */
-.ui-select {
+/* One arrow for everything that drops down or folds: right while folded, down when open. It is an image, since a
+   select cannot hold an element. */
+.chevron,
+summary:not(.context-divider__summary)::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--arrow) center no-repeat;
+  vertical-align: -0.0625rem;
+  transform: rotate(-90deg);
+  transition: transform 150ms;
+}
+
+.chevron[data-open='true'],
+details[open] > summary:not(.context-divider__summary)::before { transform: none; }
+
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { margin-inline-end: 0.5rem; }
+
+/* The extra :root outranks the padding and background of each page's own select class. */
+:root select {
   appearance: none;
   padding-inline-end: 2rem;
-  background-image:
-    linear-gradient(45deg, transparent calc(50% - 0.75px), var(--muted-foreground) calc(50% - 0.75px),
-      var(--muted-foreground) calc(50% + 0.75px), transparent calc(50% + 0.75px)),
-    linear-gradient(-45deg, transparent calc(50% - 0.75px), var(--muted-foreground) calc(50% - 0.75px),
-      var(--muted-foreground) calc(50% + 0.75px), transparent calc(50% + 0.75px));
-  background-position: right 0.95rem center, right calc(0.95rem - 5px) center;
-  background-size: 6px 6px;
+  background-image: var(--arrow);
+  background-position: right 0.75rem center;
   background-repeat: no-repeat;
 }
 
@@ -267,12 +283,6 @@
   animation: modal-in 160ms ease-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .modal[open] .modal__panel {
-    animation: none;
-  }
-}
-
 .modal__panel--wide {
   width: min(100%, 60rem);
 }
@@ -289,11 +299,130 @@
   flex-shrink: 0;
 }
 
+.sheet {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--foreground);
+}
+
+.sheet::backdrop { background: var(--backdrop); }
+.sheet[open] { display: flex; justify-content: flex-end; }
+
+.sheet__panel {
+  display: flex;
+  flex-direction: column;
+  width: var(--sheet-width, 380px);
+  height: var(--sheet-height, 100%);
+  margin-top: auto;
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+}
+
+@keyframes sheet-in { from { transform: var(--sheet-enter, translateX(100%)); } }
+.sheet[open] .sheet__panel { animation: sheet-in 160ms var(--ease); }
+
+@container (max-width: 600px) {
+  .sheet__panel { --sheet-width: 100%; --sheet-height: 85%; --sheet-enter: translateY(100%); }
+}
+@media (max-width: 600px) {
+  .sheet__panel { --sheet-width: 100%; --sheet-height: 85%; --sheet-enter: translateY(100%); }
+}
+
+.sheet__header, .action-dock, .action-dock__secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sheet__header { padding: 8px 16px; border-bottom: 1px solid var(--divider); }
+.sheet__title { flex: 1; margin: 0; font-size: var(--fs-title); overflow-wrap: anywhere; }
+.sheet__close { flex: none; }
+.sheet__body { flex: 1; padding: 16px; overflow: auto; overscroll-behavior: contain; }
+
+.inspector-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--inspector-panel-width, 380px);
+  max-width: 100%;
+  min-height: 0;
+  border-inline-start: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+.sheet > .inspector-panel { box-shadow: var(--shadow-lg); }
+.inspector-panel__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--divider);
+}
+.inspector-panel__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-panel > .sheet__body { min-height: 0; }
+/* 显式声明 display，避免 index.css 按视口宽度隐藏手柄。 */
+.inspector-panel > .split-handle { position: absolute; inset-block: 0; inset-inline-start: 0; display: block; }
+
+/* 祖先需声明 container: workbench / inline-size。停靠面板在网格中独占一行，不覆盖画布。 */
+@container workbench (max-width: 899.98px) {
+  .inspector-panel {
+    grid-column: 1 / -1;
+    align-self: end;
+    width: 100%;
+    max-height: 40dvh;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
+  }
+  .sheet > .inspector-panel { max-height: 85dvh; }
+  .inspector-panel > .split-handle { display: none; }
+}
+
+.action-dock {
+  box-sizing: border-box;
+  height: 52px;
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--divider);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+.action-dock__summary { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-dock__secondary { gap: 4px; overflow: auto; padding: 4px; scrollbar-width: none; }
+.action-dock__secondary:empty { display: none; }
+.action-dock__secondary > *, .action-dock__primary { flex: none; }
+.action-dock__primary[aria-disabled="true"] { background: var(--secondary); color: var(--secondary-foreground); }
+.ui-popover.action-dock__reason { width: min(320px, calc(100vw - 16px)); padding: 8px; }
+
 .toast-host {
   position: fixed;
   inset-inline-end: 1rem;
   inset-block-end: 1rem;
-  z-index: 30;
+  /* 高过助手面板：一直留着的错误不能被它挡住。 */
+  z-index: 42;
   display: grid;
   gap: 0.5rem;
   width: min(23rem, calc(100% - 2rem));
@@ -313,9 +442,35 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   overflow-wrap: anywhere;
+  pointer-events: auto;
 }
 
-.toast-host__item--ok .toast-host__icon {
+.toast-host__item--err {
+  border-color: var(--status-failed-border);
+}
+
+/* 错误会一直留着，太长时在框内滚动。 */
+.toast-host__message {
+  flex: 1;
+  min-width: 0;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
+.toast-host :is(small, [data-description]) {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: inherit;
+  font-weight: var(--fw-regular);
+}
+
+.toast-host__close {
+  flex-shrink: 0;
+  margin: -0.25rem -0.5rem -0.25rem 0;
+}
+
+.toast-host__icon {
+  flex-shrink: 0;
   color: var(--muted-foreground);
 }
 
@@ -323,6 +478,110 @@
   color: var(--status-failed);
 }
 
-.toast-host__icon {
-  flex-shrink: 0;
+.ui-popover,
+.ui-tooltip {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: var(--room, calc(100vh - 16px));
+  /* 向上展开时高度不随内容变短，多出来的空间留在下方，不摊给各行。 */
+  align-content: start;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5rem;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+.ui-tooltip-trigger,
+.ui-segmented {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ui-tooltip {
+  z-index: 51;
+  pointer-events: none;
+  padding: 0.25rem 0.5rem;
+  font-size: var(--fs-meta);
+  color: var(--card);
+  background: var(--foreground);
+}
+
+.ui-menu {
+  display: grid;
+  padding: 0.25rem;
+}
+
+/* 悬停触发器时的提示不能盖住已打开的菜单。 */
+.overflow-menu { z-index: 52; }
+
+.ui-segmented {
+  padding: 0.125rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.55rem;
+  background: var(--card);
+}
+
+.ui-segmented > button,
+.ui-menu :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+  min-height: 24px;
+  padding-inline: 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.ui-segmented > button {
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+:is(.ui-menu, .ui-segmented) button:enabled:hover {
+  background: var(--panel-hover);
+}
+
+:is(.ui-menu, .ui-segmented) button[aria-checked="true"] {
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+}
+
+:is(.ui-menu, .ui-segmented) button:focus-visible {
+  outline: 2px solid var(--ring);
+}
+
+:is(.ui-menu, .ui-segmented) button:disabled {
+  color: var(--muted-foreground);
+}
+
+.page-error {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1rem;
+  min-height: min(24rem, 100vh);
+  padding: 2rem 1rem;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  text-align: center;
+}
+
+.page-error[hidden] {
+  display: none;
+}
+
+.page-error p {
+  margin: 0;
+}
+
+.page-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
 }

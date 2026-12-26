@@ -1,6 +1,7 @@
 import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
+import { flushSync } from 'react-dom';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
@@ -14,12 +15,16 @@ import {
   type CriterionBindingInput,
   type GuidedSession,
   type L0ModelsResult,
+  type LaunchNotReadyEntry,
   type ModelCatalogResponse,
   type PanelSpecialist,
   type ProjectSize,
   type ProposeBindingsResponse,
+  RepairPlanChangedError,
   type RecommendedLineup,
+  type RepairSnapshot,
   type RfcCheckHint,
+  type RoleFallbackWarning,
   type SavedLineupProfile,
   type WorkflowLineup,
   type WorkflowMode,
@@ -31,6 +36,7 @@ import { formatRunLimitsSummary } from '../../i18n/runLimits';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
+import type { LaunchBase, SceneModeResponse, SceneTable } from '../../api/client';
 import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
@@ -38,11 +44,17 @@ import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
 import { mergeDraftIntoComposer } from '../inspector/wizard/rfcDraftTools';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
-import { MarkdownView } from '../ui/MarkdownView';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
+import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
+import { Button } from '../ui/button';
+import { Modal } from '../ui/Modal';
+import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
+import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
+import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchStart, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
-import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
+import { createLaunchRequestId, isSessionConflictError, openRfcEditor, PendingLaunchConflict, useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 import {
   browserStorage,
   isTypewriterOn,
@@ -58,7 +70,11 @@ export { browserStorage, loadTypewriterPref, saveTypewriterPref, TYPEWRITER_CHAN
 /** The two backend calls this step needs; inject a fake in tests or the App's shared client. */
 export interface GuidedBrainstormApi {
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult>;
-  startRun(payload: LaunchPayload): Promise<{ run_id: string }>;
+  startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[]; session_revision?: number }>;
+  /** Read-only repair path for the confirmation; without it a launch keeps the conservative baseline. */
+  previewRepair?: RepairPreviewFetch;
+  /** Read-only: the commit a launch would start from; without it the confirmation does not mention it. */
+  getLaunchBase?(): Promise<LaunchBase>;
 }
 
 export interface BrainstormScenario {
@@ -76,6 +92,8 @@ export const BRAINSTORM_SCENARIOS: readonly BrainstormScenario[] = scenarioList;
 export const FEATURED_SCENARIO_IDS: readonly string[] = ['new_feature', 'bug_fix', 'ui_redesign', 'not_sure'];
 
 export const CHECKLIST_IDS: readonly ChecklistId[] = ['what', 'who', 'scope', 'limits', 'done'];
+const EDIT_PREFIXES = Object.values(MESSAGES).flatMap(({ guided: { brainstorm } }) =>
+  CHECKLIST_IDS.map((id) => brainstorm.editPrefill(brainstorm.items[id])));
 
 /** The Guided page's L0 role; its lineup choice also drives the brainstorm. */
 const L0_ROLE = 'brainstorm_and_final_gate';
@@ -90,14 +108,14 @@ export function appendTurn(
 }
 
 /** One chat turn in the brainstorm transcript; assistant replies render as Markdown. */
-export function BrainstormTurn({ message, respondingModel, modelLabel }: {
-  message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string;
+export function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
+  message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string; streaming?: boolean;
 }) {
   return (
     <li className={`guided-brainstorm__turn guided-brainstorm__turn--${message.role}`}>
       {message.role === 'assistant' ? <>
         {modelLabel ? <small className="guided-brainstorm__model">{modelLabel}: {respondingModel || MESSAGES.en.guided.m3.brainstorm.modelUnknown}</small> : null}
-        <MarkdownView markdown={message.content} />
+        <MarkdownView markdown={message.content} breaks streaming={streaming} />
       </> : message.content}
     </li>
   );
@@ -190,14 +208,8 @@ export function applyExample(current: string, example: string): string {
 
 /** Prefill for "Change": replaces an earlier change prefix, keeps whatever else the user typed. */
 export function editPrefill(current: string, prefix: string, knownPrefixes: readonly string[]): string {
-  let rest = current;
-  for (const known of knownPrefixes) {
-    if (rest.startsWith(known)) {
-      rest = rest.slice(known.length);
-      break;
-    }
-  }
-  return prefix + rest.trimStart();
+  const previous = knownPrefixes.find((known) => current.startsWith(known));
+  return prefix + current.slice(previous?.length ?? 0);
 }
 
 /** Enter sends, Shift+Enter adds a line, and nothing sends while an IME is composing. */
@@ -328,14 +340,6 @@ export function clearBrainstorm(storage: KeyValueStore | null, projectPath: stri
   }
 }
 
-function prefersReducedMotion(): boolean {
-  try {
-    return deviceReducesMotion() || typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  } catch {
-    return false;
-  }
-}
-
 // ---- Component --------------------------------------------------------------------------------
 
 let sharedClient: BatonApiClient | null = null;
@@ -353,7 +357,19 @@ type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 
 export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
-export interface GuidedBrainstormStepProps {
+export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'policySlot'> {
+  policySlot?: LaunchShellProps['policySlot'] | ((props: Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>) => React.ReactNode);
+  subscriptionOnly?: boolean;
+  onResetSubscriptionOnly?: () => void;
+  quotas?: readonly import('./QuotaStatus').QuotaRowInput[] | null;
+  fallbacks?: LaunchLineupLike['fallbacks'];
+  billingKinds?: LaunchLineupLike['billingKinds'];
+  firstUse?: import('./GuidedWorkbench').FirstUseState;
+  onLastUsedSaved?(): void;
+  lineupEditorRequested?: boolean;
+  onLineupEditorOpened?(): void;
+  upgradeClient?: LaunchUpgradeContext['client'] & Pick<BatonApiClient, 'getSceneMode'>;
+  upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
   /** A draft carried from the paste fast lane; a new token appends it to the unsent composer text once. */
   carriedDraft?: { text: string; token: string };
@@ -362,10 +378,17 @@ export interface GuidedBrainstormStepProps {
   /** If supplied, the host returns the paste draft and its token through `carriedDraft`. */
   onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
+  onLaunchStateChange?: (state: { providers: readonly string[]; customized: boolean; hasPendingLaunch: boolean } | null) => void;
   defaultsVersion?: number;
+  providersVersion?: number;
+  /** This project has no config of its own yet, so the launch bar says the default lineup is used. */
+  configIsDefault?: boolean;
   locale: Locale;
   lineup: RecommendedLineup;
-  onLaunched(runId: string): void;
+  /** Warnings accompany a successful launch when a role starts on its ready fallback. */
+  onLaunched(runId: string, warnings?: readonly RoleFallbackWarning[]): void;
+  /** Provider ids whose tool is ready but whose sign-in could not be verified. */
+  authUnverified?: readonly string[];
   api?: GuidedBrainstormApi;
   /** Current project folder; the conversation is kept per project in localStorage. */
   projectPath?: string | null;
@@ -375,18 +398,19 @@ export interface GuidedBrainstormStepProps {
   guidedSession?: GuidedSessionState;
   workspaceSwitchPending?: boolean;
   onBusyChange?(busy: boolean): void;
+  formatRetention?: { retained: boolean; onChange(retain: boolean): void };
   suppressPrimary?: boolean;
   /** The host routes a stopped parent's launch through the lineage revision API. */
   allowReplanLaunch?: boolean;
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?(): void;
-  onOpenProviders?(): void;
+  sceneTable?: SceneTable | null;
+  onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
+  onOpenSceneSettings?(): void;
   launchBlockCode?: string;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   /** Why the workspace cannot build right now (readiness is blocked); starting stays disabled while set. */
   launchBlock?: string | null;
-  /** Opens the Workspace & Tools wizard, where `launchBlock` is fixed. */
-  onOpenSetup?(): void;
   /** Checks readiness again right before a new launch; false stops it before anything is saved or sent. */
   checkReadiness?(lineup: WorkflowLineup): Promise<boolean>;
 }
@@ -405,6 +429,7 @@ type Catalog = Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'r
 
 /** What a Guided launch sends besides its request ID; the confirmation is rendered from this same object. */
 export interface LaunchRequest {
+  subscription_only?: boolean;
   rfc_markdown: string;
   mode: WorkflowMode;
   lineup: WorkflowLineup;
@@ -414,6 +439,12 @@ export interface LaunchRequest {
   /** Present only when the user chose the panel's specialists for this run. */
   panelists?: PanelSpecialist[];
   criterion_bindings?: CriterionBindingInput[];
+  scenes?: SceneTable;
+  /** Present only when the run stops for a confirmation once its plan is ready. */
+  pause_after_plan?: true;
+  /** Added at confirmation from the preview the user saw, and saved with the pending launch for replays. */
+  allow_repair_effort_step_up?: boolean;
+  repair_snapshot?: RepairSnapshot;
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -435,15 +466,39 @@ export function refreshedRecommendation(current: WorkflowRecommendation | null,
   return { ...current, ...panel };
 }
 
+// A refresh may change other slots. Keep a launch edit only while its source still occupies that slot.
+function refreshLaunchScenes(previous: SceneTable | null, applied: SceneTable | null, current: SceneTable | null) {
+  if (!previous || !current || !applied || previous === applied) return current;
+  const next = structuredClone(current);
+  for (const scene of Object.keys(current) as (keyof SceneTable)[]) {
+    for (const lane of ['review', 'execute'] as const) {
+      current[scene][lane].forEach((spec, index) => {
+        if (previous[scene]?.[lane][index] === spec) next[scene][lane][index] = applied[scene][lane][index];
+      });
+    }
+  }
+  return next;
+}
+
+function hasNonEmptySceneSlot(scenes: SceneTable | null | undefined): scenes is SceneTable {
+  if (!scenes) return false;
+  return Object.values(scenes).some(
+    (slots) => (slots?.review?.length ?? 0) > 0 || (slots?.execute?.length ?? 0) > 0,
+  );
+}
+
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
   leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
-  panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings): LaunchRequest {
+  panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings,
+  scenes: SceneTable | null = null, pauseAfterPlan = false): LaunchRequest {
   const boundRows = bindings?.rows.flatMap(({ criterion_index, criterion_text, gate_commands, source }) =>
     source !== 'none' && gate_commands.length ? [{ criterion_index, criterion_text, gate_commands: [...gate_commands], source }] : []);
   const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset,
     ...(boundRows?.length ? { criterion_bindings: boundRows } : {}),
-    ...(mode === 'panel' && panelists ? { panelists } : {}) };
+    ...(mode === 'panel' && panelists ? { panelists } : {}),
+    ...(hasNonEmptySceneSlot(scenes) ? { scenes } : {}),
+    ...(pauseAfterPlan ? { pause_after_plan: true as const } : {}) };
   return !leanFlow && requestFlow(request, recommendation)?.flow === 'lean' ? { ...request, lean_flow: false } : request;
 }
 
@@ -560,28 +615,43 @@ function savedLaunch(value: unknown): LaunchPayload | null {
   } catch { return null; }
 }
 
-function replanFailure(session: GuidedSession | null): string {
-  if (!session?.active_run_id) return '';
+function comparableRfc(text: string) {
+  return text.trim().replace(/\r\n?/g, '\n');
+}
+
+function savedRevision(draft: GuidedSession['brainstorm']) {
+  if (typeof draft.guided_revision !== 'string') return null;
   try {
-    const revision = typeof session.brainstorm.guided_revision === 'string'
-      ? JSON.parse(session.brainstorm.guided_revision) : null;
-    if (revision?.run_id === session.active_run_id) return '';
-  } catch { /* Invalid optional revision metadata is ignored. */ }
+    return JSON.parse(draft.guided_revision) as { run_id?: string; prior_rfc?: string; requested_changes?: string } | null;
+  } catch { return null; }
+}
+
+/** Drafts can restore partial details. Only the workbench includes the source commit. */
+export function formatReplanDetails(
+  data: { run_summary?: unknown; failed_tasks?: unknown; last_errors?: unknown; current_sha?: unknown },
+  source: 'draft' | 'workbench',
+): string {
+  const tasks = Array.isArray(data.failed_tasks) ? data.failed_tasks.map((task) => {
+    if (!task || typeof task !== 'object') return '';
+    const item = task as { id?: unknown; title?: unknown };
+    const labels = [item.id, item.title].filter((part) => typeof part === 'string');
+    return (source === 'workbench' ? labels.filter(Boolean) : labels).join(' — ');
+  }) : [];
+  const errors = data.last_errors && typeof data.last_errors === 'object'
+    ? Object.entries(data.last_errors).map(([key, error]) => `${key}: ${String(error)}`) : [];
+  const commit = source === 'workbench' && data.current_sha ? `SHA: ${data.current_sha}` : '';
+  return [typeof data.run_summary === 'string' ? data.run_summary : '', ...tasks, ...errors, commit]
+    .filter(Boolean).join('\n');
+}
+
+function replanFailure(session: GuidedSession | null): string {
+  if (!session?.active_run_id || savedRevision(session.brainstorm)?.run_id === session.active_run_id) return '';
   const contexts = session.brainstorm.replan_contexts;
   if (!contexts || typeof contexts !== 'object') return '';
   const entry = (contexts as Record<string, unknown>)[session.active_run_id];
   try {
     const value = typeof entry === 'string' ? JSON.parse(entry) : entry;
-    if (!value || typeof value !== 'object') return '';
-    const data = value as { run_summary?: unknown; failed_tasks?: unknown; last_errors?: unknown };
-    const tasks = Array.isArray(data.failed_tasks) ? data.failed_tasks.map((task) => {
-      if (!task || typeof task !== 'object') return '';
-      const item = task as { id?: unknown; title?: unknown };
-      return [item.id, item.title].filter((part) => typeof part === 'string').join(' — ');
-    }) : [];
-    const errors = data.last_errors && typeof data.last_errors === 'object'
-      ? Object.entries(data.last_errors).map(([key, error]) => `${key}: ${String(error)}`) : [];
-    return [typeof data.run_summary === 'string' ? data.run_summary : '', ...tasks, ...errors].filter(Boolean).join('\n');
+    return value && typeof value === 'object' ? formatReplanDetails(value, 'draft') : '';
   } catch { return ''; }
 }
 
@@ -606,8 +676,12 @@ export function brainstormRequestContext(
 
 function withWorkflowLineup(base: RecommendedLineup, selection: WorkflowLineup, ready: boolean): RecommendedLineup {
   return { ...base, ready, roles: { ...selection.roles }, model_overrides: { ...selection.model_overrides },
-    customized: selection.customized, budget: selection.budget };
+    customized: selection.customized, remembered: selection.remembered, budget: selection.budget };
 }
+
+/** Chosen by hand for this run. Any other team is worked out again when Settings change. */
+const editedHere = (team: Pick<WorkflowLineup, 'customized' | 'remembered'>) =>
+  team.remembered === false || (team.customized === true && !team.remembered);
 
 /** The recommendation has already revalidated and, where needed, repaired the previous team. */
 export function initialWorkflow(
@@ -628,11 +702,13 @@ export function initialWorkflow(
 export async function startKeyedLaunch(options: {
   api: Pick<GuidedBrainstormApi, 'startRun'>;
   session: GuidedSession;
-  persistence: Pick<GuidedSessionState, 'save' | 'flush' | 'ensureLaunchRequestId'>;
+  persistence: Pick<GuidedSessionState, 'save' | 'flush' | 'ensureLaunchRequestId' | 'syncRevision'>;
   pending: LaunchPayload | null;
   /** Exactly what the confirmation showed; ignored when a pending payload is replayed. */
   request: LaunchRequest;
   onPrepared(payload: LaunchPayload): void;
+  /** Called after a successful start, with the fallback warnings the server returned. */
+  onWarnings?(warnings: readonly RoleFallbackWarning[]): void;
 }): Promise<string> {
   const { api, session, persistence } = options;
   let payload = options.pending;
@@ -647,6 +723,8 @@ export async function startKeyedLaunch(options: {
     options.onPrepared(payload);
   }
   const result = await api.startRun(payload);
+  if (typeof result.session_revision === 'number') persistence.syncRevision?.(result.session_revision);
+  options.onWarnings?.(result.warnings ?? []);
   return result.run_id;
 }
 
@@ -668,9 +746,14 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
   return <GuidedBrainstormBody {...props} guidedSession={guidedSession} />;
 }
 
-function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
-  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
+function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
+  onBusyChange, formatRetention,
+  firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion: incomingDefaults, providersVersion: incomingProviders,
+  configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
+  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, fallbacks, billingKinds, quotas, onOpenSetup, onOpenProviders,
+  onLaunchStateChange,
+  launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
@@ -683,10 +766,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [beforeRfc, afterRfc] = (revisingParent ? paste.editTitle : paste.title).split('RFC');
   const sessionMatches = !!session && guidedSession.canSave !== false
     && (!projectPath || !sessionWorkspacePath || sameWorkspace(projectPath, sessionWorkspacePath));
-  const sessionReady = sessionMatches && !workspaceSwitchPending;
   const rfcId = useId();
   const hintId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputEdits = useRef(0);
   const transcriptRef = useRef<HTMLOListElement>(null);
   const [messages, setMessages] = useState<BrainstormMessage[]>([]);
   const [respondingModels, setRespondingModels] = useState<(string | null)[]>([]);
@@ -698,18 +781,27 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [typing, setTyping] = useState<Typing | null>(null);
   const typewriterEnabled = useTypewriterPref();
   const [showRfc, setShowRfc] = useState(false);
-  const [busyAction, setBusyAction] = useState<'send' | 'launch' | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [busyAction, setBusyAction] = useState<'send' | 'launch' | 'reset' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [launchNotReady, setLaunchNotReady] = useState<readonly LaunchNotReadyEntry[]>([]);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
   const [models, setModels] = useState<L0ModelsResult>({ models: [], auto_selected: null });
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsAttempt, setModelsAttempt] = useState(0);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
+  const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
+  const lastModelVersions = useRef({ ...currentVersions, deferRefresh: false });
+  // A hidden editor can render once more after saving the reply and just before unmount.
+  const deferRefresh = !active && (formatRetention?.retained || busyAction !== null || guidedSession.saving || lastModelVersions.current.deferRefresh);
+  const { defaultsVersion, providersVersion, modelLocale } = deferRefresh ? lastModelVersions.current : currentVersions;
+  const lastAutoModelRefresh = useRef(Date.now());
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
   const [selectedLineup, setSelectedLineup] = useState<RecommendedLineup>(lineup);
   const [mode, setMode] = useState<WorkflowMode>('overnight');
@@ -720,7 +812,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [panelError, setPanelError] = useState<string | null>(null);
   const [revisionPending, setRevisionPending] = useState(false);
   const revisionPrior = useRef('');
-  const [pendingLaunch, setPendingLaunch] = useState<LaunchPayload | null>(null);
+  const [launchAttempt, setPendingLaunch] = useState<LaunchPayload | 'recheck' | null>(null);
+  const pendingLaunch = launchAttempt === 'recheck' ? null : launchAttempt;
   /** The panel's specialists as the user changed them for this run; kept only while this page stays open. */
   // Undefined allows automatic reuse. Null is the user's choice to use the recommendation.
   const [customPanelists, setCustomPanelists] = useState<PanelSpecialist[] | null>();
@@ -729,17 +822,31 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: paste or directly edit the RFC markdown, including when revising a stopped run.
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
+  const [editorVersion, setEditorVersion] = useState(0);
+  const [clearedPasteParent, setClearedPasteParent] = useState<string | null>(null);
   const started = messages.length > 0 || pendingText !== null;
   const pasting = entry === 'paste';
   const showPasteEditor = pasting || !started;
-  const rfc = useRfcDraft(services, pasting);
+  const rfc = useRfcDraft(services, pasting, deferRefresh);
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
   const [requestedPasteReview, setRequestedPasteReview] = useState<string | null>(null);
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommendAttempt, setRecommendAttempt] = useState(0);
   const [recommendedDefaultsVersion, setRecommendedDefaultsVersion] = useState(defaultsVersion);
   const [leanFlow, setLeanFlow] = useState(true);
-  const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
+  // Off each time the launch step opens; unlike the lean switch it is not kept in the guided session.
+  const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
+  // Off each time the confirmation opens, never saved to the team or project; only the pending launch keeps it.
+  const [repairAllow, setRepairAllow] = useState(false);
+  const [repairChanged, setRepairChanged] = useState(false);
+  const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean; blockedProviders?: string[] } | null>(null);
+  // An upgrade applied in the confirmation card replaces the host's scene table for this visit.
+  const [hostScenes, setHostScenes] = useState(sceneTable);
+  const [scenes, setScenes] = useState(sceneTable);
+  if (hostScenes !== sceneTable) {
+    setHostScenes(sceneTable);
+    setScenes(refreshLaunchScenes(hostScenes, scenes, sceneTable));
+  }
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
   const launchFlight = useRef(createLaunchFlight());
@@ -751,16 +858,27 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const initializedSelection = useRef(false);
   const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
+  const record = session?.workflow.guided_pending_launch;
+  const storedLaunch = useMemo(() => savedLaunch(record), [record]);
+  // Older chat snapshots can predate their confirmed request. Compare only explicit editor text.
+  const checkLaunch = sessionRestored && !busy && !guidedSession.needsLaunchCheck && storedLaunch;
+  const draftChanged = checkLaunch && pasting && session?.brainstorm.guided_entry === 'paste'
+    && typeof session.brainstorm.guided_pasted_rfc === 'string'
+    && comparableRfc(rfc.markdown) !== comparableRfc(checkLaunch.rfc_markdown);
+  const launchConflict = guidedSession.sessionConflict ? m3.launch.sessionConflict
+    : draftChanged ? m3.launch.draftConflict
+    : checkLaunch && !launchAttempt ? m3.launch.requestChanged : null;
+  const sessionReady = sessionMatches && !workspaceSwitchPending && !launchConflict;
 
   useEffect(() => {
     let active = true;
     setModelsLoading(true);
     setModelError(null);
     void services.getL0Models().then((result) => { if (active) setModels(result); })
-      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, locale)); })
+      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, modelLocale)); })
       .finally(() => { if (active) setModelsLoading(false); });
     return () => { active = false; };
-  }, [services, locale, modelsAttempt]);
+  }, [services, modelLocale, modelsAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -768,7 +886,36 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
       .finally(() => { if (active) setCatalogLoaded(true); });
     return () => { active = false; };
-  }, [services]);
+  }, [services, catalogAttempt]);
+
+  useEffect(() => {
+    const previous = lastModelVersions.current;
+    lastModelVersions.current = { defaultsVersion, providersVersion, modelLocale, deferRefresh };
+    if ((defaultsVersion ?? 0) === (previous.defaultsVersion ?? 0)
+      && (providersVersion ?? 0) === (previous.providersVersion ?? 0)) return;
+    lastAutoModelRefresh.current = Date.now();
+    // The model list already reloads when its error language changes.
+    if (previous.modelLocale === modelLocale) setModelsAttempt((n) => n + 1);
+    setCatalogAttempt((n) => n + 1);
+  }, [defaultsVersion, providersVersion, modelLocale, deferRefresh]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || busy || deferRefresh) return;
+    const refreshModels = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoModelRefresh.current < 60_000) return;
+      lastAutoModelRefresh.current = now;
+      setModelsAttempt((n) => n + 1);
+      setCatalogAttempt((n) => n + 1);
+    };
+    window.addEventListener?.('focus', refreshModels);
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', refreshModels);
+    return () => {
+      window.removeEventListener?.('focus', refreshModels);
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', refreshModels);
+    };
+  }, [busy, deferRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -803,17 +950,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setRespondingModels(Array.isArray(draft.guided_responding_models)
       ? draft.guided_responding_models.map((value: unknown) => typeof value === 'string' ? value : null) : []);
     setRetryError(typeof draft.guided_retry_error === 'string' ? draft.guided_retry_error : null);
-    let revision: { run_id?: string; prior_rfc?: string; requested_changes?: string } | null = null;
-    try {
-      const raw = draft.guided_revision;
-      revision = typeof raw === 'string' ? JSON.parse(raw) : null;
-    } catch { /* A malformed optional UI field is ignored. */ }
+    const revision = savedRevision(draft);
     const needsRevision = !!session.active_run_id && draft.guided_draft_parent_run_id !== session.active_run_id;
     revisionPrior.current = needsRevision && revision?.run_id === session.active_run_id && revision.prior_rfc
       ? revision.prior_rfc : needsRevision ? draft.latest_rfc_draft : '';
     setRevisionPending(needsRevision && !!revisionPrior.current.trim());
-    const pending = savedLaunch(session.workflow.guided_pending_launch);
-    if (pending) setPendingLaunch(pending);
+    if (storedLaunch) setPendingLaunch(storedLaunch);
     const savedPasted = typeof draft.guided_pasted_rfc === 'string' ? draft.guided_pasted_rfc : null;
     const initialPasted = savedPasted !== null && (draft.guided_entry === 'paste' || savedPasted.trim())
       ? savedPasted : (needsRevision ? revisionPrior.current : draft.latest_rfc_draft);
@@ -848,7 +990,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
     }
-  }, [session, sessionReady, sessionRestored, projectPath, lineup, m3]);
+    // Settings may have changed while the page was closed.
+    if (initializedSelection.current && !editedHere(session.workflow.lineup)) setRecommendedDefaultsVersion(undefined);
+  }, [session, sessionReady, sessionRestored, projectPath, lineup, m3, storedLaunch]);
 
   useEffect(() => {
     if (!sessionReady || !sessionRestored || !carriedDraft || appliedCarriedDraftTokenRef.current === carriedDraft.token) return;
@@ -860,9 +1004,30 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     guidedSession.save({ brainstorm: { guided_input: composer, guided_carried_draft_token: carriedDraft.token } });
   }, [carriedDraft, guidedSession.save, input, sessionReady, sessionRestored]);
 
+  const receiveCarryIn = useEffectEvent((draft: string) => {
+    const { composer } = mergeDraftIntoComposer({ composer: input, draft, carriedDraft: null });
+    // Render at once: the next carry must build on this text.
+    flushSync(() => setInput(composer));
+    guidedSession.save({ brainstorm: { guided_input: composer } });
+  });
+  // Only a failed preparation can recover a new pending record in this already open editor.
+  useEffect(() => {
+    if (launchAttempt === 'recheck' && sessionReady) setPendingLaunch(storedLaunch);
+  }, [launchAttempt, sessionReady, storedLaunch]);
+
+  const inputDisabled = busyAction === 'reset' || !!launchAttempt || !sessionReady;
+  const controlsDisabled = busy || inputDisabled;
+  const sendDisabled = controlsDisabled || modelsLoading;
+  const carryInWorkspace = active && !inputDisabled && sessionRestored ? guidedSession.workspace : undefined;
+  useEffect(() => carryInWorkspace && subscribeBlueprintCarryIn(carryInWorkspace, receiveCarryIn), [carryInWorkspace]);
+
+  // An empty saved paste is also an edit. Older sessions can lack this field entirely.
+  const hasSavedPaste = (session?.brainstorm.guided_entry === 'paste' && typeof session.brainstorm.guided_pasted_rfc === 'string')
+    || (clearedPasteParent !== null && clearedPasteParent === session?.active_run_id);
   // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
   useEffect(() => {
-    if (!sessionReady || !session?.active_run_id || !hasReplanParent(session)) return undefined;
+    if (!sessionReady || hasSavedPaste || !session?.active_run_id || !hasReplanParent(session)) return undefined;
+    if (session.brainstorm.guided_draft_parent_run_id === session.active_run_id) return undefined; // includes Start Over
     if (session.brainstorm.latest_rfc_draft.trim() || rfc.markdown.trim() || typeof services.getRunRfc !== 'function') return undefined;
     let active = true;
     const parentId = session.active_run_id;
@@ -877,7 +1042,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       void guidedSession.flush().catch(() => {});
     }).catch(() => {});
     return () => { active = false; };
-  }, [sessionReady, session?.active_run_id, session?.brainstorm.latest_rfc_draft, rfc.markdown, messages.length, services]);
+  }, [sessionReady, hasSavedPaste, session?.active_run_id, session?.brainstorm.latest_rfc_draft, session?.brainstorm.guided_draft_parent_run_id,
+    rfc.markdown, messages.length, services]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -918,7 +1084,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() && !needsPasteReview : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
   const showLaunchCard = shownRecommendation !== null;
-  const composerPrimary = !suppressPrimary && !shownRecommendation;
+  const composerPrimary = active && !suppressPrimary && !shownRecommendation && !confirmRestart;
   const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
@@ -940,7 +1106,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
-  const confirming = reviewedRfc && confirmationState.open;
+  // 当前草稿持有确认状态，离开页面只关闭确认区。
+  useEffect(() => {
+    if (!active || launchConflict) {
+      closeConfirmation();
+      setConfirmRestart(false);
+    }
+  }, [active, launchConflict]);
+  const confirming = active && reviewedRfc && confirmationState.open;
   const readProjectDefaults = showLaunchCard || showPasteEditor;
   useEffect(() => {
     if (!readProjectDefaults) return;
@@ -968,7 +1141,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     initializedSelection.current = true;
     const providers = readyProviders.length > 0 ? readyProviders : Object.values(lineup.roles);
     const { lineup: nextLineup, kept } = applyLabLineup(selectedLineup, labLineup, providers, catalog);
-    const nextMode = labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
+    const nextMode = revisionLaunch ? session!.workflow.mode ?? mode
+      : labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
     setSelectedLineup(nextLineup);
     setMode(nextMode);
     saveWorkflow(nextLineup, nextMode, preset);
@@ -979,22 +1153,58 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
-    leanFlow, activeRecommendation, panelistsForRun, bindings);
+    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : scenes,
+    !revisionLaunch && pauseAfterPlan);
+  const refused = confirming ? confirmationState.blockedProviders : undefined;
+  const selectedLock = subscriptionOnly ?? (refused ? true : undefined);
+  const lock = revisionLaunch ? undefined : pendingLaunch ? pendingLaunch.subscription_only : selectedLock;
+  const { specialists, synthesizer } = useLaunchPanel(request.panelists, shownRecommendation);
+  const policyRoles: Record<string, string | { provider: string; model: string }> = { ...request.lineup.roles };
+  if (request.mode === 'panel') {
+    specialists.forEach((member, index) => {
+      const label = m3.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
+      policyRoles[`${index + 1} · ${label}`] = member;
+    });
+    if (synthesizer) policyRoles[translateRole('synthesizer', locale)] = synthesizer;
+  }
+  const localSummary = summarizeLaunchPolicy({ ...request.lineup, roles: policyRoles, fallbacks, billingKinds }, lock === true);
+  const summary = refused && lock ? { ...localSummary, blocked: true, meteredProviders: refused } : localSummary;
+  const policyBlocked = !pendingLaunch && summary.blocked;
+  const confirmationResult: LaunchShellProps['launchResult'] = confirming && policyBlocked ? {
+    state: 'blocked', pendingCount: (launchResult?.pendingCount ?? 0) + 1,
+    items: [...(launchResult?.items ?? []), { code: 'launch_blocked', message: m3.launchPolicy.blockedTitle }],
+  } : launchResult;
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
-  const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
+  const budgetChanged = selectedLineup.ready && !editedHere(selectedLineup) && selectedLineup.budget
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
   const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
-  const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
+  const chatRfc = !pasting && !revisionPending && recommendation && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
-  const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
+  const refreshSize = refreshFor && !pasting ? turn?.guide?.size : null;
+  // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
+  const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
+  const effectiveProvidersKey = Object.values(selectedLineup.roles).join('\0');
+  const customizedLineup = selectedLineup.customized === true;
+  const hasPendingLaunch = !!pendingLaunch;
+  useEffect(() => {
+    if (!onLaunchStateChange) return;
+    onLaunchStateChange({
+      providers: effectiveProvidersKey ? effectiveProvidersKey.split('\0') : [],
+      customized: customizedLineup,
+      hasPendingLaunch,
+    });
+    return () => { onLaunchStateChange(null); };
+  }, [onLaunchStateChange, effectiveProvidersKey, customizedLineup, hasPendingLaunch]);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
-    && (!refreshFor || selectedLineup.customized === true)
+    && (!refreshFor || editedHere(selectedLineup))
+    && !firstUseBlocked
     && !(request.panelists && panelistsShareOneModel(request.panelists));
+  const canConfirm = sessionReady && launchAttempt !== 'recheck' && (launchable || !!pendingLaunch);
   // Refresh older chat recommendations so the launch card can show the actual flow.
   const recommendFor = refreshFor ?? (pasting ? pastedRfc
     : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? chatRfc : null);
@@ -1016,14 +1226,48 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         : formatRunLimitsSummary(runLimits, locale);
   const providerBlock = ['no_team', 'tools_unavailable'].includes(launchBlockCode ?? launchBlock ?? '');
   const openBlock = providerBlock ? onOpenProviders : onOpenSetup;
-  const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
-    locale, copy: m3, inherited: revisionLaunch,
-    bindings: confirmationBindings,
-    budget: budgetLabel,
-    limits: limitsLabel,
-    missingSections: skip?.kind === 'confirm'
-      ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
-  }) : null;
+  const repairInput = confirming && !revisionLaunch && !pendingLaunch && api?.previewRepair
+    ? { workspace: guidedSession.workspace ?? null, lineup: request.lineup, scenes: request.scenes, allow: repairAllow } : null;
+  // A catalog sync can change what the server would approve, so it asks again.
+  const repair = useRepairPreview(api?.previewRepair, repairInput, catalog);
+  const repairFields = repairInput ? repairLaunchFields(repair.state, repair.key, repairAllow) : {};
+  const repairBlocked = repairFields === null;
+  const savedRepair = pendingLaunch && (pendingLaunch.repair_snapshot || pendingLaunch.allow_repair_effort_step_up !== undefined)
+    ? pendingLaunch : null;
+  const repairView: RepairPreviewView | null = !confirming ? null : savedRepair ? {
+    allow: savedRepair.allow_repair_effort_step_up === true, status: 'saved', changed: false,
+    rows: savedRepair.repair_snapshot ? repairSlotRows(savedRepair.repair_snapshot, catalog, locale) : [],
+  } : repairInput ? {
+    allow: repairAllow, changed: repairChanged,
+    status: repair.state.status === 'ready' ? 'ready' : repair.state.status === 'failed' ? 'failed' : 'loading',
+    rows: 'snapshot' in repair.state && repair.state.snapshot ? repairSlotRows(repair.state.snapshot, catalog, locale) : [],
+    onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
+    onRetry: repair.retry,
+  } : null;
+  const readStart = confirming && !revisionLaunch ? api?.getLaunchBase : undefined;
+  const [launchStart, setLaunchStart] = useState<LaunchStart>('loading');
+  useEffect(() => {
+    if (!readStart) {
+      setLaunchStart('loading');
+      return;
+    }
+    let active = true;
+    // Asked again while the card is open, as after a new fallback order, the last answer stays: its lines would come and go.
+    readStart().then((base) => { if (active) setLaunchStart(base); }, () => { if (active) setLaunchStart('failed'); });
+    return () => { active = false; };
+  }, [readStart]);
+  const confirmation = confirming ? {
+    start: revisionLaunch ? 'revision' as const : readStart ? launchStart : undefined,
+    ...launchConfirmation(request, catalog, activeRecommendation, {
+      locale, copy: m3, inherited: revisionLaunch,
+      bindings: confirmationBindings,
+      budget: budgetLabel,
+      limits: limitsLabel,
+      missingSections: skip?.kind === 'confirm'
+        ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
+    }),
+    error: !busy ? error : null,
+  } : null;
 
   const receiveRecommendation = useEffectEvent((text: string, next: WorkflowRecommendation, refresh: boolean) => {
     if (pasting) {
@@ -1042,22 +1286,26 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
   });
 
+  // Hiding pauses delivery. Only a new draft, retry or recommendation context needs another request.
+  const requestRecommendation = useMemo(() => {
+    if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return null;
+    let request: ReturnType<typeof services.recommendBlueprint> | undefined;
+    return () => request ??= services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current);
+  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services]);
   useEffect(() => {
-    if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
+    if (deferRefresh || !requestRecommendation || recommendFor === null) return;
     let active = true;
     setRecommendError(null);
-    const pending = refreshSize ? services.recommendBlueprint(recommendFor, refreshSize) : services.recommendBlueprint(recommendFor);
-    void pending.then(({ recommendation: next }) => {
+    void requestRecommendation().then(({ recommendation: next }) => {
       if (!active) return;
       receiveRecommendation(recommendFor, next, refreshFor !== null);
       if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
-  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services]);
+  }, [requestRecommendation, deferRefresh, recommendFor, refreshFor, defaultsVersion]);
 
   const lastIndex = messages.length - 1;
   const question = !typing && !busy && messages[lastIndex]?.role === 'assistant' ? turn?.guide?.question ?? '' : '';
-  const editPrefixes = CHECKLIST_IDS.map((id) => labels.editPrefill(labels.items[id]));
   const hint = notReadyReason(shownTurn, selectedLineup.ready, labels, zh ? '、' : ', ');
 
   function persist(next: SavedBrainstorm) {
@@ -1077,13 +1325,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     persist({ messages: result.messages, scenario, turn: selected.turn });
     if (session) {
       // The chat endpoint already persisted the authoritative transcript and draft.
-      // Only add UI metadata here, so a newer server turn cannot be overwritten.
+      // Edits are already queued. Only persist the automatic clear after sending the input.
+      if (typeof selected.turn.session_revision === 'number') guidedSession.syncRevision?.(selected.turn.session_revision);
+      const clearedInput = session.brainstorm.guided_input && inputRef.current?.value === '';
       guidedSession.save({ brainstorm: {
         selected_l0_model: modelChoice,
         guided_turn_snapshot: JSON.stringify(selected.turn),
         guided_responding_models: nextModels,
         guided_scenario: scenario,
-        guided_input: inputRef.current?.value ?? '',
+        ...(clearedInput ? { guided_input: '' } : {}),
         guided_retry_error: selected.retryError,
         ...(!selected.retryError ? {
           guided_draft_parent_run_id: session.active_run_id,
@@ -1096,7 +1346,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     if (!selected.retryError) {
       setRevisionPending(false);
       revisionPrior.current = '';
-      if (session?.active_run_id && selected.turn.rfc_markdown.trim()) rfc.edit(selected.turn.rfc_markdown);
+      if (session?.active_run_id && selected.turn.rfc_markdown.trim()) {
+        setClearedPasteParent(null);
+        rfc.edit(selected.turn.rfc_markdown);
+      }
       if (result.turn.recommendation) {
         setRecommendation(result.turn.recommendation);
         adoptRecommendation(result.turn.recommendation);
@@ -1104,7 +1357,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
     if (selected.retryError) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(isTypewriterOn() && !prefersReducedMotion() && frames.length > 1
+    setTyping(isTypewriterOn() && !deviceReducesMotion() && frames.length > 1
       ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
       : null);
   }
@@ -1128,10 +1381,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setPreviousSize(initial.previousSize);
       setShowSwitch(!inherited && initial.showSwitch);
       initializedSelection.current = true;
+      setRecommendedDefaultsVersion(defaultsVersion);
       if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
     } else {
       const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;
-      const refreshTeam = refreshAutomatic && !selectedLineup.customized;
+      const refreshTeam = refreshAutomatic && !editedHere(selectedLineup);
       const nextLineup = refreshTeam
         ? next.lineup ? withWorkflowLineup(lineup, next.lineup, true) : { ...selectedLineup, ready: false }
         : selectedLineup;
@@ -1178,32 +1432,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   }
 
   function changeEntry(next: 'chat' | 'paste') {
-    if (next === 'paste' && !rfc.markdown.trim()) {
-      const seed = turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
-      if (seed.trim()) {
-        rfc.edit(seed);
-        setEntry('paste');
-        closeConfirmation();
-        setRecommendError(null);
-        if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: 'paste', guided_pasted_rfc: seed } });
-        return;
-      }
-    }
-    if (next === 'chat' && rfc.markdown.trim() && hasReplanParent(session)) {
-      revisionPrior.current = rfc.markdown;
-    }
-    if (next === 'chat') setRequestedPasteReview(null);
     setEntry(next);
     closeConfirmation();
     setRecommendError(null);
-    if (sessionReady) {
-      guidedSession.save({
-        brainstorm: {
-          guided_entry: next,
-          ...(next === 'chat' && rfc.markdown.trim() && hasReplanParent(session) ? { latest_rfc_draft: rfc.markdown } : {}),
-        },
-      });
+    const hasText = !!rfc.markdown.trim();
+    if (next === 'paste') {
+      const current = hasText || hasSavedPaste ? rfc.markdown
+        : turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
+      if (current !== rfc.markdown && current.trim()) rfc.edit(current);
+      if (sessionReady) openRfcEditor(guidedSession.save, session.brainstorm, current);
+      return;
     }
+    setRequestedPasteReview(null);
+    setClearedPasteParent(revisingParent && hasSavedPaste && !hasText ? session?.active_run_id ?? null : null);
+    if (revisingParent && hasText) revisionPrior.current = rfc.markdown;
+    if (sessionReady) guidedSession.save({ brainstorm: {
+      guided_entry: next, ...(revisingParent && hasText ? { latest_rfc_draft: rfc.markdown } : {}),
+    } });
   }
 
   function changeLeanFlow(next: boolean) {
@@ -1215,7 +1460,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   }
 
   function openConfirmation() {
-    if (!launchable && !pendingLaunch) return;
+    if (!canConfirm) return;
+    setRepairAllow(false);
+    setRepairChanged(false);
     setConfirmationState({ rfc: markdown, open: true });
   }
 
@@ -1223,10 +1470,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setConfirmationState((current) => current && { ...current, open: false });
   }
 
-  function saveWorkflow(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
-    if (!session) return;
-    const current = session.workflow.lineup;
-    guidedSession.save({ workflow: {
+  function workflowUpdate(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
+    const current = session!.workflow.lineup;
+    return {
       mode: nextMode, preset: nextPreset, panel_enabled: nextMode === 'panel',
       lineup: {
         roles: replacementMap(current.roles, nextLineup.roles),
@@ -1234,29 +1480,52 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         ...(size ? { size } : {}),
         ...(nextLineup.customized !== undefined || current.customized === true
           ? { customized: nextLineup.customized === true } : {}),
+        ...(nextLineup.remembered !== current.remembered ? { remembered: nextLineup.remembered ?? null } : {}),
         ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
-    } });
+    };
+  }
+
+  function saveWorkflow(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
+    if (!session) return;
+    guidedSession.save({ workflow: workflowUpdate(nextLineup, nextMode, nextPreset, size) });
     void guidedSession.flush().catch(() => {});
   }
 
   function changeLineup(next: RecommendedLineup) {
-    // A hand-edited team is kept by every later recommendation.
-    const custom = { ...next, customized: true };
+    // A hand-edited team is kept by every later recommendation; it is saved on launch.
+    const custom = { ...next, customized: true, remembered: false };
+    setLaunchNotReady([]);
     setSelectedLineup(custom);
-    saveWorkflow(custom, mode, preset);
+  }
+
+  /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
+  function applyUpgrades(selection: UpgradedSelection) {
+    if (revisionLaunch || pendingLaunch) return;
+    if (selection.lineup) {
+      const nextLineup: RecommendedLineup = {
+        ...selectedLineup,
+        roles: { ...selection.lineup.roles },
+        model_overrides: { ...selection.lineup.model_overrides },
+        ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
+        remembered: false,
+      };
+      setSelectedLineup(nextLineup);
+    }
+    if (selection.panelists) setCustomPanelists(selection.panelists);
+    if (selection.scenes !== undefined) setScenes(selection.scenes);
   }
 
   function changeMode(next: WorkflowMode) {
     if (next === 'panel' && panelError) return;
+    setLaunchNotReady([]);
     setMode(next);
     const nextPreset = next === recommendation?.mode ? recommendation.preset : null;
     setPreset(nextPreset);
-    saveWorkflow(selectedLineup, next, nextPreset);
   }
 
   function changeModel(next: string | null) {
-    if (busy || pendingLaunch || !sessionReady) return;
+    if (controlsDisabled) return;
     setModelChoice(next);
     if (session) {
       guidedSession.save({ brainstorm: { selected_l0_model: next } });
@@ -1269,7 +1538,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     return brainstormRequestContext(session, revisionPrior.current, text, modelChoice, models.auto_selected);
   }
 
-  async function run(mode: 'send' | 'launch', action: () => Promise<void>): Promise<boolean> {
+  async function run(mode: 'send' | 'reset', action: () => Promise<void>): Promise<boolean> {
     onBusyChange?.(true);
     setBusyAction(mode);
     setError(null);
@@ -1277,8 +1546,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       await action();
       return true;
     } catch (err) {
-      const workspaceChanged = mode === 'send' && err instanceof ApiError && err.code === 'WORKSPACE_CHANGED';
-      setError(workspaceChanged ? m3.brainstorm.workspaceChanged : localizeGuidedError(err, locale));
+      const code = err instanceof ApiError && err.code;
+      setError(code === 'WORKSPACE_CHANGED' ? m3.brainstorm.workspaceChanged
+        : code === 'BRAINSTORM_SESSION_CHANGED' ? m3.brainstorm.stale : localizeGuidedError(err, locale));
       return false;
     } finally {
       setBusyAction(null);
@@ -1287,9 +1557,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   }
 
   async function sendText(text: string) {
-    if (!text || busy || pendingLaunch || !sessionReady || modelsLoading) return;
+    if (!text || sendDisabled) return;
     setTyping(null);
-    setInput('');
+    // A retry or suggested answer may send something other than the current draft.
+    const edits = inputEdits.current;
+    if (input.trim() === text) setInput('');
     setFailedText(null);
     setPendingText(text);
     const ok = await run('send', async () => {
@@ -1298,14 +1570,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     });
     setPendingText(null);
     if (!ok) {
-      // Keep what they wrote: back into the box (unless they started typing again) and retryable.
-      setInput((current) => (current.trim() ? current : text));
+      // Clearing the box while waiting is an edit too.
+      if (edits === inputEdits.current) setInput((current) => current || input || text);
       setFailedText(text);
     }
   }
 
   function retry() {
-    if (busy || pendingLaunch || !sessionReady || modelsLoading) return;
+    if (sendDisabled) return;
     if (failedText) {
       void sendText(failedText);
       return;
@@ -1331,21 +1603,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   }
 
   function pickExample(item: BrainstormScenario) {
+    if (inputDisabled) return;
     const example = zh ? item.prompt_zh : item.prompt_en;
     const next = applyExample(input, example);
     // Only an example that actually lands in the box sets the scenario.
     if (next === example) {
       setScenario(item.id);
       setInput(next);
-      if (sessionReady) guidedSession.save({ brainstorm: { guided_scenario: item.id, guided_input: next } });
+      guidedSession.save({ brainstorm: { guided_scenario: item.id, guided_input: next } });
     }
     inputRef.current?.focus();
   }
 
   function editItem(id: ChecklistId) {
-    const next = editPrefill(input, labels.editPrefill(labels.items[id]), editPrefixes);
+    if (controlsDisabled) return;
+    const next = editPrefill(input, labels.editPrefill(labels.items[id]), EDIT_PREFIXES);
     setInput(next);
-    if (sessionReady) guidedSession.save({ brainstorm: { guided_input: next } });
+    guidedSession.save({ brainstorm: { guided_input: next } });
     const box = inputRef.current;
     if (box) {
       box.focus();
@@ -1353,8 +1627,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
   }
 
-  function restart() {
-    if (busy || pendingLaunch || !sessionReady) return;
+  async function restart() {
+    if (controlsDisabled || !session) return;
+    const ok = await run('reset', async () => {
+      await guidedSession.flush();
+      await guidedSession.reset(session);
+    });
+    if (!ok) return;
     if (projectPath) clearBrainstorm(browserStorage(), projectPath);
     setMessages([]);
     setRespondingModels([]);
@@ -1364,32 +1643,38 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setTyping(null);
     setInput('');
     setError(null);
+    setLaunchNotReady([]);
     setFailedText(null);
     setRetryError(null);
     setRecommendation(null);
     setRevisionPending(false);
     closeConfirmation();
+    onResetSubscriptionOnly?.();
     revisionPrior.current = '';
     initializedSelection.current = false;
     appliedLabTokenRef.current = null;
     setLabLineupApplied(null);
-    if (session) {
-      guidedSession.save({ brainstorm: {
-        messages: [], checklist: [], latest_rfc_draft: '', has_online_draft: false,
-        guided_turn_snapshot: null, guided_responding_models: [], guided_retry_error: null,
-        guided_draft_parent_run_id: null, guided_scenario: null, guided_input: '',
-      }, workflow: { launch_request_id: null, guided_pending_launch: null } });
-      void guidedSession.flush().catch(() => {});
-    }
+    setEditorVersion(version => version + 1);
+    rfc.edit('');
+    setClearedPasteParent(null);
+    setPasted(null);
+    setRequestedPasteReview(null);
+    setRecommendError(null);
+    appliedCarriedDraftTokenRef.current = null;
+    lastLocalCarry.current = null;
     setShowRfc(false);
   }
 
   function launch() {
-    if ((!launchable && !pendingLaunch) || !session || !sessionReady) return;
+    if (!canConfirm || !session || repairBlocked) return;
+    if (policyBlocked) return;
     void launchFlight.current(async () => {
       onBusyChange?.(true);
       setBusyAction('launch');
       setError(null);
+      setLaunchNotReady([]);
+      let warnings: readonly RoleFallbackWarning[] = [];
+      let dispatched = !!pendingLaunch;
       try {
         // A new launch checks the workspace and tools again first; a saved pending request is only replayed.
         // The server's own check before starting still follows.
@@ -1397,38 +1682,105 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           closeConfirmation();
           return ''; // Nothing was saved or sent; the reason shows next to the launch card.
         }
-        // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
-        if (pasting && !pendingLaunch) {
-          guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+        // An earlier editor save can reveal a request prepared in another window.
+        const flushed = !pendingLaunch ? await guidedSession.flush() : session;
+        if (!pendingLaunch && flushed.workflow.guided_pending_launch) throw new PendingLaunchConflict();
+        const launchReq = { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) };
+        let runId: string;
+        if (!pendingLaunch && typeof flushed.revision === 'number') {
+          // Collapse draft, workflow, request ID and frozen pending launch into one conditional PUT.
+          const sameParent = !flushed.active_run_id || flushed.workflow.guided_launch_parent === flushed.active_run_id;
+          const requestId = sameParent && flushed.workflow.launch_request_id
+            ? flushed.workflow.launch_request_id : createLaunchRequestId();
+          const payload: LaunchPayload = { ...launchReq, launch_request_id: requestId };
+          guidedSession.save({
+            ...(pasting ? { brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } } : {}),
+            workflow: {
+              ...workflowUpdate(selectedLineup, mode, preset, (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size),
+              launch_request_id: requestId,
+              guided_pending_launch: JSON.stringify(payload),
+              guided_launch_parent: flushed.active_run_id,
+            },
+          });
+          await guidedSession.flush();
+          dispatched = true;
+          setPendingLaunch(payload);
+          const result = await (api ?? defaultApi()).startRun(payload);
+          if (typeof result.session_revision === 'number') guidedSession.syncRevision?.(result.session_revision);
+          warnings = result.warnings ?? [];
+          runId = result.run_id;
+        } else {
+          // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
+          if (pasting && !pendingLaunch) {
+            guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+          }
+          // Preview edits stay ephemeral until the user explicitly confirms this launch.
+          if (!pendingLaunch) {
+            saveWorkflow(selectedLineup, mode, preset,
+              (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
+          }
+          runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
+            pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; setPendingLaunch(payload); },
+            request: launchReq,
+            onWarnings: (next) => { warnings = next; } });
         }
-        const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, request, onPrepared: setPendingLaunch });
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
         const launchedLineup = request.lineup;
-        const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
-        if (!revisionLaunch || !automatic) {
-          // Workspace reuses its confirmed team. The automatic budget pick belongs to the blueprint and run.
-          const reusable = automatic ? lineup : launchedLineup;
+        if (!revisionLaunch) {
+          // Workspace reuses its confirmed team. What the budget or Settings picked belongs to the blueprint and run.
+          const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
+          const reusable = automatic || selectedLineup.remembered ? lineup : launchedLineup;
           const modelOverrides = reusable.model_overrides ?? {};
-          const profile = matchSavedProfile(profiles, { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides });
+          const profile = matchSavedProfile(profiles,
+            { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides },
+            request.mode === 'panel' ? { selected: request.panelists, recommended: activeRecommendation?.panelists } : undefined);
           void services.saveLastUsedLineup({
             roles: reusable.roles,
             model_overrides: modelOverrides,
             profile_id: profile?.id ?? null,
             profile_name: profile?.name ?? null,
             ...(request.panelists?.length ? { panelists: request.panelists } : {}),
-          }).catch(() => {});
+          }).then(() => onLastUsedSaved?.()).catch(() => {});
         }
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
         setLeanFlow(true);
         closeConfirmation();
-        onLaunched(runId);
+        if (warnings.length) onLaunched(runId, warnings);
+        else onLaunched(runId);
         return runId;
       } catch (failure) {
-        if (failure instanceof ApiError && failure.code === 'LAUNCH_PREFLIGHT') {
+        if (failure instanceof PendingLaunchConflict || isSessionConflictError(failure)) {
+          closeConfirmation();
+        } else if (failure instanceof ApiError && failure.status === 403) {
+          // Refused before a run was created, so there is no request to retry.
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null } });
+          void guidedSession.flush().catch(() => {});
+          setError(localizeGuidedError(failure, locale));
+        } else if (!dispatched) {
+          setPendingLaunch('recheck');
+          closeConfirmation();
+          setError(`${m3.launch.notSent} ${localizeGuidedError(failure, locale)}`);
+        } else if (failure instanceof ApiError && failure.status === 400 && failure.data?.blocked_providers?.length) {
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
+          void guidedSession.flush().catch(() => {});
+          const blockedProviders = failure.data.blocked_providers;
+          setConfirmationState(current => current && { ...current, blockedProviders });
+        } else if (failure instanceof RepairPlanChangedError) {
+          // No run was created. Drop the stale authorization and its request ID, show the new path and ask again.
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
+          void guidedSession.flush().catch(() => {});
+          setRepairAllow(failure.snapshot.allow_repair_effort_step_up);
+          if (!repair.replace(failure.snapshot)) repair.retry();
+          setRepairChanged(true);
+        } else if (failure instanceof ApiError && failure.code === 'LAUNCH_PREFLIGHT') {
+          const notReady = failure.data?.not_ready ?? [];
+          setLaunchNotReady(notReady);
           const fallback = failure.data?.fallback;
           if (fallback) {
             if (pasting) setPasted({ text: request.rfc_markdown, recommendation: fallback });
@@ -1445,7 +1797,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           closeConfirmation();
           guidedSession.save({ workflow: { guided_pending_launch: null } });
           void guidedSession.flush().catch(() => {});
-          setError(m3.launch.preflightFailed);
+          if (!notReady.length) setError(m3.launch.preflightFailed);
         } else {
           setError(`${localizeGuidedError(failure, locale)} ${m3.launch.uncertain}`);
         }
@@ -1468,6 +1820,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       key={item.id}
       type="button"
       className="guided-brainstorm__scenario"
+      disabled={inputDisabled}
       aria-pressed={scenario === item.id}
       onClick={() => pickExample(item)}
     >
@@ -1498,14 +1851,29 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         {!pasting ? (
           <>
             <div className="guided-brainstorm__toolbar">
-              <fieldset className="guided-brainstorm__model-controls" disabled={busy || !!pendingLaunch || !sessionReady}>
+              <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
-                  loading={modelsLoading} error={modelError} catalog={catalog} onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
+                  loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
+                  onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
               {started ? (
-                <button type="button" className="guided-brainstorm__restart" onClick={restart} disabled={busy || !!pendingLaunch}>
+                <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={controlsDisabled}>
                   {labels.restart}
                 </button>
+              ) : null}
+              {active && confirmRestart ? (
+                <Modal open title={labels.restartConfirm} onClose={() => setConfirmRestart(false)}>
+                  <p>{labels.restartConfirmBody}</p>
+                  <div className="guided-brainstorm__restart-actions">
+                    <Button variant="ghost" className="guided-brainstorm__restart-cancel" onClick={() => setConfirmRestart(false)}>
+                      {m3.session.cancel}
+                    </Button>
+                    <Button variant="default" primary className="guided-brainstorm__restart-confirm"
+                      onClick={() => { setConfirmRestart(false); void restart(); }}>
+                      {labels.restartConfirmAction}
+                    </Button>
+                  </div>
+                </Modal>
               ) : null}
             </div>
             {!started ? (
@@ -1527,6 +1895,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                     message={typing?.index === index ? { ...message, content: typing.frames[typing.step] } : message}
                     modelLabel={m3.brainstorm.respondingModel}
                     respondingModel={respondingModels[index] ?? m3.brainstorm.modelUnknown}
+                    streaming={typing?.index === index && typing.step < typing.frames.length - 1}
                   />
                 ))}
                 {pendingText !== null ? <BrainstormTurn message={{ role: 'user', content: pendingText }} /> : null}
@@ -1535,13 +1904,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             {question ? (
               <div className="guided-brainstorm__options" role="group" aria-label={question}>
                 {(turn?.guide.options ?? []).map((option) => (
-                  <button key={option} type="button" className="guided-brainstorm__option" onClick={() => void sendText(option)}>
-                    {option}
+                  <button key={option} type="button" className="guided-brainstorm__option" disabled={sendDisabled}
+                    onClick={() => void sendText(option)}>
+                    <MarkdownInline text={option} locale={locale} disableLinks />
                   </button>
                 ))}
                 <button
                   type="button"
                   className="guided-brainstorm__option guided-brainstorm__option--unsure"
+                  disabled={sendDisabled}
                   onClick={() => void sendText(labels.notSure)}
                 >
                   {labels.notSure}
@@ -1554,33 +1925,36 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             {!typing && retryError && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
                 <p>{m3.brainstorm.offlineGuard} {retryError}</p>
-                <button type="button" className="guided-brainstorm__retry" onClick={retry}>{m3.brainstorm.retry}</button>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{m3.brainstorm.retry}</button>
               </div>
             ) : null}
             {!typing && !retryError && turn?.error && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
                 <p>{labels.liveFailed(turn.error)}</p>
-                <button type="button" className="guided-brainstorm__retry" onClick={retry}>{labels.retry}</button>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
               </div>
             ) : null}
           </>
         ) : null}
-        {error && !busy ? (
+        {error && !busy && !confirming ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{error}</p>
             {failedText && !pasting ? (
-              <button type="button" className="guided-brainstorm__retry" onClick={retry}>{labels.retry}</button>
+              <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
             ) : null}
           </div>
         ) : null}
         {!session && guidedSession.loading ? <p role="status">{m3.session.loading}</p> : null}
         {!session && guidedSession.error ? <p role="alert">{m3.session.loadFailed} {localizeGuidedError(guidedSession.error, locale)}</p> : null}
-        {session && !sessionMatches ? <p role="alert">{m3.brainstorm.stale}</p> : null}
+        {session && !sessionMatches && !guidedSession.needsLaunchCheck && busyAction !== 'reset' ? <p role="alert">{m3.brainstorm.stale}</p> : null}
         {session && guidedSession.error ? (
           <div className="guided-brainstorm__failure" role="alert">
-            <p>{m3.session.saveFailed} {localizeGuidedError(guidedSession.error, locale)}</p>
+            <p>{guidedSession.needsLaunchCheck ? m3.session.checkLaunch
+              : `${m3.session.saveFailed} ${localizeGuidedError(guidedSession.error, locale)}`}</p>
             <button type="button" className="guided-brainstorm__retry" disabled={guidedSession.saving}
-              onClick={() => { void guidedSession.flush().catch(() => {}); }}>{m3.session.retrySave}</button>
+              onClick={() => { void guidedSession.flush().catch(() => {}); }}>
+              {guidedSession.needsLaunchCheck ? m3.session.recheck : m3.session.retrySave}
+            </button>
           </div>
         ) : null}
         {!pasting ? (
@@ -1594,17 +1968,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 aria-label={started ? labels.inputPlaceholder : revisionPending ? m3.revision.title : labels.openTitle}
                 aria-describedby={hintId}
                 rows={started ? 2 : 3}
-                disabled={!!pendingLaunch || !sessionReady}
+                disabled={inputDisabled}
                 onChange={(event) => {
                   if (workspaceSwitchPending) return;
                   const value = event.target.value;
+                  inputEdits.current++;
                   setInput(value);
                   if (sessionReady) guidedSession.save({ brainstorm: { guided_input: value } });
                 }}
                 onKeyDown={onKeyDown}
               />
               <button type="submit" className="guided-brainstorm__send" data-primary={composerPrimary ? 'true' : undefined}
-                disabled={busy || !!pendingLaunch || !sessionReady || modelsLoading || !input.trim()}>
+                disabled={sendDisabled || !input.trim()}>
                 {labels.send}
               </button>
             </form>
@@ -1622,28 +1997,33 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           </>
         ) : null}
         {/* The fast lane keeps this slot on the first screen and in the lane, so typing never loses focus. */}
-        {showPasteEditor ? (
-          <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
-            <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
-            <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
-              placeholder={paste.hint} {...pasteDraftActions} />
-            {pasting ? (
-              <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
-                data-primary={composerPrimary && !recommendError && !needsPasteReview ? 'true' : undefined}
-                onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
-            ) : null}
-            {needsPasteReview && (
-              <button type="button" className="guided-brainstorm__entry-switch guided-brainstorm__review-draft"
-                disabled={busy || !sessionReady} data-primary={composerPrimary ? 'true' : undefined}
-                onClick={() => setRequestedPasteReview(rfc.markdown)}>{paste.reviewDraftLaunch}</button>
-            )}
-          </div>
-        ) : (
-          <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
+        <div hidden={!showPasteEditor} className={pasting ? 'guided-brainstorm__paste'
+          : showPasteEditor ? 'guided-brainstorm__paste guided-brainstorm__paste--entry' : undefined}>
+          {showPasteEditor && <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>}
+          <RfcStep key={`${session?.active_run_id ?? ''}:${editorVersion}`} hidden={!showPasteEditor || !active}
+            onFormatRetentionChange={formatRetention?.onChange}
+            rfc={rfc} onChange={editPasted} readOnly={!!launchAttempt || !sessionReady}
+            entryMode={active && !confirming ? entry : undefined}
+            placeholder={paste.hint} {...pasteDraftActions} />
+          {pasting ? (
+            <button type="button" className="guided-brainstorm__entry-switch" disabled={controlsDisabled}
+              data-primary={composerPrimary && !recommendError && !needsPasteReview ? 'true' : undefined}
+              onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
+          ) : null}
+          {needsPasteReview && (
+            <button type="button" className="guided-brainstorm__entry-switch guided-brainstorm__review-draft"
+              disabled={busy || !sessionReady} data-primary={composerPrimary ? 'true' : undefined}
+              onClick={() => setRequestedPasteReview(rfc.markdown)}>{paste.reviewDraftLaunch}</button>
+          )}
+        </div>
+        {!showPasteEditor && (
+          <button type="button" className="guided-brainstorm__entry-switch" disabled={controlsDisabled}
             onClick={() => changeEntry('paste')}>{revisingParent ? paste.switchToEdit : paste.switchToPaste}</button>
         )}
-        {recommending ? <p className="guided-brainstorm__waiting" role="status">{paste.recommending}</p> : null}
-        {recommendError ? (
+        {launchConflict ? <div className="guided-brainstorm__failure" role="alert">
+          <p>{launchConflict} {m3.launch.resolveConflict}</p>
+        </div> : recommending ? <p className="guided-brainstorm__waiting" role="status">{paste.recommending}</p> : null}
+        {recommendError && !launchConflict ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{paste.recommendFailed} {recommendError}</p>
             <button type="button" className="guided-brainstorm__retry"
@@ -1652,12 +2032,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           </div>
         ) : null}
         {/* Launch: the recommendation card spans the chat column; the sidebar keeps the blueprint itself. */}
-        {hasReplanParent(session) && allowReplanLaunch ? (
+        {revisionLaunch && selectedLineup.remembered !== false ? (
           <p className="guided-brainstorm__hint" role="note">{m3.revision.inheritedWorkflow}</p>
         ) : null}
         {(pasting ? !!rfc.markdown.trim() && !!pasted : canLaunch(card) && !!recommendation && !revisionPending) && replanLaunchBlocked ? (
           <p className="guided-brainstorm__hint" role="note">{zh
-            ? '当前启动接口无法连接已停止的上一轮，修订蓝图已保留，暂不能安全启动。'
+            ? '当前无法关联已停止的上一轮运行；修订后的蓝图已保留，暂不能安全启动。'
             : 'The start endpoint cannot attach the stopped run. The revised blueprint is saved until it can be started safely.'}</p>
         ) : null}
         {labLineupApplied && (
@@ -1668,21 +2048,38 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             )}`}
           </p>
         )}
-        {shownRecommendation ? (
+        {shownRecommendation && !launchConflict ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
-            primary={!suppressPrimary}
+            active={active} launchResult={confirmationResult} sceneOffer={sceneOffer}
+            quotas={quotas} subscriptionOnly={lock === true}
+            policySlot={typeof policySlot === 'function'
+              ? !revisionLaunch && policySlot({ summary, subscriptionOnly: lock === true, disabled: busy || !!pendingLaunch })
+              : policySlot}
+            onOpenSetup={onOpenSetup} onOpenProviders={onOpenProviders}
+            primary={!suppressPrimary && !confirmRestart}
+            lineupEditorRequested={lineupEditorRequested}
+            onLineupEditorOpened={onLineupEditorOpened}
+            upgradeSession={upgradeSession}
+            upgradeContext={!revisionLaunch && !pendingLaunch && upgradeClient && guidedSession.workspace ? {
+              client: upgradeClient, workspace: guidedSession.workspace,
+              request,
+              sceneMode: () => upgradeClient.getSceneMode(),
+            } : undefined}
+            onSceneModeUpdated={onSceneModeUpdated}
+            onCatalogUpdated={setCatalog}
+            onUpgradesApplied={applyUpgrades}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
+            notReady={launchNotReady} authUnverified={authUnverified}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
             panelAutoTeam={panelAutoTeam}
             savedPanelists={restorablePanelists}
             onRestoreSavedPanelists={restorablePanelists ? () => setCustomPanelists(restorablePanelists) : undefined}
             providers={readyProviders} catalog={catalog} profiles={profiles}
-            pending={busyAction === 'launch'} disabled={!launchable && !pendingLaunch}
+            pending={busyAction === 'launch'} disabled={!canConfirm || repairBlocked}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}
             onLineupChange={changeLineup} onModeChange={changeMode}
             onSwitch={() => {
               setMode(shownRecommendation.mode);
-              saveWorkflow(selectedLineup, shownRecommendation.mode, shownRecommendation.preset, shownRecommendation.size ?? undefined);
               setPreset(shownRecommendation.preset);
               setShowSwitch(false);
             }}
@@ -1692,9 +2089,19 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             leanFlow={flow !== 'inherited' && flow?.switchable
               ? { checked: request.lean_flow !== false, onChange: changeLeanFlow } : null}
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
+            pauseAfterPlan={revisionLaunch ? null
+              : { checked: request.pause_after_plan === true, onChange: setPauseAfterPlan }}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
-            budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} />
+            sceneModeOn={request.scenes !== undefined}
+            repairPreview={repairView}
+            onOpenSceneSettings={onOpenSceneSettings}
+            budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
+        ) : null}
+        {shownRecommendation && firstUse === 'first' && firstUseBlocked ? (
+          <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked guided-brainstorm__first-use" role="alert">
+            <p>{m3.lineup.firstUse.blocked}</p>
+          </div>
         ) : null}
         {shownRecommendation && launchBlock ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">
@@ -1723,7 +2130,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           {shownTurn?.offline && !shownTurn.error ? (
             <p className="guided-brainstorm__offline" role="note">{labels.offlineNotice}</p>
           ) : null}
-          {card?.title ? <p className="guided-brainstorm__title">{card.title}</p> : null}
+          {card?.title ? <p className="guided-brainstorm__title"><MarkdownInline text={card.title} locale={locale} /></p> : null}
           {shownTurn ? (
             <p className="guided-brainstorm__progress-text">
               {labels.progress(progress.clear, progress.total)}
@@ -1739,12 +2146,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                   <span className="guided-brainstorm__item-label">{labels.items[item.id]}</span>
                   <span className="guided-brainstorm__item-status">{labels.statuses[item.status]}</span>
                 </div>
-                {item.value ? <p className="guided-brainstorm__item-value">{item.value}</p> : null}
+                {item.value ? <p className="guided-brainstorm__item-value"><MarkdownInline text={item.value} locale={locale} /></p> : null}
                 {shownTurn ? (
                   <button
                     type="button"
                     className="guided-brainstorm__item-edit"
-                    disabled={busy}
+                    disabled={controlsDisabled}
                     onClick={() => editItem(item.id)}
                   >
                     {labels.editItem}
@@ -1775,7 +2182,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             <div className="guided-brainstorm__assumptions" role="note">
               <p>{labels.assumptionsTitle}</p>
               <ul>
-                {assumptions.map((item) => <li key={item.id}>{labels.items[item.id]}: {item.value}</li>)}
+                {assumptions.map((item) => (
+                  <li key={item.id}>{labels.items[item.id]}: <MarkdownInline text={item.value} locale={locale} /></li>
+                ))}
               </ul>
             </div>
           ) : null}

@@ -11,7 +11,8 @@
           "model": "A"
         }
       ],
-      "cwd": "<repo>"
+      "cwd": "<repo>",
+      "read_only_flags": []
     },
     {
       "provider": "http",
@@ -24,7 +25,8 @@
           "model": "B"
         }
       ],
-      "cwd": "<repo>"
+      "cwd": "<repo>",
+      "read_only_flags": []
     },
     {
       "provider": "http",
@@ -37,7 +39,8 @@
           "model": "S"
         }
       ],
-      "cwd": "<repo>"
+      "cwd": "<repo>",
+      "read_only_flags": []
     }
   ],
   "files": {

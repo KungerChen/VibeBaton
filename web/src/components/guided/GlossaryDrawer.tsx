@@ -1,23 +1,26 @@
 import { TermHostProvider } from '../term/TermHost';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { clickedBackdrop, useExclusiveOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { subscribeGlossaryTermRequests } from '../../lib/overlayLanding';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { syncAssistantHost } from '../assistant/AssistantRoot';
 import {
   CATEGORY_LABELS,
-  GLOSSARY,
-  GLOSSARY_BY_ID,
   GLOSSARY_CATEGORIES,
+  GLOSSARY_INDEX_BY_ID,
   searchGlossary,
   type GlossaryCategory,
   type GlossaryEntry,
 } from '../../data/glossary';
+import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 
 export type GlossaryCategoryFilter = GlossaryCategory | 'all';
 export type GlossaryDetailTab = 'plain' | 'pro';
@@ -26,11 +29,12 @@ const DETAIL_TABS: readonly GlossaryDetailTab[] = ['plain', 'pro'];
 
 /** Glossary entries matching `query` in `locale`, narrowed to `category` when one is chosen. */
 export function filterGlossary(
+  entries: readonly GlossaryEntry[],
   query: string,
   category: GlossaryCategoryFilter,
   locale: Locale,
 ): GlossaryEntry[] {
-  const matches = searchGlossary(query, locale);
+  const matches = searchGlossary(entries, query, locale);
   return category === 'all' ? matches : matches.filter((entry) => entry.category === category);
 }
 
@@ -38,11 +42,12 @@ export function filterGlossary(
  * The term a reader reaches by following the first related link of `id` that exists in the
  * glossary. Unknown ids and entries whose related targets are not written yet return null.
  */
-export function nextRelated(id: string): string | null {
-  const entry = GLOSSARY_BY_ID[id];
+export function nextRelated(entries: readonly GlossaryEntry[], id: string): string | null {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const entry = byId.get(id);
   if (!entry) return null;
   for (const relatedId of entry.related) {
-    if (GLOSSARY_BY_ID[relatedId]) return relatedId;
+    if (byId.has(relatedId)) return relatedId;
   }
   return null;
 }
@@ -60,30 +65,35 @@ export interface GlossaryDrawerProps {
  */
 export function GlossaryDrawer({ open, onClose, initialTermId, locale }: GlossaryDrawerProps) {
   const labels = MESSAGES[locale].glossary;
+  const { entries, failed, retry } = useGlossary(open);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<GlossaryCategoryFilter>('all');
-  const [activeId, setActiveId] = useState<string | null>(initialTermId ?? GLOSSARY[0]?.id ?? null);
+  const [activeId, setActiveId] = useState<string | null>(initialTermId ?? null);
   const [tab, setTab] = useState<GlossaryDetailTab>('plain');
   const dialogRef = useRef<HTMLDialogElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const detailId = useId();
-  useExclusiveOverlay(titleId, open, onClose);
+  const accepted = useExclusiveOverlay(titleId, open, onClose);
 
-  const results = useMemo(
-    () => filterGlossary(query, category, locale),
-    [query, category, locale],
+  const byId = useMemo(
+    () => new Map((entries ?? []).map((entry) => [entry.id, entry])),
+    [entries],
   );
-  const active = (activeId ? GLOSSARY_BY_ID[activeId] : undefined) ?? GLOSSARY[0] ?? null;
+  const results = useMemo(
+    () => (entries ? filterGlossary(entries, query, category, locale) : []),
+    [entries, query, category, locale],
+  );
+  const active = (activeId ? byId.get(activeId) : undefined) ?? entries?.[0] ?? null;
   const related = active
     ? active.related.flatMap((relatedId) => {
-        const target = GLOSSARY_BY_ID[relatedId];
+        const target = byId.get(relatedId);
         return target ? [{ id: relatedId, term: target.term }] : [];
       })
     : [];
 
   const resetSelection = useCallback((termId?: string) => {
-    setActiveId(termId && GLOSSARY_BY_ID[termId] ? termId : GLOSSARY[0]?.id ?? null);
+    setActiveId(termId ?? null);
     setQuery('');
     setCategory('all');
     setTab('plain');
@@ -102,15 +112,22 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
     setCategory('all');
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
+    if (!accepted.current) return;
     if (!dialog.open) dialog.showModal();
+    syncAssistantHost();
     searchRef.current?.focus();
     return () => {
       if (dialog.open) dialog.close();
+      syncAssistantHost();
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (open) syncAssistantHost();
+  }, [open, active?.id, tab]);
 
   useEffect(() => {
     if (open) notifyLandingData();
@@ -120,23 +137,15 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
     <TermHostProvider><dialog data-term-host="true"
       ref={dialogRef}
       className="glossary-drawer"
-      data-glossary-term={active?.id}
+      data-glossary-term={active?.id ?? (activeId && GLOSSARY_INDEX_BY_ID[activeId] ? activeId : undefined)}
       aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) return;
-        const target = event.target as HTMLInputElement | null;
-        if (target?.tagName === 'INPUT' && target.type === 'search' && target.value) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
+        const target = event.target as HTMLInputElement;
+        if (event.key === 'Escape' && target.type === 'search' && target.value) event.stopPropagation();
+        else handleOverlayEscape(event.nativeEvent);
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (clickedBackdrop(event)) onClose();
       }}
     >
       <div className="glossary-drawer__panel">
@@ -194,7 +203,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
             </div>
 
             {/* The closed drawer stays mounted, so only list every term while it is open. */}
-            {!open ? null : results.length === 0 ? (
+            {!open || !entries ? null : results.length === 0 ? (
               <p className="glossary-drawer__empty" role="status">{labels.empty}</p>
             ) : (
               <ul className="glossary-drawer__results" aria-label={labels.title}>
@@ -208,7 +217,11 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                     >
                       <span className="glossary-drawer__result-term">{entry.term}</span>
                       <span className="glossary-drawer__result-one-liner">
-                        {locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                        <MarkdownInline
+                          text={locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                          locale={locale}
+                          disableLinks
+                        />
                       </span>
                     </button>
                   </li>
@@ -217,14 +230,32 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
             )}
           </div>
 
-          {active ? (
+          {!entries ? (
+            open ? (
+              <div className="glossary-drawer__detail">
+                <p className="glossary-drawer__one-liner" role="status">
+                  {failed ? labels.loadFailed : labels.loading}
+                </p>
+                {failed ? (
+                  <div className="glossary-drawer__chips">
+                    <Button type="button" variant="secondary" size="xs" onClick={retry}>
+                      {labels.retry}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null
+          ) : active ? (
             <article className="glossary-drawer__detail" aria-live="polite">
               <div className="glossary-drawer__detail-head">
                 <h3 className="glossary-drawer__term">{active.term}</h3>
                 <Badge variant="outline">{CATEGORY_LABELS[active.category][locale]}</Badge>
               </div>
               <p className="glossary-drawer__one-liner">
-                {locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+                <MarkdownInline
+                  text={locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+                  locale={locale}
+                />
               </p>
 
               <div className="glossary-drawer__tabs" role="tablist" aria-label={labels.title}>
@@ -263,9 +294,12 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                   aria-labelledby={`${detailId}-${key}-tab`}
                   hidden={tab !== key}
                 >
-                  {key === 'plain'
-                    ? (locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en)
-                    : (locale === 'zh' ? active.proExplain_zh : active.proExplain_en)}
+                  <MarkdownAuto
+                    text={key === 'plain'
+                      ? (locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en)
+                      : (locale === 'zh' ? active.proExplain_zh : active.proExplain_en)}
+                    locale={locale}
+                  />
                 </div>
               ))}
 

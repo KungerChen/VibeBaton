@@ -11,6 +11,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -499,6 +500,105 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         limit = assistant_module.ASSISTANT_CLI_TIMEOUT_SEC
         self.assertEqual(seen, [(limit, limit)])
 
+    def test_rate_limited_chat_forwards_provider_retry_after_without_provider_body(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([MockResponse.from_json(
+            {"error": {"message": "internal-provider-detail"}}, status=429, headers={"Retry-After": "15"},
+        )]))
+        self.api_settings(upstream)
+        terminal, payload = self.ask("Test quota")[-1]
+        self.assertEqual(terminal, "error")
+        self.assertEqual(payload["provider"], "custom")
+        self.assertEqual(payload["retry_after_sec"], 15)
+        self.assertNotIn("internal-provider-detail", json.dumps(payload))
+
+    def test_multi_step_telemetry_separates_context_usage_and_costs(self) -> None:
+        self.seed_runs()
+        self.studio.store.log_event(RUN_A, "milestone_rejected", milestone_id="M1")
+        first_usage = {"prompt_tokens": 90, "completion_tokens": 6,
+                       "prompt_tokens_details": {"cached_tokens": 20}}
+        final_usage = {"prompt_tokens": 120, "completion_tokens": 10,
+                       "prompt_tokens_details": {"cached_tokens": 40}}
+        upstream = self.enterContext(MockChatCompletionsServer([
+            MockResponse(sse_chunks=fragmented_tools([
+                tool_call("run", "get_run_state", run_id=RUN_A),
+            ]) + [{"usage": first_usage}]),
+            MockResponse(sse_chunks=[
+                delta(content="Run "), delta(content="reviewed."), {"usage": final_usage},
+            ], chunk_delay_sec=0.01),
+            MockResponse(sse_chunks=[delta(content="Done."), {"usage": {
+                **final_usage, "billed_cost_usd": 0.012,
+            }}]),
+        ]))
+        api = ApiConfig(base_url=upstream.base_url, model="kimi-k2.5")
+        probe = ProbeResult(True, True, True, True, "2026-12-06T00:00:00Z")
+        assistant_config.save(AssistantConfig(mode="api", api=api, probes={(api.base_url, api.model): probe}), self.settings)
+
+        first = self.done(self.ask("What happened?", view=VIEW_A), "Run reviewed.")
+        current = first["telemetry"]
+        self.assertEqual(current["context_prompt_tokens"], 120)
+        self.assertEqual(current["context_source"], "provider")
+        self.assertEqual(current["total_input_tokens"], 210)
+        self.assertEqual(current["cached_tokens"], 60)
+        self.assertEqual(current["output_tokens"], 16)
+        self.assertEqual(current["steps"], 2)
+        self.assertIsNotNone(current["ttft_ms"])
+        self.assertGreater(current["tps"], 0)
+        self.assertIsNotNone(current["tool_ms"])
+        self.assertGreater(current["context_parts"]["tools"], 0)
+        self.assertAlmostEqual(current["turn_cost_usd"], 0.000144)
+        self.assertAlmostEqual(current["cache_savings_usd"], 0.000030)
+        self.assertEqual(current["cost_source"], "api_estimate")
+        self.assertIn("Why was M1 sent back?", first["suggestions"])
+
+        second = self.done(self.ask("And now?", session_id=first["session_id"], view=VIEW_A), "Done.")
+        cost = second["telemetry"]
+        self.assertEqual(cost["cost_source"], "billed")
+        self.assertEqual(cost["turn_cost_usd"], 0.012)
+        self.assertAlmostEqual(cost["session_cost_usd"], 0.012144)
+        self.assertAlmostEqual(cost["total_cost_usd"], 0.012144)
+        self.assertEqual(cost["total_cost_source"], "api_estimate")
+        status, history = self.get(f"{CHAT}/{first['session_id']}/telemetry")
+        self.assertEqual(status, 200)
+        self.assertEqual(history["turns"], [current, cost])
+
+    def test_manual_compaction_preserves_archived_text_and_can_only_run_once_per_turn(self) -> None:
+        original = "Recoverable early evidence. " * 50
+        upstream = self.enterContext(MockChatCompletionsServer([
+            completion("Initial answer."), completion("Recent answer."),
+            completion("Early evidence retained in summary."), completion("Uses the summary."),
+        ]))
+        self.api_settings(upstream)
+        session_id = self.done(self.ask(original), "Initial answer.")["session_id"]
+        latest = self.done(self.ask("Recent question.", session_id=session_id), "Recent answer.")
+
+        with self.request(f"{CHAT}/{session_id}/compact", {}) as response:
+            self.assertEqual(response.status, 200)
+            payload = json.load(response)
+        self.assertEqual(payload["divider"]["kind"], "compacted")
+        self.assertEqual(payload["divider"]["archived_messages"][0]["content"], original)
+        self.assertEqual(payload["retained_turns"], 1)
+        self.assertGreater(payload["released_tokens"], 0)
+        self.assertEqual(payload["before_tokens"], latest["telemetry"]["context_prompt_tokens"])
+        self.assertEqual(payload["before_tokens"] - payload["after_tokens"], payload["released_tokens"])
+        self.assertEqual(payload["telemetry"]["context_prompt_tokens"], payload["after_tokens"])
+        with self.request(f"{CHAT}/{session_id}/compact", {}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone(json.load(response)["divider"])
+
+        self.done(self.ask("Continue with context.", session_id=session_id), "Uses the summary.")
+        self.assertEqual(len(upstream.requests), 4)
+        prompt = json.dumps(upstream.requests[-1].json_body)
+        self.assertIn("Early evidence retained in summary.", prompt)
+        self.assertNotIn(original, prompt)
+        code, history = self.get(f"{CHAT}/{session_id}/telemetry")
+        self.assertEqual(code, 200)
+        self.assertEqual(history["compaction"]["released_tokens"], payload["released_tokens"])
+        self.assertNotIn(original, json.dumps(history))
+        session = self.studio.assistant_sessions.get(session_id)
+        assert session is not None
+        archived = assistant_module.session_telemetry(session, include_archives=True)
+        self.assertEqual(archived["compaction"]["divider"]["archived_messages"][0]["content"], original)
+
     def test_context_error_compacts_and_retries_once_with_separate_usage_rows(self) -> None:
         early_text = "original-continuity-marker " + "early data " * 300
         summary = "Remember the earlier continuity marker."
@@ -512,6 +612,10 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         events = self.ask("A later question", session_id=session_id)
         done = self.done(events, "Answer after retry.")
         self.assertEqual(done["usage"], {key: value * 2 for key, value in USAGE.items()})
+        self.assertEqual(done["telemetry"]["context_prompt_tokens"], USAGE["prompt_tokens"])
+        self.assertEqual(done["telemetry"]["total_input_tokens"], 2 * USAGE["prompt_tokens"])
+        self.assertEqual(done["telemetry"]["steps"], 3)
+        self.assertIn("compacting", [payload.get("phase") for name, payload in events if name == "status"])
         _, failing_request, summary_request, retry = [request.json_body for request in upstream.requests]
         self.assertIn(early_text, failing_request["messages"][1]["content"])
         self.assertIn(early_text, summary_request["messages"][-1]["content"])
@@ -532,7 +636,9 @@ class AssistantChatIntegrationTests(AssistantChatCase):
             completion("A first answer. " * 40), completion("Earlier question condensed."),
             completion("Second answer."), completion("Third answer."),
         ]))
-        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=3800, compact_ratio=0.8))
+        # The 4,784-token threshold sits between the first request (about 4,620) and the second (about 4,950).
+        # The compacted third request (about 4,100) stays well below it, so small prompt additions do not matter.
+        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=5980, compact_ratio=0.8))
         session_id = self.done(self.ask(early_text), "A first answer. " * 40)["session_id"]
         self.done(self.ask("Second question", session_id=session_id), "Second answer.")
         self.done(self.ask("Third question", session_id=session_id), "Third answer.")
@@ -713,6 +819,10 @@ class AssistantModelsRouteTests(AssistantChatCase):
 
     def ready_dsh(self) -> None:
         """Make the host scan report a locally configured DSH without an OPENCODE_API_KEY."""
+        # The local DSH profile holds the key: it is registered under refs in DSH's own credential file.
+        dsh_credentials = Path(self.enterContext(tempfile.TemporaryDirectory())) / ".credentials.yaml"
+        dsh_credentials.write_text("refs:\n  OPENCODE_API_KEY:\n    source: keychain\n", encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DSH_CREDENTIALS": str(dsh_credentials)}))
         self.enterContext(patch.object(
             cli_registry, "resolve_cli_binary",
             side_effect=lambda name: f"/fake/bin/{name}" if name in {"node", "dsh"} else None,
@@ -811,12 +921,78 @@ class AssistantModelsRouteTests(AssistantChatCase):
         self.assertEqual(body["models"], [])
         self.assertTrue(body["allow_manual"])
 
+    # HTTP discovery must not start the developer's installed CLI tools.
+    @patch.object(cli_registry, "resolve_cli_binary", new=lambda binary: None)
+    def test_auto_discovers_builtin_http_providers_from_credentials_and_env(self) -> None:
+        secret_openai = "sk-openai-fixture-secret-value-123"
+        secret_deepseek = "sk-deepseek-fixture-secret-value-456"
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": secret_openai, "ANTHROPIC_API_KEY": "sk-ant-fixture-secret-789"},
+            credentials_path=self.local / "credentials.json",
+        )
+        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret_deepseek}))
+
+        status, body = self.get(self.MODELS)
+
+        self.assertEqual(status, 200, body)
+        providers = body["providers"]
+        by_name = {item["name"]: item for item in providers}
+        self.assertIn("openai_http", by_name)
+        self.assertIn("anthropic_http", by_name)
+        self.assertIn("deepseek_http", by_name)
+        self.assertIn("opencode_http", by_name)
+        self.assertNotIn("gemini_http", by_name)
+
+        self.assertTrue(by_name["openai_http"]["configured"])
+        self.assertTrue(by_name["anthropic_http"]["configured"])
+        self.assertTrue(by_name["deepseek_http"]["configured"])
+        self.assertFalse(by_name["opencode_http"]["configured"])
+
+        # Configured providers must be ordered before unconfigured ones.
+        configured_indices = [idx for idx, item in enumerate(providers) if item["configured"]]
+        unconfigured_indices = [idx for idx, item in enumerate(providers) if not item["configured"]]
+        self.assertTrue(configured_indices and unconfigured_indices)
+        self.assertLess(max(configured_indices), min(unconfigured_indices))
+
+        # Every discovered provider has non-empty model choices from the catalog.
+        self.assertTrue(by_name["openai_http"]["models"])
+        self.assertTrue(by_name["anthropic_http"]["models"])
+        self.assertTrue(by_name["deepseek_http"]["models"])
+
+        # Neither key names nor secret values appear in the JSON payload.
+        serialized = json.dumps(body)
+        for forbidden in (
+            secret_openai, secret_deepseek, "sk-ant-fixture-secret-789",
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+    @patch.object(cli_registry, "resolve_cli_binary", new=lambda binary: None)
+    def test_builtin_http_provider_respects_baton_toml_override(self) -> None:
+        self.project_config.write_text(
+            '[providers.openai_http]\n'
+            'type = "http"\n'
+            'base_url = "https://proxy.example/v1"\n'
+            'api_key_env = "OPENAI_API_KEY"\n',
+            encoding="utf-8",
+        )
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": "sk-openai-proxy-fixture"},
+            credentials_path=self.local / "credentials.json",
+        )
+        status, body = self.get(self.MODELS)
+        self.assertEqual(status, 200, body)
+        openai_entries = [p for p in body["providers"] if p["name"] == "openai_http"]
+        self.assertEqual(len(openai_entries), 1)
+        self.assertEqual(openai_entries[0]["base_url"], "https://proxy.example/v1")
+        self.assertTrue(openai_entries[0]["configured"])
+
 
 class AssistantUsageRouteTests(AssistantChatCase):
     """GET /api/assistant/usage aggregates the local ledger and never returns message text."""
 
     URL = "/api/assistant/usage"
-    ZERO = {"calls": 0, "tokens": 0, "reported_cost_usd": 0.0, "unreported_calls": 0}
+    ZERO = {"calls": 0, "tokens": 0, "reported_cost_usd": 0.0, "unreported_calls": 0, "models": []}
 
     def test_usage_summary_counts_calls_tokens_cost_and_unreported_without_text(self) -> None:
         self.local.mkdir(parents=True, exist_ok=True)
@@ -841,6 +1017,8 @@ class AssistantUsageRouteTests(AssistantChatCase):
             "tokens": 26,
             "reported_cost_usd": 0.75,
             "unreported_calls": 2,
+            "models": [{"provider": "", "model": "", "calls": 5, "input_tokens": 17, "output_tokens": 9,
+                        "reported_cost_usd": 0.75, "unreported_calls": 2}],
         })
         self.assertNotIn("fixture-private-message-marker", json.dumps(body))
 
@@ -859,9 +1037,94 @@ class AssistantUsageRouteTests(AssistantChatCase):
         status, body = self.get(self.URL)
 
         self.assertEqual(status, 200, body)
-        self.assertEqual(body, {
+        self.assertEqual({key: value for key, value in body.items() if key != "models"}, {
             "calls": 2,
             "tokens": 5,
             "reported_cost_usd": 1.0,
             "unreported_calls": 1,
         })
+
+    def test_usage_is_split_by_model_across_projects_and_can_be_limited_to_recent_days(self) -> None:
+        self.local.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc)
+
+        def row(days_ago: int, model: str, tokens: int, project: str) -> str:
+            return json.dumps({
+                "time": (now - timedelta(days=days_ago)).isoformat(), "provider": "openai_http", "model": model,
+                "tokens": {"prompt_tokens": tokens, "completion_tokens": 1}, "reported_cost_usd": 0.1, "workspace": project,
+            })
+
+        self.ledger.write_text("\n".join([
+            row(0, "small", 10, "a"), row(1, "large", 100, "a"), row(2, "large", 100, "b"), row(40, "old", 500, "a"),
+        ]) + "\n", encoding="utf-8")
+
+        status, body = self.get(self.URL)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([(entry["model"], entry["calls"], entry["input_tokens"]) for entry in body["models"]],
+                         [("old", 1, 500), ("large", 2, 200), ("small", 1, 10)])
+        status, body = self.get(self.URL + "?days=7")
+        self.assertEqual([entry["model"] for entry in body["models"]], ["large", "small"])
+        self.assertEqual((body["calls"], body["tokens"], body["reported_cost_usd"]), (3, 213, 0.3))
+        for days in ("0", "-1", "week"):
+            with self.subTest(days=days):
+                self.assertEqual(self.get(f"{self.URL}?days={days}")[0], 400)
+
+    def test_usage_can_be_limited_to_a_range_that_includes_its_start_and_not_its_end(self) -> None:
+        self.local.mkdir(parents=True, exist_ok=True)
+        since, until = 1_796_000_000, 1_796_086_400
+
+        def row(model: str, time: object) -> str:
+            return json.dumps({"time": time, "provider": "openai_http", "model": model,
+                               "tokens": {"prompt_tokens": 1, "completion_tokens": 1}, "reported_cost_usd": 0.1})
+
+        def at(second: float) -> str:
+            return datetime.fromtimestamp(second, timezone(timedelta(hours=8))).isoformat()
+
+        self.ledger.write_text("\n".join([
+            row("before", at(since - 0.001)), row("first", at(since)), row("last", at(until - 0.001)), row("after", at(until)),
+            row("no-time", None), row("bad-time", "yesterday"),
+        ]) + "\n", encoding="utf-8")
+
+        status, body = self.get(f"{self.URL}?since={since}&until={until}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([entry["model"] for entry in body["models"]], ["first", "last"])
+        self.assertEqual((body["calls"], body["tokens"], body["reported_cost_usd"]), (2, 4, 0.2))
+        self.assertEqual(self.get(self.URL)[1]["calls"], 6)
+        for query in (
+            f"since={since}", f"until={until}", f"days=7&since={since}&until={until}", f"since={until}&until={since}",
+            f"since={since}&until={since}", f"since=today&until={until}", f"since=nan&until={until}", f"since={since}&until=inf",
+            f"since=-1&until={until}", f"since={since}&until=1e12",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.get(f"{self.URL}?{query}")[0], 400)
+
+
+class PersonaPreviewTests(AssistantChatCase):
+    """POST /api/assistant/profile/preview sends one short request and saves nothing but its usage."""
+
+    URL = "/api/assistant/profile/preview"
+    PROFILE = {"name": "Mira", "avatar": "default", "personality": "Speak like a calm sailor"}
+
+    def test_the_unsaved_persona_reaches_the_current_model_once(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([
+            MockResponse(sse_chunks=[delta(content="Steady: the yen amount was cut off.")]),
+        ]))
+        self.api_settings(upstream, stream=True, tools=True)
+        with self.request(self.URL, {"profile": self.PROFILE, "locale": "en"}) as response:
+            body = json.load(response)
+        self.assertEqual(body["text"], "Steady: the yen amount was cut off.")
+        self.assertTrue(body["model"])
+        [sent] = upstream.requests
+        messages = sent.json_body["messages"]
+        self.assertIn("calm sailor", messages[0]["content"])
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+        self.assertEqual(len(self.usage_rows()), 1)
+        self.assertFalse((self.local / "assistant_profile.json").exists())
+
+    def test_without_a_ready_model_or_with_a_bad_persona_nothing_is_sent(self) -> None:
+        # An endpoint that was never checked is not ready, and an explicit choice never falls back to another tool.
+        assistant_config.save(AssistantConfig(mode="api", api=ApiConfig(base_url="http://127.0.0.1:1", model="x")), self.settings)
+        for body, status in (({"profile": {**self.PROFILE, "personality": ""}}, 400), ({"profile": self.PROFILE}, 502)):
+            with self.subTest(status=status), self.request(self.URL, body) as response:
+                self.assertEqual(response.status, status)
+        self.assertEqual(self.usage_rows(), [])

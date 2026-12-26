@@ -246,6 +246,41 @@ class AssistantExportApiTests(unittest.TestCase):
         status, payload = self.export(expected_workspace={"path": str(self.repo), "generation": 2})
         self.assertEqual((status, payload.get("code")), (409, "WORKSPACE_CHANGED"))
 
+    def test_markdown_export_closes_unclosed_fences_per_entry(self) -> None:
+        self.store.add_item("Broken memory\n```python\nprint(1)")
+        self.store.append_records(SESSION_ID, [
+            LogRecord(id="d" * 32, at=STARTED_AT, role="assistant", text="Half code\n````ts\nconst x = 1;"),
+            LogRecord(id="e" * 32, at=ENDED_AT, role="user", text="Next message"),
+        ])
+        status, payload = self.export(format="markdown", redacted=False)
+        self.assertEqual(status, 200, payload)
+        md = str(payload["content"])
+        self.assertIn("print(1)\n```", md)
+        self.assertIn("const x = 1;\n````", md)
+
+    def test_export_isolates_corrupt_memory_and_log_files(self) -> None:
+        item = self.store.add_item("selected-memory-marker")
+        self.store.append_records(SESSION_ID, [
+            LogRecord(id="a" * 32, at=STARTED_AT, role="user", text="selected-session-marker"),
+        ])
+        bad_log = self.store.directory / "logs" / f"{OTHER_SESSION_ID}.jsonl"
+        bad_log.write_bytes(b"\xff\xfe{bad-json\n")
+
+        status, payload = self.export(scope="selected", memory_ids=[item["id"]], session_ids=[])
+        self.assertEqual(status, 200, payload)
+        self.assertIn("selected-memory-marker", str(payload["content"]))
+
+        (self.store.directory / "memory.json").write_bytes(b'{"schema_version": 1, "items": [')
+        status, payload = self.export(scope="selected", memory_ids=[], session_ids=[SESSION_ID])
+        self.assertEqual(status, 200, payload)
+        self.assertIn("selected-session-marker", str(payload["content"]))
+
+        status, payload = self.export(scope="all", format="json")
+        self.assertEqual(status, 200, payload)
+        exported = json.loads(str(payload["content"]))
+        self.assertEqual(exported["memories"], [])
+        self.assertEqual([s["session_id"] for s in exported["sessions"]], [SESSION_ID])
+
 
 if __name__ == "__main__":
     unittest.main()

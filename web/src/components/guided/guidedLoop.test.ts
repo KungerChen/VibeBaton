@@ -1,7 +1,7 @@
-import { act, Children, createElement, isValidElement, useCallback, useState, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, createElement, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
+import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch,
+  type RepairPreviewRequest, type RepairPreviewResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { dispatchWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
@@ -9,21 +9,29 @@ import { createAssistantStore } from '../assistant/assistantStore';
 import type { CardView, ConfirmCardResult } from '../assistant/types';
 import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
-import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import type { GuidedSessionState } from './useGuidedSession';
+import {
+  clickNode, deferred, elements, findButton, flush, mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode,
+} from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 vi.mock('./GuidedSetupStep', async (load) => {
   const actual = await load<typeof import('./GuidedSetupStep')>();
-  return { ...actual, GuidedSetupStep: (props: { onReady: (value: typeof lineup) => void }) =>
-    createElement('button', { onClick: () => props.onReady(lineup) }, 'Use team') };
+  return { ...actual, GuidedSetupStep: ({ onFirstUseRead, onReady, onReadiness }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
+    useEffect(() => { onFirstUseRead?.('configured'); }, [onFirstUseRead]);
+    useEffect(() => {
+      const input = {
+        workspace: { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false },
+        drivers: [],
+        scan: { drivers: [], http_api_keys_present: [], scanned_at: 0 },
+        recommended: { ...lineup, ready: true },
+      };
+      onReadiness?.({ input, checking: false, recheck: async () => input });
+    }, [onReadiness]);
+    return createElement('button', { onClick: () => onReady(lineup) }, 'Use team');
+  } };
 });
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
 
 const lineup = { ready: true, roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {},
   source: 'cli' as const, notes_en: '', notes_zh: '' };
@@ -37,36 +45,31 @@ function session(stage: GuidedSession['active_stage']): GuidedSession {
     active_run_id: stage === 'signoff' ? 'run-a' : null, open_human_gate: null, open_drawer: null };
 }
 
+afterEach(() => {
+  unmountAll();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
 describe('Guided loop integration', () => {
-  let root: Root | undefined;
   let view: ReactNode;
 
   async function mount(saved: GuidedSession, snapshot: LiveRunSnapshot | null = null) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
     const client = {
+      withRunWorkspace: vi.fn((workspace: WorkspaceIdentity) => ({ workspace })),
       getGuidedSession: vi.fn(async () => structuredClone(saved)),
       saveGuidedSession: vi.fn(async () => structuredClone(saved)),
       resetGuidedSession: vi.fn(), getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
     } as unknown as BatonApiClient;
     const onFollowRun = vi.fn();
     const onWorkspaceLoaded = vi.fn();
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() {
       view = useGuidedWorkbenchView({ locale: 'en', client, apiMode: 'local', liveSnapshot: snapshot, onFollowRun, onWorkspaceLoaded });
       return null;
     }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mountDom(createElement(Probe));
     return { client, onFollowRun, onWorkspaceLoaded };
   }
-
-  afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
 
   test('restored blueprint shares the workspace client and the session owner', async () => {
     const { client } = await mount(session('blueprint'));
@@ -81,12 +84,14 @@ describe('Guided loop integration', () => {
     const { onWorkspaceLoaded } = await mount(saved);
 
     expect(onWorkspaceLoaded).toHaveBeenCalledExactlyOnceWith(saved.workspace);
-    expect(elements(view).find((node) => node.type === GuidedBrainstormStep)?.props.projectPath).toBe('/repo');
+    const props = elements(view).find((node) => node.type === GuidedBrainstormStep)?.props;
+    expect(props?.projectPath).toBe('/repo');
+    expect(props?.services).toMatchObject({ workspace: saved.workspace });
   });
 
   test('restored sign-off receives revision and rollback routes from the host', async () => {
     await mount(session('signoff'), { run: { id: 'run-a', status: 'READY_FOR_FINAL_GATE' }, milestones: [], tasks: [], events: [], quotas: [] });
-    const panel = elements(view).find((node) => node.type === GuidedSignOffPanel);
+    const panel = elements(view).find((node) => 'lineageLoader' in node.props && 'finalizer' in node.props);
     assert(panel);
     expect(panel.props.priorRfc).toBe('# Blueprint');
     expect(panel.props.onRequestRevision).toEqual(expect.any(Function));
@@ -118,54 +123,6 @@ describe('Guided loop integration', () => {
 
 // A small React host lets these tests mount the real workbench and its steps in
 // Vitest's Node environment. Only the graph renderer and host scan are stubbed.
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) { node.parentNode?.removeChild(node); this.childNodes.push(node); node.parentNode = this; return node; }
-  removeChild(node: TestNode) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node); this.childNodes.splice(this.childNodes.indexOf(before), 0, node); node.parentNode = this; return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
-  set textContent(value: string) {
-    this.childNodes = []; this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = ''; checked = false; selected = false; disabled = false; multiple = false;
-  constructor(tag: string, document: TestDocument) { super(1, tag.toUpperCase(), document); this.tagName = this.nodeName; }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] { return this.childNodes.flatMap((child) => child instanceof TestElement
-    ? child.tagName === 'OPTION' ? [child] : child.options : []); }
-  focus() { this.ownerDocument.activeElement = this; }
-}
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) { const node = new TestNode(3, '#text', this); node.nodeValue = value; return node; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-function propsOf(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
 function findNode(node: TestNode, predicate: (node: TestNode, props: Record<string, unknown>) => boolean): TestNode | undefined {
   if (predicate(node, propsOf(node))) return node;
   for (const child of node.childNodes) { const found = findNode(child, predicate); if (found) return found; }
@@ -204,14 +161,25 @@ function snap(run: Record<string, unknown> | null, tasks: Record<string, unknown
   return { run, tasks, milestones: [], events: [], quotas: [] };
 }
 
+function repairPreview(workspace: WorkspaceIdentity, request: RepairPreviewRequest): RepairPreviewResponse {
+  return { repair_snapshot: {
+    version: 1, workspace, allow_repair_effort_step_up: request.allow_repair_effort_step_up ?? false,
+    lineup_digest: 'lineup', scenes_digest: 'scenes', plans: {},
+  } };
+}
+
 function fakeServer(initial: GuidedSession) {
   let saved = structuredClone(initial);
   const runs = new Map<string, LiveRunSnapshot>();
   const launchedKeys = new Map<string, string>();
   let childNumber = 1;
   let releaseStart: (() => void) | null = null;
+  const previewFor = (workspace: WorkspaceIdentity) =>
+    vi.fn(async (body: RepairPreviewRequest) => repairPreview(workspace, body));
   const client = {
-    withRunWorkspace: vi.fn((_workspace: WorkspaceIdentity): BatonApiClient => client as unknown as BatonApiClient),
+    previewRepair: previewFor({ path: initial.workspace_path ?? '/repo', generation: 1 }),
+    withRunWorkspace: vi.fn((workspace: WorkspaceIdentity): BatonApiClient =>
+      ({ ...client, previewRepair: previewFor(workspace) }) as unknown as BatonApiClient),
     getGuidedSession: vi.fn(async () => structuredClone(saved)),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch, _workspace?: WorkspaceIdentity) => {
       saved = merge(saved, patch as Record<string, unknown>) as unknown as GuidedSession;
@@ -225,7 +193,10 @@ function fakeServer(initial: GuidedSession) {
     getWorkspaceInfo: vi.fn(async () => ({ path: '/repo', is_git_repo: true, has_commits: true })),
     getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
     getModelCatalog: vi.fn(async () => { throw new Error('use built-in catalog'); }),
-    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
+    getLaunchBase: vi.fn(async () => ({ branch: 'main', sha: '1a2b3c4d5e6f', current_branch: 'main', uncommitted: 0 })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: {
+      roles: lineup.roles, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1,
+    } })),
     saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
     saveLineupProfile: vi.fn(), deleteLineupProfile: vi.fn(),
     getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),
@@ -256,6 +227,8 @@ function fakeServer(initial: GuidedSession) {
       const current = runs.get(id)!;
       current.run!.status = 'SUPERSEDED';
       saved = { ...saved, active_stage: 'blueprint', active_run_id: id };
+      const request = saved.brainstorm.guided_revision as string | undefined;
+      if (request) saved.brainstorm.guided_input = JSON.parse(request).requested_changes;
       return { ok: true as const, status: 'SUPERSEDED' as const, run_id: id, failed_tasks: [],
         last_errors: { T1: 'failed check' }, current_sha: String(current.run!.result_sha), run_summary: 'Failed' };
     }),
@@ -287,53 +260,78 @@ function fakeServer(initial: GuidedSession) {
 }
 
 describe('mounted four-stage loop', () => {
-  let root: Root | undefined;
   let container: TestElement;
   let server: ReturnType<typeof fakeServer>;
 
   async function mount(lockGuidedSessionRef?: GuidedWorkbenchProps['lockGuidedSessionRef'], runClient?: BatonApiClient) {
-    const document = new TestDocument();
-    const storage = new Map<string, string>();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-      localStorage: { getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } }));
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('crypto', { randomUUID: () => 'launch-key' });
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
     function Host() {
       const [snapshot, setSnapshot] = useState<LiveRunSnapshot | null>(null);
       const follow = useCallback((id: string) => { void server.client.getRun(id).then(setSnapshot); }, []);
       return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, runClient,
         liveSnapshot: snapshot, onFollowRun: follow, lockGuidedSessionRef });
     }
-    await act(async () => { root!.render(createElement(Host)); });
+    ({ container } = await mountDom(createElement(Host), {
+      setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: true }) }); },
+    }));
+    // Sign-Off loads its page on demand; no test here depends on which one loaded it first.
+    await act(async () => { await vi.dynamicImportSettled(); });
   }
-  async function unmount() { await act(async () => { root?.unmount(); }); root = undefined; }
+  /** Reloads the page: only what the server saved comes back. */
+  async function refresh() { unmountAll(); await mount(); }
+  async function mountAtSignOff() {
+    server = fakeServer({ ...blueprintSession(), active_stage: 'signoff', active_run_id: 'run-1' });
+    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
+      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
+    await mount();
+  }
+  /** The first start stays unanswered until the returned function runs; the second one starts run-1. */
+  function leaveFirstStartUnanswered() {
+    const answer = { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
+    const first = deferred<typeof answer>();
+    server.calls.startRun.mockReturnValueOnce(first.promise);
+    server.calls.startRun.mockImplementationOnce(async () => {
+      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
+        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
+      server.setSaved({ ...server.saved(), active_stage: 'build', active_run_id: 'run-1' });
+      return answer;
+    });
+    return () => act(async () => { first.resolve(answer); });
+  }
   function byClass(name: string) {
     const node = findNode(container, (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes(name));
     assert(node, `Expected .${name}`); return node;
   }
   function button(text: string) {
-    const node = findNode(container, (item) => item.nodeName === 'BUTTON' && item.textContent.trim() === text);
+    const node = findButton(container, text);
     assert(node, `Expected button ${text}; got ${container.textContent}`); return node;
   }
   async function click(node: TestNode) {
     expect(propsOf(node).disabled).not.toBe(true);
-    await act(async () => { (propsOf(node).onClick as () => void)(); });
+    await clickNode(node);
   }
   /** Starting a build is two clicks: the start button, then the confirmation. */
   async function launchAndConfirm() {
-    await click(byClass('guided-launch-bar__launch'));
+    await click(byClass('action-dock__primary'));
+    expect(findNode(container, (node) => node.nodeName === 'DIALOG' && (node as TestElement).open === true)).toBeDefined();
     await click(byClass('guided-launch-bar__confirm-start'));
   }
+  async function editBlueprint(value: string, name = 'guided-brainstorm__input') {
+    const change = propsOf(byClass(name)).onChange as (event: unknown) => void;
+    await act(async () => { change({ target: { value }, currentTarget: { value } }); });
+  }
   async function submitBlueprintMessage(text: string) {
-    const input = byClass('guided-brainstorm__input');
-    await act(async () => { (propsOf(input).onChange as (event: unknown) => void)({ target: { value: text }, currentTarget: { value: text } }); });
+    await editBlueprint(text);
     await act(async () => { (propsOf(byClass('guided-brainstorm__composer')).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
   }
-  afterEach(async () => { if (root) await unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+  async function stopAndReplan() {
+    await click(button('Stop & replan'));
+    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
+    assert(group);
+    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
+    assert(confirm);
+    await click(confirm);
+  }
 
   test('restores each stage and the active human-gate drawer from the session', async () => {
     for (const stage of ['setup', 'blueprint', 'build', 'signoff'] as const) {
@@ -359,7 +357,7 @@ describe('mounted four-stage loop', () => {
       }
       if (stage === 'build') { expect(byClass('guided-decision-drawer')).toBeTruthy(); expect(container.textContent).toContain('Approve?'); }
       if (stage === 'signoff') expect(byClass('guided-sign-off')).toBeTruthy();
-      await unmount();
+      unmountAll();
     }
   });
 
@@ -389,37 +387,41 @@ describe('mounted four-stage loop', () => {
     expect(container.textContent).not.toContain('Approve Alpha?');
   });
 
-  test.each(['queued', 'rejected'] as const)('recovers a %s blueprint edit only in its original workspace', async (saveState) => {
+  function blueprintProjects(source: GuidedSession, target: GuidedSession) {
     vi.useFakeTimers();
     const alpha = { path: '/repo', generation: 1 };
     const beta = { path: '/beta', generation: 2 };
     const returned = { ...alpha, generation: 3 };
+    const projects = new Map([[alpha.path, source], [beta.path, target]]);
     let workspace = alpha;
-    const project = (path: string, input: string): GuidedSession => {
-      const draft = { ...blueprintSession(), workspace_path: path };
-      draft.brainstorm.guided_input = input;
-      return draft;
-    };
-    const projects = new Map([[alpha.path, project(alpha.path, 'Saved Alpha')], [beta.path, project(beta.path, 'Saved Beta')]]);
-    server = fakeServer(projects.get(alpha.path)!);
+    server = fakeServer(source);
     server.calls.getGuidedSession.mockImplementation(async () => ({ ...structuredClone(projects.get(workspace.path)!), workspace }));
     server.calls.getWorkspaceInfo.mockImplementation(async () => ({ ...workspace, is_git_repo: true, has_commits: true }));
-    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
+    function persist(patch: GuidedSessionPatch, expected?: WorkspaceIdentity) {
       if (expected && (expected.path !== workspace.path || expected.generation !== workspace.generation)) {
         throw new ApiError(409, 'The workspace changed', { code: 'WORKSPACE_CHANGED' });
       }
       const saved = merge(projects.get(workspace.path)!, patch) as unknown as GuidedSession;
       projects.set(workspace.path, saved);
       return structuredClone(saved);
-    });
+    }
+    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => persist(patch, expected));
+    return { alpha, beta, returned, projects, persist, select(next: WorkspaceIdentity) { workspace = next; } };
+  }
+
+  test.each(['queued', 'rejected'] as const)('recovers a %s blueprint edit only in its original workspace', async (saveState) => {
+    const source = blueprintSession(), target = { ...blueprintSession(), workspace_path: '/beta' };
+    source.brainstorm.guided_input = 'Saved Alpha';
+    target.brainstorm.guided_input = 'Saved Beta';
+    const { alpha, beta, returned, projects, select } = blueprintProjects(source, target);
     await mount();
     const editor = () => propsOf(byClass('guided-brainstorm__input'));
     const edit = 'Alpha draft typed before switching';
-    await act(async () => { (editor().onChange as (event: unknown) => void)({ target: { value: edit }, currentTarget: { value: edit } }); });
+    await editBlueprint(edit);
     expect(editor().value).toBe(edit);
     expect(server.calls.saveGuidedSession).not.toHaveBeenCalled();
 
-    workspace = beta;
+    select(beta);
     if (saveState === 'rejected') {
       await act(async () => { vi.advanceTimersByTime(400); });
       expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ brainstorm: { guided_input: edit } }, alpha);
@@ -430,7 +432,7 @@ describe('mounted four-stage loop', () => {
     expect(container.textContent).not.toContain('Restore blueprint draft');
     expect(server.calls.saveGuidedSession).toHaveBeenCalledTimes(saveState === 'queued' ? 0 : 1);
 
-    workspace = returned;
+    select(returned);
     await act(async () => { dispatchWorkspaceChanged(returned); });
     expect(editor().value).toBe('Saved Alpha');
     await click(button('Restore blueprint draft'));
@@ -445,46 +447,29 @@ describe('mounted four-stage loop', () => {
     ['guided_input', 'guided-brainstorm__input', 'original'],
     ['guided_pasted_rfc', 'rfc-step__markdown', ''],
   ] as const)('recovers the final %s value after an intermediate save with a delayed receipt', async (field, editorClass, original) => {
-    vi.useFakeTimers();
-    const alpha = { path: '/repo', generation: 1 };
-    const beta = { path: '/beta', generation: 2 };
-    const returned = { ...alpha, generation: 3 };
-    let workspace = alpha;
-    const source = blueprintSession();
+    const source = blueprintSession(), target = { ...blueprintSession(), workspace_path: '/beta' };
     source.brainstorm[field] = original;
     if (field === 'guided_pasted_rfc') source.brainstorm.guided_entry = 'paste';
-    const target = { ...blueprintSession(), workspace_path: beta.path };
-    const projects = new Map([[alpha.path, source], [beta.path, target]]);
-    server = fakeServer(source);
-    server.calls.getGuidedSession.mockImplementation(async () => ({ ...structuredClone(projects.get(workspace.path)!), workspace }));
-    server.calls.getWorkspaceInfo.mockImplementation(async () => ({ ...workspace, is_git_repo: true, has_commits: true }));
-    const persist = (patch: GuidedSessionPatch) => {
-      const saved = merge(projects.get(workspace.path)!, patch) as unknown as GuidedSession;
-      projects.set(workspace.path, saved);
-      return structuredClone(saved);
-    };
+    const { alpha, beta, returned, projects, select, persist } = blueprintProjects(source, target);
     let deliverReceipt!: () => void;
-    server.calls.saveGuidedSession.mockImplementationOnce(async (patch) => {
-      const saved = persist(patch);
+    server.calls.saveGuidedSession.mockImplementationOnce(async (patch, expected) => {
+      const saved = persist(patch, expected);
       return new Promise((resolve) => { deliverReceipt = () => resolve(saved); });
-    }).mockImplementation(async (patch) => persist(patch));
+    });
     await mount();
     const editor = () => propsOf(byClass(editorClass));
-    const edit = (value: string) => act(async () => {
-      (editor().onChange as (event: unknown) => void)({ currentTarget: { value }, target: { value } });
-    });
     expect(editor().value).toBe(original);
-    await edit('intermediate');
+    await editBlueprint('intermediate', editorClass);
     await act(async () => { vi.advanceTimersByTime(400); });
     expect(projects.get(alpha.path)?.brainstorm[field]).toBe('intermediate');
-    await edit(original);
+    await editBlueprint(original, editorClass);
 
-    workspace = beta;
+    select(beta);
     await act(async () => { dispatchWorkspaceChanged(beta); });
     await act(async () => { deliverReceipt(); });
     expect(container.textContent).not.toContain('Restore blueprint draft');
 
-    workspace = returned;
+    select(returned);
     await act(async () => { dispatchWorkspaceChanged(returned); });
     expect(editor().value).toBe('intermediate');
     await click(button('Restore blueprint draft'));
@@ -506,9 +491,9 @@ describe('mounted four-stage loop', () => {
       workspacePath: source.path, workspaceGeneration: source.generation,
       afterRepoRead: false, relaxing: false, status: 'pending',
     };
-    let finish!: (result: ConfirmCardResult) => void;
-    const receipt = new Promise<ConfirmCardResult>((resolve) => { finish = resolve; });
-    const confirmCard = vi.fn(() => receipt);
+    const receipt = deferred<ConfirmCardResult>();
+    const confirmCard = vi.fn(() => receipt.promise);
+    const finish = receipt.resolve;
     const store = createAssistantStore({
       confirmCard,
       startChat: (_request, emit) => ({
@@ -525,8 +510,7 @@ describe('mounted four-stage loop', () => {
     await store.send('Switch to beta');
 
     const editor = () => propsOf(byClass('guided-brainstorm__input'));
-    const edit = (value: string) => (editor().onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } });
-    await act(async () => { edit('Source edit before confirming'); });
+    await editBlueprint('Source edit before confirming');
     let confirming!: Promise<ConfirmCardResult | null>;
     await act(async () => { confirming = store.confirmCard(switchCard.cardId, () => lockRef.current?.()); });
     expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(
@@ -535,7 +519,7 @@ describe('mounted four-stage loop', () => {
     expect(confirmCard).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench')).inert).toBe(true);
     expect(editor().disabled).toBe(true);
-    await act(async () => { edit('Edit attempted during confirmation'); });
+    await editBlueprint('Edit attempted during confirmation');
     expect(editor().value).toBe('Source edit before confirming');
     expect(server.saved().brainstorm.guided_input).toBe('Source edit before confirming');
 
@@ -554,7 +538,7 @@ describe('mounted four-stage loop', () => {
         await confirming;
       });
       expect(editor().value).toBe('Source edit before confirming');
-      await act(async () => { edit('Source edit after the failed switch'); });
+      await editBlueprint('Source edit after the failed switch');
       expect(editor().value).toBe('Source edit after the failed switch');
     }
     expect(propsOf(byClass('guided-workbench')).inert).toBe(false);
@@ -564,77 +548,285 @@ describe('mounted four-stage loop', () => {
   test('duplicate launch and a refresh during its response restore the one active run', async () => {
     server = fakeServer(blueprintSession());
     await mount();
-    const launch = byClass('guided-launch-bar__launch');
+    const launch = byClass('action-dock__primary');
     expect(propsOf(launch).disabled).toBe(false);
     await click(launch);
+    expect(findNode(container, (node) => node.nodeName === 'DIALOG' && (node as TestElement).open === true)).toBeDefined();
     expect(server.calls.startRun).not.toHaveBeenCalled();
     await act(async () => {
       const onClick = propsOf(byClass('guided-launch-bar__confirm-start')).onClick as () => void; onClick(); onClick();
     });
     expect(server.calls.startRun).toHaveBeenCalledOnce();
     expect(server.saved().active_run_id).toBe('run-1');
-    await unmount();
-    await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
     expect(findNode(container, (_node, props) => props['data-testid'] === 'live-canvas')).toBeTruthy();
     await act(async () => { server.release(); });
     expect(server.calls.startRun).toHaveBeenCalledOnce();
   });
 
-  test('starting a blueprint still submits its loaded workspace after the intent has been saved', async () => {
+  function switchAfterSave(trigger: (patch: GuidedSessionPatch) => boolean) {
     const source = { path: '/repo', generation: 1 };
     const target = { path: '/other', generation: 2 };
-    let workspace = source;
+    const project = { source, target, workspace: source };
     server = fakeServer(blueprintSession());
     server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
     const save = server.calls.saveGuidedSession.getMockImplementation()!;
     server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
       const saved = await save(patch, expected);
-      if (patch.workflow?.guided_pending_launch) workspace = target;
+      if (trigger(patch)) project.workspace = target;
       return saved;
     });
+    return project;
+  }
+
+  test('starting a blueprint still submits its loaded workspace after the intent has been saved', async () => {
+    const project = switchAfterSave(patch => Boolean(patch.workflow?.guided_pending_launch));
     const started: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      const expected = new URL(String(input), 'http://studio.test').searchParams.get('expected_workspace');
-      if (expected && expected !== JSON.stringify(workspace)) {
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input), 'http://studio.test');
+      if (init?.method !== 'POST' || !['/api/runs/repair-preview', '/api/runs/start'].includes(url.pathname)) {
+        throw new Error('Unexpected launch request');
+      }
+      if (url.searchParams.get('expected_workspace') !== JSON.stringify(project.workspace)) {
         return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
       }
-      started.push(workspace.path);
+      if (url.pathname === '/api/runs/repair-preview') {
+        return Response.json(repairPreview(project.workspace, JSON.parse(String(init.body))));
+      }
+      started.push(project.workspace.path);
       return Response.json({ run_id: 'wrong-project-run', daemon_pid: 1, status: 'STARTED' }, { status: 201 });
     });
     const api = new BatonApiClient('', fetchImpl);
     api.mode = 'local';
     server.client.startRun = api.startRun.bind(api);
-    server.calls.withRunWorkspace.mockImplementation((expected) => api.withRunWorkspace(expected));
+    const recommendBlueprint = vi.fn(server.calls.recommendBlueprint);
+    server.calls.withRunWorkspace.mockImplementation((expected) => {
+      const bound = api.withRunWorkspace(expected);
+      return { ...server.client, recommendBlueprint, startRun: bound.startRun.bind(bound),
+        previewRepair: bound.previewRepair.bind(bound) } as unknown as BatonApiClient;
+    });
 
     await mount();
+    expect(recommendBlueprint).toHaveBeenCalled();
     await launchAndConfirm();
 
-    expect(workspace).toBe(target);
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      `/api/runs/start?${new URLSearchParams({ expected_workspace: JSON.stringify(source) })}`,
-      expect.objectContaining({ method: 'POST' }),
-    );
+    expect(project.workspace).toBe(project.target);
+    const query = new URLSearchParams({ expected_workspace: JSON.stringify(project.source) });
+    const post = expect.objectContaining({ method: 'POST' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, `/api/runs/repair-preview?${query}`, post);
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, `/api/runs/start?${query}`, post);
     expect(started).toEqual([]);
     expect(container.textContent).toContain('Workspace changed');
   });
 
-  test('sending a blueprint keeps the saved workspace identity across an intervening switch', async () => {
-    const source = { path: '/repo', generation: 1 };
-    const target = { path: '/other', generation: 2 };
-    const message = 'Add a regression check';
-    let workspace = source;
-    server = fakeServer(blueprintSession());
-    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
-    const save = server.calls.saveGuidedSession.getMockImplementation()!;
-    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
-      const saved = await save(patch, expected);
-      if (patch.brainstorm?.guided_input === message) workspace = target;
-      return saved;
+  async function mountWithDraft(draftRecovery: GuidedWorkbenchProps['draftRecovery']) {
+    ({ container } = await mountDom(createElement(GuidedWorkbench, {
+      locale: 'en', client: server.client, apiMode: 'local', draftRecovery, liveSnapshot: null, onFollowRun: vi.fn(),
+    })));
+    const restore = MESSAGES.en.guided.m3.session.restoreDraft;
+    expect(container.textContent).toContain(restore);
+    return restore;
+  }
+
+  test.each([
+    ['option', 'Saved input', null], ['option', '', null], ['retry', 'Saved input', null],
+    ['option', 'Saved input', 'New question'], ['retry', 'Saved input', ''],
+  ] as const)('%s preserves a recoverable draft unless the user edits the box (%j to %j)', async (action, input, edit) => {
+    const saved = blueprintSession();
+    const prompt = turn(saved.brainstorm.latest_rfc_draft);
+    prompt.guide = { ...prompt.guide, question: 'Continue?', options: ['Yes'] };
+    Object.assign(saved.brainstorm, { guided_turn_snapshot: JSON.stringify(prompt), guided_input: input,
+      guided_retry_error: action === 'retry' ? 'Try again' : null });
+    server = fakeServer(saved);
+    const workspace = { path: '/repo', generation: 1 };
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const draftRecovery = new Map([[workspace.path, { guided_input: 'Unsent notes' }]]);
+    const restore = await mountWithDraft(draftRecovery);
+    await click(byClass('guided-brainstorm__' + action));
+    expect(server.calls.brainstormChat).toHaveBeenCalledOnce();
+    expect(server.saved().brainstorm.messages.at(-2)?.content).toBe(action === 'option' ? 'Yes' : 'Build it');
+    expect(server.saved().brainstorm.guided_input).toBe(input);
+    expect(container.textContent).toContain(restore);
+    if (edit === null) await click(button(restore));
+    else await editBlueprint(edit);
+    expect(container.textContent).not.toContain(restore);
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(edit ?? 'Unsent notes');
+  });
+
+  test.each(['reply', 'parent', 'restored clear', 'manual clear', 'new edit'])(
+    'an automatic replan RFC respects unsaved paste edits (%s)', async mode => {
+      const saved = mode === 'reply' ? blueprintSession() : session('blueprint');
+      const workspace = { path: '/repo', generation: 1 };
+      saved.active_run_id = 'run-1';
+      saved.brainstorm.replan_contexts = { 'run-1': JSON.stringify({ ok: true, status: 'SUPERSEDED',
+        run_id: 'run-1', failed_tasks: [], last_errors: {}, current_sha: shaB, run_summary: '' }) };
+      if (mode !== 'reply') Object.assign(saved.brainstorm, { latest_rfc_draft: '', has_online_draft: false,
+        guided_entry: 'paste', ...(mode === 'restored clear' && { guided_pasted_rfc: '# Previous' }) });
+      const unsaved = mode === 'restored clear' ? '' : '# Unsent notes';
+      server = fakeServer(saved);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+      const rfcGate = deferred();
+      server.client.getRunRfc = vi.fn<BatonApiClient['getRunRfc']>(async run_id => {
+        await rfcGate.promise;
+        return { run_id, rfc: { text: '# Parent', bytes: 8, truncated: false } };
+      });
+      const finish = rfcGate.resolve;
+      const restore = await mountWithDraft(new Map([[workspace.path, { guided_pasted_rfc: unsaved }]]));
+      const markdown = () => propsOf(byClass('rfc-step__markdown')).value;
+      if (mode === 'new edit' || mode === 'manual clear') {
+        const value = mode === 'new edit' ? '# New' : '';
+        await editBlueprint('# Initial', 'rfc-step__markdown');
+        await editBlueprint(value, 'rfc-step__markdown');
+        await act(async () => finish());
+        expect(server.client.getRunRfc).toHaveBeenCalledOnce();
+        expect(container.textContent).not.toContain(restore);
+        expect(markdown()).toBe(value);
+        return;
+      }
+      if (mode === 'reply') await submitBlueprintMessage('Improve it');
+      if (mode === 'parent') await act(async () => finish());
+      if (mode !== 'restored clear') expect(server.saved().brainstorm.guided_pasted_rfc)
+        .toBe(mode === 'reply' ? '# Revised blueprint' : '# Parent');
+      await click(button(restore));
+      if (mode === 'restored clear') expect(server.client.getRunRfc).not.toHaveBeenCalled();
+      if (mode === 'reply') await click(byClass('guided-brainstorm__entry-switch'));
+      expect(markdown()).toBe(unsaved);
+      if (mode === 'reply') {
+        await editBlueprint('', 'rfc-step__markdown');
+        await click(byClass('guided-brainstorm__entry-switch'));
+        await click(byClass('guided-brainstorm__entry-switch'));
+        expect(markdown()).toBe('');
+      }
     });
+
+  test.each(['restore', 'unmount', 'clear', 'new session'])(
+    'opening a chat reply for direct editing keeps recovery separate from the seed (%s)', async mode => {
+      vi.useFakeTimers();
+      const saved = session('blueprint');
+      Object.assign(saved.brainstorm, { latest_rfc_draft: '', has_online_draft: false,
+        ...(mode === 'restore' && { guided_entry: 'chat', guided_pasted_rfc: '' }) });
+      const workspace = { path: '/repo', generation: 1 };
+      server = fakeServer(saved);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+      const pending = { guided_pasted_rfc: '# Unsent' };
+      const recovery = new Map([[workspace.path, { ...pending }]]);
+      const restore = await mountWithDraft(recovery);
+      await submitBlueprintMessage('Draft a plan');
+      await click(byClass('guided-brainstorm__entry-switch'));
+      const markdown = () => propsOf(byClass('rfc-step__markdown')).value;
+      expect(markdown()).toBe('# Revised blueprint');
+      if (mode === 'unmount') {
+        unmountAll();
+        expect(recovery.get(workspace.path)).toEqual({ ...pending, guided_entry: 'paste' });
+        return;
+      }
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(server.saved().brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: '# Revised blueprint' });
+      expect(container.textContent).toContain(restore);
+      if (mode === 'new session') {
+        await click(button('Start a new session'));
+        await click(button('Discard and reset'));
+        expect(recovery.size).toBe(0);
+      } else {
+        if (mode === 'clear') await editBlueprint('', 'rfc-step__markdown');
+        else await click(button(restore));
+        expect(markdown()).toBe(mode === 'clear' ? '' : pending.guided_pasted_rfc);
+      }
+      expect(container.textContent).not.toContain(restore);
+    });
+
+  test.each(['clear', 'unsaved', 'newer', 'blank'])('restoring an interrupted revision editor switch respects the current RFC (%s)', async mode => {
+    vi.useFakeTimers();
+    const saved = blueprintSession(), workspace = { path: '/repo', generation: 1 };
+    saved.active_run_id = 'run-1';
+    Object.assign(saved.brainstorm, { guided_entry: 'paste', guided_pasted_rfc: mode === 'unsaved' ? '' : '# Previous',
+      guided_draft_parent_run_id: 'run-1', replan_contexts: { 'run-1': '{}' } });
+    server = fakeServer(saved);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const recovery = new Map([[workspace.path, { guided_pasted_rfc: '# Unsent' }]]);
+    const restore = await mountWithDraft(recovery);
+    const edit = mode === 'blank' ? '# Saved edit' : '';
+    if (mode !== 'unsaved') await editBlueprint(edit, 'rfc-step__markdown');
+    await click(byClass('guided-brainstorm__entry-switch'));
+    await act(async () => { vi.advanceTimersByTime(400); });
+    await click(byClass('guided-brainstorm__entry-switch'));
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(edit);
+    unmountAll();
+    if (mode === 'newer' || mode === 'blank') {
+      const newer = server.saved();
+      newer.brainstorm.guided_pasted_rfc = mode === 'newer' ? '# Newer' : '';
+      server.setSaved(newer);
+    }
+    await mountWithDraft(recovery);
+    await click(button(restore));
+    const expected = mode === 'newer' ? '# Newer' : mode === 'unsaved' ? '# Unsent' : '';
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(expected);
+    expect(server.saved().brainstorm).toMatchObject({ guided_entry: 'paste', guided_pasted_rfc: expected });
+    expect(server.saved().brainstorm.latest_rfc_draft).toBe(edit || saved.brainstorm.latest_rfc_draft);
+  });
+
+  test.each([false, true])('restoring the editor after a reset respects a manual clear (%s)', async cleared => {
+    const saved = blueprintSession(), workspace = { path: '/repo', generation: 1 };
+    Object.assign(saved.brainstorm, { guided_entry: 'chat', guided_pasted_rfc: '' });
+    server = fakeServer(saved);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+    const pending = { guided_entry: 'paste' as const, ...(cleared && { guided_pasted_rfc: '' }) };
+    const restore = await mountWithDraft(new Map([[workspace.path, pending]]));
+    await click(button(restore));
+    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(cleared ? '' : saved.brainstorm.latest_rfc_draft);
+  });
+
+  test.each(['before', 'after'])('returning from history %s a reply keeps the next blueprint draft', async (when) => {
+    const saved = blueprintSession();
+    saved.brainstorm.selected_l0_model = 'codex:preferred@high';
+    server = fakeServer(saved);
+    const answer = server.calls.brainstormChat.getMockImplementation()!;
+    const chatGate = deferred();
+    server.calls.brainstormChat.mockImplementationOnce(async (payload) => {
+      await chatGate.promise;
+      return answer(payload);
+    });
+    const finish = chatGate.resolve;
+    const history = snap({ id: 'earlier', status: 'RUNNING' });
+    const host = (other: boolean, version = 1) => createElement(GuidedWorkbench, {
+      locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: other ? history : null, onFollowRun: vi.fn(),
+      defaultsVersion: version, providersVersion: version,
+      route: other ? { view: 'run', runId: 'earlier', stage: 'build' } : { view: 'blueprint' },
+    });
+    const dom = await mountDom(host(false));
+    container = dom.container;
+    await submitBlueprintMessage('First message');
+    await editBlueprint('Next message');
+    await dom.render(host(true));
+    const reads = server.calls.getL0Models.mock.calls.length;
+    const recommendations = server.calls.recommendBlueprint.mock.calls.length;
+    await dom.render(host(true, 2));
+    expect(server.calls.getL0Models).toHaveBeenCalledTimes(reads);
+    expect(server.calls.recommendBlueprint).toHaveBeenCalledTimes(recommendations);
+    if (when === 'before') {
+      await dom.render(host(false, 2));
+      expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(true);
+      expect(propsOf(byClass('guided-brainstorm__model-controls')).disabled).toBe(true);
+      await editBlueprint('Edited after returning');
+    }
+    await act(async () => finish());
+    expect(server.calls.brainstormChat).toHaveBeenCalledOnce();
+    const expected = when === 'before' ? 'Edited after returning' : 'Next message';
+    expect(server.saved().brainstorm).toMatchObject({ guided_input: expected, selected_l0_model: 'codex:preferred@high' });
+    if (when === 'after') await dom.render(host(false, 2));
+    expect(server.calls.getL0Models).toHaveBeenCalledTimes(reads + 1);
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(expected);
+    expect(propsOf(byClass('guided-brainstorm__send')).disabled).toBe(false);
+  });
+
+  test('sending a blueprint keeps the saved workspace identity across an intervening switch', async () => {
+    const message = 'Add a regression check';
+    const project = switchAfterSave(patch => patch.brainstorm?.guided_input === message);
     const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
       const request = JSON.parse(String(init?.body));
-      if (request.expected_workspace && request.expected_workspace.path !== workspace.path) {
+      if (request.expected_workspace && request.expected_workspace.path !== project.workspace.path) {
         return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
       }
       return Response.json(turn('# Wrong project draft'));
@@ -646,13 +838,13 @@ describe('mounted four-stage loop', () => {
     await mount();
     await submitBlueprintMessage(message);
 
-    expect(workspace).toBe(target);
-    expect(server.calls.saveGuidedSession).toHaveBeenCalledWith({ brainstorm: { guided_input: message } }, source);
+    expect(project.workspace).toBe(project.target);
+    expect(server.calls.saveGuidedSession).toHaveBeenCalledWith({ brainstorm: { guided_input: message } }, project.source);
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/brainstorm/chat', expect.objectContaining({
       method: 'POST', body: expect.any(String),
     }));
     expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({
-      expected_workspace: source, messages: expect.arrayContaining([{ role: 'user', content: message }]),
+      expected_workspace: project.source, messages: expect.arrayContaining([{ role: 'user', content: message }]),
     });
     expect(container.textContent).toContain(MESSAGES.en.guided.m3.brainstorm.workspaceChanged);
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(message);
@@ -710,7 +902,7 @@ describe('mounted four-stage loop', () => {
     await mount(undefined, api.withRunWorkspace(source));
 
     const copy = MESSAGES.en.guided;
-    await click(button(copy.signOff.approve));
+    await click(button(copy.signOff.approveInto('main')));
     workspace = target;
     await click(button(copy.evidence.confirmBinding));
     await click(button(copy.signOff.openFolder));
@@ -728,55 +920,37 @@ describe('mounted four-stage loop', () => {
 
   test('refresh before launch completes replays the saved key and converges on one run', async () => {
     server = fakeServer(blueprintSession());
-    let finishFirst!: (result: { run_id: string; daemon_pid: number; status: string }) => void;
-    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
-    server.calls.startRun.mockImplementationOnce(async () => {
-      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
-        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-      const latest = server.saved(); latest.active_stage = 'build'; latest.active_run_id = 'run-1';
-      server.setSaved(latest);
-      return { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
-    });
+    const answerFirstStart = leaveFirstStartUnanswered();
     await mount(); await launchAndConfirm();
     expect(server.saved().active_run_id).toBeNull();
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
-    await unmount(); await mount();
+    await refresh();
     await launchAndConfirm();
     const keys = server.calls.startRun.mock.calls.map(([payload]) => payload.launch_request_id);
     expect(keys).toEqual(['launch-key', 'launch-key']);
     expect(server.runs.size).toBe(1);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
-    await act(async () => { finishFirst({ run_id: 'run-1', daemon_pid: 1, status: 'STARTED' }); });
+    await answerFirstStart();
   });
 
   test('a pasted RFC survives an unanswered start and a refresh, and the retry sends the saved request once more', async () => {
     const pasted = '# Health endpoint\n\n## Goals\n- Add a health endpoint.\n';
-    const wait = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    const wait = () => flush(450);
     server = fakeServer(session('blueprint'));
-    let finishFirst!: (result: { run_id: string; daemon_pid: number; status: string }) => void;
-    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
-    server.calls.startRun.mockImplementationOnce(async () => {
-      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
-        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-      const latest = server.saved(); latest.active_stage = 'build'; latest.active_run_id = 'run-1';
-      server.setSaved(latest);
-      return { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
-    });
+    const answerFirstStart = leaveFirstStartUnanswered();
     await mount();
-    await act(async () => {
-      (propsOf(byClass('rfc-step__markdown')).onChange as (event: unknown) => void)({ currentTarget: { value: pasted } });
-    });
+    await editBlueprint(pasted, 'rfc-step__markdown');
     await wait();
-    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted);
+    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted, null, false);
     await launchAndConfirm();
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
     expect(server.saved().active_run_id).toBeNull();
 
-    await unmount(); await mount();
+    await refresh();
     await wait();
     expect(propsOf(byClass('rfc-step__markdown')).value).toBe(pasted);
     expect(propsOf(byClass('rfc-step__markdown')).readOnly).toBe(true);
-    await click(byClass('guided-launch-bar__launch'));
+    await click(byClass('action-dock__primary'));
     expect(container.textContent).toContain('Health endpoint');
     await click(byClass('guided-launch-bar__confirm-start'));
     const payloads = server.calls.startRun.mock.calls.map(([payload]) => payload);
@@ -785,7 +959,7 @@ describe('mounted four-stage loop', () => {
     expect(payloads[0]).toMatchObject({ rfc_markdown: pasted, mode: 'overnight' });
     expect(server.runs.size).toBe(1);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
-    await act(async () => { finishFirst({ run_id: 'run-1', daemon_pid: 1, status: 'STARTED' }); });
+    await answerFirstStart();
   });
 
   test('FAILED returns to Blueprint and starts a child using the revised draft', async () => {
@@ -797,10 +971,7 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'FAILED', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Stop & replan'));
-    const confirm = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
-    assert(confirm); const confirmButton = findNode(confirm, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
-    assert(confirmButton); await click(confirmButton);
+    await stopAndReplan();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(container.textContent).toContain('failed check');
     expect(server.saved().workflow.guided_pending_launch).toBeNull();
@@ -809,9 +980,9 @@ describe('mounted four-stage loop', () => {
       revision_context: { prior_rfc: '# Blueprint', requested_changes: 'Fix tests' },
       failure_context: expect.stringContaining('failed check'),
     }));
-    const launch = byClass('guided-launch-bar__launch'); expect(propsOf(launch).disabled).toBe(false);
+    const launch = byClass('action-dock__primary'); expect(propsOf(launch).disabled).toBe(false);
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('# Revised blueprint'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('# Revised blueprint')]);
     expect(server.calls.startRun).not.toHaveBeenCalled();
     expect(server.saved().active_run_id).toBe('run-2');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
@@ -821,28 +992,23 @@ describe('mounted four-stage loop', () => {
     ['Undo latest revision', 'revert_revision', shaB],
     ['Abandon all revisions', 'abandon_all', shaA],
   ])('request changes moves A→B→C through Blueprint and %s targets the selected SHA', async (label, mode, target) => {
-    const saved = blueprintSession(); saved.active_stage = 'signoff'; saved.active_run_id = 'run-1';
-    server = fakeServer(saved);
-    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
-      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-    await mount();
+    await mountAtSignOff();
     await click(button('Request changes'));
     const note = byClass('guided-sign-off__note');
     await act(async () => { (propsOf(note).onChange as (event: unknown) => void)({ currentTarget: { value: 'Add coverage' } }); });
-    await click(button('Request changes'));
+    await click(button('Send back to blueprint'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.calls.stopAndReplan).toHaveBeenCalledOnce();
-    await unmount();
-    await mount();
+    await refresh();
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe('Add coverage');
     await submitBlueprintMessage('Add coverage');
     expect(server.calls.brainstormChat.mock.calls.at(-1)?.[0]).not.toHaveProperty('failure_context');
     await launchAndConfirm();
-    expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('Add coverage'));
+    expect(server.calls.requestChanges.mock.lastCall!.slice(0, 2)).toEqual(['run-1', expect.stringContaining('Add coverage')]);
     const child = server.runs.get('run-2')!;
     expect(child.run).toMatchObject({ parent_run_id: 'run-1', start_sha: shaB, result_sha: shaC });
     child.run!.status = 'READY_FOR_FINAL_GATE';
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     const targetBtn = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === mode);
     assert(targetBtn, `Expected time machine target for ${mode}`);
@@ -853,26 +1019,18 @@ describe('mounted four-stage loop', () => {
     await click(button('Confirm rollback'));
     expect(server.calls.rollbackRun).toHaveBeenCalledWith('run-2', mode);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await click(button('Stop & replan'));
-    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
-    assert(group);
-    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
-    assert(confirm); await click(confirm);
+    await stopAndReplan();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
 
   test('merge completion stays on Sign-Off and exposes guarded undo', async () => {
-    const saved = blueprintSession(); saved.active_stage = 'signoff'; saved.active_run_id = 'run-1';
-    server = fakeServer(saved);
-    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
-      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-    await mount();
-    await click(button('Approve & merge'));
+    await mountAtSignOff();
+    await click(button('Approve & merge into main'));
     expect(server.calls.finalizeRun).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await unmount(); await mount();
+    await refresh();
     const undoTarget = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === 'undo');
     assert(undoTarget, 'Expected time machine undo target');
     await click(undoTarget);
@@ -880,6 +1038,49 @@ describe('mounted four-stage loop', () => {
     expect(server.calls.rollbackRun).toHaveBeenCalledWith('run-1', 'undo');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
   });
+
+  test.each(['success', 'cancel', 'rejected', 'new edit', 'replacement', 'reopened', 'switch at receipt']
+    .flatMap(outcome => [['conversation', outcome], ['session', outcome]]))(
+    'clearing the %s discards only its confirmed recovery fields (%s)', async (scope, outcome) => {
+      const saved = blueprintSession();
+      let workspace = { path: '/repo', generation: 1 };
+      const pending = { guided_input: 'Unsent', guided_pasted_rfc: '# Unsaved RFC', guided_entry: 'chat' as const };
+      const draftRecovery = new Map([[workspace.path, { ...pending }]]);
+      server = fakeServer(saved);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace }));
+      const resetGate = deferred();
+      server.calls.resetGuidedSession.mockImplementation(async () => {
+        await resetGate.promise;
+        if (outcome === 'rejected') throw new ApiError(409, 'Changed', { code: 'BRAINSTORM_SESSION_CHANGED' });
+        if (scope === 'session') return session('setup');
+        return { ...saved, brainstorm: { ...saved.brainstorm, messages: [], latest_rfc_draft: '',
+          guided_turn_snapshot: null, guided_input: '', guided_pasted_rfc: '', guided_entry: 'chat' } };
+      });
+      const finish = resetGate.resolve;
+      const restore = await mountWithDraft(draftRecovery);
+      if (scope === 'session') {
+        await click(button('Start a new session'));
+        await click(button(outcome === 'cancel' ? 'Cancel' : 'Discard and reset'));
+      } else {
+        await click(byClass('guided-brainstorm__restart'));
+        await click(byClass('guided-brainstorm__restart-' + (outcome === 'cancel' ? 'cancel' : 'confirm')));
+      }
+      expect(server.calls.resetGuidedSession).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1);
+      if (outcome === 'new edit') draftRecovery.get(workspace.path)!.guided_input = 'New input';
+      if (outcome === 'replacement') draftRecovery.set(workspace.path, { ...pending });
+      const reopen = () => {
+        workspace = { ...workspace, generation: 2 };
+        dispatchWorkspaceChanged(workspace);
+      };
+      if (outcome === 'reopened') await act(async () => reopen());
+      if (outcome !== 'cancel') await act(async () => {
+        if (outcome === 'switch at receipt') reopen();
+        finish();
+      });
+      expect(container.textContent.includes(restore)).toBe(outcome !== 'success');
+      expect(draftRecovery.get(workspace.path)).toEqual(outcome === 'success' ? undefined
+        : outcome === 'new edit' ? { guided_input: 'New input' } : pending);
+    });
 
   test('Start over resets the saved draft and returns to Workspace', async () => {
     server = fakeServer(blueprintSession()); await mount();
@@ -899,21 +1100,21 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__setup')).hidden).toBe(false);
     expect(server.saved().active_stage).toBe('blueprint');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
 
   test('does not leave Workspace before its Blueprint transition is saved', async () => {
     server = fakeServer(session('setup'));
     const write = server.calls.saveGuidedSession.getMockImplementation()!;
-    let finish!: () => void;
+    const saveGate = deferred();
     server.calls.saveGuidedSession.mockImplementationOnce(async (patch) => {
-      await new Promise<void>((resolve) => { finish = resolve; });
+      await saveGate.promise;
       return write(patch);
     });
     await mount(); await click(button('Use team'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('setup');
-    await act(async () => { finish(); });
+    await act(async () => { saveGate.resolve(); });
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.saved().active_stage).toBe('blueprint');
   });

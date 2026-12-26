@@ -1,9 +1,10 @@
+import { receiptCases } from './gateReceipt.testSupport';
 import { act, createElement, type ReactElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { EvidenceMatrix, EvidenceTable, criteriaChangeNote, evidenceCell, plainCriterionDescription } from './EvidenceMatrix';
 import signOffSource from './GuidedSignOffPanel.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -34,6 +35,12 @@ const ROWS = [
 ];
 
 describe('evidenceCell', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, state, flag) => {
+    const row = criterion(1, 'test', { receipts, state: 'receipt', result: 'passed' });
+    expect(evidenceCell(row)).toBe(`receipt_${state}`);
+    const html = draw(evidence({ criteria: [row] }));
+    expect(html.match(/data-passed="([^"]+)"/)?.[1]).toBe(flag);
+  });
   test('a row is passed only with a receipt whose latest result has exit code 0', () => {
     expect(ROWS.map(evidenceCell)).toEqual(['receipt_passed', 'files_only', 'not_linked', 'receipt_failed']);
     // The latest receipt of a command decides: failed then fixed is passed, passed then broken is failed.
@@ -111,8 +118,8 @@ describe('the Sign-Off evidence matrix', () => {
 
   test('the Chinese copy names the same three states', () => {
     const shown = text(draw(evidence({ criteria: ROWS }), 'zh'));
-    for (const label of ['有门禁回执：通过', '有门禁回执：失败', '仅有改动文件', '未关联', '运行级回执']) expect(shown).toContain(label);
-    expect(shown).toContain('4 条验收条件中，1 条有通过的门禁回执，1 条的门禁回执是失败');
+    for (const label of ['门禁回执：通过', '门禁回执：失败', '仅有改动文件', '未关联', '运行级回执']) expect(shown).toContain(label);
+    expect(shown).toContain('共 4 条验收条件：1 条门禁通过，1 条门禁失败');
   });
 
   test('receipt targets keep their identifier in Chinese and name milestones, tasks and the final gate', () => {
@@ -123,7 +130,7 @@ describe('the Sign-Off evidence matrix', () => {
       receipts: [receipt(index + 1, `command ${index + 1}`, 0, { target_id: target })],
     }));
     const shown = text(draw(evidence({ criteria: rows }), 'zh'));
-    expect(shown).toContain('终审');
+    expect(shown).toContain('验收');
     expect(shown).toContain('里程碑 1');
     expect(shown).toContain('任务 1');
     expect(shown).toContain('1 / 1');
@@ -134,55 +141,113 @@ describe('the Sign-Off evidence matrix', () => {
 
 describe('loading the matrix', () => {
   test('reads the evidence of the shown run, again when its status changes, and offers a retry on failure', async () => {
-    type TestNode = {
-      nodeType: number; tagName: string; children: TestNode[]; textContent: string; parentNode: TestNode | null;
-      [key: string]: unknown;
-    };
-    const document: Record<string, unknown> = { addEventListener() {} };
-    const node = (tag: string, value = ''): TestNode => ({
-      nodeType: tag === '#text' ? 3 : 1, tagName: tag, children: [], style: {}, ownerDocument: document, parentNode: null,
-      textContent: value,
-      setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
-      appendChild(child: TestNode) { (this as unknown as TestNode).children.push(child); child.parentNode = this as unknown as TestNode; },
-      insertBefore(child: TestNode, before: TestNode | null) {
-        const self = this as unknown as TestNode;
-        self.children.splice(before ? self.children.indexOf(before) : self.children.length, 0, child);
-        child.parentNode = self;
-      },
-      removeChild(child: TestNode) { const self = this as unknown as TestNode; self.children.splice(self.children.indexOf(child), 1); },
-    });
-    document.createElement = (tag: string) => node(tag);
-    document.createElementNS = (_: string, tag: string) => node(tag);
-    document.createTextNode = (value: string) => node('#text', value);
-    const shown = (item: TestNode): string => item.textContent + item.children.map(shown).join(' ');
-
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' } });
     const loader = vi.fn(async (runId: string) => evidence({ run_id: runId, criteria: [ROWS[0]] }));
-    const container = node('DIV');
-    const root = createRoot(container as unknown as HTMLElement);
-    const render = (runId: string, runStatus: string) =>
-      act(async () => root.render(createElement(EvidenceMatrix, { runId, runStatus, locale: 'en', loader })));
-    try {
-      await render('r1', 'READY_FOR_FINAL_GATE');
-      expect(loader.mock.calls).toEqual([['r1']]);
-      expect(shown(container)).toContain('Gate receipt: passed');
-      await render('r1', 'COMPLETED');
-      expect(loader).toHaveBeenCalledTimes(2);
-      loader.mockRejectedValueOnce(new Error('offline'));
-      await render('r2', 'COMPLETED');
-      expect(loader).toHaveBeenLastCalledWith('r2');
-      // Another run's rows never stand in while this run's evidence is missing.
-      expect(shown(container)).toContain(MESSAGES.en.guided.evidence.failed);
-      expect(shown(container)).not.toContain('Gate receipt: passed');
-    } finally {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    }
+    const matrix = (runId: string, runStatus: string) => createElement(EvidenceMatrix, { runId, runStatus, locale: 'en', loader });
+    const { container, render } = await mount(matrix('r1', 'READY_FOR_FINAL_GATE'));
+    expect(loader.mock.calls).toEqual([['r1']]);
+    expect(container.textContent).toContain('Gate receipt: passed');
+    await render(matrix('r1', 'COMPLETED'));
+    expect(loader).toHaveBeenCalledTimes(2);
+    loader.mockRejectedValueOnce(new Error('offline'));
+    await render(matrix('r2', 'COMPLETED'));
+    expect(loader).toHaveBeenLastCalledWith('r2');
+    // Another run's rows never stand in while this run's evidence is missing.
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.failed);
+    expect(container.textContent).not.toContain('Gate receipt: passed');
+  });
+
+  test('switching evidence loader for the same run clears stale data while pending, ignores late responses, and never falls back on failure', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const fromSource = (name: string) => evidence({
+      run_id: 'run-42',
+      criteria: [criterion(1, `${name} criterion`, { state: 'files_only', files: [`${name}.ts`] })],
+      file_tasks: { [`${name}.ts`]: ['T1'] },
+    });
+
+    const loaderA = vi.fn(async () => fromSource('Alpha'));
+    const pendingB = deferred<RunEvidenceResponse>();
+    const loaderB = vi.fn(() => pendingB.promise);
+    const matrix = (loader: (runId: string) => Promise<RunEvidenceResponse>) =>
+      createElement(EvidenceMatrix, { runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', locale: 'en', loader });
+
+    const { container, render } = await mount(matrix(loaderA));
+    expect(container.textContent).toContain('Alpha.ts');
+
+    // Pending switch to a new source with the same runId must not retain old files or criteria.
+    await render(matrix(loaderB));
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.loading);
+    expect(container.textContent).not.toContain('Alpha.ts');
+    expect(container.textContent).not.toContain('Alpha criterion');
+
+    // Failure on the new source must show the error state and never fall back to the old source.
+    await act(async () => { pendingB.reject(new Error('offline')); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.failed);
+    expect(container.textContent).not.toContain('Alpha.ts');
+
+    // Late resolve and late reject from an earlier source cannot overwrite the current source.
+    const lateResolve = deferred<RunEvidenceResponse>();
+    const lateReject = deferred<RunEvidenceResponse>();
+    const current = deferred<RunEvidenceResponse>();
+    await render(matrix(vi.fn(() => lateResolve.promise)));
+    await render(matrix(vi.fn(() => lateReject.promise)));
+    await render(matrix(vi.fn(() => current.promise)));
+    await act(async () => { lateResolve.resolve(fromSource('Alpha')); });
+    await act(async () => { lateReject.reject(new Error('stale failure')); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.evidence.loading);
+    expect(container.textContent).not.toContain('Alpha.ts');
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.evidence.failed);
+
+    await act(async () => { current.resolve(fromSource('Beta')); });
+    expect(container.textContent).toContain('Beta.ts');
+    expect(container.textContent).not.toContain('Alpha.ts');
+  });
+
+  test('same-source refresh via binding confirmation keeps current evidence visible until updated', async () => {
+    let resolveRefresh!: (value: RunEvidenceResponse) => void;
+    const initial = evidence({
+      run_id: 'run-42',
+      criteria: [criterion(1, 'The import works.', {
+        state: 'files_only',
+        files: ['keep.ts'],
+        proposal: { gate_commands: [CHECK], source: 'model_proposed' },
+      })],
+    });
+    const loader = vi.fn<() => Promise<RunEvidenceResponse>>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    const onConfirmBinding = vi.fn(async () => {});
+    const view = await mountMatrix(createElement(EvidenceMatrix, {
+      runId: 'run-42', locale: 'en', loader, onConfirmBinding,
+    }));
+    expect(view.container.textContent).toContain('keep.ts');
+
+    await view.click(copy.confirmBinding);
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).toContain('keep.ts');
+
+    await act(async () => {
+      resolveRefresh(evidence({
+        run_id: 'run-42',
+        criteria: [criterion(1, 'The import works.', {
+          state: 'bound_not_run',
+          files: ['updated.ts'],
+          binding: { gate_commands: [CHECK], source: 'human_confirmed', confirmed: true, via: 'launch' },
+          missing_commands: [CHECK],
+        })],
+      }));
+    });
+    expect(view.container.textContent).toContain('updated.ts');
   });
 
   test('Sign-Off shows the matrix through the evidence endpoint of the shown run', () => {
-    expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}');
+    expect(signOffSource).toContain('const receiptStatus = completedResult?.status ?? runStatus;');
+    expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={receiptStatus} locale={locale} loader={evidenceLoader}');
+    expect(signOffSource).toContain('receiptRevision={receiptRevision}');
     expect(workbenchSource).toContain('runClient.getRunEvidence(id)');
     expect(workbenchSource).toContain('evidenceLoader={evidenceLoader}');
   });
@@ -191,82 +256,19 @@ describe('loading the matrix', () => {
 const CHECK = 'python -m unittest discover -s tests';
 const copy = MESSAGES.en.guided.evidence;
 
-type Listener = (event: Record<string, unknown>) => void;
-
-class MatrixNode {
-  readonly nodeType: number;
-  readonly children: MatrixNode[] = [];
-  readonly style: Record<string, string> = {};
-  parentNode: MatrixNode | null = null;
-  checked = false;
-  value = '';
-
-  constructor(readonly tagName: string, public textContent: string, readonly ownerDocument: Record<string, unknown>) {
-    this.nodeType = tagName === '#text' ? 3 : 1;
-  }
-
-  setAttribute() {}
-  removeAttribute() {}
-  addEventListener(_type: string, _callback: Listener, _capture = false) {}
-  removeEventListener() {}
-  focus() {}
-  appendChild(child: MatrixNode) { this.insertBefore(child, null); }
-  insertBefore(child: MatrixNode, before: MatrixNode | null) {
-    const index = before ? this.children.indexOf(before) : this.children.length;
-    this.children.splice(index, 0, child);
-    child.parentNode = this;
-  }
-  removeChild(child: MatrixNode) {
-    this.children.splice(this.children.indexOf(child), 1);
-    child.parentNode = null;
-  }
-  findAll(tag: string, predicate: (node: MatrixNode) => boolean = () => true, out: MatrixNode[] = []): MatrixNode[] {
-    if (this.tagName === tag && predicate(this)) out.push(this);
-    for (const child of this.children) child.findAll(tag, predicate, out);
-    return out;
-  }
-  find(tag: string, predicate?: (node: MatrixNode) => boolean): MatrixNode | undefined {
-    return this.findAll(tag, predicate)[0];
-  }
-  get text(): string { return this.textContent + this.children.map((child) => child.text).join(''); }
-}
+afterEach(() => {
+  unmountAll();
+  vi.unstubAllGlobals();
+});
 
 async function mountMatrix(element: ReactElement) {
-  const listeners = new Map<string, Listener>();
-  const document: Record<string, unknown> = { addEventListener() {} };
-  class BoundNode extends MatrixNode {
-    override addEventListener(type: string, callback: Listener, capture = false) {
-      if (!capture) listeners.set(type, callback);
-    }
-  }
-  document.createElement = (tag: string) => new BoundNode(tag, '', document);
-  document.createElementNS = (_: string, tag: string) => new BoundNode(tag, '', document);
-  document.createTextNode = (value: string) => new BoundNode('#text', value, document);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' },
-    matchMedia: () => ({ matches: false }),
-  });
-  const container = new BoundNode('DIV', '', document);
-  const root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root.render(element));
+  const { container } = await mount(element, { setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: false }) }); } });
   const click = async (label: string) => {
-    const target = container.find('button', (node) => node.text.trim() === label);
+    const target = container.find('button', (node) => node.textContent.trim() === label);
     expect(target, `button ${label}`).toBeDefined();
-    await act(async () => {
-      listeners.get('click')?.({ type: 'click', target, button: 0, preventDefault() {}, stopPropagation() {} });
-      await Promise.resolve();
-    });
+    await act(async () => { target!.dispatchEvent(new Event('click', { bubbles: true })); });
   };
-  return {
-    container,
-    root,
-    click,
-    async dispose() {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    },
-  };
+  return { container, click };
 }
 
 describe('confirmed bindings and rework controls', () => {
@@ -292,6 +294,38 @@ describe('confirmed bindings and rework controls', () => {
     expect(shown).toContain('0 of 1 criteria have a gate receipt that passed');
   });
 
+  test('an environment error is a neutral cell counted as neither passed nor failed', () => {
+    const reason = 'FileNotFoundError: [WinError 2] The system cannot find the file specified';
+    const row = criterion(1, 'The import works.', {
+      state: 'receipt',
+      result: 'environment_error',
+      receipts: [receipt(8, 'npm test', 127, { environment_error: reason })],
+    });
+    expect(evidenceCell(row)).toBe('receipt_environment_error');
+    expect(evidenceCell(criterion(1, 'x', { state: 'receipt', result: 'environment_error', receipts: [] }))).toBe('not_linked');
+
+    const html = draw(evidence({
+      criteria: [ROWS[0], row],
+      summary: { criteria: 2, passed: 1, failed: 0, files_only: 0, not_linked: 0, receipts: 2, environment_error: 1 },
+    }));
+    expect(cells(html)).toEqual(['1:receipt_passed', '1:receipt_environment_error']);
+    const state = /<span[^>]*data-cell="receipt_environment_error"[^>]*>([^<]*)<\/span>/.exec(html);
+    expect(state?.[1]).toBe(copy.states.receipt_environment_error);
+    const shown = text(html);
+    expect(shown).toContain(copy.states.receipt_environment_error);
+    expect(shown).toContain(copy.environmentErrorNote);
+    expect(shown).toContain(copy.summary(1, 0, 2, 1));
+    expect(shown).toContain('Could not run: ' + reason);
+    expect(html).not.toContain('exit code 127');
+
+    const chinese = text(draw(evidence({
+      criteria: [row],
+      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
+    }), 'zh'));
+    expect(chinese).toContain('环境无法运行');
+    expect(chinese).toContain('无法运行：' + reason);
+  });
+
   test('a model proposal awaits confirmation, and confirming it calls the host and reloads the evidence', async () => {
     const row = criterion(1, 'The import works.', {
       proposal: { gate_commands: [CHECK], source: 'model_proposed' },
@@ -301,17 +335,13 @@ describe('confirmed bindings and rework controls', () => {
     const view = await mountMatrix(createElement(EvidenceMatrix, {
       runId: 'r1', locale: 'en', loader, onConfirmBinding,
     }));
-    try {
-      expect(view.container.text).toContain(copy.proposalAwaiting);
-      expect(view.container.text).toContain(CHECK);
-      await view.click(copy.confirmBinding);
-      expect(onConfirmBinding).toHaveBeenCalledWith({
-        criterion_index: 1, criterion_text: 'The import works.', gate_commands: [CHECK],
-      });
-      expect(loader).toHaveBeenCalledTimes(2);
-    } finally {
-      await view.dispose();
-    }
+    expect(view.container.textContent).toContain(copy.proposalAwaiting);
+    expect(view.container.textContent).toContain(CHECK);
+    await view.click(copy.confirmBinding);
+    expect(onConfirmBinding).toHaveBeenCalledWith({
+      criterion_index: 1, criterion_text: 'The import works.', gate_commands: [CHECK],
+    });
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 
   test('only a row that did not pass offers a tick, and the rework action waits for a tick', () => {
@@ -350,15 +380,26 @@ describe('confirmed bindings and rework controls', () => {
       locale,
       onOpenTask,
     }));
-    try {
-      const label = MESSAGES[locale].guided.evidence.openTask;
-      expect(view.container.text).toContain(label(locale === 'en' ? 'T1' : '1'));
-      expect(view.container.text).toContain(label(locale === 'en' ? 'T2' : '2'));
-      await view.click(label(locale === 'en' ? 'T1' : '1'));
-      expect(onOpenTask).toHaveBeenCalledWith('T1');
-    } finally {
-      await view.dispose();
-    }
+    const label = MESSAGES[locale].guided.evidence.openTask;
+    expect(view.container.textContent).toContain(label(locale === 'en' ? 'T1' : '1'));
+    expect(view.container.textContent).toContain(label(locale === 'en' ? 'T2' : '2'));
+    await view.click(label(locale === 'en' ? 'T1' : '1'));
+    expect(onOpenTask).toHaveBeenCalledWith('T1');
+  });
+
+  test('run-level lists start folded, and the heading keeps the count and the failures still standing', () => {
+    const heads = (value: Partial<RunEvidenceResponse>, locale: 'en' | 'zh') =>
+      [...draw(evidence({ criteria: [ROWS[2]], ...value }), locale)
+        .matchAll(/<details class="evidence-matrix__run-level"([^>]*)><summary>(.*?)<\/summary>/g)].map((m) => {
+        expect(m[1]).not.toContain('open');
+        return text(m[2]).trim();
+      });
+    const fixed = [receipt(1, 'npm run lint', 1), receipt(2, 'npm run lint', 0)];
+    expect(heads({ run_level_receipts: [...fixed, receipt(3, 'npm test', 1)], run_level_files: ['a.py', 'b.py'] }, 'zh'))
+      .toEqual(['运行级回执 (3) 1 条未通过', '运行级改动文件 (2)']);
+    expect(heads({ run_level_receipts: fixed }, 'en')).toEqual(['Run-level receipts (2)']);
+    // Nothing to fold.
+    expect(heads({ run_level_files: [] }, 'en')).toEqual([]);
   });
 
   test('changed files no criterion cites are listed as run-level changed files', () => {
@@ -416,12 +457,8 @@ describe('markdown rendering and plain-language descriptions', () => {
     const view = await mountMatrix(createElement(EvidenceMatrix, {
       runId: 'r1', locale, loader,
     }));
-    try {
-      const guide = view.container.find('p', (node) => node.text.includes(MESSAGES[locale].guided.evidence.plainGuide));
-      expect(guide).toBeDefined();
-    } finally {
-      await view.dispose();
-    }
+    const guide = view.container.find('p', (node) => node.textContent.includes(MESSAGES[locale].guided.evidence.plainGuide));
+    expect(guide).toBeDefined();
   });
 
   test('provides beginner-friendly plain descriptions for technical criteria and omits them for plain prose', () => {
@@ -513,5 +550,25 @@ describe('markdown rendering and plain-language descriptions', () => {
     }
     expect(text(htmlZh)).toContain(zhCopy.exitCodeOkHint);
     expect(text(htmlZh)).toContain(zhCopy.exitCodeFailHint);
+  });
+
+  test('run-level receipt grid and receipt items constrain width and wrap long commands', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./EvidenceMatrix.css', import.meta.url), 'utf8');
+    const runLevel = css.match(/\.evidence-matrix__run-level\s*\{[^}]*\}/)?.[0];
+    const receipts = css.match(/\.evidence-matrix__receipts\s*\{[^}]*\}/)?.[0];
+    const receiptItem = css.match(/\.evidence-matrix__receipts li\s*\{[^}]*\}/)?.[0];
+    const codeRule = css.match(/\.evidence-matrix code,\s*\.evidence-matrix__output\s*\{[^}]*\}/)?.[0];
+    expect(runLevel).toBeTruthy();
+    expect(receipts).toBeTruthy();
+    expect(receiptItem).toBeTruthy();
+    expect(codeRule).toBeTruthy();
+    expect(runLevel).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(runLevel).toContain('min-width: 0');
+    expect(receipts).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(receipts).toContain('min-width: 0');
+    expect(receiptItem).toContain('min-width: 0');
+    expect(receiptItem).toContain('overflow-wrap: anywhere');
+    expect(codeRule).toContain('overflow-wrap: anywhere');
   });
 });

@@ -102,7 +102,7 @@ class ModelCatalogTests(unittest.TestCase):
                 self.assertIn("claude-opus-4-6", ids)
                 # The feed carries OpenAI rows but no gpt-4o row at all, so the bundled entry is treated as gone.
                 self.assertNotIn("gpt-4o", ids)
-                self.assertIn("deepseek-chat", ids)
+                self.assertIn("deepseek-flash", ids)
                 self.assertNotIn("text-embedding-3-large", ids)
                 self.assertNotIn("deprecated-gpt-3", ids)
 
@@ -686,7 +686,7 @@ class CleanupTests(unittest.TestCase):
 class RecommendationAvailabilityTests(unittest.TestCase):
     def _cli_catalog(self) -> list[dict[str, object]]:
         feed = {"gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"},
-                "deepseek-v4-flash": {"litellm_provider": "deepseek", "mode": "chat"}}
+                "deepseek-flash": {"litellm_provider": "deepseek", "mode": "chat"}}
         with tempfile.TemporaryDirectory() as tmp:
             return _sync(Path(tmp) / "c.json", feed, cli_probe=lambda: CLI_MODELS)["catalog"]["models"]
 
@@ -709,7 +709,7 @@ class RecommendationAvailabilityTests(unittest.TestCase):
         # deepseek-v4.1-flash is OpenCode-only; the official API gets its own eco model.
         self.assertEqual(
             model_catalog.recommend_role_assignment("bulk_worker", ["dsh_deepseek"], models),
-            {"provider": "dsh_deepseek", "model": "deepseek-v4-flash", "effort": "high"},  # feed row has no reasoning flags
+            {"provider": "dsh_deepseek", "model": "deepseek-flash", "effort": "max"},  # the measured effort table
         )
         self.assertEqual(
             model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode"], models),
@@ -741,6 +741,244 @@ class UltraEffortPassThroughTests(unittest.TestCase):
         self.assertIn('model_reasoning_effort="ultra"', cmd)
         self.assertIn("gpt-6.2-sol", cmd)
         self.assertEqual(pricing.normalize_model_name("gpt-6.2-sol@ultra"), "gpt-6.2-sol")
+
+
+class LiveModelDiscoveryTests(unittest.TestCase):
+    def test_codex_cache_overlay_surfaces_new_model_without_resync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIBEBATON_DISABLE_MODEL_SYNC", None)
+            cache_path = Path(tmp) / "model_catalog_cache.json"
+            codex_path = Path(tmp) / "models_cache.json"
+            _sync(cache_path, {"gpt-6.2-nova": {"litellm_provider": "openai", "mode": "chat"}})
+            codex_path.write_text(json.dumps({
+                "models": [
+                    {
+                        "slug": "gpt-6.3-astra",
+                        "visibility": "list",
+                        "additional_speed_tiers": ["fast"],
+                        "supported_reasoning_levels": [
+                            {"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra")
+                        ],
+                    },
+                ],
+            }), encoding="utf-8")
+            catalog = model_catalog.get_model_catalog(
+                cache_path=cache_path, now_fn=lambda: NOW_2026_11_25 + 3600, codex_cache_path=codex_path,
+            )
+        self.assertFalse(catalog["cache"]["stale"])
+        openai_models = [m for m in catalog["models"] if m["family"] == "openai"]
+        self.assertEqual(openai_models[0]["id"], "gpt-6.3-astra")
+        self.assertEqual(openai_models[0]["label"], "GPT-6.3 Astra")
+        self.assertEqual(openai_models[0]["provider_efforts"].get("codex_sub"), ["low", "medium", "high", "xhigh", "max", "ultra"])
+        self.assertEqual(openai_models[0].get("provider_speeds", {}).get("codex_sub"), ["fast"])
+
+    def test_probe_vendor_api_models_discovers_vendors_and_isolates_failures(self) -> None:
+        class _Resp:
+            def __init__(self, body: object) -> None:
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self, _limit: int = -1) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_Resp":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        def fake_opener(request: object, timeout: float = 0.0) -> _Resp:
+            del timeout
+            url = getattr(request, "full_url", "")
+            headers = {k.lower(): v for k, v in getattr(request, "headers", {}).items()}
+            if "api.openai.com" in url:
+                self.assertEqual(headers.get("authorization"), "Bearer sk-openai")
+                return _Resp({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
+            if "api.anthropic.com" in url:
+                self.assertEqual(headers.get("x-api-key"), "sk-ant-api-key")
+                return _Resp({"data": [{"id": "claude-opus-5-8"}]})
+            if "generativelanguage.googleapis.com" in url:
+                self.assertEqual(headers.get("x-goog-api-key"), "gm-key")
+                return _Resp({"models": [
+                    {"name": "models/gemini-4.5-pro", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                ]})
+            raise OSError("deepseek temporarily down")
+
+        discovered = model_catalog.probe_vendor_api_models(
+            env={
+                "OPENAI_API_KEY": "sk-openai",
+                "ANTHROPIC_API_KEY": "sk-ant-api-key",
+                "GEMINI_API_KEY": "gm-key",
+                "DEEPSEEK_API_KEY": "ds-key",
+            },
+            opener=fake_opener,
+        )
+        ids = {entry["id"] for entry in discovered}
+        self.assertEqual(ids, {"gpt-6.3-astra", "claude-opus-5-8", "gemini-4.5-pro"})
+
+    def test_fresh_sync_refreshes_probes_without_refetching_feed(self) -> None:
+        fetch_calls = 0
+
+        def fake_fetch(_url: str, _timeout: float) -> dict[str, object]:
+            nonlocal fetch_calls
+            fetch_calls += 1
+            return {"gpt-7.1": {"litellm_provider": "openai", "mode": "chat"}}
+
+        vendor_entry = model_catalog._classify_remote_model("gpt-6.3-astra", {"litellm_provider": "openai", "mode": "chat"})
+        assert vendor_entry is not None
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIBEBATON_DISABLE_MODEL_SYNC", None)
+            cache_path = Path(tmp) / "c.json"
+            first = model_catalog.sync_model_catalog(
+                cache_path=cache_path, fetcher=fake_fetch, now_fn=lambda: NOW_2026_11_25, cli_probe=lambda: {},
+            )
+            self.assertTrue(first["fetched"])
+            second = model_catalog.sync_model_catalog(
+                cache_path=cache_path,
+                fetcher=fake_fetch,
+                now_fn=lambda: NOW_2026_11_25 + 3600,
+                cli_probe=lambda: {"codex_sub": {"gpt-6.3-astra": ["low", "high"]}},
+                vendor_probe=lambda: [vendor_entry],
+            )
+        self.assertEqual(fetch_calls, 1)
+        self.assertFalse(second["fetched"])
+        self.assertTrue(second["skipped_fresh"])
+        self.assertEqual(second["added_count"], 1)
+        self.assertEqual(second["catalog"]["cache"]["fetched_at"], NOW_2026_11_25)
+        self.assertIn("gpt-6.3-astra", {m["id"] for m in second["catalog"]["models"]})
+
+
+class CorruptCatalogCacheTests(unittest.TestCase):
+    def test_corrupt_cache_entry_fields_do_not_crash_read_or_force_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "model_catalog_cache.json"
+            cache_path.write_text(
+                json.dumps({"models": [{"id": "broken", "providers": None, "rank": "bad"}]}),
+                encoding="utf-8",
+            )
+            catalog = model_catalog.get_model_catalog(
+                cache_path=cache_path, now_fn=lambda: NOW_2026_11_25, codex_cache_path=None,
+            )
+            ids = {m["id"] for m in catalog["models"]}
+            self.assertIn("gemini-4-carbon", ids)
+            self.assertNotIn("broken", ids)
+
+            res = _sync(
+                cache_path,
+                {"gpt-6.3-nova": {"litellm_provider": "openai", "mode": "chat"}},
+                force=True,
+                codex_cache_path=None,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["fetched"])
+            synced_ids = {m["id"] for m in res["catalog"]["models"]}
+            self.assertIn("gpt-6.3-nova", synced_ids)
+            self.assertNotIn("broken", synced_ids)
+            reloaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(reloaded["fetched_at"], NOW_2026_11_25)
+
+    def test_string_providers_in_cache_not_split_into_characters(self) -> None:
+        raw = [{"id": "str-prov", "providers": "openai_http", "rank": 10}]
+        entries = model_catalog._read_catalog_entries(raw)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["providers"], [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "model_catalog_cache.json"
+            cache_path.write_text(json.dumps({"models": raw}), encoding="utf-8")
+            catalog = model_catalog.get_model_catalog(
+                cache_path=cache_path, now_fn=lambda: NOW_2026_11_25, codex_cache_path=None,
+            )
+            by_id = {m["id"]: m for m in catalog["models"]}
+            self.assertNotIn("str-prov", by_id)
+
+    def test_mixed_corrupt_and_valid_entries_and_valid_cache_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "model_catalog_cache.json"
+            payload = {
+                "fetched_at": NOW_2026_11_25,
+                "retired_ids": [],
+                "cli_models": {},
+                "cli_declared": {},
+                "feed_efforts": {},
+                "cli_speeds": {},
+                "last_error": None,
+                "models": [
+                    {"id": "broken", "providers": None, "rank": "bad"},
+                    {"id": "bad-rank", "providers": ["openai_http"], "rank": "bad"},
+                    {
+                        "id": "mixed-types",
+                        "label": 123,
+                        "family": ["openai"],
+                        "providers": ["openai_http", 42, None, ""],
+                        "rank": True,
+                        "cost_tier": ["flagship"],
+                        "default_effort": 99,
+                    },
+                    {
+                        "id": "gpt-6.9-valid",
+                        "label": "GPT-6.9 Valid",
+                        "family": "openai",
+                        "providers": ["openai_http"],
+                        "rank": 12,
+                        "cost_tier": "flagship",
+                        "default_effort": "high",
+                    },
+                ],
+            }
+            cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            entries = model_catalog._read_catalog_entries(payload["models"])
+            by_entry_id = {e["id"]: e for e in entries}
+            self.assertEqual(by_entry_id["bad-rank"]["providers"], ["openai_http"])
+            self.assertEqual(by_entry_id["bad-rank"]["rank"], 50)
+            self.assertEqual(by_entry_id["mixed-types"]["providers"], ["openai_http"])
+            self.assertEqual(by_entry_id["mixed-types"]["rank"], 50)
+            self.assertEqual(by_entry_id["mixed-types"]["label"], "mixed-types")
+            self.assertEqual(by_entry_id["mixed-types"]["family"], "other")
+            self.assertEqual(by_entry_id["mixed-types"]["cost_tier"], "standard")
+            self.assertEqual(by_entry_id["mixed-types"]["default_effort"], "high")
+
+            self.assertEqual(by_entry_id["gpt-6.9-valid"]["label"], "GPT-6.9 Valid")
+            self.assertEqual(by_entry_id["gpt-6.9-valid"]["family"], "openai")
+            self.assertEqual(by_entry_id["gpt-6.9-valid"]["providers"], ["openai_http"])
+            self.assertEqual(by_entry_id["gpt-6.9-valid"]["rank"], 12)
+            self.assertEqual(by_entry_id["gpt-6.9-valid"]["cost_tier"], "flagship")
+
+            catalog = model_catalog.get_model_catalog(
+                cache_path=cache_path, now_fn=lambda: NOW_2026_11_25 + 60, codex_cache_path=None,
+            )
+            self.assertFalse(catalog["cache"]["stale"])
+            catalog_by_id = {m["id"]: m for m in catalog["models"]}
+            self.assertIn("gpt-6.9-valid", catalog_by_id)
+            self.assertIn("mixed-types", catalog_by_id)
+            self.assertEqual(catalog_by_id["mixed-types"]["providers"], ["openai_http"])
+            self.assertNotIn("broken", catalog_by_id)
+
+    def test_read_catalog_cache_falls_back_to_empty_on_deserialization_error_and_bool_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "model_catalog_cache.json"
+            cache_path.write_text(
+                json.dumps({
+                    "fetched_at": True,
+                    "retired_ids": [],
+                    "cli_models": {},
+                    "cli_declared": {},
+                    "feed_efforts": {},
+                    "cli_speeds": {},
+                    "models": [],
+                }),
+                encoding="utf-8",
+            )
+            cached = model_catalog._read_catalog_cache(cache_path)
+            self.assertIsNone(cached["fetched_at"])
+
+            with patch.object(model_catalog, "_read_catalog_entries", side_effect=TypeError("boom")):
+                fallback = model_catalog._read_catalog_cache(cache_path)
+            self.assertIsNone(fallback["fetched_at"])
+            self.assertEqual(fallback["models"], [])
+            self.assertEqual(fallback["retired_ids"], [])
+            self.assertEqual(fallback["cli_models"], {})
 
 
 if __name__ == "__main__":

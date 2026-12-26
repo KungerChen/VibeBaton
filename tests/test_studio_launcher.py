@@ -1,0 +1,370 @@
+"""Tests for silent desktop launcher, splash screen, settings toggle, and restart/auto-exit lifecycle."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.request import Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from tests.test_web_server import WebServerTestCase, open_loopback_request
+from vibebaton import studio_launcher, studio_settings, web_auth
+from vibebaton.web_server import VibeBatonWebServer
+
+
+class StudioLauncherSettingsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.creds = self.tmp / "credentials.json"
+
+    def test_show_console_defaults_false_and_round_trips_preserving_cache(self) -> None:
+        self.assertFalse(studio_settings.load_show_console_on_launch(self.creds))
+        self.assertEqual(
+            studio_settings.load(self.creds),
+            {"cli_scan_cache_minutes": 10, "show_console_on_launch": False},
+        )
+
+        saved = studio_settings.save(self.creds, show_console_on_launch=True)
+        self.assertEqual(saved, {"cli_scan_cache_minutes": 10, "show_console_on_launch": True})
+        self.assertTrue(studio_settings.load_show_console_on_launch(self.creds))
+
+        saved2 = studio_settings.save(self.creds, 25)
+        self.assertEqual(saved2, {"cli_scan_cache_minutes": 25, "show_console_on_launch": True})
+
+        for bad in ("true", 1, 0, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                studio_settings.save(self.creds, show_console_on_launch=bad)
+
+        with self.assertRaises(ValueError):
+            studio_settings.save(self.creds)
+
+    def test_motion_preference_defaults_round_trips_and_preserves_other_settings(self) -> None:
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "system")
+
+        studio_settings.save(self.creds, 35, show_console_on_launch=True)
+        for pref in ("reduced", "full", "system"):
+            self.assertEqual(studio_settings.save_motion_preference(self.creds, pref), pref)
+            self.assertEqual(studio_settings.load_motion_preference(self.creds), pref)
+
+        saved = studio_settings.save(self.creds, motion_preference="reduced")
+        self.assertEqual(saved, {"cli_scan_cache_minutes": 35, "show_console_on_launch": True})
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "reduced")
+
+        for bad in ("auto", "none", 1, True, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                studio_settings.save_motion_preference(self.creds, bad)
+            with self.subTest(save_bad=bad), self.assertRaises(ValueError):
+                studio_settings.save(self.creds, motion_preference=bad)
+
+
+class StudioLauncherServerTests(WebServerTestCase):
+    def test_put_studio_settings_updates_show_console_and_rejects_bad_values(self) -> None:
+        status, _, body = self.get("/api/studio-settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": False})
+
+        status, _, body = self.send_json("/api/studio-settings", {"show_console_on_launch": True}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": True})
+
+        status, _, _ = self.send_json("/api/studio-settings", {"show_console_on_launch": "yes"}, method="PUT")
+        self.assertEqual(status, 400)
+
+    def test_put_studio_settings_updates_motion_preference_and_rejects_bad_values(self) -> None:
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "reduced"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": False})
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "reduced")
+
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "full"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "full")
+
+        status, _, _ = self.send_json("/api/studio-settings", {"motion_preference": "invalid"}, method="PUT")
+        self.assertEqual(status, 400)
+
+    def test_restart_endpoint_requires_local_desktop_and_invokes_spawner(self) -> None:
+        spawned: list[tuple[Path, int]] = []
+        self.server.restart_spawner = lambda repo, port: spawned.append((repo, port))
+
+        # Proxied requests must be refused by _LOCAL_DESKTOP_ONLY_HANDLERS.
+        status, _, _ = self._request(
+            Request(
+                self.base + "/api/studio/restart",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-Forwarded-For": "10.0.0.8"},
+                method="POST",
+            )
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(spawned, [])
+
+        # Shutdown was scheduled shortly after response; wait cleanly in tearDown.
+        status, _, body = self.send_json("/api/studio/restart", {})
+        self.assertEqual(status, 202)
+        self.assertEqual(body["ok"], True)
+        self.assertEqual(body["restarting"], True)
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0][0], self.repo.resolve())
+        self.assertEqual(spawned[0][1], body["port"])
+        self.assertTrue(self.server.shutdown_event.wait(timeout=2.0))
+
+
+class StudioDisconnectExitTests(unittest.TestCase):
+    @patch.dict(os.environ, VIBEBATON_DISABLE_MODEL_SYNC="1")
+    def test_server_exits_after_last_stream_client_disconnects(self) -> None:
+        # A real daily CLI scan can keep this isolated test profile open after the SSE client exits.
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = tmp / "repo"
+        repo.mkdir()
+        creds = tmp / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        static_dir = tmp / "dist"
+        static_dir.mkdir()
+        (static_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+        srv = VibeBatonWebServer(
+            repo,
+            port=0,
+            static_dir=static_dir,
+            credentials_path=creds,
+            assistant_config_path=tmp / "home" / "assistant.json",
+            exit_on_disconnect_sec=0.15,
+        )
+        exited = threading.Event()
+
+        def _serve() -> None:
+            try:
+                srv.serve_forever()
+            finally:
+                exited.set()
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+        try:
+            with open_loopback_request(Request(f"{srv.url}/api/runs/stream"), timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                line = resp.readline()
+                self.assertTrue(line)
+            self.assertTrue(exited.wait(timeout=3.0), "Expected server to exit after SSE client disconnected")
+        finally:
+            srv.shutdown()
+            t.join(timeout=2.0)
+
+
+class StudioLauncherHelperTests(unittest.TestCase):
+    def test_needs_web_build_detects_missing_and_stale_dist(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertTrue(studio_launcher.needs_web_build(root))
+
+        dist_index = root / "web" / "dist" / "index.html"
+        dist_index.parent.mkdir(parents=True)
+        dist_index.write_text("<html></html>", encoding="utf-8")
+        src_file = root / "web" / "src" / "App.tsx"
+        src_file.parent.mkdir(parents=True)
+        src_file.write_text("export {}", encoding="utf-8")
+
+        now = time.time()
+        os.utime(src_file, (now - 10, now - 10))
+        os.utime(dist_index, (now, now))
+        self.assertFalse(studio_launcher.needs_web_build(root))
+
+        os.utime(src_file, (now + 10, now + 10))
+        self.assertTrue(studio_launcher.needs_web_build(root))
+
+    def test_resolve_python_executable_prefers_venv_pythonw_on_windows(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        scripts = root / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        py = scripts / "python.exe"
+        pyw = scripts / "pythonw.exe"
+        py.write_bytes(b"")
+        pyw.write_bytes(b"")
+        with patch.object(studio_launcher.sys, "platform", "win32"):
+            self.assertEqual(studio_launcher.resolve_python_executable(root, windowed=True), pyw)
+            self.assertEqual(studio_launcher.resolve_python_executable(root, windowed=False), py)
+
+    def test_splash_server_and_launch_orchestration(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        repo.mkdir()
+        creds = root / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        dist_index = root / "web" / "dist" / "index.html"
+        dist_index.parent.mkdir(parents=True)
+        dist_index.write_text("<html></html>", encoding="utf-8")
+
+        splash_urls: list[str] = []
+        spawn_calls: list[dict[str, object]] = []
+        observed_phases: list[str] = []
+
+        def fake_opener(url: str, *, app_mode: bool = False) -> str:
+            splash_urls.append(url)
+            with open_loopback_request(Request(url), timeout=3) as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("VibeBaton Studio", html)
+                # Following the system: Windows animates, whatever the browser reports.
+                self.assertIn('data-motion="full"', html)
+            with open_loopback_request(Request(f"{url}status"), timeout=3) as resp:
+                observed_phases.append(json.loads(resp.read().decode("utf-8"))["phase"])
+            return "browser"
+
+        def fake_spawner(**kwargs: object) -> None:
+            spawn_calls.append(kwargs)
+            return None  # type: ignore[return-value]
+
+        with (patch.object(studio_launcher.time, "sleep"),
+              patch.object(studio_launcher, "runtime_snapshot", return_value={"revision": "test"}),
+              patch.object(studio_launcher, "system_animates", return_value=True),
+              patch.object(studio_launcher, "_is_port_listening", return_value=False)):
+            rc = studio_launcher.launch_studio(
+                repo_path=repo,
+                port=7899,
+                install_root=root,
+                credentials_path=creds,
+                stop_existing=lambda _p: None,
+                server_spawner=fake_spawner,
+                health_waiter=lambda _p, **kw: self.assertTrue(kw["expected"]),
+                window_opener=fake_opener,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(splash_urls), 1)
+        self.assertTrue(observed_phases)
+        self.assertEqual(len(spawn_calls), 1)
+        self.assertFalse(spawn_calls[0]["show_console"])
+        self.assertTrue(spawn_calls[0]["exit_on_disconnect"])
+
+    def test_splash_server_renders_motion_preference_and_both_layouts(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log_path = tmp / "studio.log"
+        for pref in ("system", "full", "reduced"):
+            with self.subTest(pref=pref):
+                state = studio_launcher._SplashState(log_path, motion_preference=pref)
+                srv = studio_launcher._SplashHTTPServer(state)
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    with open_loopback_request(Request(srv.url), timeout=3) as resp:
+                        html = resp.read().decode("utf-8")
+                    self.assertIn(f'data-motion="{pref}"', html)
+                    self.assertIn('class="splash-rich"', html)
+                    self.assertIn('class="splash-simple"', html)
+                    self.assertIn('html[data-motion="reduced"] .splash-rich { display: none; }', html)
+                    self.assertIn("@media (prefers-reduced-motion: reduce)", html)
+                    with open_loopback_request(Request(f"{srv.url}status"), timeout=3) as resp:
+                        snap = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(snap["motion_preference"], pref)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    t.join(timeout=2.0)
+
+    def test_spawn_studio_server_binds_all_interfaces_only_when_remote_auth_enabled(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        repo.mkdir()
+        creds = root / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        log_file = root / "home" / "studio.log"
+        scripts = root / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pythonw.exe").write_bytes(b"")
+        (scripts / "python.exe").write_bytes(b"")
+
+        # Absent remote_auth.json -> stays loopback-only (no --host 0.0.0.0).
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+        captured: list[list[str]] = []
+
+        def fake_popen(cmd: list[str], **_kwargs: object) -> None:
+            captured.append(list(cmd))
+            return None
+
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn("--host", captured[0])
+
+        # Disabled remote_auth.json -> still loopback-only.
+        mgr = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(creds))
+        mgr.update_config(enabled=False)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+
+        # Enabled remote_auth.json -> passes --host 0.0.0.0.
+        mgr.update_config(enabled=True)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "0.0.0.0")
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 2)
+        idx = captured[1].index("--host")
+        self.assertEqual(captured[1][idx + 1], "0.0.0.0")
+
+    def test_wait_for_health_accepts_401_when_remote_auth_enabled(self) -> None:
+        url = "http://127.0.0.1:7860/api/health"
+        with patch.object(
+            studio_launcher,
+            "urlopen",
+            side_effect=HTTPError(url, 401, "Unauthorized", {studio_launcher.LAUNCH_HEADER: "fresh"}, None),
+        ):
+            studio_launcher._wait_for_health(7860, process=Mock(**{"poll.return_value": None}),
+                                             expected="fresh", timeout_sec=1.0)
+
+    def test_old_instance_wrong_port_and_early_exit_never_open_the_window(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cred = tmp / "credentials.json"
+        for occupied, status, exit_code in [(True, 200, None), (False, 200, 1),
+                                            (False, 200, None), (False, 401, None)]:
+            child = Mock(returncode=exit_code)
+            child.poll.return_value = exit_code
+            spawn = Mock(return_value=child)
+            with (self.subTest(occupied=occupied, status=status, exit=exit_code),
+                  patch.object(studio_launcher, "runtime_snapshot", return_value={}),
+                  patch.object(studio_launcher, "needs_web_build", return_value=False),
+                  patch.object(studio_launcher, "_is_port_listening", return_value=occupied),
+                  patch.object(studio_launcher, "_target_studio_url") as login,
+                  patch.object(studio_launcher, "urlopen") as request):
+                if status == 401:
+                    request.side_effect = HTTPError("http://localhost", status, "", {}, None)
+                else:
+                    request.return_value.__enter__.return_value = Mock(status=200, headers={})
+                code = studio_launcher.launch_studio(repo_path=tmp, credentials_path=cred, no_open=True,
+                                                      stop_existing=Mock(), server_spawner=spawn)
+                self.assertEqual(code, 1)
+                login.assert_not_called()
+                self.assertEqual(spawn.called, not occupied)
+                self.assertEqual(child.terminate.called, not occupied and exit_code is None)
+
+    def test_checkout_precedes_older_pythonpath_entry(self):
+        root = Path.cwd()
+        src = str((root / "src").resolve())
+        with patch.dict(os.environ, PYTHONPATH=os.pathsep.join(["old", src])):
+            self.assertEqual(studio_launcher._build_env(root)["PYTHONPATH"].split(os.pathsep), [src, "old"])
+
+
+if __name__ == "__main__":
+    unittest.main()

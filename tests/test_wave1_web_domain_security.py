@@ -19,6 +19,8 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_panel_case_export import _seed_panel_run
 from vibebaton import (
@@ -174,6 +176,16 @@ class TestOpenLocalPathNeverExecutes(unittest.TestCase):
         startfile.assert_called_once_with(str(target))
         popen.assert_not_called()
 
+    def test_windows_reveals_archive_help_and_addin_launchers(self) -> None:
+        # .pyz runs through py.exe, .chm through hh.exe and .xll loads as an Excel add-in DLL.
+        for name in ("check.pyz", "check.pyzw", "mod.pyc", "help.chm", "addin.xll", "snap.msc",
+                     "x.settingcontent-ms", "lib.library-ms", "q.search-ms", "fix.diagcab", "pkg.appinstaller",
+                     "pkg.msix", "pkg.appx"):
+            with self.subTest(name=name):
+                target, startfile, popen = self._open(name)
+                startfile.assert_not_called()
+                popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+
     def test_windows_still_opens_documents_and_directories(self) -> None:
         for name in ("notes.txt", "diagram.png", "report.html"):
             with self.subTest(name=name):
@@ -198,6 +210,10 @@ class TestOpenLocalPathNeverExecutes(unittest.TestCase):
 
 class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
     """Defect 2: Symlink overwrite & path traversal across brainstorm, guided_session, panel, web, MCP, presets."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
 
     def test_confirm_blueprint_rejects_symlinked_baton_dir_and_rfc_file(self) -> None:
         outside_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -333,6 +349,8 @@ class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(l_run_id, sha)
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(self.store, l_run_id)
         self.store.update_run_status(l_run_id, RunStatus.READY_FOR_FINAL_GATE)
 
         with self.store._connect() as conn:
@@ -409,6 +427,11 @@ class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
 class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
     """Defect 3: Empty-body CSRF, Sec-Fetch-Site, read-only GET /api/lineup-profiles, locks & error handling."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # Constructors without credentials_path must also start with remote access off.
+        self.enterContext(patch.object(Path, "home", return_value=self.credentials_path.parent))
+
     def test_empty_body_non_json_content_type_rejected_415_while_omitted_ct_succeeds(self) -> None:
         # Omitted Content-Type with empty body on optional-body POST still works
         req_ok = Request(
@@ -469,13 +492,52 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
         self.assertFalse(web_server._allowed_origin("http://192.168.1.50:3000", "192.168.1.50:7860"))
         self.assertFalse(web_server._allowed_origin("http://192.168.1.50:7860", "0.0.0.0"))
 
-        # VibeBatonWebServer.url maps 0.0.0.0 -> 127.0.0.1
-        ui = web_server.VibeBatonWebServer(
-            self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path
-        )
+        # VibeBatonWebServer.url maps 0.0.0.0 -> 127.0.0.1 (a non-loopback bind needs the explicit opt-in)
+        with patch.dict(os.environ, {"VIBEBATON_ALLOW_REMOTE": "1"}), patch("sys.stderr", new=io.StringIO()):
+            ui = web_server.VibeBatonWebServer(
+                self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path
+            )
         self.addCleanup(ui.server.server_close)
         bound_port = ui.server.server_address[1]
         self.assertEqual(ui.url, f"http://127.0.0.1:{bound_port}")
+
+    def test_non_loopback_bind_is_refused_without_opt_in_and_warns_with_it(self) -> None:
+        # Any LAN peer can claim Host: 127.0.0.1, so a wildcard or LAN bind would expose the whole write API.
+        for host in ("0.0.0.0", "::", "192.168.1.50"):
+            with self.subTest(host=host), patch.dict(os.environ):
+                os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+                with patch.object(web_server, "create_server") as create:
+                    with self.assertRaisesRegex(ValueError, "VIBEBATON_ALLOW_REMOTE"):
+                        web_server.VibeBatonWebServer(
+                            self.repo, host=host, port=0, credentials_path=self.credentials_path
+                        )
+                create.assert_not_called()
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {"VIBEBATON_ALLOW_REMOTE": "1"}), patch("sys.stderr", new=stderr):
+            ui = web_server.VibeBatonWebServer(self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path)
+        self.addCleanup(ui.server.server_close)
+        self.assertIn("WARNING", stderr.getvalue())
+        for host in ("127.0.0.1", "localhost", "::1", "[::1]"):
+            with self.subTest(host=host), patch.dict(os.environ), patch.object(web_server, "create_server") as create:
+                os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+                create.return_value.server_address = ("127.0.0.1", 1)
+                web_server.VibeBatonWebServer(
+                    self.repo, host=host, port=0, credentials_path=self.credentials_path
+                )
+                create.assert_called_once()
+
+    def test_every_response_forbids_framing(self) -> None:
+        # Clickjacking: a cross-site page must not be able to load Studio in an iframe.
+        for path in ("/", "/api/health", "/api/no-such-route", "/favicon.ico"):
+            with self.subTest(path=path):
+                _, headers, _ = self._request(Request(self.base + path, method="GET"))
+                self.assertEqual(headers["X-Frame-Options"], "DENY")
+                self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
+        _, headers, _ = self._request(Request(
+            self.base + "/api/guided/session/reset", method="OPTIONS",
+            headers={"Origin": self.DEV_ORIGIN, "Access-Control-Request-Method": "POST"},
+        ))
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
 
     def test_explicitly_bound_lan_host_serves_its_own_pages_but_not_other_ports(self) -> None:
         self.server.bound_host = "192.168.1.50"

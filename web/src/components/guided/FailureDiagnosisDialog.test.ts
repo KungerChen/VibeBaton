@@ -1,9 +1,10 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import type { DiagnosisFacts, RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
+import type { RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { diagnosisEntry, diagnosisFacts, diagnosisResponse } from '../../testSupport/diagnosisFixtures';
+import { elements, mount, unmountAll } from '../../testSupport/reactDom';
 import { Modal } from '../ui/Modal';
 import { FailureDiagnosisDialog, type FailureDiagnosisDialogProps } from './FailureDiagnosisDialog';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -25,39 +26,28 @@ const REPORT = [
   '```',
 ].join('\n');
 
-function facts(): DiagnosisFacts {
-  return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1764864000, finished_at: null, has_guided_session: false },
-    milestones: [], tasks: [],
-    failed_tasks: [{
-      task_id: 'M1-T02', allowed_paths: [], verify_cmd: 'python -m unittest tests.test_web_server', attempts: 3,
-      executions: [{ model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null }],
-      gate_receipts: [{ exit_code: 1, duration_sec: 31 }, { exit_code: 124, duration_sec: 1800, output_tail: 'Ran 40 tests' }],
-      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
-    }],
-    gate_timeout_sec: 1800,
-    failure_epoch: 2,
-  };
-}
+const facts = () => diagnosisFacts({
+  run: { created_at: 1764864000, finished_at: null },
+  task: {
+    allowed_paths: [],
+    executions: [{ model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null }],
+    gate_receipts: [{ exit_code: 1, duration_sec: 31 }, { exit_code: 124, duration_sec: 1800, output_tail: 'Ran 40 tests' }],
+  },
+  extra: { milestones: [], tasks: [], failure_epoch: 2 },
+});
 
-function entry(extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
-  return {
-    diagnosis_id: 'd1', trigger: 'manual', status: 'completed', category: 'deterministic', recommended_action: null,
-    heterogeneous: true, superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3, ...extra,
-  };
-}
+const entry = (extra: Partial<RunDiagnosisEntry> = {}) => diagnosisEntry({ trigger: 'manual', ...extra });
 
-function data(current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}): RunDiagnosisResponse {
-  return {
-    facts: facts(), signals: { timed_out: true, exec_error: false, out_of_scope_tests: [], repeated_gate_failure: false },
-    diagnoses: current ? [current] : [], current_id: current?.diagnosis_id ?? null, report_markdown: REPORT,
-    chat: [
-      { role: 'user', content: 'Is **this** the cause?' },
-      { role: 'assistant', content: '### Yes\n\n- The `KEYS` set is pinned.', model: 'agy_sub:gemini-4-carbon@medium' },
-    ],
-    ...extra,
-  };
-}
+const data = (current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}) => diagnosisResponse(current, {
+  facts: facts(),
+  signals: { timed_out: true, exec_error: false, out_of_scope_tests: [], repeated_gate_failure: false },
+  report_markdown: REPORT,
+  chat: [
+    { role: 'user', content: 'Is **this** the cause?' },
+    { role: 'assistant', content: '### Yes\n\n- The `KEYS` set is pinned.', model: 'agy_sub:gemini-4-carbon@medium' },
+  ],
+  ...extra,
+});
 
 function props(extra: Partial<FailureDiagnosisDialogProps> = {}): FailureDiagnosisDialogProps {
   return {
@@ -77,6 +67,18 @@ function section(html: string, name: string): string {
 }
 
 describe('diagnosis dialog', () => {
+  test('a call without a duration is distinct from a zero-duration call in the list and total', () => {
+    const pack = facts();
+    pack.failed_tasks[0].executions = [null, 0, 0.016].map((duration_sec, i) => ({
+      model: `test:model${i}`, duration_sec, cost_usd: null,
+    }));
+    const html = section(render({ data: data(null, { facts: pack }) }), 'facts');
+    expect(html).toContain('16ms + Not recorded');
+    expect(html).toContain('test:model0 · Not recorded ·');
+    expect(html).toContain('test:model1 · 0s ·');
+    expect(html).toContain('test:model2 · 16ms ·');
+  });
+
   test('is a wide modal with three sections in both locales', () => {
     for (const locale of ['en', 'zh'] as const satisfies readonly Locale[]) {
       const copy = MESSAGES[locale].guided.m3.diagnosis.dialog;
@@ -113,7 +115,7 @@ describe('diagnosis dialog', () => {
     expect(analysis).toContain('<code>test_roles_keys</code>');
     expect(analysis).toMatch(/<ul><li>First point<\/li><li>Second point<\/li><\/ul>/);
     expect(analysis).toContain('<table class="markdown-view__table">');
-    expect(analysis).toContain('<pre><code>self.assertEqual(set(body), KEYS)</code></pre>');
+    expect(analysis.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('<pre><code>self.assertEqual(set(body), KEYS)</code></pre>');
     for (const raw of ['## ', '| File', '```', '`test_roles_keys`']) expect(analysis).not.toContain(raw);
     const chat = section(html, 'chat');
     expect(chat).toContain('<h3>Yes</h3>');
@@ -148,29 +150,18 @@ describe('diagnosis dialog', () => {
   });
 });
 
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
-
 describe('mounted diagnosis dialog', () => {
-  let root: Root | undefined;
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
-  async function mount(extra: Partial<FailureDiagnosisDialogProps>) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
+  async function mountDialog(extra: Partial<FailureDiagnosisDialogProps>) {
     let view: ReactNode = null;
     const full = props(extra);
     function Probe() { view = FailureDiagnosisDialog(full); return null; }
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Probe)); });
-    return { full, tree: () => elements(view) };
+    const { unmount, render } = await mount(createElement(Probe));
+    return { full, tree: () => elements(view), unmount, refresh: () => render(createElement(Probe)) };
   }
 
   test('loads the models, re-diagnoses with the chosen one, sends a question and gives focus back on close', async () => {
@@ -178,7 +169,7 @@ describe('mounted diagnosis dialog', () => {
     const models = { models: [{ provider: 'two', model: 'second', effort: 'high', spec: 'two:second@high', label: 'Second' }],
       auto_selected: 'two:second@high' };
     const client = { getL0Models: vi.fn(async () => models) };
-    const view = await mount({ client, returnFocusTo: { current: { focus } as unknown as HTMLElement } });
+    const view = await mountDialog({ client, returnFocusTo: { current: { focus } as unknown as HTMLElement } });
     const switcher = view.tree().find((node) => node.type === L0ModelSwitcher);
     assert(switcher);
     expect(switcher.props).toMatchObject({ models: models.models, autoSelected: 'agy_sub:gemini-4-carbon@medium',
@@ -200,16 +191,39 @@ describe('mounted diagnosis dialog', () => {
 
     // Esc and the close button both go through the modal's onClose.
     expect(view.tree().find((node) => node.type === Modal)?.props.onClose).toBe(view.full.onClose);
-    act(() => root!.unmount());
-    root = undefined;
+    view.unmount();
     await Promise.resolve();
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
+  test('an unfinished question remains bound to its report when the diagnosis changes', async () => {
+    const view = await mountDialog({});
+    const input = () => view.tree().find(node => node.type === 'textarea')!.props;
+    await act(async () => { (input().onChange as (event: unknown) => void)({ currentTarget: { value: 'Why?' } }); });
+    view.full.data = data(entry());
+    await view.refresh();
+    expect(input().value).toBe('Why?');
+    view.full.data = data(entry({ diagnosis_id: 'd2' }));
+    await view.refresh();
+    expect(input().value).toBe('');
+    expect(view.full.onSend).not.toHaveBeenCalled();
+  });
+
   test('a running diagnosis blocks another one', async () => {
-    const view = await mount({ diagnosing: true, data: data(entry({ status: 'running', category: null })) });
+    const view = await mountDialog({ diagnosing: true, data: data(entry({ status: 'running', category: null })) });
     const rediagnose = view.tree().find((node) => node.props.children === MESSAGES.en.guided.m3.diagnosis.dialog.rediagnose);
     expect(rediagnose?.props.disabled).toBe(true);
     expect(view.tree().some((node) => node.type === 'form')).toBe(false);
+  });
+
+  test('a failed refresh keeps the previous report read-only and labels the read action', async () => {
+    const view = await mountDialog({ startStatus: 'loadFailed', load: 'error' });
+    const refresh = view.tree().find(node => node.props.children === MESSAGES.en.guided.relay.failureRecovery.refresh);
+    assert(refresh);
+    expect(refresh.props.disabled).toBe(false);
+    expect(view.tree().some(node => node.type === 'form')).toBe(false);
+    expect(view.tree().some(node => node.props.children === MESSAGES.en.guided.m3.diagnosis.loadFailed)).toBe(true);
+    await act(async () => { (refresh.props.onClick as () => void)(); });
+    expect(view.full.onRediagnose).toHaveBeenCalledOnce();
   });
 });

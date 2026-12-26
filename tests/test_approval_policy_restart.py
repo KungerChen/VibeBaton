@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_ADAPTER,
     DESKPILOT_CASE,
@@ -74,10 +75,12 @@ class DeskPilotRestartTests(unittest.IsolatedAsyncioTestCase):
         milestone.gate_commands = [_WORKBOOK_GATE]
         plan_path = self.repo / ".baton" / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        return self.engine.create_run(
+        # Resume a pre-contract deferral with the original decision and round numbering.
+        run_id = self.engine.create_run(
             self.repo / ".baton" / "00_RFC.md", plan_path=plan_path,
             approval_policy=resolve_launch_policy("overnight", "smart_guard", ()),
         )
+        return fx.legacy_sample(self.store, run_id)
 
     async def execute(self, run_id: str, *, resume: bool = False) -> RunStatus:
         async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:
@@ -136,6 +139,10 @@ class DeskPilotRestartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         self.worker.assert_awaited_once()
         specialist.assert_awaited_once()
+        # The engine runs the gates on the result; the fix call must not spend its time on the full suite too.
+        prompt = specialist.await_args.kwargs["prompt"]
+        self.assertIn("Do not run the full suite", prompt)
+        self.assertNotIn("run the gates", prompt)
         self.assertEqual(self.events(run_id, "task_passed"), [task_passed])
         self.assertEqual(self.events(run_id, "scope_deferred"), [deferral_event])
         started, = self.events(run_id, "scope_deferred_fix_started")

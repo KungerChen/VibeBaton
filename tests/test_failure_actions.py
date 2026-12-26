@@ -18,13 +18,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
+from tests.readiness_fixtures import all_ready_host
 from tests.test_failure_diagnosis import LINEUP, FailedRun, FakeDiagnostician, ready_probe, verdict
 from tests.test_failure_diagnosis_web import _RunServerCase
 from vibebaton import diagnosis
 from vibebaton.cli_runner import CLIResult
 from vibebaton.diagnosis import DiagnosisError
-from vibebaton.gates import GateCommandResult, GateSuiteResult
+from vibebaton.gates import GateCommandResult
 from vibebaton.git_ops import _run_git
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
@@ -53,7 +55,8 @@ class RetryTransactionTests(unittest.TestCase):
         self.assertEqual(retried, ["T1"])
         self.assertIsNone(retried.applied)
         [event] = [e for e in run.store.get_events(run.run_id, limit=-1) if e["kind"] == "failure_retried"]
-        self.assertEqual((event["actor"], event["task_id"], event["payload_json"]), ("human", None, '{"task_ids": ["T1"]}'))
+        self.assertEqual((event["actor"], event["task_id"], event["payload_json"]),
+                         ("human", None, '{"task_ids": ["T1"], "milestone_ids": ["M1"]}'))
         self.assertEqual(event["message"], "Retrying failed run (T1)")
         self.assertEqual(run.store.get_run(run.run_id)["status"], RunStatus.PAUSED.value)
 
@@ -77,7 +80,7 @@ class RetryTransactionTests(unittest.TestCase):
         self.assertEqual(retried.applied, {"scope_extension_event_id": scope_event["id"], "gate_timeout_event_id": None,
                                            "note": "Update the pinned key set only."})
         self.assertEqual(run.payloads("failure_retried"), [{
-            "task_ids": ["T1"], "note": "Update the pinned key set only.", "note_source": "diagnosis",
+            "task_ids": ["T1"], "milestone_ids": ["M1"], "note": "Update the pinned key set only.", "note_source": "diagnosis",
             "diagnosis_id": "diagnosis_1", "idempotency_key": "key-1", "source": "human", "applied": retried.applied,
         }])
         self.assertNotIn("gate_timeout_extended", run.kinds())
@@ -241,7 +244,7 @@ class RetryEndpointTests(_RunServerCase):
         self.assertEqual(status, 200, response)
         self.assertEqual(response, {"run_id": self.run.run_id, "status": "RUNNING", "retried_tasks": ["T1"],
                                     "daemon_pid": 4242})
-        self.assertEqual(self.run.payloads("failure_retried"), [{"task_ids": ["T1"]}])
+        self.assertEqual(self.run.payloads("failure_retried"), [{"task_ids": ["T1"], "milestone_ids": ["M1"]}])
 
 
 
@@ -296,7 +299,7 @@ class PinnedKeysCli:
         if role == diagnosis.ROLE:
             text = self.reply
         elif role == "milestone_reviewer":
-            text = json.dumps({"verdict": "PASS", "summary": "OK"})
+            text = fx.pass_review(kwargs["prompt"], "OK")
         elif role == "critical_executor":
             prompt = kwargs["prompt"]
             self.prompts.append(prompt)
@@ -319,7 +322,7 @@ class PinnedKeysCase(unittest.TestCase):
         self.repo = fixture.repo.resolve()
         baton = self.repo / ".baton"
         baton.mkdir()
-        (baton / "00_RFC.md").write_text("# Add the policies key\n", encoding="utf-8")
+        (baton / "00_RFC.md").write_text("# Add the policies key\n\n## Verification & Acceptance Criteria\n1. The API keys include policies.\n", encoding="utf-8")
         self.plan_path = baton / "plan.json"
         self.write_plan(pinned_plan())
         self.config_path = baton / "config.json"
@@ -333,7 +336,12 @@ class PinnedKeysCase(unittest.TestCase):
         self.plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
 
     def write_config(self, approval_gates: list[str] | None = None, **diagnosis_table: bool) -> None:
-        config = {**LINEUP, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
+        # The original 26e68a data is also used to test legacy diagnostics. Only these new
+        # executions need command templates that can carry the selected effort.
+        providers = {name: {**item, "command": list(item["command"])}
+                     for name, item in LINEUP["providers"].items()}
+        providers["codex_sub"]["command"][5:5] = ["-c", 'model_reasoning_effort="{effort}"']
+        config = {**LINEUP, "providers": providers, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
         if diagnosis_table:
             config["diagnosis"] = diagnosis_table
         if approval_gates is not None:
@@ -355,10 +363,11 @@ class PinnedKeysCase(unittest.TestCase):
     def cli_run(self) -> tuple[int, str]:
         from vibebaton import cli
 
-        code = cli.main([
-            "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
-            "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
-        ])
+        with all_ready_host():
+            code = cli.main([
+                "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
+                "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
+            ])
         return code, self.store.get_latest_run()["id"]
 
     def events(self, run_id: str, kind: str) -> list[dict[str, Any]]:
@@ -453,14 +462,16 @@ class GateTimeoutRetryTests(PinnedKeysCase):
                                                "gate_timeout_sec": 3600, "note": ""})
         timeouts: list[int] = []
 
-        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800,
-                       on_command_start: object = None) -> GateSuiteResult:
+        async def gate(command: str, workdir: Path, timeout_sec: int = 1800,
+                       live_log: Path | None = None) -> GateCommandResult:
+            self.assertEqual(command, "slow-suite")
+            self.assertIsNotNone(live_log)
             timeouts.append(timeout_sec)
             exit_code = 124 if len(timeouts) == 1 else 0
-            result = GateCommandResult(commands[0], exit_code == 0, exit_code, "", "", 1.0)
-            return GateSuiteResult(exit_code == 0, [result])
+            return GateCommandResult(command, exit_code == 0, exit_code, "", "", 1.0)
 
-        with patch("vibebaton.engine.run_gate_suite", new=gate):
+        # Keep the real suite's start callback and candidate-bound receipts.
+        with patch("vibebaton.gates.run_gate_command", new=gate):
             code, run_id = self.cli_run()
             self.assertEqual((code, timeouts), (1, [1800]))
             [completed] = self.payloads(run_id, "failure_diagnosis_completed")
@@ -552,7 +563,14 @@ class AutoApplyEngineTests(PinnedKeysCase):
         """(a) and (e): engine-signed events and prompt, and still no merge without the owner."""
         main_before = _run_git(self.repo, ["rev-parse", "main"]).stdout
 
-        code, run_id = self.cli_run()
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["notifications"].update(enabled=True, on_ready_for_final_gate=False)
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        with patch("vibebaton.notifier.AttentionNotifier.notify") as send:
+            code, run_id = self.cli_run()
+        send.assert_not_called()
+        self.assertEqual([p["category"] for p in self.payloads(run_id, "human_attention_required")],
+                         ["failed", "ready_for_final_gate"])
 
         self.assertEqual(code, 0)
         run = self.store.get_run(run_id)
@@ -589,6 +607,15 @@ class AutoApplyEngineTests(PinnedKeysCase):
         self.assertEqual(len(self.events(run_id, "failure_retried")), 1)
         self.assertEqual(self.payloads(run_id, "failure_auto_apply_skipped"),
                          [{"diagnosis_id": "diagnosis_2", "reason": "repeat_after_auto_apply"}])
+
+    def test_the_failure_after_an_auto_apply_retry_still_alerts_the_owner(self) -> None:
+        self.cli.stubborn = True
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+        failed = [p for p in self.payloads(run_id, "human_attention_required") if p["category"] == "failed"]
+        self.assertEqual(len(failed), 2)
 
     def test_a_broken_auto_apply_never_reaches_the_caller(self) -> None:
         with patch("vibebaton.db.StateStore.retry_failed_run", side_effect=RuntimeError("boom")), \

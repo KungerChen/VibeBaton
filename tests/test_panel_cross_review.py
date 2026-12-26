@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from vibebaton.config import PanelMemberConfig, PanelSettings, parse_config_dict
+from vibebaton.model_catalog import BUNDLED_MODELS
 from vibebaton.panel import _render, format_report_for_synthesizer, parse_specialist_report, repo_path_checker
 from vibebaton.panel_cross_review import (
     ProposalOwner,
@@ -32,6 +33,7 @@ from vibebaton.panel_cross_review import (
     pair_reviewers,
     parse_cross_review,
     planned_calls,
+    reviewer_model_key,
     validate_snapshot,
 )
 
@@ -74,12 +76,45 @@ def _review_inputs(sample: str, reviewer: str) -> tuple[ReviewSources, dict[str,
 
 
 class PlanningContractTests(unittest.TestCase):
+    def test_pairing_only_reuses_matching_confirmed_seats(self) -> None:
+        base = "gemini-4-neon"
+        provider, full = B
+        entry = next(m for m in BUNDLED_MODELS if m["id"] == base)
+        models = [{**entry, "id": full}]
+        seat = {"id": "a", "provider": provider, "model": base, "effort": "high"}
+        self.assertEqual(reviewer_model_key("a", provider, full, {"seats": [seat]}, models), base)
+        for change in ({"id": "b"}, {"provider": "other"}, {"model": "other"}, {"effort": "low"}):
+            with self.subTest(change=change):
+                snapshot = {"seats": [{**seat, **change}]}
+                self.assertEqual(reviewer_model_key("a", provider, full, snapshot, models), full)
+        old = {"seats": [{"id": "a", "provider": "claude_sub", "model": "opus", "effort": "high"}]}
+        self.assertEqual(reviewer_model_key("a", *A, old, []), TARGET_MODEL)
+
+    def test_retired_claude_target_still_matches_other_channel(self) -> None:
+        opus = next(m for m in BUNDLED_MODELS if m["id"] == TARGET_MODEL)
+        models = [{**opus, "providers": ["agy_sub"]}]
+        members = _members(A, ("agy_sub", TARGET_MODEL + "@high"))
+        keys = [(m.id, canonical_model_key(m.provider, m.model, models)) for m in members]
+        self.assertEqual(keys, [("seat_1", TARGET_MODEL), ("seat_2", TARGET_MODEL)])
+        self.assertEqual(eligibility(members, models), {"eligible": False, "reason": "single_model"})
+        self.assertEqual(pair_reviewers(keys).skipped_reason, "insufficient_models")
+        self.assertEqual(canonical_model_key("agy_sub", "opus@high", models), "opus")
+
+    def test_catalog_identity_reexports(self) -> None:
+        from vibebaton import model_catalog, panel_cross_review
+
+        for name in ("_split_identity", "_model_and_effort", "canonical_model_key"):
+            self.assertIs(getattr(panel_cross_review, name), getattr(model_catalog, name))
+        self.assertEqual(model_catalog._model_and_effort("agy_sub", "gemini-4-neon-high"), ("gemini-4-neon", "high"))
+        self.assertEqual(model_catalog.canonical_model_key("claude_sub", "opus", ()), "claude-opus-5-5")
+
     def test_canonical_model_identity_and_first_seat_order(self) -> None:
         self.assertEqual(canonical_model_key(*A), "claude-opus-5-5")
         self.assertEqual(canonical_model_key(*A_OTHER_CHANNEL), "claude-opus-5-5")
         self.assertEqual(canonical_model_key(*B), "gemini-4-neon")
         self.assertEqual(canonical_model_key("agy_sub", "agy_sub:gemini-4-neon@xhigh"), "gemini-4-neon")
         self.assertEqual(canonical_model_key("openai_http", "gpt-6.2-sol@high"), canonical_model_key(*C))
+        self.assertEqual(canonical_model_key("custom_http", "Unlisted-Max@high"), "Unlisted-Max")
         self.assertEqual(canonical_model_key("custom_http", "unlisted-max@high"), "unlisted-max")
         self.assertEqual(distinct_models(_members(B, A, A_OTHER_CHANNEL)), ["gemini-4-neon", "claude-opus-5-5"])
 

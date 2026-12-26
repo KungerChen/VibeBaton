@@ -1,0 +1,400 @@
+{
+ "description": "从 80c9639e 的 Phase 14–17 脱敏夹具中按原顺序摘取全部人工事件。完整事件流的计数见 p14_p17.expected.json。",
+ "runs": {
+  "p14": {
+   "run_id": "run-20261206-165800-e4dcb6",
+   "events": [
+    {
+     "id": 3144,
+     "kind": "task_scope_extended",
+     "actor": "human",
+     "task_id": "M1-R2",
+     "milestone_id": "M1",
+     "created_at": 1796609823.884057,
+     "payload": {
+      "source": "human"
+     }
+    },
+    {
+     "id": 3145,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M1-R2",
+     "milestone_id": "M1",
+     "created_at": 1796609823.9011724,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "132f029bebaa4fd7bad108ac0de95015",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 3154,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796611871.068896
+    },
+    {
+     "id": 3366,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796630019.5932455,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": []
+     }
+    },
+    {
+     "id": 3367,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796630019.6266704
+    },
+    {
+     "id": 3415,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796633835.1050057,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": []
+     }
+    },
+    {
+     "id": 3416,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796633835.1410751
+    },
+    {
+     "id": 3464,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796638574.2898164,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": []
+     }
+    },
+    {
+     "id": 3465,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796638574.3261042
+    },
+    {
+     "id": 3513,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796642558.7205555,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": []
+     }
+    },
+    {
+     "id": 3514,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796642558.7701964
+    },
+    {
+     "id": 3519,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796642597.6109097
+    },
+    {
+     "id": 3567,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796646526.8284554,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": []
+     }
+    },
+    {
+     "id": 3568,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796646526.8686438
+    },
+    {
+     "id": 3661,
+     "kind": "final_gate_approved",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796652759.0287764
+    }
+   ]
+  },
+  "p15": {
+   "run_id": "run-20261207-063637-9e16dc",
+   "events": [
+    {
+     "id": 3699,
+     "kind": "task_scope_extended",
+     "actor": "human",
+     "task_id": "M1-T3",
+     "milestone_id": "M1",
+     "created_at": 1796657166.330112,
+     "payload": {
+      "source": "human"
+     }
+    },
+    {
+     "id": 3700,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M1-T3",
+     "milestone_id": "M1",
+     "created_at": 1796657166.3461924,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "96201f6ef7c7462f9cfc0690357f9289",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 3716,
+     "kind": "task_scope_extended",
+     "actor": "human",
+     "task_id": "M1-T6",
+     "milestone_id": "M1",
+     "created_at": 1796657526.2511783,
+     "payload": {
+      "source": "human"
+     }
+    },
+    {
+     "id": 3717,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M1-T2",
+     "milestone_id": "M1",
+     "created_at": 1796657526.2704654,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "c498d10528c542258e43171a24147621",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 3864,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M2-T3",
+     "milestone_id": "M2",
+     "created_at": 1796666806.5810153,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "014af2a812014024aea9abc064074610",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4069,
+     "kind": "failure_retried",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796679501.085977,
+     "payload": {
+      "source": "human",
+      "applied": {
+       "scope_extension_event_id": null,
+       "gate_timeout_event_id": null
+      },
+      "task_ids": [
+       "M4-T2"
+      ]
+     }
+    },
+    {
+     "id": 4070,
+     "kind": "run_resumed",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796679501.1276379
+    },
+    {
+     "id": 4130,
+     "kind": "final_gate_approved",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796682752.8914034
+    }
+   ]
+  },
+  "p16": {
+   "run_id": "run-20261207-170341-550a27",
+   "events": [
+    {
+     "id": 4271,
+     "kind": "task_scope_extended",
+     "actor": "human",
+     "task_id": "M2-T6",
+     "milestone_id": "M2",
+     "created_at": 1796703974.701745,
+     "payload": {
+      "source": "human"
+     }
+    },
+    {
+     "id": 4272,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M2-T6",
+     "milestone_id": "M2",
+     "created_at": 1796703974.7215025,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "f8d88b2b204e499583081f038d182c25",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4313,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M2-T2",
+     "milestone_id": "M2",
+     "created_at": 1796705298.26655,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "daa58d36cecb40398ec5cfa68970eda1",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4397,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M3-T2",
+     "milestone_id": "M3",
+     "created_at": 1796712145.7028298,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "c8c5105694e54a3fba324a7caf209828",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4472,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M4-T2",
+     "milestone_id": "M4",
+     "created_at": 1796717931.669469,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "4077728706ca484ba703c27a321fe185",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4517,
+     "kind": "final_gate_approved",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796724209.6236374
+    }
+   ]
+  },
+  "p17": {
+   "run_id": "run-request-5473cb1e63ef6c15fc2ab75f9898eb4cde97aa5454fe3082df46fd58c08c6418",
+   "events": [
+    {
+     "id": 4745,
+     "kind": "task_scope_extended",
+     "actor": "human",
+     "task_id": "M4-T3",
+     "milestone_id": "M4",
+     "created_at": 1796767844.9920368,
+     "payload": {
+      "source": "human"
+     }
+    },
+    {
+     "id": 4746,
+     "kind": "human_decision",
+     "actor": "human",
+     "task_id": "M4-T3",
+     "milestone_id": "M4",
+     "created_at": 1796767845.0123985,
+     "payload": {
+      "decision": "approve",
+      "source": "human",
+      "decision_id": "d35505c9caa3479b8240a65a0e7d1c17",
+      "decision_kind": "task_scope_amendment"
+     }
+    },
+    {
+     "id": 4845,
+     "kind": "final_gate_approved",
+     "actor": "human",
+     "task_id": null,
+     "milestone_id": null,
+     "created_at": 1796780404.8316424
+    }
+   ]
+  }
+ }
+}

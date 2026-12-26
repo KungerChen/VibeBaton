@@ -14,6 +14,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
+from tests.timing_diagnostics import Timeline
 from vibebaton import db as db_mod
 from vibebaton import git_ops
 from vibebaton.cli_runner import CLIResult
@@ -385,12 +387,14 @@ class TestDefect2EnginePathTraversal(unittest.TestCase):
 
 class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        self.timing = Timeline()
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = self.tmp / "repo"
         self.init_sha = _init_repo(self.repo)
         self.baton = self.repo / ".baton"
         self.baton.mkdir()
         self.rfc = self.baton / "00_RFC.md"
+        self.timing.mark("repository created")
         self.rfc.write_text("# Wave 1 RFC\n\nImplement safely.\n", encoding="utf-8")
         self.cfg_path = self.baton / "baton.json"
         _write_engine_config(self.cfg_path)
@@ -469,11 +473,14 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
         )
         run_id = self.engine.create_run(self.rfc, plan_path=plan_path)
         both_started = asyncio.Event()
+        cleaning_up, release = asyncio.Event(), asyncio.Event()
         child_cancelled: list[str] = []
         started: list[str] = []
 
         async def slow_task(**kwargs: object) -> bool:
             tid = kwargs["spec"].id
+            self.store.update_task(run_id, tid, status=TaskStatus.RUNNING)
+            self.timing.mark(f"entered {tid}")
             started.append(tid)
             if len(started) == 2:
                 both_started.set()
@@ -481,27 +488,47 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 child_cancelled.append(tid)
-                await asyncio.sleep(0.05)
+                self.timing.mark(f"cancelling {tid}")
+                if len(child_cancelled) == 2:
+                    cleaning_up.set()
+                await release.wait()
                 raise
             return True
 
-        with patch.object(self.engine, "_execute_task", side_effect=slow_task):
+        with (self.timing.diagnose(self.store, run_id), self.timing.engine_steps(),
+              patch.object(self.engine, "_execute_task", side_effect=slow_task)):
             runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(both_started.wait(), timeout=5.0)
-            self.assertTrue(self.store.has_run_executor(run_id))
-            # First cancel unwinds _execute_run_claimed; second cancel hits cleanup gather
-            runner.cancel()
-            await asyncio.sleep(0.01)
-            runner.cancel()
             try:
+                await asyncio.wait_for(both_started.wait(), timeout=5.0)
+                self.assertTrue(self.store.has_run_executor(run_id))
+                # Issue the second cancel while both children are handling the first one.
+                runner.cancel()
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 2.0
+                await asyncio.wait_for(cleaning_up.wait(), timeout=2.0)
+                self.assertTrue(self.store.has_run_executor(run_id))
+                self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.RUNNING)
+                self.assertTrue(runner.cancel())
+                release.set()
                 with self.assertRaises(asyncio.CancelledError):
-                    await asyncio.wait_for(runner, timeout=2.0)
+                    await asyncio.wait_for(runner, timeout=max(0, deadline - loop.time()))
             finally:
+                release.set()
+                if not runner.done():
+                    runner.cancel()
                 for child in list(self.engine._run_children.get(run_id, ())):
                     child.cancel()
+                await asyncio.gather(runner, return_exceptions=True)
 
         self.assertEqual(sorted(child_cancelled), ["T1", "T2"])
         self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
+        for tid in started:
+            self.assertEqual(self.store.get_task(run_id, tid)["status"], TaskStatus.PENDING)
+        kinds = [e["kind"] for e in self.store.get_events(run_id, limit=-1)]
+        self.assertEqual(kinds.count("executor_recovered"), 1)
+        self.store.resume_run(run_id, manual_request="Continue after interruption")
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.RUNNING)
 
     async def test_3c_pause_run_not_overwritten_by_planning_or_running_status_updates(self) -> None:
         run_id = self.engine.create_run(self.rfc)
@@ -515,7 +542,9 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.RUNNING.value)
 
     async def test_3d_record_human_decision_guard_daemon_launch_and_stop_recovery(self) -> None:
+        # The test sets a simulated run directly to final signoff.
         run_id = self.engine.create_run(self.rfc)
+        fx.legacy_sample(self.store, run_id)
         # READY_FOR_FINAL_GATE rejects approve/reject so sign-off state is never corrupted
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
         with self.assertRaises(ValueError):
@@ -567,7 +596,9 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
                 {"id": "T2", "title": "Limiter sibling", "reviewer_role": None, "allowed_paths": ["b.txt"]},
             ]
         )
+        # The mocked merge has no review evidence and tests the original task completion path.
         run_id = self.engine.create_run(self.rfc, plan_path=plan_path)
+        fx.legacy_sample(self.store, run_id)
         loop = asyncio.get_running_loop()
         sibling_started = asyncio.Event()
         merge_started = asyncio.Event()
@@ -604,6 +635,7 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
             return CLIResult(status="ok", exit_code=0, stdout="ok", stderr="", duration_sec=0.1, command=["fake"])
 
         with (
+            self.timing.diagnose(self.store, run_id), self.timing.engine_steps(),
             patch("vibebaton.engine.merge_branch_with_resolver", side_effect=slow_merge),
             patch("vibebaton.engine.invoke_provider", side_effect=fake_invoke),
         ):
@@ -616,7 +648,9 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
         _write_engine_config(self.cfg_path, max_invocations=1)
         self.loader.reload(force=True)
         plan2 = self._write_plan([{"id": "T1", "title": "Done task", "reviewer_role": None, "allowed_paths": ["x.txt"]}])
+        # This procedure injects a passed task and a rework verdict directly.
         run_m = self.engine.create_run(self.rfc, plan_path=plan2)
+        fx.legacy_sample(self.store, run_m)
         self.store.register_plan(run_m, PlanDAG.from_dict(json.loads(plan2.read_text(encoding="utf-8"))))
         self.store.update_task(run_m, "T1", status=TaskStatus.PASSED)
         self.store.update_milestone(
@@ -644,7 +678,8 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
                 command=["fake"],
             )
 
-        with patch("vibebaton.engine.invoke_provider", side_effect=fake_ms_invoke):
+        with (self.timing.diagnose(self.store, run_m), self.timing.engine_steps(),
+              patch("vibebaton.engine.invoke_provider", side_effect=fake_ms_invoke)):
             # Allowance 1: runs critical_executor remediation, merges it, then pauses before milestone_reviewer
             s1 = await asyncio.wait_for(self.engine.execute_run(run_m), timeout=30)
             self.assertEqual(s1, RunStatus.PAUSED)
@@ -667,7 +702,9 @@ class TestDefect3DbAndEngineConcurrency(unittest.IsolatedAsyncioTestCase):
         store = StateStore(baton_dir / "state.sqlite")
         engine = OrchestrationEngine(trunk_repo, HotReloadConfig(cfg_file), store)
 
+        # The test marks a synthetic branch as delivered without a review.
         r1 = engine.create_run(rfc)
+        fx.legacy_sample(store, r1)
         row1 = store.get_run(r1)
         self.assertEqual(row1["base_ref"], "trunk")
         self.assertEqual(row1["start_sha"], trunk_sha)

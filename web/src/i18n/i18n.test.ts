@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
 import claudeOnlyPreset from '../../../presets/claude_only_3tier.baton.json';
 import codexOnlyPreset from '../../../presets/codex_only_3tier.baton.json';
@@ -8,7 +9,12 @@ import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Repla
 import { APPROVAL_GATES, APPROVAL_PRESETS } from '../policy/approvalPolicy';
 import { readStoredLocale } from './index';
 import { MESSAGES, type Messages } from './messages';
-import { EN_TO_ZH_PRESET_TEXT, formatProviderDisplay, formatProviderIdsInText, translateHandle, translatePresetText, translateRole } from './presets';
+import messageSource from './messages.ts?raw';
+import {
+  DSH_GROUP_VALUE, EN_TO_ZH_PRESET_TEXT, formatDshChannelLabel, formatProviderDisplay,
+  formatProviderIdsInText, groupProvidersForSelect, registerProviderDisplayNames,
+  translateHandle, translatePresetText, translateRole,
+} from './presets';
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const HAN_PATTERN = /\p{Script=Han}/u;
@@ -16,6 +22,9 @@ const OPENCODE_PATTERN = /opencode/i;
 const CONDESCENDING_PATTERN = /小白|菜鸟|傻瓜|笨蛋|noob|dummy/i;
 const QUICK_START_IDENTIFIERS = /^MESSAGES\.zh\.quickStart\.(?:legendTiers\[\d+\]\.key|legendEdges\[\d+\]\.tone|shortcuts\[\d+\]\.keys)$/;
 const PRESETS = [...EMBEDDED_PRESETS, claudeOnlyPreset, codexOnlyPreset, deepseekBulkPreset];
+// UI primitives added this phase (IconButton, Segmented, Menu, Tooltip) will keep their copy
+// under dedicated namespaces; these prefixes reserve the shared parity assertion for them.
+const UI_PRIMITIVE_NAMESPACES = ['ui', 'ui.iconButton', 'ui.segmented', 'ui.menu', 'ui.tooltip'] as const;
 
 function collectStrings(value: unknown, path = 'root', out: { path: string; text: string }[] = []) {
   if (typeof value === 'string') {
@@ -39,22 +48,101 @@ function collectStrings(value: unknown, path = 'root', out: { path: string; text
   return out;
 }
 
+function placeholdersOf(text: string) {
+  const names = [...text.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((match) => match[1]);
+  return [...new Set(names)].sort();
+}
+
+function entriesForPrefix(prefix?: string) {
+  const matches = (path: string) => !prefix
+    || path === `root.${prefix}`
+    || path.startsWith(`root.${prefix}.`)
+    || path.startsWith(`root.${prefix}[`);
+  return {
+    en: collectStrings(MESSAGES.en).filter(({ path }) => matches(path)),
+    zh: collectStrings(MESSAGES.zh).filter(({ path }) => matches(path)),
+  };
+}
+
+function expectLocaleParity(prefix?: string) {
+  const { en, zh } = entriesForPrefix(prefix);
+  const scope = prefix ? ` in ${prefix}` : '';
+  const enByKey = new Map(en.map(({ path, text }) => [path, text]));
+  const zhByKey = new Map(zh.map(({ path, text }) => [path, text]));
+
+  const missingInZh = [...enByKey.keys()].filter((key) => !zhByKey.has(key)).sort();
+  const missingInEn = [...zhByKey.keys()].filter((key) => !enByKey.has(key)).sort();
+  expect(missingInZh, `Missing keys in zh${scope}: ${missingInZh.join(', ')}`).toEqual([]);
+  expect(missingInEn, `Missing keys in en${scope}: ${missingInEn.join(', ')}`).toEqual([]);
+
+  for (const [locale, entries] of Object.entries({ en, zh })) {
+    for (const { path, text } of entries) {
+      expect(text.trim(), `Empty message at ${locale}.${path}`).not.toBe('');
+    }
+  }
+
+  for (const key of [...enByKey.keys()].filter((key) => zhByKey.has(key)).sort()) {
+    const enPlaceholders = placeholdersOf(enByKey.get(key)!);
+    const zhPlaceholders = placeholdersOf(zhByKey.get(key)!);
+    expect(
+      zhPlaceholders,
+      `Placeholder mismatch at ${key}: en={${enPlaceholders.join(', ')}}, zh={${zhPlaceholders.join(', ')}}`,
+    ).toEqual(enPlaceholders);
+  }
+
+  return { en, zh };
+}
+
 describe('i18n guarantees', () => {
   test('defaults to pure English when no stored locale exists', () => {
     expect(readStoredLocale()).toBe('en');
   });
 
-  test('both locales have the same non-empty message keys', () => {
-    const en = collectStrings(MESSAGES.en);
-    const zh = collectStrings(MESSAGES.zh);
-    expect(zh.map(({ path }) => path).sort()).toEqual(en.map(({ path }) => path).sort());
+  test('TypeScript 编译时拒绝任一语言缺少 header.guideButton', () => {
+    const options = ts.convertCompilerOptionsFromJson(
+      ts.readConfigFile('tsconfig.json', ts.sys.readFile).config.compilerOptions, '.',
+    ).options;
+    const host = ts.createCompilerHost(options);
+    const read = host.readFile;
+    const cases = ['en', 'zh'] as const;
+    const { en, zh } = MESSAGES;
+    const pair = `guideButton: text('${en.header.guideButton}', '${zh.header.guideButton}')`;
+    const samples = new Map<string, string>();
+    for (const locale of cases) {
+      const other = locale === 'en' ? zh : en;
+      samples.set(`src/i18n/missing-${locale}.ts`, messageSource.replace(
+        pair, `guideButton: text('${other.header.guideButton}')`,
+      ) + `
+        const { guideButton, ...incomplete } = MESSAGES.${locale}.header;
+        const header: Messages['header'] = incomplete;
+      `);
+    }
+    host.readFile = (path) => samples.get(path) ?? read(path);
+    const program = ts.createProgram([...samples.keys()], options, host);
+    for (const locale of cases) {
+      const file = program.getSourceFile(`src/i18n/missing-${locale}.ts`)!;
+      const diagnostics = program.getSemanticDiagnostics(file);
+      expect(diagnostics.map((d) => d.code), locale).toEqual([2554, 2741]);
+      expect(file.text.slice(diagnostics[0].start!, diagnostics[0].start! + diagnostics[0].length!)).toBe('text');
+      expect(ts.flattenDiagnosticMessageText(diagnostics[1].messageText, ' ')).toContain('guideButton');
+    }
+  });
+
+  test('both locales have the same non-empty message keys and {name} placeholders', () => {
+    const { en, zh } = expectLocaleParity();
 
     for (const [locale, entries] of Object.entries({ en, zh })) {
       for (const { path, text } of entries) {
-        expect(text.trim(), `Empty message at ${locale}.${path}`).not.toBe('');
-        expect(text, `Unexpected provider name at ${locale}.${path}`).not.toMatch(OPENCODE_PATTERN);
+        const copy = /^root\.(quickStart|tutorialDiagrams)\./.test(path) ? text.replaceAll('OpenCode Go', '') : text;
+        expect(copy, `Unexpected provider name at ${locale}.${path}`).not.toMatch(OPENCODE_PATTERN);
       }
     }
+  });
+
+  test.each(UI_PRIMITIVE_NAMESPACES)('%s UI primitive copy keeps EN/ZH parity once added', (prefix) => {
+    const { en, zh } = entriesForPrefix(prefix);
+    if (en.length === 0 && zh.length === 0) return;
+    expectLocaleParity(prefix);
   });
 
   test('Chinese labels and copy contain Han characters', () => {
@@ -100,7 +188,7 @@ describe('i18n guarantees', () => {
     const keys = [
       'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
       'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
-      'seats', 'switchLabel', 'synthesizer', 'synthesizerVerdict', 'title',
+      'seats', 'switchLabel', 'synthesizer', 'title',
     ];
     for (const locale of ['en', 'zh'] as const) {
       const copy = MESSAGES[locale].guided.crossReview;
@@ -196,8 +284,8 @@ describe('i18n guarantees', () => {
         'OPENCODE_API_KEY',
         'VIBEBATON_ASSISTANT_API_KEY',
       ]);
-      expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DSH');
-      expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DSH');
+      expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DeepSeek Harness');
+      expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DeepSeek Harness');
       expect(messages.credentials.keyLabels.CLAUDE_CODE_OAUTH_TOKEN, locale).toContain('claude setup-token');
       expect(messages.nodeReadiness.latency(125), locale).toContain('125');
       expect(messages.wizard.readinessScore(85), locale).toContain('85/100');
@@ -245,9 +333,12 @@ describe('i18n guarantees', () => {
     expect(translateHandle('minor_fix', 'en')).toBe('minor_fix');
   });
 
-  test('uses DSH in UI labels while preserving the stored provider ID', () => {
-    expect(formatProviderDisplay('dsh_opencode')).toBe('DSH');
-    expect(formatProviderDisplay('dsh_deepseek')).toBe('DSH');
+  test('uses DeepSeek Harness channel labels while preserving the stored provider ID', () => {
+    expect(formatProviderDisplay('dsh_opencode')).toBe('DeepSeek Harness · OpenCode Go');
+    expect(formatProviderDisplay('dsh_deepseek')).toBe('DeepSeek Harness · DeepSeek');
+    expect(formatProviderDisplay('dsh_custom_api')).toBe('DeepSeek Harness · custom_api');
+    registerProviderDisplayNames({ dsh_qianwen: 'DeepSeek Harness · 千问AI平台' });
+    expect(formatProviderDisplay('dsh_qianwen')).toBe('DeepSeek Harness · 千问AI平台');
     // Built-in providers show the same names as the Workspace tool list; HTTP ones say "API".
     expect(formatProviderDisplay('claude_sub')).toBe('Claude Code');
     expect(formatProviderDisplay('codex_sub')).toBe('OpenAI Codex');
@@ -256,42 +347,61 @@ describe('i18n guarantees', () => {
     expect(formatProviderDisplay('openai_http')).toBe('OpenAI API');
     expect(formatProviderDisplay('gemini_http')).toBe('Gemini API');
     expect(formatProviderDisplay('my_custom_cli')).toBe('my_custom_cli');
-    expect(formatProviderIdsInText('所有角色均已分配到可用的提供方：agy_sub, claude_sub, dsh_opencode。'))
-      .toBe('所有角色均已分配到可用的提供方：Antigravity CLI, Claude Code, DSH。');
+    expect(formatProviderIdsInText('所有角色均已分配到可用的服务商：agy_sub, claude_sub, dsh_opencode, dsh_qianwen。'))
+      .toBe('所有角色均已分配到可用的服务商：Antigravity CLI, Claude Code, DeepSeek Harness · OpenCode Go, DeepSeek Harness · 千问AI平台。');
     expect(formatProviderIdsInText('path/claude_sub_x and claude_subtle stay')).toBe('path/claude_sub_x and claude_subtle stay');
+
+    expect(formatDshChannelLabel('dsh_account', 'zh')).toBe('DeepSeek 官方账号');
+    expect(formatDshChannelLabel('dsh_account', 'en')).toBe('DeepSeek Account');
+    expect(formatDshChannelLabel('dsh_deepseek', 'zh')).toBe('DeepSeek 官方 API');
+    expect(formatDshChannelLabel('dsh_deepseek', 'en')).toBe('DeepSeek Official API');
+    expect(formatDshChannelLabel('dsh_opencode', 'zh')).toBe('OpenCode Go');
+    expect(formatDshChannelLabel('dsh_qianwen', 'zh')).toBe('千问AI平台');
+
+    const grouped = groupProvidersForSelect(['claude_sub', 'dsh_opencode', 'dsh_qianwen', 'dsh_account', 'dsh_deepseek', 'codex_sub']);
+    expect(grouped.toolOptions).toEqual([
+      { value: 'claude_sub', label: 'Claude Code' },
+      { value: DSH_GROUP_VALUE, label: 'DeepSeek Harness' },
+      { value: 'codex_sub', label: 'OpenAI Codex' },
+    ]);
+    expect(grouped.dshChannels).toEqual(['dsh_account', 'dsh_deepseek', 'dsh_opencode', 'dsh_qianwen']);
+    expect(grouped.selectedToolValue('dsh_qianwen')).toBe(DSH_GROUP_VALUE);
+    expect(grouped.selectedToolValue('claude_sub')).toBe('claude_sub');
+    expect(grouped.resolveToolSelection(DSH_GROUP_VALUE, 'claude_sub')).toBe('dsh_account');
+    expect(grouped.resolveToolSelection(DSH_GROUP_VALUE, 'dsh_qianwen')).toBe('dsh_qianwen');
+    expect(grouped.resolveToolSelection('codex_sub', 'dsh_qianwen')).toBe('codex_sub');
 
     for (const [en, zh] of Object.entries(EN_TO_ZH_PRESET_TEXT)) {
       expect(en.trim()).not.toBe('');
       expect(en).not.toMatch(CJK_PATTERN);
       expect(zh, en).toMatch(HAN_PATTERN);
-      expect(en).not.toMatch(OPENCODE_PATTERN);
-      expect(zh, en).not.toMatch(OPENCODE_PATTERN);
+      expect(en.replaceAll('OpenCode Go', '')).not.toMatch(OPENCODE_PATTERN);
+      expect(zh.replaceAll('OpenCode Go', ''), en).not.toMatch(OPENCODE_PATTERN);
+      expect(zh.includes('OpenCode Go'), en).toBe(en.includes('OpenCode Go'));
     }
 
-    expect(translatePresetText(deepseekBulkPreset.name, 'en')).toBe('DSH Bulk Factory');
-    expect(translatePresetText(deepseekBulkPreset.name, 'zh')).toBe('DSH 批量工厂');
+    expect(translatePresetText(deepseekBulkPreset.name, 'en')).toBe('OpenCode Go Bulk Factory');
+    expect(translatePresetText(deepseekBulkPreset.name, 'zh')).toBe('OpenCode Go 批量工厂');
     for (const [locale, messages] of Object.entries(MESSAGES)) {
-      expect(messages.quickStart.steps.tryStarterDesc, locale).toContain('DSH');
-      expect(messages.tutorialDiagrams.l3Workers, locale).toContain('DSH');
+      expect(messages.quickStart.steps.tryStarterDesc, locale).toContain('OpenCode Go');
+      expect(messages.tutorialDiagrams.l3Workers, locale).toContain('OpenCode Go');
     }
     for (const locale of ['en', 'zh'] as const) {
-      expect(translatePresetText(deepseekBulkPreset.description, locale)).toContain('DSH');
+      expect(translatePresetText(deepseekBulkPreset.description, locale)).toContain('OpenCode Go');
       for (const node of deepseekBulkPreset.nodes) {
-        expect(translatePresetText(node.label, locale), node.id).toContain('DSH');
+        expect(translatePresetText(node.label, locale), node.id).toContain('OpenCode Go');
       }
     }
 
     for (const preset of PRESETS) {
-      expect(preset.name).not.toMatch(OPENCODE_PATTERN);
-      expect(translatePresetText(preset.name, 'zh')).not.toMatch(OPENCODE_PATTERN);
-      expect(preset.description ?? '').not.toMatch(OPENCODE_PATTERN);
-      expect(translatePresetText(preset.description ?? '', 'zh')).not.toMatch(OPENCODE_PATTERN);
-      for (const item of preset.recommended_for ?? []) {
-        expect(item).not.toMatch(OPENCODE_PATTERN);
-      }
-      for (const node of preset.nodes) {
-        expect(node.label).not.toMatch(OPENCODE_PATTERN);
-        expect(translatePresetText(node.label, 'zh')).not.toMatch(OPENCODE_PATTERN);
+      const usesGo = preset.nodes.some((node) => node.config?.provider === 'opencode_cli');
+      const labels = [preset.name, preset.description ?? '', ...(preset.recommended_for ?? []),
+        ...preset.nodes.map((node) => node.label)];
+      for (const text of labels) {
+        for (const label of [text, translatePresetText(text, 'zh')]) {
+          if (usesGo) expect(label).not.toMatch(/\bDSH\b/);
+          expect(usesGo ? label.replaceAll('OpenCode Go', '') : label).not.toMatch(OPENCODE_PATTERN);
+        }
       }
     }
 
@@ -300,7 +410,7 @@ describe('i18n guarantees', () => {
     }
 
     const bulkNode = flagship_4tier.nodes.find((node) => node.id === 'l3_bulk');
-    expect(bulkNode?.config?.provider).toBe('dsh_opencode');
+    expect(bulkNode?.config?.provider).toBe('opencode_cli');
     expect(bulkNode?.config?.model).toBe('deepseek-v4.1-flash@max');
   });
 
@@ -332,14 +442,14 @@ describe('i18n guarantees', () => {
 
   test('M3 copy covers each planned Guided area and every server recommendation reason', () => {
     const groups = [
-      'stepper', 'cliSummary', 'installConfirm', 'signin', 'l0Model', 'brainstorm', 'launch',
+      'stepper', 'cliSummary', 'installConfirm', 'signin', 'l0Model', 'brainstorm', 'launch', 'launchPolicy',
       'lineup', 'recommendation', 'workflowSwitch', 'humanGate', 'failed', 'diagnosis', 'signOff', 'revision',
       'rollback', 'drift', 'session', 'errors', 'readiness',
     ];
     // workflow_recommend no longer emits previous_lineup_preserved or preset_unavailable.
     const reasons = [
       'size_from_model', 'size_estimated', 'size_defaulted_to_medium',
-      'small_eco', 'medium_relay', 'large_panel', 'large_relay', 'custom_lineup_kept',
+      'small_eco', 'medium_relay', 'large_panel', 'large_relay', 'custom_lineup_kept', 'project_roles_kept',
       'eco_model_unavailable', 'provider_substituted', 'no_ready_provider', 'lineup_unavailable',
       'synthesizer_not_configured', 'synthesizer_provider_unavailable',
       'synthesizer_credentials_missing', 'panelist_unavailable', 'panel_needs_two_models', 'panelist_not_ready', 'effort_adjusted',

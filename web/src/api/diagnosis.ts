@@ -3,6 +3,8 @@
 // and the extended /retry handler in web_server.py.
 
 import type { ExpressionStyle } from '../lib/expressionStyle';
+import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import type { SceneTargetOption } from './client';
 
 export type DiagnosisCategory = 'transient' | 'deterministic' | 'undetermined';
 export type DiagnosisActionKind = 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'stop_and_replan' | 'none';
@@ -109,6 +111,10 @@ export interface DiagnosisSignals {
   exec_error: boolean;
   out_of_scope_tests: string[];
   repeated_gate_failure: boolean;
+  /** Failed milestone IDs rejected at least once in the current failure. */
+  milestone_review_rejected?: string[];
+  /** Failed milestone IDs whose last fix round died with a stalled or timed-out CLI. */
+  remediation_stalled?: string[];
 }
 
 /** One line of `chat.jsonl`. */
@@ -169,7 +175,7 @@ export interface DiagnosisChatResult {
 }
 
 /**
- * M2's optional `/retry` fields; an empty body keeps today's behaviour. The server answers 400 for any other key, an
+ * Optional `/retry` fields; an empty body keeps today's behaviour. The server answers 400 for any other key, an
  * empty `task_id`, a `gate_timeout_sec` that is not a whole number above the timeout in force, or a `diagnosis` note
  * without its `diagnosis_id`, so a field with nothing to say is left out rather than sent empty.
  */
@@ -180,6 +186,13 @@ export interface RetryRunRequest {
   idempotency_key?: string;
   scope_extension?: { task_id: string; add_paths: string[] };
   gate_timeout_sec?: number;
+  /** One retry only, as `provider:model` or `provider:model@effort[+speed]`. */
+  retry_model?: string;
+  /**
+   * Retry only these failed tasks of the failed milestone (repair-contract runs). Non-empty, no duplicates,
+   * dependencies met; `retry_model` then applies to them alone. Absent keeps the old retry of every failure.
+   */
+  retry_task_ids?: string[];
 }
 
 /**
@@ -195,19 +208,121 @@ export interface RetryRunResult {
     scope_extension_event_id: number | null;
     gate_timeout_event_id: number | null;
     note: string | null;
+    retry_model?: string | null;
+    handoff_sha?: string | null;
   } | null;
   replayed?: boolean;
 }
 
-/** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
+/** The failed milestone's branch and takeover worktree, as observed by the server. */
+export interface RunHandoffInfo {
+  milestone_id: string;
+  branch_name: string;
+  worktree_path: string;
+  worktree_exists: boolean;
+  baseline_sha: string;
+  head_sha: string;
+  ahead_commits: number;
+  dirty: boolean;
+  dirty_files: string[];
+  valid_base: boolean;
+  can_return: boolean;
+  failed_task_ids: string[];
+  pending_task_ids: string[];
+}
+
+export type RetryModelOption = SceneTargetOption;
+
+export interface RunHandoffResponse {
+  run_id: string;
+  handoff: RunHandoffInfo | null;
+  failed_models: string[];
+  retry_models: RetryModelOption[];
+}
+
+export interface PostRunHandoffRequest {
+  action: 'prepare' | 'return';
+  note?: string;
+  idempotency_key?: string;
+  /**
+   * `return` only. True reimplements every failed task of the milestone (list them before confirming); false
+   * skips reimplementation but never verification. Absent keeps the zero-test rerun rule.
+   */
+  rerun_failed_tasks?: boolean;
+}
+
+export interface HandoffApplied {
+  handoff_sha: string | null;
+  note: string | null;
+  rerun_failed_tasks?: boolean;
+}
+
+export type HandoffGroup = 'rerun' | 'verify' | 'untouched';
+
+/** What one failed task owes after a handoff: reimplement, verify on the handed-back commit, or nothing yet. */
+export interface HandoffObligation {
+  task_id: string;
+  group: HandoffGroup;
+  paths: string[];
+  issue_ids: string[];
+  test_only: boolean;
+}
+
+/** The impact frozen when a handoff is returned (`handoff_plan` of `manual_handoff_returned`). */
+export interface HandoffImpact {
+  baseline_sha: string;
+  handoff_sha: string;
+  changed_paths: string[];
+  operations: Record<string, string>;
+  affected_paths: Record<string, string[]>;
+  integration: { path: string; issue_id: string; operation: string }[];
+  obligations: HandoffObligation[];
+  rerun_task_ids: string[];
+  verify_task_ids: string[];
+  untouched_task_ids: string[];
+  /** Passed tasks the commit changed; the milestone review rechecks their clauses. */
+  affected_passed_task_ids: string[];
+}
+
+/** Prepare returns worktree status. Return starts a daemon or replays a previous return. */
+export type PostRunHandoffResult =
+  | { run_id: string; handoff: RunHandoffInfo }
+  | (Omit<RetryRunResult, 'applied'> & {
+      status: 'RUNNING';
+      milestone_id: string;
+      handoff_sha: string;
+      daemon_pid: number;
+      applied?: HandoffApplied | null;
+      replayed?: never;
+    })
+  | (Omit<RetryRunResult, 'applied'> & {
+      applied?: HandoffApplied | null;
+      replayed: true;
+      daemon_pid?: never;
+    });
+
+/** One read-only model option selectable as the default failure diagnosis model. */
+export interface DiagnosisModelOption {
+  provider: string;
+  model: string;
+  effort: string;
+  spec: string;
+  label: string;
+}
+
+/** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` accepts `auto_on_failure`, `auto_apply`, and optional `model`. */
 export interface DiagnosisSettings {
   auto_on_failure: boolean;
   auto_apply: boolean;
+  model?: string | null;
 }
 
-/** `GET/PUT /api/config/diagnosis`; a missing table reads as on and off. */
+/** `GET/PUT /api/config/diagnosis`; a missing table reads as on, off, and automatic model. */
 export interface DiagnosisConfigResponse extends DiagnosisSettings {
+  available_models?: DiagnosisModelOption[];
   config_path: string;
+  /** The local server's workspace identity; a save echoes it so it cannot land in another project. */
+  workspace?: WorkspaceIdentity;
 }
 
 /**

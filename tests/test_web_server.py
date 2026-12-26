@@ -12,10 +12,10 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from functools import partial
 from html import unescape
-from http.client import HTTPMessage, HTTPResponse
+from http.client import HTTPConnection, HTTPMessage, HTTPResponse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,8 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.loopback_http import LoopbackHTTPConnection, open_loopback_request
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import __version__, cli, credentials
 from vibebaton.config import BatonConfig, DaemonSettings, HotReloadConfig, PolicySettings
 from vibebaton.db import StateStore
@@ -90,6 +92,29 @@ def _fake_provider_probe(
     }
 
 
+class LoopbackRequestTests(unittest.TestCase):
+    def test_only_small_loopback_bodies_are_sent_with_headers(self) -> None:
+        def writes(connection_type, host, body, headers, chunked):
+            client = connection_type(host, 8080)
+            client.sock = Mock()
+            client.request("POST", "/api/assistant/probe", body, headers, encode_chunked=chunked)
+            return [call.args[0] for call in client.sock.sendall.call_args_list]
+
+        for host, body, headers, chunked, combine in (
+            ("127.0.0.1", b"{}", {"Host": "rebound.example"}, False, True),
+            ("127.0.0.1", b"x" * 4096, {}, False, True),
+            ("127.0.0.1", b"x" * 4097, {}, False, False),
+            ("127.0.0.1", b"{}", {"Transfer-Encoding": "chunked"}, True, False),
+            ("127.0.0.1", b"2\r\n{}\r\n0\r\n\r\n", {"Transfer-Encoding": "chunked"}, False, False),
+            ("example.invalid", b"{}", {}, False, False),
+        ):
+            with self.subTest(host=host, size=len(body), chunked=chunked):
+                original = writes(HTTPConnection, host, body, headers, chunked)
+                actual = writes(LoopbackHTTPConnection, host, body, headers, chunked)
+                self.assertEqual(actual, [b"".join(original)] if combine else original)
+                self.assertEqual(len(actual) == 1, combine)
+
+
 class WebServerTestCase(unittest.TestCase):
     """Run each test against a fresh loopback server and a temporary repository."""
 
@@ -137,7 +162,7 @@ class WebServerTestCase(unittest.TestCase):
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         try:
-            response = urlopen(request, timeout=30)
+            response = open_loopback_request(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -276,8 +301,9 @@ class TestWebApi(WebServerTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"status", "mode", "version", "repo", "config_path", "providers", "quotas", "roles"},
+            {"status", "mode", "version", "repo", "config_path", "providers", "quotas", "roles", "system_animates"},
         )
+        self.assertIsInstance(body["system_animates"], bool)
         self.assertEqual((body["status"], body["mode"], body["version"]), ("ok", "local", __version__))
         self.assertEqual(body["repo"], str(self.repo))
         self.assertEqual(body["config_path"], str(self.config_path))
@@ -309,8 +335,8 @@ class TestWebApi(WebServerTestCase):
         }
         self.assertEqual(readiness["codex_only_3tier"], (True, []))
         self.assertEqual(readiness["claude_only_3tier"], (False, ["claude_sub"]))
-        self.assertEqual(readiness["deepseek_bulk_factory"], (False, ["dsh_opencode"]))
-        self.assertEqual(readiness["flagship_4tier"], (False, ["claude_sub", "dsh_opencode"]))
+        self.assertEqual(readiness["deepseek_bulk_factory"], (False, ["opencode_cli"]))
+        self.assertEqual(readiness["flagship_4tier"], (False, ["claude_sub", "opencode_cli"]))
 
     def test_signed_in_subscription_presets_and_roles_are_ready_without_api_keys(self) -> None:
         self.provider_probe.side_effect = partial(
@@ -343,7 +369,11 @@ class TestWebApi(WebServerTestCase):
                 self.assertIs(doctor["ok"], True)
                 self.assertEqual(doctor["install_hint"], "")
 
-        self.assertEqual(presets_by_id["deepseek_bulk_factory"]["missing_providers"], ["dsh_opencode"])
+        self.assertEqual(presets_by_id["deepseek_bulk_factory"]["missing_providers"], [])
+        self.assertIs(presets_by_id["deepseek_bulk_factory"]["host_ready"], True)
+        dsh = [m for m in config["model_catalog"] if m["provider"] == "dsh_opencode"]
+        self.assertTrue(dsh)
+        self.assertFalse(any(m["ready"] for m in dsh))
 
     def test_default_provider_probes_are_cached_across_servers_for_sixty_seconds(self) -> None:
         with (
@@ -356,19 +386,19 @@ class TestWebApi(WebServerTestCase):
             )
             self.assertEqual(self._request(Request(first + "/api/config/roles"))[0], 200)
             self.assertCountEqual([call.kwargs["provider"] for call in probe.call_args_list], [
-                "agy_sub", "claude_sub", "codex_sub", "dsh_opencode", "gemini_sub", "gemini_http",
+                "agy_sub", "claude_sub", "codex_sub", "opencode_cli", "dsh_opencode", "dsh_deepseek", "gemini_sub", "gemini_http",
             ])
 
             clock.return_value = 159.999
             self.assertEqual(self._request(Request(second + "/api/presets"))[0], 200)
-            self.assertEqual(probe.call_count, 6)
+            self.assertEqual(probe.call_count, 8)
 
             clock.return_value = 160.0
             self.assertEqual(self._request(Request(second + "/api/config/roles"))[0], 200)
             deadline = time.monotonic() + 10
-            while probe.call_count < 12 and time.monotonic() < deadline:
+            while probe.call_count < 16 and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertEqual(probe.call_count, 12)
+            self.assertEqual(probe.call_count, 16)
 
     def test_flagship_preset_details(self) -> None:
         status, _, body = self.get("/api/presets/flagship_4tier")
@@ -750,6 +780,7 @@ class TestUiCommand(unittest.TestCase):
                 with (
                     self.subTest(options=options),
                     redirect_stdout(stdout),
+                    patch.dict(os.environ, {"HOME": repo, "USERPROFILE": repo}),
                     patch.object(VibeBatonWebServer, "serve_forever", autospec=True, side_effect=KeyboardInterrupt) as serve,
                     patch.object(cli.webbrowser, "open") as open_browser,
                 ):
@@ -784,8 +815,13 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
-            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"},
+            set(body), {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile",
+                        "model_catalog", "limits", "policies", "workspace"},
         )
+        # HTTP cannot edit files, and the engine sends no reviews to OpenCode.
+        unfit = {role: [*(body["providers"].keys() - names)] for role, names in body["role_providers"].items()}
+        self.assertEqual(unfit, dict.fromkeys(body["roles"], []) | dict.fromkeys(("critical_executor", "bulk_worker"), ["gemini_http"])
+                         | dict.fromkeys(("milestone_reviewer", "micro_orchestrator"), ["opencode_cli"]))
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})
@@ -848,7 +884,7 @@ class TestRoleConfigApi(WebServerTestCase):
     def test_put_normalizes_effort_using_the_saved_or_updated_provider(self) -> None:
         path = "/api/config/roles/bulk_worker"
         for payload, provider, model in (
-            ({"model": " deepseek-v4.1-flash@medium "}, "dsh_opencode", "deepseek-v4.1-flash@low"),
+            ({"model": " deepseek-v4.1-flash@medium "}, "opencode_cli", "deepseek-v4.1-flash@low"),
             ({"model": "gpt-6.2-sol@ultra", "provider": "codex_sub"}, "codex_sub", "gpt-6.2-sol@high"),
             ({"model": "codex_sub:gpt-6.2-sol@ultra"}, "codex_sub", "codex_sub:gpt-6.2-sol@high"),
         ):
@@ -1090,7 +1126,7 @@ class TestCredentialsApi(WebServerTestCase):
 
         self.assertEqual(self.send_json("/api/credentials", {"OPENAI_API_KEY": "test-credential"})[0], 200)
         self.assertEqual(self.get("/api/config/roles")[0], 200)
-        self.assertEqual(self.provider_probe.call_count, 6)
+        self.assertEqual(self.provider_probe.call_count, 8)  # one per example provider
 
     def test_credentials_post_cannot_write_into_the_served_repository(self) -> None:
         original = self.config_path.read_bytes()
@@ -1136,9 +1172,67 @@ class TestCredentialsApi(WebServerTestCase):
         second = self.send_json(route, {"name": "Beta", "roles": roles})[2]["profile"]
         response = self.send_json(route, {"id": first["id"], "name": "Beta", "roles": {"l0": "changed"}})
         self.assertEqual(response[0], 409)
+        for invalid in (False, 1, {}, "  "):
+            self.assertEqual(self.send_json(route, dict(id=invalid, name="Beta", roles={"l0": "changed"}))[0], 400)
         profiles = self.get(route)[2]["profiles"]
         self.assertEqual([(p["id"], p["name"], p["roles"]) for p in profiles],
                          [(second["id"], "Beta", roles), (first["id"], "Alpha", roles)])
+
+    def test_a_create_only_lineup_never_replaces_one_of_the_same_name(self) -> None:
+        route = "/api/lineup-profiles"
+        kept = self.send_json(route, {"name": "Alpha", "roles": {"l0": "agy_sub"}})[2]["profile"]
+        status, _, refused = self.send_json(route, {"name": "alpha", "roles": {"l0": "codex_sub"}, "create_only": True})
+        self.assertEqual((status, refused["code"]), (409, "LINEUP_NAME_TAKEN"))
+        conflicting = dict(id=kept["id"], name="Beta", roles={"l0": "codex_sub"}, create_only=True)
+        self.assertEqual(self.send_json(route, conflicting)[0], 400)
+        self.assertEqual([p["roles"] for p in self.get(route)[2]["profiles"]], [kept["roles"]])
+        self.assertEqual(self.send_json(route, {"name": "Beta", "roles": {"l0": "codex_sub"}, "create_only": True})[0], 200)
+
+    def test_last_used_tracks_renames_and_rejects_a_stale_reference_after_eviction(self) -> None:
+        route = "/api/lineup-profiles"
+        roles = {"planner": "codex_sub"}
+        pid = self.send_json(route, dict(name="Old", roles=roles))[2]["profile"]["id"]
+        self.send_json(route, dict(id=pid, name="New", roles=roles))
+        stale = dict(roles=roles, profile_id=pid, profile_name="Old", panel_auto_team=False)
+        self.assertEqual(self.send_json(route + "/last-used", stale)[2]["last_used"]["profile_name"], "New")
+        with patch("vibebaton.web_server._MAX_LINEUP_PROFILES", 1):
+            last = self.send_json(route, dict(name="Other", roles=roles))[2]["last_used"]
+        self.assertEqual((last["profile_id"], last["profile_name"], last["roles"], last["panel_auto_team"]),
+                         (None, None, roles, False))
+        code, _, result = self.send_json(route + "/last-used", stale)
+        self.assertEqual((code, result["code"]), (409, "LINEUP_PROFILE_STALE"))
+        self.assertEqual(self.get(route)[2]["last_used"], last)
+
+    def test_editing_auto_team_on_an_old_page_cannot_replace_the_current_lineup(self) -> None:
+        route = "/api/lineup-profiles/last-used"
+        old = self.send_json(route, dict(roles={"planner": "codex_sub"}))[2]["last_used"]
+        current = self.send_json(route, dict(roles={"planner": "agy_sub"}))[2]["last_used"]
+        status, _, error = self.send_json(route, {**old, "panel_auto_team": False})
+        self.assertEqual((status, error.get("code")), (409, "LINEUP_PROFILE_STALE"))
+        self.assertEqual(self.get("/api/lineup-profiles")[2]["last_used"], current)
+        updated = self.send_json(route, {**current, "panel_auto_team": False})[2]["last_used"]
+        self.assertEqual((updated["roles"], updated["panel_auto_team"]), (current["roles"], False))
+
+    def test_profile_updates_and_deletes_require_the_displayed_version_when_supplied(self) -> None:
+        route = "/api/lineup-profiles"
+        with patch("vibebaton.web_server.time.time", return_value=1000.0):
+            old = self.send_json(route, dict(name="Alpha", roles={"l0": "codex_sub"}))[2]["profile"]
+            new = self.send_json(route, {**old, "roles": {"l0": "agy_sub"}})[2]["profile"]
+        url = f"{self.base}{route}/{old['id']}?updated_at="
+        def delete(stamp):
+            return self._request(Request(url + str(stamp), method="DELETE"))
+
+        for operation in ("save", "delete"):
+            with self.subTest(operation=operation):
+                status, _, error = self.send_json(route, old) if operation == "save" else delete(old["updated_at"])
+                self.assertEqual((status, error.get("code")), (409, "LINEUP_PROFILE_STALE"))
+                self.assertEqual(self.get(route)[2]["profiles"], [new])
+        self.assertGreater(new["updated_at"], old["updated_at"])
+        self.assertEqual(self.send_json(route, {**new, "updated_at": True})[0], 400)
+        for bad in ("", "NaN", "0&updated_at=1"):
+            self.assertEqual(delete(bad)[0], 400)
+        self.assertEqual(delete(new["updated_at"])[2]["profiles"], [])
+        self.assertEqual(delete(new["updated_at"])[0], 409)
 
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
@@ -1237,6 +1331,20 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual(kwargs["cache_path"], self.credentials_path.resolve().parent / "model_catalog_cache.json")
         self.assertIs(kwargs["stop_event"], ui.server.shutdown_event)
 
+    def test_forced_cli_scan_refreshes_catalog_cache(self) -> None:
+        self.server.cli_model_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["low", "medium", "high"]}}
+        self.server.cli_declared_probe = lambda: {}
+        self.server.cli_speed_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["fast"]}}
+        with patch.dict(os.environ, {"VIBEBATON_DISABLE_MODEL_SYNC": "0"}), \
+                patch("vibebaton.cli_registry.refresh_windows_path", return_value=[]):  # no real registry reads
+            scan_status, _, _ = self.send_json("/api/cli-registry/scan", {"force": True})
+            cat_status, _, cat_body = self._request(Request(self.base + "/api/models/catalog"))
+        self.assertEqual(scan_status, 200)
+        self.assertEqual(cat_status, 200)
+        by_id = {m["id"]: m for m in cat_body["models"]}
+        self.assertIn("gpt-6.3-astra", by_id)
+        self.assertIn("codex_sub", by_id["gpt-6.3-astra"]["providers"])
+
 
 class TestRFCApi(WebServerTestCase):
     def test_brainstorm_generates_a_document_that_the_check_endpoint_can_score(self) -> None:
@@ -1316,12 +1424,16 @@ class TestTomlRoleEditor(unittest.TestCase):
 class TestRunApi(WebServerTestCase):
     RFC_MARKDOWN = "# Test RFC\n\nA canvas run.\n"
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def _start_run(self, **options: Any) -> str:
         status, _, result = self.send_json(
             "/api/runs/start", {"rfc_markdown": self.RFC_MARKDOWN, **options}
         )
         self.assertEqual(status, 201)
-        self.assertEqual(set(result), {"run_id", "status", "daemon_pid"})
+        self.assertEqual(set(result), {"run_id", "status", "daemon_pid", "session_revision"})
         self.assertEqual((result["status"], result["daemon_pid"]), ("STARTED", 4242))
         return result["run_id"]
 
@@ -1343,6 +1455,7 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(set(snapshot), {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+            "human_interventions", "decision_blocking",
         })
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
@@ -1489,6 +1602,13 @@ class TestRunApi(WebServerTestCase):
             ["run_resumed", "daemon_spawned"],
         )
 
+        # A second client can retry before the detached daemon claims the executor lock.
+        with patch.object(self.server, "daemon_spawner", side_effect=OSError("duplicate launch")) as duplicate:
+            status, _, error = self.send_json(path, {"action": "resume"})
+        self.assertEqual((status, error.get("code")), (409, "RUN_BUSY"))
+        duplicate.assert_not_called()
+        current = self.get(run_path)[2]
+        self.assertEqual((current["run"]["status"], current["events"]), ("RUNNING", snapshot["events"]))
         self.assertEqual(self.send_json(path, {"action": "bogus"})[0], 400)
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
@@ -1608,6 +1728,7 @@ class TestRunApi(WebServerTestCase):
         snapshot = json.loads(data.removeprefix("data: "))
         self.assertEqual(set(snapshot), {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+            "human_interventions", "decision_blocking",
         })
         self.assertEqual(snapshot["run"]["id"], run_id)
 
@@ -1618,6 +1739,50 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith(b"data: "))
         self.assertEqual(stream.readline(), b"\n")
         return event.removeprefix(b"event: "), json.loads(data.removeprefix(b"data: "))
+
+    def test_stream_releases_database_before_writing_or_waiting(self) -> None:
+        self._start_run()
+        store = self.server.store
+        connect = store._connect
+        write = _CanvasRequestHandler._write_sse
+        open_connections = set()
+        held_at_write = []
+
+        @contextmanager
+        def tracked_connect():
+            with connect() as conn:
+                open_connections.add(conn)
+                try:
+                    yield conn
+                finally:
+                    open_connections.remove(conn)
+
+        def tracked_write(handler, event, payload):
+            held_at_write.append(len(open_connections))
+            write(handler, event, payload)
+
+        with patch.object(store, "_connect", tracked_connect), patch.object(
+            _CanvasRequestHandler, "_write_sse", tracked_write,
+        ):
+            with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
+                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self.assertEqual(held_at_write, [0])
+                self.server.shutdown()
+
+    def test_idle_stream_skips_history_and_wakes_for_a_commit(self) -> None:
+        run_id = self._start_run()
+        store = self.server.store
+        with patch.object(store, "get_events", wraps=store.get_events) as reads:
+            with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
+                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self.assertEqual(reads.call_count, 1)
+                time.sleep(1.3)
+                self.assertEqual(reads.call_count, 1)
+                store.log_event(run_id, "wake_stream")
+                event, snapshot = self._read_sse_frame(stream)
+                self.assertEqual(event, b"snapshot")
+                self.assertEqual(snapshot["events"][-1]["kind"], "wake_stream")
+                self.server.shutdown()
 
     def test_live_stream_emits_status_changes_and_new_events_then_closes_on_shutdown(self) -> None:
         run_id = self._start_run()

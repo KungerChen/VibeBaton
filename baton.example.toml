@@ -11,13 +11,23 @@ default_stall_timeout_sec = 300
 default_hard_timeout_sec = 1800
 poll_interval_sec = 1.0
 
+# Optional task worktree presets (omit to keep automatic web/node_modules sharing when present).
+# Never run package installers inside a task worktree against shared_dirs; copy_files are readable
+# by coding agents, so include only local test configs (no production secrets).
+# [worktree]
+# shared_dirs = ["web/node_modules", ".venv"]
+# copy_files = [".env.test"]
+
 [policies]
 machine_gate_before_ai_review = true
 max_self_heal_attempts = 2
 max_review_rejects = 2
 require_human_approval_at = ["milestone_amendment", "final_merge"]
 # gate_timeout_sec = 1800  # per gate command; raise it when the full test suite gets slow
+# max_quota_sleep_sec = 21600  # sleep up to 6h for reliable quota resets when no fallback is ready (0 disables)
 # budget_profile = "balanced"  # eco | balanced | max_quality ("max_quality" escalates to flagship targets)
+# relaxed allows self-review; default blocks milestone reviewer from the last writer; strict blocks all self-review.
+review_separation = "default"
 
 # Optional project-default hard limits (0 or omitted means no limit).
 # When a limit is reached, the run pauses before the next invocation and waits for a person.
@@ -51,7 +61,10 @@ type = "cli"
 max_concurrency = 1
 cooldown_backoff_sec = [300, 900, 1800]
 rate_limit_regex = "(rate.?limit|usage.?limit|429|try again|overloaded|credit balance)"
-command = ["claude", "-p", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json"]
+# CLI auth detection is case-insensitive. Override the default per provider
+# or set auth_error_regex = "" to disable it.
+# auth_error_regex = '(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)'
+command = ["claude", "-p", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]
 prompt_via = "stdin"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
@@ -66,6 +79,17 @@ prompt_via = "stdin"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
 
+[providers.opencode_cli]
+type = "cli"
+max_concurrency = 4
+cooldown_backoff_sec = [30, 120, 300]
+rate_limit_regex = "(rate.?limit|429|quota|temporarily unavailable|overloaded)"
+# OpenCode CLI headless mode running DeepSeek V4.1 Flash via OpenCode / OpenCode Go.
+command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"]
+prompt_via = "stdin"
+stall_timeout_sec = 900
+hard_timeout_sec = 3600
+
 [providers.dsh_opencode]
 type = "cli"
 max_concurrency = 4
@@ -78,13 +102,25 @@ prompt_via = "stdin"
 stall_timeout_sec = 240
 hard_timeout_sec = 1200
 
+[providers.dsh_deepseek]
+type = "cli"
+max_concurrency = 4
+cooldown_backoff_sec = [30, 120, 300]
+rate_limit_regex = "(rate.?limit|429|quota|temporarily unavailable|overloaded)"
+# DeepSeek Harness (dsh) headless mode calling the official DeepSeek API with DEEPSEEK_API_KEY.
+# The patch overlay only selects the model; the key comes from the environment.
+command = ["dsh", "--profile", "headless", "--patch", "{package_root}/presets/dsh-headless-deepseek.patch.yml", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"]
+prompt_via = "stdin"
+stall_timeout_sec = 240
+hard_timeout_sec = 1200
+
 # Native headless Antigravity CLI provider (uses your signed-in `agy` / Google AI Ultra session).
 [providers.agy_sub]
 type = "cli"
 max_concurrency = 1
 cooldown_backoff_sec = [60, 300, 900]
 rate_limit_regex = "(rate.?limit|usage.?limit|quota|429|RESOURCE_EXHAUSTED|too many requests|overloaded)"
-command = ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json", "-p", "{prompt}"]
+command = ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "stream-json", "-p", "{prompt}"]
 prompt_via = "arg"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
@@ -156,10 +192,10 @@ model = "gpt-6.2-sol@max"
 prompt_file = "prompts/l2_codex_specialist.md"
 
 [roles.bulk_worker]
-provider = "dsh_opencode"
+provider = "opencode_cli"
 model = "deepseek-v4.1-flash@max"
 prompt_file = "prompts/l3_dsh_worker.md"
-fallback = [{ provider = "codex_sub", model = "gpt-6.2-sol@max" }]
+fallback = [{ provider = "dsh_opencode", model = "deepseek-v4.1-flash@max" }, { provider = "codex_sub", model = "gpt-6.2-sol@max" }]
 
 # ---------------------------------------------------------------------------
 # Specialist Panel (00_PANEL, used by `--mode panel`)

@@ -8,14 +8,9 @@
 
 .guided-decision {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 1rem;
-}
-
-.guided-decision__intro {
-  margin: 0;
-  color: var(--status-waiting);
-  font-size: var(--fs-body);
-  line-height: 1.55;
 }
 
 .guided-decision__question {
@@ -30,15 +25,19 @@
 
 .guided-decision__context {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.75rem;
   padding: 0.75rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--status-waiting-border);
   border-radius: 0.75rem;
-  background: var(--muted);
+  background: var(--status-waiting-soft);
 }
 
 .guided-decision__header {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.25rem;
 }
 
@@ -47,12 +46,14 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-strong);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .guided-decision__milestone {
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .guided-decision__badges {
@@ -91,6 +92,8 @@
 
 .guided-decision__block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.25rem;
 }
 
@@ -109,15 +112,41 @@
   overflow-wrap: anywhere;
 }
 
+.guided-decision__auth {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--status-waiting);
+  border-radius: 0.5rem;
+  color: var(--status-waiting);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* How much work the decision holds up. */
+.guided-decision__blocked {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .guided-decision__paths {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
+  min-width: 0;
   margin: 0;
   font-size: var(--fs-meta);
 }
 
+.guided-decision__paths code,
+.guided-decision__issue code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .guided-decision__details {
+  min-width: 0;
   border-top: 1px solid var(--border);
   padding-top: 0.5rem;
   font-size: var(--fs-meta);
@@ -131,9 +160,15 @@
 
 .guided-decision__issues {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.5rem;
   margin: 0.5rem 0 0;
   padding-inline-start: 1rem;
+}
+
+.guided-decision__issue {
+  min-width: 0;
 }
 
 .guided-decision__issue > p {
@@ -149,6 +184,8 @@
 
 .guided-decision__options {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.5rem;
 }
 
@@ -156,6 +193,7 @@
   display: flex;
   align-items: flex-start;
   gap: 0.75rem;
+  min-width: 0;
   padding: 0.75rem 1rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -199,12 +237,14 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-strong);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .guided-decision__option-hint {
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .guided-decision__auto-approve {
@@ -232,6 +272,8 @@
 
 .guided-decision__policy {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.25rem;
   padding: 0.75rem;
   border: 1px solid var(--border);
@@ -249,11 +291,15 @@
 
 .guided-decision__form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.75rem;
 }
 
 .guided-decision__field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.375rem;
 }
 
@@ -262,6 +308,7 @@
   color: var(--status-failed);
   font-size: var(--fs-meta);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .guided-decision__actions {

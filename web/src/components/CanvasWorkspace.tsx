@@ -18,6 +18,8 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  useStore,
+  type AriaLabelConfig,
   type Edge,
   type EdgeMouseHandler,
   type NodeMouseHandler,
@@ -28,9 +30,13 @@ import {
   type ReactFlowInstance,
   type XYPosition,
 } from '@xyflow/react';
+import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NODE_TYPES, type NodeTimingConfig, type NodeType } from '../types/graph';
-import { BatonEdge, EDGE_TONE_COLORS, edgeSemanticTone } from './edges/BatonEdge';
+import { CanvasCamera, minimapSize, type CanvasFocus } from './CanvasWorkspaceCamera';
+import {
+  BatonEdge, MAX_FLOWING_EDGES, edgeSemanticTone, type CanvasRunState, type EdgeVisualState,
+} from './edges/BatonEdge';
 import { BatonNode, type BatonFlowNode, type BatonNodeData } from './nodes/BatonNode';
 import { resolveDoctorTarget, type DoctorTargets, type ProviderHealthMap } from './nodes/readiness';
 
@@ -95,6 +101,10 @@ export type CanvasWorkspaceProps = {
   onSelectionChange: (sel: { nodeId: string | null; edgeId: string | null }) => void;
   activeEdgeIds: ReadonlySet<string>;
   traversedEdgeIds: ReadonlySet<string>;
+  /** Active edges flow only while running (the default); paused ones turn neutral, ended ones settle. */
+  runState?: CanvasRunState;
+  /** Edges where the run failed; this wins over every other state. */
+  failedEdgeIds?: ReadonlySet<string>;
   /** Called with the clicked node's id (live task nodes are `live-task-<taskId>`). */
   onNodeClick?: (nodeId: string) => void;
   /** Called with the clicked edge's id. */
@@ -103,14 +113,45 @@ export type CanvasWorkspaceProps = {
   onPaneClick?: () => void;
   /** No dragging, connecting, selecting or deleting; panning, zooming and clicks still work. */
   readOnly?: boolean;
+  /** Read-only canvas: which nodes to keep readable. Without it the whole graph is fitted once. */
+  focus?: CanvasFocus;
+  /** Read-only canvas: nodes that wait for the user, marked apart from running ones on the minimap. */
+  waitingNodeIds?: ReadonlySet<string>;
   children?: ReactNode;
 };
 
 /** Editing props for React Flow; without `readOnly` they are exactly what the editable canvas always used. */
 export function canvasEditingProps(readOnly = false) {
   return readOnly
-    ? { nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, deleteKeyCode: null }
+    ? { nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, edgesFocusable: false, deleteKeyCode: null }
     : { deleteKeyCode: ['Backspace', 'Delete'] };
+}
+
+const MINIMAP_STATE_COLORS: Record<BatonNodeData['state'], string> = {
+  idle: 'var(--status-idle-border)',
+  active: 'var(--status-progress)',
+  retrying: 'var(--status-progress)',
+  escalated: 'var(--status-progress)',
+  // Done is copper here as on the nodes themselves: green is kept for verified evidence.
+  passed: 'var(--decor-tier)',
+  failed: 'var(--status-failed)',
+};
+
+/** The live graph's minimap: node states in their status colours, smaller on a narrow canvas. */
+function RunMiniMap({ waitingNodeIds }: { waitingNodeIds?: ReadonlySet<string> }) {
+  const width = useStore((state) => state.width);
+  return (
+    <MiniMap<BatonFlowNode>
+      nodeColor={(node) => waitingNodeIds?.has(node.id) ? 'var(--status-waiting)' : MINIMAP_STATE_COLORS[node.data.state]}
+      nodeBorderRadius={8}
+      // Steps outside the visible part keep their colour; the outline shows what is visible.
+      maskColor="color-mix(in srgb, var(--canvas-bg) 40%, transparent)"
+      maskStrokeColor="var(--muted-foreground)"
+      maskStrokeWidth={1}
+      style={minimapSize(width)}
+      pannable
+    />
+  );
 }
 
 type KeyActivateTarget = {
@@ -178,13 +219,33 @@ export function CanvasWorkspace({
   onSelectionChange,
   activeEdgeIds,
   traversedEdgeIds,
+  runState = 'running',
+  failedEdgeIds,
   onNodeClick,
   onEdgeClick,
   onPaneClick,
   readOnly,
+  focus,
+  waitingNodeIds,
   children,
 }: CanvasWorkspaceProps) {
   const { theme } = useTheme();
+  const { messages } = useI18n();
+  const ariaLabels = useMemo<Partial<AriaLabelConfig>>(() => {
+    const { nodeHelp, ...labels } = messages.canvas;
+    return {
+      'controls.ariaLabel': labels.controls,
+      'controls.zoomIn.ariaLabel': labels.zoomIn,
+      'controls.zoomOut.ariaLabel': labels.zoomOut,
+      'controls.fitView.ariaLabel': labels.fitView,
+      'controls.interactive.ariaLabel': labels.interactive,
+      'minimap.ariaLabel': labels.minimap,
+      ...(readOnly ? { 'node.a11yDescription.default': nodeHelp, 'node.a11yDescription.keyboardDisabled': nodeHelp } : {}),
+    };
+  }, [messages, readOnly]);
+  // 用户拖动、缩放或用键盘走过节点之后，镜头不再自己移动。
+  const cameraHeld = useRef(false);
+  const holdCamera = focus ? () => { cameraHeld.current = true; } : undefined;
   const { providerHealth, doctorTargets } = useWorkspaceReadiness(!readOnly);
   const readinessTime = useReadinessTime(readOnly ? undefined : providerHealth);
   const reactFlowInstance = useRef<ReactFlowInstance<BatonFlowNode> | null>(null);
@@ -216,28 +277,28 @@ export function CanvasWorkspace({
     }
   }, [nodes, onNodesChange, readOnly]);
 
-  const styledEdges = useMemo(() => edges.map((edge) => {
-    const active = activeEdgeIds.has(edge.id);
-    const traversed = traversedEdgeIds.has(edge.id);
-    const semanticTone = edgeSemanticTone(edge.sourceHandle);
-    const palette = EDGE_TONE_COLORS[semanticTone];
-    return {
-      ...edge,
-      type: 'baton',
-      animated: false,
-      data: {
-        ...edge.data,
-        active,
-        traversed,
-        semanticTone,
-      },
-      style: {
-        ...edge.style,
-        stroke: active ? palette.active : traversed ? palette.traversed : 'var(--muted-foreground)',
-        strokeWidth: active ? 3 : traversed ? 2 : 1.5,
-      },
-    };
-  }), [edges, activeEdgeIds, traversedEdgeIds]);
+  const styledEdges = useMemo(() => {
+    let flowing = 0;
+    return edges.map((edge) => {
+      const active = activeEdgeIds.has(edge.id);
+      let visualState: EdgeVisualState = 'static';
+      if (failedEdgeIds?.has(edge.id)) visualState = 'failed';
+      else if (active && runState === 'paused') visualState = 'paused';
+      else if (active && runState === 'running') visualState = flowing++ < MAX_FLOWING_EDGES ? 'flowing' : 'active';
+      return {
+        ...edge,
+        type: 'baton',
+        animated: false,
+        data: {
+          ...edge.data,
+          active,
+          traversed: traversedEdgeIds.has(edge.id),
+          semanticTone: edgeSemanticTone(edge.sourceHandle),
+          visualState,
+        },
+      };
+    });
+  }, [edges, activeEdgeIds, traversedEdgeIds, runState, failedEdgeIds]);
 
   const handleConnect = useCallback<OnConnect>((connection) => {
     const { source, sourceHandle, target, targetHandle } = connection;
@@ -302,6 +363,12 @@ export function CanvasWorkspace({
         className="canvas-workspace"
         data-tour-id="canvas-workspace"
         onKeyDown={onNodeClick ? handleCanvasKeyDown : undefined}
+        onFocus={holdCamera && ((event) => {
+          if (event.target.matches('.react-flow__node:focus-visible')) holdCamera();
+        })}
+        onPointerDown={holdCamera && ((event) => {
+          if ((event.target as Element).closest('.react-flow__minimap')) holdCamera();
+        })}
         onDragOver={readOnly ? undefined : handleDragOver}
         onDrop={readOnly ? undefined : handleDrop}
       >
@@ -311,9 +378,13 @@ export function CanvasWorkspace({
           nodeTypes={NODE_TYPES_MAP}
           edgeTypes={EDGE_TYPES_MAP}
           colorMode={theme}
-          minZoom={0.2}
-          fitView
+          // A long plan in a narrow window needs less than 0.2 to be shown whole.
+          minZoom={focus ? 0.05 : 0.2}
+          fitView={!focus}
           fitViewOptions={{ padding: 0.22, minZoom: 0.2 }}
+          ariaLabelConfig={ariaLabels}
+          // Moves made by the camera and the control buttons carry no event.
+          onMoveStart={holdCamera && ((event) => { if (event) holdCamera(); })}
           {...canvasEditingProps(readOnly)}
           onInit={handleInit}
           onNodesChange={onNodesChange}
@@ -325,11 +396,16 @@ export function CanvasWorkspace({
           onPaneClick={onPaneClick}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.5} color="var(--canvas-dot)" />
-          <Controls showInteractive={!readOnly} />
-          <MiniMap<BatonFlowNode>
-            nodeColor="var(--muted-foreground)"
-            nodeBorderRadius={8}
-          />
+          <Controls showInteractive={!readOnly} onZoomIn={holdCamera} onZoomOut={holdCamera} onFitView={holdCamera}
+            fitViewOptions={focus ? { padding: 0.06 } : undefined}>
+            {focus ? <CanvasCamera focus={focus} held={cameraHeld} /> : null}
+          </Controls>
+          {readOnly ? <RunMiniMap waitingNodeIds={waitingNodeIds} /> : (
+            <MiniMap<BatonFlowNode>
+              nodeColor={({ data }) => data.state === 'idle' ? 'var(--muted-foreground)' : MINIMAP_STATE_COLORS[data.state]}
+              nodeBorderRadius={8}
+            />
+          )}
           {children}
         </ReactFlow>
       </div>

@@ -3,27 +3,29 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
+import codecs
 import json
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack, closing, suppress
-from ctypes import wintypes
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
+from . import quota_parser
+from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
+from .cli_output import _text_from_parts
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
 from .config import ProviderConfig
-from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown
+from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown, _read_only_cli_args
 
 # Cancellation is polled instead of blocking a thread, so a set token reaches
 # the running CLI within one poll interval.
 _CANCEL_POLL_SEC = 0.05
 _TASKKILL_TIMEOUT_SEC = 0.75
-_CREATE_SUSPENDED = 0x00000004
+
 
 class CancellationSignal(Protocol):
     """The part of ``assistant_transport.CancelToken`` this helper observes."""
@@ -37,8 +39,11 @@ class CliUsage(TypedDict):
 
     prompt_tokens: int
     completion_tokens: int
-    cached_tokens: int
+    cached_tokens: int | None
     cost_usd: float | None
+    cache_creation_tokens: NotRequired[int]
+    cache_creation_1h_tokens: NotRequired[int]
+    context_prompt_tokens: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,7 @@ class ReadOnlyCliResult:
     text: str
     usage: CliUsage | None
     cancelled: bool
+    thinking: str = ""
 
 
 def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
@@ -59,9 +65,12 @@ def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
     tool = Path(executable.replace("\\", "/")).name.lower()
     for suffix in (".exe", ".cmd", ".bat", ".ps1"):
         tool = tool.removesuffix(suffix)
-    if tool not in _READ_ONLY_CLI_ARGS or (tool == "dsh" and provider.name != "dsh_opencode"):
+    if tool == "opencode-cli":
+        tool = "opencode"
+    read_only_args = _read_only_cli_args(tool, provider.name)
+    if read_only_args is None:
         raise ValueError(f"The provider CLI {executable!r} has no read-only launcher.")
-    read_only = replace(provider, command=[executable, *_READ_ONLY_CLI_ARGS[tool]], prompt_via="stdin")
+    read_only = replace(provider, command=[executable, *read_only_args], prompt_via="stdin")
     if tool == "claude":
         read_only = replace(read_only, env={
             **read_only.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",
@@ -88,10 +97,18 @@ def _reported_usage(stdout: str, tool: str) -> bool:
     if tool == "gemini":
         for event in events:
             stats = event.get("stats")
+            if isinstance(stats, dict) and event.get("type") == "result" and "input_tokens" in stats:
+                return True
             models = stats.get("models") if isinstance(stats, dict) else None
             if isinstance(models, dict) and any(
                 isinstance(entry, dict) and isinstance(entry.get("tokens"), dict) for entry in models.values()
             ):
+                return True
+        return False
+    if tool == "opencode":
+        for event in events:
+            part = event.get("part")
+            if event.get("type") == "step_finish" and isinstance(part, dict) and isinstance(part.get("tokens"), dict):
                 return True
         return False
     keys = _DSH_USAGE_KEYS if tool == "dsh" else ("usage",)
@@ -111,12 +128,56 @@ def _usage(result: CLIResult, tool: str) -> CliUsage | None:
         and not _reported_usage(result.stdout, tool)
     ):
         return None
-    return {
-        "prompt_tokens": result.prompt_tokens,
-        "completion_tokens": result.completion_tokens,
-        "cached_tokens": result.cached_tokens,
-        "cost_usd": result.cost_usd,
-    }
+    usage = CliUsage(
+        prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+        cached_tokens=result.cached_tokens or None, cost_usd=result.cost_usd,
+    )
+    events = _json_events(result.stdout)
+    if tool == "claude":
+        for event in reversed(events):
+            raw = event.get("usage")
+            if event.get("type") == "result" and isinstance(raw, dict):
+                created = raw.get("cache_creation_input_tokens")
+                if type(created) is int and created >= 0:
+                    usage["cache_creation_tokens"] = created
+                details = raw.get("cache_creation")
+                if isinstance(details, dict) and type(long_lived := details.get("ephemeral_1h_input_tokens")) is int:
+                    if 0 <= long_lived <= usage.get("cache_creation_tokens", 0):
+                        usage["cache_creation_1h_tokens"] = long_lived
+                if type(raw.get("cache_read_input_tokens")) is int:
+                    usage["cached_tokens"] = result.cached_tokens
+                break
+        for event in reversed(events):
+            message = event.get("message")
+            raw = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(raw, dict):
+                parts = tuple(raw.get(key, 0) for key in (
+                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                ))
+                if "input_tokens" in raw and all(type(value) is int and value >= 0 for value in parts):
+                    usage["context_prompt_tokens"] = sum(parts)
+                    break
+    if tool in ("codex", "dsh"):
+        keys = _DSH_USAGE_KEYS if tool == "dsh" else ("usage",)
+        for event in events:
+            for key in keys:
+                raw = event.get(key)
+                if isinstance(raw, dict) and any(type(raw.get(name)) is int for name in (
+                    "cached_input_tokens", "cached_tokens", "cache_read_input_tokens", "cache_read_tokens",
+                )):
+                    usage["cached_tokens"] = result.cached_tokens
+    if tool == "opencode":
+        for event in events:
+            if event.get("type") != "step_finish":
+                continue
+            part = event.get("part")
+            tokens = part.get("tokens") if isinstance(part, dict) else None
+            cache = tokens.get("cache") if isinstance(tokens, dict) else None
+            if isinstance(cache, dict) and any(
+                type(cache.get(name)) is int for name in ("read", "cache_read", "cached_tokens")
+            ):
+                usage["cached_tokens"] = result.cached_tokens
+    return usage
 
 
 def _workspace(root: Path, cwd_factory: Callable[[Path], Path] | None) -> Path:
@@ -129,49 +190,6 @@ def _workspace(root: Path, cwd_factory: Callable[[Path], Path] | None) -> Path:
         raise ValueError(f"cwd_factory returned a directory outside the temporary workspace: {workspace}")
     workspace.mkdir(parents=True, exist_ok=True)
     return workspace
-
-
-class _WindowsJob:
-    """Keep the CLI tree terminable by handle when taskkill cannot reach it."""
-
-    def __init__(self) -> None:
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
-        kernel.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
-        kernel.TerminateJobObject.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel.CloseHandle.restype = wintypes.BOOL
-        # Popen keeps the process handle and closes the initial thread handle.
-        self._resume = ctypes.WinDLL("ntdll").NtResumeProcess
-        self._resume.argtypes = (wintypes.HANDLE,)
-        self._resume.restype = wintypes.LONG
-        self._kernel = kernel
-        self._handle = kernel.CreateJobObjectW(None, None)
-        if not self._handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def start(self, child: asyncio.SubprocessTransport) -> None:
-        process = child.get_extra_info("subprocess")
-        handle = int(process._handle)
-        if not self._kernel.AssignProcessToJobObject(self._handle, handle):
-            raise ctypes.WinError(ctypes.get_last_error())
-        # Joining before resuming covers descendants started immediately by the CLI.
-        status = self._resume(handle)
-        if status:
-            raise OSError(f"Could not resume the CLI process (NTSTATUS 0x{status & 0xFFFFFFFF:08x})")
-
-    def terminate(self) -> None:
-        if not self._kernel.TerminateJobObject(self._handle, 1):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def close(self) -> None:
-        try:
-            self.terminate()
-        finally:
-            self._kernel.CloseHandle(self._handle)
 
 
 def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -> None:
@@ -194,6 +212,28 @@ def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -
         child.close()
 
 
+def _extract_dsh_thinking(stdout: str) -> str:
+    """Extract concatenated thinking blocks from DSH JSONL stdout."""
+    blocks = [
+        text for event in _json_events(stdout)
+        if event.get("type") == "thinking" and isinstance(text := event.get("text"), str) and text
+    ]
+    return "\n\n".join(blocks)
+
+
+def _extract_opencode_thinking(stdout: str) -> str:
+    """Extract concatenated reasoning blocks from OpenCode JSONL stdout."""
+    blocks: list[str] = []
+    for event in _json_events(stdout):
+        if event.get("type") != "reasoning":
+            continue
+        part = event.get("part")
+        text = part.get("text") if isinstance(part, dict) else None
+        if isinstance(text, str) and text:
+            blocks.append(text)
+    return "\n\n".join(blocks)
+
+
 async def _invoke_cancellable(
     provider: ProviderConfig,
     *,
@@ -204,6 +244,7 @@ async def _invoke_cancellable(
     cwd: Path,
     prompt_file: Path,
     output_file: Path,
+    on_stdout_chunk: Callable[[bytes], None] | None = None,
 ) -> CLIResult | None:
     """Await the shared CLI runner, returning ``None`` when cancelled."""
     if cancel is not None and cancel.cancelled:
@@ -276,6 +317,8 @@ async def _invoke_cancellable(
             cwd=cwd,
             prompt_file=prompt_file,
             output_file=output_file,
+            **({"on_stdout_chunk": on_stdout_chunk} if on_stdout_chunk is not None else {}),
+            **({"_managed_job": job} if job is not None else {}),
         ))
         try:
             while cancel is not None and not task.done():
@@ -300,6 +343,9 @@ def run_read_only_cli(
     prompt: str,
     cancel: CancellationSignal | None,
     cwd_factory: Callable[[Path], Path] | None = None,
+    *,
+    on_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
 ) -> ReadOnlyCliResult:
     """Send one prompt to a configured CLI provider with read-only arguments.
 
@@ -315,6 +361,73 @@ def run_read_only_cli(
     if tool == "agy":
         prompt = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
+    streamed_thinking: list[str] = []
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    pending = ""
+
+    def _process_stream_line(line: str) -> None:
+        event = _json_object(line)
+        if event is None:
+            return
+        event_type = event.get("type")
+        # Only public reply fragments go to the conversation, never tool payloads or
+        # a duplicate terminal result. The caller falls back to the final text if none arrived.
+        if tool not in ("dsh", "opencode"):
+            text = None
+            if tool == "claude" and event_type == "assistant":
+                message = event.get("message")
+                if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
+                    text = _text_from_parts(message.get("content"))
+            elif tool == "codex" and event_type == "item.completed":
+                item = event.get("item")
+                if isinstance(item, dict) and item.get("type") == "agent_message":
+                    text = item.get("text")
+            elif tool == "gemini" and event_type == "message" and event.get("role") == "assistant":
+                text = event.get("content")
+            elif tool == "agy" and event.get("event") == "step_update":
+                step = event.get("step_update")
+                if isinstance(step, dict) and step.get("step_type") == "agent_response":
+                    text = step.get("text_delta")
+            if isinstance(text, str) and text and on_delta is not None and (cancel is None or not cancel.cancelled):
+                on_delta(text)
+            return
+        if tool == "opencode":
+            part = event.get("part")
+            text_val = part.get("text") if isinstance(part, dict) else None
+            if not isinstance(text_val, str) or not text_val:
+                return
+            if event_type == "reasoning":
+                streamed_thinking.append(text_val)
+                if on_thinking_delta is not None and (cancel is None or not cancel.cancelled):
+                    on_thinking_delta(text_val)
+            elif event_type == "text":
+                if on_delta is not None and (cancel is None or not cancel.cancelled):
+                    on_delta(text_val)
+            return
+        text_val = event.get("text")
+        if not isinstance(text_val, str) or not text_val:
+            return
+        if event_type == "thinking":
+            streamed_thinking.append(text_val)
+            if on_thinking_delta is not None and (cancel is None or not cancel.cancelled):
+                on_thinking_delta(text_val)
+        elif event_type == "text":
+            if on_delta is not None and (cancel is None or not cancel.cancelled):
+                on_delta(text_val)
+
+    def _on_stream_chunk(chunk: bytes) -> None:
+        nonlocal pending
+        pending += decoder.decode(chunk, final=False)
+        while "\n" in pending:
+            line, pending = pending.split("\n", 1)
+            _process_stream_line(line)
+
+    stream_hook = (
+        _on_stream_chunk
+        if on_delta is not None or on_thinking_delta is not None
+        else None
+    )
+
     with tempfile.TemporaryDirectory(prefix="vibebaton-assistant-") as tmp:
         root = Path(tmp).resolve()
         workspace = _workspace(root, cwd_factory)
@@ -327,11 +440,29 @@ def run_read_only_cli(
             cwd=workspace,
             prompt_file=root / "prompt.md",
             output_file=root / "out.json",
+            on_stdout_chunk=stream_hook,
         ))
+
+    if stream_hook is not None:
+        pending += decoder.decode(b"", final=True)
+        if pending:
+            _process_stream_line(pending)
 
     if result is None:
         return ReadOnlyCliResult(model=spec, text="", usage=None, cancelled=True)
     if result.status != "ok":
-        raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
+        raise RuntimeError(f"{provider.name} returned {result.status}: {result.failure_excerpt(200)}")
     text = _agy_markdown(result.stdout) if tool == "agy" else result.text
-    return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False)
+    thinking = (
+        "\n\n".join(streamed_thinking)
+        if streamed_thinking
+        else (
+            _extract_dsh_thinking(result.stdout)
+            if tool == "dsh"
+            else (_extract_opencode_thinking(result.stdout) if tool == "opencode" else "")
+        )
+    )
+    usage = _usage(result, tool)
+    with suppress(Exception):
+        quota_parser.record_passive_quota_windows(provider.name, result.stdout)
+    return ReadOnlyCliResult(model=spec, text=text, usage=usage, cancelled=False, thinking=thinking)

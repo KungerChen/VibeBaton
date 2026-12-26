@@ -1,24 +1,23 @@
 /** Red-first contract tests for Studio Workbench Phase 5, Milestones 1 & 2 (Ctrl+K Navigation Palette). */
-import { act, createElement } from 'react';
+import { SETTINGS_ENTRIES } from '../settings/searchIndex';
+import { PaletteLauncher } from './PaletteLauncher';
+import * as launcherModule from './PaletteLauncher';
+import { act, createElement, lazy, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
 import { BatonApiClient, type GuidedSession, type InboxItem } from '../../api/client';
-import { GLOSSARY_BY_ID } from '../../data/glossary';
-import { I18nProvider, useI18n } from '../../i18n';
+import { loadGlossary } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import { closeAllOverlays, openExclusiveOverlay } from '../../lib/overlay';
 import { TestDocument, type TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
-import { ThemeProvider, useTheme } from '../../theme';
 import type { RunListItem } from '../../types/graph';
 import { assistantStore } from '../assistant/assistantStore';
 import { assistantShortcutLabel } from '../assistant/shortcut';
 import { isDockMounted, openDockTab } from '../guided/BottomDock';
 import { stepFromRun } from '../guided/GuidedWorkbench';
-import { isTypewriterOn, setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
-import { Preferences } from '../settings/Preferences';
-import { isTermLensOn, markTermKnown, resetKnownTerms, setTermLensOn, useTermLensStore } from '../term/termStore';
+import { isTermLensOn, markTermKnown, resetKnownTerms, setTermLensOn } from '../term/termStore';
 import {
   CONFIRM_OPEN_ATTR,
   CommandPalette,
@@ -66,22 +65,28 @@ const EXPECTED_COMMAND_IDS = [
   'settings.notifications',
   'settings.providers',
   'settings.assistant',
-  'settings.project',
+  'settings.appearance',
+  'settings.personalization',
   'settings.data',
+  'settings.remote',
+  'settings.workflow',
   'dock.timeline',
   'dock.terminal',
   'dock.gates',
   'dock.relay',
   'nav.glossary',
   'nav.briefing',
+  'switch.assistant',
+] as const;
+
+const REMOVED_COMMAND_IDS = [
   'switch.termLens',
   'switch.theme',
   'switch.language',
   'switch.sound',
   'switch.motion',
   'switch.typewriter',
-  'switch.assistant',
-] as const;
+];
 
 const FORBIDDEN_ACTION_WORDS = /\b(start|pause|resume|abort|merge|revert|answer|approve|reject|launch|save|send|reset|delete|remove|stop)\b/i;
 
@@ -94,12 +99,6 @@ function makeHandlers(): PaletteHandlers {
     openGlossary: vi.fn(),
     openBriefing: vi.fn(),
     toggleAssistant: vi.fn(),
-    setTermLens: vi.fn(),
-    setTheme: vi.fn(),
-    setLocale: vi.fn(),
-    setSound: vi.fn(),
-    setMotion: vi.fn(),
-    setTypewriter: vi.fn(),
   };
 }
 
@@ -109,14 +108,6 @@ function makeContext(overrides: Partial<PaletteContext> = {}): PaletteContext {
     inLab: false,
     followedRun: null,
     dockMounted: false,
-    prefs: {
-      termLens: true,
-      theme: 'dark',
-      locale: 'en',
-      sound: false,
-      motion: 'system',
-      typewriter: true,
-    },
     ...overrides,
   };
 }
@@ -181,9 +172,22 @@ function clickElement(target: TestElement) {
   });
 }
 
+describe('single settings', () => {
+  test.each([['主题', 'appearance'], ['免打扰', 'notifications'], ['do not disturb', 'notifications'], ['模型单价', 'workflow'], ['无人值守', 'workflow'], ['数据存储目录', 'preferences']])(
+    '%s is found by name and opens its group', (query, section) => {
+      const handlers = makeHandlers();
+      const commands = buildPaletteCommands(makeContext({ settings: SETTINGS_ENTRIES }), handlers);
+      expect(matchPaletteCommands(commands, '').some(({ group }) => group === 'settings')).toBe(false);
+      const hit = matchPaletteCommands(commands, query).find(({ group }) => group === 'settings');
+      assert(hit, `No setting for ${query}`);
+      hit.run();
+      expect(handlers.openSettings).toHaveBeenCalledExactlyOnceWith(section, expect.any(Object));
+    });
+});
+
 describe('1. Command inventory & bilingual labels', () => {
   test('declares the unique static commands in fixed order with valid groups and bilingual labels', () => {
-    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'switches', 'runs', 'terms']);
+    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms']);
     expect(PALETTE_COMMAND_DEFS).toHaveLength(EXPECTED_COMMAND_IDS.length);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
@@ -205,8 +209,12 @@ describe('1. Command inventory & bilingual labels', () => {
       expect(command.label.zh.trim()).not.toBe('');
     }
 
-    const termLensCmd = built.find((cmd) => cmd.id === 'switch.termLens');
-    expect(termLensCmd?.shortcut).toBe('Alt+T');
+    for (const id of REMOVED_COMMAND_IDS) {
+      expect(ids).not.toContain(id);
+      expect(PALETTE_LOCATION_IDS).not.toHaveProperty([id]);
+      expect(MESSAGES.en.palette.commands).not.toHaveProperty([id]);
+      expect(MESSAGES.zh.palette.commands).not.toHaveProperty([id]);
+    }
     expect(built.find(({ id }) => id === 'switch.assistant')).toMatchObject({
       label: { en: 'Open/Close assistant', zh: '打开/收起助手' }, shortcut: assistantShortcutLabel(),
     });
@@ -239,7 +247,7 @@ describe('2. Availability per route & mode', () => {
     const demoIds = buildPaletteCommands(
       makeContext({ serverConnected: false, followedRun: null, inLab: false, dockMounted: false }),
       handlers,
-    ).map((c) => c.id);
+    ).filter((c) => c.group !== 'settings').map((c) => c.id);
     expect(demoIds).toEqual([
       'nav.blueprint',
       'nav.lab',
@@ -247,15 +255,12 @@ describe('2. Availability per route & mode', () => {
       'settings.notifications',
       'settings.providers',
       'settings.assistant',
-      'settings.project',
+      'settings.appearance',
+  'settings.personalization',
       'settings.data',
+      'settings.remote',
+      'settings.workflow',
       'nav.glossary',
-      'switch.termLens',
-      'switch.theme',
-      'switch.language',
-      'switch.sound',
-      'switch.motion',
-      'switch.typewriter',
       'switch.assistant',
     ]);
 
@@ -318,11 +323,6 @@ describe('2. Availability per route & mode', () => {
     expect(handlers.openDockTab).toHaveBeenCalledWith('gates');
     byId['nav.glossary'].run();
     expect(handlers.openGlossary).toHaveBeenCalledWith();
-    byId['switch.theme'].run();
-    expect(handlers.setTheme).toHaveBeenCalledWith('light');
-    expect(byId['switch.language'].value).toEqual({ en: 'English', zh: 'English' });
-    byId['switch.language'].run();
-    expect(handlers.setLocale).toHaveBeenCalledWith('zh');
 
     const labHandlers = makeHandlers();
     const labCmds = buildPaletteCommands(
@@ -330,7 +330,6 @@ describe('2. Availability per route & mode', () => {
         serverConnected: true,
         inLab: true,
         followedRun: null,
-        prefs: { termLens: false, theme: 'light', locale: 'zh', sound: true, motion: 'reduced', typewriter: false },
       }),
       labHandlers,
     );
@@ -339,19 +338,6 @@ describe('2. Availability per route & mode', () => {
     expect(labHandlers.navigate).toHaveBeenCalledWith({ view: 'blueprint' });
     labById['nav.workbench'].run();
     expect(labHandlers.backToWorkbench).toHaveBeenCalledOnce();
-    expect(labById['switch.language'].value).toEqual({ en: '中文', zh: '中文' });
-    labById['switch.termLens'].run();
-    expect(labHandlers.setTermLens).toHaveBeenCalledWith(true);
-    labById['switch.theme'].run();
-    expect(labHandlers.setTheme).toHaveBeenCalledWith('dark');
-    labById['switch.language'].run();
-    expect(labHandlers.setLocale).toHaveBeenCalledWith('en');
-    labById['switch.sound'].run();
-    expect(labHandlers.setSound).toHaveBeenCalledWith(false);
-    labById['switch.motion'].run();
-    expect(labHandlers.setMotion).toHaveBeenCalledWith('system');
-    labById['switch.typewriter'].run();
-    expect(labHandlers.setTypewriter).toHaveBeenCalledWith(true);
     labById['switch.assistant'].run();
     expect(labHandlers.toggleAssistant).toHaveBeenCalledOnce();
   });
@@ -369,28 +355,28 @@ describe('3. Matcher order & empty query', () => {
       id: 'term.alpha',
       group: 'terms',
       label: { en: 'Alpha Term', zh: '术语甲' },
-      keywords: ['alpha', 'theme'],
+      keywords: ['alpha', 'assistant'],
       run: () => {},
     },
     {
-      id: 'switch.theme',
+      id: 'switch.assistant',
       group: 'switches',
-      label: { en: 'Theme', zh: '主题' },
-      keywords: ['dark', 'light'],
+      label: { en: 'Assistant', zh: '助手' },
+      keywords: ['chat', 'help'],
       run: () => {},
     },
     {
       id: 'nav.settings',
       group: 'navigation',
       label: { en: 'Open Preferences', zh: '打开偏好' },
-      keywords: ['theme', 'settings'],
+      keywords: ['assistant', 'settings'],
       run: () => {},
     },
     {
       id: 'inbox.item1',
       group: 'inbox',
       label: { en: 'Decision for run-9', zh: '待处理决定 run-9' },
-      keywords: ['theme', 'gate'],
+      keywords: ['assistant', 'gate'],
       run: () => {},
     },
     {
@@ -401,9 +387,9 @@ describe('3. Matcher order & empty query', () => {
       run: () => {},
     },
     {
-      id: 'switch.termLens',
+      id: 'switch.example',
       group: 'switches',
-      label: { en: 'Term Lens', zh: '术语透视' },
+      label: { en: 'Term Example', zh: '术语示例' },
       keywords: ['glossary', 'alias'],
       run: () => {},
     },
@@ -415,32 +401,32 @@ describe('3. Matcher order & empty query', () => {
       'inbox.item1',
       'nav.settings',
       'nav.glossary',
-      'switch.theme',
-      'switch.termLens',
+      'switch.assistant',
+      'switch.example',
     ]);
     expect(matchPaletteCommands(sampleCommands, '   ').map((c) => c.id)).toEqual([
       'inbox.item1',
       'nav.settings',
       'nav.glossary',
-      'switch.theme',
-      'switch.termLens',
+      'switch.assistant',
+      'switch.example',
     ]);
     expect(sampleCommands).toEqual(snapshot);
   });
 
   test('matches EN label, ZH label, and keywords case-insensitively and ranks prefix matches before substring/keyword matches', () => {
-    // Prefix match on switches ("Theme") beats substring/keyword matches on inbox & navigation ("theme")
-    expect(matchPaletteCommands(sampleCommands, 'TH').map((c) => c.id)).toEqual([
-      'switch.theme',
+    // Prefix match on switches ("Assistant") beats keyword matches on inbox & navigation ("assistant")
+    expect(matchPaletteCommands(sampleCommands, 'ASS').map((c) => c.id)).toEqual([
+      'switch.assistant',
       'inbox.item1',
       'nav.settings',
       'term.alpha',
     ]);
 
-    // Chinese prefix match on "术语表" / "术语透视" / "术语甲" preserves group order (navigation -> switches -> terms)
+    // Chinese prefix match on "术语表" / "术语示例" / "术语甲" preserves group order (navigation -> switches -> terms)
     expect(matchPaletteCommands(sampleCommands, '术语').map((c) => c.id)).toEqual([
       'nav.glossary',
-      'switch.termLens',
+      'switch.example',
       'term.alpha',
     ]);
 
@@ -451,6 +437,23 @@ describe('3. Matcher order & empty query', () => {
 
     // No matches
     expect(matchPaletteCommands(sampleCommands, 'no-such-command-xyz')).toEqual([]);
+  });
+
+  test('separators never have to be typed, and several words may match in any order', () => {
+    const command = (id: string, en: string, zh: string, keywords: string[] = [], value?: PaletteCommand['value']): PaletteCommand =>
+      ({ id, group: 'navigation', label: { en, zh }, keywords, value, run: vi.fn() });
+    const commands = [
+      command('notify', 'Settings: Notifications', '设置：通知', ['alerts']),
+      command('models', 'Settings: Models', '设置：模型'),
+      command('run', 'run-12', 'run-12', [], { en: 'Failed', zh: '失败' }),
+    ];
+    const ids = (query: string) => matchPaletteCommands(commands, query).map(({ id }) => id);
+    expect(ids('设置通知')).toEqual(['notify']);
+    expect(ids('settings notifications')).toEqual(['notify']);
+    expect(ids('通知 设置')).toEqual(['notify']);
+    expect(ids('失败 run')).toEqual(['run']);
+    expect(ids('设置')).toEqual(['notify', 'models']);
+    expect(ids('通知 模型')).toEqual([]);
   });
 });
 
@@ -481,19 +484,40 @@ describe('4. Shortcut, IME composition & confirmation dialog guard', () => {
     expect(paletteShortcutAction({ ...cmdK, keyCode: 229 }, false, false)).toBe('none');
   });
 
-  test('isPaletteBlocked detects visible data-confirm-open="true" and ignores [hidden] subtrees', () => {
+  test('isPaletteBlocked blocks any non-empty, non-false confirmation marker', () => {
+    const doc = new TestDocument();
+    const confirm = doc.createElement('div');
+    doc.body.appendChild(confirm);
+    const body = doc.body as unknown as HTMLElement;
+
+    expect(isPaletteBlocked(body)).toBe(false);
+    for (const value of ['', ' ', 'false', ' false ']) {
+      confirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      expect(isPaletteBlocked(body), `value ${JSON.stringify(value)} must not block`).toBe(false);
+    }
+    for (const value of ['true', 'restart', 'retry_with_model', 'retry_with_scope', 'retry_with_gate_timeout', ' true ']) {
+      confirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      expect(isPaletteBlocked(body), `value ${JSON.stringify(value)} must block`).toBe(true);
+    }
+    confirm.removeAttribute(CONFIRM_OPEN_ATTR);
+    expect(isPaletteBlocked(body)).toBe(false);
+  });
+
+  test('isPaletteBlocked ignores data-confirm-open inside [hidden] subtrees', () => {
     const doc = new TestDocument();
     const hiddenWrapper = doc.createElement('div');
     hiddenWrapper.setAttribute('hidden', '');
-    const hiddenConfirm = doc.createElement('dialog');
-    hiddenConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'true');
-    hiddenWrapper.appendChild(hiddenConfirm);
+    for (const value of ['true', 'retry_with_model', 'retry_with_scope']) {
+      const hiddenConfirm = doc.createElement('dialog');
+      hiddenConfirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      hiddenWrapper.appendChild(hiddenConfirm);
+    }
     doc.body.appendChild(hiddenWrapper);
 
     expect(isPaletteBlocked(doc.body as unknown as HTMLElement)).toBe(false);
 
     const visibleConfirm = doc.createElement('dialog');
-    visibleConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'true');
+    visibleConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'restart');
     doc.body.appendChild(visibleConfirm);
 
     expect(isPaletteBlocked(doc.body as unknown as HTMLElement)).toBe(true);
@@ -511,6 +535,129 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
     closeAllOverlays();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  test.each(['confirm', 'down', 'up', 'ime', 'escape', 'close', 'edit'])('cold palette keyboard: %s', async (action) => {
+    const env = setupDomEnv();
+    root = env.root;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const run = vi.fn();
+    const commands: PaletteCommand[] = ['home', 'alerts', 'other'].map((id) => ({
+      id, group: 'navigation', keywords: [], label: { en: id, zh: id }, run: () => run(id),
+    }));
+    const onClose = vi.fn(() => env.root.render(null));
+    await act(async () => env.root.render(createElement(StrictMode, null, createElement(PaletteLauncher, { content, commands, locale: 'en', onClose }))));
+    const [input] = collectElements(env.container, (el) => el.tagName === 'INPUT');
+    expect(env.doc.activeElement).toBe(input);
+    const change = propsOf(input).onChange as (e: { currentTarget: { value: string } }) => void;
+    if (action === 'down' || action === 'up') dispatchKey(input, action === 'down' ? 'ArrowDown' : 'ArrowUp');
+    else act(() => change({ currentTarget: { value: 'alerts' } }));
+    dispatchKey(input, 'Enter', { isComposing: action === 'ime' });
+    if (action === 'confirm') dispatchKey(input, 'Enter', { repeat: true });
+    if (action === 'escape') dispatchKey(input, 'Escape');
+    if (action === 'close') act(() => env.root.render(null));
+    if (action === 'edit') act(() => change({ currentTarget: { value: 'home' } }));
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    const confirmed = ['confirm', 'down', 'up'].includes(action);
+    expect(run.mock.calls).toEqual(confirmed ? [[action === 'up' ? 'other' : 'alerts']] : []);
+    expect(onClose).toHaveBeenCalledTimes(confirmed || action === 'escape' ? 1 : 0);
+  });
+
+  test.each([
+    { scenario: 'insert', before: [200], after: [201, 200], down: false, expected: 200 },
+    { scenario: 'remove', before: [200, 201], after: [201], down: false, expected: null },
+    { scenario: 'reorder', before: [200, 201], after: [201, 200], down: true, expected: 201 },
+    { scenario: 'no match', before: [100], after: [200], down: false, expected: null },
+    { scenario: 'unchanged', before: [200, 201], after: null, down: true, expected: 201 },
+  ])('cold palette inbox: $scenario', async ({ before, after, down, expected }) => {
+    const env = setupDomEnv();
+    root = env.root;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const handlers = makeHandlers();
+    const onClose = vi.fn(() => env.root.render(null));
+    const renderInbox = (ids: number[]) => {
+      const commands = buildPaletteCommands(makeContext({
+        inboxItems: ids.map((id) => ({
+          id: `run-${id}:waiting_human`, run_id: `run-${id}`, kind: 'waiting_human', target: { stage: 'build' },
+        })),
+      }), handlers);
+      env.root.render(createElement(StrictMode, null, createElement(PaletteLauncher, { content, commands, locale: 'en', onClose })));
+    };
+    await act(async () => renderInbox(before));
+    const [input] = collectElements(env.container, (el) => el.tagName === 'INPUT');
+    const change = propsOf(input).onChange as (e: { currentTarget: { value: string } }) => void;
+    act(() => change({ currentTarget: { value: 'run-2' } }));
+    if (down) dispatchKey(input, 'ArrowDown');
+    dispatchKey(input, 'Enter');
+    if (after) await act(async () => renderInbox(after));
+    expect(handlers.navigate).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    expect(vi.mocked(handlers.navigate).mock.calls).toEqual(expected === null ? [] : [[
+      { view: 'run', runId: `run-${expected}`, stage: 'build' },
+    ]]);
+    expect(onClose).toHaveBeenCalledTimes(expected === null ? 0 : 1);
+  });
+
+  test.each(['load', 'click', 'inbox click', 'enter then click'])('cold palette results: %s', async (action) => {
+    const env = setupDomEnv();
+    root = env.root;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const handlers = makeHandlers();
+    const commands = buildPaletteCommands(makeContext({
+      inboxItems: ['run-200', 'run-201'].map((run_id) => ({
+        id: run_id, run_id, kind: 'waiting_human', target: { stage: 'build' },
+      })),
+    }), handlers);
+    const onClose = vi.fn(() => env.root.render(null));
+    await act(async () => env.root.render(createElement(StrictMode, null, createElement(PaletteLauncher, { content, commands, locale: 'en', onClose }))));
+    const input = () => collectElements(env.container, (el) => el.tagName === 'INPUT')[0];
+    const options = () => collectElements(env.container, (el) => el.hasAttribute('data-palette-option'));
+    const search = (value: string) => act(() => {
+      (propsOf(input()).onChange as (event: unknown) => void)({ currentTarget: { value } });
+    });
+    function check(ids: string[], selected = 0) {
+      expect(options().map((el) => el.getAttribute('data-palette-option'))).toEqual(ids);
+      expect(options().map((el) => el.getAttribute('aria-selected'))).toEqual(ids.map((_, i) => String(i === selected)));
+      expect(collectElements(env.container, (el) => el.hasAttribute('data-palette-empty'))).toHaveLength(ids.length ? 0 : 1);
+      expect(input().getAttribute('aria-activedescendant')).toBe(options()[selected]?.getAttribute('id') ?? null);
+    }
+    search('zzzzz999zzz');
+    check([]);
+    dispatchKey(input(), 'Enter');
+    search('alerts');
+    check(['settings.notifications']);
+    if (action === 'click') {
+      clickElement(options()[0]);
+    } else {
+      search('run-2');
+      dispatchKey(input(), 'ArrowDown');
+      check(['inbox.run-200', 'inbox.run-201'], 1);
+      if (action === 'enter then click') {
+        dispatchKey(input(), 'Enter');
+        clickElement(options()[0]);
+      }
+      if (action === 'inbox click') clickElement(options()[1]);
+    }
+    await act(async () => { release(); });
+    if (action === 'load') {
+      check(['inbox.run-200', 'inbox.run-201'], 1);
+      search('alerts');
+      check(['settings.notifications']);
+      search('zzzzz999zzz');
+      check([]);
+    }
+    expect(onClose).toHaveBeenCalledTimes(action === 'load' ? 0 : 1);
+    expect(vi.mocked(handlers.openSettings).mock.calls).toEqual(action === 'click' ? [['notifications']] : []);
+    expect(vi.mocked(handlers.navigate).mock.calls).toEqual(['enter then click', 'inbox click'].includes(action) ? [[
+      { view: 'run', runId: 'run-201', stage: 'build' },
+    ]] : []);
   });
 
   test('manages dialog ARIA, option selection, Arrow/Tab/Enter/Escape keys, empty state, and focus restoration', async () => {
@@ -532,13 +679,13 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
         run: () => trace.push('run:blueprint'),
       },
       {
-        id: 'switch.termLens',
+        id: 'switch.assistant',
         group: 'switches',
-        label: { en: 'Term Lens', zh: '术语透视' },
-        keywords: ['glossary'],
+        label: { en: 'Assistant', zh: '助手' },
+        keywords: ['chat'],
         value: { en: 'On', zh: '开' },
-        shortcut: 'Alt+T',
-        run: () => trace.push('run:termLens'),
+        shortcut: 'Ctrl+/',
+        run: () => trace.push('run:assistant'),
       },
     ];
     const onClose = vi.fn(() => trace.push('close'));
@@ -587,7 +734,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
     expect(input.getAttribute('aria-activedescendant')).toBe(options()[0].getAttribute('id'));
 
     expect(collectElements(options()[1], (el) => el.getAttribute('data-palette-value') === 'true')[0]?.textContent).toBe('On');
-    expect(collectElements(options()[1], (el) => el.getAttribute('data-palette-shortcut') === 'true')[0]?.textContent).toBe('Alt+T');
+    expect(collectElements(options()[1], (el) => el.getAttribute('data-palette-shortcut') === 'true')[0]?.textContent).toBe('Ctrl+/');
 
     // ArrowDown -> selects 2nd option; ArrowDown again wraps to 1st; ArrowUp wraps to 2nd
     dispatchKey(input, 'ArrowDown');
@@ -607,7 +754,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
 
     // Enter executes active option after calling onClose
     dispatchKey(input, 'Enter');
-    expect(trace).toEqual(['close', 'run:termLens']);
+    expect(trace).toEqual(['close', 'run:assistant']);
 
     // Option click executes option after calling onClose
     trace.length = 0;
@@ -716,134 +863,6 @@ describe('6. One overlay at a time (overlay.ts)', () => {
   });
 });
 
-describe('7. Switch parity with Settings Preferences', () => {
-  let root: Root | undefined;
-
-  afterEach(async () => {
-    await act(async () => {
-      root?.unmount();
-    });
-    root = undefined;
-    closeAllOverlays();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  test('all 6 switches read/write identical storage keys and sync immediately with Preferences UI', async () => {
-    const env = setupDomEnv({
-      'vibebaton.termLens': 'on',
-      'vibebaton.theme': 'dark',
-      'vibebaton.locale': 'en',
-      'vibebaton.soundEnabled': 'false',
-      'vibebaton.motion': 'system',
-      'vibebaton.guided.typewriter': 'on',
-    });
-    root = env.root;
-
-    let latestCommands: PaletteCommand[] = [];
-    function Harness() {
-      const { locale, setLocale } = useI18n();
-      const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled } = useTheme();
-      const { on: termLens } = useTermLensStore();
-      const typewriter = useTypewriterPref();
-
-      latestCommands = buildPaletteCommands(
-        {
-          serverConnected: false,
-          inLab: false,
-          followedRun: null,
-          dockMounted: false,
-          prefs: {
-            termLens,
-            theme,
-            locale,
-            sound: soundEnabled,
-            motion: motionPreference,
-            typewriter,
-          },
-        },
-        {
-          ...makeHandlers(),
-          setTermLens: setTermLensOn,
-          setTheme: (next) => setTheme(next),
-          setLocale,
-          setSound: setSoundEnabled,
-          setMotion: setMotionPreference,
-          setTypewriter: setTypewriterOn,
-        },
-      );
-
-      return createElement(Preferences);
-    }
-
-    await act(async () => {
-      root!.render(createElement(ThemeProvider, null, createElement(I18nProvider, null, createElement(Harness))));
-    });
-
-    const cmd = (id: string) => {
-      const found = latestCommands.find((c) => c.id === id);
-      assert(found, `Missing command ${id}`);
-      return found;
-    };
-    const find = (pred: (el: TestElement) => boolean) => {
-      const el = collectElements(env.container, pred)[0];
-      assert(el, 'Missing Preferences control');
-      return el;
-    };
-    const clickPref = async (el: TestElement) => {
-      await act(async () => {
-        (propsOf(el).onClick as (e: { currentTarget: TestElement }) => void)({ currentTarget: el });
-      });
-    };
-
-    // 1. Term Lens
-    expect(isTermLensOn()).toBe(true);
-    await act(async () => cmd('switch.termLens').run());
-    expect(env.stored.get('vibebaton.termLens')).toBe('off');
-    expect(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.settings.lens).getAttribute('aria-checked')).toBe('false');
-    await clickPref(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.settings.lens));
-    expect(env.stored.get('vibebaton.termLens')).toBe('on');
-    expect(isTermLensOn()).toBe(true);
-
-    // 2. Theme
-    await act(async () => cmd('switch.theme').run());
-    expect(env.stored.get('vibebaton.theme')).toBe('light');
-    expect(find((el) => el.getAttribute('data-pref-theme') === 'light').getAttribute('aria-pressed')).toBe('true');
-    await clickPref(find((el) => el.getAttribute('data-pref-theme') === 'dark'));
-    expect(env.stored.get('vibebaton.theme')).toBe('dark');
-
-    // 3. Language
-    await act(async () => cmd('switch.language').run());
-    expect(env.stored.get('vibebaton.locale')).toBe('zh');
-    expect(find((el) => el.getAttribute('data-pref-locale') === 'zh').getAttribute('aria-pressed')).toBe('true');
-    await clickPref(find((el) => el.getAttribute('data-pref-locale') === 'en'));
-    expect(env.stored.get('vibebaton.locale')).toBe('en');
-
-    // 4. Sound
-    await act(async () => cmd('switch.sound').run());
-    expect(env.stored.get('vibebaton.soundEnabled')).toBe('true');
-    expect(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.header.soundToggleLabel).getAttribute('aria-checked')).toBe('true');
-    await clickPref(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.header.soundToggleLabel));
-    expect(env.stored.get('vibebaton.soundEnabled')).toBe('false');
-
-    // 5. Motion
-    await act(async () => cmd('switch.motion').run());
-    expect(env.stored.get('vibebaton.motion')).toBe('reduced');
-    expect(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced).getAttribute('aria-pressed')).toBe('true');
-    await clickPref(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.system));
-    expect(env.stored.get('vibebaton.motion')).toBe('system');
-
-    // 6. Typewriter
-    expect(isTypewriterOn()).toBe(true);
-    await act(async () => cmd('switch.typewriter').run());
-    expect(env.stored.get('vibebaton.guided.typewriter')).toBe('off');
-    expect(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.guided.brainstorm.typewriter).getAttribute('aria-checked')).toBe('false');
-    await clickPref(find((el) => propsOf(el)['aria-label'] === MESSAGES.en.guided.brainstorm.typewriter));
-    expect(env.stored.get('vibebaton.guided.typewriter')).toBe('on');
-    expect(isTypewriterOn()).toBe(true);
-  });
-});
-
 describe('8. Palette directory source scan', () => {
   test('contains the expected modules with zero network/client calls and zero forbidden mutating actions', () => {
     const filePaths = productionPaletteFiles.map(([path]) => path);
@@ -871,7 +890,8 @@ describe('8. Palette directory source scan', () => {
       makeContext({ serverConnected: true, followedRun: { runId: 'r-scan', stage: 'build' }, dockMounted: true }),
       makeHandlers(),
     );
-    for (const cmd of allCommands) {
+    // A setting is named after what it controls, but choosing it only opens its page.
+    for (const cmd of allCommands.filter(({ group }) => group !== 'settings')) {
       expect(cmd.id).not.toMatch(FORBIDDEN_ACTION_WORDS);
       expect(cmd.label.en).not.toMatch(FORBIDDEN_ACTION_WORDS);
       for (const kw of cmd.keywords) {
@@ -887,12 +907,13 @@ describe('8. Palette directory source scan', () => {
       eager: true,
     });
     const requiredConfirmSurfaces: readonly [string, number][] = [
-      ['../guided/GuidedDecisionModal.tsx', 1],
       ['../guided/InstallConfirmPopover.tsx', 1],
       ['../guided/GuidedLaunchBar.tsx', 1],
       ['../guided/LineageTimeMachine.tsx', 1],
-      ['../guided/GuidedWorkbench.tsx', 3],
-      ['../settings/DataSection.tsx', 1],
+      // Reset and shared stop confirmation. GuidedWorkbench.test exercises both stop locations.
+      ['../guided/GuidedWorkbench.tsx', 2],
+      ['../settings/DesktopSettings.tsx', 1],
+      ['../settings/DiagnosisDefaults.tsx', 1],
       ['../transfer/ImportTransferModal.tsx', 1],
     ];
     for (const [relPath, minCount] of requiredConfirmSurfaces) {
@@ -900,10 +921,26 @@ describe('8. Palette directory source scan', () => {
       const matches = src.match(/data-confirm-open="true"/g) ?? [];
       expect(matches.length, `${relPath} must mark ${minCount} confirmation surface(s)`).toBeGreaterThanOrEqual(minCount);
     }
+    const tokenConfirmSurfaces: readonly [string, string][] = [
+      ['../guided/FailureRecoverySection.tsx', 'data-confirm-open="retry_with_model"'],
+      ['../guided/FailureDiagnosisSummary.tsx', 'data-confirm-open={confirmOpen.action}'],
+    ];
+    for (const [relPath, marker] of tokenConfirmSurfaces) {
+      expect(appSources[relPath] ?? '', `${relPath} must keep ${marker}`).toContain(marker);
+    }
     // Non-modal side decision drawer must NOT block Ctrl+K on a WAITING_HUMAN run page
     expect(appSources['../guided/GuidedDecisionDrawer.tsx'] ?? '').not.toContain('data-confirm-open="true"');
   });
 });
+
+async function settlePanel() {
+  await act(async () => { await vi.dynamicImportSettled(); });
+}
+
+async function clickPanelControl(target: TestElement) {
+  clickElement(target);
+  await settlePanel();
+}
 
 describe('App navigation palette', () => {
   let root: Root | undefined;
@@ -928,7 +965,7 @@ describe('App navigation palette', () => {
     };
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
     vi.spyOn(api, 'getInbox').mockResolvedValue({ items: [], window: 20 });
@@ -944,6 +981,7 @@ describe('App navigation palette', () => {
     }));
     vi.spyOn(api, 'getRunHandoffs').mockImplementation(async (id) => ({ run_id: id, handoffs: [], receipts: [] }));
     await act(async () => env.root.render(createElement(App)));
+    if (hash.startsWith('#/settings/')) await settlePanel();
     const find = (selector: string, within = env.container) => {
       const element = collectElements(within, (el) => el.closest(selector) === el)[0];
       assert(element, 'Missing ' + selector);
@@ -968,7 +1006,14 @@ describe('App navigation palette', () => {
     textarea.focus();
     textarea.addEventListener('keydown', (event) => event.stopPropagation());
     expect(dispatchKey(textarea, 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
+    const firstInput = find('input', palette()[0]);
+    expect(doc.activeElement).toBe(firstInput);
+    const change = propsOf(firstInput).onChange as (event: { currentTarget: { value: string } }) => void;
+    act(() => change({ currentTarget: { value: 'milestone' } }));
+    await settlePanel();
     const input = find('[role="combobox"]', palette()[0]);
+    expect(propsOf(input).value).toBe('milestone');
+    find('[data-palette-option="term.milestone"]', palette()[0]);
     expect(doc.activeElement).toBe(input);
     expect(dispatchKey(input, 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
     expect(palette()).toHaveLength(0);
@@ -978,41 +1023,50 @@ describe('App navigation palette', () => {
   test('the header button displays the platform shortcut and opens the palette', async () => {
     const { find, palette, doc } = await mount('#/blueprint');
     const trigger = find('button[data-palette-trigger="true"]');
-    expect(find('kbd', trigger).textContent).toBe(paletteShortcutLabel());
     trigger.focus();
-    clickElement(trigger);
+    // The shortcut lives in the button's tooltip.
+    const tooltips = () => collectElements(doc.body, (el) => el.getAttribute('role') === 'tooltip').map((el) => el.textContent);
+    const anchor = propsOf(trigger.parentNode as TestElement) as Record<'onFocus' | 'onBlur', () => void>;
+    await act(async () => { anchor.onFocus(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    expect(tooltips()).toEqual([`${MESSAGES.en.palette.open} (${paletteShortcutLabel()})`]);
+    await act(async () => { anchor.onBlur(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+    expect(tooltips()).toEqual([]);
+    await clickPanelControl(trigger);
     expect(palette()[0]?.open).toBe(true);
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');
     expect(palette()).toHaveLength(0);
     expect(doc.activeElement).toBe(trigger);
   });
 
-  test('a switch over Settings updates the mounted preference and restores focus there', async () => {
-    const { find, palette, doc, stored } = await mount('#/settings/preferences');
+  test('a switch over Settings takes effect without closing Settings and restores focus there', async () => {
+    const { find, palette, doc } = await mount('#/settings/appearance');
+    await act(async () => assistantStore.setOpen(true));
     const settings = find('[data-settings-centre]');
     const reduced = collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced)[0];
-    expect(reduced.getAttribute('aria-pressed')).toBe('false');
     reduced.focus();
     dispatchKey(reduced, 'k', { metaKey: true });
+    await settlePanel();
     expect(settings.open).toBe(true);
-    clickElement(find('[data-palette-option="switch.motion"]'));
+    clickElement(find('[data-palette-option="switch.assistant"]'));
     expect(palette()).toHaveLength(0);
     expect(find('[data-settings-centre]')).toBe(settings);
     expect(settings.open).toBe(true);
-    expect(window.location.hash).toBe('#/settings/preferences');
-    expect(reduced.getAttribute('aria-pressed')).toBe('true');
-    expect(stored.get('vibebaton.motion')).toBe('reduced');
+    expect(window.location.hash).toBe('#/settings/appearance');
+    expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
     expect(doc.activeElement).toBe(reduced);
   });
 
   test('the assistant command opens and closes the floating surface while Settings stays open', async () => {
-    const { find, palette } = await mount('#/settings/preferences');
+    const { find, palette } = await mount('#/settings/personalization');
     const settings = find('dialog[data-settings-centre]');
-    const trigger = find('[data-settings-nav="preferences"]');
+    const trigger = find('[data-settings-nav="personalization"]');
 
     async function chooseAssistant() {
       trigger.focus();
       dispatchKey(trigger, 'k', { ctrlKey: true });
+      await settlePanel();
       const input = find('[role="combobox"]', palette()[0]);
       await act(async () => {
         const value = { value: 'assistant' };
@@ -1031,22 +1085,8 @@ describe('App navigation palette', () => {
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
   });
 
-  test('Settings Data blocks the shortcut only while the reset confirmation is visible', async () => {
-    const { find, palette } = await mount('#/settings/data');
-    const settings = find('[data-settings-centre]');
-    const copy = MESSAGES.en.guided.m3.session;
-    const button = (label: string) => collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
-    clickElement(button(copy.reset));
-    find('[data-confirm-open="true"]', settings);
-    expect(dispatchKey(button(copy.cancel), 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
-    expect(palette()).toHaveLength(0);
-    clickElement(button(copy.cancel));
-    dispatchKey(button(copy.reset), 'k', { ctrlKey: true });
-    expect(palette()[0]?.open).toBe(true);
-  });
-
   test('a Settings term card survives IME composition and yields to the palette shortcut', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
@@ -1054,6 +1094,7 @@ describe('App navigation palette', () => {
     expect(card.isConnected).toBe(true);
     expect(palette()).toHaveLength(0);
     dispatchKey(card, 'k', { ctrlKey: true });
+    await settlePanel();
     expect(card.isConnected).toBe(false);
     expect(settings.open).toBe(true);
     expect(doc.activeElement).toBe(find('[role="combobox"]', palette()[0]));
@@ -1062,12 +1103,61 @@ describe('App navigation palette', () => {
     expect(palette()).toHaveLength(0);
   });
 
+  test.each(['navigate', 'dock', 'settings', 'cancel', 'loaded navigation'])('first palette click restores focus: %s', async (action) => {
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const Launcher = launcherModule.PaletteLauncher;
+    const loaded = action === 'loaded navigation';
+    const navigate = action === 'navigate' || loaded;
+    if (!loaded) vi.spyOn(launcherModule, 'PaletteLauncher').mockImplementation((props) => createElement(Launcher, { ...props, content }));
+    const dock = action === 'dock';
+    const history: RunHistory = [{
+      id: 'run-signoff-01', status: 'READY_FOR_FINAL_GATE', mode: 'overnight',
+      created_at: null, updated_at: null, finished_at: null, elapsed_sec: 12,
+      passed_tasks: 1, total_tasks: 1, passed_milestones: 1, total_milestones: 1,
+    }];
+    const { find, doc, palette } = await mount(dock ? '#/run/run-a/build' : '#/blueprint',
+      dock ? 'run-a' : null, Promise.resolve(history));
+    if (navigate) vi.mocked(BatonApiClient.prototype.getRun).mockImplementation(async (id) => ({
+      run: { id, status: history[0].status, parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
+      milestones: [], tasks: [], events: [], quotas: [],
+    }));
+    const previous = find(dock ? '[data-palette-trigger]' : 'textarea.guided-brainstorm__input');
+    previous.focus();
+    dispatchKey(previous, 'k', { ctrlKey: true });
+    if (loaded) await settlePanel();
+    expect(palette()[0].getAttribute('aria-busy')).toBe(loaded ? null : 'true');
+    const input = find('[data-palette-input]');
+    if (action === 'cancel') dispatchKey(input, 'Escape');
+    else {
+      if (navigate) act(() => {
+        (propsOf(input).onChange as (event: unknown) => void)({ currentTarget: { value: 'run-signoff-01' } });
+      });
+      const id = dock ? 'dock.gates' : action === 'settings' ? 'settings.notifications' : 'run.run-signoff-01';
+      clickElement(find(`[data-palette-option="${id}"]`));
+    }
+    expect(palette()).toHaveLength(0);
+    const checkFocus = () => {
+      if (navigate) expect(window.location.hash).toBe('#/run/run-signoff-01/signoff');
+      const expected = dock ? find('[role="tab"][data-tab="gates"]')
+        : navigate ? find('[data-palette-trigger]')
+        : action === 'settings' ? find('[data-settings-nav="notifications"]') : previous;
+      expect(doc.activeElement === expected).toBe(true);
+      expect(expected.isConnected).toBe(true);
+    };
+    if (action !== 'settings') checkFocus();
+    await act(async () => { release(); });
+    await settlePanel();
+    checkFocus();
+  });
+
   test('Dock: Gates expands the run dock, selects Gates and remembers both choices', async () => {
     const { find, palette, stored } = await mount('#/run/run-a/build', 'run-a');
     const dock = find('.bottom-dock[data-run="run-a"]');
     expect(dock.getAttribute('data-dock-open')).toBe('false');
     expect(isDockMounted()).toBe(true);
-    clickElement(find('[data-palette-trigger]'));
+    await clickPanelControl(find('[data-palette-trigger]'));
     clickElement(find('[data-palette-option="dock.gates"]'));
     expect(palette()).toHaveLength(0);
     expect(dock.getAttribute('data-dock-open')).toBe('true');
@@ -1082,7 +1172,7 @@ describe('App navigation palette', () => {
     const history = new Promise<RunHistory>((resolve) => { receiveHistory = resolve; });
     const { find, container } = await mount('#/run/older/build', 'followed', history);
     find('.bottom-dock[data-run="older"]');
-    clickElement(find('[data-palette-trigger]'));
+    await clickPanelControl(find('[data-palette-trigger]'));
     find('[data-palette-option="nav.build"]');
     await act(async () => receiveHistory([{
       id: 'followed', status: 'READY_FOR_FINAL_GATE', mode: 'overnight',
@@ -1099,14 +1189,15 @@ describe('App navigation palette', () => {
     const trigger = find('button[data-palette-trigger="true"]');
     trigger.focus();
 
-    clickElement(trigger);
-    clickElement(find('[data-palette-option="nav.glossary"]'));
+    await clickPanelControl(trigger);
+    await clickPanelControl(find('[data-palette-option="nav.glossary"]'));
     expect(palette()).toHaveLength(0);
     const glossaryDialog = find('dialog.glossary-drawer');
     const glossarySearch = find('input', glossaryDialog);
     expect(doc.activeElement).toBe(glossarySearch);
 
     dispatchKey(glossarySearch, 'k', { ctrlKey: true });
+    await settlePanel();
     expect(palette()[0]?.open).toBe(true);
     // Pressing Escape after Ctrl+K closed GlossaryDrawer does not focus inside the closed dialog; falls back to visible trigger
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');
@@ -1116,27 +1207,29 @@ describe('App navigation palette', () => {
 
     // Re-open palette and jump into Settings: Notifications -> lands on Notifications nav button
     dispatchKey(trigger, 'k', { ctrlKey: true });
-    clickElement(find('[data-palette-option="settings.notifications"]'));
+    await settlePanel();
+    await clickPanelControl(find('[data-palette-option="settings.notifications"]'));
     expect(palette()).toHaveLength(0);
     const notifNav = find('button[data-settings-nav="notifications"]');
     expect(doc.activeElement).toBe(notifNav);
   });
 
   test('pressing Escape after opening palette from a Settings term card restores focus inside the open Settings dialog', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
     expect(doc.activeElement).toBe(card);
 
     dispatchKey(card, 'k', { ctrlKey: true });
+    await settlePanel();
     expect(card.isConnected).toBe(false);
     expect(palette()[0]?.open).toBe(true);
 
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');
     expect(palette()).toHaveLength(0);
     expect(settings.open).toBe(true);
-    expect(doc.activeElement).toBe(find('button[data-settings-nav="preferences"]', settings));
+    expect(doc.activeElement).toBe(find('button[data-settings-nav="personalization"]', settings));
   });
 });
 
@@ -1322,31 +1415,37 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     expect(openTerm).not.toHaveBeenCalled();
   });
 
-  test('finds terms in English, Chinese, and by alias, capped at 8 with one-line descriptions', () => {
+  test('finds terms in English, Chinese, and by alias, capped at 8 with one-line descriptions', async () => {
+    const entries = await loadGlossary();
+    const byId = Object.fromEntries(entries.map((entry) => [entry.id, entry]));
     const openTerm = vi.fn();
 
-    const rfcCmds = buildTermCommands('rfc', openTerm);
+    const indexOnlyRfc = buildTermCommands('rfc', openTerm);
+    expect(indexOnlyRfc[0]?.id).toBe('term.rfc');
+    expect(indexOnlyRfc[0]?.description).toBeUndefined();
+
+    const rfcCmds = buildTermCommands('rfc', openTerm, 'en', entries);
     expect(rfcCmds.length).toBeGreaterThan(0);
     expect(rfcCmds[0].id).toBe('term.rfc');
     expect(rfcCmds[0].group).toBe('terms');
     expect(rfcCmds[0].label).toEqual({ en: 'RFC', zh: 'RFC' });
     expect(rfcCmds[0].description).toEqual({
-      en: GLOSSARY_BY_ID.rfc!.oneLiner_en,
-      zh: GLOSSARY_BY_ID.rfc!.oneLiner_zh,
+      en: byId.rfc!.oneLiner_en,
+      zh: byId.rfc!.oneLiner_zh,
     });
     rfcCmds[0].run();
     expect(openTerm).toHaveBeenCalledWith('rfc');
 
-    const milestoneZh = buildTermCommands('里程碑', openTerm);
+    const milestoneZh = buildTermCommands('里程碑', openTerm, 'en', entries);
     expect(milestoneZh[0]?.id).toBe('term.milestone');
-    expect(milestoneZh[0]?.description?.zh).toBe(GLOSSARY_BY_ID.milestone!.oneLiner_zh);
+    expect(milestoneZh[0]?.description?.zh).toBe(byId.milestone!.oneLiner_zh);
     milestoneZh[0]?.run();
     expect(openTerm).toHaveBeenCalledWith('milestone');
 
-    const briefZh = buildTermCommands('任务书', openTerm);
+    const briefZh = buildTermCommands('任务书', openTerm, 'en', entries);
     expect(briefZh.map((c) => c.id)).toContain('term.rfc');
 
-    const aliasMatches = buildTermCommands('task map', openTerm);
+    const aliasMatches = buildTermCommands('task map', openTerm, 'en', entries);
     expect(aliasMatches[0]?.id).toBe('term.plan-dag');
 
     // Exact alias match in searchGlossary stays ahead of mere label-prefix terms through matchPaletteCommands (B2)
@@ -1362,7 +1461,7 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
         {
           id: 'term.provider',
           group: 'terms',
-          label: { en: 'Provider', zh: '模型提供方' },
+          label: { en: 'Provider', zh: '模型服务商' },
           keywords: ['provider'],
           run: () => {},
         },
@@ -1413,17 +1512,18 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     expect(matchPaletteCommands(manyTerms, 'shared-term-key')).toHaveLength(PALETTE_LIST_CAP);
   });
 
-  test('works identically when Term Lens is off and terms are marked known', () => {
+  test('works identically when Term Lens is off and terms are marked known', async () => {
     setupDomEnv();
+    const entries = await loadGlossary();
     const openTermDefault = vi.fn();
     const openTermHidden = vi.fn();
 
-    const baselineEn = buildTermCommands('rfc', openTermDefault).map((c) => ({
+    const baselineEn = buildTermCommands('rfc', openTermDefault, 'en', entries).map((c) => ({
       id: c.id,
       label: c.label,
       description: c.description,
     }));
-    const baselineZh = buildTermCommands('里程碑', openTermDefault).map((c) => ({
+    const baselineZh = buildTermCommands('里程碑', openTermDefault, 'en', entries).map((c) => ({
       id: c.id,
       label: c.label,
       description: c.description,
@@ -1434,8 +1534,8 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     markTermKnown('milestone');
     expect(isTermLensOn()).toBe(false);
 
-    const hiddenEn = buildTermCommands('rfc', openTermHidden);
-    const hiddenZh = buildTermCommands('里程碑', openTermHidden);
+    const hiddenEn = buildTermCommands('rfc', openTermHidden, 'en', entries);
+    const hiddenZh = buildTermCommands('里程碑', openTermHidden, 'en', entries);
 
     expect(hiddenEn.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineEn);
     expect(hiddenZh.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineZh);
@@ -1492,9 +1592,14 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     };
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInboxBriefing').mockResolvedValue({
+      workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk',
+      inbox: { items: inboxItems, window: 20 },
+      briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+    });
     vi.spyOn(api, 'getInbox').mockResolvedValue({ items: inboxItems, window: 20 });
     vi.spyOn(api, 'listRuns').mockResolvedValue(runs);
     vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({
@@ -1597,20 +1702,20 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
     const first = await mountAppM2({ runs, inboxItems });
 
-    // Click inbox item via DecisionInbox UI
+    // Click inbox item via DecisionInbox UI (portaled to document.body)
     const inboxTrigger = first.find('button', first.find('.decision-inbox'));
     clickElement(inboxTrigger);
-    clickElement(first.find('[data-inbox-run="run-signoff-2"]'));
+    await act(async () => clickElement(first.find('[data-inbox-run="run-signoff-2"]', first.doc.body)));
     const inboxUiHash = window.location.hash;
     expect(inboxUiHash).toBe('#/run/run-signoff-2/signoff');
 
     // Navigate away via another inbox.* palette command, then return via the matching inbox.* command
-    clickElement(first.find('button[data-palette-trigger="true"]'));
-    clickElement(first.find('[data-palette-option="inbox.run-build-1:waiting_human"]'));
+    await clickPanelControl(first.find('button[data-palette-trigger="true"]'));
+    await act(async () => clickElement(first.find('[data-palette-option="inbox.run-build-1:waiting_human"]')));
     expect(window.location.hash).toBe('#/run/run-build-1/build');
 
-    clickElement(first.find('button[data-palette-trigger="true"]'));
-    clickElement(first.find('[data-palette-option="inbox.run-signoff-2:ready_for_final_gate"]'));
+    await clickPanelControl(first.find('button[data-palette-trigger="true"]'));
+    await act(async () => clickElement(first.find('[data-palette-option="inbox.run-signoff-2:ready_for_final_gate"]')));
     expect(window.location.hash).toBe(inboxUiHash);
 
     await act(async () => root?.unmount());
@@ -1631,12 +1736,12 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const historyUiHash = window.location.hash;
     expect(historyUiHash).toBe('#/run/run-signoff-2/signoff');
 
-    clickElement(second.find('button[data-palette-trigger="true"]'));
-    clickElement(second.find('[data-palette-option="run.run-build-1"]'));
+    await clickPanelControl(second.find('button[data-palette-trigger="true"]'));
+    await act(async () => clickElement(second.find('[data-palette-option="run.run-build-1"]')));
     expect(window.location.hash).toBe('#/run/run-build-1/build');
 
-    clickElement(second.find('button[data-palette-trigger="true"]'));
-    clickElement(second.find('[data-palette-option="run.run-signoff-2"]'));
+    await clickPanelControl(second.find('button[data-palette-trigger="true"]'));
+    await act(async () => clickElement(second.find('[data-palette-option="run.run-signoff-2"]')));
     expect(window.location.hash).toBe(historyUiHash);
   });
 
@@ -1644,9 +1749,9 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const { find, palette } = await mountAppM2({
       storage: { 'vibebaton.termLens': 'off' },
     });
-    markTermKnown('milestone');
+    await act(async () => { markTermKnown('milestone'); });
 
-    clickElement(find('button[data-palette-trigger="true"]'));
+    await clickPanelControl(find('button[data-palette-trigger="true"]'));
     const input = find('[role="combobox"]', palette()[0]);
     await act(async () => {
       (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
@@ -1655,7 +1760,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
       });
     });
 
-    clickElement(find('[data-palette-option="term.milestone"]', palette()[0]));
+    await clickPanelControl(find('[data-palette-option="term.milestone"]', palette()[0]));
     expect(palette()).toHaveLength(0);
 
     const glossaryDialog = find('dialog.glossary-drawer');
@@ -1666,7 +1771,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     dispatchKey(glossaryDialog, 'Escape');
     expect(glossaryDialog.open).toBe(false);
 
-    clickElement(find('button[data-palette-trigger="true"]'));
+    await clickPanelControl(find('button[data-palette-trigger="true"]'));
     const input2 = find('[role="combobox"]', palette()[0]);
     await act(async () => {
       (propsOf(input2).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
@@ -1682,7 +1787,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     // Closing GlossaryDrawer and re-opening via nav.glossary (no termId) resets to the default first entry
     dispatchKey(glossaryDialog, 'Escape');
     expect(glossaryDialog.open).toBe(false);
-    clickElement(find('button[data-palette-trigger="true"]'));
+    await clickPanelControl(find('button[data-palette-trigger="true"]'));
     clickElement(find('[data-palette-option="nav.glossary"]', palette()[0]));
     expect(glossaryDialog.open).toBe(true);
     expect(find('.glossary-drawer__term', glossaryDialog).textContent).toBe('RFC');
@@ -1743,7 +1848,9 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const termOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'term.rfc')[0];
     assert(termOption, 'term.rfc option missing');
     const termMeta = collectElements(termOption, (el) => el.tagName === 'SPAN' && el.getAttribute('data-palette-meta') === 'true')[0];
-    expect(termMeta?.textContent).toBe(GLOSSARY_BY_ID.rfc!.oneLiner_en);
+    const entries = await loadGlossary();
+    const rfc = entries.find((entry) => entry.id === 'rfc');
+    expect(termMeta?.textContent).toBe(rfc!.oneLiner_en);
 
     await act(async () => {
       (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
@@ -1780,6 +1887,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     expect(env.doc.activeElement).toBe(textarea);
 
     await act(async () => { dispatchKey(textarea, 'k', { ctrlKey: true }); });
+    await settlePanel();
     const dialog = env.find('dialog[data-command-palette="true"]');
     const input = env.find('input[data-palette-input="true"]', dialog);
 

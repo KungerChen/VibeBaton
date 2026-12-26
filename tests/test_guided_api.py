@@ -5,7 +5,8 @@ Shared response contract (M1 workers: implement exactly these shapes; errors are
 ``tests/test_cli_registry.py`` and ``vibebaton.cli_registry``.
 
     GET  /api/cli-registry                -> 200 {schema_version: 1, drivers: [CliDriver], tags: [CliTag]}
-    POST /api/cli-registry/scan     {}    -> 200 {scan: CliScanResult, lineup: RecommendedLineup}
+    POST /api/cli-registry/scan     {}    -> 200 {scan: CliScanResult, lineup: RecommendedLineup, prereqs,
+                                             provider_display_names: {provider_id: display_name}}
     POST /api/cli-registry/install  {id, confirmed: true}
                                           -> 200 {id, ok, command, returncode, output}
                                              400 confirmed missing/false; 404 unknown id.
@@ -83,7 +84,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.request import Request
 
-from vibebaton import brainstorm
+from vibebaton import brainstorm, web_server
 from vibebaton.brainstorm import SCENARIOS, brainstorm_turn, confirm_blueprint
 from vibebaton.cli_registry import load_cli_registry
 from vibebaton.db import StateStore
@@ -91,11 +92,13 @@ from vibebaton.git_ops import GitError, create_backup_tag, restore_backup_tag
 from vibebaton.rfc_checker import check_rfc_readiness
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
+from tests import repair_fixtures as fx
+from tests.readiness_fixtures import all_ready_host
 from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
 
-WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc"}
-WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation"}
+WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc", "workspace_key"}
+WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation", "config_is_default"}
 BLUEPRINT_FIELDS = {
     "title", "summary", "deliverables", "touched_areas", "verification_plan", "readiness_score", "ready_to_launch",
 }
@@ -156,7 +159,8 @@ class GuidedApiTestCase(WebServerTestCase):
     def seed_run(self, status: RunStatus = RunStatus.RUNNING, *, verify_cmd: str | None = None) -> str:
         rfc = self.repo / ".baton" / "00_RFC.md"
         rfc.write_text("# Seeded RFC\n", encoding="utf-8")
-        run_id = self.store.create_run(self.repo, rfc)
+        # Statuses below are written directly rather than produced by the engine: a legacy-contract run.
+        run_id = fx.legacy_sample(self.store, self.store.create_run(self.repo, rfc))
         plan = PlanDAG(
             rfc_version="v1.0",
             complexity_tier="S",
@@ -187,7 +191,8 @@ class TestGuidedRunStartLineup(GuidedApiTestCase):
     }
 
     def _start(self, **extra: Any) -> tuple[int, Any]:
-        return self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nLineup.\n", **extra})
+        with all_ready_host():
+            return self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nLineup.\n", **extra})
 
     def test_codex_only_lineup_overrides_every_moved_role(self) -> None:
         status, body = self._start(role_providers=self.CODEX_ONLY)
@@ -233,10 +238,15 @@ class TestCliRegistryApi(GuidedApiTestCase):
         self.assertEqual(body, load_cli_registry())
 
     def test_scan_returns_scan_and_lineup(self) -> None:
-        with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}):
+        display_names = {"dsh_fixture": "DeepSeek Harness · Fixture provider"}
+        with (
+            fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}),
+            unittest.mock.patch("vibebaton.dsh_profiles.discovered_dsh_display_names", return_value=display_names),
+        ):
             status, body = self._post("/api/cli-registry/scan")
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), {"scan", "lineup"})
+        self.assertEqual(set(body), {"scan", "lineup", "prereqs", "provider_display_names"})
+        self.assertEqual(body["provider_display_names"], display_names)
         self.assertEqual(set(body["scan"]), {"drivers", "http_api_keys_present", "scanned_at"})
         claude = next(entry for entry in body["scan"]["drivers"] if entry["id"] == "claude")
         self.assertEqual(claude["status"], "ready")
@@ -414,6 +424,21 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(status, 200, current)
         self.assertEqual((current["path"], current["generation"]), (str(target), 2))
 
+    def test_init_git_refuses_a_workspace_switched_after_the_page_loaded(self) -> None:
+        stale = {"path": str(self.repo), "generation": 1}
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(target)})[0], 200)
+
+        status, body = self._post("/api/workspace/init-git", {"expected_workspace": stale})
+
+        self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"), body)
+        self.assertFalse((target / ".git").exists())
+        status, body = self._post(
+            "/api/workspace/init-git", {"expected_workspace": {"path": str(target), "generation": 2}},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["created"], True)
+
     def test_select_rebinds_workspace_config_for_budget_updates(self) -> None:
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         _init_repo(target)
@@ -474,6 +499,70 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(set(body2["workspace"]), WORKSPACE_INFO_FIELDS)
         self.assertEqual((body2["workspace"]["path"], body2["workspace"]["generation"]), (str(target), 2))
         self.assertEqual(self._get("/api/workspace/info"), (200, body2["workspace"]))
+
+    def test_launch_base_names_the_start_commit_and_what_it_leaves_out(self) -> None:
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        (repo / "app.py").write_text("print(1)\n", encoding="utf-8")
+        (repo / ".baton").mkdir()
+        (repo / ".baton" / "00_RFC.md").write_text("# RFC\n", encoding="utf-8")
+        start = git("rev-parse", "HEAD")
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(repo)})[0], 200)
+
+        # An empty first commit: the user's own file is not part of the run, and Studio's files do not count.
+        expected = {"branch": "main", "sha": start, "current_branch": "main", "uncommitted": 1}
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=normal").splitlines(), ["?? .baton/", "?? app.py"])
+
+        git("switch", "-q", "-c", "dev")
+        git("add", "app.py")
+        git("commit", "-q", "-m", "app")
+        expected.update(current_branch="dev", uncommitted=0)
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+
+        git("branch", "-q", "-D", "main")
+        expected["sha"] = None
+        self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
+
+    def test_config_is_default_matches_active_config_across_info_select_and_browse(self) -> None:
+        self.assertEqual(set(web_server._workspace_info(self.repo)), WORKSPACE_FIELDS)
+        self.assertEqual(
+            web_server._workspace_info(self.repo, config_path=self.example_path)["config_is_default"],
+            True,
+        )
+        self.assertEqual(
+            web_server._workspace_info(self.repo, config_path=self.config_path)["config_is_default"],
+            False,
+        )
+
+        default_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        local_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (local_repo / ".baton").mkdir()
+        (local_repo / ".baton" / "baton.toml").write_text(
+            self.example_path.read_text(encoding="utf-8"), encoding="utf-8",
+        )
+
+        for target, expected_default in ((default_repo, True), (local_repo, False)):
+            with self.subTest(target=target.name, expected_default=expected_default):
+                select_status, selected = self._post("/api/workspace/select", {"path": str(target)})
+                self.assertEqual(select_status, 200, selected)
+                self.assertIs(selected["config_is_default"], expected_default)
+                self.assertEqual(self._get("/api/workspace/info"), (200, selected))
+
+                self.server.folder_picker = lambda _initial, p=str(target): p
+                browse_status, browsed = self._post("/api/workspace/browse")
+                self.assertEqual(browse_status, 200, browsed)
+                self.assertIs(browsed["workspace"]["config_is_default"], expected_default)
+                self.assertEqual(self._get("/api/workspace/info"), (200, browsed["workspace"]))
+                self.assertEqual(
+                    {k: v for k, v in selected.items() if k != "generation"},
+                    {k: v for k, v in browsed["workspace"].items() if k != "generation"},
+                )
 
     def test_open_workspace_root_and_file_and_reject_traversal(self) -> None:
         opened: list[tuple[Path, bool]] = []
@@ -572,7 +661,8 @@ class TestWorkspaceFirstCommit(GuidedApiTestCase):
     def test_run_start_refuses_a_repo_without_commits(self) -> None:
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.target)], check=True, capture_output=True)
         self._select()
-        status, body = self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nHello.\n"})
+        with all_ready_host():
+            status, body = self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nHello.\n"})
         self.assert_error((status, body), 400)
         self.assertIn("commit", body["error"])
         self.assertEqual(self.spawn_calls, [])
@@ -585,7 +675,7 @@ class TestBrainstormApi(GuidedApiTestCase):
         payload = {"messages": self.MESSAGES, "scenario": "new_feature", "offline": True}
         status, body = self._post("/api/brainstorm/chat", payload)
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), TURN_FIELDS)
+        self.assertEqual(set(body), TURN_FIELDS | {"session_revision"})
         self.assertIsNone(body["error"])
         self.assertEqual([item["id"] for item in body["guide"]["checklist"]], list(CHECKLIST_IDS))
         self.assertIs(body["offline"], True)
@@ -602,8 +692,11 @@ class TestBrainstormApi(GuidedApiTestCase):
         self.assertIsInstance(blueprint["ready_to_launch"], bool)
         self.assertIsNone(CONDESCENDING.search(json.dumps(body, ensure_ascii=False)))
         self.assertFalse((self.repo / ".baton" / "00_RFC.md").exists())
-        # Deterministic offline composer: same input, same output.
-        self.assertEqual(self._post("/api/brainstorm/chat", payload), (200, body))
+        # Deterministic offline composer: same input, same output (except monotonic session_revision).
+        self.assertEqual(
+            self._post("/api/brainstorm/chat", payload),
+            (200, {**body, "session_revision": body["session_revision"] + 1}),
+        )
 
     def test_chat_forwards_the_lineup_l0_model_choice(self) -> None:
         overrides = {"brainstorm_and_final_gate": "codex_sub:gpt-6.2-astra@xhigh"}
@@ -1574,19 +1667,28 @@ class BrainstormGuideTests(unittest.TestCase):
         first = brainstorm_turn(self.repo, messages, locale="zh")
         messages += [{"role": "assistant", "content": first["reply"]}, {"role": "user", "content": "我的团队或同事"}]
         second = brainstorm_turn(self.repo, messages, locale="zh")  # now asks about scope
-        messages += [{"role": "assistant", "content": second["reply"]},
-                     {"role": "user", "content": "关于「给谁用」，我想改成：只给管理员用"}]
-        third = brainstorm_turn(self.repo, messages, locale="zh")
-        by_id = {item["id"]: item for item in third["guide"]["checklist"]}
-        self.assertEqual((by_id["who"]["status"], by_id["who"]["value"]), ("clear", "只给管理员用"))
-        self.assertEqual(by_id["scope"]["status"], "open")
-        self.assertEqual(third["guide"]["question"], second["guide"]["question"])  # still asks about scope
+        for prefix in ("关于「目标用户」，调整为：", "关于「给谁用」，我想改成："):
+            with self.subTest(prefix=prefix):
+                edited = messages + [
+                    {"role": "assistant", "content": second["reply"]},
+                    {"role": "user", "content": prefix + "只给管理员用"},
+                ]
+                third = brainstorm_turn(self.repo, edited, locale="zh")
+                by_id = {item["id"]: item for item in third["guide"]["checklist"]}
+                self.assertEqual((by_id["who"]["status"], by_id["who"]["value"]), ("clear", "只给管理员用"))
+                self.assertEqual(by_id["scope"]["status"], "open")
+                self.assertEqual(third["guide"]["question"], second["guide"]["question"])  # still asks about scope
 
     def test_change_labels_match_the_studio_copy(self) -> None:
         messages_ts = (Path(__file__).resolve().parents[1] / "web" / "src" / "i18n" / "messages.ts").read_text(encoding="utf-8")
-        for label in brainstorm._ITEM_LABELS:
-            self.assertIn(f"'{label}'", messages_ts)
-        self.assertIn("`关于「${item}」，我想改成：`", messages_ts)
+        for label, item_id in brainstorm._ITEM_LABELS.items():
+            quoted = f"'{re.escape(label)}'"
+            self.assertRegex(
+                messages_ts,
+                rf"{item_id}: text\(({quoted}, '[^']*'|'[^']*', {quoted})\)",
+                msg=f"Missing Studio label for {item_id}: {label}",
+            )
+        self.assertIn("`关于「${item}」，调整为：`", messages_ts)
         self.assertIn('`About "${item}", I want to change it to: `', messages_ts)
 
     ZH_FLOW = ("只有我自己", "我不确定，你帮我定", "不要引入新的依赖", "我自己打开看一眼就行")

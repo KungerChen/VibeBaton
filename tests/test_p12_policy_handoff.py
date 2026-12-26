@@ -74,7 +74,7 @@ class PolicyVersionOnFailureEventsTests(unittest.TestCase):
         plain = FailedRun(self)
         plain.store.initialize_approval_policy(plain.run_id, policy("final_merge"))
         plain.store.retry_failed_run(plain.run_id)
-        self.assertEqual(plain.payloads("failure_retried"), [{"task_ids": ["T1"]}])
+        self.assertEqual(plain.payloads("failure_retried"), [{"task_ids": ["T1"], "milestone_ids": ["M1"]}])
 
 
 class SharedIdempotencyKeyTests(unittest.TestCase):

@@ -10,6 +10,7 @@ import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { BattleReportModal } from '../inspector/BattleReportModal';
 import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, type BottomDockProps } from './BottomDock';
 import { RunDecisionPanel, RunOverviewPanel, shortRunId } from './ContextDrawer';
+import appSource from '../../App.tsx?raw';
 import contextDrawerSource from './ContextDrawer.tsx?raw';
 import brainstormSource from './GuidedBrainstormStep.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -112,7 +113,7 @@ async function taskPanel(audit: NodeDetailDrawerProps['audit']): Promise<string>
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   const root = createRoot(container as unknown as HTMLElement);
-  const props: NodeDetailDrawerProps = { inline: true, runId: RUN_ID, taskId: 'T1', locale: 'en', onClose: () => {},
+  const props: NodeDetailDrawerProps = { runId: RUN_ID, taskId: 'T1', locale: 'en', onBack: () => {},
     fetcher: async () => taskDetail, audit };
   function Probe() { view = NodeDetailDrawer(props); return null; }
   await act(async () => { root.render(createElement(Probe)); });
@@ -175,7 +176,11 @@ const inventory: InventoryItem[] = [
     check: () => {
       expect(places.overview).toContain(inspector.runHistoryLabel);
       expect(places.overview).toContain('<select');
-      expect(places.overview).toContain(inspector.runHistoryOption('run-older-def456', 'Completed', 2, 2, '30.0s'));
+      expect(places.overview).toContain('Running (0/1 - 1m 25s)');
+      expect(places.overviewPaused).toContain('Paused (0/0 - 1m 15s)');
+      expect(places.overview).toContain(inspector.runHistoryOption(
+        new Date(0).toLocaleString('en', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), 'Completed', 2, 2, '30.0s'));
+      expect(places.overview).toContain('title="run-older-def456"');
     },
   },
   {
@@ -183,7 +188,7 @@ const inventory: InventoryItem[] = [
     to: 'Blueprint launch card (GuidedBrainstormStep with GuidedLaunchBar); no new control',
     keys: ['startRealRun'],
     check: () => {
-      expect(workbenchSource).toMatch(/shownStep === 'brainstorm' && lineup[\s\S]*<GuidedBrainstormStep/);
+      expect(workbenchSource).toMatch(/\(shownStep === 'brainstorm' \|\| keepBlueprintInHistory\) && lineup[\s\S]*hidden=\{shownStep !== 'brainstorm'\}[\s\S]*<GuidedBrainstormStep/);
       expect(brainstormSource).toContain('<GuidedLaunchBar');
     },
   },
@@ -202,7 +207,7 @@ const inventory: InventoryItem[] = [
       expect(places.overview).not.toContain(relay.overview.exportCase);
       expect(contextDrawerSource).toContain('onClick={() => onExportCase(runId)}');
       expect(workbenchSource).toContain('onExportCase={(id) => setCaseExportRunId(id)}');
-      expect(workbenchSource).toMatch(/<ExportCaseModal\b[^>]*?open=\{route !== null && caseExportRunId !== null\}/);
+      expect(workbenchSource).toMatch(/\{route !== null && caseExportRunId !== null && \(\s*<Suspense[^>]*>\s*<ExportCaseModal open /);
       expect(workbenchSource).toContain('runId={caseExportRunId}');
     },
   },
@@ -217,9 +222,12 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Run ID',
-    to: 'RunOverviewPanel technical details',
+    to: 'HeaderBar, the only place on the page that spells it out',
     keys: [],
-    check: () => expect(places.overview).toContain(`<code>${RUN_ID}</code>`),
+    check: () => {
+      expect(appSource).toContain("graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId");
+      expect(places.overview.replace(/<select[\s\S]*<\/select>/, '')).not.toContain(RUN_ID);
+    },
   },
   {
     field: 'Attention line',
@@ -236,8 +244,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions (RUNNING)',
     keys: ['pauseRun'],
     check: () => {
-      expect(places.overview).toContain(relay.overview.pauseRun(SHORT));
-      expect(places.overview).not.toContain(relay.overview.resumeRun(SHORT));
+      expect(places.overview).toContain(relay.overview.pauseRun);
+      expect(places.overview).not.toContain(relay.overview.resumeRun);
     },
   },
   {
@@ -245,8 +253,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions (PAUSED)',
     keys: ['resumeRun'],
     check: () => {
-      expect(places.overviewPaused).toContain(relay.overview.resumeRun(SHORT));
-      expect(places.overviewPaused).not.toContain(relay.overview.pauseRun(SHORT));
+      expect(places.overviewPaused).toContain(relay.overview.resumeRun);
+      expect(places.overviewPaused).not.toContain(relay.overview.pauseRun);
     },
   },
   {
@@ -254,8 +262,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions, through the workbench stop confirmation',
     keys: [],
     check: () => {
-      expect(places.overview).toContain(relay.overview.stopRun(SHORT));
-      expect(overview(snapshot, { onStop: undefined })).not.toContain(relay.overview.stopRun(SHORT));
+      expect(places.overview).toContain(relay.overview.stopRun);
+      expect(overview(snapshot, { onStop: undefined })).not.toContain(relay.overview.stopRun);
     },
   },
   {
@@ -265,8 +273,8 @@ const inventory: InventoryItem[] = [
     check: () => {
       expect(places.runDecision).toContain(inspector.decisionNote);
       expect(places.runDecision).toContain('<textarea');
-      expect(places.runDecision).toContain(relay.approveRun(SHORT));
-      expect(places.runDecision).toContain(relay.rejectRun(SHORT));
+      expect(places.runDecision).toContain(relay.approveRun);
+      expect(places.runDecision).toContain(relay.rejectRun);
     },
   },
   {
@@ -294,6 +302,16 @@ const inventory: InventoryItem[] = [
       expect(places.overview).toContain('L2 Critical Executor');
       expect(places.overview).toContain(inspector.callCount(3));
       expect(places.overview).toContain(inspector.avgDuration('13.3s'));
+      const live = { ...snapshot.telemetry!.models[0], active_started_at: 990 };
+      expect(overview({ ...snapshot, telemetry: { ...snapshot.telemetry!, models: [live] } }))
+        .toContain(inspector.avgDuration('16.7s'));
+      const concurrent = { ...live, active_calls: 2 };
+      const other = { ...snapshot.telemetry!.models[0], actor: 'bulk_worker:gpt-5', role: 'bulk_worker' };
+      const parallel = overview({ ...snapshot, telemetry: { ...snapshot.telemetry!, models: [concurrent, other] } });
+      expect(parallel).toContain('1m 00s');
+      expect(parallel).toContain(inspector.avgDuration('20.0s'));
+      expect(parallel).toContain('60.0%');
+      expect(parallel).toContain('40.0%');
       expect(places.overview).toContain('100.0%');
       expect(places.overview).toContain(`(${inspector.estimatedTag})`);
     },
@@ -322,7 +340,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Pricing',
-    to: 'RunOverviewPanel upper part, actions (opens PricingModal)',
+    to: 'RunOverviewPanel upper part, actions (opens data settings)',
     keys: [],
     check: () => expect(places.overview).toContain(en.pricing.openButton),
   },
@@ -341,7 +359,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Task details: model and time',
-    to: 'Task panel (NodeDetailDrawer inline) technical details, from the task detail endpoint',
+    to: 'Task panel (NodeDetailDrawer in ContextDrawer) technical details, from the task detail endpoint',
     keys: ['taskDetailModel', 'taskDetailDuration'],
     check: () => {
       expect(places.taskPanel).toContain('<dd data-field="model"><code>OpenAI Codex / gpt-5</code></dd>');
@@ -350,7 +368,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Task details: self-heal, review fix and escalation counters; allowed files; last error; task events',
-    to: 'Task panel (NodeDetailDrawer inline) technical details, from the snapshot',
+    to: 'Task panel (NodeDetailDrawer in ContextDrawer) technical details, from the snapshot',
     keys: ['taskDetailCounters', 'taskDetailFiles', 'taskDetailLastError', 'taskDetailEvents', 'taskDetailNoEvents'],
     check: () => {
       expect(places.taskPanel).toContain(inspector.taskDetailCounters(2, 1, 1));

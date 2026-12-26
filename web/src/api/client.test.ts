@@ -1,4 +1,8 @@
+import { act, createElement, StrictMode, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
+import { useHashRoute, type Route } from '../lib/hashRoute';
+import { TestDocument } from '../testSupport/reactDom';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { filterPresets } from '../components/recipePlaza';
@@ -22,9 +26,13 @@ import {
   ApiError,
   BatonApiClient,
   CrossReviewPlanChangedError,
+  DEFAULT_START_RUN_TIMEOUT_MS,
+  extractLoginCode,
+  isProviderStillNotReadyError,
   type ApiErrorDetails,
   type ApprovalPolicySnapshot,
   type BrainstormTurnResult,
+  type BriefingResponse,
   type CliDriver,
   type CliInstallRequest,
   type CliInstallResult,
@@ -38,6 +46,7 @@ import {
   type GuidedSession,
   type WorkflowRecommendation,
   type InboxResponse,
+  type InboxItem,
   type InitGitResult,
   type OpenDecision,
   type RelayTimelineResponse,
@@ -56,6 +65,25 @@ import {
   type UpdateRunApprovalPolicyResult,
   type WorkspaceInfo,
 } from './client';
+import type { BlockedScope, LiveOutputChunk } from './client';
+import {
+  RepairPlanChangedError,
+  type GuidedLaunchRunRequest,
+  type RepairPlanChangedResponse,
+  type RepairPreviewRequest,
+  type RepairSnapshot,
+  type RoleCallPurpose,
+} from './client';
+import {
+  EXPECTED_LEGACY_CALLS,
+  EXPECTED_V1_CALLS,
+  EXPECTED_V1_COUNTS,
+  EXPECTED_V1_EXECUTORS,
+  LEGACY_REPAIR_EVENTS,
+  V1_REPAIR_EVENTS,
+  type ExpectedCallClassification,
+  type RepairFixtureEvent,
+} from '../engine/repairEvents.fixture';
 
 const health = { status: 'ok', version: 'test' };
 
@@ -63,9 +91,279 @@ function healthyFetch() {
   return vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(health));
 }
 
+async function localClient(...responses: unknown[]) {
+  const fetchImpl = healthyFetch();
+  for (const body of responses) fetchImpl.mockResolvedValueOnce(body instanceof Response ? body : Response.json(body));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  return { client, fetchImpl };
+}
+
+test('notification settings retry failures and bind edits to the original workspace', async () => {
+  const demo = new BatonApiClient();
+  const settings = await demo.getNotificationSettings();
+  const patch = { quiet_hours_enabled: true };
+  const saved = await demo.putNotificationSettings(patch, settings.workspace);
+  const { client, fetchImpl } = await localClient(new Response(null, { status: 500 }), settings, saved);
+  await expect(client.getNotificationSettings()).rejects.toBeInstanceOf(ApiError);
+  expect(await client.getNotificationSettings()).toEqual(settings);
+  expect(await client.putNotificationSettings(patch, settings.workspace)).toEqual({ ...settings, ...patch });
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/notifications/settings',
+    expect.objectContaining(jsonRequest('PUT', { ...patch, expected_workspace: settings.workspace })));
+});
+
+test('merge target uses the scoped review candidate and leaves unknown targets empty', async () => {
+  const workspace = { path: 'D:\\projects\\repo', generation: 2 };
+  const { client, fetchImpl } = await localClient(workspace,
+    { run: { base_ref: 'release', result_sha: 'source' }, unattended: { merge_sha: 'candidate' } }, { run: {} });
+  expect(await client.getMergeTarget('r')).toEqual({
+    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate', workspace,
+  });
+  expect(fetchImpl.mock.calls[2][0]).toBe('/api/runs/r?expected_workspace=' + encodeURIComponent(JSON.stringify(workspace)));
+  expect(await client.withRunWorkspace(workspace).getMergeTarget('old')).toMatchObject({ base_ref: null, merge_sha: null });
+});
+
 function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
+
+test.each([
+  ['?desktop=abc', 'abc', ''],
+  ['#/x?desktop=abc', 'abc', '#/x'],
+  ['?lang=zh&desktop=a%2Bb&tab=1#/x?run=2', 'a+b', '?lang=zh&tab=1#/x?run=2'],
+  ['?q=a%20b#/x?tab=1&desktop=abc&run=2', 'abc', '?q=a%20b#/x?tab=1&run=2'],
+  ['?desktop=first&desktop=second#/x?desktop=third', 'first', '#/x'],
+  ['?desktop=#/x?desktop=abc', 'abc', '#/x'],
+  ['?desktop=abc#', 'abc', '#'],
+  ['#desktop=abc', 'abc', ''],
+  ['?pair=abc#/x', null, '?pair=abc#/x'],
+])('extractLoginCode strips only desktop parameters from %s', (suffix, code, cleaned) => {
+  const base = 'http://localhost:7860/';
+  expect(extractLoginCode(base + suffix, 'desktop')).toEqual({ code, cleanedHref: base + cleaned });
+});
+
+const desktopSession = {
+  session_id: 'dsk-1', label: 'This computer', kind: 'desktop',
+  created_at: 1, last_seen_at: 2, expires_at: 3,
+};
+
+test('init erases the desktop code before exchanging it and probing health', async () => {
+  const replaceState = vi.fn();
+  const base = 'http://localhost:7860';
+  vi.stubGlobal('window', {
+    location: { href: `${base}/?desktop=abc&lang=zh#/x` }, history: { replaceState },
+  });
+  vi.stubGlobal('navigator', { userAgent: 'A'.repeat(100) });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient(base, fetchImpl);
+    expect(client.desktopLoginFailed).toBe(false);
+    const initializing = client.init();
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', `${base}/?lang=zh#/x`);
+    expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(initializing).resolves.toBe('local');
+    expect(fetchImpl.mock.calls).toEqual([
+      [`${base}/api/remote-auth/desktop-login`, { ...jsonRequest('POST', { code: 'abc' }), signal: expect.any(AbortSignal) }],
+      [`${base}/api/health`, { method: 'GET', signal: expect.any(AbortSignal) }],
+    ]);
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(client.health).toEqual(health);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([false, true])('settings startup exchanges the code before health and preserves the group (StrictMode=%s)', async (strict) => {
+  const clean = 'http://localhost/?lang=zh#/settings/workflow?group=lineups';
+  const location = new URL(clean + '&desktop=abc');
+  const state = { settingsBase: '#/lab' };
+  const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
+    location.href = new URL(url, location).href;
+  });
+  const document = new TestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { location, history: { state, replaceState } }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
+    .mockResolvedValueOnce(Response.json(health));
+  const root = createRoot(document.createElement('div') as unknown as HTMLElement);
+  try {
+    // Load the client with the launch URL in place, then follow AppContent's hook order.
+    vi.resetModules();
+    const { BatonApiClient } = await import('./client');
+    const routes: Route[] = [];
+    function Startup() {
+      const [client] = useState(() => new BatonApiClient('', fetchImpl));
+      const initialization = useRef<ReturnType<typeof client.init> | null>(null);
+      routes.push(useHashRoute().route);
+      useEffect(() => { initialization.current ??= client.init(); }, [client]);
+      return null;
+    }
+    const app = createElement(Startup);
+    await act(async () => root.render(strict ? createElement(StrictMode, null, app) : app));
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ code: 'abc' });
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(state, '', clean);
+    expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
+    expect(location.href).toBe(clean);
+    expect(routes[0]).toEqual({
+      view: 'settings', section: 'workflow', location: 'settings.data.lineups', params: { group: 'lineups' },
+    });
+
+    const laterFetch = healthyFetch();
+    await new BatonApiClient('', laterFetch).init();
+    expect(laterFetch.mock.calls.map(([url]) => url)).toEqual(['/api/health']);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('only the Studio origin can consume a pending launch code', async () => {
+  const location = new URL('http://localhost:7860/#/settings/data?desktop=abc');
+  const replaceState = (_state: unknown, _title: string, href: string) => { location.href = href; };
+  vi.stubGlobal('window', { location, history: { replaceState } });
+  try {
+    vi.resetModules();
+    const { BatonApiClient } = await import('./client');
+    expect(location.hash).toBe('#/settings/data');
+    const other = healthyFetch();
+    await new BatonApiClient('http://localhost:7861', other).init();
+    expect(other.mock.calls.map(([url]) => url)).toEqual(['http://localhost:7861/api/health']);
+
+    const local = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient(location.origin, local);
+    await client.init();
+    expect(local.mock.calls.map(([url]) => url)).toEqual([
+      'http://localhost:7860/api/remote-auth/desktop-login', 'http://localhost:7860/api/health',
+    ]);
+    expect(client.desktopLoginFailed).toBe(true);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init still detects required authentication after a rejected desktop code', async () => {
+  const replaceState = vi.fn();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/#/x?desktop=expired' }, history: { replaceState },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', 'http://localhost/#/x');
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(client.desktopLoginFailed).toBe(true);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([
+  ['rate limited', () => Promise.resolve(Response.json({ code: 'AUTH_RATE_LIMITED' }, { status: 429 }))],
+  ['server error', () => Promise.resolve(Response.json({ error: 'boom' }, { status: 500 }))],
+  ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+])('init does not call a desktop code invalid after a %s', async (_name, redeem) => {
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(redeem)
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init gives up on a hanging desktop redeem after 5 seconds and still probes health', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    let redeemSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce((_url, init) => {
+        redeemSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      })
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient('', fetchImpl);
+    const initializing = client.init();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(initializing).resolves.toBe('local');
+    expect(redeemSignal?.aborted).toBe(true);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(client.desktopLoginFailed).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init opens the workbench when a reused desktop code is rejected but the cookie is still valid', async () => {
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=used' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.authRequired).toBe(false);
+    expect(client.health).toEqual(health);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init leaves a pairing URL alone and only probes health without a desktop code', async () => {
+  const replaceState = vi.fn();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?pair=abc' }, history: { replaceState },
+  });
+  try {
+    const fetchImpl = healthyFetch();
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/health', { method: 'GET', signal: expect.any(AbortSignal) });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('desktopLogin returns the issued session before the first health probe', async () => {
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }));
+  const client = new BatonApiClient('', fetchImpl);
+  const session = await client.desktopLogin('abc');
+  expect(session).toEqual(desktopSession);
+  expectTypeOf(session.kind).toEqualTypeOf<'desktop' | 'remote' | undefined>();
+  type Entry = Awaited<ReturnType<typeof client.getRemoteAccessConfig>>['sessions'][number];
+  expectTypeOf<Entry['kind']>().toEqualTypeOf<typeof session.kind>();
+  expectTypeOf<Entry['current']>().toEqualTypeOf<boolean | undefined>();
+});
 
 test('proposeBindings posts the exact RFC with the supplied cancellation signal', async () => {
   const markdown = '# Checks\n1. Import works.\n';
@@ -169,7 +467,11 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   const snapshot = await client.getGuidedSession();
   expect(snapshot.workspace).toEqual(workspace);
   await expect(client.saveGuidedSession(patch, snapshot.workspace)).resolves.toEqual(session);
+  fetchImpl.mockResolvedValueOnce(Response.json({ session }));
+  await expect(client.saveGuidedSession(patch, snapshot.workspace, 4)).resolves.toEqual(session);
   await expect(client.resetGuidedSession(snapshot.workspace)).resolves.toEqual(session);
+  fetchImpl.mockResolvedValueOnce(Response.json({ session }));
+  await expect(client.resetGuidedSession(snapshot.workspace, snapshot)).resolves.toEqual(session);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
     ['/api/guided/session', { method: 'GET' }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch })],
@@ -178,16 +480,17 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
     ['/api/brainstorm/chat', jsonRequest('POST', chat)],
     ['/api/guided/session', { method: 'GET' }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch, expected_workspace: workspace })],
+    ['/api/guided/session', jsonRequest('PUT', { session: patch, expected_workspace: workspace, expected_revision: 4 })],
     ['/api/guided/session/reset', jsonRequest('POST', { expected_workspace: workspace })],
+    ['/api/guided/session/reset/brainstorm', jsonRequest('POST', { expected_workspace: workspace, active_run_id: null, brainstorm: session.brainstorm })],
   ]);
 });
 
 test('M3 keyed launch reuses the request ID and exposes nullable replay daemon PID', async () => {
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ run_id: 'r1', daemon_pid: 42, status: 'STARTED' }, { status: 201 }))
-    .mockResolvedValueOnce(Response.json({ run_id: 'r1', daemon_pid: null, status: 'RUNNING', reused: true }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    Response.json({ run_id: 'r1', daemon_pid: 42, status: 'STARTED' }, { status: 201 }),
+    { run_id: 'r1', daemon_pid: null, status: 'RUNNING', reused: true },
+  );
   const payload = { launch_request_id: 'stable-key', mode: 'overnight' as const, lineup: { roles: { planner: 'codex_sub' }, model_overrides: {} }, preset: 'solo_coder_3tier' };
   if (false) {
     // @ts-expect-error A structured lineup cannot be mixed with legacy override fields.
@@ -212,11 +515,18 @@ const crossReviewSnapshot: CrossReviewSnapshot = {
   planned_calls: 6,
 };
 
+test.each([true, false])('startRun sends subscription_only=%s', async subscription_only => {
+  const { client, fetchImpl } = await localClient(Response.json({ run_id: 'run' }, { status: 201 }));
+  const payload = { launch_request_id: 'lock', rfc_markdown: '# RFC', subscription_only };
+  await client.startRun(payload);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
+    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
+  });
+});
+
 test('startRun sends the confirmed cross-review snapshot with the panel launch', async () => {
   const started = { run_id: 'panel-run', daemon_pid: 42, status: 'STARTED' };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(started, { status: 201 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(Response.json(started, { status: 201 }));
   const payload = {
     launch_request_id: 'panel-confirmation',
     rfc_markdown: '# Panel RFC',
@@ -246,9 +556,7 @@ test.each([
     },
   },
 ] satisfies CrossReviewPlanChangedResponse[])('maps the $code 409 to a typed cross-review error', async (conflict) => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(conflict, { status: 409 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(Response.json(conflict, { status: 409 }));
 
   const result = client.startGuidedRun({
     launch_request_id: 'panel-confirmation', mode: 'panel', cross_review: true,
@@ -264,9 +572,7 @@ test.each([
   { status: 409, body: { code: 'plan_changed', snapshot: { ...crossReviewSnapshot, seats: [{}] } } },
   { status: 400, body: { code: 'plan_changed', snapshot: crossReviewSnapshot } },
 ])('preserves generic launch error behavior for HTTP $status $body.code outside the cross-review contract', async ({ status, body }) => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(body, { status }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client } = await localClient(Response.json(body, { status }));
 
   await expect(client.startRun({ launch_request_id: 'panel-confirmation', mode: 'panel' })).rejects.toMatchObject({
     name: 'ApiError', status, code: body.code,
@@ -275,9 +581,7 @@ test.each([
 
 test.each(['revert_revision', 'abandon_all', 'undo'] as const)('M3 rollback sends the explicit %s mode', async (mode) => {
   const body = { ok: true, run_id: 'r', mode, status: 'PAUSED', restored_to: 'abc', base_branch: 'main', base_head: 'abc' };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(body));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(body);
   await expect(client.rollbackRun('r', mode)).resolves.toEqual(body);
   expect(fetchImpl.mock.calls[1]).toEqual(['/api/runs/r/rollback', jsonRequest('POST', { mode, note: '' })]);
 });
@@ -290,12 +594,12 @@ test('M3 run reads expose lineage and preserve launch preflight recovery details
   const run = { id: 'r', status: 'SUPERSEDED', mode: 'overnight', created_at: 1, updated_at: 2, finished_at: 2, elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, ...lineage };
   const snapshot = { run, milestones: [], tasks: [], events: [], quotas: [] };
   const fallback = { mode: 'overnight', preset: null, lineup: null, size: 'medium', reason_code: 'no_ready_provider', explanation_key: 'workflow.no_ready_provider', fallback: true, size_changed: null, explanation_codes: ['no_ready_provider'], substitutions: [] };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ runs: [run] }))
-    .mockResolvedValueOnce(Response.json(snapshot))
-    .mockResolvedValueOnce(Response.json(snapshot))
-    .mockResolvedValueOnce(Response.json({ error: 'Not ready', code: 'LAUNCH_PREFLIGHT', codes: ['no_ready_provider'], fallback }, { status: 409 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    { runs: [run] },
+    snapshot,
+    snapshot,
+    Response.json({ error: 'Not ready', code: 'LAUNCH_PREFLIGHT', codes: ['no_ready_provider'], fallback }, { status: 409 }),
+  );
   expect((await client.listLineageRuns())[0]).toMatchObject({ ...lineage, status: 'SUPERSEDED' });
   expect((await client.getLineageRun('r')).run).toMatchObject(lineage);
   expect((await client.getLatestLineageRun()).run).toMatchObject(lineage);
@@ -315,18 +619,17 @@ test('M3 lineage operations preserve success variants and structured failures', 
   const explicit: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 1 };
   const revisionWithPolicy = { ...revision, approval_policy: explicit };
   const stopped = { ok: true, run_id: run, status: 'SUPERSEDED', failed_tasks: [{ id: 'T1' }], last_errors: { T1: 'failed' }, current_sha: 'abc', run_summary: 'Stopped', approval_policy: inherited };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ ...base, reintegrated: false }))
-    .mockResolvedValueOnce(Response.json({ ...base, reintegrated: true }))
-    .mockResolvedValueOnce(Response.json({ error: 'Conflict', code: 'INTEGRATION_CONFLICT', conflicts: ['app.ts'], base_head: 'def' }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ error: 'Gate failed', code: 'GATE_FAILED', gates: [gate] }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ error: 'Base moved', code: 'BASE_MOVED', base_head: 'new' }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json(revision))
-    .mockResolvedValueOnce(Response.json(rollback))
-    .mockResolvedValueOnce(Response.json(stopped))
-    .mockResolvedValueOnce(Response.json(revisionWithPolicy));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    { ...base, reintegrated: false },
+    { ...base, reintegrated: true },
+    Response.json({ error: 'Conflict', code: 'INTEGRATION_CONFLICT', conflicts: ['app.ts'], base_head: 'def' }, { status: 409 }),
+    Response.json({ error: 'Gate failed', code: 'GATE_FAILED', gates: [gate] }, { status: 409 }),
+    Response.json({ error: 'Base moved', code: 'BASE_MOVED', base_head: 'new' }, { status: 409 }),
+    revision,
+    rollback,
+    stopped,
+    revisionWithPolicy,
+  );
   expect((await client.approveAndMerge(run)).kind).toBe('merged');
   expect((await client.approveAndMerge(run)).kind).toBe('reintegrated');
   expect(await client.approveAndMerge(run)).toMatchObject({ kind: 'conflict', conflicts: ['app.ts'], base_head: 'def', error: { code: 'INTEGRATION_CONFLICT' } });
@@ -440,12 +743,7 @@ test('loads a preset and sends local graph operations as JSON', async () => {
     valid: true, errors: [], warnings: [], entry_nodes: ['plan'], has_cycles: true,
   };
   const simulation: SimulationResult = { status: 'halted', visited_nodes: ['plan'], trace: [] };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ graph }))
-    .mockResolvedValueOnce(Response.json(validation))
-    .mockResolvedValueOnce(Response.json(simulation));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient({ graph }, validation, simulation);
 
   await expect(client.getPreset(graph.id)).resolves.toEqual(graph);
   await expect(client.validate(graph)).resolves.toEqual(validation);
@@ -463,11 +761,7 @@ test('reads and updates roles with CLI-style fallback targets', async () => {
   };
   const config = { config_path: '.baton/baton.toml', providers: {}, roles: { bulk_worker: role } };
   const payload = { model: 'updated' };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(config))
-    .mockResolvedValueOnce(Response.json({ role_name: 'bulk_worker', role: { ...role, ...payload } }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(config, { role_name: 'bulk_worker', role: { ...role, ...payload } });
 
   const roleConfig = { ...role, fallback: ['codex_sub:backup'] };
   await expect(client.getRoles()).resolves.toEqual({ ...config, roles: { bulk_worker: roleConfig } });
@@ -497,11 +791,7 @@ test('reads the roles and model catalog and saves the budget profile over HTTP',
     roles: { bulk_worker: role },
   };
   const updated: BudgetConfigResponse = { ...budget, budget_profile: 'eco' };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(config))
-    .mockResolvedValueOnce(Response.json(updated));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(config, updated);
 
   await expect(client.getRolesConfig()).resolves.toEqual({
     ...config,
@@ -527,12 +817,7 @@ test('reads and saves the project approval policy through config roles', async (
   const config: RolesConfigResponse = {
     config_path: '.baton/baton.toml', providers: {}, roles: {}, budget_profile: 'balanced', model_catalog: [], ...initial,
   };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(config))
-    .mockResolvedValueOnce(Response.json(saved))
-    .mockResolvedValueOnce(Response.json(finalOnly));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(config, saved, finalOnly);
 
   expect((await client.getRolesConfig()).policies).toEqual(initial.policies);
   const gates = { policies: { approval_policy: saved.policies.approval_policy.gates } };
@@ -591,6 +876,13 @@ test('a client bound to a run workspace tags run writes as well as reads', async
   const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) }).toString();
   const paths = fetchImpl.mock.calls.slice(-2).map(([url]) => String(url));
   expect(paths).toEqual([`/api/runs/run-1/control?${query}`, '/api/runs/run-1/control']);
+  await bound.formatRfc({ markdown: 'draft', model_spec: 'model', locale: 'en' });
+  await bound.recommendBlueprint('draft');
+  await bound.proposeBindings('draft');
+  await bound.saveLastUsedLineup({ roles: {} });
+  for (const [, request] of fetchImpl.mock.calls.slice(-4)) {
+    expect(JSON.parse(String(request?.body)).expected_workspace).toEqual(workspace);
+  }
 });
 
 // Golden example for Studio: load, sync, then save or clear overrides by model ID.
@@ -626,14 +918,13 @@ test('loads, syncs, and saves local pricing through the M2 REST API', async () =
   const rates = { input_per_1m: 1.5, output_per_1m: 6, cached_input_per_1m: 0.15 };
   const updates: CustomPricingUpdate = { 'gpt-4o': rates, 'previous-custom-model': null };
   const saved: PricingStatusResponse = { ...catalog, models: [{ ...builtin, ...rates, source: 'custom' }] };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(initial))
-    .mockResolvedValueOnce(Response.json(failed))
-    .mockResolvedValueOnce(Response.json({ ...synced, catalog: { ...catalog, cache: wireCache } }))
-    .mockResolvedValueOnce(Response.json({ ...saved, cache: wireCache }))
-    .mockResolvedValueOnce(Response.json({ ...saved, cache: wireCache }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    initial,
+    failed,
+    { ...synced, catalog: { ...catalog, cache: wireCache } },
+    { ...saved, cache: wireCache },
+    { ...saved, cache: wireCache },
+  );
 
   await expect(client.getPricing()).resolves.toEqual(initial);
   await expect(client.syncPricing()).resolves.toEqual(failed);
@@ -651,9 +942,7 @@ test('loads, syncs, and saves local pricing through the M2 REST API', async () =
 
 test('surfaces a local custom pricing HTTP error as ApiError', async () => {
   const message = 'input_per_1m must be a finite non-negative number';
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ error: message }, { status: 400 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client } = await localClient(Response.json({ error: message }, { status: 400 }));
 
   const updates = { 'gpt-4o': { input_per_1m: -1, output_per_1m: 6, cached_input_per_1m: 0.15 } };
   const result = client.saveCustomPricing(updates);
@@ -709,9 +998,7 @@ test('uses the server Doctor result and its measured latency', async () => {
   const result: DoctorRoleResult = {
     provider: 'codex_sub', ok: false, detail: 'CLI unavailable', latency_ms: 24.5, install_hint: 'Check PATH',
   };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(result));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(result);
 
   await expect(client.doctorRole(payload)).resolves.toEqual(result);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/doctor/role', jsonRequest('POST', payload));
@@ -725,11 +1012,7 @@ test('reads and saves masked credential statuses over HTTP', async () => {
   const saved: CredentialStatus[] = [{
     provider_key: 'OPENAI_API_KEY', configured: true, source: 'local_file', masked: 'samp••••1234',
   }];
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(initial))
-    .mockResolvedValueOnce(Response.json(saved));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(initial, saved);
 
   await expect(client.listCredentials()).resolves.toEqual(initial);
   await expect(client.saveCredentials(updates)).resolves.toEqual(saved);
@@ -747,11 +1030,7 @@ test('uses the server to check RFC markdown and to recommend a team for it', asy
   const recommendation = { mode: 'overnight', preset: null, lineup: null, size: 'small', reason_code: 'small_eco',
     explanation_key: 'workflow.small_eco', fallback: false, size_changed: null, explanation_codes: ['size_estimated'],
     substitutions: [], flow: 'lean', flow_reason: 'small_rfc_has_verification' } satisfies WorkflowRecommendation;
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(readiness))
-    .mockResolvedValueOnce(Response.json({ recommendation, readiness }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(readiness, { recommendation, readiness });
 
   await expect(client.checkRfc(rfcMarkdown)).resolves.toEqual(readiness);
   await expect(client.recommendBlueprint(rfcMarkdown)).resolves.toEqual({ recommendation, readiness });
@@ -765,9 +1044,7 @@ test('fetches RFC check hints with their sources from the active workspace', asy
   const result: RfcCheckHintsResult = {
     commands: [{ command: 'npm run test', source: 'package.json: vitest run' }],
   };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(result));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(result);
 
   await expect(client.getRfcCheckHints()).resolves.toEqual(result);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/rfc/check-hints', { method: 'GET' });
@@ -803,10 +1080,9 @@ test('formatRfc posts the selected spec and exact markdown with the cancellation
 
 test('formatRfc surfaces a model rejection from the server without retrying', async () => {
   const req: RfcFormatRequest = { markdown: '# Draft', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'en' };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ code: 'model_not_ready', error: 'Model is unavailable' }, { status: 400 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    Response.json({ code: 'model_not_ready', error: 'Model is unavailable' }, { status: 400 }),
+  );
 
   await expect(client.formatRfc(req)).rejects.toMatchObject({ status: 400, code: 'model_not_ready' });
   expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/rfc/format', jsonRequest('POST', req)]]);
@@ -848,6 +1124,7 @@ test('simulates a five-second Doctor with deterministic readiness and install hi
   try {
     const ready = client.doctorRole({ provider: 'host_native', role: 'bulk_worker', model: 'codex_sub:demo' });
     const byRole = client.doctorRole({ role: 'bulk_worker' });
+    const legacyDsh = client.doctorRole({ provider: 'dsh_opencode' });
     const byModel = client.doctorRole({ role: 'bulk_worker', model: 'codex_sub:demo' });
     const noSelection = client.doctorRole({});
     const onReady = vi.fn();
@@ -860,9 +1137,12 @@ test('simulates a five-second Doctor with deterministic readiness and install hi
       provider: 'host_native', ok: true, detail: 'Ready in standalone demo.', latency_ms: 5000, install_hint: '',
     });
     await expect(byRole).resolves.toMatchObject({
-      provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DSH'),
+      provider: 'opencode_cli', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('OpenCode Go'),
     });
-    expect((await byRole).install_hint).not.toMatch(/opencode/i);
+    await expect(legacyDsh).resolves.toMatchObject({
+      provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DeepSeek Harness'),
+    });
+    expect((await legacyDsh).install_hint).not.toMatch(/opencode/i);
     await expect(byModel).resolves.toMatchObject({
       provider: 'codex_sub', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('codex login'),
     });
@@ -930,17 +1210,16 @@ test('loads run data and submits run commands to the local server', async () => 
   const started = { run_id: runId, daemon_pid: 4242, status: 'STARTED' };
   const resumed = { run_id: runId, daemon_pid: 4243, status: 'RUNNING' };
   const rejected = { run_id: runId, decision: 'reject', daemon_pid: null };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ runs: runsList }))
-    .mockResolvedValueOnce(Response.json(snapshot))
-    .mockResolvedValueOnce(Response.json(snapshot))
-    .mockResolvedValueOnce(Response.json({ run_id: runId, battle_report_markdown: report }))
-    .mockResolvedValueOnce(Response.json({ run_id: runId, battle_report_markdown: zhReport }))
-    .mockResolvedValueOnce(Response.json(started, { status: 201 }))
-    .mockResolvedValueOnce(Response.json(resumed))
-    .mockResolvedValueOnce(Response.json(rejected));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    { runs: runsList },
+    snapshot,
+    snapshot,
+    { run_id: runId, battle_report_markdown: report },
+    { run_id: runId, battle_report_markdown: zhReport },
+    Response.json(started, { status: 201 }),
+    resumed,
+    rejected,
+  );
 
   const payload = { rfc_markdown: '# RFC', mode: 'interactive', model_overrides: { bulk_worker: 'example' },
     launch_request_id: 'key-1', approval_policy: ['milestone_signoff', 'final_merge'] } as const;
@@ -985,13 +1264,12 @@ test('uses the versioned run policy and preserves the server state on a resolve 
     policy_version: next.version, approval_policy: next, open_decisions: [waiting],
   } satisfies ApiErrorDetails;
   const resolved = { run_id: runId, decision: 'approve', daemon_pid: 42 };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(snapshot))
-    .mockResolvedValueOnce(Response.json(updated))
-    .mockResolvedValueOnce(Response.json(conflict, { status: 409 }))
-    .mockResolvedValueOnce(Response.json(resolved));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    snapshot,
+    updated,
+    Response.json(conflict, { status: 409 }),
+    resolved,
+  );
   const policyUpdate = { gates: next.gates, expected_policy_version: policy.version, idempotency_key: 'policy-change' };
   const approve: ResolveRunRequest = {
     decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: policy.version,
@@ -1019,11 +1297,33 @@ test('uses the versioned run policy and preserves the server state on a resolve 
   ]);
 });
 
+test('keeps auth-expired decision detail and recognizes the still-not-ready resolve refusal', async () => {
+  const waiting: OpenDecision = {
+    decision_id: 'decision-auth', decision_kind: 'general', milestone_id: 'M1', task_id: 'M1-T1', candidate_sha: null,
+    reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+  };
+  expectTypeOf(waiting.login_cmd).toEqualTypeOf<string | null | undefined>();
+  const refusal = {
+    error: 'Still not signed in', code: 'PROVIDER_STILL_NOT_READY', provider: 'claude_sub',
+    reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+  } satisfies ApiErrorDetails;
+  const { client } = await localClient(
+    { approval_policy: null, open_decisions: [waiting] },
+    Response.json(refusal, { status: 409 }),
+  );
+
+  await expect(client.getRun('run-auth')).resolves.toMatchObject({ open_decisions: [waiting] });
+  const failure = await client.resolveRun('run-auth', {
+    decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: 1, idempotency_key: 'auth-retry',
+  }).catch((cause: unknown) => cause);
+  expect(failure).toMatchObject({ status: 409, code: 'PROVIDER_STILL_NOT_READY', data: refusal });
+  expect(isProviderStillNotReadyError(failure)).toBe(true);
+  expect(isProviderStillNotReadyError(new ApiError(409, 'changed', { code: 'RUN_STATE_CONFLICT' }))).toBe(false);
+});
+
 test('launches a specialist panel run with mode panel', async () => {
   const started = { run_id: 'run-panel', daemon_pid: 4244, status: 'queued' };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(started, { status: 201 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(Response.json(started, { status: 201 }));
 
   const payload = { rfc_markdown: '# RFC', mode: 'panel', launch_request_id: 'key-2' } as const;
   await expect(client.startRun(payload)).resolves.toEqual(started);
@@ -1055,9 +1355,7 @@ test('exports a local run case with encoded options and normalizes the backend m
 });
 
 test('uses the backend case export defaults and retains HTTP errors', async () => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ error: 'Run not found' }, { status: 404 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(Response.json({ error: 'Run not found' }, { status: 404 }));
 
   await expect(client.exportRunCase('missing')).rejects.toMatchObject({
     name: 'ApiError', status: 404, message: 'Run not found',
@@ -1080,9 +1378,7 @@ test('exports the English Stage 1 sample in demo mode and accepts a custom title
 });
 
 test('rejects a malformed successful case export response', async () => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ ...goldenCase, trace: [] }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client } = await localClient({ ...goldenCase, trace: [] });
 
   await expect(client.exportRunCase('run-1')).rejects.toMatchObject({
     name: 'ApiError', status: 502, message: expect.stringContaining('trace'),
@@ -1111,7 +1407,8 @@ test('returns empty live data and rejects backend-only run operations in demo mo
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-test('aborts a hanging startRun request after timeoutMs and rejects with status 408', async () => {
+test.each([15000, undefined])('aborts a hanging startRun at the configured or default deadline (%s)', async timeout => {
+  expect(DEFAULT_START_RUN_TIMEOUT_MS).toBe(60_000);
   vi.useFakeTimers();
   try {
     const fetchImpl = vi.fn<typeof fetch>()
@@ -1124,14 +1421,64 @@ test('aborts a hanging startRun request after timeoutMs and rejects with status 
     const client = new BatonApiClient('', fetchImpl);
     await client.init();
 
-    const starting = client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'key' }, 15000);
-    const rejection = expect(starting).rejects.toMatchObject({
-      name: 'ApiError',
-      status: 408,
-    });
-    await vi.advanceTimersByTimeAsync(15000);
+    let settled = false;
+    const starting = client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'key' }, timeout);
+    const rejection = expect(starting).rejects.toMatchObject({ name: 'ApiError', status: 408 });
+    starting.catch(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync((timeout ?? DEFAULT_START_RUN_TIMEOUT_MS) - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await rejection;
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reads not_ready entries from a launch refusal and warnings from a successful launch', async () => {
+  const notReady = [{
+    role: 'tactical_planner', provider: 'claude_sub', reason: 'not_authenticated' as const,
+    login_cmd: 'claude auth login', api_key_env: null,
+  }];
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(health))
+    .mockResolvedValueOnce(Response.json({
+      error: 'Launch selection rejected', code: 'LAUNCH_PREFLIGHT', codes: ['role_provider_not_ready'], not_ready: notReady,
+    }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({
+      run_id: 'run-1', daemon_pid: 42, status: 'STARTED',
+      warnings: [{ code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub',
+        fallback: 'codex_sub', reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null }],
+    }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'blocked' }))
+    .rejects.toMatchObject({ status: 409, data: { codes: ['role_provider_not_ready'], not_ready: notReady } });
+  await expect(client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'fallback' })).resolves.toMatchObject({
+    run_id: 'run-1',
+    warnings: [expect.objectContaining({ code: 'role_fallback_only', fallback: 'codex_sub' })],
+  });
+});
+
+test('requestChanges waits past 60 seconds and returns the revision warnings', async () => {
+  vi.useFakeTimers();
+  try {
+    const revision = { run_id: 'parent', revision_run_id: 'child', status: 'SUPERSEDED', warnings: [{
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+    }] };
+    const fetchImpl = healthyFetch().mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(Response.json(revision)), 75_000);
+    }));
+    const client = new BatonApiClient('', fetchImpl);
+    await client.init();
+
+    const request = client.requestChanges('parent', 'Revise the blueprint');
+    const response = expect(request).resolves.toEqual(revision);
+    expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/parent/request-changes', jsonRequest('POST', { note: 'Revise the blueprint' }));
+    await vi.advanceTimersByTimeAsync(75_000);
+    await response;
   } finally {
     vi.useRealTimers();
   }
@@ -1197,10 +1544,7 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     registry, scan, scan, installed, login, workspace, workspace, initialized, turn, detail, resolved,
     finalized, revised,
   ];
-  const fetchImpl = healthyFetch();
-  for (const body of responses) fetchImpl.mockResolvedValueOnce(Response.json(body));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(...responses);
 
   const messages = [{ role: 'user', content: 'Build a todo app' }] as const;
   await expect(client.getCliRegistry()).resolves.toEqual(registry);
@@ -1264,12 +1608,7 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
     run_level_receipts: [],
     summary: { criteria: 1, passed: 1, failed: 0, files_only: 0, not_linked: 0, receipts: 1 },
   };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(handoffs))
-    .mockResolvedValueOnce(Response.json(artifact))
-    .mockResolvedValueOnce(Response.json(evidence));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(handoffs, artifact, evidence);
 
   await expect(client.getRunHandoffs(runId)).resolves.toEqual(handoffs);
   await expect(client.getRunArtifact(runId, artifactKey)).resolves.toEqual(artifact);
@@ -1281,10 +1620,25 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
   ]);
 });
 
+test('keeps a gate environment error on its receipt and in the evidence summary', async () => {
+  const runId = 'run-environment';
+  const receipt: GateReceipt = {
+    event_id: 14, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
+    duration_sec: 0.1, output_tail: '', created_at: 200, environment_error: 'FileNotFoundError: missing shell',
+  };
+  const evidence: RunEvidenceResponse = {
+    run_id: runId, rfc_available: true, run_level_receipts: [],
+    criteria: [{ index: 1, text: 'The check runs.', state: 'receipt', result: 'environment_error', receipts: [receipt], files: [] }],
+    summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
+  };
+  const { client, fetchImpl } = await localClient(evidence);
+
+  await expect(client.getRunEvidence(runId)).resolves.toEqual(evidence);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([[`/api/runs/${runId}/evidence`, { method: 'GET' }]]);
+});
+
 test('the run evidence reads surface a missing artifact and stay unavailable in demo mode', async () => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ error: 'Unknown artifact' }, { status: 404 }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client } = await localClient(Response.json({ error: 'Unknown artifact' }, { status: 404 }));
   await expect(client.getRunArtifact('run-1', 'missing')).rejects.toMatchObject({
     name: 'ApiError', status: 404, message: 'Unknown artifact',
   });
@@ -1312,11 +1666,7 @@ test('reads the inbox and relay timeline from their local GET endpoints', async 
       milestone_id: 'M1', task_id: 'T1', start: 100, end: null, duration_sec: null, open: true, status: null,
     }] }],
   };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(inbox))
-    .mockResolvedValueOnce(Response.json(timeline));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(inbox, timeline);
 
   await expect(client.getInbox()).resolves.toEqual(inbox);
   await expect(client.getRelayTimeline(runId)).resolves.toEqual(timeline);
@@ -1324,6 +1674,53 @@ test('reads the inbox and relay timeline from their local GET endpoints', async 
     ['/api/inbox', { method: 'GET' }],
     ['/api/runs/run%20%237%2Fchild/relay-timeline', { method: 'GET' }],
   ]);
+});
+
+test('reads auth details for every inbox scope from the inbox response', async () => {
+  const waiting = (runId: string, taskId: string | null, milestoneId: string | null): InboxItem => ({
+    id: `${runId}|waiting_human|${milestoneId ?? ''}|${taskId ?? ''}`, run_id: runId, kind: 'waiting_human',
+    severity: 'warning', title: 'Human decision required', message: 'Sign in again.', created_at: 101,
+    target: { stage: 'build', milestone_id: milestoneId, task_id: taskId },
+  });
+  const detail = { reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null };
+  const inbox: InboxResponse = { window: 20, items: [
+    { ...waiting('run-task', 'T1', 'M1'), ...detail },
+    { ...waiting('run-milestone', null, 'M2'), ...detail },
+    { ...waiting('run-level', null, null), ...detail },
+    waiting('run-ordinary', 'T9', 'M2'),
+  ] };
+  const { client, fetchImpl } = await localClient(inbox);
+
+  await expect(client.getInbox()).resolves.toEqual(inbox);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/inbox', { method: 'GET' }]]);
+});
+
+test('reads auth details for waiting items from the briefing response', async () => {
+  const runId = 'run-auth';
+  const item: InboxItem = {
+    id: `${runId}|waiting_human|M1|T1`, run_id: runId, kind: 'waiting_human', severity: 'warning',
+    title: 'Human decision required', message: 'Claude Code login has expired.', created_at: 101,
+    target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+    reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+  };
+  const briefing: BriefingResponse = {
+    window: 20, cursor: { event_id: 1, at: 100 }, has_attention: true,
+    runs: [{
+      run_id: runId, status: 'WAITING_HUMAN', since: { event_id: 1, at: 100 }, event_count: 1,
+      first_event_id: 2, last_event_id: 2, first_event_at: 101, last_event_at: 101,
+      counts: {
+        run_completed: 0, run_failed: 0, run_paused: 0, run_resumed: 0, milestones_passed: 0,
+        milestones_rejected: 0, tasks_passed: 0, tasks_failed: 0, tasks_escalated: 0, gate_passed: 0,
+        gate_failed: 0, decisions_resolved: 0, other: 0,
+      },
+      notable_total: 0, notable: [], waiting: [item], has_failure: false, has_waiting: true,
+      target: { stage: 'build' },
+    }],
+  };
+  const { client, fetchImpl } = await localClient(briefing);
+
+  await expect(client.getBriefing()).resolves.toEqual(briefing);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/briefing', { method: 'GET' }]]);
 });
 
 test('returns empty inbox and relay timeline responses without fetching in demo mode', async () => {
@@ -1337,9 +1734,7 @@ test('returns empty inbox and relay timeline responses without fetching in demo 
 test('getRunRfc reads the encoded run snapshot and returns null without fetching in demo mode', async () => {
   const runId = 'run with/#';
   const snapshot = { run_id: runId, rfc: { text: '# RFC', truncated: false, bytes: 5 } };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(snapshot));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(snapshot);
 
   await expect(client.getRunRfc(runId)).resolves.toEqual(snapshot);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/run%20with%2F%23/rfc', { method: 'GET' });
@@ -1363,12 +1758,25 @@ test('installCli sends only the chosen cliId with confirmed: true, even if extra
   expect(body).toStrictEqual({ id: 'gemini', confirmed: true });
 });
 
-test('Guided endpoints surface backend errors and stay unavailable in demo mode', async () => {
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json({ error: 'Unknown CLI driver' }, { status: 404 }))
-    .mockResolvedValueOnce(Response.json({ error: 'Run is RUNNING, not READY_FOR_FINAL_GATE' }, { status: 409 }));
+test('installCli sends only the prerequisite id with confirmed: true for a prerequisite install', async () => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(
+    Response.json({ id: 'node', ok: true, command: ['winget'], returncode: 0, output: '' }),
+  );
   const client = new BatonApiClient('', fetchImpl);
   await client.init();
+
+  const extra = { prereq: 'node', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
+  await client.installCli(extra as CliInstallRequest);
+  expect(fetchImpl.mock.calls[1][0]).toBe('/api/cli-registry/install');
+  const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
+  expect(body).toStrictEqual({ prereq: 'node', confirmed: true });
+});
+
+test('Guided endpoints surface backend errors and stay unavailable in demo mode', async () => {
+  const { client } = await localClient(
+    Response.json({ error: 'Unknown CLI driver' }, { status: 404 }),
+    Response.json({ error: 'Run is RUNNING, not READY_FOR_FINAL_GATE' }, { status: 409 }),
+  );
   await expect(client.loginCli('nope')).rejects.toMatchObject({
     name: 'ApiError', status: 404, message: 'Unknown CLI driver',
   });
@@ -1396,10 +1804,9 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
-test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError, and recordBriefingLeave sends JSON headers and empty object body', async () => {
+test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError', async () => {
   const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
-    .mockResolvedValueOnce(Response.json({ cursor: { event_id: 1, at: 1 }, run_id: null }));
+    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
   const client = new BatonApiClient('http://localhost', fetchImpl);
   await client.init();
 
@@ -1408,14 +1815,27 @@ test('requestJson converts 2xx non-JSON responses into ApiError instead of raw S
     status: 502,
     message: expect.stringContaining('/api/workspace/info'),
   });
+});
 
+test('晨报已读兼容旧请求，离开上报仅在有工作区身份时发送', async () => {
+  const workspace = { path: '/project', generation: 2 };
+  const seen = { cursor: { event_id: 1, at: 1 }, run_id: null };
+  const { client, fetchImpl } = await localClient(seen, seen, seen, seen, seen);
+  const url = '/api/briefing/seen';
+  await client.markBriefingSeen();
+  await client.markBriefingSeen('run-1');
+  await client.markBriefingSeen(undefined, workspace);
+  await client.markBriefingSeen('run-1', workspace);
   client.recordBriefingLeave();
-  expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/briefing/seen', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-    keepalive: true,
-  });
+  expect(fetchImpl).toHaveBeenCalledTimes(5);
+  client.recordBriefingLeave(workspace);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [url, jsonRequest('POST', {})],
+    [url, jsonRequest('POST', { run_id: 'run-1' })],
+    [url, jsonRequest('POST', { expected_workspace: workspace })],
+    [url, jsonRequest('POST', { run_id: 'run-1', expected_workspace: workspace })],
+    [url, { ...jsonRequest('POST', { expected_workspace: workspace }), keepalive: true }],
+  ]);
 });
 
 test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash posts stash_sha', async () => {
@@ -1423,12 +1843,11 @@ test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash 
     ok: true, run_id: 'run-1', action: 'approve', status: 'COMPLETED', backup_tag: null,
     base_branch: 'main', base_head: 'abc123', merged_commit: 'abc123', changed_files: [],
   };
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(Response.json(okFinalize))
-    .mockResolvedValueOnce(Response.json(okFinalize))
-    .mockResolvedValueOnce(Response.json({ ok: true, restored: true, stash_sha: '1234567890abcdef' }));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClient(
+    okFinalize,
+    okFinalize,
+    { ok: true, restored: true, stash_sha: '1234567890abcdef' },
+  );
 
   await client.finalizeRun('run-1', { action: 'approve', stash_dirty: true });
   await client.finalizeRun('run-1', { action: 'approve' });
@@ -1440,5 +1859,489 @@ test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash 
     ['/api/runs/run-1/finalize', jsonRequest('POST', { action: 'approve', note: '', stash_dirty: true })],
     ['/api/runs/run-1/finalize', jsonRequest('POST', { action: 'approve', note: '' })],
     ['/api/workspace/stash/restore', jsonRequest('POST', { stash_sha: '1234567890abcdef' })],
+  ]);
+});
+
+test('getSceneMode and updateSceneMode call /api/scene-mode in local mode and return inert response in demo mode', async () => {
+  const empty = {
+    backend_core: { review: [], execute: [] },
+    backend_bulk: { review: [], execute: [] },
+    frontend_core: { review: [], execute: [] },
+    frontend_bulk: { review: [], execute: [] },
+    copy_core: { review: [], execute: [] },
+    copy_bulk: { review: [], execute: [] },
+  };
+  const sample = {
+    state: 'unset' as const,
+    customized: false,
+    eligible: true,
+    usable_models: 5,
+    families: 2,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: empty, sources: {}, ranking_as_of: null },
+    table: empty,
+    adjustments: [],
+    options: [],
+  };
+  const { client, fetchImpl } = await localClient(sample, { ...sample, state: 'on' });
+
+  await expect(client.getSceneMode()).resolves.toEqual(sample);
+  await expect(client.updateSceneMode({ state: 'on', table: null })).resolves.toMatchObject({ state: 'on' });
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/scene-mode', { method: 'GET' }],
+    ['/api/scene-mode', jsonRequest('PUT', { state: 'on', table: null })],
+  ]);
+
+  const demoFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+  const demo = new BatonApiClient('', demoFetch);
+  await demo.init();
+  demoFetch.mockClear();
+  await expect(demo.getSceneMode()).resolves.toEqual({
+    state: 'off',
+    customized: false,
+    eligible: false,
+    usable_models: 0,
+    families: 0,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: empty, sources: {}, ranking_as_of: null },
+    table: empty,
+    adjustments: [],
+    options: [],
+  });
+  await expect(demo.updateSceneMode({ state: 'on' })).resolves.toMatchObject({ state: 'off', eligible: false });
+  expect(demoFetch).not.toHaveBeenCalled();
+});
+
+test('node models are read and replaced one node at a time on the run, tagged with its workspace', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const response = {
+    run_id: 'run 1/x', editable: true,
+    tasks: [{ id: 'M1-T1', title: 'Write', milestone_id: 'M1', status: 'PENDING', editable: true,
+      execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null }],
+    milestones: [{ id: 'M1', title: 'Core', status: 'RUNNING', editable: true, review_model: null, fix_model: null }],
+    options: { execute: [], review: [] },
+  };
+  const fetchImpl = healthyFetch().mockImplementation(async () => Response.json(response));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const task = { node_kind: 'task', target_id: 'M1-T1', execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null } as const;
+  const milestone = { node_kind: 'milestone', target_id: 'M1', review_model: null, fix_model: null } as const;
+
+  await expect(client.getNodeModels('run 1/x')).resolves.toEqual(response);
+  await expect(client.putNodeModel('run 1/x', task)).resolves.toEqual(response);
+  await client.withRunWorkspace(workspace).putNodeModel('run 1/x', milestone);
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) }).toString();
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/runs/run%201%2Fx/node-models', { method: 'GET' }],
+    ['/api/runs/run%201%2Fx/node-models', jsonRequest('PUT', task)],
+    [`/api/runs/run%201%2Fx/node-models?${query}`, { ...jsonRequest('PUT', milestone), cache: 'no-store' }],
+  ]);
+});
+
+test('node model preview sends the workspace path and generation as its request body', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const preview = { policy: 'strict' as const, active: true, conflicts: [], alternatives: {}, disabled_reasons: {} };
+  const changes = { 'M1-T1': { review_model: 'codex_sub:gpt-6.2-sol@high' } };
+  const { client, fetchImpl } = await localClient(preview);
+  await expect(client.previewNodeModels('run 1/x', changes, workspace)).resolves.toEqual(preview);
+  expect(fetchImpl.mock.calls[1]).toEqual([
+    '/api/runs/run%201%2Fx/node-models/preview',
+    jsonRequest('POST', { changes, expected_workspace: workspace }),
+  ]);
+});
+
+test('the standalone demo reads no node models and refuses to change them, without a request', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', fetchImpl);
+  await expect(demo.getNodeModels('run-1')).resolves.toEqual({
+    run_id: 'run-1', editable: false, tasks: [], milestones: [], options: { execute: [], review: [] },
+  });
+  await expect(demo.putNodeModel('run-1', { node_kind: 'task', target_id: 'T1', execute_model: null, review_model: null }))
+    .rejects.toBeInstanceOf(ApiError);
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('the start request carries pause_after_plan as given', async () => {
+  const { client, fetchImpl } = await localClient({ run_id: 'run-9' });
+  const payload = {
+    launch_request_id: 'key-1', rfc_markdown: '# RFC', mode: 'overnight' as const, preset: null,
+    lineup: { roles: { planner: 'codex_sub' }, model_overrides: {} }, pause_after_plan: true,
+  };
+  await expect(client.startRun(payload)).resolves.toEqual({ run_id: 'run-9' });
+  const [path, init] = fetchImpl.mock.calls[1];
+  expect(path).toBe('/api/runs/start');
+  expect(JSON.parse(String(init?.body))).toEqual(payload);
+});
+
+test('getRunLiveOutput asks by target or by call, with the offset and raw only when wanted', async () => {
+  const runId = 'run #7/child';
+  const chunk: LiveOutputChunk = {
+    call: { id: 412, artifact_key: 'M1-T1_exec_1', role: 'critical_executor', model: 'gpt-6.2-sol@high',
+      task_id: 'M1-T1', milestone_id: 'M1', started_at: 1797050000 },
+    running: true, available: true, offset: 18233, text: '> npm test\n', eof: true, reset: false, capped: false,
+  };
+  const fetchImpl = healthyFetch().mockImplementation(async () => Response.json(chunk));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRunLiveOutput(runId, { target: 'M1-T1', offset: 0 })).resolves.toEqual(chunk);
+  await client.getRunLiveOutput(runId, { target: 'M1 T1', offset: 18233, raw: false });
+  await client.getRunLiveOutput(runId, { call: 412, offset: 7, raw: true });
+  const base = '/api/runs/run%20%237%2Fchild/live-output';
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [`${base}?target=M1-T1&offset=0`, { method: 'GET' }],
+    [`${base}?target=M1+T1&offset=18233`, { method: 'GET' }],
+    [`${base}?call=412&offset=7&raw=1`, { method: 'GET' }],
+  ]);
+});
+
+test('getRunLiveOutput answers that no call has started without fetching in demo mode', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', fetchImpl);
+  await expect(demo.getRunLiveOutput('run-1', { target: 'T1', offset: 40, raw: true })).resolves.toEqual({
+    call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
+  });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('the run snapshot and inbox items may carry blocked counts, and older servers may omit them', () => {
+  const blocked: BlockedScope = { in_milestone: 3, later_milestones: 2, later_tasks: 7 };
+  expectTypeOf<RunSnapshot['decision_blocking']>().toEqualTypeOf<Record<string, BlockedScope> | undefined>();
+  expectTypeOf<InboxItem['blocked']>().toEqualTypeOf<BlockedScope | undefined>();
+  const snapshot: RunSnapshot = { run: null, milestones: [], tasks: [], events: [], quotas: [], decision_blocking: { d1: blocked } };
+  expect(snapshot.decision_blocking?.d1).toEqual(blocked);
+});
+
+test('archiveRun and unarchiveRun post to the run archive endpoints', async () => {
+  const archived = {
+    ok: true as const,
+    run_id: 'run #7/child',
+    status: 'PAUSED',
+    archived_at: 1797050123,
+    archive_reason: 'Handled externally',
+  };
+  const unarchived = {
+    ok: true as const,
+    run_id: 'run #7/child',
+    status: 'PAUSED',
+    archived_at: null,
+    archive_reason: null,
+  };
+  const { client, fetchImpl } = await localClient(archived, unarchived);
+
+  await expect(client.archiveRun('run #7/child', 'Handled externally')).resolves.toEqual(archived);
+  await expect(client.unarchiveRun('run #7/child')).resolves.toEqual(unarchived);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [
+      '/api/runs/run%20%237%2Fchild/archive',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Handled externally' }) }),
+    ],
+    [
+      '/api/runs/run%20%237%2Fchild/unarchive',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
+    ],
+  ]);
+});
+
+test('updateStudioSettings and restartStudio call the host studio endpoints', async () => {
+  const updated = { cli_scan_cache_minutes: 10, show_console_on_launch: true };
+  const restarted = { ok: true, restarting: true, port: 7860 };
+  const { client, fetchImpl } = await localClient(updated, Response.json(restarted, { status: 202 }));
+
+  await expect(client.updateStudioSettings({ show_console_on_launch: true })).resolves.toEqual(updated);
+  await expect(client.restartStudio()).resolves.toEqual(restarted);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [
+      '/api/studio-settings',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ show_console_on_launch: true }) }),
+    ],
+    [
+      '/api/studio/restart',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
+    ],
+  ]);
+});
+
+// Phase 32 M7: read-only repair preview, launch confirmation and the golden repair events.
+
+const repairTarget = (role: string, effort: RepairSnapshot['plans'][string]['slots'][number]['highest_effort']) => ({
+  role, provider: 'claude_sub', model: 'claude-haiku-5-5', effort, speed: '',
+});
+
+const repairSnapshot: RepairSnapshot = {
+  version: 1,
+  workspace: { path: 'D:/repo', generation: 3 },
+  allow_repair_effort_step_up: true,
+  lineup_digest: 'a'.repeat(64),
+  scenes_digest: 'b'.repeat(64),
+  plans: {
+    'task:bulk_worker': {
+      authorization: {
+        workspace: 'D:/repo',
+        seats: [{
+          target: repairTarget('bulk_worker', 'high'), source: 'lineup', purpose: 'execute', fallback: false,
+          allocated: false, allocation_source: 'primary', shadowed_pin: false,
+        }],
+        allow_repair_effort_step_up: true,
+        escalate_role: 'critical_executor',
+        lineup_digest: 'a'.repeat(64),
+        scenes_digest: 'b'.repeat(64),
+        exclusions: [],
+      },
+      slots: [{
+        start: repairTarget('bulk_worker', 'high'),
+        upgrades: [
+          { target: repairTarget('bulk_worker', 'xhigh'), role_takeover: false, capability_upgrade: true, availability_fallback: false },
+          { target: repairTarget('bulk_worker', 'max'), role_takeover: false, capability_upgrade: true, availability_fallback: false },
+        ],
+        takeovers: [],
+        fallbacks: [],
+        highest_effort: 'max',
+        restriction: '',
+        unavailable_reason: '',
+        verified_capability: true,
+      }],
+      version: 1,
+      generated_at: '',
+    },
+  },
+};
+
+const lineup = {
+  roles: { bulk_worker: 'claude_sub', critical_executor: 'codex_sub' },
+  model_overrides: { bulk_worker: 'claude_sub:claude-haiku-5-5@high', critical_executor: 'codex_sub:gpt-6.2-sol@high' },
+};
+
+test('previewRepair posts the lineup, scenes and switch to the workspace-bound read-only route', async () => {
+  const workspace = { path: 'D:/repo', generation: 3 };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ repair_snapshot: repairSnapshot }));
+  const client = new BatonApiClient('', fetchImpl, workspace);
+  await client.init();
+  const body = {
+    lineup,
+    scenes: {
+      backend_core: { review: [], execute: [] },
+      backend_bulk: { review: [], execute: ['claude_sub:claude-haiku-5-5@high'] },
+      frontend_core: { review: [], execute: [] },
+      frontend_bulk: { review: [], execute: [] },
+      copy_core: { review: [], execute: [] },
+      copy_bulk: { review: [], execute: [] },
+    },
+    allow_repair_effort_step_up: true,
+  } satisfies RepairPreviewRequest;
+
+  await expect(client.previewRepair(body)).resolves.toEqual({ repair_snapshot: repairSnapshot });
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+  expect(fetchImpl.mock.calls[1]).toEqual([
+    `/api/runs/repair-preview?${query}`, { ...jsonRequest('POST', body), cache: 'no-store' },
+  ]);
+});
+
+test('previewRepair surfaces explicit refusals as ApiError and never fakes a preview in demo mode', async () => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(
+    { error: 'allow_repair_effort_step_up must be a boolean' }, { status: 400 },
+  )).mockResolvedValueOnce(Response.json({ code: 'WORKSPACE_CHANGED', error: 'The workspace changed' }, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  await expect(client.previewRepair({ lineup })).rejects.toMatchObject({ name: 'ApiError', status: 400 });
+  await expect(client.previewRepair({ lineup })).rejects.toMatchObject({ status: 409, code: 'WORKSPACE_CHANGED' });
+
+  const demo = new BatonApiClient('', vi.fn<typeof fetch>());
+  await expect(demo.previewRepair({ lineup })).rejects.toMatchObject({ status: 0 });
+});
+
+test('a guided launch carries the confirmed snapshot unchanged with its switch', async () => {
+  const started = { run_id: 'r1', daemon_pid: 7, status: 'STARTED' };
+  const { client, fetchImpl } = await localClient(Response.json(started, { status: 201 }));
+  const payload = {
+    launch_request_id: 'launch-1', rfc_markdown: '# RFC', lineup,
+    allow_repair_effort_step_up: true, repair_snapshot: repairSnapshot,
+  } satisfies GuidedLaunchRunRequest & { launch_request_id: string };
+  await expect(client.startGuidedRun(payload)).resolves.toEqual(started);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
+    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
+  });
+  // A launch without a lineup has no confirmation entry and cannot claim a repair authorization.
+  expectTypeOf<{ launch_request_id: string; role_providers: Record<string, string>; repair_snapshot: RepairSnapshot }>()
+    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+  expectTypeOf<{ launch_request_id: string; model_overrides: Record<string, string>; allow_repair_effort_step_up: true }>()
+    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+});
+
+test('maps REPAIR_PLAN_CHANGED to a typed error that carries the new preview', async () => {
+  const changed = { ...repairSnapshot, plans: {} };
+  const conflict = { code: 'REPAIR_PLAN_CHANGED', error: 'Confirm the repair plan again', repair_snapshot: changed } satisfies RepairPlanChangedResponse;
+  const { client } = await localClient(Response.json(conflict, { status: 409 }));
+
+  const result = client.startGuidedRun({ launch_request_id: 'launch-1', lineup, repair_snapshot: repairSnapshot });
+  await expect(result).rejects.toBeInstanceOf(RepairPlanChangedError);
+  await expect(result).rejects.toMatchObject({ status: 409, code: 'REPAIR_PLAN_CHANGED', snapshot: changed, data: conflict });
+});
+
+test.each([
+  { status: 409, body: { code: 'REPAIR_PLAN_CHANGED' } },
+  { status: 409, body: { code: 'REPAIR_PLAN_CHANGED', repair_snapshot: { version: '1', plans: {}, allow_repair_effort_step_up: false } } },
+  { status: 400, body: { code: 'REPAIR_PLAN_CHANGED', repair_snapshot: repairSnapshot } },
+  { status: 409, body: { code: 'WORKSPACE_CHANGED', repair_snapshot: repairSnapshot } },
+])('keeps a generic ApiError for HTTP $status $body.code outside the repair contract', async ({ status, body }) => {
+  const { client } = await localClient(Response.json(body, { status }));
+  const result = client.startGuidedRun({ launch_request_id: 'launch-1', lineup });
+  await expect(result).rejects.toMatchObject({ name: 'ApiError', status, code: body.code });
+  await expect(result).rejects.not.toBeInstanceOf(RepairPlanChangedError);
+});
+
+test('an exact path approval echoes the digest of the request the user reviewed', async () => {
+  const resolved = { run_id: 'r1', decision: 'approve', daemon_pid: 9 };
+  const { client, fetchImpl } = await localClient(resolved);
+  const decision = {
+    decision_id: 'd1', decision_kind: 'task_scope_amendment', milestone_id: 'M1', task_id: 'T1', candidate_sha: 'c'.repeat(40),
+    purpose: 'repair_paths', cycle: 0, candidate_id: 'cand-1', repair_paths_digest: 'd'.repeat(64),
+    repair_paths: {
+      baseline: {
+        candidate: {
+          node: { run_id: 'r1', node_kind: 'task', target_id: 'T1' }, cycle: 0, candidate_id: 'cand-1',
+          base_sha: 'b'.repeat(40), candidate_sha: 'c'.repeat(40), tree_sha: 'e'.repeat(40), repair_contract: 1,
+        },
+        round: 1,
+      },
+      missing: [
+        { issue_id: 'B001', path: 'ui/[id].tsx', operation: 'rename', reason: 'Move the page' },
+        { issue_id: 'B001', path: 'ui/[slug].tsx', operation: 'rename', reason: 'Move the page' },
+      ],
+    },
+  } satisfies OpenDecision;
+  const body = {
+    decision: 'approve', decision_id: decision.decision_id, expected_policy_version: 2, idempotency_key: 'k-1',
+    repair_paths_digest: decision.repair_paths_digest,
+  } satisfies ResolveRunRequest;
+  await expect(client.resolveRun('r1', body)).resolves.toEqual(resolved);
+  expect(fetchImpl.mock.calls[1]).toEqual(['/api/runs/r1/resolve', jsonRequest('POST', body)]);
+});
+
+const CALL_PURPOSES: readonly RoleCallPurpose[] = [
+  'task_execute', 'task_repair', 'task_review', 'task_scope_review', 'milestone_repair', 'milestone_review', 'merge_conflict',
+];
+
+function payload(event: RepairFixtureEvent): Record<string, unknown> {
+  return JSON.parse(event.payload_json) as Record<string, unknown>;
+}
+
+function calls(events: readonly RepairFixtureEvent[], expected: readonly ExpectedCallClassification[]) {
+  const byId = new Map(events.map((event) => [event.id, event]));
+  return expected.map((item) => ({ item, invoked: byId.get(item.invokedId), completed: byId.get(item.completedId) }));
+}
+
+test.each([
+  { name: 'v1', events: V1_REPAIR_EVENTS, expected: EXPECTED_V1_CALLS },
+  { name: 'legacy', events: LEGACY_REPAIR_EVENTS, expected: EXPECTED_LEGACY_CALLS },
+])('golden $name events: every model call has exactly one expected classification', ({ events, expected }) => {
+  const invoked = events.filter((event) => event.kind === 'role_invoked').map((event) => event.id);
+  const completed = events.filter((event) => event.kind === 'role_completed').map((event) => event.id);
+  expect(expected.map((item) => item.invokedId)).toEqual(invoked);
+  expect(expected.map((item) => item.completedId)).toEqual(completed);
+  for (const { item, invoked: start, completed: end } of calls(events, expected)) {
+    const data = payload(end!);
+    expect(start!.task_id ?? start!.milestone_id).toBe(item.node.id);
+    expect(item.node.kind).toBe(start!.task_id ? 'task' : 'milestone');
+    expect({ role: data.role, provider: data.provider, model: data.model }).toEqual(item.actual);
+    expect(start!.actor).toBe(`${item.actual.role}:${item.actual.model}`);
+  }
+  expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
+  expect(events.map((event) => event.id)).toEqual([...events.map((event) => event.id)].sort((a, b) => a - b));
+});
+
+test('golden v1 events: purpose, call ID and attempt come from the payload, never from the role', () => {
+  for (const { item, invoked, completed } of calls(V1_REPAIR_EVENTS, EXPECTED_V1_CALLS)) {
+    const start = payload(invoked!);
+    const end = payload(completed!);
+    expect(CALL_PURPOSES).toContain(item.purpose);
+    expect([start.call_id, start.purpose, start.artifact_key]).toEqual([item.callId, item.purpose, end.artifact_key]);
+    expect([end.call_id, end.purpose]).toEqual([item.callId, item.purpose]);
+    expect(item.seat).toBe(item.purpose!.endsWith('review') ? 'reviewer' : 'executor');
+    expect(item.purpose!.startsWith(item.node.kind)).toBe(true);
+    const attempt = typeof start.correction === 'number' ? start.correction + 1 : start.attempt ?? 1;
+    expect(item.attempt).toBe(attempt);
+  }
+  expect(new Set(EXPECTED_V1_CALLS.map((item) => item.callId)).size).toBe(EXPECTED_V1_CALLS.length);
+});
+
+test('golden v1 events: delegated review, same-model calls, correction, fallback and stop', () => {
+  const kinds = new Set(V1_REPAIR_EVENTS.map((event) => event.kind));
+  for (const kind of ['review_invalid', 'review_issues_updated', 'repair_routing', 'repair_stopped']) expect(kinds).toContain(kind);
+
+  // A milestone_reviewer call on task T1 stays on T1's review seat and does not become its executor.
+  const delegated = EXPECTED_V1_CALLS.filter((item) => item.actual.role === 'milestone_reviewer' && item.node.kind === 'task');
+  expect(delegated).toEqual([expect.objectContaining({ node: { kind: 'task', id: 'T1' }, seat: 'reviewer', purpose: 'task_review' })]);
+  const lastExecutor = (id: string) => EXPECTED_V1_CALLS.filter((item) => item.node.id === id && item.seat === 'executor').at(-1)!.actual;
+  for (const [id, target] of Object.entries(EXPECTED_V1_EXECUTORS)) {
+    expect({ provider: lastExecutor(id).provider, model: lastExecutor(id).model }).toEqual(target);
+  }
+
+  // Executor and reviewer on the same base model are two independent calls with different purposes.
+  const [exec, review] = EXPECTED_V1_CALLS.filter((item) => item.node.id === 'T1').slice(0, 2);
+  expect(exec.actual.model.split('@')[0]).toBe(review.actual.model.split('@')[0]);
+  expect([exec.purpose, review.purpose]).toEqual(['task_execute', 'task_review']);
+  expect(exec.callId).not.toBe(review.callId);
+
+  // The correction re-reviews the same review ID without a repair round.
+  const invalid = V1_REPAIR_EVENTS.find((event) => event.kind === 'review_invalid')!;
+  const corrected = V1_REPAIR_EVENTS.find((event) => event.id === 43)!;
+  expect(payload(invalid)).toMatchObject({ action: 'correct', review_id: 'rv-t1-2' });
+  expect(payload(corrected)).toMatchObject({ review_id: 'rv-t1-2', correction: 1, purpose: 'task_review' });
+  const rounds = (id: string) => new Set(V1_REPAIR_EVENTS.filter((event) => event.task_id === id && event.kind === 'role_invoked'
+    && payload(event).purpose === 'task_repair').map((event) => payload(event).round)).size;
+  expect({ T1: rounds('T1'), T2: rounds('T2') }).toEqual({ T1: EXPECTED_V1_COUNTS.T1.repairRounds, T2: EXPECTED_V1_COUNTS.T2.repairRounds });
+
+  // A fallback channel is an availability fallback, never a capability step-up; the effort change is.
+  const results = V1_REPAIR_EVENTS.filter((event) => event.kind === 'repair_routing' && payload(event).phase === 'result');
+  expect(results.map((event) => [event.task_id, payload(event).availability_fallback, payload(event).capability_upgrade]))
+    .toEqual([['T1', true, false], ['T2', false, true]]);
+
+  const stopped = V1_REPAIR_EVENTS.find((event) => event.kind === 'repair_stopped')!;
+  expect(payload(stopped)).toMatchObject({ reason: 'budget_exhausted', unresolved: EXPECTED_V1_COUNTS.T2.unresolved });
+  for (const id of ['T1', 'T2'] as const) {
+    const own = EXPECTED_V1_CALLS.filter((item) => item.node.id === id);
+    expect(own.length).toBe(EXPECTED_V1_COUNTS[id].modelCalls);
+    expect(own.filter((item) => item.seat === 'reviewer').length).toBe(EXPECTED_V1_COUNTS[id].reviewCalls);
+  }
+});
+
+test('golden legacy events keep the role-based reading and carry no purpose', () => {
+  for (const event of LEGACY_REPAIR_EVENTS) {
+    expect(payload(event)).not.toHaveProperty('purpose');
+    expect(payload(event)).not.toHaveProperty('call_id');
+  }
+  for (const item of EXPECTED_LEGACY_CALLS) {
+    expect(item.seat).toBe(['micro_orchestrator', 'milestone_reviewer'].includes(item.actual.role) ? 'reviewer' : 'executor');
+  }
+});
+
+test('getInboxBriefing and getBriefingRun hit the expected endpoints', async () => {
+  const { client, fetchImpl } = await localClient(
+    { workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk', inbox: { window: 20, items: [] }, briefing: { window: 20, cursor: null, has_attention: false, runs: [] } },
+    { run_id: 'run-1', scope_deferrals: [] },
+  );
+  const merged = await client.getInboxBriefing();
+  expect(merged.workspace_key).toBe('wk');
+  const run = await client.getBriefingRun<{ run_id: string }>('run-1');
+  expect(run.run_id).toBe('run-1');
+  expect(fetchImpl.mock.calls.slice(1).map((c) => c[0])).toEqual(['/api/inbox-briefing', '/api/briefing?run_id=run-1']);
+});
+
+test('getBriefingRun binds expected_workspace when runWorkspace is set while getBriefing stays unbound', async () => {
+  const workspace = { path: '/repo-a', generation: 1 };
+  const { client, fetchImpl } = await localClient(
+    { run_id: 'run-1', scope_deferrals: [] },
+    { window: 20, cursor: null, has_attention: false, runs: [] },
+  );
+  const scoped = client.withRunWorkspace(workspace);
+  await scoped.getBriefingRun<{ run_id: string }>('run-1');
+  await scoped.getBriefing();
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+  expect(fetchImpl.mock.calls.slice(1).map((c) => c[0])).toEqual([
+    `/api/briefing?run_id=run-1&${query}`,
+    '/api/briefing',
   ]);
 });

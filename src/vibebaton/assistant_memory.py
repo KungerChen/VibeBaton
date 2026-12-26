@@ -68,6 +68,7 @@ class LogEntry(TypedDict):
     card: NotRequired[dict[str, object]]
     code: NotRequired[str]
     route: NotRequired[str]
+    run_id: NotRequired[str]
 
 
 class LogRecord(LogEntry):
@@ -81,6 +82,7 @@ class LogSession(TypedDict):
     updated_at: str
     message_count: int
     preview: str
+    run_id: NotRequired[str]
 
 
 def _require_id(value: object, field: str) -> str:
@@ -120,7 +122,7 @@ def _log_record(record: object) -> LogRecord:
     if (record.keys() - LogRecord.__annotations__.keys()
             or not isinstance(record.get("at"), str) or not record["at"]
             or record.get("role") not in get_args(LogRole)
-            or any(key in record and not isinstance(record[key], str) for key in ("text", "code", "route"))
+            or any(key in record and not isinstance(record[key], str) for key in ("text", "code", "route", "run_id"))
             or ("card" in record and not isinstance(record["card"], dict))):
         raise ValueError("Invalid assistant log record")
     return cast(LogRecord, record)
@@ -221,7 +223,10 @@ class MemoryStore:
         if source_session_id is not None:
             _require_id(source_session_id, "source_session_id")
         with self._lock:
-            items = self._read_items()
+            try:
+                items = self._read_items()
+            except ValueError:
+                items = []
             if len(items) >= MAX_ITEMS:
                 raise MemoryFull(f"Delete a memory item before adding to the {MAX_ITEMS}-item store")
             now = _timestamp()
@@ -269,7 +274,11 @@ class MemoryStore:
     def clear(self) -> int:
         """Delete all memory items and return the number removed."""
         with self._lock:
-            count = len(self._read_items())
+            try:
+                count = len(self._read_items())
+            except ValueError:
+                self._write_items([])
+                return 0
             if count:
                 self._write_items([])
             return count
@@ -279,11 +288,19 @@ class MemoryStore:
 
     @staticmethod
     def _read_records(path: Path) -> list[LogRecord]:
+        records: list[LogRecord] = []
         try:
-            with path.open(encoding="utf-8") as stream:
-                return [_log_record(json.loads(line)) for line in stream]
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        records.append(_log_record(json.loads(line)))
+                    except ValueError:
+                        continue
         except FileNotFoundError:
             return []
+        return records
 
     def _write_records(self, path: Path, records: Sequence[LogRecord]) -> None:
         text = "".join(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n" for record in records)
@@ -298,16 +315,23 @@ class MemoryStore:
                 return []
             sessions: list[LogSession] = []
             for path in sorted(directory.iterdir()):
-                if (path.suffix != ".jsonl" or _ID.fullmatch(path.stem) is None
-                        or path.is_symlink() or not path.is_file()):
+                try:
+                    if (path.suffix != ".jsonl" or _ID.fullmatch(path.stem) is None
+                            or path.is_symlink() or not path.is_file()):
+                        continue
+                    records = self._read_records(self._storage_path("logs", path.name))
+                except (OSError, ValueError):
                     continue
-                records = self._read_records(self._storage_path("logs", path.name))
                 if records:
                     preview = next((record.get("text", "")[:80] for record in records if record["role"] == "user"), "")
-                    sessions.append(LogSession(
+                    run_id = next((record["run_id"] for record in reversed(records) if record.get("run_id")), None)
+                    summary = LogSession(
                         session_id=path.stem, started_at=records[0]["at"], updated_at=records[-1]["at"],
                         message_count=len(records), preview=preview,
-                    ))
+                    )
+                    if run_id:
+                        summary["run_id"] = run_id
+                    sessions.append(summary)
             return sorted(sessions, key=itemgetter("updated_at"), reverse=True)
 
     def read_session(self, session_id: str) -> list[LogRecord]:

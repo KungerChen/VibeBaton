@@ -1,0 +1,13 @@
+[
+  {"name":"start","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T14:00:00Z","category":"ready_for_final_gate","expect_silenced":true},
+  {"name":"overnight","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T23:59:00Z","category":"long_cooldown","expect_silenced":true},
+  {"name":"end","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T00:00:00Z","category":"ready_for_final_gate","expect_silenced":false},
+  {"name":"disabled","enabled":false,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"long_cooldown","expect_silenced":false},
+  {"name":"waiting_human","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"waiting_human","expect_silenced":false},
+  {"name":"failed","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"failed","expect_silenced":false},
+  {"name":"paused","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"paused","expect_silenced":false},
+  {"name":"limit_warning","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"limit_warning","expect_silenced":false},
+  {"name":"test","enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Shanghai","now_utc":"2026-01-15T15:00:00Z","category":"test","expect_silenced":false},
+  {"name":"day","enabled":true,"start":"10:00","end":"11:00","timezone":"America/New_York","now_utc":"2026-01-15T15:00:00Z","category":"ready_for_final_gate","expect_silenced":true},
+  {"name":"day_end","enabled":true,"start":"10:00","end":"11:00","timezone":"America/New_York","now_utc":"2026-01-15T16:00:00Z","category":"long_cooldown","expect_silenced":false}
+]

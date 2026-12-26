@@ -1,16 +1,14 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES } from '../../policy/approvalPolicy';
-import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
+import { mount, unmountAll, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
 import type { BudgetProfile, RoleConfig } from '../../types/graph';
-import type { ProjectDefaultsProps } from '../settings/ProjectDefaults';
+import { ProjectDefaults, type ProjectDefaultsProps } from '../settings/ProjectDefaults';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
-import { ProjectDefaultsModal } from './ProjectDefaultsModal';
 
 const workspace = { path: '/repo', generation: 7 };
 
@@ -45,30 +43,18 @@ function enclosingGroup<T extends { tagName?: string; attributes: Record<string,
 }
 
 describe('ProjectDefaultsModal', () => {
-  let root: Root | undefined;
   let container: TestElement;
 
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
   async function mountModal({
-    open = true,
     locale = 'en' as Locale,
     config = buildRolesConfig(),
     getModelCatalog,
-  }: { open?: boolean; locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
-    const document = new TestDocument();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', {
-      document,
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      localStorage: { getItem: () => locale },
-    });
-
+  }: { locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
     const getRolesConfig = vi.fn(async () => structuredClone(config));
     const setBudgetProfile = vi.fn(async (profile: BudgetProfile) => ({
       budget_profile: profile,
@@ -92,28 +78,21 @@ describe('ProjectDefaultsModal', () => {
       getModelCatalog,
     } satisfies ProjectDefaultsProps['client'];
 
-    const onClose = vi.fn();
     const onSaved = vi.fn();
     const onToast = vi.fn();
 
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-
-    await act(async () => {
-      root!.render(
-        createElement(I18nProvider, {
-          children: createElement(ProjectDefaultsModal, {
-            open,
-            onClose,
-            client,
-            onSaved,
-            onToast,
-          }),
+    ({ container } = await mount(
+      createElement(I18nProvider, {
+        children: createElement(ProjectDefaults, {
+          client,
+          onSaved,
+          onToast,
         }),
-      );
-    });
+      }),
+      { locale },
+    ));
 
-    return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onClose, onSaved, onToast };
+    return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onSaved, onToast };
   }
 
   test('loads roles config on open and renders budget choices and role rows', async () => {
@@ -168,7 +147,52 @@ describe('ProjectDefaultsModal', () => {
     expect(status.textContent).toContain(copy.presets.custom);
   });
 
-  test('keeps a custom approval policy draft on save failure and reports a successful retry', async () => {
+  test('the project approval picker links its one-line purpose to the radio group', async () => {
+    await mountModal();
+    const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
+    assert(approval, 'Expected the default approval policy section');
+    const group = collectElements(approval, (el) => el.attributes.role === 'radiogroup')[0];
+    assert(group, 'Expected the preset radio group');
+    const description = collectElements(approval, (el) => el.attributes.id === group.attributes['aria-describedby'])[0];
+    expect(description?.textContent).toBe(MESSAGES.en.projectDefaults.policyHelp);
+  });
+
+  test('roles fold to a summary that matches the fields and open only when the user clicks', async () => {
+    const { updateRole } = await mountModal();
+    const toggles = collectElements(container, (el) => el.tagName === 'BUTTON' && el.attributes.class === 'settings-role__toggle');
+    expect(toggles).toHaveLength(2);
+    const [planner] = toggles;
+    const fields = () => collectElements(container, (el) => el.attributes.id === planner.attributes['aria-controls'])[0];
+    expect(planner.attributes['aria-expanded']).toBe('false');
+    expect('hidden' in fields()!.attributes).toBe(true);
+    const summary = collectElements(planner, (el) => el.attributes['data-role-summary'] === 'tactical_planner')[0];
+    expect(summary?.textContent).toBe(['Claude Code', 'sonnet', MESSAGES.en.settings.effortNames.high].join(' · '));
+
+    const clickToggle = () => act(async () => (propsOf(planner).onClick as () => void)());
+    await clickToggle();
+    expect(planner.attributes['aria-expanded']).toBe('true');
+    expect('hidden' in fields()!.attributes).toBe(false);
+
+    // An edit keeps the save button in the header, and folding is still the user's choice.
+    const effort = collectElements(fields()!, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort')[0];
+    assert(effort, 'Expected the effort select');
+    await act(async () => (propsOf(effort).onChange as (event: unknown) => void)({ currentTarget: { value: 'medium' } }));
+    expect(summary?.textContent).toContain(MESSAGES.en.settings.effortNames.medium);
+    await clickToggle();
+    expect(planner.attributes['aria-expanded']).toBe('false');
+    const save = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.projectDefaults.save)[0];
+    assert(save, 'Expected the role save button while folded');
+    await clickToggle();
+    await act(async () => {
+      const form = collectElements(container, (el) => el.tagName === 'FORM' && collectElements(el, (child) => child === planner).length > 0)[0];
+      (propsOf(form!).onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    });
+    expect(updateRole).toHaveBeenCalledWith('tactical_planner',
+      { expected: { provider: 'claude_sub', model: 'sonnet@high' }, model: 'sonnet@medium' }, workspace);
+    expect(planner.attributes['aria-expanded']).toBe('true');
+  });
+
+  test('goes back to the saved approval policy when a save fails and reports a successful retry', async () => {
     const { updateRolesConfig, onSaved, onToast } = await mountModal();
     updateRolesConfig.mockRejectedValueOnce(new Error('Policy save failed'));
     const copy = MESSAGES.en.approvalPolicy;
@@ -177,20 +201,17 @@ describe('ProjectDefaultsModal', () => {
     const gates = collectElements(approval, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox');
     const signOff = gates.find((el) => propsOf(el).value === 'milestone_signoff');
     assert(signOff, 'Expected the milestone sign-off gate');
-    await act(async () => {
+    const choose = () => act(async () => {
       (propsOf(signOff).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
     });
-
-    const save = collectElements(approval, (el) => el.tagName === 'BUTTON' && el.textContent === copy.save)[0];
-    assert(save, 'Expected the approval policy save button');
-    const clickSave = () => act(async () => (propsOf(save).onClick as () => void)());
-    await clickSave();
-    expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err');
+    await choose();
+    expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err', expect.objectContaining({ action: expect.anything() }));
     expect(onSaved).not.toHaveBeenCalled();
+    expect(propsOf(signOff).checked).toBe(false);
+
+    await choose();
     const status = collectElements(approval, (el) => el.attributes.role === 'status')[0];
     expect(status?.textContent).toContain(copy.presets.custom);
-
-    await clickSave();
     expect(updateRolesConfig).toHaveBeenLastCalledWith({
       policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] },
     }, workspace);
@@ -212,10 +233,11 @@ describe('ProjectDefaultsModal', () => {
 
   test.each(['en', 'zh'] as const)('labels every budget, limit and role control with projectDefaults.scope in %s', async (locale) => {
     await mountModal({ locale });
-    const model = collectElements(container, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
-    assert(model, 'Expected a model selector');
-    await changeControl(model, '__custom__');
     const scope = MESSAGES[locale].projectDefaults.scope;
+    const picker = collectElements(container, (el) =>
+      el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+    assert(picker, 'Expected a model picker');
+    expect(picker.getAttribute('aria-label')).toContain(scope);
     const controls = collectElements(
       container,
       (el) => (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')
@@ -235,6 +257,25 @@ describe('ProjectDefaultsModal', () => {
   const changeControl = (control: TestElement, value: string) => act(async () => {
     (propsOf(control).onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
   });
+  const pickerIn = (scope: TestElement) => collectElements(scope, (el) =>
+    el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+  const openPickerRows = async (scope: TestElement) => {
+    const picker = pickerIn(scope);
+    assert(picker, 'Expected a model picker');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const rows = collectElements(container.ownerDocument.body, (el) => el.hasAttribute('data-model-picker-option'));
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    return rows;
+  };
+  const chooseModel = async (scope: TestElement, modelId: string) => {
+    const picker = pickerIn(scope);
+    assert(picker, 'Expected a model picker');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const row = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-option') === modelId)[0];
+    assert(row, `Missing model option ${modelId}`);
+    await act(async () => { (propsOf(row).onClick as () => void)(); });
+  };
 
   test('switches the ranked model choices and keeps the closest effort from each model', async () => {
     const config = buildRolesConfig();
@@ -258,21 +299,24 @@ describe('ProjectDefaultsModal', () => {
     const options = (name: string) => collectElements(select(name), (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
 
     expect(getModelCatalog).toHaveBeenCalledOnce();
-    expect(propsOf(select('model')).value).toBe('gpt-6.2-sol');
-    expect(options('model')).toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', '__custom__']);
+    expect(pickerIn(row).textContent).toContain('GPT-6.2 Sol');
+    expect((await openPickerRows(row)).map((el) => el.getAttribute('data-model-picker-option')))
+      .toEqual(['gpt-6.2-astra', 'gpt-6.2-sol']);
     expect(options('effort')).toEqual(['low', 'high', 'max']);
-    await changeControl(select('model'), 'gpt-6.2-astra');
+    await chooseModel(row, 'gpt-6.2-astra');
     expect(propsOf(select('effort')).value).toBe('high');
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnverified);
     await changeControl(select('effort'), 'low');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@low' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@max' }, model: 'gpt-6.2-astra@low' }, workspace);
     await changeControl(select('provider'), 'claude_sub');
-    expect(propsOf(select('model')).value).toBe('claude-fable-5-2');
+    expect(pickerIn(row).textContent).toContain('Claude Fable 5.2');
     expect(select('effort')).toBeUndefined();
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnsupported);
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-astra@low' }, provider: 'claude_sub', model: 'claude-fable-5-2' }, workspace);
   });
 
   test('shows the fast switch only for a model whose tool offers it, and keeps it across effort changes', async () => {
@@ -301,28 +345,43 @@ describe('ProjectDefaultsModal', () => {
     expect(propsOf(fastSwitch())['aria-checked']).toBe(true);
     await changeControl(select('effort'), 'high');
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-sol@high+fast' }, workspace);
-    await changeControl(select('model'), 'gpt-6.2-astra');
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@max' }, model: 'gpt-6.2-sol@high+fast' }, workspace);
+    await chooseModel(row(), 'gpt-6.2-astra');
     expect(fastSwitch()).toBeUndefined();
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@high' }, workspace);
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor',
+      { expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@high+fast' }, model: 'gpt-6.2-astra@high' }, workspace);
   });
 
   test('offers a bundled model catalog and preserves a typed custom spec and its custom effort', async () => {
     const { updateRole } = await mountModal();
     const row = collectElements(container, (el) => el.tagName === 'FORM')
       .find((form) => form.textContent.includes(translateRole('tactical_planner', 'en')))!;
-    const model = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
-    const options = collectElements(model, (el) => el.tagName === 'OPTION');
-    expect(options.some((option) => propsOf(option).value === 'claude-opus-5-5')).toBe(true);
-    expect(options.find((option) => propsOf(option).value === 'sonnet')?.textContent).toBe('sonnet (Custom)');
-    await changeControl(model, '__custom__');
-    const input = collectElements(row, (el) => el.tagName === 'INPUT' && propsOf(el).name === 'customModel')[0];
-    await changeControl(input, 'local/custom@provider-specific');
+    const picker = pickerIn(row);
+    expect(picker.textContent).toContain('sonnet (Custom)');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const rows = collectElements(container.ownerDocument.body, (el) => el.hasAttribute('data-model-picker-option'));
+    expect(rows.map((el) => el.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining('Claude Opus 5.5'),
+      expect.stringContaining('sonnet (Custom)'),
+    ]));
+    const search = collectElements(container.ownerDocument.body, (el) => el.getAttribute('role') === 'combobox')[0];
+    assert(search, 'Expected the model picker search field');
+    await act(async () => {
+      (propsOf(search).onChange as (event: { target: { value: string } }) => void)({
+        target: { value: 'local/custom@provider-specific' },
+      });
+    });
+    const custom = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-row') === 'custom')[0];
+    assert(custom, 'Expected a custom model row');
+    await act(async () => { (propsOf(custom).onClick as () => void)(); });
     const effort = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort')[0];
     expect(propsOf(effort).value).toBe('provider-specific');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('tactical_planner', {
+      expected: { provider: 'claude_sub', model: 'sonnet@high' },
       model: 'local/custom@provider-specific',
     }, workspace);
   });
@@ -378,6 +437,7 @@ describe('ProjectDefaultsModal', () => {
     await changeControl(effort, 'medium');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('critical_executor', {
+      expected: { provider: 'codex_sub', model: 'gpt-6.2-sol@high' },
       model: 'gpt-6.2-sol@medium',
     }, workspace);
     expect(onSaved).toHaveBeenCalled();

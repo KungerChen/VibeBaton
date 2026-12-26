@@ -13,6 +13,7 @@ import { CASE_OPTION_PREFIX, replayToggleLabel, switcherOptions } from './playba
 import type { PlaybackBarProps } from './types';
 import { Badge, type BadgeProps } from './ui/badge';
 import { Button } from './ui/button';
+import { MarkdownInline, stripInlineMarkdown } from './ui/MarkdownView';
 
 const BADGE_BY_OUTCOME: Record<string, BadgeProps['variant']> = {
   pass: 'secondary',
@@ -41,7 +42,6 @@ export function PlaybackBar({
   summaryPill,
   onSelectReplayCase,
   onImportCaseRequest,
-  onResetTutorialCase,
   playing,
   onPlayPause,
   onStepBack,
@@ -53,6 +53,7 @@ export function PlaybackBar({
   stepCount,
   currentEvent,
   disabled = false,
+  validationFailed = false,
 }: PlaybackBarProps) {
   const { locale, messages } = useI18n();
   const scenarioHintId = useId();
@@ -80,7 +81,9 @@ export function PlaybackBar({
       ]
         .filter((part): part is string => Boolean(part))
         .join(' · ')
-    : messages.playback.ready;
+    : validationFailed && !replayActive
+      ? messages.playback.waitValidation
+      : messages.playback.ready;
   const eventLabel = replayActive && currentEvent?.message ? currentEvent.message : defaultEventLabel;
 
   const handleReplayToggle = () => {
@@ -97,10 +100,8 @@ export function PlaybackBar({
     if (!option) return;
     if (option.kind === 'case') {
       onSelectReplayCase(option.caseId);
-    } else if (option.kind === 'import') {
-      onImportCaseRequest();
     } else {
-      onResetTutorialCase();
+      onImportCaseRequest();
     }
   };
 
@@ -269,7 +270,9 @@ export function PlaybackBar({
       </div>
 
       {showSummaryPill ? (
-        <span className="playback-bar__summary-pill" title={summaryPill ?? undefined}>{summaryPill}</span>
+        <span className="playback-bar__summary-pill" title={stripInlineMarkdown(summaryPill ?? '') || undefined}>
+          <MarkdownInline text={summaryPill ?? ''} locale={locale} disableLinks />
+        </span>
       ) : null}
 
       <Badge
@@ -278,9 +281,13 @@ export function PlaybackBar({
           'max-w-60 truncate py-1 px-2.5',
           replayActive && 'max-w-88',
         )}
-        title={eventLabel}
+        title={stripInlineMarkdown(eventLabel) || eventLabel}
       >
-        <span className="truncate">{eventLabel}</span>
+        <span className="truncate">
+          {replayActive && currentEvent?.message ? (
+            <MarkdownInline text={eventLabel} locale={locale} disableLinks />
+          ) : eventLabel}
+        </span>
       </Badge>
       {!replayActive && (
         <div id={scenarioHintId} className="playback-bar__scenario-hint" data-scenario-hint={scenario}>

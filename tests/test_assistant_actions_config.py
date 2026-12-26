@@ -352,7 +352,7 @@ class RoleModelActionTests(_ConfigActionTestCase):
         }, ctx)
         self.assertEqual(card.fingerprint, ("codex_sub", "gpt-6.2-sol@high"))
         self.assertEqual(card.rows, [
-            {"label": "提供方", "before": "codex_sub", "after": "host_native"},
+            {"label": "服务商", "before": "codex_sub", "after": "host_native"},
             {"label": "角色模型", "before": "gpt-6.2-sol@high", "after": "gpt-6.2-sol@high"},
         ])
         status, _ = self.confirm(card, ctx)
@@ -489,6 +489,11 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
         path.write_text("{not json", encoding="utf-8")
         self.assertIs(definition.fingerprint({"content": self.CONTENT}, ctx), False)
 
+        card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
+        status, _ = self.confirm(card, ctx)
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["content"] for entry in MemoryStore(self.repo_a).list_items()], [self.CONTENT])
+
     def test_full_store_rejects_the_save_without_writing(self) -> None:
         server = self.server(self.repo_a)
         ctx = self.context(server)
@@ -498,7 +503,7 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
 
         card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
         self.assertIs(card.fingerprint, True)
-        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id, local_desktop=True)
         self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
         self.assertIn("500-item store", body["reason"])
         stored = self.registry.get(card.card_id)
@@ -534,7 +539,7 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
         server = self.server(self.repo_a)
         ctx = self.context(server)
         card = self.proposal(MEMORY_ACTION, {"content": "Remember sk-fixture-only-123456789"}, ctx)
-        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id, local_desktop=True)
         self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
         self.assertIn("suspected secret", body["reason"])
         stored = self.registry.get(card.card_id)

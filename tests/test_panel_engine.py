@@ -16,8 +16,9 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from vibebaton import cli
+from tests import repair_fixtures as fx
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
+from vibebaton.config import FallbackTarget, HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import RunStatus
@@ -91,8 +92,13 @@ class PanelEngineTestCase(unittest.TestCase):
             return _ok(MASTER_SPEC)
         return _ok(f"# {role} report")
 
-    def _execute(self, mode: str) -> tuple[str, RunStatus]:
+    def _planned_run(self, mode: str) -> str:
+        # _resume stubs milestone execution, so this sample has no delivery evidence.
         run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode=mode)
+        return fx.legacy_sample(self.store, run_id)
+
+    def _execute(self, mode: str) -> tuple[str, RunStatus]:
+        run_id = self._planned_run(mode)
         return run_id, self._resume(run_id)
 
     def _resume(self, run_id: str) -> RunStatus:
@@ -138,7 +144,7 @@ class TestPanelEngine(PanelEngineTestCase):
         self.assertEqual(master_spec.read_text(encoding="utf-8"), MASTER_SPEC)
 
     def test_resume_with_existing_master_spec_skips_panel(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         panel_dir = self.repo / ".baton" / "runs" / run_id / "panel"
         panel_dir.mkdir(parents=True)
         (panel_dir / "master_spec.md").write_text("SAVED-SPEC from an earlier attempt", encoding="utf-8")
@@ -180,6 +186,55 @@ class TestPanelEngine(PanelEngineTestCase):
                 self.assertFalse((self.repo / ".baton" / "runs" / run_id / "panel").exists())
 
 
+class TestPanelReadOnlyLaunch(PanelEngineTestCase):
+    def _use_write_capable_commands(self) -> None:
+        cfg_path = self.repo / ".baton" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["providers"]["claude_sub"]["command"] = ["claude", "-p", "--dangerously-skip-permissions"]
+        cfg["providers"]["codex_sub"]["command"] = ["codex", "exec", "-s", "workspace-write"]
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.engine = OrchestrationEngine(repo_path=self.repo, config_loader=HotReloadConfig(cfg_path), store=self.store)
+
+    def test_specialists_and_synthesizer_run_read_only_without_cross_review(self) -> None:
+        self._use_write_capable_commands()
+        commands: dict[str, list[str]] = {}
+        inner = self._fake_invoke
+
+        async def recording(provider: Any, **kwargs: Any) -> CLIResult:
+            commands[kwargs["extra_env"]["VIBEBATON_ROLE"]] = list(provider.command)
+            return await inner(provider, **kwargs)
+
+        self._fake_invoke = recording  # type: ignore[method-assign]
+        _, status = self._execute("panel")
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
+        panel_roles = sorted(role for role in commands if role.startswith("panel_"))
+        self.assertEqual(panel_roles, ["panel_safety", "panel_synthesizer", "panel_ux", "panel_visual"])
+        for role in panel_roles:
+            command = commands[role]
+            self.assertNotIn("--dangerously-skip-permissions", command, role)
+            self.assertNotIn("workspace-write", command, role)
+            self.assertTrue("plan" in command or "read-only" in command, (role, command))
+
+    def test_fallback_targets_get_their_own_read_only_flags(self) -> None:
+        self._use_write_capable_commands()
+        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        primary = ["codex", "exec", "--sandbox", "read-only"]
+        backup = ["claude", "--permission-mode", "plan", "-p"]
+        limited = CLIResult("rate_limited", 1, "", "", 0, ["x"])
+        for first, commands in ((_ok("report"), [primary]), (limited, [primary, backup])):
+            with self.subTest(first=first.status), patch.object(
+                self.engine, "_dispatch_provider", side_effect=[first, _ok("report")],
+            ) as dispatch:
+                result = asyncio.run(self.engine._invoke_panel_provider(
+                    run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
+                    fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
+                    read_only_flags=["--sandbox", "read-only"],
+                ))
+                self.assertEqual(result.status, "ok")
+                self.assertEqual([list(call.args[3].command) for call in dispatch.await_args_list], commands)
+        self.assertEqual(self.store.get_provider_quota("codex_sub")["quota_kind"], "window_cooldown")
+
+
 class TestRecordedPanel(PanelEngineTestCase):
     PLAN = {
         "source": "auto", "ranking_as_of": "2026-11-23",
@@ -197,7 +252,7 @@ class TestRecordedPanel(PanelEngineTestCase):
                 if e["kind"] in ("panel_member_completed", "panel_synthesized")]
 
     def test_the_engine_runs_the_panel_the_launch_recorded(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": self.PLAN})
         self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
         events = self._panel_events(run_id)
@@ -207,7 +262,7 @@ class TestRecordedPanel(PanelEngineTestCase):
         self.assertEqual((synthesized["provider"], synthesized["model"]), ("codex_sub", "gpt-5.5-mini"))
 
     def test_a_malformed_record_falls_back_to_the_config(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": {"members": "nonsense"}})
         self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
         members = sorted(e["member_id"] for e in self._panel_events(run_id) if "member_id" in e)

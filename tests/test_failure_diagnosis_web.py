@@ -28,6 +28,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from tests.lineage_fixtures import LineageFixture
+from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from tests.test_failure_diagnosis import EngineCliFake, FailedRun, FakeDiagnostician, ready_probe
 from vibebaton import credentials, diagnosis, web_diagnosis
 from vibebaton.db import StateStore
@@ -68,7 +70,8 @@ model = "gemini-4-carbon@medium"
 provider = "codex_sub"
 model = "gpt-6.2-sol@max"
 """
-ROLES_KEYS = {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"}
+ROLES_KEYS = {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile", "model_catalog",
+              "limits", "policies", "workspace"}
 
 
 def agy_reply(text: str) -> str:
@@ -152,16 +155,26 @@ class DiagnosisApiTests(_RunServerCase):
         query = urlencode({"expected_workspace": json.dumps(source)})
         worker_ready, worker_release, worker_done = threading.Event(), threading.Event(), threading.Event()
         finish = web_diagnosis._finish_in_background
+        timing = Timeline()
+        worker = None
+        released = False
 
         def delayed_finish(*args: Any) -> None:
+            nonlocal worker, released
+            worker = threading.current_thread()
+            timing.mark("diagnosis ready")
             worker_ready.set()
             try:
-                if worker_release.wait(10):
+                released = worker_release.wait(10)
+                if released:
+                    timing.mark("diagnosis writing source")
                     finish(*args)
             finally:
+                timing.mark("diagnosis leaving")
                 worker_done.set()
 
-        with patch.object(web_diagnosis, "_finish_in_background", side_effect=delayed_finish):
+        with (timing.diagnose(self.run.store, run_id),
+              patch.object(web_diagnosis, "_finish_in_background", side_effect=delayed_finish)):
             try:
                 status, started = self.request("POST", f"{self.path}?{query}", {"locale": "en"})
                 self.assertEqual(status, 202, started)
@@ -169,8 +182,13 @@ class DiagnosisApiTests(_RunServerCase):
                 status, switched = self.request("POST", "/api/workspace/select", {"path": str(target)})
                 self.assertEqual(status, 200, switched)
             finally:
+                timing.mark("release after workspace request")
                 worker_release.set()
-            self.assertTrue(worker_done.wait(5), "Diagnosis worker did not finish")
+                if worker is not None:
+                    worker.join(5)
+            self.assertTrue(worker_done.is_set(), "Diagnosis worker did not finish")
+            self.assertFalse(worker.is_alive(), "Diagnosis thread did not exit")
+            self.assertTrue(released, "Diagnosis release exceeded 10s")
 
         source_diagnoses = diagnosis.list_diagnoses(self.run.store, run_id)
         self.assertEqual([(item["diagnosis_id"], item["status"]) for item in source_diagnoses],
@@ -234,7 +252,8 @@ class DiagnosisApiTests(_RunServerCase):
         self.assertEqual(set(task["gate_receipts"][0]), {"event_id", "command", "exit_code", "duration_sec",
                                                          "output_tail", "created_at"})
         self.assertEqual(set(body["signals"]), {"timed_out", "timed_out_targets", "exec_error", "out_of_scope_tests",
-                                                "repeated_gate_failure"})
+                                                "repeated_gate_failure", "milestone_review_rejected",
+                                                "remediation_stalled"})
 
     def test_rediagnosis_with_another_model(self) -> None:
         self.diagnose()
@@ -287,6 +306,32 @@ class DiagnosisApiTests(_RunServerCase):
         self.assertIsNone(entry["recommended_action"])
         self.assertIsNone(body["report_markdown"])
         self.assertFalse((self.run.run_dir / "out" / "diagnosis_1.json").exists())
+
+    def test_archive_preserves_inflight_diagnosis_and_chat_but_refuses_new_calls(self) -> None:
+        store, rid = self.run.store, self.run.run_id
+        other = self.run.fixture.open_db()
+        self.fake.write = lambda _: other.archive_run(rid)
+        report = self.diagnose()
+        self.assertEqual(report["diagnoses"][0]["status"], "completed")
+        self.assertTrue(report["report_markdown"])
+        events = store.get_events(rid, limit=-1)
+        self.assertEqual([e["kind"] for e in events[-3:]], ["run_archived", "role_completed", diagnosis.COMPLETED])
+        self.assertEqual(json.loads(events[-2]["payload_json"])["cost_usd"], 0.02)
+        chat = {"diagnosis_id": "diagnosis_1", "message": "Why?", "locale": "en"}
+        self.fake.reply = agy_reply("Pinned test")
+        for route, payload in (("/chat", chat), ("", {"locale": "en"})):
+            status, body = self.request("POST", self.path + route, payload)
+            self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+        self.assertEqual(store.get_events(rid, limit=-1), events)
+        self.assertFalse((self.run.run_dir / "prompts" / "diagnosis_1_chat_1.md").exists())
+        self.assertEqual(len(self.fake.calls), 1)
+
+        other.unarchive_run(rid)
+        self.assertEqual(self.request("POST", self.path + "/chat", chat)[0], 200)
+        self.assertIsNotNone(store.get_run(rid)["archived_at"])
+        self.assertEqual(self.request("GET", self.path)[1]["chat"][-1]["content"], "Pinned test")
+        self.assertEqual([e["kind"] for e in store.get_events(rid, limit=-1)[-3:]],
+                         ["run_archived", "role_completed", diagnosis.CHAT_TURN])
 
     def test_chat_turns_and_staleness(self) -> None:
         self.diagnose()
@@ -360,32 +405,89 @@ class DiagnosisConfigApiTests(_ServerCase):
     def test_defaults_then_write_and_reload(self) -> None:
         status, body = self.request("GET", "/api/config/diagnosis")
         self.assertEqual(status, 200)
-        self.assertEqual({k: body[k] for k in ("auto_on_failure", "auto_apply")},
-                         {"auto_on_failure": True, "auto_apply": False})
+        self.assertEqual({k: body[k] for k in ("auto_on_failure", "auto_apply", "model")},
+                         {"auto_on_failure": True, "auto_apply": False, "model": None})
+        self.assertIsInstance(body["available_models"], list)
+        self.assertTrue(all(entry["provider"] in ("codex_sub", "agy_sub") for entry in body["available_models"]))
+        self.assertIn("agy_sub:gemini-4-carbon@medium", [entry["spec"] for entry in body["available_models"]])
 
         status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": False, "auto_apply": True})
 
         self.assertEqual(status, 200, body)
-        self.assertEqual((body["auto_on_failure"], body["auto_apply"]), (False, True))
+        self.assertEqual((body["auto_on_failure"], body["auto_apply"], body["model"]), (False, True, None))
         text = self.config_path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Diagnosis API fixture\n"))
         self.assertEqual(tomllib.loads(text)["diagnosis"], {"auto_on_failure": False, "auto_apply": True})
         self.assertEqual(self.server.loader.current.diagnosis.auto_apply, True)
         _, body = self.request("GET", "/api/config/diagnosis")
-        self.assertEqual((body["auto_on_failure"], body["auto_apply"]), (False, True))
+        self.assertEqual((body["auto_on_failure"], body["auto_apply"], body["model"]), (False, True, None))
 
-        status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": True, "auto_apply": False})
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:gemini-4-carbon@medium"})
         self.assertEqual(status, 200, body)
+        self.assertEqual(body["model"], "agy_sub:gemini-4-carbon@medium")
+        self.assertEqual(self.server.loader.current.diagnosis.model, "agy_sub:gemini-4-carbon@medium")
+        self.assertEqual(tomllib.loads(self.config_path.read_text(encoding="utf-8"))["diagnosis"],
+                         {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:gemini-4-carbon@medium"})
+
+        # Omitting model preserves the already-configured diagnosis model.
+        status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": False, "auto_apply": False})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["model"], "agy_sub:gemini-4-carbon@medium")
+
+        # Sending model: null clears it back to automatic order and removes the TOML key.
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": None})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(body["model"])
+        self.assertIsNone(self.server.loader.current.diagnosis.model)
         self.assertEqual(tomllib.loads(self.config_path.read_text(encoding="utf-8"))["diagnosis"],
                          {"auto_on_failure": True, "auto_apply": False})
+
+    def test_put_refuses_a_workspace_switched_after_the_page_loaded(self) -> None:
+        status, body = self.request("GET", "/api/config/diagnosis")
+        self.assertEqual(status, 200)
+        stale = body["workspace"]
+        self.assertEqual(stale, {"path": str(self.repo), "generation": 1})
+        self.server.workspace_generation += 1  # another tab switched the workspace
+        before = self.config_path.read_bytes()
+
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": True, "expected_workspace": stale})
+
+        self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"), body)
+        self.assertEqual(self.config_path.read_bytes(), before)
+        current = self.request("GET", "/api/config/diagnosis")[1]["workspace"]
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": True, "expected_workspace": current})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.server.loader.current.diagnosis.auto_apply, True)
 
     def test_invalid_payloads_leave_the_file_alone(self) -> None:
         before = self.config_path.read_bytes()
         for body in ({}, {"auto_on_failure": True}, {"auto_on_failure": "true", "auto_apply": False},
                      {"auto_on_failure": True, "auto_apply": 0},
-                     {"auto_on_failure": True, "auto_apply": False, "auto_retry": True}):
+                     {"auto_on_failure": True, "auto_apply": False, "auto_retry": True},
+                     {"auto_on_failure": True, "auto_apply": False, "model": 123},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "no-colon"},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "unknown_provider:m"},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:"}):
             with self.subTest(body=body):
                 self.assertEqual(self.request("PUT", "/api/config/diagnosis", body)[0], 400)
+        self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_non_read_only_model_is_rejected_and_not_listed(self) -> None:
+        with self.config_path.open("a", encoding="utf-8") as fh:
+            fh.write('\n[providers.worker]\ncommand = ["python", "agent.py"]\n')
+        self.server.loader.reload(force=True)
+        status, body = self.request("GET", "/api/config/diagnosis")
+        self.assertEqual(status, 200)
+        self.assertFalse(any(entry["provider"] == "worker" for entry in body["available_models"]))
+
+        before = self.config_path.read_bytes()
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": "worker:m"})
+        self.assertEqual(status, 400)
         self.assertEqual(self.config_path.read_bytes(), before)
 
     def test_roles_payload_keeps_its_keys(self) -> None:
@@ -403,6 +505,9 @@ class WebStartAutoDiagnosisTests(_ServerCase):
     def test_web_start_diagnoses_its_failure_once(self) -> None:
         from vibebaton import cli
 
+        self.enterContext(all_ready_host())
+        # 启动缓存键也会逐个查找二进制文件，与模拟扫描使用同一套路径。
+        self.enterContext(patch("vibebaton.cli_registry.resolve_cli_binary", side_effect=lambda name: f"/fake/bin/{name}"))
         fixture = self.enterContext(LineageFixture())
         fixture.add_commit(".gitignore", ".baton/\n", "Ignore runtime files")
         repo = fixture.repo.resolve()

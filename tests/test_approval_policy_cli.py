@@ -39,8 +39,10 @@ class ApprovalPolicyCliTests(unittest.TestCase):
         self.db_path = self.repo / ".baton" / "state.sqlite"
 
         async def execute(run_id: str) -> RunStatus:
-            (event,) = events_of_kind(self.store, run_id, _UPDATE_EVENT)
+            store = self.store
+            (event,) = events_of_kind(store, run_id, _UPDATE_EVENT)
             self.assertEqual(event["payload"]["version"], 1)
+            store.update_run_status(run_id, RunStatus.COMPLETED)
             return RunStatus.COMPLETED
 
         self.execute = self.enterContext(

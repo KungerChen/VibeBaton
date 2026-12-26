@@ -2,31 +2,36 @@
 
 from __future__ import annotations
 
-import hashlib
+import inspect
 import json
-import os
 from _thread import LockType
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
 from itertools import chain
 from pathlib import Path
+from sqlite3 import Error as SqliteError
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, TypedDict, cast
 from uuid import uuid4
 
-from . import assistant_probe, assistant_tools_actions, case_export, credentials, model_catalog
+from . import assistant_probe, assistant_questions, assistant_suggestions, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
 from . import assistant_tools_repo as _assistant_tools_repo  # Registers the repository tools.
-from .assistant_action_fence import FenceStripper, light_notice
+from .assistant_action_fence import FenceStripper, light_notice, unavailable_notice
 from .assistant_actions import ACTIONS, ActionContext, card_log_entry
 from .assistant_cli import _read_only_provider
 from .assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, _non_secret_url
 from .assistant_memory import LogEntry, MemoryStore, append_log_entries, render_memory_section, select_for_injection
 from .assistant_probe import DefaultChoice, TierDecision
 from .assistant_profile import AssistantProfile, render_persona_section
-from .assistant_tools import REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, call_tool, reject
+from .assistant_telemetry import (
+    USAGE_ROTATE_BYTES, CostSource, CostTotal, TurnTelemetry, UsageLedger, _usage_lock, estimate_context,
+)
+from .assistant_tools import (
+    REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, _has_gate_output, call_tool, reject,
+)
 from .assistant_tools_run import _RunEvidenceStore, build_studio_directory
 from .assistant_transport import (
     CancelToken, ChatMessage, ContextTooLongError, TokenUsage, ToolCall, ToolSpec,
@@ -41,9 +46,10 @@ if TYPE_CHECKING:
     from .db import StateStore
 
 
-TurnEventName = Literal["card", "boundary", "navigate"]
+TurnEventName = Literal["card", "boundary", "navigate", "question"]
 TurnEvent = tuple[TurnEventName, dict[str, object]]
 SessionMode = Literal["project", "temporary"]
+_ToolValue = TypeVar("_ToolValue")
 
 
 @dataclass
@@ -54,12 +60,14 @@ class TurnState:
     workspace_generation: int
     action_context: ActionContext | None = None
     card_count: int = 0
+    asked: bool = False
+    unavailable: bool = False
     after_repo_read: bool = False
     events: deque[TurnEvent] = field(default_factory=deque)
     emitted_events: list[TurnEvent] = field(default_factory=list)
 
-    def emit_events(self, emit: Callable[[str, dict[str, object]], None]) -> None:
-        while self.events:
+    def emit_events(self, emit: Callable[[str, dict[str, object]], None], *, hold_navigation: bool = False) -> None:
+        while self.events and not (hold_navigation and self.events[0][0] == "navigate" and "navigate_now" in self.events[0][1]):
             item = self.events.popleft()
             self.emitted_events.append(item)
             event, data = item
@@ -85,8 +93,15 @@ class AssistantSession:
     active: bool = False
     mode: SessionMode = "project"
     _clock: Callable[[], float] = field(default=monotonic, kw_only=True, repr=False, compare=False)
-    _prompt_scope: tuple[Path, int, str | None, str | None, bool] | None = field(default=None, init=False, repr=False)
+    _prompt_scope: tuple[Path, int, str | None] | None = field(default=None, init=False, repr=False)
     _prompt_history: list[ChatMessage] = field(default_factory=list, init=False, repr=False)
+    _workspace: tuple[Path, int] | None = field(default=None, init=False, repr=False)
+    _telemetry: dict[str, object] | None = field(default=None, init=False, repr=False)
+    _turn_telemetry: list[dict[str, object]] = field(default_factory=list, init=False, repr=False)
+    _compactions: list[dict[str, object]] = field(default_factory=list, init=False, repr=False)
+    _compacted_at: int | None = field(default=None, init=False, repr=False)
+    _suggestions: list[str] = field(default_factory=list, init=False, repr=False)
+    _cost: CostTotal = field(default_factory=CostTotal, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.last_active = self.created
@@ -94,6 +109,8 @@ class AssistantSession:
 
 # A chat answer on a read-only CLI may take at most this long (seconds); see the call below.
 ASSISTANT_CLI_TIMEOUT_SEC = 600
+# Reasoning models may send nothing for minutes, so API reads get the same cap instead of the transport's 60 s.
+ASSISTANT_API_TIMEOUT_SEC = ASSISTANT_CLI_TIMEOUT_SEC
 
 
 class SessionRegistry:
@@ -184,21 +201,35 @@ def estimate_tokens(text: str) -> int:
     return (len(text) + 1) // 2
 
 
-def build_system_prompt(locale: str = "en", *, action_fences: bool = False) -> str:
+def build_system_prompt(
+    locale: str = "en",
+    *,
+    action_fences: bool = False,
+    show_thinking: bool = False,
+) -> str:
     """Build trusted instructions using the validated UI language."""
     if locale == "zh":
         language, records, inference = "Simplified Chinese", "记录显示", "推测"
     else:
         language, records, inference = "English", "Records show", "Inference"
-    if action_fences:
-        facts = "Use prefetched records for project facts."
-        actions = assistant_tools_actions.fence_instructions()
+    if show_thinking:
+        thinking_instruction = (
+            "Also write your thinking process (internal reasoning) in Simplified Chinese. "
+            "请务必全程使用简体中文进行思考（思考过程）和回答。\n"
+            if locale == "zh"
+            else "Also write your thinking process (internal reasoning) in English.\n"
+        )
     else:
-        facts = "Use approved read-only tools to inspect project facts."
-        actions = f"Proposable actions are {', '.join(sorted(ACTIONS))}."
+        thinking_instruction = ""
+    facts = ("Use prefetched records for project facts." if action_fences
+             else "Use approved read-only tools to inspect project facts.")
+    actions = (assistant_tools_actions.fence_instructions() if action_fences
+               else f"Proposable actions are {', '.join(sorted(ACTIONS))}.")
+    actions += "\n" + assistant_questions.question_instructions(action_fences)
     return (
         "You are the VibeBaton Studio assistant. Answer project questions and general questions.\n"
         f"Answer in {language}, the Studio UI language.\n"
+        f"{thinking_instruction}"
         f"{facts} You cannot change anything directly. "
         "You can only propose whitelisted actions. The user decides on a confirmation card.\n"
         f"{actions}\n"
@@ -214,70 +245,12 @@ def build_system_prompt(locale: str = "en", *, action_fences: bool = False) -> s
     )
 
 
-USAGE_ROTATE_BYTES = 5 * 1024 * 1024
-_usage_lock = Lock()
-
-
-class UsageLedger:
-    """Append usage metadata to a caller-selected JSONL file.
-
-    Rotation retains one ``.1`` backup. Appends and rotation are serialized
-    across ledger instances in the current process.
-    """
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path).resolve()
-
-    def append(
-        self,
-        *,
-        channel: str,
-        provider: str,
-        model: str,
-        workspace_path: str | Path,
-        tokens: TokenUsage | None = None,
-        reported_cost_usd: float | None = None,
-        stopped: bool = False,
-    ) -> None:
-        """Record one model call using identifiers, counts and reported cost."""
-        workspace = os.path.normcase(str(Path(workspace_path).resolve()))
-        counts = None if tokens is None else {
-            "prompt_tokens": tokens["prompt_tokens"],
-            "completion_tokens": tokens["completion_tokens"],
-        }
-        row = {
-            "time": datetime.now(timezone.utc).isoformat(),
-            "channel": channel,
-            "provider": provider,
-            "model": model,
-            "tokens": counts,
-            "reported_cost_usd": reported_cost_usd,
-            "stopped": stopped,
-            "workspace_hash": hashlib.sha256(os.fsencode(workspace)).hexdigest(),
-        }
-        line = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-        if len(line) > USAGE_ROTATE_BYTES:
-            raise ValueError("Usage row exceeds the ledger rotation size.")
-
-        with _usage_lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                size = self.path.stat().st_size
-            except FileNotFoundError:
-                size = 0
-            if size + len(line) > USAGE_ROTATE_BYTES:
-                self.path.replace(self.path.with_name(self.path.name + ".1"))
-            with self.path.open("ab") as ledger:
-                ledger.write(line)
-
-
 CUSTOM_API_PROVIDER = ProviderConfig(name="custom", type="http", api_key_env="VIBEBATON_ASSISTANT_API_KEY")
 _TOOL_TIERS = (assistant_probe.QUERY_ON_DEMAND_STREAM, assistant_probe.QUERY_ON_DEMAND_TYPEWRITER)
 _STREAM_TIERS = (assistant_probe.QUERY_ON_DEMAND_STREAM, assistant_probe.PAGE_ONLY_STREAM)
 _FINISH_AT_CAP = (
     "The tool call limit for this answer has been reached. Finish with a summary of what you found "
-    "and what you could not verify. Point to Studio records when useful. Do not call any more tools "
-    "or ask the user to continue this answer."
+    "and what you could not verify. Point to Studio records when useful. Do not call any more tools or ask the user to continue this answer."
 )
 
 
@@ -303,6 +276,7 @@ class ChatTransport(Protocol):
         stream: bool,
         on_delta: Callable[[str], None] | None,
         cancel_token: CancelToken,
+        timeout_sec: float,
     ) -> TransportResult: ...
 
 
@@ -310,22 +284,180 @@ class ModelOption(TypedDict):
     id: str
     label: str
     efforts: list[str]
+    context_window: NotRequired[int]
+
+
+_HTTP_PROVIDER_CATALOG_FALLBACK: dict[str, tuple[str, ...]] = {
+    "anthropic_http": ("claude_sub",),
+    "deepseek_http": ("dsh_deepseek",),
+}
+
+
+def _builtin_http_providers() -> dict[str, ProviderConfig]:
+    """Return built-in HTTP providers corresponding to supported API key env vars."""
+    from .opencode_api import OPENCODE_HTTP_PROVIDER
+
+    return {
+        "openai_http": ProviderConfig(
+            name="openai_http",
+            type="http",
+            base_url="https://api.openai.com/v1",
+            api_key_env="OPENAI_API_KEY",
+        ),
+        "anthropic_http": ProviderConfig(
+            name="anthropic_http",
+            type="http",
+            base_url="https://api.anthropic.com/v1",
+            api_key_env="ANTHROPIC_API_KEY",
+        ),
+        "gemini_http": ProviderConfig(
+            name="gemini_http",
+            type="http",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key_env="GEMINI_API_KEY",
+        ),
+        "deepseek_http": ProviderConfig(
+            name="deepseek_http",
+            type="http",
+            base_url="https://api.deepseek.com",
+            api_key_env="DEEPSEEK_API_KEY",
+        ),
+        "opencode_http": OPENCODE_HTTP_PROVIDER,
+    }
+
+
+def effective_http_providers(
+    project: BatonConfig,
+    credentials_path: Path | None = None,
+    *,
+    include_sources: Collection[str] = (),
+) -> dict[str, ProviderConfig]:
+    """Combine workspace HTTP providers with auto-discovered built-in providers whose keys are configured."""
+    providers: dict[str, ProviderConfig] = {
+        name: provider for name, provider in project.providers.items() if provider.type == "http"
+    }
+    for name, default_provider in _builtin_http_providers().items():
+        if name in providers:
+            continue
+        if name in include_sources or resolve_http_api_key(default_provider, credentials_path):
+            providers[name] = default_provider
+    return providers
+
+
+def _builtin_cli_providers() -> dict[str, ProviderConfig]:
+    """Return built-in CLI providers from the CLI registry that support read-only rounds."""
+    registry = cli_registry.load_cli_registry()
+    providers: dict[str, ProviderConfig] = {}
+    for driver in registry["drivers"]:
+        for provider_id in driver.get("provider_ids", ()):
+            if provider_id.endswith("_http") or provider_id in providers:
+                continue
+            candidate = ProviderConfig(
+                name=provider_id,
+                type="cli",
+                command=list(driver["command_template"]),
+                prompt_via="stdin",
+            )
+            try:
+                _read_only_provider(candidate)
+            except ValueError:
+                continue
+            providers[provider_id] = candidate
+    return providers
+
+
+def effective_cli_providers(project: BatonConfig) -> dict[str, ProviderConfig]:
+    """Combine workspace CLI providers with built-in registry CLI providers."""
+    providers: dict[str, ProviderConfig] = {
+        name: provider for name, provider in project.providers.items() if provider.type == "cli"
+    }
+    for name, default_provider in _builtin_cli_providers().items():
+        if name not in providers:
+            providers[name] = default_provider
+    return providers
+
+
+def _entry_window(entry: model_catalog.ModelCatalogEntry, provider: str) -> int | None:
+    window = entry.get("provider_context_windows", {}).get(provider)
+    if type(window) is not int or window <= 0:
+        window = entry.get("context_window")
+    return window if type(window) is int and window > 0 else None
+
+
+def assistant_model_window(
+    model: str, project: BatonConfig, *, provider: str = "", credentials_path: Path | None = None,
+    base_url: str = "",
+) -> int | None:
+    """Resolve a selected model's documented window from the local catalog."""
+    from . import opencode_api, studio_settings
+
+    if provider == opencode_api.OPENCODE_PROVIDER_ID or opencode_api.is_opencode_url(base_url):
+        use_go = opencode_api.is_opencode_go_url(base_url) or studio_settings.load_opencode_use_go(credentials_path)
+        rows = opencode_api.load_cached_models(use_go=use_go, credentials_path=credentials_path)
+        for entry in rows:
+            if model in (entry.id, entry.canonical_id) and entry.context_window and entry.context_window > 0:
+                return entry.context_window
+
+    cache = credentials.default_credentials_path(credentials_path).with_name("model_catalog_cache.json")
+    models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+    raw_model = model
+    channel, model, _ = model_catalog.split_spec(model, default_provider=provider)
+    provider = provider or channel
+    candidates = {raw_model, model, pricing.normalize_model_name(model)}
+    if not provider and len(project.providers) == 1:
+        provider = next(iter(project.providers))
+    aliases = _HTTP_PROVIDER_CATALOG_FALLBACK.get(provider, ())
+    windows: dict[int, set[str]] = {}
+    for entry in models:
+        window = _entry_window(entry, provider)
+        if entry["id"] in candidates and window is not None:
+            windows.setdefault(window, set()).update(entry["providers"])
+    for target in (provider, *aliases):
+        matching = [window for window, providers in windows.items() if target in providers]
+        if len(matching) == 1:
+            return matching[0]
+    return next(iter(windows)) if len(windows) == 1 else None
+
+
+def _model_option_from_entry(
+    entry: model_catalog.ModelCatalogEntry, provider: str, effort_provider: str = "",
+) -> ModelOption:
+    option: ModelOption = {
+        "id": entry["id"],
+        "label": entry["label"],
+        "efforts": model_catalog.allowed_efforts(entry, effort_provider or provider),
+    }
+    cw = _entry_window(entry, provider)
+    if cw is not None:
+        option["context_window"] = cw
+    return option
 
 
 def http_model_options(
-    config: BatonConfig, catalog: Sequence[model_catalog.ModelCatalogEntry],
+    config: BatonConfig,
+    catalog: Sequence[model_catalog.ModelCatalogEntry],
+    *,
+    providers: Mapping[str, ProviderConfig] | None = None,
 ) -> dict[str, list[ModelOption]]:
     """Keep the default channel's candidates in the model picker's order."""
+    source_providers = providers if providers is not None else config.providers
     by_provider: dict[str, dict[str, ModelOption]] = {
-        name: {} for name, provider in config.providers.items() if provider.type == "http"
+        name: {} for name, provider in source_providers.items() if provider.type == "http"
     }
     for entry in catalog:
-        for name in entry["providers"]:
+        entry_providers = entry["providers"]
+        for name in entry_providers:
             if name in by_provider:
-                by_provider[name][entry["id"]] = {
-                    "id": entry["id"], "label": entry["label"],
-                    "efforts": model_catalog.allowed_efforts(entry, name),
-                }
+                by_provider[name][entry["id"]] = _model_option_from_entry(entry, name)
+        for name, aliases in _HTTP_PROVIDER_CATALOG_FALLBACK.items():
+            if name not in by_provider or name in entry_providers:
+                continue
+            for alias in aliases:
+                if alias in entry_providers:
+                    by_provider[name].setdefault(entry["id"], _model_option_from_entry(
+                        entry, name, alias,
+                    ))
+                    break
     for entry in build_model_catalog(config):
         if entry.provider in by_provider:
             model_id = entry.model.partition("@")[0]
@@ -335,15 +467,19 @@ def http_model_options(
 
 
 def cli_model_options(
-    config: BatonConfig, catalog: Sequence[model_catalog.ModelCatalogEntry],
+    config: BatonConfig,
+    catalog: Sequence[model_catalog.ModelCatalogEntry],
+    *,
+    providers: Mapping[str, ProviderConfig] | None = None,
 ) -> dict[str, list[ModelOption]]:
     """Configured CLI providers with a read-only launcher and the models they may run.
 
     The settings CLI picker shows only these providers, because a CLI without a
     read-only launcher cannot answer without opening a writing session.
     """
+    source_providers = providers if providers is not None else config.providers
     by_provider: dict[str, dict[str, ModelOption]] = {}
-    for name, provider in config.providers.items():
+    for name, provider in source_providers.items():
         if provider.type != "cli":
             continue
         try:
@@ -354,10 +490,7 @@ def cli_model_options(
     for entry in catalog:
         for name in entry["providers"]:
             if name in by_provider:
-                by_provider[name][entry["id"]] = {
-                    "id": entry["id"], "label": entry["label"],
-                    "efforts": model_catalog.allowed_efforts(entry, name),
-                }
+                by_provider[name][entry["id"]] = _model_option_from_entry(entry, name)
     for entry in build_model_catalog(config):
         if entry.provider in by_provider:
             model_id = entry.model.partition("@")[0]
@@ -373,6 +506,8 @@ def resolve_api_config(api: ApiConfig, project: BatonConfig) -> tuple[ApiConfig,
     if api.source == "custom":
         return api, CUSTOM_API_PROVIDER
     provider = project.providers.get(api.source)
+    if provider is None:
+        provider = _builtin_http_providers().get(api.source)
     if provider is None or provider.type != "http":
         return None
     return replace(api, base_url=_non_secret_url(provider.base_url), headers=provider.headers), provider
@@ -386,10 +521,16 @@ class _CliTarget:
 
 
 def _http_candidates(
-    config: AssistantConfig, project: BatonConfig, catalog: Sequence[model_catalog.ModelCatalogEntry],
+    config: AssistantConfig,
+    project: BatonConfig,
+    catalog: Sequence[model_catalog.ModelCatalogEntry],
+    *,
+    credentials_path: Path | None = None,
 ) -> list[ApiConfig]:
     candidates = [config.api] if config.api.source == "custom" else []
-    for source, options in http_model_options(project, catalog).items():
+    include_sources = (config.api.source,) if config.api.source != "custom" else ()
+    http_providers = effective_http_providers(project, credentials_path, include_sources=include_sources)
+    for source, options in http_model_options(project, catalog, providers=http_providers).items():
         selected = config.api if config.api.source == source else ApiConfig(source=source)
         resolved = resolve_api_config(selected, project)
         if resolved is None:
@@ -445,12 +586,13 @@ def _choose_channel(
     cache = credentials.default_credentials_path(credentials_path).with_name("model_catalog_cache.json")
     catalog = model_catalog.get_model_catalog(cache_path=cache)["models"]
     if config.mode == "default":
-        choice = assistant_probe.choose_default(config, _http_candidates(config, project, catalog), ())
+        candidates = _http_candidates(config, project, catalog, credentials_path=credentials_path)
+        choice = assistant_probe.choose_default(config, candidates, ())
         if choice.ready:
             return choice, None
 
     eligible: dict[str, ProviderConfig] = {}
-    for name, provider in project.providers.items():
+    for name, provider in effective_cli_providers(project).items():
         if provider.type != "cli" or (config.mode == "cli" and config.cli.provider != name):
             continue
         try:
@@ -463,7 +605,8 @@ def _choose_channel(
 
     from .studio_settings import cli_scan_max_age_sec
 
-    readiness = build_readiness_snapshot(repo_root, project, credentials_path, models=catalog,
+    readiness_project = replace(project, providers={**project.providers, **eligible})
+    readiness = build_readiness_snapshot(repo_root, readiness_project, credentials_path, models=catalog,
                                          scan_max_age_sec=cli_scan_max_age_sec(credentials_path))
     targets = _cli_targets(config, project, readiness, eligible)
     if config.mode == "default":
@@ -521,6 +664,20 @@ class _Stopped(Exception):
     """The active turn was cancelled."""
 
 
+def _accepts_kwarg(fn: object, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    param = params.get(name)
+    if param is not None and param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    ):
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 @dataclass
 class _ModelCalls:
     channel: DefaultChoice[_CliTarget]
@@ -532,9 +689,18 @@ class _ModelCalls:
     emit: Callable[[str, dict[str, object]], None]
     advanced: AdvancedConfig
     locale: str
+    telemetry: TurnTelemetry
+    project: BatonConfig
+    show_thinking: bool = False
+    memory_text: str = ""
+    compactions: list[dict[str, object]] = field(default_factory=list)
+    historical_users: set[int] = field(default_factory=set)
+    session_id: str | None = None
     parts: list[str] = field(default_factory=list)
+    thinking_parts: list[str] = field(default_factory=list)
     usage: TokenUsage | None = None
     reported_cost_usd: float | None = None
+    answer_started: float | None = None
 
     @property
     def provider(self) -> str:
@@ -548,6 +714,13 @@ class _ModelCalls:
             return self.channel.cli.model
         return self.channel.api.model if self.channel.api is not None else ""
 
+    def tool(self, run: Callable[[], _ToolValue]) -> _ToolValue:
+        started = monotonic()
+        try:
+            return run()
+        finally:
+            self.telemetry.tool_time = (self.telemetry.tool_time or 0.0) + (monotonic() - started)
+
     def check_stopped(self) -> None:
         if self.cancel.cancelled:
             raise _Stopped
@@ -557,6 +730,11 @@ class _ModelCalls:
             self.parts.append(text)
             self.emit("delta", {"text": text})
 
+    def _thinking_delta(self, text: str) -> None:
+        if self.show_thinking and text and not self.cancel.cancelled:
+            self.thinking_parts.append(text)
+            self.emit("thinking_delta", {"text": text})
+
     def _emit_fenced_proposals(self, fences: FenceStripper, context: ToolContext) -> None:
         turn = context.turn
         assert turn is not None
@@ -565,10 +743,13 @@ class _ModelCalls:
             self.check_stopped()
             if not assistant_tools_actions.dispatch_fenced_proposal(context, block):
                 malformed += 1
-            turn.emit_events(self.emit)
-        if malformed:
+        turn.emit_events(self.emit)
+        notices = [light_notice(self.locale)] if malformed else []
+        if turn.unavailable:
+            notices.append(unavailable_notice(self.locale))
+        if notices:
             separator = "\n" if self.parts and not self.parts[-1].endswith(("\n", "\r")) else ""
-            self._delta(separator + light_notice(self.locale))
+            self._delta(separator + "\n".join(notices))
 
     def _request(
         self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = (), *, show_text: bool = False,
@@ -577,25 +758,62 @@ class _ModelCalls:
         self.check_stopped()
         model = self.model
         result: TransportResult | None = None
-        cost: float | None = None
+        cli_context: int | None = None
         stream = show_text and self.channel.tier in _STREAM_TIERS
         first_delta = len(self.parts)
         fences = FenceStripper() if proposal_context is not None else None
         received_text = False
+        received_thinking = False
+        started = monotonic()
+        first_token: float | None = None
+        last_token: float | None = None
+        if show_text and self.answer_started is None:
+            self.answer_started = started
+        self.telemetry.steps += 1
+
+        def token_arrived() -> None:
+            nonlocal first_token, last_token
+            last_token = monotonic()
+            if first_token is None:
+                first_token = last_token
+                if self.telemetry.ttft is None:
+                    self.telemetry.ttft = first_token - (self.answer_started or started)
 
         def receive(text: str) -> None:
             nonlocal received_text
             if text:
+                token_arrived()
                 received_text = True
                 self._delta(fences.feed(text) if fences is not None else text)
 
+        def receive_thinking(text: str) -> None:
+            nonlocal received_thinking
+            if text:
+                token_arrived()
+                if self.show_thinking:
+                    received_thinking = True
+                    self._thinking_delta(text)
+
         try:
             if (api := self.channel.api) is not None:
-                result = self.transport(
-                    base_url=api.base_url, model=model, messages=messages, api_key=self.api_key,
-                    headers=api.headers, effort=api.effort, tools=tools, stream=stream,
-                    on_delta=receive if stream else None, cancel_token=self.cancel,
-                )
+                transport_kwargs: dict[str, object] = {
+                    "base_url": api.base_url,
+                    "model": model,
+                    "messages": messages,
+                    "api_key": self.api_key,
+                    "headers": api.headers,
+                    "effort": api.effort,
+                    "tools": tools,
+                    "stream": stream,
+                    "on_delta": receive if stream else None,
+                    "cancel_token": self.cancel,
+                    "timeout_sec": ASSISTANT_API_TIMEOUT_SEC,
+                }
+                if stream and _accepts_kwarg(self.transport, "on_thinking_delta"):
+                    transport_kwargs["on_thinking_delta"] = receive_thinking
+                if self.session_id and _accepts_kwarg(self.transport, "session_id"):
+                    transport_kwargs["session_id"] = self.session_id
+                result = self.transport(**transport_kwargs)  # type: ignore[arg-type]
             else:
                 target = self.channel.cli
                 assert target is not None
@@ -603,12 +821,17 @@ class _ModelCalls:
                 prompt = f"{messages[0].content}\n\nConversation data (JSON):\n" + json.dumps(
                     conversation, ensure_ascii=False,
                 )
+                cli_kwargs: dict[str, object] = {}
+                if show_text and _accepts_kwarg(run_read_only_cli, "on_delta"):
+                    cli_kwargs["on_delta"] = receive
+                if show_text and self.show_thinking and _accepts_kwarg(run_read_only_cli, "on_thinking_delta"):
+                    cli_kwargs["on_thinking_delta"] = receive_thinking
                 try:
                     # The assistant has its own cap instead of the build roles' long timeouts. A non-streaming CLI
                     # prints nothing while it thinks, so the no-output limit must equal the total limit.
                     provider = replace(target.provider, stall_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC,
                                        hard_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC)
-                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel)
+                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel, **cli_kwargs)
                 except ContextTooLongError:
                     raise
                 except (OSError, RuntimeError, ValueError):
@@ -618,30 +841,84 @@ class _ModelCalls:
                 if cli.usage is not None:
                     tokens = TokenUsage(prompt_tokens=cli.usage["prompt_tokens"],
                                         completion_tokens=cli.usage["completion_tokens"])
-                    cost = cli.usage["cost_usd"]
-                result = TransportResult(text=cli.text, usage=tokens, cancelled=cli.cancelled)
+                    if (cached := cli.usage.get("cached_tokens")) is not None:
+                        tokens["cached_tokens"] = cached
+                    if (created := cli.usage.get("cache_creation_tokens")) is not None:
+                        tokens["cache_creation_tokens"] = created
+                    if (long_lived := cli.usage.get("cache_creation_1h_tokens")) is not None:
+                        tokens["cache_creation_1h_tokens"] = long_lived
+                    cli_context = cli.usage.get("context_prompt_tokens")
+                result = TransportResult(
+                    text=cli.text,
+                    thinking=getattr(cli, "thinking", ""),
+                    usage=tokens,
+                    cancelled=cli.cancelled,
+                )
         finally:
+            ended = monotonic()
+            self.telemetry.model_time += ended - started
             usage = result.usage if result is not None else None
             stopped = self.cancel.cancelled or (result is not None and result.cancelled)
-            self.ledger.append(channel=self.channel.mode, provider=self.provider, model=model,
-                               workspace_path=self.repo_root, tokens=usage, reported_cost_usd=cost, stopped=stopped)
+            billed = result.billed_cost_usd if result is not None else None
+            estimate, saving = None, None
+            if usage is not None:
+                provider = self.project.providers.get(self.provider)
+                estimate, saving = pricing.estimate_assistant_cost(
+                    model, usage["prompt_tokens"], usage["completion_tokens"],
+                    cached_tokens=usage.get("cached_tokens"),
+                    cache_creation_tokens=usage.get("cache_creation_tokens"),
+                    cache_creation_1h_tokens=usage.get("cache_creation_1h_tokens"),
+                    pricing_table=provider.model_pricing if provider is not None else None,
+                    settings=self.project.pricing,
+                )
+            self.ledger.append(
+                channel=self.channel.mode, provider=self.provider, model=model, workspace_path=self.repo_root,
+                tokens=usage, reported_cost_usd=billed, api_estimated_cost_usd=estimate, stopped=stopped,
+            )
+            if result is not None:
+                self.telemetry.usage_records.append(usage)
+                self.telemetry.cache_savings.append(saving)
+                self.telemetry.cost.add(billed if billed is not None else estimate,
+                                        "billed" if billed is not None else "api_estimate")
+                if show_text and not stopped:
+                    parts = estimate_context(messages, tools, self.memory_text)
+                    provider_count = (
+                        usage["prompt_tokens"] if self.channel.api is not None and usage is not None else cli_context
+                    )
+                    self.telemetry.set_context(parts, provider_count)
+                if usage is not None and not stopped and first_token is not None and last_token is not None:
+                    if last_token > first_token:
+                        self.telemetry.timed_tokens += usage["completion_tokens"]
+                        self.telemetry.generation_time += last_token - first_token
             if usage is not None:
                 if self.usage is None:
                     self.usage = TokenUsage(prompt_tokens=0, completion_tokens=0)
                 self.usage["prompt_tokens"] += usage["prompt_tokens"]
                 self.usage["completion_tokens"] += usage["completion_tokens"]
-            if cost is not None:
-                self.reported_cost_usd = (self.reported_cost_usd or 0.0) + cost
+            if billed is not None:
+                self.reported_cost_usd = (self.reported_cost_usd or 0.0) + billed
 
         if result.cancelled:
             self.cancel.cancel()
         self.check_stopped()
+        if show_text and self.show_thinking and not received_thinking and getattr(result, "thinking", ""):
+            self._thinking_delta(result.thinking)
         if show_text and not received_text:
-            # Plain HTTP and the CLI return the completed text as one chunk.
-            receive(result.text)
+            # A buffered completion has no measured time to its first token.
+            self._delta(fences.feed(result.text) if fences is not None else result.text)
         if proposal_context is not None:
             assert fences is not None
-            self._delta(fences.flush())
+            if self.channel.cli is not None and received_text:
+                # CLI progress may omit or revise text. Only the completed reply may propose actions.
+                fences = FenceStripper()
+                answer = fences.feed(result.text) + fences.flush()
+                shown = "".join(self.parts[first_delta:])
+                if answer.startswith(shown):
+                    self._delta(answer[len(shown):])
+                else:
+                    self.parts[first_delta:] = [answer]  # The done event replaces the preview.
+            else:
+                self._delta(fences.flush())
             self._emit_fenced_proposals(fences, proposal_context)
             return replace(result, text="".join(self.parts[first_delta:]))
         return result
@@ -653,30 +930,59 @@ class _ModelCalls:
             ChatMessage(role="user", content=prompt),
         )).text
 
-    def _compact(self, messages: list[ChatMessage], budget: int) -> None:
-        # assistant_context imports estimate_tokens from this module.
-        from .assistant_context import compact_early_turns
+    def _compact(
+        self, messages: list[ChatMessage], budget: int, *, manual: bool = False,
+        envelope_tokens: int = 0,
+    ) -> dict[str, object]:
+        from .assistant_context import compact_early_turns, estimate_messages_tokens
 
-        plan = compact_early_turns(messages, budget, self._summarize, locale=self.locale)
+        before = estimate_messages_tokens(messages)
+        if not manual:
+            self.emit("status", {"phase": "compacting"})
+        plan = compact_early_turns(messages, budget, self._summarize, locale=self.locale, allow_fallback=not manual)
         self.check_stopped()
-        messages[:] = plan.messages_to_send
-        if plan.divider.archived_messages:
-            self.emit("status", {"phase": "context", "divider": asdict(plan.divider)})
+        after = estimate_messages_tokens(plan.messages_to_send)
+        released = before - after
+        divider = asdict(plan.divider) if released > 0 and plan.divider.archived_messages else None
+        if divider is not None:
+            messages[:] = plan.messages_to_send
+        else:
+            after = before
+            released = 0
+        status = {
+            "divider": divider,
+            "before_tokens": before + envelope_tokens,
+            "after_tokens": after + envelope_tokens,
+            "released_tokens": released,
+            "retained_turns": sum(id(message) in self.historical_users for message in messages),
+        }
+        if divider is not None:
+            self.compactions.append(status)
+        if not manual:
+            event = {"phase": "context", **status}
+            if divider is None:
+                del event["divider"]
+            self.emit("status", event)
+        return status
 
     def request(
         self, messages: list[ChatMessage], tools: Sequence[ToolSpec], *, proposal_context: ToolContext | None = None,
     ) -> TransportResult:
-        from .assistant_context import estimate_messages_tokens, should_compact
+        from .assistant_context import estimate_messages_tokens
 
-        window, ratio = self.advanced.context_window_tokens, self.advanced.compact_ratio
-        budget = max(1, int(window * ratio))
-        if should_compact(messages, window, ratio):
-            self._compact(messages, budget)
+        window = self.telemetry.window_tokens or self.advanced.context_window_tokens
+        overhead = estimate_context((), tools, "")["tools"] or 0
+        # The preexisting configured window is a message budget. A catalog window
+        # applies to the complete wire prompt, including tool schemas.
+        prompt_overhead = overhead if self.telemetry.window_source == "catalog" else 0
+        budget = max(1, int(window * self.advanced.compact_ratio) - prompt_overhead)
+        if estimate_messages_tokens(messages) >= budget:
+            self._compact(messages, budget, envelope_tokens=overhead)
         first_delta = len(self.parts)
         try:
             return self._request(messages, tools, show_text=True, proposal_context=proposal_context)
         except ContextTooLongError:
-            # A provider may have a smaller window than the configured estimate.
+            # A provider may have a smaller window than the local estimate.
             del self.parts[first_delta:]
             total = estimate_messages_tokens(messages)
             retained = 0
@@ -684,7 +990,7 @@ class _ModelCalls:
                 # The system message and current page data are required on the retry.
                 retained = estimate_messages_tokens((messages[0], messages[-1]))
             retry_budget = retained + (total - retained) // 2
-            self._compact(messages, min(budget, max(1, retry_budget)))
+            self._compact(messages, min(budget, max(1, retry_budget)), envelope_tokens=overhead)
             return self._request(messages, tools, show_text=True, proposal_context=proposal_context)
 
 
@@ -700,7 +1006,8 @@ def _add_reference(
         return
     run_id, task_id = arguments.get("run_id"), arguments.get("task_id")
     if isinstance(run_id, str):
-        ref = _Reference(run_id=run_id, task_id=task_id if name == "get_task_detail" else None)
+        task_ref = task_id if name in ("get_task_detail", "get_task_diff", "read_task_file") and isinstance(task_id, str) else None
+        ref = _Reference(run_id=run_id, task_id=task_ref)
         if ref not in references:
             references.append(ref)
 
@@ -728,19 +1035,11 @@ def _prefetch(
         calls.check_stopped()
         calls.emit("status", {"phase": "tool", "name": name})
         args = {"run_id": run_id, "task_id": task_id} if name == "get_task_detail" else {"run_id": run_id}
-        result = call_tool(name, context, args)
+        result = calls.tool(lambda: call_tool(name, context, args))
         calls.emit("tool", {"name": name, "ok": result.ok})
         facts[name] = _tool_payload(result)
         _add_reference(references, name, args, result)
     return facts
-
-
-def _has_gate_output(value: object) -> bool:
-    """Find the raw gate output tails in task details and failure diagnosis."""
-    if isinstance(value, dict):
-        tail = value.get("output_tail")
-        return (isinstance(tail, str) and bool(tail)) or any(_has_gate_output(item) for item in value.values())
-    return isinstance(value, list) and any(_has_gate_output(item) for item in value)
 
 
 def _tool_result(call: ToolCall, context: ToolContext) -> tuple[object, ToolResult]:
@@ -771,29 +1070,34 @@ def _tool_answer(
         for index, call in enumerate(result.tool_calls):
             calls.check_stopped()
             name = call.name if call.name in REGISTRY else case_export.redact_secrets(call.name, None)[0]
-            if index < executed:
+            if index < executed and not turn.asked:
                 calls.emit("status", {"phase": "tool", "name": name})
-                args, reply = _tool_result(call, context)
+                args, reply = calls.tool(lambda: _tool_result(call, context))
                 _add_reference(references, call.name, args, reply)
                 calls.emit("tool", {"name": name, "ok": reply.ok})
-                turn.emit_events(calls.emit)
             else:
-                reply = reject(name, "The tool call limit was reached before this call.")
+                reply = reject(name, "Skipped because the assistant asked the user a question." if turn.asked
+                               else "The tool call limit was reached before this call.")
             exchange.append(ChatMessage(
                 role="tool", tool_call_id=call.id, content=json.dumps(_tool_payload(reply), ensure_ascii=False),
             ))
         remaining -= executed
         prompt.extend(exchange)
         transcript.extend(exchange)
-
+        turn.emit_events(calls.emit, hold_navigation=True)
+        if turn.asked:
+            return result.text
     prompt[0] = ChatMessage(role="system", content=system_at_cap)
     return calls.request(prompt, ()).text
 
 
-def _turn_log_entries(turn: TurnState, message: str, text: str, *, interrupted: bool) -> list[LogEntry]:
-    entries = [LogEntry(role="user", text=message)]
+def _turn_log_entries(
+    turn: TurnState, message: str, text: str, *, interrupted: bool, run_id: str | None = None,
+) -> list[LogEntry]:
+    extra: dict[str, str] = {"run_id": run_id} if isinstance(run_id, str) and run_id else {}
+    entries = [LogEntry(role="user", text=message, **extra)]  # type: ignore[typeddict-item]
     if text:
-        entries.append(LogEntry(role="assistant", text=text))
+        entries.append(LogEntry(role="assistant", text=text, **extra))  # type: ignore[typeddict-item]
     elif interrupted:
         return entries
     for event, payload in chain(turn.emitted_events, turn.events):
@@ -804,7 +1108,198 @@ def _turn_log_entries(turn: TurnState, message: str, text: str, *, interrupted: 
                                     route=cast(str, payload["entry_route"])))
         elif event == "navigate":
             entries.append(LogEntry(role="navigate", route=cast(str, payload["route"])))
+        elif event == "question" and (question_text := assistant_questions.format_question_log_text(payload)):
+            entries.append(LogEntry(role="assistant", text=question_text, **extra))  # type: ignore[typeddict-item]
     return entries
+
+
+def _compression_window(advanced: AdvancedConfig, model_window: int | None) -> int:
+    explicit = advanced.context_window_tokens != AdvancedConfig.context_window_tokens
+    if model_window is None:
+        return advanced.context_window_tokens
+    return min(advanced.context_window_tokens, model_window) if explicit else model_window
+
+
+def _model_calls(
+    choice: DefaultChoice[_CliTarget], config: AssistantConfig, project: BatonConfig, transport: ChatTransport,
+    repo_root: Path, ledger: UsageLedger, cancel: CancelToken, emit: Callable[[str, dict[str, object]], None],
+    locale: str, session_id: str, credentials_path: Path | None,
+) -> _ModelCalls:
+    if not choice.ready:
+        raise TransportError("No assistant model is ready. Check Settings > Assistant.")
+    api_key = None
+    if choice.api is not None:
+        resolved = resolve_api_config(choice.api, project)
+        assert resolved is not None
+        api, provider = resolved
+        api_key = resolve_http_api_key(provider, credentials_path)
+        if api_key and (api_key in api.base_url or api_key in api.model):
+            raise TransportError("Enter the credential in the API key field only")
+
+    telemetry = TurnTelemetry(window_tokens=None, compact_ratio=config.advanced.compact_ratio)
+    calls = _ModelCalls(
+        choice, transport, api_key, ledger, repo_root, cancel, emit, config.advanced, locale, telemetry, project,
+        show_thinking=config.show_thinking, session_id=session_id,
+    )
+    catalog_window = assistant_model_window(
+        calls.model, project, provider=calls.provider, credentials_path=credentials_path,
+        base_url=choice.api.base_url if choice.api is not None else "",
+    )
+    telemetry.window_tokens = _compression_window(config.advanced, catalog_window)
+    telemetry.window_source = "catalog" if catalog_window == telemetry.window_tokens else "configured"
+    return calls
+
+
+_PREVIEW_FACTS = {
+    "zh": ("用 60 到 120 个字回答，只使用给出的事实。",
+           "M2-T3 为什么失败？事实：门禁读回日元金额 1099，期望 1100；src/invoice/discount.py 直接截断了小数；其他币种已通过。"),
+    "en": ("Answer in 40 to 80 words, using only the facts given.",
+           "Why did M2-T3 fail? Facts: the gate read back a yen amount of 1099 and expected 1100; "
+           "src/invoice/discount.py cuts the fraction off; the other currencies passed."),
+}
+
+
+def preview_persona(
+    profile: AssistantProfile, config: AssistantConfig, transport: ChatTransport, repo_root: Path,
+    ledger: UsageLedger, project: BatonConfig, credentials_path: Path | None, locale: str,
+) -> tuple[str, str, str]:
+    """One short, billed reply in the given persona. Returns the text, the provider and the model."""
+    persona = render_persona_section(profile, locale)
+    if _has_suspected_secret(persona, credentials_path, project):
+        raise InvalidMessage("Remove the suspected secret from the persona before sending it")
+    choice, _ = _choose_channel(config, project, repo_root, credentials_path)
+    calls = _model_calls(choice, config, project, transport, repo_root, ledger, CancelToken(),
+                         lambda _event, _data: None, locale, "persona-preview", credentials_path)
+    task, question = _PREVIEW_FACTS[locale]
+    reply = calls.request([ChatMessage(role="system", content=f"{task}\n\n{persona}".strip()),
+                           ChatMessage(role="user", content=question)], ()).text.strip()
+    if not reply:
+        raise TransportError("The model returned an empty reply")
+    return reply, calls.provider, calls.model
+
+
+def session_telemetry(
+    session: AssistantSession, *, repo_root: Path | None = None, workspace_generation: int | None = None,
+    include_archives: bool = False,
+) -> dict[str, object]:
+    """Return a consistent metadata snapshot, with archives available to local callers."""
+    resolved = repo_root.resolve() if repo_root is not None else None
+    with session.lock:
+        if resolved is not None and session._workspace is not None:
+            path, generation = session._workspace
+            if path != resolved or (workspace_generation is not None and generation != workspace_generation):
+                raise InvalidMessage("The assistant history belongs to a different workspace")
+        compaction = session._compactions[-1] if session._compactions else None
+        snapshot: dict[str, object] = {
+            "session_id": session.session_id,
+            "telemetry": session._telemetry,
+            "suggestions": session._suggestions,
+            "turns": session._turn_telemetry,
+            "compaction": {key: count for key, count in compaction.items() if key != "divider"} if compaction else None,
+        }
+        if include_archives:
+            snapshot.update(compaction=compaction, compactions=session._compactions)
+        return deepcopy(snapshot)
+
+
+def compact_session(
+    session: AssistantSession, config: AssistantConfig, transport: ChatTransport, repo_root: Path,
+    ledger: UsageLedger, *, project_config: BatonConfig | None = None, credentials_path: Path | None = None,
+    workspace_generation: int | None = None,
+) -> dict[str, object]:
+    """Compact earlier active context, keeping the full transcript and archival dividers."""
+    from .assistant_context import estimate_messages_tokens
+
+    repo_root = repo_root.resolve()
+    with session.lock:
+        if session.active:
+            raise SessionBusy("An answer or context compression is already active in this session")
+        scope = session._prompt_scope
+        if scope is not None and (scope[0] != repo_root or (
+            workspace_generation is not None and scope[1] != workspace_generation
+        )):
+            raise InvalidMessage("The assistant history belongs to a different workspace")
+        original = list(session._prompt_history)
+        historical_users = {id(message) for message in session.messages if message.role == "user"}
+        previous_telemetry = session._telemetry or {}
+        old_parts = previous_telemetry.get("context_parts")
+        envelope = sum(
+            count for key in ("tools", "system", "memory") if isinstance(old_parts, dict)
+            and type(count := old_parts.get(key)) is int
+        )
+        local_before = estimate_messages_tokens(original) + envelope
+        measured_before = previous_telemetry.get("context_prompt_tokens")
+        displayed_before = measured_before if type(measured_before) is int and measured_before >= 0 else local_before
+        unchanged = {
+            "session_id": session.session_id, "divider": None,
+            "before_tokens": displayed_before, "after_tokens": displayed_before, "released_tokens": 0,
+            "retained_turns": sum(id(message) in historical_users for message in original),
+            "telemetry": deepcopy(session._telemetry),
+        }
+        if scope is None or not original or session._compacted_at == len(session._turn_telemetry):
+            return unchanged
+        locale = session.view.get("locale", "en")
+        session.cancel_token = cancel = CancelToken()
+        session.active = True
+
+    calls: _ModelCalls | None = None
+    status: dict[str, object] = unchanged
+    messages = original.copy()
+    try:
+        project = project_config if project_config is not None else load_config(find_config_path(repo_root))
+        choice, _ = _choose_channel(config, project, repo_root, credentials_path)
+        calls = _model_calls(choice, config, project, transport, repo_root, ledger, cancel, lambda *_: None,
+                             locale, session.session_id, credentials_path)
+        calls.historical_users = historical_users
+        history_tokens = local_before - envelope
+        window = calls.telemetry.window_tokens or config.advanced.context_window_tokens
+        fixed_tokens = envelope
+        if calls.telemetry.window_source == "configured" and isinstance(old_parts, dict):
+            fixed_tokens -= old_parts.get("tools") or 0
+        target = min(int(history_tokens * 0.75), int(window * config.advanced.compact_ratio) - fixed_tokens)
+        status = calls._compact(messages, max(1, target), manual=True, envelope_tokens=envelope)
+        # Scale the local compression result to the count already shown for this context.
+        # The model has not tokenized the compacted conversation yet.
+        local_after = cast(int, status["after_tokens"])
+        displayed_after = round(displayed_before * local_after / local_before) if local_before else displayed_before
+        status.update(
+            before_tokens=displayed_before, after_tokens=displayed_after, released_tokens=displayed_before - displayed_after,
+        )
+    except _Stopped:
+        pass
+    finally:
+        total_cost = ledger.total_cost()
+        with session.lock:
+            if calls is not None:
+                session._cost.add(calls.telemetry.cost.amount, calls.telemetry.cost.source)
+                if status["divider"] is not None and not cancel.cancelled:
+                    # A card that was already completing can append its outcome during summarization.
+                    session._prompt_history[:] = messages + session._prompt_history[len(original):]
+                    session._compactions.extend(calls.compactions)
+                    session._compacted_at = len(session._turn_telemetry)
+                elif cancel.cancelled:
+                    status = unchanged
+            updated = dict(previous_telemetry) if previous_telemetry else None
+            if updated is not None:
+                updated.update(
+                    session_cost_usd=session._cost.amount, session_cost_source=session._cost.source,
+                    total_cost_usd=total_cost.amount, total_cost_source=total_cost.source,
+                )
+                if status["divider"] is not None and isinstance(old_parts, dict):
+                    updated.update(
+                        context_prompt_tokens=status["after_tokens"], context_source="local_estimate",
+                        context_parts={**old_parts, "messages": estimate_messages_tokens(session._prompt_history)},
+                        window_tokens=calls.telemetry.window_tokens, window_source=calls.telemetry.window_source,
+                        compact_ratio=config.advanced.compact_ratio,
+                    )
+                session._telemetry = updated
+            status = {**status, "session_id": session.session_id, "telemetry": deepcopy(updated)}
+            session.last_active = session._clock()
+            session.active = False
+    return status
+
+
+_next_suggestions = assistant_suggestions.next_suggestions
 
 
 def answer(
@@ -853,9 +1348,12 @@ def answer(
     references: list[_Reference] = []
     tier: TierDecision = assistant_probe.OFFLINE
     scope = None
+    selected: AssistantView | None = None
     text = ""
     project = project_config
     log_failure: dict[str, str] = {}
+    suggestions: list[str] = []
+    turn_telemetry: dict[str, object] | None = None
     workspace = {"path": str(turn.workspace_path), "generation": turn.workspace_generation}
     try:
         send("status", {"phase": "starting", "workspace": workspace})
@@ -866,6 +1364,9 @@ def answer(
         if session.mode == "project" and memory_limit > 0:
             try:
                 items = MemoryStore(turn.workspace_path).list_items()
+                # Skip structurally damaged items instead of failing selection.
+                items = [item for item in items if isinstance(item, dict)
+                         and isinstance(item.get("content"), str) and isinstance(item.get("updated_at"), str)]
             except (OSError, ValueError):
                 # A damaged memory file must not stop answers; the drawer still reports it, and nothing rewrites it here.
                 items = []
@@ -879,69 +1380,78 @@ def answer(
             raise _Stopped
         choice, readiness = _choose_channel(config, project, repo_root, credentials_path)
         tier = choice.tier
-        if not choice.ready:
-            raise TransportError("No assistant model is ready. Check Settings > Assistant.")
-        api_key = None
-        if choice.api is not None:
-            resolved = resolve_api_config(choice.api, project)
-            assert resolved is not None
-            api, provider = resolved
-            api_key = resolve_http_api_key(provider, credentials_path)
-            if api_key and (api_key in api.base_url or api_key in api.model):
-                raise TransportError("Enter the credential in the API key field only")
-
         locale = selected.get("locale", "en")
-        calls = _ModelCalls(choice, transport, api_key, ledger, repo_root, cancel, send, config.advanced, locale)
+        calls = _model_calls(choice, config, project, transport, repo_root, ledger, cancel, send, locale,
+                             session.session_id, credentials_path)
         calls.check_stopped()
         send("status", {"phase": "answering", "tier": tier, "channel": choice.mode,
                         "provider": calls.provider, "model": calls.model})
 
         tool_tier = tier in _TOOL_TIERS
-        scope = (repo_root, turn.workspace_generation, selected.get("run_id"), selected.get("task_id"), tool_tier)
+        scope = (repo_root, turn.workspace_generation, selected.get("run_id"))
         with session.lock:
             session.view = selected
-            # A changed selection must never bring earlier project facts into prefetch.
+            # A changed workspace or run must never bring earlier project facts into prefetch.
             previous = session._prompt_history if session._prompt_scope == scope else []
-        context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn)
+            if not tool_tier:
+                previous = [m for m in previous if m.role in ("user", "assistant") and not m.tool_calls and m.content]
+            calls.historical_users = {id(msg) for msg in session.messages if msg.role == "user"}
+        context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn,
+                              credentials_path=credentials_path)
         data: dict[str, object] = {"question": message}
-        if tool_tier:
-            if selected.get("run_id"):
-                data["current_view"] = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
-        else:
+        if selected.get("run_id"):
+            data["current_view"] = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
+        if not tool_tier:
             facts = _prefetch(context, failed, calls, references)
             if REPO_READ_TOOLS.intersection(facts) or _has_gate_output(facts):
                 turn.after_repo_read = True
             if facts:
                 data["current_view_facts"] = facts
-            data["studio_directory"] = build_studio_directory(evidence)
+            data["studio_directory"] = build_studio_directory(
+                evidence, project.roles, temporary=session.mode == "temporary",
+            )
         current = replace(user, content=json.dumps(data, ensure_ascii=False)) if len(data) > 1 else user
-        kernel = build_system_prompt(locale, action_fences=not tool_tier)
+        kernel = build_system_prompt(locale, action_fences=not tool_tier, show_thinking=config.show_thinking)
         memory_section = render_memory_section(memories, locale)
         persona_section = render_persona_section(profile, locale) if profile is not None else ""
         suffix = "".join(f"\n\n{section}" for section in (memory_section, persona_section) if section)
+        calls.memory_text = suffix
         prompt = [ChatMessage(role="system", content=kernel + suffix), *previous, current]
         if tool_tier:
             system_at_cap = f"{kernel}\n\n{_FINISH_AT_CAP}{suffix}"
             reply = _tool_answer(prompt, transcript, calls, context, references, system_at_cap=system_at_cap)
         else:
             reply = calls.request(prompt, (), proposal_context=context).text
+        turn.emit_events(calls.emit)
         final = ChatMessage(role="assistant", content=reply)
         transcript.append(final)
         prompt.append(final)
         history = [user if msg is current else msg for msg in prompt if msg.role != "system"]
+        try:
+            suggestions = _next_suggestions(session.mode, turn, selected, evidence, failed)
+        except (OSError, ValueError, RuntimeError, SqliteError):
+            # A recommendation cannot prevent delivery of an already completed answer.
+            pass
     except _Stopped:
         pass
     except TransportError as exc:
         error = {"code": "OFFLINE" if tier == assistant_probe.OFFLINE else "MODEL_ERROR", "error": exc.reason}
+        if calls is not None and exc.retry_after_sec is not None:
+            error.update(provider=calls.provider, retry_after_sec=exc.retry_after_sec)
     except Exception:
         error = {"code": "ASSISTANT_ERROR", "error": "The assistant could not finish this answer"}
     finally:
+        thinking = ""
         if calls is not None:
             text = "".join(calls.parts)
+            thinking = "".join(calls.thinking_parts)
         stopped = cancel.cancelled
         if session.mode == "project":
             try:
-                entries = _turn_log_entries(turn, message, text, interrupted=stopped or error is not None)
+                run_id = selected.get("run_id") if selected is not None else None
+                entries = _turn_log_entries(
+                    turn, message, text, interrupted=stopped or error is not None, run_id=run_id,
+                )
                 append_log_entries(
                     turn.workspace_path, session.session_id, entries,
                     server=action_context.server if action_context is not None else None,
@@ -949,8 +1459,15 @@ def answer(
                 )
             except Exception:
                 log_failure["log_error"] = "The chat log could not be saved"
+        total_cost = ledger.total_cost() if calls is not None else CostTotal()
         with session.lock:
             if history is not None:
+                assert scope is not None
+                workspace_key = (scope[0], scope[1])
+                if session._workspace != workspace_key:
+                    session._compactions.clear()
+                    session._compacted_at = None
+                session._workspace = workspace_key
                 session._prompt_scope = scope
                 session._prompt_history = history
                 session.messages.extend(transcript)
@@ -958,6 +1475,15 @@ def answer(
                 session.messages.append(user)
                 if text:
                     session.messages.append(ChatMessage(role="assistant", content=text))
+            if calls is not None:
+                session._cost.add(calls.telemetry.cost.amount, calls.telemetry.cost.source)
+                turn_telemetry = calls.telemetry.snapshot(session._cost, total_cost)
+                session._turn_telemetry.append(turn_telemetry)
+                session._telemetry = turn_telemetry
+                if history is not None and calls.compactions:
+                    session._compactions.extend(calls.compactions)
+                    session._compacted_at = len(session._turn_telemetry)
+            session._suggestions = suggestions if not stopped and error is None else []
             session.last_active = session._clock()
             session.active = False
 
@@ -967,4 +1493,7 @@ def answer(
         send("done", {"text": text, "stopped": stopped, "tier": tier, "references": references,
                       "usage": calls.usage if calls is not None else None,
                       "reported_cost_usd": calls.reported_cost_usd if calls is not None else None,
-                      "workspace": workspace, **log_failure})
+                      "telemetry": turn_telemetry, "suggestions": suggestions if not stopped else [],
+                      "workspace": workspace,
+                      **({"thinking": thinking} if thinking else {}),
+                      **log_failure})

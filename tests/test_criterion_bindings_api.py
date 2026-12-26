@@ -245,6 +245,27 @@ class CriterionBindingsApiTests(GuidedApiTestCase):
             self.assert_error((status, body), 400)
         self.assertEqual(self.events(run_id, "criterion_binding_confirmed"), [])
 
+    def test_confirm_rechecks_archive_before_writing_and_allows_restore(self) -> None:
+        run_id = self.launch()
+        self.store.update_run_status(run_id, RunStatus.PAUSED)
+        path = f"/api/runs/{run_id}/criterion-bindings/confirm"
+        payload = {"criterion_index": 1, "criterion_text": CRITERIA[1], "gate_commands": [CHECK]}
+
+        def archive_during_validation(*_args):
+            # A second store can archive the run while the server reads its plan.
+            self.store.archive_run(run_id)
+
+        with patch("vibebaton.web_server._read_run_plan", side_effect=archive_during_validation):
+            status, body = self._post(path, payload)
+        self.assertEqual((status, body.get("code")), (409, "RUN_STALE"))
+        self.assertEqual(self._post(path, payload)[0], 409)
+        self.assertEqual(self.events(run_id, "criterion_binding_confirmed"), [])
+        status, evidence = self._get(f"/api/runs/{run_id}/evidence")
+        self.assertEqual((status, evidence["criteria"][0]["text"]), (200, CRITERIA[1]))
+        self.store.unarchive_run(run_id)
+        self.assertEqual(self._post(path, payload)[0], 200)
+        self.assertEqual(len(self.events(run_id, "criterion_binding_confirmed")), 1)
+
     def test_confirm_is_refused_with_409_run_superseded(self) -> None:
         run_id = self.launch()
         self.store.update_run_status(run_id, RunStatus.SUPERSEDED)
@@ -265,7 +286,7 @@ class CriterionBindingsApiTests(GuidedApiTestCase):
         self.store.set_run_result_sha(run_id, _git(self.repo, "rev-parse", "main"))
         self.store.update_run_status(run_id, RunStatus.PAUSED)
         command = "python tools/revised_check.py"
-        note = ("Adjust the greeting.\n\n## Verification & Acceptance Criteria\n\n"
+        note = ("Adjust the greeting.\n\nRevised blueprint:\n\n## Verification & Acceptance Criteria\n\n"
                 f"1. The revised check passes.\n\n```bash\n{command}\n```")
         binding = self.binding(1, [command], source="human_edited", text="The revised check passes.")
         endpoint = f"/api/runs/{run_id}/request-changes"

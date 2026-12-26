@@ -52,10 +52,61 @@ _READ_ONLY_CLI_FLAGS = {
 _CLI_PROVIDER_NAMES = {
     "codex_sub": "codex",
     "claude_sub": "claude",
+    "opencode_cli": "opencode",
     "dsh_opencode": "dsh",
     "gemini_sub": "gemini",
     "agy_sub": "agy",
 }
+_PANEL_CLI_MODES = {
+    "--sandbox": ({"--sandbox", "-s"}, {"--full-auto", "--dangerously-bypass-approvals-and-sandbox"}),
+    "--permission-mode": ({"--permission-mode"}, {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}),
+    "--approval-mode": ({"--approval-mode"}, {"--yolo", "-y"}),
+    "--mode": ({"--mode"}, {"--sandbox", "--no-sandbox", "--dangerously-skip-permissions"}),
+}
+
+
+def panel_read_only_command(command: list[str], flags: list[str]) -> list[str]:
+    value_options, switches = _PANEL_CLI_MODES[flags[0]]
+    filtered = command[:1]
+    args = iter(command[1:])
+    for arg in args:
+        if arg == "--":
+            filtered.extend((arg, *args))
+            break
+        name, equals, _ = arg.partition("=")
+        if name in value_options:
+            if not equals:
+                next(args, None)
+        elif name not in switches:
+            filtered.append(arg)
+    position = 2 if filtered[1:2] == ["exec"] else 1
+    return [*filtered[:position], *flags, *filtered[position:]]
+
+
+def panel_read_only_provider(provider: ProviderConfig, flags: list[str]) -> ProviderConfig:
+    """Return a read-only copy of ``provider``; ``agy`` switches to ``stream-json`` over stdin."""
+    if not flags:
+        return provider
+    rewritten = panel_read_only_command(provider.command, flags)
+    stem = PureWindowsPath(rewritten[0]).stem.lower() if rewritten else ""
+    if stem != "agy" and flags[:2] != ["--mode", "plan"]:
+        return replace(provider, command=rewritten)
+
+    cleaned = rewritten[:1]
+    tail: list[str] = []
+    args = iter(rewritten[1:])
+    for arg in args:
+        if arg == "--":
+            tail = [arg, *args]
+            break
+        name, equals, _ = arg.partition("=")
+        if name in ("-p", "--print", "--prompt", "--input-format", "--output-format"):
+            if not equals:
+                next(args, None)
+        else:
+            cleaned.append(arg)
+    cleaned.extend(("--input-format", "stream-json", "--output-format", "stream-json", *tail))
+    return replace(provider, command=cleaned, prompt_via="stdin")
 
 
 def _check_location(tree: IsolatedTree) -> None:

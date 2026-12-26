@@ -109,6 +109,28 @@ describe('MarkdownView rendering', () => {
     }
   });
 
+  test('keeps the text visible until the first complete formula loads and typesets in place', async () => {
+    const document = Object.assign(new TestDocument(), { compatMode: 'CSS1Compat' });
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      const math = (kind: string) => collectElements(container, (el) => el.className === 'markdown-view__math-' + kind);
+      act(() => root.render(createElement(MarkdownView, { markdown: 'Value $x^2$\n\n$$\ny', streaming: true })));
+      expect(container.textContent).toContain('Value x^2');
+      expect(math('pending')).toHaveLength(2);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(math('inline')).toHaveLength(1);
+      expect(math('pending')[0].textContent).toContain('y');
+      act(() => root.render(createElement(MarkdownView, { markdown: '$$y$$' })));
+      expect(math('block')).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   test('renders inline code inside bold text', () => {
     expect(renderToStaticMarkup(createElement(MarkdownView, { markdown: '**`src/cli.py`** changed' })))
       .toContain('<strong><code>src/cli.py</code></strong> changed');
@@ -170,6 +192,45 @@ describe('MarkdownView rendering', () => {
       act(() => root.unmount());
     }
   });
+
+  test('shows distinct icon feedback on clipboard rejection and successful retry', async () => {
+    vi.useFakeTimers();
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Clipboard blocked'))
+      .mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+
+    try {
+      await act(async () => {
+        root.render(createElement(MarkdownView, { markdown: '```sh\nnpm test\n```', copyStyle: 'icon' }));
+      });
+      const button = collectElements(container, (element) => element.tagName === 'BUTTON')[0];
+      const copy = () => act(async () => { await (propsOf(button).onClick as () => Promise<void>)(); });
+      expect(button.getAttribute('aria-label')).toBe('Copy code');
+
+      await copy();
+      expect(button.getAttribute('data-copy-failed')).toBe('true');
+      expect(button.getAttribute('aria-label')).toBe('Copy failed. Select and copy the code.');
+      expect(button.getAttribute('data-copied')).toBeNull();
+
+      await copy();
+      expect(button.getAttribute('data-copy-failed')).toBeNull();
+      expect(button.getAttribute('data-copied')).toBe('true');
+      expect(button.getAttribute('aria-label')).toBe('Copied');
+      expect(writeText).toHaveBeenLastCalledWith('npm test');
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      expect(button.getAttribute('aria-label')).toBe('Copy code');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
 
   test('drops the copied label when the code at the same block changes', async () => {
     vi.useFakeTimers();

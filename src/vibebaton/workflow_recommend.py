@@ -1,9 +1,9 @@
-"""Deterministic Guided recommendations and a read-only launch preflight.
+"""Deterministic Guided recommendations and provider readiness checks.
 
-``recommend_workflow`` only reads its arguments.  Host scans, configuration,
-and preset inspection belong in ``build_readiness_snapshot``.  At launch,
-build a fresh snapshot and call ``validate_launch_selection`` *before* creating
-a run or starting a daemon; a recommendation is not a reservation of readiness.
+``recommend_workflow`` only reads its arguments. At launch, build a fresh
+snapshot with ``build_readiness_snapshot`` and call ``validate_launch_selection``
+before creating a run or starting a daemon. Decision handlers use
+``rescan_auth_decision`` to check the provider named in an authentication decision.
 
 The existing lineup contract contains no previous project size.  New lineups
 therefore carry an optional ``size`` tag.  When submitting a retained lineup on
@@ -19,17 +19,21 @@ A ready team flagged ``customized`` is kept across sizes and budgets.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
-from . import cli_registry, credentials, model_catalog
+from . import cli_registry, credentials, model_catalog, review_separation
 from .config import BatonConfig, ProviderConfig
 from .panel import resolve_panel
+from .panel_isolation import read_only_cli_flags
 from .rfc_checker import extract_verification_commands
+
+if TYPE_CHECKING:
+    from .db import StateStore
 
 ProjectSize = Literal["small", "medium", "large"]
 WorkflowMode = Literal["interactive", "overnight", "panel"]
@@ -55,6 +59,7 @@ class WorkflowLineup(TypedDict):
     model_overrides: dict[str, str]
     size: NotRequired[ProjectSize]
     customized: NotRequired[bool]  # True once the user changed the team by hand
+    remembered: NotRequired[bool]  # made for an earlier run or while a tool was out, so later changes still count
     budget: NotRequired[BudgetProfile]
 
 
@@ -86,7 +91,8 @@ class ReadinessSnapshot:
     fallback). ``eco_lineup`` is the fixed lean small-project team.
     ``implicit_model_targets`` lists role/provider pairs for which the existing
     config can resolve a model without an explicit override; None means that
-    information is unavailable.
+    information is unavailable. ``implicit_model_specs`` carries the resolved
+    model spec for those pairs when known.
     """
 
     providers: tuple[ProviderReadiness, ...]
@@ -106,6 +112,45 @@ class ReadinessSnapshot:
     # The panel as a launch records it (``panel.panel_plan``); None when there is none.
     panel_plan: dict[str, Any] | None = None
     budget_profile: BudgetProfile = "balanced"
+    # Resolved specs for implicit targets: (role, provider, "provider:model[@effort]").
+    implicit_model_specs: tuple[tuple[str, str, str], ...] = ()
+    # Roles whose project setting the user changed (``chosen_role_specs``).
+    chosen_roles: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ProviderHint:
+    """Non-secret remediation details kept alongside the readiness snapshot."""
+
+    auth_verified: bool = False
+    installed: bool = False
+    login_cmd: str | None = None
+    api_key_env: str | None = None
+
+
+ReadinessReason = Literal["not_installed", "not_authenticated", "missing_key", "unknown"]
+
+
+class ProviderReadinessIssue(TypedDict):
+    provider: str
+    reason: ReadinessReason
+    login_cmd: str | None
+    api_key_env: str | None
+
+
+class RoleReadinessIssue(ProviderReadinessIssue):
+    role: str
+
+
+class RoleFallbackWarning(RoleReadinessIssue):
+    code: Literal["role_fallback_only"]
+    fallback: str
+
+
+@dataclass(frozen=True)
+class RoleReadiness:
+    not_ready: list[RoleReadinessIssue] = field(default_factory=list)
+    warnings: list[RoleFallbackWarning] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -182,6 +227,79 @@ def _ready_providers(snapshot: ReadinessSnapshot) -> tuple[str, ...]:
         if name and all(p.provider_ready and p.credential_ready for p in records)
         and len({p.kind for p in records}) == 1
     )
+
+
+def describe_unready_provider(
+    provider: str, snapshot: ReadinessSnapshot, hints: Mapping[str, ProviderHint],
+) -> ProviderReadinessIssue:
+    """Describe a provider the caller has found unavailable."""
+    hint = hints.get(provider, ProviderHint())
+    if hint.api_key_env and not any(
+        facts.provider_id == provider and facts.kind == "http" and facts.credential_ready
+        for facts in snapshot.providers
+    ):
+        return {"provider": provider, "reason": "missing_key", "login_cmd": None, "api_key_env": hint.api_key_env}
+    if hint.login_cmd:
+        return {
+            "provider": provider, "reason": "not_authenticated" if hint.installed else "not_installed",
+            "login_cmd": hint.login_cmd, "api_key_env": None,
+        }
+    return {"provider": provider, "reason": "unknown", "login_cmd": None, "api_key_env": None}
+
+
+def evaluate_role_readiness(
+    cfg: BatonConfig,
+    snapshot: ReadinessSnapshot,
+    hints: Mapping[str, ProviderHint],
+    *,
+    model_overrides: dict[str, str] | None = None,
+) -> RoleReadiness:
+    """Evaluate a non-managed launch from its effective roles and one host snapshot."""
+    ready = set(_ready_providers(snapshot))
+    result = RoleReadiness()
+    for name in cfg.roles:
+        if name == "brainstorm_and_final_gate":
+            continue
+        if name == "conflict_resolver" and not cfg.policies.auto_resolve_merge_conflicts:
+            continue
+        role, provider = cfg.resolve_role(name, model_overrides=model_overrides)
+        if provider is None or role.provider in ready:
+            continue
+        issue: RoleReadinessIssue = {"role": name, **describe_unready_provider(role.provider, snapshot, hints)}
+        fallback = next((target.provider for target in role.fallback
+                         if target.provider in cfg.providers and target.provider in ready), None)
+        if fallback is None:
+            result.not_ready.append(issue)
+        else:
+            result.warnings.append({**issue, "code": "role_fallback_only", "fallback": fallback})
+    return result
+
+
+def format_role_readiness_hint(entry: RoleReadinessIssue, *, locale: str = "en") -> str:
+    """Render the same remediation for a blocked role or a fallback warning."""
+    return format_provider_readiness_hint(entry, locale=locale, role=entry["role"])
+
+
+def format_provider_readiness_hint(
+    entry: ProviderReadinessIssue, *, locale: str = "en", role: str | None = None,
+) -> str:
+    provider, reason = entry["provider"], entry["reason"]
+    zh = locale.lower().startswith("zh")
+    subject = provider or ("此决策的服务商" if zh else "The provider for this decision")
+    if role is not None:
+        subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
+    if reason == "not_installed":
+        return f"{subject} 未安装" if zh else f"{subject} is not installed."
+    if reason == "not_authenticated" and (cmd := entry["login_cmd"]):
+        if cmd in ("dsh", "gemini", "agy"):
+            return (f"{subject} 未登录：运行 `{cmd}` 并按提示登录" if zh else
+                    f"{subject} is not signed in. Run `{cmd}` and follow the prompts to sign in.")
+        return (f"{subject} 未登录：在终端运行 `{cmd}`" if zh else
+                f"{subject} is not signed in. Run `{cmd}` in a terminal.")
+    if reason == "missing_key" and (key := entry["api_key_env"]):
+        return f"{subject} 缺少密钥：检查 {key}" if zh else f"{subject} is missing an API key. Check {key}."
+    return (f"{subject} 不可用，请运行 `baton doctor` 检查" if zh else
+            f"{subject} is unavailable. Run `baton doctor` to check.")
 
 
 def _lineup_valid(lineup: WorkflowLineup | None, snapshot: ReadinessSnapshot) -> bool:
@@ -328,6 +446,156 @@ def _repair_lineup(lineup: WorkflowLineup | None, snapshot: ReadinessSnapshot) -
     return repaired if _lineup_valid(repaired, snapshot) else None
 
 
+_REVIEW_SEPARATION_NOTE = "review_separation_milestone_reviewer_matches_writer"
+_REVIEW_SEPARATION_INCOMPLETE_NOTE = "review_separation_preflight_incomplete"
+_REVIEW_SEPARATION_REVIEW_ROLES = frozenset({
+    "review", "reviewer", "micro_orchestrator", "milestone_reviewer",
+})
+_REVIEW_SEPARATION_EXEC_ROLES = frozenset({
+    "exec", "execute", "executor", "critical_executor", "bulk_worker", "worker_node",
+})
+
+
+def _implicit_model_spec(readiness: ReadinessSnapshot, role: str, provider: str) -> str | None:
+    return next((
+        spec for item_role, item_provider, spec in readiness.implicit_model_specs
+        if item_role == role and item_provider == provider
+    ), None)
+
+
+def _lineup_model_parts(
+    lineup: WorkflowLineup, role: str, readiness: ReadinessSnapshot | None = None,
+) -> tuple[str, str] | None:
+    """Return the role's provider and model (with effort) from a lineup, if usable."""
+    provider = lineup.get("roles", {}).get(role)
+    if not isinstance(provider, str):
+        return None
+    overrides = lineup.get("model_overrides", {})
+    if isinstance(overrides, dict) and role in overrides:
+        spec = overrides[role]
+    elif readiness is not None:
+        spec = _implicit_model_spec(readiness, role, provider)
+    else:
+        spec = None
+    if not isinstance(spec, str):
+        return None
+    spec_provider, model, effort = model_catalog.split_spec(spec, provider)
+    if spec_provider != provider or not model.strip():
+        return None
+    return provider, f"{model}@{effort}" if effort else model
+
+
+def _unresolved_separation_roles(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot,
+) -> list[str]:
+    relevant = _REVIEW_SEPARATION_REVIEW_ROLES | _REVIEW_SEPARATION_EXEC_ROLES
+    return [
+        role for role in lineup.get("roles", {})
+        if role in relevant and _lineup_model_parts(lineup, role, readiness) is None
+    ]
+
+
+def _recommendation_activation(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot,
+) -> tuple[review_separation.ActivationSnapshot, Sequence[model_catalog.ModelCatalogEntry]]:
+    models = readiness.catalog or model_catalog.BUNDLED_MODELS
+    candidates: dict[str, list[tuple[str, str]]] = {}
+    for role in lineup.get("roles", {}):
+        parts = _lineup_model_parts(lineup, role, readiness)
+        if parts is not None:
+            candidates[role] = [parts]
+    ready = set(_ready_providers(readiness))
+    providers_cfg = {provider.provider_id: {"ready": provider.provider_id in ready}
+                     for provider in readiness.providers}
+    activation = review_separation.compute_activation(
+        candidates, models=models, providers_cfg=providers_cfg, subscription_only=False,
+    )
+    return activation, models
+
+
+def _reviewer_conflicts(
+    reviewer_key: str, activation: review_separation.ActivationSnapshot,
+) -> list[review_separation.Conflict]:
+    assignment = review_separation.Assignment(
+        "milestone_reviewer", "milestone", "recommendation", reviewer_key, "milestone_reviewer",
+    )
+    conflicts: list[review_separation.Conflict] = []
+    for writer in sorted(activation.exec_models):
+        ledger = review_separation.WriterLedger([
+            review_separation.WriterRecord("milestone", "recommendation", writer, "execute", True),
+        ])
+        conflicts.extend(review_separation.find_unsatisfiable(
+            "default", activation, ledger, [assignment],
+        ))
+    return conflicts
+
+
+def _reviewer_replacement(
+    readiness: ReadinessSnapshot, models: Sequence[model_catalog.ModelCatalogEntry],
+    blocked: frozenset[str],
+) -> tuple[str, str] | None:
+    catalog = model_catalog.ensure_resolved(list(models))
+    ready = _ready_providers(readiness)
+    ready_set = set(ready)
+    for recommendation in model_catalog.TIER_RECOMMENDATIONS["L1"]:
+        for provider in recommendation["providers"]:
+            if provider not in ready_set:
+                continue
+            model = model_catalog.latest_in_line(provider, recommendation["model"], catalog)
+            entry = model_catalog.find_catalog_model(provider, model, catalog)
+            if entry is None or not model_catalog.is_auto_adoptable(provider, entry):
+                continue
+            key = model_catalog.canonical_model_key(provider, model, models=catalog)
+            if key in blocked:
+                continue
+            spec = model_catalog.normalize_spec(provider, model, recommendation["effort"], catalog)["spec"]
+            return provider, spec
+    for provider in ready:
+        offered = sorted(
+            (entry for entry in catalog
+             if provider in entry["providers"] and model_catalog.is_auto_adoptable(provider, entry)),
+            key=lambda entry: (entry["rank"], entry["id"]),
+        )
+        for entry in offered:
+            if model_catalog.canonical_model_key(provider, entry["id"], models=catalog) in blocked:
+                continue
+            spec = model_catalog.normalize_spec(provider, entry["id"], "", catalog)["spec"]
+            return provider, spec
+    return None
+
+
+def _preflight_review_separation(
+    lineup: WorkflowLineup, readiness: ReadinessSnapshot, *, preserve_custom: bool = False,
+) -> tuple[WorkflowLineup, str | None]:
+    if "milestone_reviewer" not in lineup.get("roles", {}):
+        return lineup, None
+    if _unresolved_separation_roles(lineup, readiness):
+        return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
+    activation, models = _recommendation_activation(lineup, readiness)
+    reviewer = _lineup_model_parts(lineup, "milestone_reviewer", readiness)
+    if reviewer is None:
+        return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
+    provider, model = reviewer
+    reviewer_key = review_separation.identity_key(provider, model, models=models)
+    has_conflict = (
+        bool(_reviewer_conflicts(reviewer_key, activation))
+        if activation.active
+        else (reviewer_key in activation.exec_models and _reviewer_replacement(readiness, models, activation.exec_models) is not None)
+    )
+    if not has_conflict:
+        return lineup, None
+    if preserve_custom:
+        return lineup, _REVIEW_SEPARATION_NOTE
+    replacement = _reviewer_replacement(readiness, models, activation.exec_models)
+    if replacement is None:
+        return lineup, _REVIEW_SEPARATION_NOTE
+    new_provider, new_spec = replacement
+    updated = deepcopy(lineup)
+    updated["roles"]["milestone_reviewer"] = new_provider
+    updated["model_overrides"]["milestone_reviewer"] = new_spec
+    return updated, None
+
+
 SizeBasis = Literal["model", "estimated"]
 _BULLET = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S")
 _FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
@@ -449,6 +717,10 @@ def recommend_workflow(
         if lineup is not None:
             lineup["size"] = normalized
             lineup["budget"] = readiness.budget_profile
+    if lineup is not None and readiness.chosen_roles and (not kept or lineup.get("remembered")):
+        lineup["roles"].update({role: spec.partition(":")[0] for role, spec in readiness.chosen_roles.items()})
+        lineup["model_overrides"].update(readiness.chosen_roles)
+        notes.append("project_roles_kept")
 
     substitutions: list[ProviderSubstitution] = []
     preferred = readiness.preferred_lineup or readiness.default_lineup
@@ -460,6 +732,11 @@ def recommend_workflow(
                 substitutions.append(ProviderSubstitution(role, original, chosen))
     if substitutions:
         notes.append("provider_substituted")
+    if lineup is not None:
+        lineup, separation_note = _preflight_review_separation(
+            lineup, readiness, preserve_custom=kept or "milestone_reviewer" in readiness.chosen_roles)
+        if separation_note is not None:
+            notes.append(separation_note)
     if lineup is None:
         notes.append("no_ready_provider" if not _ready_providers(readiness) else "lineup_unavailable")
 
@@ -509,13 +786,115 @@ def _http_configured(provider: ProviderConfig) -> bool:
         return False
 
 
-def _matches_driver(provider: ProviderConfig, driver: cli_registry.CliDriver) -> bool:
-    if not provider.command:
-        return False
-    executable = provider.command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
-        executable = executable.removesuffix(suffix)
-    return executable == driver["binary"].lower()
+_matches_driver = cli_registry._matches_driver
+
+
+def _installed_cli(entry: cli_registry.CliScanEntry) -> bool:
+    return entry["status"] in ("ready", "installed_unauthenticated") and bool(entry["binary_path"])
+
+
+def rescan_auth_decision(
+    payload: Mapping[str, object], repo_path: Path, cfg: BatonConfig, credentials_path: Path | None = None,
+) -> ProviderReadinessIssue | None:
+    """Check one decision's opening event. None means approval can proceed."""
+    if payload.get("reason") != "auth_expired":
+        return None
+    name = payload.get("provider")
+    if not isinstance(name, str):
+        name = ""
+    provider = cfg.providers.get(name)
+    unknown: ProviderReadinessIssue = {"provider": name, "reason": "unknown", "login_cmd": None, "api_key_env": None}
+    if provider is None:
+        return unknown
+    if provider.type == "http":
+        key = provider.api_key_env or None
+        if key and credentials.list_present_provider_keys((key,), credentials_path):
+            return None
+        return {"provider": name, "reason": "missing_key", "login_cmd": None, "api_key_env": key}
+    if provider.type != "cli":
+        return unknown
+
+    registry = cli_registry.load_cli_registry()
+    registered = [driver for driver in registry["drivers"] if name in driver["provider_ids"]]
+    if not registered:
+        # Custom tools use the same bounded check as the launch preflight.
+        probe = credentials.probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)
+        return None if probe["ok"] else unknown
+    drivers = {driver["id"]: driver for driver in registered if _matches_driver(provider, driver)}
+    if not drivers:
+        return unknown
+    scan = cli_registry.rescan_drivers(
+        tuple(drivers), repo_path, cfg, credentials.default_credentials_path(credentials_path), registry=registry,
+    )
+    installed = [entry for entry in scan["drivers"] if _installed_cli(entry)]
+    if any(entry["status"] == "ready" for entry in installed):
+        return None
+    login_driver = drivers[installed[0]["id"]] if installed else next(iter(drivers.values()))
+    return {
+        "provider": name, "reason": "not_authenticated" if installed else "not_installed",
+        "login_cmd": " ".join(login_driver["login_cmd"]) or None, "api_key_env": None,
+    }
+
+
+def rescan_open_auth_decision(
+    store: StateStore, run_id: str, repo_path: Path, cfg: BatonConfig, decision_id: str | None = None,
+) -> ProviderReadinessIssue | None:
+    """Recheck the provider of the decision about to be approved: the named one, or the only one open."""
+    targets = [row["decision_id"] for row in store.list_open_decisions(run_id)
+               if decision_id is None or row["decision_id"] == decision_id]
+    if len(targets) != 1:
+        return None  # Nothing to check, or the store refuses the answer for not naming one.
+    return rescan_auth_decision(store.waiting_decision_payloads(run_id).get(targets[0], {}), repo_path, cfg)
+
+
+def provider_hints(
+    snapshot: ReadinessSnapshot,
+    scan: cli_registry.CliScanResult,
+    cfg: BatonConfig,
+    *,
+    registry: cli_registry.CliRegistry | None = None,
+    dsh_refs: Iterable[str] | None = None,
+) -> dict[str, ProviderHint]:
+    """Attach remediation details using the same driver matching as the snapshot.
+
+    For a missing CLI, the first registered recipe identifies its tool. HTTP
+    key presence and custom CLI availability carry no verified login status.
+    An installed CLI whose required keys are not in place (the snapshot's
+    ``credentials.provider_keys_ready`` rule) names the first missing key in
+    ``api_key_env``; ``dsh_refs`` defaults to the key names in DSH's credential file.
+    """
+    drivers = (registry or cli_registry.load_cli_registry())["drivers"]
+    entries = {entry["id"]: entry for entry in scan["drivers"] if _installed_cli(entry)}
+    available = {facts.provider_id for facts in snapshot.providers if facts.provider_ready}
+    keys = set(scan["http_api_keys_present"])
+    refs: frozenset[str] | None = None if dsh_refs is None else frozenset(dsh_refs)
+    hints: dict[str, ProviderHint] = {}
+    for name, provider in cfg.providers.items():
+        if provider.type == "http":
+            hints[name] = ProviderHint(installed=name in available, api_key_env=provider.api_key_env or None)
+            continue
+        registered = [driver for driver in drivers if name in driver["provider_ids"]] if provider.type == "cli" else []
+        if not registered:
+            hints[name] = ProviderHint(installed=name in available)
+            continue
+        matching = [driver for driver in registered if _matches_driver(provider, driver)]
+        installed = [driver for driver in matching if driver["id"] in entries]
+        login_driver = (installed or matching or registered)[0]
+        missing_key = None
+        if installed and name in credentials.PROVIDER_KEY_MAP:
+            if refs is None:
+                refs = credentials.read_dsh_credential_refs()
+            if not credentials.provider_keys_ready(name, keys, refs, provider.env):
+                missing_key = next(key for key in credentials.PROVIDER_KEY_MAP[name]
+                                   if key not in keys and not provider.env.get(key))
+        hints[name] = ProviderHint(
+            auth_verified=any(entries[driver["id"]]["status"] == "ready"
+                              and entries[driver["id"]].get("auth_verified", False) for driver in installed),
+            installed=bool(installed),
+            login_cmd=" ".join(login_driver["login_cmd"]),
+            api_key_env=missing_key,
+        )
+    return hints
 
 
 def _host_lineup(
@@ -608,6 +987,56 @@ def _tiered_lineup(
     return lineup
 
 
+# Role settings baton.example.toml ships (first) or once shipped. A role that still has one was not chosen by the user.
+SHIPPED_ROLE_SPECS = {
+    "brainstorm_and_final_gate": ("agy_sub:gemini-4-carbon@medium", "host_native:gemini-4-neon-high",
+                                  "gemini_sub:gemini-2.5-pro"),
+    "tactical_planner": ("claude_sub:opus@high", "claude_sub:fable@high", "claude_sub:fable-5.2-high"),
+    "milestone_reviewer": ("claude_sub:opus@high", "claude_sub:opus-5.5-high"),
+    "micro_orchestrator": ("codex_sub:gpt-6.2-sol@high", "codex_sub:gpt-6.2-astra@xhigh", "codex_sub:6.2-astra-xhigh"),
+    "critical_executor": ("codex_sub:gpt-6.2-sol@max", "codex_sub:6.2-sol-max"),
+    "bulk_worker": ("opencode_cli:deepseek-v4.1-flash@max", "dsh_opencode:deepseek-v4.1-flash@max",
+                    "dsh_opencode:deepseek-flash-v4.1-max"),
+}
+
+
+def role_defaults(cfg: BatonConfig) -> dict[str, str]:
+    """What putting a role back writes: the shipped setting it still has, or the newest one whose provider this project has."""
+    defaults = {}
+    for name, role in cfg.roles.items():
+        own = f"{role.provider}:{role.model}"
+        usable = [spec for spec in SHIPPED_ROLE_SPECS.get(name, ())
+                  if spec.partition(":")[0] in (*cfg.providers, "host_native")]
+        if usable:
+            defaults[name] = own if own in usable else usable[0]
+    return defaults
+
+
+def can_do_role(cfg: BatonConfig, role: str, spec: str) -> bool:
+    """Whether the engine gives the role's work to this model, or to any model of a provider named alone."""
+    name, _, model = spec.partition(":")
+    provider = cfg.providers[name]
+    if role in ("critical_executor", "bulk_worker"):
+        return provider.type != "http"  # it cannot edit files
+    # A tool with a read-only mode can review. That spares looking for each one on this computer.
+    if role not in ("milestone_reviewer", "micro_orchestrator") or not model and read_only_cli_flags(provider):
+        return True
+    return not review_separation._review_refusal(f"{name}:{model or 'any'}", provider, False)
+
+
+def chosen_role_specs(cfg: BatonConfig, ready: Iterable[str], catalog: Sequence[model_catalog.ModelCatalogEntry]) -> dict[str, str]:
+    """The built-in roles whose project setting the user changed, as their ready tool takes them, if it can do the work.
+
+    A recommendation lays them over its team every time and nothing else stores them: the team remembered
+    from the last run serves every project, and a role put back to its default must stop counting at once.
+    """
+    specs = {name: f"{role.provider}:{model}" for name, role in cfg.roles.items()
+             if role.provider in ready and (model := role.model.strip().rstrip("@"))}
+    changed = {name: model_catalog.normalize_spec_string(spec, catalog)["spec"] for name, spec in specs.items()
+               if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
+    return {name: spec for name, spec in changed.items() if can_do_role(cfg, name, spec)}
+
+
 def build_readiness_snapshot(
     repo_path: Path,
     cfg: BatonConfig,
@@ -617,6 +1046,7 @@ def build_readiness_snapshot(
     models: Sequence[model_catalog.ModelCatalogEntry] | None = None,
     panel_ranking: Mapping[str, Any] | None = None,
     scan_max_age_sec: float = 0.0,
+    dsh_refs: Iterable[str] | None = None,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
@@ -626,6 +1056,8 @@ def build_readiness_snapshot(
     ``models`` is the model catalog the setup step shows; the bundled one by default.
     ``panel_ranking`` is the cached Arena ranking (``panel_ranking.read_panel_ranking``); None picks the
     panel in catalog order. ``scan_max_age_sec`` lets the registry scan reuse a recent result.
+    A registered CLI provider is ready only with its required keys in place
+    (``credentials.provider_keys_ready``); ``dsh_refs`` defaults to the key names in DSH's credential file.
     """
     registry = cli_registry.load_cli_registry()
     scan = scan_result if scan_result is not None else cli_registry.scan_host_clis(
@@ -633,6 +1065,7 @@ def build_readiness_snapshot(
     )
     entries = {entry["id"]: entry for entry in scan["drivers"]}
     keys = set(scan["http_api_keys_present"])
+    refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
     providers: list[ProviderReadiness] = []
     for name, provider in cfg.providers.items():
         if provider.type == "http":
@@ -642,9 +1075,9 @@ def build_readiness_snapshot(
             matched = [entries[driver["id"]] for driver in registry["drivers"]
                        if name in driver["provider_ids"] and _matches_driver(provider, driver)
                        and driver["id"] in entries]
-            installed = any(entry["status"] in ("ready", "installed_unauthenticated")
-                            and bool(entry["binary_path"]) for entry in matched)
-            authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched)
+            installed = any(_installed_cli(entry) for entry in matched)
+            authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched) \
+                and credentials.provider_keys_ready(name, keys, refs, provider.env)
             if not any(name in driver["provider_ids"] for driver in registry["drivers"]):
                 # Custom CLI providers have no registry driver. Use the normal
                 # provider check; never use this fallback to bypass a known
@@ -667,6 +1100,11 @@ def build_readiness_snapshot(
         default_lineup = _host_lineup(cfg, scan, provider_tuple)
         if default_lineup is not None:
             default_lineup["budget"] = budget
+    implicit_models = tuple(
+        (role, provider, spec)
+        for role in cfg.roles for provider in cfg.providers
+        if (spec := _configured_override(cfg, role, provider)) is not None
+    )
     return ReadinessSnapshot(
         providers=provider_tuple,
         default_lineup=default_lineup,
@@ -683,8 +1121,7 @@ def build_readiness_snapshot(
         required_roles=tuple(cfg.roles),
         catalog=tuple(catalog),
         budget_profile=budget,
-        implicit_model_targets=tuple(
-            (role, provider) for role in cfg.roles for provider in cfg.providers
-            if _configured_override(cfg, role, provider) is not None
-        ),
+        implicit_model_targets=tuple((role, provider) for role, provider, _ in implicit_models),
+        implicit_model_specs=implicit_models,
+        chosen_roles=chosen_role_specs(cfg, _ready_providers(ReadinessSnapshot(provider_tuple)), catalog),
     )

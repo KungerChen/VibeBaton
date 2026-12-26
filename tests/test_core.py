@@ -150,6 +150,54 @@ class TestConfigAndSchemas(unittest.TestCase):
             os.utime(cfg_file, (time.time() + 2, time.time() + 2))
             self.assertEqual(loader.current.roles["worker"].model, "m-v3")
 
+    def test_hot_reload_survives_schema_key_type_attr_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "baton.toml"
+            valid_v1 = (
+                '[providers.p1]\ncommand = ["echo"]\n'
+                '[roles.worker]\nprovider = "p1"\nmodel = "m-v1"\n'
+            )
+            cfg_file.write_text(valid_v1, encoding="utf-8")
+            loader = HotReloadConfig(cfg_file)
+            self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+
+            base_ts = time.time() + 10
+            broken_cases = [
+                ("missing_key", '[providers.codex_sub]\ncommand = ["echo"]\n[roles.tmp]\nprovider = "codex_sub"\n'),
+                ("non_table_provider", 'providers.bad = "str"\n'),
+                ("wrong_type_numeric", '[daemon]\ndefault_stall_timeout_sec = []\n'),
+            ]
+            for idx, (label, content) in enumerate(broken_cases, start=1):
+                with self.subTest(case=label):
+                    cfg_file.write_text(content, encoding="utf-8")
+                    ts = base_ts + idx * 2
+                    os.utime(cfg_file, (ts, ts))
+                    with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+                        self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+                        # Same failed mtime should not re-parse or spam warning logs.
+                        self.assertEqual(loader.current.roles["worker"].model, "m-v1")
+                    self.assertEqual(len(logs.output), 1)
+
+            # Force reload still raises on broken config.
+            with self.assertRaises(TypeError):
+                loader.reload(force=True)
+
+            # Subsequent valid edit hot-reloads normally.
+            cfg_file.write_text(
+                '[providers.p1]\ncommand = ["echo"]\n'
+                '[roles.worker]\nprovider = "p1"\nmodel = "m-v2"\n',
+                encoding="utf-8",
+            )
+            valid_ts = base_ts + 20
+            os.utime(cfg_file, (valid_ts, valid_ts))
+            self.assertEqual(loader.current.roles["worker"].model, "m-v2")
+
+            # Initial load still raises on broken config.
+            bad_file = Path(tmp) / "bad.toml"
+            bad_file.write_text('[roles.tmp]\nprovider = "codex_sub"\n', encoding="utf-8")
+            with self.assertRaises(KeyError):
+                HotReloadConfig(bad_file)
+
     def test_plan_dag_cycle_detection(self) -> None:
         cyclic = {
             "rfc_version": "v1",
@@ -177,6 +225,25 @@ class TestConfigAndSchemas(unittest.TestCase):
 
 
 class TestDBAndQuotas(unittest.TestCase):
+    def test_late_success_and_window_limit_do_not_clear_billing_exhaustion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite")
+            store.trigger_provider_cooldown("p", [60], "balance", quota_kind="billing_exhausted")
+            store.reset_provider_backoff("p", only_if_expired=True)
+            self.assertEqual(store.get_provider_quota("p")["quota_kind"], "billing_exhausted")
+            self.assertEqual(store.trigger_provider_cooldown("p", [30], "window"), 0)
+            row = store.get_provider_quota("p")
+            self.assertEqual((row["quota_kind"], row["rate_limit_summary"], row["cooldown_hits"]),
+                             ("billing_exhausted", "balance", 2))
+            store.reset_provider_backoff("p")
+            self.assertEqual(store.trigger_provider_cooldown("p", [30], "window"), 30)
+            store.trigger_provider_cooldown("p", [60], "new balance", quota_kind="billing_exhausted")
+            store.reset_provider_backoff("p", only_if_expired=True, observed_billing_hits=row["cooldown_hits"])
+            self.assertEqual(store.get_provider_quota("p")["rate_limit_summary"], "new balance")
+            current = store.get_provider_quota("p")["cooldown_hits"]
+            store.reset_provider_backoff("p", only_if_expired=True, observed_billing_hits=current)
+            self.assertEqual(store.get_provider_quota("p")["quota_kind"], "")
+
     def test_later_short_retry_does_not_shorten_an_active_provider_cooldown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp) / "state.sqlite")

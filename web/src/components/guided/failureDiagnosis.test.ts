@@ -2,41 +2,18 @@ import { assert, describe, expect, test } from 'vitest';
 import type { DiagnosisFacts, DiagnosisRecommendedAction, RunDiagnosisEntry } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
 import {
+  diagnosisEntry, diagnosisFacts, SCOPE_ACTION as SCOPE, TIMEOUT_ACTION as TIMEOUT,
+} from '../../testSupport/diagnosisFixtures';
+import {
   currentDiagnosis, failedTaskSummary, primaryFailureAction, retryRequestFor, type FailureActionPlan,
 } from './failureDiagnosis';
 
-function facts(exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<DiagnosisFacts['failed_tasks'][number]> = {}): DiagnosisFacts {
-  return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_guided_session: false },
-    milestones: [{ milestone_id: 'M1', status: 'FAILED' }],
-    tasks: [{ task_id: 'M1-T02', status: 'FAILED' }],
-    failed_tasks: [{
-      task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest', attempts: 3,
-      executions: [
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 1043.5, cost_usd: null },
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 729.6, cost_usd: null },
-        { model: 'codex_sub:gpt-6.2-sol@max', duration_sec: 476.6, cost_usd: null },
-      ],
-      gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30 })),
-      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'], ...extra,
-    }],
-    gate_timeout_sec: 1800,
-    failure_epoch: 0,
-  };
-}
+const facts = (exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<DiagnosisFacts['failed_tasks'][number]> = {}) =>
+  diagnosisFacts({ exitCodes, task: extra });
 
-function diagnosis(category: RunDiagnosisEntry['category'], action: DiagnosisRecommendedAction | null = null,
-  extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
-  return {
-    diagnosis_id: 'd1', trigger: 'auto', status: 'completed', category, recommended_action: action, heterogeneous: true,
-    superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3, ...extra,
-  };
-}
-
-const SCOPE: DiagnosisRecommendedAction = {
-  kind: 'retry_with_scope', task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'], note: 'Update the pinned key set.',
-};
-const TIMEOUT: DiagnosisRecommendedAction = { kind: 'retry_with_gate_timeout', task_id: 'M1-T02', gate_timeout_sec: 3600, note: null };
+const diagnosis = (category: RunDiagnosisEntry['category'], action: DiagnosisRecommendedAction | null = null,
+  extra: Partial<RunDiagnosisEntry> = {}) =>
+  diagnosisEntry({ category, recommended_action: action, ...extra });
 
 function plan(primary: FailureActionPlan['primary'], secondary: FailureActionPlan['secondary']) {
   return { primary, secondary };
@@ -83,6 +60,7 @@ describe('primaryFailureAction', () => {
       .toBe('retry');
     expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 3600 }, false).primary).toBe('retry');
     expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 2400 }, false).primary).toBe('retry_with_gate_timeout');
+    expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, task_id: 'missing' }), facts([124]), false).executable).toBeNull();
   });
 
   test('a deterministic failure with a valid scope suggestion makes the scope retry primary', () => {
@@ -90,6 +68,21 @@ describe('primaryFailureAction', () => {
       .toEqual({ ...plan('retry_with_scope', ['retry', 'replan', 'view_diagnosis', 'later']), executable: SCOPE });
     expect(primaryFailureAction(diagnosis('deterministic', SCOPE), facts(), false))
       .toEqual({ ...plan('retry_with_scope', ['retry', 'view_diagnosis', 'later']), executable: SCOPE });
+  });
+
+  test('a deterministic retry note joins the secondary actions', () => {
+    const note: DiagnosisRecommendedAction = { kind: 'retry', note: 'Update the pinned key set.' };
+    expect(primaryFailureAction(diagnosis('deterministic', note), facts(), true))
+      .toEqual({ ...plan('replan', ['retry', 'retry_with_note', 'view_diagnosis', 'later']), executable: null });
+    expect(primaryFailureAction(diagnosis('deterministic', note), facts(), false))
+      .toEqual({ ...plan('view_diagnosis', ['retry', 'retry_with_note', 'later']), executable: null });
+    // An absent or whitespace-only note leaves the panel without a note retry.
+    for (const empty of [null, '', '   ']) {
+      for (const session of [true, false]) {
+        expect(primaryFailureAction(diagnosis('deterministic', { kind: 'retry', note: empty }), facts(), session).secondary)
+          .not.toContain('retry_with_note');
+      }
+    }
   });
 
   test('a deterministic failure without an executable suggestion offers replan with a session, else the diagnosis', () => {
@@ -219,6 +212,7 @@ describe('reading the response', () => {
     const two = facts([]);
     two.failed_tasks.push({ ...two.failed_tasks[0], task_id: 'M1-T03' });
     expect(failedTaskSummary(two)).toMatchObject({ taskId: 'M1-T02', moreTasks: 1, lastExitCode: null });
+    expect(failedTaskSummary(two, 'missing')).toBeNull();
     expect(failedTaskSummary({ ...two, failed_tasks: [] })).toBeNull();
     expect(failedTaskSummary(null)).toBeNull();
   });

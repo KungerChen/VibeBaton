@@ -1,3 +1,5 @@
+import type { RepairNodePhase, RoleCallPurpose } from '../api/client';
+import type { CanvasRunState } from '../components/edges/BatonEdge';
 import { MESSAGES, type Locale } from '../i18n/messages';
 import type {
   ExecutionState,
@@ -9,7 +11,8 @@ import type {
   WorkflowGraph,
   WorkflowNode,
 } from '../types/graph';
-import { computeLiveSeconds } from './liveClock';
+import { computeLiveSeconds, isRunStatusActive } from './liveClock';
+import { taskDomain } from './taskDomain';
 
 export const LIVE_GRAPH_ID = '__live_run__';
 
@@ -20,9 +23,9 @@ export const PANEL_SPECIALIST_NODE_PREFIX = 'live-panel-specialist-';
 export const PANEL_SYNTHESIZER_NODE_ID = 'live-panel-synthesizer';
 
 // Vertical distance between stacked cards; a worker card renders about 175px tall.
-const LIVE_ROW_GAP = 200;
+const LIVE_ROW_GAP = 232;
 /** Horizontal step between dependency columns inside a milestone, and from the last column to its review. */
-const LIVE_COLUMN_GAP = 300;
+const LIVE_COLUMN_GAP = 340;
 
 /** A task's in-milestone dependencies, read from `depends_on` or its plan spec (`spec_json`). */
 function taskDependencies(task: Record<string, unknown>): string[] {
@@ -62,6 +65,10 @@ export interface LiveRunGraphView {
   nodeStates: Record<string, ExecutionState>;
   activeEdgeIds: Set<string>;
   traversedEdgeIds: Set<string>;
+  /** What the run is doing as a whole; edges flow only while it is `running`. */
+  runState: CanvasRunState;
+  /** Edges into the nodes that failed; empty unless `runState` is `failed`. */
+  failedEdgeIds: Set<string>;
 }
 
 /** Keep snapshot timings out of the canvas layout and the editable recipe. */
@@ -136,6 +143,7 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
     || upper === 'PLANNING'
     || upper === 'IN_PROGRESS'
     || upper === 'REVIEWING'
+    || upper === 'GATE_CHECKING'
     || upper === 'READY_FOR_FINAL_GATE'
     || upper === 'WAITING_HUMAN'
   ) {
@@ -149,26 +157,473 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
   return 'idle';
 }
 
+/** The canvas state of a whole run. An unknown or empty status is `complete`, so it never shows as flowing. */
+export function mapRunStatusToCanvasRunState(status: unknown): CanvasRunState {
+  const upper = asText(status).toUpperCase();
+  if (isRunStatusActive(upper)) return 'running';
+  if (upper === 'PAUSED' || upper === 'WAITING_HUMAN') return 'paused';
+  if (upper === 'FAILED' || upper === 'REJECTED' || upper === 'CANCELLED') return 'failed';
+  return 'complete';
+}
+
 type Assignment = { provider?: string; model?: string };
-type TaskReview = Assignment & { state: 'running' | 'passed' | 'rejected' };
+type ReviewState = 'running' | 'passed' | 'rejected' | null;
+type TaskReview = Assignment & { state: ReviewState };
+type MilestoneRemediation = {
+  fixing: boolean;
+  round?: number;
+  fixRole?: string;
+  fixAssign?: Assignment;
+  reviewerAssign?: Assignment;
+  completedFixRoles: Set<string>;
+};
 
 /** Roles that only review a task's result; their calls never replace the task's executor. */
 const TASK_REVIEW_ROLES = new Set(['micro_orchestrator']);
+const ROLE_CALL_PURPOSES: ReadonlySet<string> = new Set<RoleCallPurpose>([
+  'task_execute', 'task_repair', 'task_review', 'task_scope_review',
+  'milestone_repair', 'milestone_review', 'merge_conflict',
+]);
+const REVIEW_PURPOSES: ReadonlySet<RoleCallPurpose> = new Set<RoleCallPurpose>([
+  'task_review', 'task_scope_review', 'milestone_review',
+]);
+const UPGRADE_RESTRICTED_REASONS = new Set([
+  'locked', 'fixed_effort', 'unknown_effort', 'no_eligible_upgrade', 'levels_exhausted',
+]);
 
-function extractActorAssignments(snapshot: LiveRunSnapshot): {
+type NodeTarget = { kind: 'task' | 'milestone'; id: string };
+type RepairPhaseInfo = { phase: RepairNodePhase };
+interface RepairEventView {
+  phases: Map<string, RepairPhaseInfo>;
+  newContract: Set<string>;
+  contractRun: boolean;
+}
+
+function nodeKey(kind: NodeTarget['kind'], id: string): string {
+  return `${kind}:${id}`;
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function repairTargetAssignment(raw: unknown): Assignment | null {
+  const target = asRecord(raw);
+  const provider = asText(target.provider);
+  const baseModel = asText(target.model);
+  if (!provider && !baseModel) return null;
+  const effort = asText(target.effort);
+  const speed = asText(target.speed);
+  const model = baseModel && effort && !baseModel.includes('@')
+    ? `${baseModel}@${effort}${speed ? `+${speed}` : ''}`
+    : baseModel;
+  return { provider: provider || undefined, model: model || undefined };
+}
+
+function readCallPurpose(payload: Record<string, unknown>): RoleCallPurpose | undefined {
+  const raw = asText(payload.purpose);
+  return ROLE_CALL_PURPOSES.has(raw) ? raw as RoleCallPurpose : undefined;
+}
+
+function eventNodeTarget(event: Record<string, unknown>, payload: Record<string, unknown>): NodeTarget | null {
+  const taskId = asText(event.task_id);
+  if (taskId) return { kind: 'task', id: taskId };
+  const payloadKind = asText(payload.node_kind);
+  const payloadId = asText(payload.target_id);
+  if ((payloadKind === 'task' || payloadKind === 'milestone') && payloadId) {
+    return { kind: payloadKind, id: payloadId };
+  }
+  const milestoneId = asText(event.milestone_id);
+  return milestoneId ? { kind: 'milestone', id: milestoneId } : null;
+}
+
+function purposeNodeTarget(
+  event: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  purpose: RoleCallPurpose,
+): NodeTarget | null {
+  const kind: NodeTarget['kind'] | null = purpose.startsWith('task_')
+    ? 'task'
+    : purpose.startsWith('milestone_')
+      ? 'milestone'
+      : null;
+  if (kind === 'task') {
+    const id = asText(event.task_id) || (asText(payload.node_kind) === 'task' ? asText(payload.target_id) : '');
+    return id ? { kind, id } : null;
+  }
+  if (kind === 'milestone') {
+    const id = asText(event.milestone_id) || (asText(payload.node_kind) === 'milestone' ? asText(payload.target_id) : '');
+    return id ? { kind, id } : null;
+  }
+  return eventNodeTarget(event, payload);
+}
+
+function parseRoleCall(
+  event: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): { role: string; assignment: Assignment } | null {
+  const match = /^(?:Invoking|Completed)\s+([a-z0-9_]+)\s*\(([^)]+)\)/i.exec(asText(event.message));
+  const parsedTarget = match ? parseProviderModel(match[2]) : {};
+  const role = asText(payload.role) || (match ? match[1] : '');
+  const provider = asText(payload.provider) || parsedTarget.provider;
+  const model = asText(payload.model) || parsedTarget.model;
+  if (!provider && !model) return null;
+  return { role, assignment: { provider, model } };
+}
+
+function extractRepairEventView(events: readonly Record<string, unknown>[]): RepairEventView {
+  const view: RepairEventView = { phases: new Map(), newContract: new Set(), contractRun: false };
+  const isContract = (target: NodeTarget) => view.contractRun || view.newContract.has(nodeKey(target.kind, target.id));
+  const mark = (target: NodeTarget) => {
+    view.newContract.add(nodeKey(target.kind, target.id));
+  };
+  const phaseOf = (target: NodeTarget) => view.phases.get(nodeKey(target.kind, target.id))?.phase;
+  const setPhase = (target: NodeTarget, phase: RepairNodePhase) => {
+    mark(target);
+    view.phases.set(nodeKey(target.kind, target.id), { phase });
+  };
+
+  for (const event of events) {
+    const kind = asText(event.kind);
+    if (kind === 'run_created') {
+      if (readEventPayload(event).repair_contract === 1) view.contractRun = true;
+      continue;
+    }
+    if (kind === 'role_invoked' || kind === 'role_completed') {
+      const payload = readEventPayload(event);
+      const purpose = readCallPurpose(payload);
+      if (!purpose) continue;
+      const target = purposeNodeTarget(event, payload, purpose);
+      if (!target) continue;
+      mark(target);
+      const current = phaseOf(target);
+      const correction = positiveNumber(payload.correction) ?? 0;
+      const status = asText(payload.status);
+      if (purpose === 'task_execute') {
+        if (kind === 'role_completed' && status !== 'error' && status !== 'failed') {
+          setPhase(target, 'awaiting_review');
+        }
+      } else if (purpose === 'task_repair' || purpose === 'milestone_repair' || purpose === 'merge_conflict') {
+        if (kind === 'role_invoked') {
+          setPhase(target, 'repairing');
+        } else if (!status || status === 'ok') {
+          setPhase(target, 'awaiting_review');
+        } else {
+          setPhase(target, 'repairing');
+        }
+      } else if (REVIEW_PURPOSES.has(purpose)) {
+        if (kind === 'role_invoked') {
+          setPhase(target, correction > 0 ? 'review_correction' : 'awaiting_review');
+        } else if (correction > 0 && current === 'review_correction') {
+          // Keep the correction phase until a valid verdict arrives.
+        } else if (current !== 'review_correction') {
+          setPhase(target, 'awaiting_review');
+        }
+      }
+      continue;
+    }
+    if (kind === 'review_invalid') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      setPhase(target, asText(payload.action).toLowerCase() === 'correct' ? 'review_correction' : 'human');
+      continue;
+    }
+    if (kind === 'review_issues_updated') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      const verdict = asText(payload.verdict).toLowerCase();
+      setPhase(target, verdict === 'pass' ? 'passed' : verdict ? 'repairing' : 'human');
+      continue;
+    }
+    if (kind === 'repair_routing') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      mark(target);
+      const phaseName = asText(payload.phase);
+      if (phaseName === 'result') {
+        const actual = asRecord(payload.actual_target);
+        const hasActual = Boolean(asText(actual.provider) || asText(actual.model));
+        const current = phaseOf(target);
+        if (hasActual && current !== 'review_correction' && current !== 'human' && current !== 'upgrade_restricted') {
+          setPhase(target, 'awaiting_review');
+        }
+      } else if (phaseName === 'plan' || !phaseName) {
+        const reason = asText(payload.reason);
+        if (asText(payload.status) === 'stop') {
+          setPhase(target, UPGRADE_RESTRICTED_REASONS.has(reason) ? 'upgrade_restricted' : 'human');
+        } else {
+          setPhase(target, 'repairing');
+        }
+      }
+      continue;
+    }
+    if (kind === 'repair_stopped') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      const reason = asText(payload.reason);
+      setPhase(target, UPGRADE_RESTRICTED_REASONS.has(reason) ? 'upgrade_restricted' : 'human');
+      continue;
+    }
+    if (kind === 'repair_round_registered' || kind === 'repair_round_finished'
+      || kind === 'repair_round_voided' || kind === 'review_requested') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      if (kind === 'review_requested' && !isContract(target)) continue;
+      const phase: RepairNodePhase = kind === 'repair_round_registered'
+        ? 'repairing'
+        : kind === 'repair_round_voided'
+          ? (phaseOf(target) ?? 'repairing')
+          : 'awaiting_review';
+      setPhase(target, phase);
+      continue;
+    }
+    if (kind === 'task_review_passed' || kind === 'task_review_rejected' || kind === 'task_scene_review_unresolved'
+      || kind === 'task_step_up' || kind === 'task_escalated' || kind === 'task_passed' || kind === 'task_failed'
+      || kind === 'milestone_rejected' || kind === 'milestone_fix_round' || kind === 'milestone_fix_applied'
+      || kind === 'milestone_fix_round_voided' || kind === 'milestone_passed') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (!target) continue;
+      if (!isContract(target)) {
+        if ((kind === 'task_step_up' || kind === 'task_escalated') && asText(payload.call_id)) mark(target);
+        else continue;
+      }
+      const current = phaseOf(target);
+      if (kind === 'task_review_passed' || kind === 'task_passed' || kind === 'milestone_passed') {
+        setPhase(target, 'passed');
+      } else if (kind === 'task_review_rejected' || kind === 'milestone_rejected' || kind === 'milestone_fix_round') {
+        if (current !== 'human' && current !== 'upgrade_restricted' && current !== 'review_correction') {
+          setPhase(target, 'repairing');
+        } else {
+          mark(target);
+        }
+      } else if (kind === 'milestone_fix_applied' || kind === 'milestone_fix_round_voided') {
+        setPhase(target, 'awaiting_review');
+      } else if (kind === 'task_scene_review_unresolved') {
+        if (current !== 'passed') setPhase(target, 'human'); else mark(target);
+      } else if (kind === 'task_failed') {
+        if (current !== 'passed' && current !== 'upgrade_restricted') setPhase(target, 'human'); else mark(target);
+      } else {
+        mark(target);
+      }
+      continue;
+    }
+  }
+  return view;
+}
+
+function repairPhaseToExecutionState(phase: RepairNodePhase): ExecutionState {
+  switch (phase) {
+    case 'passed': return 'passed';
+    case 'awaiting_review': return 'active';
+    case 'review_correction':
+    case 'repairing': return 'retrying';
+    case 'upgrade_restricted':
+    case 'human': return 'escalated';
+  }
+}
+
+function extractMilestoneRemediation(events: readonly Record<string, unknown>[]): Map<string, MilestoneRemediation> {
+  const byMilestone = new Map<string, MilestoneRemediation>();
+  const ensure = (msId: string): MilestoneRemediation => {
+    let item = byMilestone.get(msId);
+    if (!item) {
+      item = { fixing: false, completedFixRoles: new Set() };
+      byMilestone.set(msId, item);
+    }
+    return item;
+  };
+
+  for (const event of events) {
+    const kind = asText(event.kind);
+    if (kind === 'failure_retried') {
+      for (const item of byMilestone.values()) {
+        item.fixing = false;
+        item.round = undefined;
+      }
+      continue;
+    }
+    const msId = asText(event.milestone_id);
+    if (!msId) continue;
+    const taskId = asText(event.task_id);
+    const msg = asText(event.message);
+    if (kind === 'milestone_fix_round') {
+      const entry = ensure(msId);
+      const payload = readEventPayload(event);
+      const rawRound = payload.round;
+      const msgRound = /\bround\s+(\d+)\b/i.exec(msg);
+      entry.fixing = true;
+      entry.round = typeof rawRound === 'number' && Number.isFinite(rawRound) && rawRound > 0
+        ? rawRound
+        : (msgRound ? Number(msgRound[1]) : 1);
+      entry.fixRole = 'critical_executor';
+      entry.fixAssign = undefined;
+    } else if (kind === 'milestone_fix_round_voided' || kind === 'milestone_passed') {
+      ensure(msId).fixing = false;
+    } else if (kind === 'milestone_fix_applied') {
+      const entry = ensure(msId);
+      entry.completedFixRoles.add(entry.fixRole ?? 'critical_executor');
+    } else if ((kind === 'role_invoked' || kind === 'role_completed') && !taskId) {
+      const payload = readEventPayload(event);
+      const purpose = readCallPurpose(payload);
+      if (purpose) {
+        if (purpose !== 'milestone_repair' && purpose !== 'milestone_review') continue;
+        const parsedCall = parseRoleCall(event, payload);
+        if (!parsedCall || !(parsedCall.assignment.provider || parsedCall.assignment.model)) continue;
+        const entry = ensure(msId);
+        const role = parsedCall.role || (purpose === 'milestone_review' ? 'milestone_reviewer' : 'critical_executor');
+        if (purpose === 'milestone_review') {
+          entry.reviewerAssign = parsedCall.assignment;
+          if (kind === 'role_invoked') {
+            if (entry.fixing && entry.fixRole) entry.completedFixRoles.add(entry.fixRole);
+            entry.fixing = false;
+          }
+        } else {
+          entry.fixing = true;
+          const round = positiveNumber(payload.round);
+          if (round !== undefined) entry.round = round;
+          entry.fixRole = role;
+          entry.fixAssign = parsedCall.assignment;
+          if (kind === 'role_completed') entry.completedFixRoles.add(role);
+        }
+        continue;
+      }
+      const match = /^(?:Invoking|Completed)\s+([a-z0-9_]+)\s*\(([^)]+)\)/i.exec(msg);
+      if (!match) continue;
+      const [, role, target] = match;
+      const parsed = parseProviderModel(target);
+      const entry = ensure(msId);
+      if (role === 'milestone_reviewer') {
+        if (parsed.provider || parsed.model) entry.reviewerAssign = parsed;
+        if (kind === 'role_invoked') {
+          if (entry.fixing && entry.fixRole) entry.completedFixRoles.add(entry.fixRole);
+          entry.fixing = false;
+        }
+      } else {
+        entry.fixRole = role;
+        if (parsed.provider || parsed.model) entry.fixAssign = parsed;
+        if (kind === 'role_completed') entry.completedFixRoles.add(role);
+      }
+    } else if (kind === 'repair_routing') {
+      const payload = readEventPayload(event);
+      const nodeKind = asText(payload.node_kind);
+      const targetId = asText(payload.target_id);
+      if ((nodeKind && nodeKind !== 'milestone') || (targetId && targetId !== msId)) continue;
+      const phase = asText(payload.phase);
+      const round = positiveNumber(payload.round);
+      const entry = ensure(msId);
+      if (phase === 'plan') {
+        if (asText(payload.status) === 'stop') {
+          entry.fixing = false;
+        } else {
+          entry.fixing = true;
+          if (round !== undefined) entry.round = round;
+          const plannedRaw = asRecord(payload.candidate_target ?? payload.planned_target);
+          entry.fixRole = asText(plannedRaw.role) || entry.fixRole || 'critical_executor';
+          const planned = repairTargetAssignment(plannedRaw);
+          if (planned) entry.fixAssign = planned;
+        }
+      } else if (phase === 'result') {
+        if (round !== undefined) entry.round = round;
+        const actualRaw = asRecord(payload.actual_target);
+        const actual = repairTargetAssignment(actualRaw);
+        if (actual) {
+          entry.fixRole = asText(actualRaw.role) || entry.fixRole || 'critical_executor';
+          entry.fixAssign = actual;
+        }
+      }
+    } else if (kind === 'repair_stopped') {
+      const payload = readEventPayload(event);
+      const nodeKind = asText(payload.node_kind);
+      const targetId = asText(payload.target_id);
+      if ((nodeKind && nodeKind !== 'milestone') || (targetId && targetId !== msId)) continue;
+      ensure(msId).fixing = false;
+    }
+  }
+  return byMilestone;
+}
+
+function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEventView): {
   byTaskId: Map<string, Assignment>;
+  executed: Map<string, Assignment>;
   byRole: Map<string, Assignment>;
   reviewByTaskId: Map<string, TaskReview>;
 } {
   const byTaskId = new Map<string, Assignment>();
+  const executed = new Map<string, Assignment>();
+  function recordExecution(id: string, assignment: Assignment) {
+    executed.set(id, assignment);
+    byTaskId.set(id, assignment);
+  }
   const byRole = new Map<string, Assignment>();
   const reviewByTaskId = new Map<string, TaskReview>();
+  const callsById = new Map<string, {
+    node: NodeTarget;
+    seat: 'executor' | 'reviewer';
+    assignment: Assignment;
+    role: string;
+    purpose: RoleCallPurpose;
+  }>();
+  const latestCallBySeat = new Map<string, string>();
+  const isNewTask = (taskId: string) => repairView.contractRun
+    || repairView.newContract.has(nodeKey('task', taskId));
 
   for (const event of snapshot.events) {
     const kind = asText(event.kind);
     const taskId = asText(event.task_id);
     const msg = asText(event.message);
     if (kind === 'role_invoked' || kind === 'role_completed') {
+      const payload = readEventPayload(event);
+      const callId = asText(payload.call_id);
+      const known = callId ? callsById.get(callId) : undefined;
+      const purpose = readCallPurpose(payload) ?? known?.purpose;
+      if (purpose) {
+        if (callId && kind === 'role_invoked' && callsById.has(callId)) continue;
+        const target = kind === 'role_completed' && known
+          ? known.node
+          : purposeNodeTarget(event, payload, purpose);
+        if (!target) continue;
+        const seat = kind === 'role_completed' && known
+          ? known.seat
+          : REVIEW_PURPOSES.has(purpose) ? 'reviewer' : 'executor';
+        const parsedCall = parseRoleCall(event, payload);
+        const assignment = parsedCall?.assignment ?? known?.assignment;
+        const role = parsedCall?.role || known?.role || '';
+        if (!assignment) continue;
+        if (callId && !known) {
+          callsById.set(callId, { node: target, seat, assignment, role, purpose });
+        }
+        const seatKey = `${nodeKey(target.kind, target.id)}:${seat}`;
+        if (kind === 'role_completed' && callId) {
+          const latest = latestCallBySeat.get(seatKey);
+          if (latest && latest !== callId) continue;
+          if (!latest) latestCallBySeat.set(seatKey, callId);
+        } else if (kind === 'role_invoked' && callId) {
+          latestCallBySeat.set(seatKey, callId);
+        }
+        if (role) byRole.set(role, assignment);
+        if (target.kind === 'task') {
+          if (seat === 'reviewer') {
+            const previous = reviewByTaskId.get(target.id);
+            const status = asText(payload.status);
+            const failed = kind === 'role_completed' && status !== '' && status !== 'ok';
+            const state: ReviewState = kind === 'role_invoked'
+              ? 'running'
+              : failed
+                ? null
+                : (previous ? previous.state : 'running');
+            reviewByTaskId.set(target.id, { ...assignment, state });
+          } else {
+            recordExecution(target.id, assignment);
+          }
+        }
+        continue;
+      }
       const match = /^(?:Invoking|Completed)\s+([a-z0-9_]+)\s*\(([^)]+)\)/i.exec(msg);
       if (match) {
         const [, role, target] = match;
@@ -181,7 +636,7 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
             const state = kind === 'role_invoked' || !previous ? 'running' : previous.state;
             reviewByTaskId.set(taskId, { ...parsed, state });
           } else {
-            byTaskId.set(taskId, parsed);
+            recordExecution(taskId, parsed);
           }
         }
       }
@@ -189,21 +644,66 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
       const match = /^Allocated\s+\S+\s+to\s+(\S+)$/.exec(msg);
       const parsed = match ? parseProviderModel(match[1]) : {};
       if (parsed.provider || parsed.model) byTaskId.set(taskId, parsed);
-    } else if ((kind === 'task_review_passed' || kind === 'task_review_rejected') && taskId) {
+    } else if (kind === 'review_issues_updated') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (target?.kind === 'task') {
+        const review = reviewByTaskId.get(target.id);
+        const verdict = asText(payload.verdict).toLowerCase();
+        const state: ReviewState = verdict === 'pass' ? 'passed' : verdict ? 'rejected' : null;
+        if (review) reviewByTaskId.set(target.id, { ...review, state });
+      }
+    } else if (kind === 'review_invalid') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (target?.kind === 'task') {
+        const review = reviewByTaskId.get(target.id);
+        if (review) reviewByTaskId.set(target.id, { ...review, state: null });
+      }
+    } else if (kind === 'task_passed') {
+      if (taskId && isNewTask(taskId)) {
+        const review = reviewByTaskId.get(taskId);
+        if (review) reviewByTaskId.set(taskId, { ...review, state: 'passed' });
+      }
+    } else if (kind === 'task_failed') {
+      if (taskId && isNewTask(taskId)) {
+        const review = reviewByTaskId.get(taskId);
+        if (review && review.state === 'running') reviewByTaskId.set(taskId, { ...review, state: null });
+      }
+    } else if (kind === 'repair_routing') {
+      const payload = readEventPayload(event);
+      const target = eventNodeTarget(event, payload);
+      if (target?.kind === 'task' && asText(payload.phase) === 'result') {
+        const actualRaw = asRecord(payload.actual_target);
+        const assignment = repairTargetAssignment(actualRaw);
+        if (assignment) {
+          recordExecution(target.id, assignment);
+          const role = asText(actualRaw.role);
+          if (role) byRole.set(role, assignment);
+        }
+      }
+    } else if ((kind === 'task_review_passed' || kind === 'task_review_rejected' || kind === 'task_scene_review_unresolved') && taskId) {
       const review = reviewByTaskId.get(taskId);
       if (review) reviewByTaskId.set(taskId, { ...review, state: kind === 'task_review_passed' ? 'passed' : 'rejected' });
-    } else if ((kind === 'task_model_allocated' || kind === 'task_step_up') && msg.startsWith('{')) {
-      try {
-        const parsedJson = JSON.parse(msg) as Record<string, unknown>;
-        const target = asText(parsedJson.assigned_model ?? parsedJson.target ?? parsedJson.to_target);
+    } else if (kind === 'task_model_allocated' || kind === 'task_step_up' || kind === 'task_escalated') {
+      let parsedJson: Record<string, unknown> | null = null;
+      if ((kind === 'task_model_allocated' || kind === 'task_step_up') && msg.startsWith('{')) {
+        try {
+          parsedJson = JSON.parse(msg) as Record<string, unknown>;
+        } catch {
+          // Ignore unparseable audit JSON messages.
+        }
+      }
+      if (!parsedJson) {
+        const payload = readEventPayload(event);
+        if (asText(payload.call_id)) parsedJson = payload;
+      }
+      if (parsedJson && taskId) {
+        const target = asText(parsedJson.assigned_model ?? parsedJson.target ?? parsedJson.to_target ?? parsedJson.to);
         const provider = asText(parsedJson.provider);
         const model = asText(parsedJson.model);
         const parsed = target ? parseProviderModel(target) : { provider: provider || undefined, model: model || undefined };
-        if ((parsed.provider || parsed.model) && taskId) {
-          byTaskId.set(taskId, parsed);
-        }
-      } catch {
-        // Ignore unparseable audit JSON messages.
+        if (parsed.provider || parsed.model) byTaskId.set(taskId, parsed);
       }
     }
   }
@@ -217,12 +717,14 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
     }
   }
 
-  return { byTaskId, byRole, reviewByTaskId };
+  return { byTaskId, executed, byRole, reviewByTaskId };
 }
 
 export interface LiveRunGraphOptions {
   /** `max_concurrency` per provider, for the parallel-workers badge on task cards. */
   providerConcurrency?: Record<string, number>;
+  /** Saved choices by canvas node and slot, used before a call is recorded for that slot. */
+  manual?: Record<string, Partial<Record<'execute_model' | 'review_model' | 'fix_model', Assignment>>>;
 }
 
 /** Static renders may pass nowEpochSec to advance active durations past telemetry.server_now. */
@@ -235,7 +737,9 @@ export function buildLiveRunGraph(
   const run = snapshot.run ?? {};
   const runId = asText(run.id) || 'run-live';
   const runStatus = asText(run.status).toUpperCase();
-  const { byTaskId, byRole, reviewByTaskId } = extractActorAssignments(snapshot);
+  const repairView = extractRepairEventView(snapshot.events);
+  const { byTaskId, executed, byRole, reviewByTaskId } = extractActorAssignments(snapshot, repairView);
+  const milestoneRemediation = extractMilestoneRemediation(snapshot.events);
   const { telemetry } = snapshot;
   const stages = telemetry?.stages ?? [];
 
@@ -263,6 +767,10 @@ export function buildLiveRunGraph(
   const nodes: WorkflowNode[] = [];
   const edges: WorkflowEdge[] = [];
   const nodeStates: Record<string, ExecutionState> = {};
+  // A failed task or milestone waiting for a person shows as escalated, so its own status is kept here.
+  const failedStatusNodeIds = new Set<string>();
+  // Reviews still waiting for tasks: a passed task has already handed over to them.
+  const awaitingReviewerIds = new Set<string>();
 
   const plannerId = 'live-planner';
 
@@ -409,13 +917,20 @@ export function buildLiveRunGraph(
       const taskTitle = asText(task.title) || taskId;
       const role = asText(task.current_role) || asText(task.assignee_role) || 'bulk_worker';
       const assignedTarget = asText(task.assigned_model);
-      const taskAssign = assignedTarget
-        ? parseProviderModel(assignedTarget)
-        : byTaskId.get(taskId) ?? byRole.get(role);
+      const newContractTask = repairView.contractRun || repairView.newContract.has(nodeKey('task', taskId));
+      const defaultAssign = newContractTask
+        ? (byTaskId.get(taskId) ?? (assignedTarget ? parseProviderModel(assignedTarget) : byRole.get(role)))
+        : (assignedTarget
+          ? parseProviderModel(assignedTarget)
+          : byTaskId.get(taskId) ?? byRole.get(role));
 
       const nodeId = `live-task-${taskId}`;
+      const choice = options.manual?.[nodeId];
+      const taskAssign = choice?.execute_model ? executed.get(taskId) ?? choice.execute_model : defaultAssign;
       const concurrency = taskAssign?.provider ? options.providerConcurrency?.[taskAssign.provider] : undefined;
-      const review = reviewByTaskId.get(taskId);
+      const review = reviewByTaskId.get(taskId) ?? (choice?.review_model && { ...choice.review_model, state: null });
+      const repairPhase = repairView.phases.get(nodeKey('task', taskId))?.phase;
+      const domain = taskDomain(task);
       nodes.push({
         id: nodeId,
         type: 'worker_node',
@@ -424,11 +939,22 @@ export function buildLiveRunGraph(
         position: { x: baseX + col * LIVE_COLUMN_GAP, y: rowY },
         config: {
           ...nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
+          ...(domain ? { domain } : {}),
           ...(concurrency !== undefined && concurrency > 1 ? { concurrency } : {}),
-          ...(review ? { reviewer_provider: review.provider, reviewer_model: review.model, review_state: review.state } : {}),
+          ...(review
+            ? {
+              reviewer_provider: review.provider,
+              reviewer_model: review.model,
+              ...(review.state !== null ? { review_state: review.state } : {}),
+            }
+            : {}),
+          ...(repairPhase ? { repair_phase: repairPhase } : {}),
         },
       });
-      nodeStates[nodeId] = mapRunStatusToExecutionState(task.status);
+      nodeStates[nodeId] = repairPhase
+        ? repairPhaseToExecutionState(repairPhase)
+        : mapRunStatusToExecutionState(task.status);
+      if (mapRunStatusToExecutionState(task.status) === 'failed') failedStatusNodeIds.add(nodeId);
 
       const deps = depsById.get(taskId) ?? [];
       if (deps.length === 0) {
@@ -470,20 +996,54 @@ export function buildLiveRunGraph(
       });
     }
 
-    const reviewerAssign = byRole.get('milestone_reviewer');
-    const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
+    const remediation = milestoneRemediation.get(msId);
+    const baseMsState = mapRunStatusToExecutionState(ms.status);
+    const isFixing = Boolean(remediation?.fixing && baseMsState === 'active');
+    // A milestone is RUNNING from its first task and FAILED with any of them, but its review only starts once every task has passed.
+    const taskStates = msTasks.map((task) => mapRunStatusToExecutionState(task.status));
+    const awaitingTasks = !isFixing && (baseMsState === 'active'
+      ? taskStates.some((state) => state !== 'passed')
+      : baseMsState === 'failed' && taskStates.includes('failed'));
+    if (awaitingTasks) awaitingReviewerIds.add(reviewerId);
+    const activeMsRole = isFixing ? (remediation?.fixRole ?? 'critical_executor') : 'milestone_reviewer';
+    const choice = options.manual?.[reviewerId];
+    const reviewerAssign = isFixing
+      ? (remediation?.fixAssign ?? choice?.fix_model ?? byRole.get(activeMsRole))
+      : (remediation?.reviewerAssign ?? choice?.review_model ?? byRole.get('milestone_reviewer'));
+    const reviewerTiming = awaitingTasks ? undefined : stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
     const centerY = msTasks.length > 0 ? ((tallest - 1) * LIVE_ROW_GAP) / 2 : 120;
     const reviewerX = baseX + (lastColumn + 1) * LIVE_COLUMN_GAP;
     milestoneX = reviewerX + LIVE_COLUMN_GAP;
+    const fixRound = remediation?.round ?? 1;
+    const fixSuffix = isFixing
+      ? (locale === 'en' ? ` (Fix #${fixRound})` : `（第 ${fixRound} 轮修复）`)
+      : '';
+    const msLabel = isFixing
+      ? `${truncateLabel(`${msId} · ${msTitle}`, Math.max(12, 38 - fixSuffix.length))}${fixSuffix}`
+      : truncateLabel(`${msId} · ${msTitle}`, 38);
+    const msConfig = nodeConfig(reviewerAssign, reviewerTiming);
+    const msPhase = repairView.phases.get(nodeKey('milestone', msId))?.phase;
+    const baseConfig = isFixing ? { ...msConfig, fix_round: fixRound } : msConfig;
     nodes.push({
       id: reviewerId,
       type: 'reviewer_node',
-      label: truncateLabel(`${msId} · ${msTitle}`, 38),
-      role: 'milestone_reviewer',
+      label: msLabel,
+      role: activeMsRole,
       position: { x: reviewerX, y: centerY },
-      config: nodeConfig(reviewerAssign, reviewerTiming),
+      config: msPhase ? { ...(baseConfig ?? {}), repair_phase: msPhase } : baseConfig,
     });
-    nodeStates[reviewerId] = mapRunStatusToExecutionState(ms.status);
+    nodeStates[reviewerId] = isFixing
+      ? 'retrying'
+      : msPhase === 'human' || msPhase === 'upgrade_restricted'
+        ? 'escalated'
+        : msPhase === 'review_correction' || msPhase === 'repairing'
+          ? 'retrying'
+          : msPhase === 'passed'
+            ? 'passed'
+            : awaitingTasks
+              ? 'idle'
+              : baseMsState;
+    if (baseMsState === 'failed' && !awaitingTasks) failedStatusNodeIds.add(reviewerId);
 
     prevReviewerId = reviewerId;
     prevSourceHandle = 'approve';
@@ -494,18 +1054,21 @@ export function buildLiveRunGraph(
   nodes.push({
     id: gateId,
     type: 'human_gate_node',
-    label: locale === 'en' ? 'L0 Final Gate' : 'L0 终审合入',
+    label: locale === 'en' ? 'L0 Final Gate' : 'L0 验收并合并',
     role: 'brainstorm_and_final_gate',
     position: { x: milestoneX, y: 120 },
     config: { provider: gateAssign.provider, model: gateAssign.model },
   });
+  // A run that waits, pauses or fails during the build has not reached the final gate.
+  const atFinalGate = nodeStates[prevReviewerId] === 'passed';
+  const failedEarlier = failedStatusNodeIds.size > 0 || Object.values(nodeStates).includes('failed');
   nodeStates[gateId] = runStatus === 'COMPLETED'
     ? 'passed'
-    : runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN'
+    : runStatus === 'READY_FOR_FINAL_GATE' || (runStatus === 'WAITING_HUMAN' && atFinalGate)
       ? 'active'
-      : runStatus === 'REJECTED' || runStatus === 'FAILED'
+      : runStatus === 'REJECTED' || (runStatus === 'FAILED' && !failedEarlier)
         ? 'failed'
-        : runStatus === 'PAUSED'
+        : runStatus === 'PAUSED' && atFinalGate
           ? 'retrying'
           : 'idle';
 
@@ -519,14 +1082,19 @@ export function buildLiveRunGraph(
 
   const activeEdgeIds = new Set<string>();
   const traversedEdgeIds = new Set<string>();
+  const runState = mapRunStatusToCanvasRunState(runStatus);
+  const failedEdgeIds = new Set<string>();
   for (const edge of edges) {
     const src = nodeStates[edge.source] ?? 'idle';
     const tgt = nodeStates[edge.target] ?? 'idle';
-    if (src === 'passed' && tgt !== 'idle') {
+    if (src === 'passed' && (tgt !== 'idle' || awaitingReviewerIds.has(edge.target))) {
       traversedEdgeIds.add(edge.id);
     }
     if ((src === 'active' || tgt === 'active' || tgt === 'retrying') && src !== 'idle') {
       activeEdgeIds.add(edge.id);
+    }
+    if (runState === 'failed' && (tgt === 'failed' || (tgt !== 'passed' && failedStatusNodeIds.has(edge.target)))) {
+      failedEdgeIds.add(edge.id);
     }
   }
 
@@ -545,82 +1113,7 @@ export function buildLiveRunGraph(
     nodeStates,
     activeEdgeIds,
     traversedEdgeIds,
+    runState,
+    failedEdgeIds,
   };
-}
-
-export function deriveLiveRoleStates(
-  graph: WorkflowGraph,
-  snapshot: LiveRunSnapshot | null | undefined,
-): Record<string, ExecutionState> {
-  const states: Record<string, ExecutionState> = Object.fromEntries(
-    graph.nodes.map(({ id }) => [id, 'idle'] as const),
-  );
-  const run = snapshot?.run;
-  if (!snapshot || !run) return states;
-
-  const runStatus = asText(run.status).toUpperCase();
-  const isLive = runStatus === 'PLANNING'
-    || runStatus === 'RUNNING'
-    || runStatus === 'PAUSED'
-    || runStatus === 'WAITING_HUMAN'
-    || runStatus === 'READY_FOR_FINAL_GATE';
-  if (!isLive) return states;
-
-  const activeRoles = new Set<string>();
-  const passedRoles = new Set<string>();
-  const retryingRoles = new Set<string>();
-  let hasActiveTask = false;
-  let hasPassedTask = false;
-
-  if (runStatus === 'PLANNING') {
-    activeRoles.add('tactical_planner');
-  } else if (snapshot.milestones.length > 0 || snapshot.tasks.length > 0) {
-    passedRoles.add('tactical_planner');
-  }
-
-  for (const task of snapshot.tasks) {
-    const role = asText(task.current_role) || asText(task.assignee_role);
-    const taskState = mapRunStatusToExecutionState(task.status);
-    if (taskState === 'active') {
-      hasActiveTask = true;
-      if (role) activeRoles.add(role);
-    } else if (taskState === 'retrying') {
-      hasActiveTask = true;
-      if (role) retryingRoles.add(role);
-    } else if (taskState === 'passed') {
-      hasPassedTask = true;
-      if (role) passedRoles.add(role);
-    }
-  }
-
-  for (const ms of snapshot.milestones) {
-    const msState = mapRunStatusToExecutionState(ms.status);
-    if (msState === 'active') activeRoles.add('milestone_reviewer');
-    else if (msState === 'passed') passedRoles.add('milestone_reviewer');
-  }
-
-  if (runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN') {
-    activeRoles.add('brainstorm_and_final_gate');
-  }
-
-  for (const node of graph.nodes) {
-    const role = asText(node.role);
-    if (role && activeRoles.has(role)) {
-      states[node.id] = 'active';
-    } else if (role && retryingRoles.has(role)) {
-      states[node.id] = 'retrying';
-    } else if (role && passedRoles.has(role)) {
-      states[node.id] = 'passed';
-    } else if (node.type === 'human_gate_node' && (runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN')) {
-      states[node.id] = 'active';
-    } else if (node.type === 'gate_node' && hasPassedTask && !hasActiveTask) {
-      states[node.id] = 'passed';
-    } else if (node.type === 'gate_node' && hasActiveTask) {
-      states[node.id] = 'active';
-    } else if (node.type === 'merge_node' && (runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN')) {
-      states[node.id] = 'passed';
-    }
-  }
-
-  return states;
 }

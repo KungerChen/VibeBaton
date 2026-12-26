@@ -1,3 +1,7 @@
+import { act, Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { vi } from 'vitest';
+
 export class TestNode {
   childNodes: TestNode[] = [];
   parentNode: TestNode | null = null;
@@ -76,10 +80,30 @@ export class TestNode {
   }
 }
 
+function createTestStyle(): Record<string, string> {
+  const style: Record<string, string> = {};
+  Object.defineProperties(style, {
+    setProperty: {
+      value(name: string, value: string) {
+        if (value === '') delete style[name];
+        else style[name] = String(value);
+      },
+    },
+    removeProperty: {
+      value(name: string) {
+        const prev = style[name] ?? '';
+        delete style[name];
+        return prev;
+      },
+    },
+  });
+  return style;
+}
+
 export class TestElement extends TestNode {
   tagName: string;
   namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
+  style: Record<string, string> = createTestStyle();
   dataset: Record<string, string> = {};
   attributes: Record<string, string> = {};
   value = '';
@@ -131,6 +155,15 @@ export class TestElement extends TestNode {
     }
     return null;
   }
+  querySelectorAll(selector: string): TestElement[] {
+    const selectors = selector.split(',').map((part) => part.trim());
+    return collectElements(this, (el) => el !== this && selectors.some((part) => el.matchesCompound(part)));
+  }
+  /** This element and its descendants with a tag name, in document order; `'*'` matches any tag. */
+  findAll(tag: string, predicate: (el: TestElement) => boolean = () => true): TestElement[] {
+    return collectElements(this, (el) => (tag === '*' || el.tagName === tag.toUpperCase()) && predicate(el));
+  }
+  find(tag: string, predicate?: (el: TestElement) => boolean): TestElement | undefined { return this.findAll(tag, predicate)[0]; }
   compareDocumentPosition(other: TestNode): number {
     if (other === this) return 0;
     const ancestors = (node: TestNode) => {
@@ -231,3 +264,116 @@ export function resolveControlLabelText(control: TestElement, rootNode: TestElem
   return parts.join(' ').trim();
 }
 
+export function stubTestDom(
+  createRootFn: (container: HTMLElement) => { render(node: unknown): void; unmount(): void },
+  options: {
+    innerWidth?: number;
+    innerHeight?: number;
+    locale?: string;
+    stubGlobal?: (name: string, value: unknown) => void;
+  } = {},
+) {
+  const doc = new TestDocument();
+  const storage = new Map<string, string>();
+  const win = Object.assign(new EventTarget(), {
+    document: doc,
+    HTMLIFrameElement: class {},
+    innerWidth: options.innerWidth ?? 1024,
+    innerHeight: options.innerHeight ?? 768,
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? options.locale ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value); },
+      removeItem: (key: string) => { storage.delete(key); },
+    },
+  });
+  const set = options.stubGlobal ?? ((name: string, value: unknown) => { (globalThis as Record<string, unknown>)[name] = value; });
+  set('document', doc);
+  set('window', win);
+  set('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const root = createRootFn(container as unknown as HTMLElement);
+  return { doc, win, container, root };
+}
+
+type TestDom = ReturnType<typeof stubTestDom>;
+
+export interface MountOptions {
+  /** Stored locale that I18nProvider picks up; 'en' when omitted. */
+  locale?: string;
+  innerWidth?: number;
+  innerHeight?: number;
+  /** Runs once after the globals are stubbed and before the first render. */
+  setup?: (dom: Pick<TestDom, 'doc' | 'win'>) => void;
+}
+
+const mountedRoots = new Set<Root>();
+
+/**
+ * Renders `element` into a fresh test DOM whose globals are stubbed through `vi.stubGlobal`.
+ *
+ * - Provider: the element renders exactly as given. Components that read `useI18n` need an
+ *   explicit `createElement(I18nProvider, null, ...)`, here and in every `render(next)`.
+ * - Options: use `setup` to replace parts of the DOM before rendering, for example
+ *   `setup: ({ win }) => { Object.assign(win, { localStorage, matchMedia }); }`. Unrelated
+ *   globals such as `fetch` can be stubbed with `vi.stubGlobal` before calling `mount`.
+ * - Flushing: `mount` and `render` await one async `act`. Await another `act` in the test file
+ *   when a component needs more microtasks or timers.
+ * - Cleanup: in `afterEach`, call `unmountAll()` first and `vi.unstubAllGlobals()` second,
+ *   because effect cleanups still use the stubbed window and document.
+ */
+export async function mount(element: ReactNode, options: MountOptions = {}) {
+  const { setup, ...domOptions } = options;
+  const { doc, win, container, root: created } = stubTestDom(createRoot, { ...domOptions, stubGlobal: vi.stubGlobal });
+  const root = created as Root;
+  mountedRoots.add(root);
+  setup?.({ doc, win });
+  const render = (next: ReactNode) => act(async () => { root.render(next); });
+  const unmount = () => {
+    mountedRoots.delete(root);
+    act(() => { root.unmount(); });
+  };
+  await render(element);
+  return { doc, win, container, root, render, unmount };
+}
+
+/** Synchronously unmounts every root created by `mount`; call it before `vi.unstubAllGlobals()`. */
+export function unmountAll() {
+  const roots = [...mountedRoots];
+  mountedRoots.clear();
+  act(() => { for (const root of roots) root.unmount(); });
+}
+
+export function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+export function elements(node: ReactNode): ReactElement<Record<string, unknown> & { children?: ReactNode }>[] {
+  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown> & { children?: ReactNode }>(child)
+    ? [child, ...elements(child.props.children)] : []);
+}
+
+export function memoryStorage(initial: Record<string, string> = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem: vi.fn((key: string) => data.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
+    removeItem: vi.fn((key: string) => { data.delete(key); }),
+  };
+}
+
+export function flush(ms = 0) {
+  return act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+}
+
+export function findButton(container: TestNode, label: string): TestElement | undefined {
+  return collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent.trim() === label)[0];
+}
+
+export function clickNode(node: TestNode) {
+  return act(async () => { (propsOf(node).onClick as () => void)(); });
+}

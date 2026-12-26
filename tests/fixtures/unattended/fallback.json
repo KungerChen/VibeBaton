@@ -1,0 +1,7 @@
+{
+  "$base": "missing.json",
+  "overrides": {
+    "config": "baton.example.toml",
+    "extra": null
+  }
+}

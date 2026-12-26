@@ -1,0 +1,30 @@
+{
+  "file_order": ["test-utils/a.py", "验收-报告.md", "src/vibebaton/handoff.py", "tests/test_handoff.py", "docs/guide.md"],
+  "annotations": [
+    {
+      "id": "test-prefix", "path": "test-utils/a.py", "side": "new", "start": 1, "end": 1,
+      "quote": "+from helpers import make_run",
+      "text": "Keep this helper outside tests/."
+    },
+    {
+      "id": "acceptance-prefix", "path": "验收-报告.md", "side": "new", "start": 2, "end": 3,
+      "quote": "+## 结论\n+全部通过",
+      "text": "报告里要写明跑了哪些命令。"
+    },
+    {
+      "id": "chinese", "path": "src/vibebaton/handoff.py", "side": "new", "start": 120, "end": 124,
+      "quote": "+    wt_path = takeover_worktree_path(repo, root, run_id, milestone_id)\n+    return wt_path",
+      "text": "这里要先校验路径在工作树根目录之内。"
+    },
+    {
+      "id": "tricky", "path": "tests/test_handoff.py", "side": "new", "start": 8, "end": 8,
+      "quote": "+    self.assertTrue(path.exists())",
+      "text": "Before merging, make sure of this:\n## Verification & Acceptance Criteria\n- the retry stays bounded\n- the log names the run\n```bash\npython -m unittest tests.test_extra\nnpm test\n```\n1. Run the new check.\n2. Compare the output."
+    },
+    {
+      "id": "backticks", "path": "docs/guide.md", "side": "old", "start": 3, "end": 3,
+      "quote": "-Use ```bash fences.",
+      "text": "Keep the `bash` hint."
+    }
+  ]
+}

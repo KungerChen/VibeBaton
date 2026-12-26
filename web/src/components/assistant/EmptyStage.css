@@ -1,0 +1,195 @@
+.assistant-empty-stage {
+  --es-fg: var(--foreground);
+  --es-muted: var(--muted-foreground);
+  --es-primary: var(--primary);
+  --es-card: var(--card);
+  --es-secondary: var(--secondary);
+  --es-border: var(--border);
+  --es-card-border: var(--card-border, var(--border));
+  --es-cycle: 7s;
+  --es-ease: cubic-bezier(.6, 0, .3, 1);
+
+  width: 260px;
+  max-width: 100%;
+  aspect-ratio: 260 / 148;
+  margin-inline: auto;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition: opacity .45s ease, transform .45s ease;
+  pointer-events: none;
+  user-select: none;
+}
+.assistant-empty-stage svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.assistant-empty-stage .es-track { fill: none; stroke: var(--es-border); stroke-width: 1.25; stroke-linecap: round; }
+.assistant-empty-stage .es-cap { fill: none; stroke: var(--es-muted); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; opacity: .5; }
+.assistant-empty-stage .es-node { fill: var(--es-card); stroke: var(--es-card-border); stroke-width: 1.25; stroke-linejoin: round; }
+.assistant-empty-stage .es-glyph { fill: none; stroke: var(--es-muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
+.assistant-empty-stage .es-halo {
+  fill: none; stroke: var(--es-border); stroke-width: 1; stroke-dasharray: 1.5 4; stroke-linecap: round;
+  transform-box: fill-box; transform-origin: center;
+  animation: assistant-es-breathe var(--es-cycle) ease-in-out infinite;
+}
+.assistant-empty-stage .es-baton-body { fill: var(--es-secondary); stroke: var(--es-fg); stroke-width: 1.25; stroke-opacity: .55; }
+.assistant-empty-stage .es-baton {
+  transform-box: fill-box; transform-origin: center;
+  animation: assistant-es-tilt var(--es-cycle) var(--es-ease) infinite;
+}
+.assistant-empty-stage .es-relay { transition: opacity .45s ease; }
+.assistant-empty-stage .es-runner {
+  fill: none; stroke: var(--es-primary); stroke-width: 2; stroke-linecap: round;
+  stroke-dasharray: 6 200; stroke-dashoffset: 6; opacity: 0;
+  animation: assistant-es-run var(--es-cycle) var(--es-ease) infinite;
+}
+.assistant-empty-stage .es-accent { opacity: .3; }
+.assistant-empty-stage .es-accent-stroke { fill: none; stroke: var(--es-primary); stroke-width: 1.75; stroke-linecap: round; }
+.assistant-empty-stage .es-accent-fill { fill: var(--es-primary); }
+.assistant-empty-stage .es-step { stroke: var(--es-muted); stroke-width: 1.5; stroke-linecap: round; opacity: .28; }
+.assistant-empty-stage .es-step-on { stroke: var(--es-primary); stroke-width: 1.5; stroke-linecap: round; opacity: 0; }
+.assistant-empty-stage .es-a { animation: assistant-es-on-a var(--es-cycle) ease-in-out infinite; }
+.assistant-empty-stage .es-b { animation: assistant-es-on-b var(--es-cycle) ease-in-out infinite; }
+.assistant-empty-stage .es-c { animation: assistant-es-on-c var(--es-cycle) ease-in-out infinite; }
+.assistant-empty-stage .es-d2 { animation-delay: .14s; }
+.assistant-empty-stage .es-d3 { animation-delay: .28s; }
+.assistant-empty-stage .es-step-on.es-a { animation-name: assistant-es-step-a; }
+.assistant-empty-stage .es-step-on.es-b { animation-name: assistant-es-step-b; }
+.assistant-empty-stage .es-step-on.es-c { animation-name: assistant-es-step-c; }
+
+@keyframes assistant-es-run {
+  0% { stroke-dashoffset: 6; opacity: 0; }
+  5% { opacity: 1; }
+  14%, 22% { stroke-dashoffset: -10.6; }
+  44%, 52% { stroke-dashoffset: -47; }
+  74%, 82% { stroke-dashoffset: -83.4; opacity: 1; }
+  94% { stroke-dashoffset: -100; opacity: 0; }
+  100% { stroke-dashoffset: -100; opacity: 0; }
+}
+@keyframes assistant-es-on-a { 0%, 10% { opacity: .3; } 14%, 22% { opacity: 1; } 32%, 100% { opacity: .3; } }
+@keyframes assistant-es-on-b { 0%, 40% { opacity: .3; } 44%, 52% { opacity: 1; } 62%, 100% { opacity: .3; } }
+@keyframes assistant-es-on-c { 0%, 70% { opacity: .3; } 74%, 82% { opacity: 1; } 92%, 100% { opacity: .3; } }
+@keyframes assistant-es-step-a { 0%, 10% { opacity: 0; } 14%, 36% { opacity: .9; } 44%, 100% { opacity: 0; } }
+@keyframes assistant-es-step-b { 0%, 40% { opacity: 0; } 44%, 66% { opacity: .9; } 74%, 100% { opacity: 0; } }
+@keyframes assistant-es-step-c { 0%, 70% { opacity: 0; } 74%, 88% { opacity: .9; } 96%, 100% { opacity: 0; } }
+@keyframes assistant-es-breathe { 0%, 100% { transform: scale(1); opacity: .6; } 48% { transform: scale(1.07); opacity: 1; } }
+@keyframes assistant-es-tilt { 0%, 40% { transform: rotate(0deg); } 46%, 52% { transform: rotate(7deg); } 62%, 100% { transform: rotate(0deg); } }
+
+.assistant-empty-stage.is-temporary { opacity: .72; }
+.assistant-empty-stage.is-temporary .es-track { stroke-dasharray: 2 5; }
+.assistant-empty-stage.is-temporary .es-node { stroke-dasharray: 3 3; }
+.assistant-empty-stage.is-temporary .es-runner { stroke-dasharray: 1.2 1.8 1.2 1.8 1.2 200; stroke-width: 1.75; }
+.assistant-empty-stage.is-temporary .es-relay { opacity: .7; }
+.assistant-empty-stage.is-temporary .es-halo { stroke-dasharray: 1 6; }
+.assistant-empty-stage.is-temporary .es-baton-body { stroke-dasharray: 3 2.5; }
+.assistant-empty-stage.is-dimmed { opacity: .7; transform: translateY(2px) scale(.985); }
+.assistant-empty-stage.is-dimmed .es-relay { opacity: .65; }
+.assistant-empty-stage.is-temporary.is-dimmed { opacity: .55; }
+
+[data-theme='light'] .assistant-empty-stage {
+  --es-border: var(--border-strong);
+  --es-card-border: color-mix(in srgb, var(--muted-foreground) 38%, transparent);
+}
+
+
+.assistant-panel__empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.assistant-empty-stage__scene {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding-inline: 0.5rem;
+}
+
+.assistant-empty-stage__intro {
+  display: grid;
+  gap: 0.75rem;
+  padding-bottom: 0.25rem;
+  font-size: var(--fs-meta);
+  line-height: 16px;
+}
+
+.assistant-empty-stage__intro h3 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.assistant-empty-stage__intro p {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.assistant-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.assistant-suggestion {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--card-border, var(--border));
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 16px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color 140ms var(--assistant-prototype-ease), border-color 140ms var(--assistant-prototype-ease),
+    color 140ms var(--assistant-prototype-ease), transform 140ms var(--assistant-prototype-ease), opacity 140ms var(--assistant-prototype-ease);
+}
+
+.assistant-suggestion:not(:disabled):hover {
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.assistant-suggestion:not(:disabled):active { transform: scale(0.95); }
+
+.assistant-suggestions[data-animated='true'] .assistant-suggestion {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: assistant-suggestion-in 180ms var(--assistant-prototype-ease) backwards;
+}
+
+.assistant-suggestions[data-animated='true'] .assistant-suggestion:nth-child(2) { animation-delay: 60ms; }
+.assistant-suggestions[data-animated='true'] .assistant-suggestion:nth-child(3) { animation-delay: 120ms; }
+
+@keyframes assistant-suggestion-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage .es-runner {
+  opacity: 1;
+  stroke-dashoffset: -29;
+}
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage .es-accent { opacity: 0.45; }
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage .es-accent.es-b { opacity: 1; }
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage .es-step-on.es-b { opacity: 0.9; }
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage .es-halo { opacity: 0.8; }
+
+.assistant-panel[data-reduced-motion='true'] .assistant-empty-stage.is-dimmed { transform: none; }

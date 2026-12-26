@@ -55,14 +55,18 @@ class RunLimitPause(Exception):
     """Stop dispatch and leave the run paused for another allowance."""
 
 
+def is_reserved_filename(value: str) -> bool:
+    return bool(re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]",
+                             value.partition(".")[0].rstrip(), re.IGNORECASE))
+
+
 def is_worktree_id(value: str) -> bool:
     """Whether the ID can name one file and one Git ref component on supported hosts."""
     return bool(
         value and not value.startswith((".", "-")) and not value.lower().endswith((".", ".lock"))
         and ".." not in value and "@{" not in value
         and not re.search(r'[\x00-\x20\x7f/\\:*?"<>|~^\[]', value)
-        and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
-                             value.partition(".")[0], re.IGNORECASE)
+        and not is_reserved_filename(value)
     )
 
 
@@ -75,6 +79,16 @@ def _string_list(data: dict[str, Any], key: str) -> list[str]:
     if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
         raise SchemaValidationError(f"{key} must be a list of strings")
     return list(items)
+
+
+_TASK_DOMAINS = ("backend", "frontend", "copy")
+
+
+def _default_task_roles(tier: TaskTier) -> tuple[str, str | None]:
+    """Return the assignee and reviewer roles a task of ``tier`` gets when the plan names none."""
+    if tier == TaskTier.CRITICAL:
+        return "critical_executor", None
+    return "bulk_worker", "micro_orchestrator"
 
 
 @dataclass
@@ -96,6 +110,7 @@ class TaskSpec:
     assigned_model: str | None = None
     allocation_reason: str | None = None
     pinned: bool = False
+    domain: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TaskSpec:
@@ -114,9 +129,10 @@ class TaskSpec:
         except ValueError as exc:
             raise SchemaValidationError(f"Task {task_id}: invalid tier '{raw_tier}'") from exc
 
-        default_assignee = "critical_executor" if tier == TaskTier.CRITICAL else "bulk_worker"
-        default_reviewer = None if tier == TaskTier.CRITICAL else "micro_orchestrator"
+        default_assignee, default_reviewer = _default_task_roles(tier)
 
+        raw_domain = data.get("domain")
+        domain = raw_domain.strip().lower() if isinstance(raw_domain, str) else None
         assigned_model = data.get("assigned_model")
         allocation_reason = data.get("allocation_reason")
         pinned = data.get("pinned", False)
@@ -155,11 +171,14 @@ class TaskSpec:
             assigned_model=assigned_model,
             allocation_reason=allocation_reason,
             pinned=pinned,
+            domain=domain if domain in _TASK_DOMAINS else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["tier"] = self.tier.value
+        if self.domain is None:
+            del payload["domain"]
         return payload
 
 
@@ -298,6 +317,30 @@ class PlanDAG:
             except CycleError as exc:
                 raise SchemaValidationError(f"Dependency cycle detected involving task '{exc.args[1][0]}'") from exc
 
+    def normalize_roles(self, known_roles: Any) -> list[tuple[str, str, str, str | None]]:
+        """Replace role names missing from ``known_roles`` with the parser defaults.
+
+        A replacement that is itself unknown is skipped, leaving the existing error path.
+        Returns ``(owner, field, old, new)`` for each change.
+        """
+        changes: list[tuple[str, str, str, str | None]] = []
+
+        def replace_unknown(owner: str, item: Any, name: str, default: str | None) -> None:
+            old = getattr(item, name)
+            if old is None or old in known_roles or (default is not None and default not in known_roles):
+                return
+            setattr(item, name, default)
+            changes.append((owner, name, old, default))
+
+        for milestone in self.milestones:
+            replace_unknown(f"Milestone {milestone.id}", milestone, "reviewer_role", "milestone_reviewer")
+            for task in milestone.tasks:
+                default_assignee, default_reviewer = _default_task_roles(task.tier)
+                replace_unknown(f"Task {task.id}", task, "assignee_role", default_assignee)
+                replace_unknown(f"Task {task.id}", task, "reviewer_role", default_reviewer)
+                replace_unknown(f"Task {task.id}", task, "escalate_role", "critical_executor")
+        return changes
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "rfc_version": self.rfc_version,
@@ -366,6 +409,20 @@ class DeferredScopeItem:
         return asdict(self)
 
 
+_KNOWN_LIMITATION_TIERS = frozenset({"known_limitation", "known-limitation", "known limitation", "limitation"})
+_SUGGESTION_TIERS = frozenset({"suggestion", "nitpick", "nit"})
+
+
+def _issue_tier(value: object) -> str:
+    """Map a reviewer-supplied tier to blocking, known_limitation or suggestion; anything else blocks."""
+    tier = str(value or "").strip().lower()
+    if tier in _KNOWN_LIMITATION_TIERS:
+        return "known_limitation"
+    if tier in _SUGGESTION_TIERS:
+        return "suggestion"
+    return "blocking"
+
+
 @dataclass
 class ReviewVerdict:
     target_id: str
@@ -377,6 +434,10 @@ class ReviewVerdict:
     nitpicks: list[str] = field(default_factory=list)
     escalate_reason: str | None = None
     deferred_items: list[DeferredScopeItem] = field(default_factory=list)
+    # Failures that need an external process or hook to interleave: reported, never a reason to rework.
+    known_limitations: list[BlockingIssue] = field(default_factory=list)
+    # The reviewer's rejecting verdict when every issue it listed turned out to be non-blocking.
+    downgraded_from: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], default_target: str = "", default_reviewer: str = "") -> ReviewVerdict:
@@ -409,21 +470,60 @@ class ReviewVerdict:
                     deferred_items.append(DeferredScopeItem.from_dict(item))
                 except SchemaValidationError:
                     continue
+        nitpicks = _string_list(data, "nitpicks")
+        blocking: list[BlockingIssue] = []
+        known: list[BlockingIssue] = []
+        for item in issues:
+            issue = BlockingIssue.from_dict(item)
+            tier = _issue_tier(item.get("tier"))
+            if tier == "known_limitation":
+                known.append(issue)
+            elif tier == "suggestion":
+                nitpicks.append(issue.message)
+            else:
+                blocking.append(issue)
+        raw_known = data.get("known_limitations")
+        if isinstance(raw_known, list):
+            for item in raw_known:
+                if isinstance(item, str) and item.strip():
+                    known.append(BlockingIssue(file="", message=item.strip(), category="known_limitation"))
+                elif isinstance(item, dict):
+                    try:
+                        known.append(BlockingIssue.from_dict(item))
+                    except SchemaValidationError:
+                        continue
+        downgraded_from = str(data["downgraded_from"]) if data.get("downgraded_from") else None
+        if (
+            issues and not blocking and verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+            and not data.get("escalate_reason")
+        ):
+            # Only blocking issues may cause rework, so a rejection that lists none of them passes.
+            # A reviewer that also asks for escalation keeps its rejection.
+            downgraded_from, verdict = verdict.value, VerdictKind.PASS
         return cls(
             target_id=target,
             reviewer=str(data.get("reviewer") or default_reviewer),
             verdict=verdict,
             summary=str(data.get("summary", "")),
             confidence=confidence,
-            blocking_issues=[BlockingIssue.from_dict(item) for item in issues],
-            nitpicks=_string_list(data, "nitpicks"),
+            blocking_issues=blocking,
+            nitpicks=nitpicks,
             escalate_reason=str(data["escalate_reason"]) if data.get("escalate_reason") else None,
             deferred_items=deferred_items,
+            known_limitations=known,
+            downgraded_from=downgraded_from,
         )
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["verdict"] = self.verdict.value
+        return payload
+
+    def rework_dict(self) -> dict[str, Any]:
+        """The review as rework feedback: known limitations are reported elsewhere, not fixed."""
+        payload = self.to_dict()
+        payload.pop("known_limitations")
+        payload.pop("downgraded_from")
         return payload
 
 

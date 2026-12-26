@@ -1,11 +1,12 @@
 import { act, createElement, StrictMode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import type { CredentialStatus } from '../../types/graph';
 import {
   BUILTIN_MODEL_CATALOG,
   GuidedDriverRow,
@@ -34,6 +35,7 @@ import {
   legalDefaultEffort,
   normalizeRoleEffort,
   modelsForProvider,
+  prereqOffers,
   providerTemplateSupport,
   recommendRoleSpec,
   scheduleStaleCatalogRefetch,
@@ -48,8 +50,8 @@ import {
 } from './GuidedSetupStep';
 
 const dsh: CliDriver = {
-  id: 'dsh', name: 'DSH', tier: 'official', binary: 'dsh',
-  summary_en: 'DSH runs headless sessions through a DeepSeek-hosted OpenCode Go profile.', summary_zh: 'DSH zh',
+  id: 'dsh', name: 'DeepSeek Harness', tier: 'official', binary: 'dsh',
+  summary_en: 'DeepSeek Harness runs headless sessions through a DeepSeek-hosted OpenCode Go profile.', summary_zh: 'DeepSeek Harness zh',
   prereq: ['node'], install_cmd: ['npm', 'install', '-g', '@deepseek-ai/dsh'], login_cmd: ['dsh'],
   official_url: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
   command_template: ['dsh', '--patch', 'dsh-headless-opencode-go.patch.yml'], version_cmd: ['dsh', '--version'],
@@ -73,9 +75,9 @@ function renderRow(overrides: Partial<GuidedDriverRowProps>): string {
 }
 
 describe('driverDisplayName', () => {
-  test('shows DSH for dsh and the registry name otherwise', () => {
-    expect(driverDisplayName({ id: 'dsh', name: 'DSH' })).toBe('DSH');
-    expect(driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DSH');
+  test('shows DeepSeek Harness for dsh and the registry name otherwise', () => {
+    expect(driverDisplayName({ id: 'dsh', name: 'DeepSeek Harness' })).toBe('DeepSeek Harness');
+    expect(driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DeepSeek Harness');
     expect(driverDisplayName({ id: 'claude', name: 'Claude Code' })).toBe('Claude Code');
     expect(driverDisplayName({ id: 'qwen', name: '  ' })).toBe('qwen');
   });
@@ -84,10 +86,10 @@ describe('driverDisplayName', () => {
 describe('lineupSummary', () => {
   test('lists roles with display provider names and never leaks dsh_opencode', () => {
     const en = lineupSummary(lineup(true), 'en');
-    expect(en).toContain('DSH');
+    expect(en).toContain('DeepSeek Harness · OpenCode Go');
     expect(en).toContain('Claude Code');
     expect(en).not.toContain('claude_sub');
-    expect(en).not.toMatch(/opencode/i);
+    expect(en).not.toContain('dsh_opencode');
     expect(lineupSummary(lineup(true), 'zh')).toContain('，');
   });
 
@@ -146,6 +148,17 @@ describe('initGitAndRefresh', () => {
     };
     await expect(initGitAndRefresh(api)).resolves.toEqual(after);
     expect(order).toEqual(['init', 'info']);
+    expect(api.initGitWorkspace).toHaveBeenCalledWith(undefined);
+  });
+
+  test('binds the request to the folder the page shows', async () => {
+    const shown: WorkspaceInfo = { path: '/repo', generation: 4, is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
+    const api = {
+      initGitWorkspace: vi.fn(async () => ({ ...shown, created: true })),
+      getWorkspaceInfo: vi.fn(async () => shown),
+    };
+    await initGitAndRefresh(api, shown);
+    expect(api.initGitWorkspace).toHaveBeenCalledWith({ path: '/repo', generation: 4 });
   });
 });
 
@@ -188,7 +201,7 @@ describe('GuidedDriverRow', () => {
     const login = { id: 'dsh', launched: true, command: ['dsh'], message_en: leaky, message_zh: leaky };
     for (const status of ['ready', 'installed_unauthenticated', 'missing', 'prereq_missing'] as const) {
       const html = renderRow({ entry: entry(status, 'dsh', leaky), login });
-      expect(html).toContain('DSH');
+      expect(html).toContain('DeepSeek Harness');
       expect(html).not.toMatch(/opencode/i);
     }
   });
@@ -259,6 +272,74 @@ describe('GuidedDriverRow', () => {
     expect(html).not.toMatch(/opencode/i);
   });
 
+  test('a missing prerequisite offers its download page in the interface language and an install only when possible', () => {
+    const node = { id: 'node', name: 'Node.js', url_en: 'https://nodejs.org/en/download', url_zh: 'https://nodejs.org/zh-cn/download' };
+    const python = { id: 'python', name: 'Python', url_en: 'https://www.python.org/downloads/', url_zh: 'https://www.python.org/downloads/' };
+    const prereqs = [
+      { prereq: node, installCmd: ['winget', 'install', 'node'], canInstall: true, installedNotFound: false },
+      { prereq: python, installCmd: null, canInstall: false, installedNotFound: false },
+    ];
+    const blocked = { ...entry('prereq_missing'), prereq_missing: ['node', 'python'] };
+    const en = renderRow({ entry: blocked, prereqs });
+    expect(en).toContain('Reason.');
+    expect(en).toContain('<a href="https://nodejs.org/en/download" target="_blank" rel="noreferrer">Download Node.js</a>');
+    expect(en).toContain('<a href="https://www.python.org/downloads/" target="_blank" rel="noreferrer">Download Python</a>');
+    expect(en).toMatch(/<button[^>]*>Install Node\.js<\/button>/);
+    expect(en).not.toContain('Install Python');
+    expect(en).not.toContain('role="dialog"');
+
+    const zh = renderRow({ locale: 'zh', entry: blocked, prereqs });
+    expect(zh).toContain('<a href="https://nodejs.org/zh-cn/download" target="_blank" rel="noreferrer">下载 Node.js</a>');
+    expect(zh).toMatch(/<button[^>]*>安装 Node\.js<\/button>/);
+    expect(zh).not.toContain('nodejs.org/en/download');
+
+    const open = renderRow({ entry: blocked, prereqs, prereqInstallOpen: 'node' });
+    expect(open).toContain('role="dialog"');
+    expect(open).toContain('>Install Node.js</h2>');
+    expect(open).toContain(MESSAGES.en.guided.setup.prereqInstallNote);
+    expect(open).toContain('<code>winget install node</code>');
+    expect(open).not.toContain(MESSAGES.en.guided.m3.installConfirm.title);
+
+    const notFound = renderRow({ entry: blocked, prereqs: [{ ...prereqs[0], installedNotFound: true }] });
+    expect(notFound).toContain('Installed, restart Studio to use it');
+    expect(notFound).toContain('Download Node.js');
+  });
+
+  test('prereqOffers lists only registered prerequisites, with the scan command for this host', () => {
+    const node = { id: 'node', name: 'Node.js', url_en: 'https://a.example/en', url_zh: 'https://a.example/zh' };
+    const blocked = { ...entry('prereq_missing'), prereq_missing: ['node', 'ruby'] };
+    expect(prereqOffers(blocked, [node], [{ id: 'node', present: false, install_cmd: ['brew', 'install', 'node'], can_install: true }], []))
+      .toEqual([{ prereq: node, installCmd: ['brew', 'install', 'node'], canInstall: true, installedNotFound: false }]);
+    expect(prereqOffers(blocked, [node], [{ id: 'node', present: false, install_cmd: null, can_install: false }], ['node']))
+      .toEqual([{ prereq: node, installCmd: null, canInstall: false, installedNotFound: true }]);
+    // An older server without the fields, or a row that is not blocked, offers nothing beyond its reason text.
+    expect(prereqOffers(blocked, [], [], [])).toEqual([]);
+    expect(prereqOffers(entry('missing'), [node], [], [])).toEqual([]);
+    const unlisted = renderRow({ entry: { ...blocked, prereq_missing: ['ruby'] }, prereqs: prereqOffers({ ...blocked, prereq_missing: ['ruby'] }, [node], [], []) });
+    expect(unlisted).toContain('Reason.');
+    expect(unlisted).not.toContain('<a ');
+    expect(unlisted).not.toContain('Download');
+  });
+
+  test('a ready tool that still needs a key shows Key missing and the key names joined by or', () => {
+    const needsKey: CliScanEntry = { ...entry('ready'), keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] };
+    const en = renderRow({ entry: needsKey });
+    expect(en).toContain('data-status="keys_missing">Key missing</span>');
+    expect(en).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
+    expect(en).not.toContain('>Ready<');
+    const zh = renderRow({ locale: 'zh', entry: needsKey });
+    expect(zh).toContain('缺少密钥');
+    expect(zh).toContain('OPENCODE_API_KEY 或 DEEPSEEK_API_KEY');
+    expect(zh).not.toContain(MESSAGES.zh.guided.setup.ready);
+    // No keys needed, or an older scan without the field: unchanged.
+    for (const ready of [{ ...entry('ready'), keys_needed: [] }, entry('ready')]) {
+      const html = renderRow({ entry: ready });
+      expect(html).toContain('data-status="ready">Ready</span>');
+      expect(html).not.toContain('Key missing');
+      expect(html).not.toContain('data-keys-needed');
+    }
+  });
+
   test('renders read-only host environment guidance when needsApiKey is provided on a ready driver', () => {
     const geminiDriver: CliDriver = { ...dsh, id: 'gemini', name: 'Gemini CLI', binary: 'gemini', provider_ids: ['gemini_http'], env_keys: ['GEMINI_API_KEY'] };
     const html = renderRow({
@@ -267,7 +348,7 @@ describe('GuidedDriverRow', () => {
       needsApiKey: 'GEMINI_API_KEY',
     });
     expect(html).toContain('GEMINI_API_KEY');
-    expect(html).toContain('host machine');
+    expect(html).toContain('Settings &gt; Providers');
     expect(html).not.toContain('type="password"');
   });
 });
@@ -311,6 +392,50 @@ describe('CLI filtering and team lineup customization helpers', () => {
     expect(driversNeedingApiKey([dsh, claude, gemini], entries, ['GEMINI_API_KEY'])).toEqual([]);
   });
 
+  test('a tool that needs a key is filtered with the tools that need setup', () => {
+    const entries: Record<string, CliScanEntry> = {
+      dsh: { ...entry('ready', 'dsh'), keys_needed: ['OPENCODE_API_KEY'] },
+      claude: { ...entry('ready', 'claude'), keys_needed: [] },
+      codex: entry('missing', 'codex'),
+    };
+    expect(filterDrivers([dsh, claude, codex], entries, 'ready').map((d) => d.id)).toEqual(['claude']);
+    expect(filterDrivers([dsh, claude, codex], entries, 'needs_setup').map((d) => d.id)).toEqual(['dsh', 'codex']);
+  });
+
+  test('availableLineupProviders follows the server providers_ready list when the scan has it', () => {
+    const dshBoth: CliDriver = { ...dsh, provider_ids: ['dsh_opencode', 'dsh_deepseek'], env_keys: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] };
+    const entries: Record<string, CliScanEntry> = {
+      dsh: entry('ready', 'dsh'), claude: entry('ready', 'claude'), opencode: entry('ready', 'opencode'),
+    };
+    const configured = ['dsh_opencode', 'dsh_deepseek', 'claude_sub'];
+    const onlyDeepseek = { ...lineup(true), roles: { planner: 'dsh_deepseek' }, providers_ready: ['dsh_deepseek'] };
+    expect(availableLineupProviders(onlyDeepseek, [dshBoth, claude, opencode], entries, configured))
+      .toEqual(['dsh_deepseek']);
+    // providers_ready decides even for a tool name the old rule special-cased.
+    const withOpencode = { ...lineup(true), roles: {}, providers_ready: ['dsh_opencode', 'claude_sub'] };
+    expect(availableLineupProviders(withOpencode, [claude, opencode], entries, configured)).toEqual(['claude_sub', 'dsh_opencode']);
+    // Without the field the existing rule applies unchanged.
+    expect(availableLineupProviders({ ...lineup(true), roles: {} }, [dshBoth, claude, opencode], entries, configured))
+      .toEqual(['dsh_opencode', 'dsh_deepseek', 'claude_sub']);
+  });
+
+  test('a retired flagship falls back only to provider-confirmed synced models or builtins', () => {
+    const provider = 'openai_http';
+    const base: RecommendedLineup = {
+      ready: true, roles: { brainstorm_and_final_gate: provider }, source: 'cli', notes_en: '', notes_zh: '',
+    };
+    const astra = BUILTIN_MODEL_CATALOG.models.find(entry => entry.id === 'gpt-6.2-astra')!;
+    const successor = { ...astra, id: 'gpt-6.5-astra', status: 'synced' as const, rank: 0 };
+    function pick(provider_listed: string[]) {
+      const models = [...BUILTIN_MODEL_CATALOG.models.filter(entry => entry !== astra), { ...successor, provider_listed }];
+      expect(modelsForProvider(models, provider)).toContainEqual(expect.objectContaining({ id: successor.id }));
+      return buildTieredLineup(base, [provider], { ...BUILTIN_MODEL_CATALOG, models }).model_overrides?.brainstorm_and_final_gate;
+    }
+    expect(pick([])).toBe('openai_http:gpt-6.2-sol@medium');
+    expect(pick(['codex_sub'])).toBe('openai_http:gpt-6.2-sol@medium');
+    expect(pick([provider])).toBe('openai_http:gpt-6.5-astra@medium');
+  });
+
   test('assignAllRoles, assignRoleProvider, assignRoleModelSpec, and isLineupCustomized update roles and overrides immutably', () => {
     const base: RecommendedLineup = {
       ready: true,
@@ -339,7 +464,8 @@ describe('CLI filtering and team lineup customization helpers', () => {
     expect(summaryZh).toContain('Claude Opus 5.5 · Medium');
     expect(summaryZh).toContain('GPT-6.2 Sol · High');
     expect(summaryZh).toContain('DeepSeek V4.1 Flash · Max');
-    expect(summaryZh).not.toMatch(/opencode/i);
+    expect(summaryZh).toContain('DeepSeek Harness · OpenCode Go');
+    expect(summaryZh).not.toContain('dsh_opencode');
 
     const offlineClaudeIds = modelsForProvider(BUILTIN_MODEL_CATALOG.models, 'claude_sub').map((m) => m.id);
     expect(offlineClaudeIds).toEqual(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
@@ -368,7 +494,37 @@ describe('CLI filtering and team lineup customization helpers', () => {
 
   test('the offline fallback catalog only carries the recommended models; the server owns the full list', () => {
     const recommended = new Set(Object.values(BUILTIN_MODEL_CATALOG.tier_recommendations).flat().map((rec) => rec.model));
-    expect(new Set(BUILTIN_MODEL_CATALOG.models.map((m) => m.id))).toEqual(recommended);
+    // Plus the model the tier fallback picks for dsh_deepseek, which has both of DeepSeek's API models.
+    expect(new Set(BUILTIN_MODEL_CATALOG.models.map((m) => m.id))).toEqual(new Set([...recommended, 'deepseek-v4-pro']));
+  });
+
+  test('the offline dsh_deepseek models match the server: v4 Pro first, then Flash, at low, high and max only', () => {
+    const models = modelsForProvider(BUILTIN_MODEL_CATALOG.models, 'dsh_deepseek');
+    expect(models.map((m) => m.id)).toEqual(['deepseek-v4-pro', 'deepseek-flash']);
+    for (const entry of models) expect(entry.provider_efforts?.dsh_deepseek).toEqual(['low', 'high', 'max']);
+    const ids = new Set(BUILTIN_MODEL_CATALOG.models.map((m) => m.id));
+    for (const removed of ['deepseek-v4-flash', 'deepseek-reasoner', 'deepseek-chat']) expect(ids.has(removed)).toBe(false);
+  });
+
+  test('only dsh_deepseek: L0/L1 fall back to v4 Pro at high, L2 to v4 Pro at max, L3 is Flash at max', () => {
+    const base: RecommendedLineup = {
+      ready: true, source: 'cli', notes_en: '', notes_zh: '',
+      roles: {
+        brainstorm_and_final_gate: 'dsh_deepseek', tactical_planner: 'dsh_deepseek', milestone_reviewer: 'dsh_deepseek',
+        critical_executor: 'dsh_deepseek', micro_orchestrator: 'dsh_deepseek', bulk_worker: 'dsh_deepseek',
+      },
+    };
+    expect(buildTieredLineup(base, ['dsh_deepseek'], BUILTIN_MODEL_CATALOG).model_overrides).toEqual({
+      brainstorm_and_final_gate: 'dsh_deepseek:deepseek-v4-pro@high',
+      tactical_planner: 'dsh_deepseek:deepseek-v4-pro@high',
+      milestone_reviewer: 'dsh_deepseek:deepseek-v4-pro@high',
+      critical_executor: 'dsh_deepseek:deepseek-v4-pro@max',
+      micro_orchestrator: 'dsh_deepseek:deepseek-v4-pro@max',
+      bulk_worker: 'dsh_deepseek:deepseek-flash@max',
+    });
+    // Other providers keep medium for L0/L1 in the same fallback (dsh_opencode has no medium, so it normalizes to low).
+    expect(recommendRoleSpec('brainstorm_and_final_gate', ['dsh_opencode'], BUILTIN_MODEL_CATALOG))
+      .toEqual({ provider: 'dsh_opencode', model: 'deepseek-v4.1-flash', effort: 'low' });
   });
 });
 
@@ -444,7 +600,7 @@ describe('recommendations stay inside what the provider offers', () => {
       model('gemini-3.5-flash', ['gemini_sub'], 'eco', 3),
       model('gemini-4-carbon', ['gemini_http'], 'flagship', 1),
       model('deepseek-v4.1-flash', ['dsh_opencode'], 'eco', 1),
-      model('deepseek-v4-flash', ['dsh_deepseek'], 'eco', 2),
+      model('deepseek-flash', ['dsh_deepseek'], 'eco', 2),
     ],
   };
 
@@ -472,7 +628,7 @@ describe('recommendations stay inside what the provider offers', () => {
     expect(recommendRoleSpec('brainstorm_and_final_gate', ['gemini_http'], catalog))
       .toEqual({ provider: 'gemini_http', model: 'gemini-4-carbon', effort: 'medium' });
     expect(recommendRoleSpec('bulk_worker', ['dsh_deepseek'], catalog, 'dsh_deepseek'))
-      .toEqual({ provider: 'dsh_deepseek', model: 'deepseek-v4-flash', effort: 'high' });
+      .toEqual({ provider: 'dsh_deepseek', model: 'deepseek-flash', effort: 'max' });
     expect(recommendRoleSpec('bulk_worker', ['dsh_opencode'], catalog))
       .toEqual({ provider: 'dsh_opencode', model: 'deepseek-v4.1-flash', effort: 'max' });
   });
@@ -581,77 +737,6 @@ describe('saved lineup profiles & last-used restoration', () => {
   });
 });
 
-type SetupListener = (event: { key?: string; target?: SetupNode }) => void;
-interface SetupDocument {
-  documentElement: { lang: string };
-  title: string;
-  createElement(tag: string): SetupNode;
-  createElementNS(namespace: string, tag: string): SetupNode;
-  createTextNode(text: string): SetupNode;
-  addEventListener(type: string, listener: SetupListener): void;
-  removeEventListener(type: string, listener: SetupListener): void;
-}
-
-// A small host DOM lets the actual component, effects and event handlers run in Vitest's node environment.
-class SetupNode {
-  readonly nodeType: number;
-  readonly children: SetupNode[] = [];
-  readonly style: Record<string, string | number> = {};
-  readonly attrs = new Map<string, string>();
-  parentNode: SetupNode | null = null;
-  private content = '';
-  private classValue = '';
-  value = '';
-
-  constructor(readonly tagName: string, readonly ownerDocument: SetupDocument, text = '') {
-    this.nodeType = tagName === '#text' ? 3 : 1;
-    this.content = text;
-  }
-  get className() { return this.classValue; }
-  set className(value: string) { this.classValue = value; this.attrs.set('class', value); }
-  get textContent(): string { return this.content + this.children.map((child) => child.textContent).join(''); }
-  set textContent(value: string) { this.content = value; this.children.length = 0; }
-  get nodeValue() { return this.content; }
-  set nodeValue(value: string) { this.content = value; }
-  addEventListener() {}
-  removeEventListener() {}
-  setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); if (name === 'class') this.classValue = String(value); }
-  removeAttribute(name: string) { this.attrs.delete(name); if (name === 'class') this.classValue = ''; }
-  getAttribute(name: string) { return this.attrs.get(name) ?? null; }
-  appendChild(child: SetupNode) { this.insertBefore(child, null); }
-  insertBefore(child: SetupNode, sibling: SetupNode | null) {
-    if (child.parentNode) child.parentNode.removeChild(child);
-    const index = sibling ? this.children.indexOf(sibling) : this.children.length;
-    this.children.splice(index, 0, child);
-    child.parentNode = this;
-  }
-  removeChild(child: SetupNode) {
-    const index = this.children.indexOf(child);
-    if (index >= 0) this.children.splice(index, 1);
-    child.parentNode = null;
-  }
-  contains(node: SetupNode): boolean { return node === this || this.children.some((child) => child.contains(node)); }
-  find(predicate: (node: SetupNode) => boolean): SetupNode | undefined {
-    if (predicate(this)) return this;
-    for (const child of this.children) {
-      const match = child.find(predicate);
-      if (match) return match;
-    }
-    return undefined;
-  }
-  reactProps(): Record<string, unknown> {
-    const key = Object.keys(this).find((name) => name.startsWith('__reactProps$'));
-    if (!key) throw new Error(`Missing React props for ${this.tagName}`);
-    return (this as unknown as Record<string, Record<string, unknown>>)[key];
-  }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 const claudeDriver: CliDriver = {
   ...dsh, id: 'claude', name: 'Claude Code', binary: 'claude', provider_ids: ['claude_sub'],
   install_cmd: ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
@@ -680,86 +765,68 @@ function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
   };
 }
 
-let setupRoot: Root | undefined;
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
-  const windowListeners = new Map<string, Set<SetupListener>>();
-  const documentListeners = new Map<string, Set<SetupListener>>();
-  const documentObj: SetupDocument = {
-    documentElement: { lang: '' }, title: '',
-    createElement: (tag) => new SetupNode(tag, documentObj),
-    createElementNS: (_namespace, tag) => new SetupNode(tag, documentObj),
-    createTextNode: (text) => new SetupNode('#text', documentObj, text),
-    addEventListener(type, listener) {
-      const listeners = documentListeners.get(type) ?? new Set<SetupListener>();
-      listeners.add(listener);
-      documentListeners.set(type, listeners);
-    },
-    removeEventListener(type, listener) { documentListeners.get(type)?.delete(listener); },
-  };
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', documentObj);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => 'en' },
-    addEventListener(type: string, listener: SetupListener) {
-      const listeners = windowListeners.get(type) ?? new Set<SetupListener>();
-      listeners.add(listener);
-      windowListeners.set(type, listeners);
-    },
-    removeEventListener(type: string, listener: SetupListener) { windowListeners.get(type)?.delete(listener); },
+  const focusListeners = new Set<EventListener>();
+  const content = createElement(I18nProvider, {
+    children: createElement(GuidedSetupStep, { ...extra, locale: 'en', api, onReady }),
   });
-  const container = new SetupNode('DIV', documentObj);
-  setupRoot = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    const content = createElement(I18nProvider, {
-      children: createElement(GuidedSetupStep, { ...extra, locale: 'en', api, onReady }),
+  const { container, unmount } = await mount(strict ? createElement(StrictMode, null, content) : content, { setup: ({ doc, win }) => {
+    // Without a body the install popover renders in place, so each card holds its own dialog.
+    Object.assign(doc, { body: undefined });
+    Object.assign(win, {
+      addEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.add(listener); },
+      removeEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.delete(listener); },
     });
-    setupRoot!.render(strict ? createElement(StrictMode, null, content) : content);
-  });
-  function button(label: string, within: SetupNode = container): SetupNode {
-    const node = within.find((item) => item.tagName === 'button' && item.textContent === label);
+  } });
+  function button(label: string, within: TestElement = container): TestElement {
+    const node = within.find('button', (item) => item.textContent === label);
     if (!node) throw new Error(`Missing button ${label}; rendered: ${within.textContent}`);
     return node;
   }
-  async function click(node: SetupNode) {
-    const props = node.reactProps();
+  async function click(node: TestElement) {
+    const props = propsOf(node);
     expect(props.disabled).not.toBe(true);
     await act(async () => { (props.onClick as (event: object) => void)({ currentTarget: node }); });
   }
   return {
-    container, button, click, onReady,
-    focus() { for (const listener of windowListeners.get('focus') ?? []) listener({}); },
-    focusListenerCount() { return windowListeners.get('focus')?.size ?? 0; },
-    async unmount() { await act(async () => { setupRoot?.unmount(); }); setupRoot = undefined; },
+    container, button, click, onReady, unmount,
+    focus() { for (const listener of focusListeners) listener(new Event('focus')); },
+    focusListenerCount: () => focusListeners.size,
   };
 }
 
 afterEach(() => {
-  if (setupRoot) act(() => setupRoot?.unmount());
-  setupRoot = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
+});
+
+type Screen = Awaited<ReturnType<typeof mountSetup>>;
+const pathField = (screen: Screen) => screen.container.find('*', (node) => node.tagName === 'INPUT'
+  && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+const typePath = (screen: Screen, value: string) => act(async () => {
+  (propsOf(pathField(screen)).onChange as (event: object) => void)({ target: { value } });
 });
 
 describe('GuidedSetupStep interactions', () => {
   test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
     const api = setupApi(['missing', 'installed_unauthenticated']);
     const screen = await mountSetup(api);
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__role-grid' || node.tagName === 'table')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
   test('one ready CLI collapses cards, opens on demand and can collapse again', async () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__role-grid' || node.tagName === 'table')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
     await screen.click(screen.button(MESSAGES.en.glossary.close));
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
@@ -768,24 +835,24 @@ describe('GuidedSetupStep interactions', () => {
     const install = deferred<CliInstallResult>();
     api.installCli.mockReturnValue(install.promise);
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    let dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    let dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.cancel, dialog));
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button('Install', card));
-    dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     const confirm = screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog);
-    const onConfirm = confirm.reactProps().onClick as (event: object) => void;
+    const onConfirm = propsOf(confirm).onClick as (event: object) => void;
     await act(async () => { onConfirm({}); onConfirm({}); });
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
     expect(api.loginCli).not.toHaveBeenCalled();
     await act(async () => { install.resolve({ id: 'dsh', ok: true, command: dsh.install_cmd, returncode: 0, output: '' }); });
     const signIn = screen.button(MESSAGES.en.guided.setup.login, card);
     expect(signIn.className).toContain('guided-setup__button--sign-in');
-    expect(card.find((node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
+    expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
     expect(api.loginCli).not.toHaveBeenCalled();
     await screen.click(signIn);
     expect(api.loginCli).toHaveBeenCalledExactlyOnceWith('dsh');
@@ -795,9 +862,9 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     expect(api.loginCli).not.toHaveBeenCalled();
@@ -807,26 +874,27 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.loginCli.mockResolvedValue({ id: 'dsh', launched: false, command: [], message_en: 'Unavailable', message_zh: '' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     await screen.click(screen.button(MESSAGES.en.guided.setup.login, card));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    // The initial scan plus the one rescan after the install; the failed sign-in adds none.
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
   });
 
   test('failed installation stays in the popover and does not offer sign-in', async () => {
     const api = setupApi(['missing', 'missing']);
     api.installCli.mockResolvedValue({ id: 'dsh', ok: false, command: dsh.install_cmd, returncode: 1, output: 'Install failed' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
-    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     expect(dialog.textContent).toContain('Install failed');
-    expect(card.textContent).not.toContain(MESSAGES.en.guided.setup.login);
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
@@ -844,7 +912,7 @@ describe('GuidedSetupStep interactions', () => {
     await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     await screen.unmount();
     expect(screen.focusListenerCount()).toBe(0);
     screen.focus();
@@ -933,15 +1001,306 @@ function sessionBackedApi() {
   return { client, sessions, calls };
 }
 
+const NODE_PREREQ = { id: 'node', name: 'Node.js', url_en: 'https://nodejs.org/en/download', url_zh: 'https://nodejs.org/zh-cn/download' };
+const NODE_INSTALL = ['winget', 'install', '--id', 'OpenJS.NodeJS.LTS'];
+
+/** DSH blocked by Node.js, with Node.js registered and installable on this host. */
+function prereqApi() {
+  const api = setupApi(['prereq_missing', 'missing']);
+  const response = scanResponse(['prereq_missing', 'missing']);
+  response.scan.drivers[0] = { ...response.scan.drivers[0], prereq_missing: ['node'] };
+  api.scanCliRegistry.mockResolvedValue({
+    ...response, prereqs: [{ id: 'node', present: false, install_cmd: NODE_INSTALL, can_install: true }],
+  });
+  api.getCliRegistry.mockResolvedValue({ schema_version: 1, drivers: [dsh, claudeDriver], tags: [], prereqs: [NODE_PREREQ] });
+  api.installCli.mockResolvedValue({ id: 'node', ok: true, command: NODE_INSTALL, returncode: 0, output: '' });
+  return api;
+}
+
+function dshCard(screen: Awaited<ReturnType<typeof mountSetup>>) {
+  return screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+}
+
+describe('GuidedSetupStep installs, prerequisites and keys', () => {
+  test('a tool install rescans once without re-reading the model catalog; the confirmation keeps its text', async () => {
+    const getModelCatalog = vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} }));
+    const api = { ...setupApi(['missing', 'missing']), getModelCatalog };
+    const screen = await mountSetup(api);
+    const catalogReads = getModelCatalog.mock.calls.length;
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.title);
+    expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.description);
+    expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
+    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+  });
+
+  test('a tool the rescan finds still needing a key shows Key missing instead of sign-in', async () => {
+    const api = setupApi(['missing', 'missing']);
+    const after = scanResponse(['ready', 'missing']);
+    after.scan.drivers[0] = { ...after.scan.drivers[0], keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] };
+    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(after);
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain('Key missing');
+    expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
+    // Not counted as ready: the full tool list stays open and reports none ready.
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
+  });
+
+  test('a tool the rescan finds ready keeps the earlier lineup and waits for sign-in, without continuing', async () => {
+    const api = setupApi(['missing', 'missing']);
+    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(scanResponse(['ready', 'ready']));
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady, { autoContinue: true });
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    // Nothing from that scan is used: Claude Code still reads as missing, no team is offered and nothing moves on.
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  test('a tool install whose rescan fails waits for sign-in as before, with no error', async () => {
+    const api = setupApi(['missing', 'missing']);
+    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockRejectedValueOnce(new Error('Scan unavailable'));
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    expect(screen.container.textContent).not.toContain('Scan unavailable');
+  });
+
+  test('a prerequisite installs only after confirmation, by its id, then rescans and notes a restart if still missing', async () => {
+    const api = prereqApi();
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    const link = card.find('*', (node) => node.tagName === 'A')!;
+    expect(link.getAttribute('href')).toBe('https://nodejs.org/en/download');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noreferrer');
+    expect(link.textContent).toBe('Download Node.js');
+    await screen.click(screen.button('Install Node.js', card));
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    expect(dialog.find('*', (node) => node.tagName === 'H2')!.textContent).toBe('Install Node.js');
+    expect(dialog.textContent).toContain(MESSAGES.en.guided.setup.prereqInstallNote);
+    expect(dialog.textContent).toContain('winget install --id OpenJS.NodeJS.LTS');
+    expect(api.installCli).not.toHaveBeenCalled();
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ prereq: 'node', confirmed: true });
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
+    expect(card.textContent).toContain('Installed, restart Studio to use it');
+    expect(card.textContent).toContain('Download Node.js');
+  });
+
+  test('a failed prerequisite install stays in the popover and keeps the download link', async () => {
+    const api = prereqApi();
+    api.installCli.mockResolvedValue({ id: 'node', ok: false, command: NODE_INSTALL, returncode: 1, output: 'winget failed' });
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install Node.js', card));
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
+    expect(dialog.textContent).toContain('winget failed');
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    expect(card.textContent).toContain('Download Node.js');
+    expect(card.textContent).not.toContain('Installed, restart Studio to use it');
+  });
+
+  test('a prerequisite install whose rescan fails shows the scan error, not the restart note', async () => {
+    const api = prereqApi();
+    const screen = await mountSetup(api);
+    api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install Node.js', card));
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(screen.container.textContent).toContain('Scan unavailable');
+    expect(card.textContent).not.toContain('Installed, restart Studio to use it');
+    expect(card.textContent).toContain('Download Node.js');
+  });
+
+  test('a row missing several prerequisites offers each its own download and install', async () => {
+    const api = prereqApi();
+    const response = await api.scanCliRegistry();
+    response.scan.drivers[0] = { ...response.scan.drivers[0], prereq_missing: ['node', 'git'] };
+    api.scanCliRegistry.mockResolvedValue({ ...response, prereqs: [
+      { id: 'node', present: false, install_cmd: NODE_INSTALL, can_install: true },
+      { id: 'git', present: false, install_cmd: ['winget', 'install', '--id', 'Git.Git'], can_install: true },
+    ] });
+    api.getCliRegistry.mockResolvedValue({ schema_version: 1, drivers: [dsh, claudeDriver], tags: [], prereqs: [
+      NODE_PREREQ, { id: 'git', name: 'Git', url_en: 'https://git-scm.com/downloads', url_zh: 'https://git-scm.com/downloads' },
+    ] });
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    const section = (id: string) => card.find('*', (node) => node.getAttribute('data-prereq') === id)!;
+    expect(section('node').find('*', (node) => node.tagName === 'A')!.getAttribute('href')).toBe('https://nodejs.org/en/download');
+    expect(section('git').find('*', (node) => node.tagName === 'A')!.getAttribute('href')).toBe('https://git-scm.com/downloads');
+    screen.button('Install Node.js', section('node'));
+    await screen.click(screen.button('Install Git', section('git')));
+    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    expect(section('git').contains(dialog)).toBe(true);
+    expect(dialog.textContent).toContain('winget install --id Git.Git');
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ prereq: 'git', confirmed: true });
+  });
+
+  test('a prerequisite with no install command on this host offers only its download link', async () => {
+    const api = prereqApi();
+    const response = await api.scanCliRegistry();
+    api.scanCliRegistry.mockResolvedValue({ ...response, prereqs: [{ id: 'node', present: false, install_cmd: null, can_install: false }] });
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    expect(card.textContent).toContain('Download Node.js');
+    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === 'Install Node.js')).toBeUndefined();
+  });
+
+  test('the key list edits the keys Studio keeps, leaves the rest read-only, and rescans after a save or clear', async () => {
+    let stored: CredentialStatus[] = [
+      { provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' },
+      { provider_key: 'OPENAI_API_KEY', configured: true, source: 'local_file', masked: 'sk-...abcd' },
+    ];
+    const credentialApi = {
+      listCredentials: vi.fn(async () => stored),
+      saveCredentials: vi.fn(async (updates: Record<string, string>) => {
+        stored = stored.map((status) => status.provider_key in updates ? {
+          ...status, configured: !!updates[status.provider_key], source: updates[status.provider_key] ? 'local_file' : 'none',
+          masked: updates[status.provider_key] ? 'sk-...0000' : '',
+        } : status);
+        return stored;
+      }),
+      verifyCredential: vi.fn(async (key: string) => ({ provider_key: key, status: 'valid' as const, http_status: 200, endpoint: '', reason: '' })),
+    };
+    const onToast = vi.fn();
+    const api = { ...setupApi(['missing', 'missing']), ...credentialApi };
+    const screen = await mountSetup(api, vi.fn(), { onToast });
+    const copy = MESSAGES.en.credentials;
+    const attr = (name: string, key: string) => screen.container.find('*', (node) => node.getAttribute(name) === key);
+
+    // Stored keys are editable; others in the list keep the read-only status pill.
+    expect(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!.textContent).toBe(copy.set);
+    expect(attr('data-credential-edit', 'OPENAI_API_KEY')!.textContent).toBe(copy.replace);
+    expect(attr('data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
+    expect(attr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
+    expect(screen.container.textContent).toContain('GEMINI_API_KEY');
+    expect(screen.container.find('*', (node) => node.getAttribute('id') === 'settings-credentials')).toBeUndefined();
+
+    await screen.click(attr('data-credential-check', 'OPENAI_API_KEY')!);
+    expect(credentialApi.verifyCredential).toHaveBeenCalledExactlyOnceWith('OPENAI_API_KEY');
+    expect(screen.container.textContent).toContain(copy.verify.valid);
+
+    await screen.click(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!);
+    const input = attr('data-credential-input', 'DEEPSEEK_API_KEY')!;
+    expect(propsOf(input).type).toBe('password');
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: ' sk-new ' } }); });
+    const form = screen.container.find('*', (node) => node.tagName === 'FORM')!;
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(credentialApi.saveCredentials).toHaveBeenLastCalledWith({ DEEPSEEK_API_KEY: 'sk-new' });
+    expect(onToast).toHaveBeenLastCalledWith(copy.savedToast, 'ok');
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(screen.container.textContent).toContain(`${copy.savedAs} sk-...0000`);
+
+    await screen.click(attr('data-credential-clear', 'OPENAI_API_KEY')!);
+    await screen.click(attr('data-confirm-action', 'true')!);
+    expect(credentialApi.saveCredentials).toHaveBeenLastCalledWith({ OPENAI_API_KEY: '' });
+    expect(onToast).toHaveBeenLastCalledWith(copy.clearedToast, 'ok');
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
+  });
+
+  test('without a toast callback the key list stays read-only, as before', async () => {
+    const listCredentials = vi.fn(async () => []);
+    const api = { ...setupApi(['missing', 'missing']), listCredentials, saveCredentials: vi.fn() };
+    const screen = await mountSetup(api);
+    expect(listCredentials).not.toHaveBeenCalled();
+    expect(screen.container.find('*', (node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
+    expect(screen.container.textContent).toContain('DEEPSEEK_API_KEY');
+  });
+
+  test('the editable key list keeps the read-only list rows and order, ignoring stored keys outside it', async () => {
+    const keyNames = (screen: Awaited<ReturnType<typeof mountSetup>>) => {
+      const isKey = (node: TestElement) => /^[A-Z][A-Z0-9_]*_(KEY|TOKEN)$/.test(node.textContent);
+      return screen.container.findAll('code', isKey).map((node) => node.textContent);
+    };
+    const readOnly = await mountSetup(setupApi(['missing', 'missing']));
+    const expected = keyNames(readOnly);
+    await readOnly.unmount();
+    expect(expected.slice(0, 6)).toEqual([
+      'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN',
+    ]);
+
+    // The server lists its keys in its own order and one the list never had.
+    const stored: CredentialStatus[] = [
+      { provider_key: 'VIBEBATON_ASSISTANT_API_KEY', configured: false, source: 'none', masked: '' },
+      { provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' },
+      { provider_key: 'OPENAI_API_KEY', configured: true, source: 'local_file', masked: 'sk-...abcd' },
+    ];
+    const api = { ...setupApi(['missing', 'missing']), listCredentials: vi.fn(async () => stored), saveCredentials: vi.fn() };
+    const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
+    expect(keyNames(screen)).toEqual(expected);
+    expect(screen.container.textContent).not.toContain('VIBEBATON_ASSISTANT_API_KEY');
+    const editable = (key: string) => screen.container.find('*', (node) => node.getAttribute('data-credential-edit') === key);
+    expect(editable('OPENAI_API_KEY')).toBeDefined();
+    expect(editable('DEEPSEEK_API_KEY')).toBeDefined();
+    // A listed key the server did not report stays read-only.
+    expect(editable('GEMINI_API_KEY')).toBeUndefined();
+    expect(editable('ANTHROPIC_API_KEY')).toBeUndefined();
+  });
+
+  test('saving a key while an earlier scan is still out shows the scan started after the save', async () => {
+    const stored: CredentialStatus[] = [{ provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' }];
+    const credentialApi = {
+      listCredentials: vi.fn(async () => stored),
+      saveCredentials: vi.fn(async () => [{ ...stored[0], configured: true, source: 'local_file' as const, masked: 'sk-...0000' }]),
+    };
+    const api = { ...setupApi(['missing', 'missing']), ...credentialApi };
+    const before = scanResponse(['ready', 'missing']);
+    before.scan.drivers[0] = { ...before.scan.drivers[0], keys_needed: ['DEEPSEEK_API_KEY'] };
+    const earlier = deferred<CliRegistryScanResponse>();
+    api.scanCliRegistry.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(scanResponse(['ready', 'missing']));
+    const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
+    const attr = (name: string, key: string) => screen.container.find('*', (node) => node.getAttribute(name) === key);
+    await screen.click(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!);
+    const input = attr('data-credential-input', 'DEEPSEEK_API_KEY')!;
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-new' } }); });
+    const form = screen.container.find('*', (node) => node.tagName === 'FORM')!;
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    // The scan from before the save answers last and is dropped.
+    await act(async () => { earlier.resolve(before); });
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.keysMissing);
+  });
+});
+
 describe('GuidedSetupStep workspace and scan coordination', () => {
   test('Git initialization unlocks continuing once the workspace has a first commit', async () => {
     const api = setupApi(['missing', 'ready']);
     api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
     const screen = await mountSetup(api);
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(true);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
     await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
     expect(api.initGitWorkspace).toHaveBeenCalledOnce();
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(false);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
   });
 
   test('preserves the existing initial role and model overrides when continuing', async () => {
@@ -957,6 +1316,44 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
       roles: { tactical_planner: 'dsh_opencode' },
       model_overrides: { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' },
     });
+  });
+
+  test('creation requires a capable host and a versioned source workspace', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 });
+    const screen = await mountSetup(api);
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
+    await screen.unmount();
+    const createWorkspace = vi.fn();
+    const legacyApi = { ...api, createWorkspace };
+    const legacy = await mountSetup(legacyApi);
+    expect(legacy.container.textContent).not.toContain(MESSAGES.en.unattended.create);
+    await legacy.click(legacy.button(MESSAGES.en.guided.setup.applyPath));
+    expect(api.selectWorkspace).toHaveBeenCalledWith(repo.path);
+    expect(createWorkspace).not.toHaveBeenCalled();
+  });
+
+  test('creation reports server failures, preserves the path and never falls back to opening or initializing', async () => {
+    const createWorkspace = vi.fn().mockRejectedValue(new ApiError(409, 'Folder contains hidden files'));
+    const api = { ...setupApi(['missing', 'ready']), createWorkspace };
+    api.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
+    const onWorkspaceChanged = vi.fn();
+    const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
+    const { create, createHint } = MESSAGES.en.unattended;
+    expect(screen.container.textContent).toContain(createHint);
+    const input = screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    const change = propsOf(input).onChange as (event: { target: { value: string } }) => void;
+    await act(async () => change({ target: { value: 'relative' } }));
+    expect(propsOf(screen.button(create)).disabled).toBe(true);
+    await act(async () => change({ target: { value: 'D:\\Projects\\New Project' } }));
+    await screen.click(screen.button(create));
+    expect(screen.container.find('*', (node) => node.getAttribute('role') === 'alert')?.textContent).toContain('Folder contains hidden files');
+    expect(propsOf(input).value).toBe('D:\\Projects\\New Project');
+    expect(propsOf(screen.button(create)).disabled).toBe(false);
+    expect(api.selectWorkspace).not.toHaveBeenCalled();
+    expect(api.initGitWorkspace).not.toHaveBeenCalled();
+    expect(onWorkspaceChanged).not.toHaveBeenCalled();
   });
 
   test('persists a browsed workspace through the session before continuing, preserving both drafts', async () => {
@@ -1024,7 +1421,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
     expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
-    expect(screen.container.textContent).toContain(actual.path);
+    const folderInput = screen.container.find('*', (node) => node.tagName === 'INPUT'
+      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    expect(propsOf(folderInput).value).toBe(actual.path);
     expect(screen.container.textContent).toContain(message);
     expect(screen.onReady).not.toHaveBeenCalled();
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
@@ -1072,9 +1471,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     api.selectWorkspace.mockReturnValueOnce(selection.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const input = screen.container.find((node) => node.tagName === 'input'
-      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    await act(async () => { (input.reactProps().onChange as (event: object) => void)({ target: { value: '/next' } }); });
+    await typePath(screen, '/next');
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
     const oldScan = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(scanResponse(['missing', 'missing']));
@@ -1082,8 +1479,8 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await act(async () => { selection.resolve({ ...repo, path: '/next' }); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
     await act(async () => { oldScan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find((node) => node.className === 'guided-setup__drivers')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
   });
 
   test('reselecting the same path starts a fresh scan after invalidating the old one', async () => {
@@ -1098,9 +1495,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await act(async () => screen.focus());
     await act(async () => { selection.resolve(repo); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     await act(async () => { oldScan.resolve(scanResponse(['missing', 'missing'])); });
-    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
   });
 
   test('a sign-in that does not launch does not schedule a focus rescan', async () => {
@@ -1110,6 +1507,62 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
+    const api = setupApi(['ready', 'missing']);
+    const screen = await mountSetup(api);
+    const input = () => pathField(screen);
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+
+    await typePath(screen, '/edited/path');
+    expect(propsOf(input()).value).toBe('/edited/path');
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.resetPath);
+
+    await screen.click(screen.button(MESSAGES.en.guided.setup.resetPath));
+    expect(propsOf(input()).value).toBe(repo.path);
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+  });
+
+  test('a typed path that is not open yet holds every action on the current project', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' });
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady);
+    const setup = MESSAGES.en.guided.setup;
+    await typePath(screen, '/next');
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
+    expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
+    // Said under the path field and again beside the button it holds.
+    expect(screen.container.textContent!.split(setup.pathPending.replace('{path}', repo.path))).toHaveLength(3);
+
+    await screen.click(screen.button(setup.resetPath));
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
+
+    await typePath(screen, '/next');
+    await screen.click(screen.button(setup.applyPath));
+    expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
+    await screen.click(screen.button(setup.useLineup));
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  test('typing a path while the first scan runs stops the automatic step into the current project', async () => {
+    const api = setupApi(['missing', 'ready']);
+    const scan = deferred<CliRegistryScanResponse>();
+    api.scanCliRegistry.mockReturnValueOnce(scan.promise);
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady, { autoContinue: true });
+    await typePath(screen, '/next');
+    await act(async () => { scan.resolve(scanResponse(['missing', 'ready'])); });
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  test('version history is not turned on for the current project while another path is typed', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
+    const screen = await mountSetup(api);
+    await typePath(screen, '/next');
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.initGit)).disabled).toBe(true);
   });
 });
 
@@ -1155,7 +1608,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const first = reports.at(-1)!;
     expect(first.checking).toBe(false);
     expect(workspaceReadiness(first.input)).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(true);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
 
     let fresh: SetupReadinessInput | null = null;
     await act(async () => { fresh = await first.recheck(); });
@@ -1163,7 +1616,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(workspaceReadiness(fresh!)).toEqual({ state: 'ready', reasons: [] });
     expect(workspaceReadiness(reports.at(-1)!.input)).toEqual({ state: 'ready', reasons: [] });
-    expect(screen.button(MESSAGES.en.guided.setup.useLineup).reactProps().disabled).toBe(false);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
   });
 
   test('reports checking until the first load has read the folder, so nothing looks like a failed check', async () => {
@@ -1221,9 +1674,16 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('the button that hands the team on takes another label when the wizard is opened over a stage', async () => {
+    const setupScreen = await mountSetup(setupApi(['missing', 'ready']));
+    expect(setupScreen.container.textContent).toContain(MESSAGES.en.guided.setup.nextStepNote);
+    expect(propsOf(pathField(setupScreen)).placeholder).toBe(MESSAGES.en.guided.setup.pathPlaceholder);
+    await setupScreen.unmount();
+
     const onReady = vi.fn();
     const screen = await mountSetup(setupApi(['missing', 'ready']), onReady, { continueLabel: 'Done' });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.useLineup);
+    // Opened over the blueprint, there is no "next step" to describe.
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.nextStepNote);
     await screen.click(screen.button('Done'));
     expect(onReady).toHaveBeenCalledOnce();
   });
@@ -1239,5 +1699,43 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const noGit = vi.fn();
     await mountSetup(api, noGit, { autoContinue: true });
     expect(noGit).not.toHaveBeenCalled();
+  });
+
+  test('checking latest models syncs the catalog and rescanning refreshes the catalog', async () => {
+    const getModelCatalog = vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} }));
+    const syncModelCatalog = vi.fn(async () => ({
+      ok: true, fetched: true, skipped_fresh: false, added_count: 0, error: null,
+      catalog: { ...BUILTIN_MODEL_CATALOG, cache: {} },
+    }));
+    const api = { ...setupApi(['ready', 'ready']), getModelCatalog, syncModelCatalog };
+    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    expect(syncModelCatalog).not.toHaveBeenCalled();
+    await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
+    expect(syncModelCatalog).toHaveBeenCalledWith(true);
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(0));
+
+    const catalogCallsBeforeScan = getModelCatalog.mock.calls.length;
+    await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    expect(getModelCatalog.mock.calls.length).toBeGreaterThan(catalogCallsBeforeScan);
+    await screen.unmount();
+  });
+
+  test('providersOnly still fetches the model catalog and renders real channel counts and windows', async () => {
+    const getModelCatalog = vi.fn(async () => ({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [
+        model('claude-opus-5-5', ['claude_sub'], 'flagship', 1, { context_window: 200_000 }),
+        model('claude-sonnet-5-5', ['claude_sub'], 'standard', 2, { context_window: 400_000 }),
+      ],
+      cache: {},
+    }));
+    const api = { ...setupApi(['ready', 'ready']), getModelCatalog };
+    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    expect(getModelCatalog).toHaveBeenCalled();
+    expect(screen.container.find('*', (node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
+    expect(screen.container.find('*', (node) => node.getAttribute('data-channel-window') === 'claude_sub')?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
+    await screen.unmount();
   });
 });

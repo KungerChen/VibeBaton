@@ -20,7 +20,10 @@ from .diagnosis import read_chat, read_report
 from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
 from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
-from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage
+from .report import (
+    _BillingTelemetry, _last_run_activity, _milestone_activity, _parse_json_payload, _parse_role_event_meta,
+    _record_billing, panel_billing_usage, repair_event_summary,
+)
 from .schemas import is_worktree_id
 
 if TYPE_CHECKING:
@@ -37,6 +40,7 @@ _DSH_REFERENCE_RE = re.compile(r"(?:dsh_)?opencode|\bdsh_deepseek\b", re.IGNOREC
 _PANEL_STAGE = "00_PANEL"
 _PANEL_REVIEW_KINDS = frozenset((PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED))
 _PANEL_KINDS = _PANEL_REVIEW_KINDS | {"panel_started", "panel_member_completed", "panel_synthesized"}
+_WAITING_RUN_STATUSES = {"PAUSED", "WAITING_HUMAN", "READY_FOR_FINAL_GATE"}
 
 _REDACTED = "[REDACTED]"
 _REDACTED_RE = re.escape(_REDACTED)
@@ -46,6 +50,9 @@ _SECRET_RE = re.compile(
     r"sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gh[ousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
     r"|AIza[0-9A-Za-z_-]{20,}|(?:xox[bap]|xapp)-[A-Za-z0-9-]{10,}"
     r"|(?P<bearer>(?i:\bBearer)\s+)[A-Za-z0-9._~+/=-]{8,}"
+    r"|(?P<basic>(?i:\bBasic)\s+)[A-Za-z0-9+/=]{8,}"
+    r"|(?P<url_creds>(?i:\b(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|mariadb)://))"
+    r"[^/\s:@]+:[^/\s@]+(?=@)"
     r"|(?P<webhook>(?<![\w.-])(?i:open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/"
     r"|hooks\.slack\.com/services/|(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/))"
     rf"(?!{_REDACTED_RE}(?=$|[{_WEBHOOK_PATH_END}]))[^{_WEBHOOK_PATH_END}]+"
@@ -134,6 +141,7 @@ class _RedactionContext:
     repo_path: str | Path | None = None
     literal_secrets: tuple[re.Pattern[str], ...] = field(default=(), repr=False)
     include_review_summaries: bool = True
+    repair_metadata_only: bool = False
     source_run_id: str | None = None
     rfc_path: str | None = None
     report: RedactionReport = field(default_factory=RedactionReport)
@@ -729,6 +737,11 @@ def build_case_trace(
                 scope_task = _parse_json_payload(event.get("payload_json")).get("task_id")
                 node_id = worker_ids.get(scope_task, node_id) if isinstance(scope_task, str) else node_id
         message = event.get("message") or _APPROVAL_POLICY_MESSAGES.get(event_kind, event_kind)
+        metadata = repair_event_summary(event_kind, _parse_json_payload(event.get("payload_json")))
+        if metadata is not None:
+            message = metadata
+        elif ctx.repair_metadata_only:
+            message = _REVIEW_MESSAGES.get(event_kind, _APPROVAL_POLICY_MESSAGES.get(event_kind, event_kind))
         if event_kind.startswith("rfc_"):
             message = f"RFC: {rfc_name}" if rfc_name else "RFC referenced"
         review_label = None if ctx.include_review_summaries else _review_message(event_kind, message)
@@ -766,14 +779,11 @@ def _milestone_stages(
     ended_at: float, ctx: _RedactionContext,
 ) -> list[_Row]:
     tasks_by_milestone: dict[str, list[_Row]] = defaultdict(list)
-    milestone_for_task = {task["id"]: task["milestone_id"] for task in tasks}
+    task_map: dict[str, _Row] = {}
     for task in tasks:
+        task_map[task["id"]] = task
         tasks_by_milestone[task["milestone_id"]].append(task)
-    events_by_milestone: dict[str, list[_Row]] = defaultdict(list)
-    for event in events:
-        milestone_id = event.get("milestone_id") or milestone_for_task.get(event.get("task_id"))
-        if milestone_id:
-            events_by_milestone[milestone_id].append(event)
+    events_by_milestone = _milestone_activity(events, task_map)
 
     stages: list[_Row] = []
     cursor = run["created_at"]
@@ -790,7 +800,9 @@ def _milestone_stages(
         else:
             last_task_update = max((task["updated_at"] for task in stage_tasks), default=started_at)
             stage_end = max(last_task_update, milestone["updated_at"], max(activity, default=started_at))
-            if status in ("PASSED", "FAILED", "SKIPPED"):
+            if status == "RUNNING" and run["status"] in _WAITING_RUN_STATUSES:
+                stage_end = max(stage_end, ended_at)
+            elif status in ("PASSED", "FAILED", "SKIPPED"):
                 terminal_kind = f"milestone_{status.lower()}"
                 stage_end = max(
                     (event["created_at"] for event in stage_events if event["kind"] == terminal_kind),
@@ -821,7 +833,7 @@ def build_case_meta(
         graph = build_case_graph(run, milestones, tasks, ctx)
     ended_at = run["finished_at"]
     if ended_at is None:
-        ended_at = time.time()
+        ended_at = _last_run_activity(run, events) if run["status"] in _WAITING_RUN_STATUSES else time.time()
 
     billing: _BillingTelemetry = {
         "total_prompt_tokens": 0,
@@ -970,17 +982,22 @@ def export_sanitized_case(
             effective_config = HotReloadConfig(find_config_path(Path(run["repo_path"]))).current
         except (OSError, ValueError, KeyError, RuntimeError):
             effective_config = None
+    metadata_only = any(
+        event["kind"] == "run_created" and _parse_json_payload(event.get("payload_json")).get("repair_contract") == 1
+        for event in events
+    )
     ctx = _RedactionContext(
+        repair_metadata_only=metadata_only,
         repo_path=run["repo_path"],
         literal_secrets=_literal_secret_patterns(extra_secrets, credentials_path, effective_config),
-        include_review_summaries=include_review_summaries,
+        include_review_summaries=include_review_summaries and not metadata_only,
         source_run_id=run_id if anonymize_run_id else None,
         rfc_path=run.get("rfc_path"),
     )
     case_id = _case_id(run_id, anonymized=anonymize_run_id)
     display_id = case_id if anonymize_run_id else run_id
     case_title = sanitize_text(title if title is not None else f"Run {display_id}", ctx)
-    summary = sanitize_text(run["summary"], ctx)
+    summary = str(run["status"]) if metadata_only else sanitize_text(run["summary"], ctx)
     node_ids = _node_ids(milestones, tasks, ctx)
     graph = build_case_graph(run, milestones, tasks, ctx, node_ids=node_ids)
     trace = build_case_trace(run, events, milestones, tasks, ctx, graph=graph, node_ids=node_ids)

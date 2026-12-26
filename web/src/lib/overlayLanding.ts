@@ -22,7 +22,7 @@ export interface OverlayLandingOpeners {
 const OVERLAY_ROOTS: Record<OverlayLandingId, string> = {
   'overlay.glossary': 'dialog.glossary-drawer[open]',
   'overlay.glossary.term': 'dialog.glossary-drawer[open]',
-  'overlay.briefing': 'dialog[data-briefing-dialog="true"][open]',
+  'overlay.briefing': '[data-briefing-section="true"]',
   'overlay.memory': 'dialog[data-assistant-memory-drawer="true"][open]',
   'overlay.inbox': '[data-decision-inbox-popover="true"]',
 };

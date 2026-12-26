@@ -5,7 +5,7 @@ import { useI18n } from '../i18n';
 import { cn } from '../lib/utils';
 import { EDGE_TONE_COLORS } from './edges/BatonEdge';
 import { NODE_ICONS } from './nodes/BatonNode';
-import { GuidedFlowDiagram, RelayPipelineDiagram, SandboxGuardDiagram } from './tutorial/TutorialDiagrams';
+import { TutorialPager } from './tutorial/TutorialPager';
 import { Button } from './ui/button';
 import { Modal } from './ui/Modal';
 
@@ -22,8 +22,6 @@ export interface QuickStartModalProps {
   onInspectWorker(): void;
   onStartTour?: () => void;
 }
-
-const TUTORIAL_DIAGRAMS = [RelayPipelineDiagram, GuidedFlowDiagram, SandboxGuardDiagram] as const;
 
 const TIER_ICONS = {
   L0: NODE_ICONS.human_gate_node,
@@ -47,8 +45,8 @@ export function QuickStartModal({
 }: QuickStartModalProps) {
   const { messages } = useI18n();
   const [tab, setTab] = useState<'quickstart' | 'legend' | 'tutorial'>('quickstart');
+  const [playing, setPlaying] = useState(true);
   const q = messages.quickStart;
-  const caseReplayTutorial = `${messages.transfer.sectionSubtitle} ${messages.transfer.playback.tutorialTooltip}`;
   const startTourButton = onStartTour && (
     <Button
       variant="outline"
@@ -78,7 +76,7 @@ export function QuickStartModal({
       id: 'replay',
       num: 2,
       title: q.steps.watchReplayTitle,
-      desc: `${q.steps.watchReplayDesc} ${caseReplayTutorial}`,
+      desc: q.steps.watchReplayDesc,
       onRun: onWatchReplay,
     },
     {
@@ -93,13 +91,13 @@ export function QuickStartModal({
   return (
     <Modal open={open} wide={tab === 'tutorial'} title={q.title} onClose={onClose}>
       <div className="quick-start">
+        <p className="m-0 text-sm leading-relaxed text-muted-foreground">{q.subtitle}</p>
         {startTourButton && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-[var(--accent-soft)] p-3.5">
             <p className="m-0 text-sm font-medium text-text-strong">{messages.tour.startTourBanner}</p>
             {startTourButton}
           </div>
         )}
-        <p className="m-0 text-sm leading-relaxed text-muted-foreground">{q.subtitle}</p>
 
         <div
           className="inline-flex flex-wrap self-start rounded-xl border border-border bg-muted/85 p-1"
@@ -247,24 +245,7 @@ export function QuickStartModal({
             </div>
           </div>
         ) : (
-          <div className="quick-start__tutorial-grid">
-            {q.tutorialChapters.map((chapter, index) => {
-              const Diagram = TUTORIAL_DIAGRAMS[index];
-              return (
-                <section key={chapter.title} className="quick-start__tutorial-card">
-                  <h3 className="m-0 text-lg font-semibold text-text-strong">{chapter.title}</h3>
-                  <p className="m-0 text-xs leading-relaxed text-muted-foreground">{chapter.summary}</p>
-                  {Diagram && <Diagram />}
-                  <ul className="quick-start__tutorial-points">
-                    {chapter.points.map((point) => (
-                      <li key={point}>{point}</li>
-                    ))}
-                  </ul>
-                </section>
-              );
-            })}
-            {startTourButton && <div>{startTourButton}</div>}
-          </div>
+          <TutorialPager playing={playing} onPlayingChange={setPlaying} />
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5">

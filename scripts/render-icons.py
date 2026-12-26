@@ -23,6 +23,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 PUBLIC = ROOT / "web" / "public"
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -87,7 +88,7 @@ def render(svg: str, sizes: list[int]) -> dict[int, bytes]:
             dom = subprocess.run(
                 [str(browser), "--headless=new", "--disable-gpu", f"--user-data-dir={Path(tmp) / 'profile'}",
                  "--virtual-time-budget=15000", "--dump-dom", page.as_uri()],
-                capture_output=True, text=True, encoding="utf-8", timeout=120,
+                capture_output=True, text=True, encoding="utf-8", timeout=120, **_NO_WINDOW,
             ).stdout or ""
         match = re.search(r"ICONS:(.*):ICONS", html.unescape(dom), re.S)
         if match is not None:

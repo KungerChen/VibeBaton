@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import urlparse
@@ -17,6 +17,9 @@ from urllib.parse import urlparse
 from .allocation import parse_model_spec
 from .cli_runner import resolve_cli_binary
 from .config import BatonConfig, ProviderConfig
+
+# A Studio, daemon or MCP process without a console would flash a terminal window for each child.
+_NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 
 SUPPORTED_KEYS = (
@@ -32,6 +35,9 @@ PROVIDER_KEY_MAP: dict[str, tuple[str, ...]] = {
     "dsh_deepseek": ("DEEPSEEK_API_KEY",),
     "dsh_opencode": ("OPENCODE_API_KEY",),
 }
+# Providers whose DSH patch file enables DSH's own credential store (``~/.dsh/.credentials.yaml``):
+# a required key registered under its ``refs`` reaches the provider without VibeBaton.
+DSH_CREDENTIAL_PROVIDERS: frozenset[str] = frozenset({"dsh_opencode"})
 # Keys a provider uses when present but does not need: the Claude Code long-lived token from
 # `claude setup-token` (one year) outlives the browser sign-in that headless runs otherwise depend on.
 PROVIDER_OPTIONAL_KEY_MAP: dict[str, tuple[str, ...]] = {
@@ -68,7 +74,9 @@ def default_credentials_path(credentials_path: Path | None = None) -> Path:
     """Return the override or the user-local credentials file."""
     if credentials_path is not None:
         return credentials_path
-    return Path.home() / ".vibebaton" / "credentials.json"
+    from .studio_storage import data_dir
+
+    return data_dir() / "credentials.json"
 
 
 def mask_secret(value: str | None, credentials_path: Path | None = None) -> str:
@@ -160,6 +168,78 @@ def list_present_provider_keys(keys: tuple[str, ...], credentials_path: Path | N
     return sorted({key for key in keys if _credential_value(key, local)[0]})
 
 
+def read_dsh_credential_refs(path: Path | None = None) -> frozenset[str]:
+    """Key names listed under ``refs`` in DSH's credential file; never reads their values.
+
+    The path is ``path``, else ``VIBEBATON_DSH_CREDENTIALS``, else ``~/.dsh/.credentials.yaml``.
+    Lines are matched without a YAML parser: only a top-level (column 0) ``refs:`` block counts, and the
+    flow form ``refs: {...}`` is not read. An unreadable or missing file counts as empty.
+    """
+    try:
+        if path is None:
+            override = os.environ.get("VIBEBATON_DSH_CREDENTIALS")
+            path = Path(override) if override else Path.home() / ".dsh" / ".credentials.yaml"
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except (OSError, RuntimeError):  # RuntimeError: no home directory can be determined
+        return frozenset()
+    names: set[str] = set()
+    refs_indent: int | None = None
+    child_indent: int | None = None
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if refs_indent is not None and indent <= refs_indent:
+            refs_indent = child_indent = None
+        if refs_indent is None:
+            if indent == 0 and re.match(r"^refs\s*:\s*(#.*)?$", line):
+                refs_indent = indent
+            continue
+        if child_indent is None:
+            child_indent = indent
+        if indent == child_indent and (match := re.match(r"^['\"]?([A-Za-z_][\w.\-]*)['\"]?\s*:", line)):
+            names.add(match.group(1))
+    return frozenset(names)
+
+
+def provider_required_keys(provider: str) -> tuple[str, ...] | None:
+    """Return required env key names for ``provider``, or ``None`` if none are required."""
+    if provider in PROVIDER_KEY_MAP:
+        return PROVIDER_KEY_MAP[provider]
+    from . import dsh_profiles
+
+    discovered = dsh_profiles.get_discovered_dsh_provider(provider)
+    if discovered is not None and discovered.api_key_env:
+        return (discovered.api_key_env,)
+    return None
+
+
+def is_dsh_credential_provider(provider: str) -> bool:
+    """Whether ``provider`` loads keys from DSH's own ``~/.dsh/.credentials.yaml`` store."""
+    if provider in DSH_CREDENTIAL_PROVIDERS:
+        return True
+    from . import dsh_profiles
+
+    return dsh_profiles.get_discovered_dsh_provider(provider) is not None
+
+
+def provider_keys_ready(
+    provider: str, present_keys: Collection[str], dsh_refs: Collection[str] = (),
+    provider_env: Mapping[str, str] | None = None,
+) -> bool:
+    """Whether ``provider``'s required keys are in place: each in ``present_keys`` or set (non-empty) in the
+    provider's configured ``provider_env``, or, for a provider that uses DSH's credential store, all in
+    ``dsh_refs``. Providers without required keys are ready."""
+    required = provider_required_keys(provider)
+    if required is None:
+        return True
+    provider_env = provider_env or {}
+    if all(key in present_keys or provider_env.get(key) for key in required):
+        return True
+    return is_dsh_credential_provider(provider) and all(key in dsh_refs for key in required)
+
+
 def _replace_credentials(path: Path, local: dict[str, object]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp_file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
@@ -224,7 +304,7 @@ def resolve_env_for_provider(
         keys = (provider.api_key_env,) if provider.api_key_env else ()
     else:
         name = provider.name if isinstance(provider, ProviderConfig) else provider
-        keys = PROVIDER_KEY_MAP.get(name, ())
+        keys = provider_required_keys(name) or ()
     keys = tuple(key for key in keys if key not in os.environ)
     if not keys:
         return {}
@@ -260,6 +340,7 @@ def _check_cli(
             stderr=subprocess.DEVNULL,
             timeout=timeout_sec,
             check=False,
+            **_NO_WINDOW,
         )
     except FileNotFoundError:
         return False, "Provider CLI was not found."
@@ -368,7 +449,8 @@ def probe_role_or_provider(
         return reply(False, "Probe timeout must be positive and finite.")
 
     is_http = provider_cfg.type == "http"
-    credential_keys = SUPPORTED_KEYS
+    extra_required = () if is_http else (provider_required_keys(target) or ())
+    credential_keys = SUPPORTED_KEYS + tuple(k for k in extra_required if k not in SUPPORTED_KEYS)
     if is_http and provider_cfg.api_key_env:
         credential_keys += (provider_cfg.api_key_env,)
     subscription = None if is_http else _SUBSCRIPTION_CLI.get(target)
@@ -389,9 +471,13 @@ def probe_role_or_provider(
                 return
             local = {}
 
-        keys = () if is_http else PROVIDER_KEY_MAP.get(target, ())
+        keys = () if is_http else (provider_required_keys(target) or ())
         missing = [key for key in keys if not _credential_value(key, local)[0]]
-        if missing:
+        # The same rule as the lineup scan and the readiness snapshot: the provider's configured env and,
+        # for a provider that reads it, DSH's own credential store also supply a key.
+        if missing and not provider_keys_ready(
+            target, set(keys) - set(missing), read_dsh_credential_refs(), provider_cfg.env,
+        ):
             hint = f"Set {', '.join(missing)} in the environment or local credentials store."
             outcome = (False, "Required credentials are missing.", hint)
             return

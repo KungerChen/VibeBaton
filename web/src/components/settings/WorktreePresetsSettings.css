@@ -1,0 +1,57 @@
+.worktree-presets {
+  display: grid;
+  min-width: 0;
+}
+
+.worktree-presets__field {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  min-height: 4.5rem;
+}
+
+.worktree-presets__banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-meta);
+}
+
+.worktree-presets__banner--warn {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.worktree-presets__candidates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.worktree-presets__code-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.worktree-presets__security {
+  margin-top: 0.25rem;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.worktree-presets__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+}

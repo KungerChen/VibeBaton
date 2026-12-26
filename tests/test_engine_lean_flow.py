@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton import engine as engine_module
 from vibebaton.case_export import export_sanitized_case
@@ -20,8 +21,10 @@ from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import _SMALL_PROJECT_PLAN_RULES, OrchestrationEngine
+from vibebaton.regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 from vibebaton.report import compute_run_telemetry, generate_battle_report
-from vibebaton.schemas import PlanDAG, RunStatus
+from vibebaton.rfc_checker import with_request
+from vibebaton.schemas import PlanDAG, RunStatus, SchemaValidationError
 
 COMMANDS = ["git ls-files --error-unmatch greeting.txt", "git status --short"]
 RFC = (
@@ -90,6 +93,9 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.gate_runs: list[list[str]] = []
         self.builds = True  # whether the build call writes greeting.txt
         self.fixes = True  # whether a milestone fix call writes greeting.txt
+        self.build_status = "ok"  # status of the build call
+        self.reviews: list[str] = []  # milestone verdicts in order; empty means PASS
+        self.fix_status = "ok"  # status of every fix call
 
     async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
         role, key = str(kwargs["role_name"]), str(kwargs["artifact_key"])
@@ -99,13 +105,24 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         if role == "tactical_planner":
             return ok(json.dumps(PLANNED)), "fake:fake-model"
         if role == "critical_executor":
-            if self.builds or ("_fix_" in key and self.fixes):
+            status = self.fix_status if "_fix_" in key else self.build_status
+            if status == "ok" and (self.builds or ("_fix_" in key and self.fixes)):
                 (self.workdirs[key] / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
+            if status != "ok":
+                return CLIResult(
+                    status=status, exit_code=1, stdout="", stderr=f"fake {status}",
+                    duration_sec=0, command=["fake"],
+                ), "fake:fake-model"
             return ok("done"), "fake:fake-model"
+        if role == "milestone_reviewer" and self.reviews:
+            verdict = self.reviews.pop(0)
+            return ok(json.dumps({"verdict": verdict, "summary": f"Fake {verdict}"})), "fake:fake-model"
         return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
 
     def launch(self, size: str | None = "small", *, mode: str = "overnight", **selection: object) -> str:
+        # These retries assert exact pre-contract review artifacts and the original lean flow.
         run_id = self.engine.create_run(self.rfc, mode=mode)
+        fx.legacy_sample(self.store, run_id)
         if size is not None:
             lineup = {"roles": {}, "model_overrides": {}, "size": size}
             self.store.log_event(run_id, "guided_launch_selection",
@@ -123,6 +140,39 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
     def flows(self, run_id: str) -> list[dict]:
         return [json.loads(event["payload_json"]) for event in self.store.get_events(run_id, limit=-1)
                 if event["kind"] == "plan_flow_selected"]
+
+    async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
+        target = FULL_COMMAND + " test_gates"
+        text = RFC.replace(COMMANDS[0], FULL_COMMAND).replace(COMMANDS[1], target)
+        old = self.launch()
+        self.assertEqual((await self.plan(old, text)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        scripts = self.repo / "scripts"
+        scripts.mkdir(exist_ok=True)
+        for name in ("run_tests_parallel.py", "run_wsl_regression.py", "wsl_trial_studio.py"):
+            (scripts / name).touch()
+        self.assertEqual((await self.plan(old, text)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        new = self.launch()
+        self.assertEqual((await self.plan(new, text)).milestones[0].gate_commands, [STUDIO_MILESTONE, target])
+        recorded = json.loads(self.store.get_milestones(new)[0]["gate_commands_json"])
+        self.assertEqual(recorded, [STUDIO_MILESTONE, target])
+        bound = text.replace("greeting.txt is committed.", f"`{FULL_COMMAND}` must pass.")
+        self.assertEqual((await self.plan(self.launch(), bound)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        planned = {"gate_commands": [STUDIO_MILESTONE, target, FULL_COMMAND],
+                   "tasks": [dict(PLANNED["milestones"][0]["tasks"][0], verify_cmd=target)]}
+        with patch.dict(PLANNED["milestones"][0], planned):
+            m = (await self.plan(self.launch(size=None))).milestones[0]
+        self.assertEqual((m.gate_commands, m.tasks[0].verify_cmd), ([STUDIO_MILESTONE, target], target))
+        alias = "python -m pytest tests"
+        for command, expected in ((alias, STUDIO_MILESTONE), (FULL_COMMAND + " --no-retry", FULL_COMMAND + " --no-retry")):
+            with patch.dict(PLANNED["milestones"][0], gate_commands=[command, "python -m unittest", target]):
+                m = (await self.plan(self.launch(size=None))).milestones[0]
+            self.assertEqual(m.gate_commands, [expected, target])
+        with patch.dict(PLANNED["milestones"][0], gate_commands=[alias, FULL_COMMAND, target]):
+            m = (await self.plan(self.launch(size=None), bound.replace(FULL_COMMAND, alias))).milestones[0]
+        self.assertEqual(m.gate_commands, [alias, target])
+        m.tasks[0].verify_cmd = alias
+        with self.assertRaisesRegex(SchemaValidationError, "verify_cmd"):
+            self.engine._register_full_regression(new, PlanDAG("1", "scope", [m]), "")
 
     async def test_plan_is_synthesized_from_the_run_rfc_snapshot(self) -> None:
         run_id = self.launch()
@@ -154,6 +204,12 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## Goals\n\nAdd greeting.txt", self.prompts["T1_exec_1"])
         self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "PASSED")])
         self.assertEqual([(t["id"], t["status"]) for t in self.store.get_tasks(run_id)], [("T1", "PASSED")])
+
+    def test_a_revision_is_called_what_the_first_run_was_called(self) -> None:
+        """需求没有标题行时，不能拿产品自己加的「Requested changes」当名字。"""
+        for spec, name in ((RFC, "Add a greeting"), (RFC.partition("\n\n")[2], "Implement the RFC")):
+            plan = engine_module._lean_flow_plan(with_request(spec, "Shorter."))
+            self.assertEqual({plan.summary, plan.milestones[0].title, plan.milestones[0].tasks[0].title}, {name})
 
     async def test_lean_run_builds_once_gates_reviews_once_and_reaches_the_final_gate(self) -> None:
         run_id = self.launch()
@@ -215,6 +271,69 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(("critical_executor", "T1_exec_2"), self.calls[failed_calls:])
         self.assertIn("failure_retried", self.kinds(run_id))
         self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "PASSED")])
+
+    async def test_a_milestone_retry_note_reaches_the_first_fix_round_after_the_rejection(self) -> None:
+        self.reviews = ["MINOR_FIX"]
+        self.fix_status = "stalled"
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "FAILED")])
+        failed_calls = len(self.calls)
+
+        self.reviews = []
+        self.fix_status = "ok"
+        self.assertEqual(self.store.retry_failed_run(run_id, note="Restore the pending handoff."), [])
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        # The stored rejection is used directly, so no fresh review runs before repair round 1.
+        self.assertEqual(self.calls[failed_calls:], [
+            ("critical_executor", "milestone_M1_fix_r1"),
+            ("milestone_reviewer", "milestone_M1_review_r1"),
+        ])
+        prompt = self.prompts["milestone_M1_fix_r1"]
+        self.assertIn("## Retry Note", prompt)
+        self.assertIn("Restore the pending handoff.", prompt)
+        self.assertIn("MINOR_FIX", prompt)
+        self.assertLess(prompt.index("## Retry Note"), prompt.index("## Blocking Feedback"))
+
+    async def test_a_milestone_retry_note_only_reaches_the_first_fix_round_after_a_fresh_review(self) -> None:
+        self.reviews = ["MINOR_FIX", "MINOR_FIX", "MINOR_FIX"]
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "FAILED")])
+        failed_calls = len(self.calls)
+
+        self.reviews = ["MINOR_FIX", "MINOR_FIX", "PASS"]
+        self.assertEqual(self.store.retry_failed_run(run_id, note="Re-review the integrated branch."), [])
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        self.assertEqual(self.calls[failed_calls:], [
+            ("milestone_reviewer", "milestone_M1_review_r0"),
+            ("critical_executor", "milestone_M1_fix_r1"),
+            ("milestone_reviewer", "milestone_M1_review_r1"),
+            ("critical_executor", "milestone_M1_fix_r2"),
+            ("milestone_reviewer", "milestone_M1_review_r2"),
+        ])
+        self.assertIn("## Retry Note", self.prompts["milestone_M1_fix_r1"])
+        self.assertIn("Re-review the integrated branch.", self.prompts["milestone_M1_fix_r1"])
+        self.assertNotIn("## Retry Note", self.prompts["milestone_M1_fix_r2"])
+
+    async def test_a_task_retry_leaves_the_milestone_retry_note_out_of_the_fix_prompt(self) -> None:
+        self.build_status = "error"
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(t["id"], t["status"]) for t in self.store.get_tasks(run_id)], [("T1", "FAILED")])
+
+        self.build_status = "ok"
+        self.reviews = ["MINOR_FIX", "PASS"]
+        self.assertEqual(
+            self.store.retry_failed_run(run_id, note="Retry the failed task and milestone."), ["T1"],
+        )
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        prompt = self.prompts["milestone_M1_fix_r1"]
+        self.assertNotIn("## Retry Note", prompt)
+        self.assertIn("## Blocking Feedback", prompt)
 
     async def test_switch_off_no_command_or_panel_mode_uses_the_full_flow_unchanged(self) -> None:
         cases = (

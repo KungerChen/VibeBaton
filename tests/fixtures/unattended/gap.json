@@ -1,0 +1,62 @@
+{
+  "base": "80c9639e",
+  "extra": "[unattended]\nenabled = true",
+  "expected": {
+    "unattended_snapshot": 1,
+    "auto_apply": 1
+  },
+  "observed": {
+    "unattended_snapshot": 0,
+    "auto_apply": 0
+  },
+  "launch": {
+    "stage": "launch",
+    "run_id": "root",
+    "parent_run_id": null,
+    "status": "FAILED",
+    "last_event": 19,
+    "tasks": {
+      "T1": "FAILED"
+    },
+    "milestones": {
+      "M1": "FAILED"
+    },
+    "auto_apply": 0,
+    "limits": {
+      "had_limits_event": false,
+      "limits": null,
+      "limits_event_id": 0,
+      "baseline_event_id": 0,
+      "usage": {
+        "invocations": 3,
+        "model_duration_sec": 6.5,
+        "model_minutes": 0.1083,
+        "reported_cost_usd": 0.25,
+        "unreported_cost_invocations": 2
+      },
+      "reached": null,
+      "limit_pause": null
+    }
+  },
+  "events": [
+    "run_created",
+    "approval_policy_updated",
+    "role_invoked",
+    "role_completed",
+    "plan_registered",
+    "plan_generated",
+    "plan_lint_reported",
+    "merge_branches",
+    "repair_authorization",
+    "task_allocated",
+    "role_invoked",
+    "role_completed",
+    "task_exec_error",
+    "handoff_worktree_prepared",
+    "human_attention_required",
+    "failure_diagnosis_started",
+    "role_invoked",
+    "role_completed",
+    "failure_diagnosis_completed"
+  ]
+}

@@ -13,9 +13,10 @@ from pathlib import Path
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase
 from vibebaton.evidence import derive_handoffs, derive_relay_timeline
-from vibebaton.report import derive_inbox
+from vibebaton.report import compute_run_telemetry, derive_inbox
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 RFC_TEXT = "# Inbox & Relay Test\n\n## Goals\n\nTest inbox and relay timeline.\n"
@@ -42,6 +43,8 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
     ) -> str:
         rfc_path = self._write_rfc()
         self.store.create_run(self.repo, rfc_path, run_id=run_id)
+        if status == RunStatus.READY_FOR_FINAL_GATE:
+            fx.legacy_sample(self.store, run_id)
         plan = PlanDAG(
             rfc_version="v1.0",
             complexity_tier="S",
@@ -294,6 +297,21 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
 
         missing_status, _ = self._get("/api/runs/nonexistent-run/relay-timeline")
         self.assertEqual(missing_status, 404)
+
+    def test_the_wait_until_a_dead_run_is_reopened_is_not_model_time(self) -> None:
+        run_id = self._make_run_with_task("run-relay-exit", milestone_id="M1", task_id="T1", status=RunStatus.RUNNING)
+        self.store.log_event(run_id, "role_invoked", actor="codex_sub:gpt-6.2-sol@max", milestone_id="M1", task_id="T1",
+                             payload={"call_id": "c1", "purpose": "task_execute"})
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET created_at = created_at - 250000 WHERE run_id = ?", (run_id,))
+            conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, 'pid:999999:1:gone')", (run_id,))
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
+
+        timeline = derive_relay_timeline(self.store.get_events(run_id, limit=-1))
+        bar = timeline["lanes"][0]["bars"][0]
+        self.assertEqual((bar["status"], bar["open"], timeline["range"]["end"]), ("error", True, bar["start"]))
+        telemetry = compute_run_telemetry(self.store, run_id)
+        self.assertEqual((telemetry["models"][0]["duration_sec"], telemetry["task_timings"]["T1"]["duration_sec"]), (0, 0))
 
     def test_relay_timeline_with_zero_calls_returns_empty_shape(self) -> None:
         events = [{"id": 1, "kind": "run_created", "actor": "engine", "payload_json": "{}", "created_at": 10.0}]

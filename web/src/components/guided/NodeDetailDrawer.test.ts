@@ -1,13 +1,13 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type RunTaskDetail } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, TestDocument, type TestNode as DomNode } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import { SettingsCentre } from '../settings/SettingsCentre';
 import { GuidedTourOverlay } from '../tour/GuidedTourOverlay';
 import { TOUR_STEPS } from '../tour/tourSteps';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Modal } from '../ui/Modal';
 import { GlossaryDrawer } from './GlossaryDrawer';
 import {
@@ -18,7 +18,6 @@ import {
   type NodeDetailDrawerProps,
   type NodeDetailFetcher,
 } from './NodeDetailDrawer';
-import { OvernightBriefingDialog } from './OvernightBriefingDialog';
 
 const RUN_ID = 'run-42';
 const TASK_ID = 'M1/T1';
@@ -41,151 +40,21 @@ const detail: RunTaskDetail = {
   review_verdict: 'PASS',
 };
 
-const documentObj = {
-  createElement: (tag: string) => new TestNode(tag),
-  createElementNS: (_namespace: string, tag: string) => new TestNode(tag),
-  createTextNode: (text: string) => new TestNode('#text', text),
-  addEventListener() {},
-};
+const byAttr = (container: TestElement | undefined, name: string, value: string) =>
+  container?.find('*', (node) => node.getAttribute(name) === value);
 
-class TestNode {
-  readonly nodeType: number;
-  readonly ownerDocument = documentObj;
-  readonly children: TestNode[] = [];
-  readonly style: Record<string, string | number> = {};
-  readonly attrs = new Map<string, string>();
-  parentNode: TestNode | null = null;
-  private classValue = '';
-
-  constructor(readonly tagName: string, public textContent = '') {
-    this.nodeType = tagName === '#text' ? 3 : 1;
-  }
-
-  get className() {
-    return this.classValue;
-  }
-
-  set className(value: string) {
-    this.classValue = value;
-    this.attrs.set('class', value);
-  }
-
-  get nodeValue() {
-    return this.textContent;
-  }
-
-  set nodeValue(value: string) {
-    this.textContent = value;
-  }
-
-  addEventListener() {}
-
-  removeEventListener() {}
-
-  setAttribute(name: string, value: string) {
-    this.attrs.set(name, String(value));
-    if (name === 'class') this.classValue = String(value);
-  }
-
-  removeAttribute(name: string) {
-    this.attrs.delete(name);
-    if (name === 'class') this.classValue = '';
-  }
-
-  getAttribute(name: string): string | null {
-    return this.attrs.get(name) ?? null;
-  }
-
-  appendChild(child: TestNode) {
-    this.insertBefore(child, null);
-  }
-
-  insertBefore(child: TestNode, sibling: TestNode | null) {
-    const index = sibling ? this.children.indexOf(sibling) : this.children.length;
-    this.children.splice(index, 0, child);
-    child.parentNode = this;
-  }
-
-  removeChild(child: TestNode) {
-    this.children.splice(this.children.indexOf(child), 1);
-    child.parentNode = null;
-  }
-
-  remove() {
-    this.parentNode?.removeChild(this);
-  }
-
-  get text(): string {
-    return this.textContent + this.children.map((child) => child.text).join('');
-  }
-
-  find(tag: string, predicate?: (node: TestNode) => boolean): TestNode | undefined {
-    if (this.tagName === tag && (!predicate || predicate(this))) return this;
-    for (const child of this.children) {
-      const match = child.find(tag, predicate);
-      if (match) return match;
-    }
-    return undefined;
-  }
-
-  findByAttr(name: string, value: string): TestNode | undefined {
-    if (this.attrs.get(name) === value) return this;
-    for (const child of this.children) {
-      const match = child.findByAttr(name, value);
-      if (match) return match;
-    }
-    return undefined;
-  }
+function field(container: TestElement, name: string): string | undefined {
+  return byAttr(container, 'data-field', name)?.textContent;
 }
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
-function field(container: TestNode, name: string): string | undefined {
-  return container.findByAttr('data-field', name)?.text;
-}
-
-let root: Root | undefined;
-
-beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => 'en' },
-  });
-});
 
 afterEach(() => {
-  try {
-    act(() => root?.unmount());
-  } finally {
-    root = undefined;
-    vi.unstubAllGlobals();
-  }
+  unmountAll();
+  vi.unstubAllGlobals();
 });
 
 async function renderDrawer(overrides: Partial<NodeDetailDrawerProps> = {}) {
-  const container = new TestNode('DIV');
-  const renderer = createRoot(container as unknown as HTMLElement);
-  root = renderer;
-  const props: NodeDetailDrawerProps = {
-    runId: RUN_ID,
-    taskId: TASK_ID,
-    onClose: vi.fn(),
-    locale: 'en',
-    ...overrides,
-  };
-  await act(async () => {
-    renderer.render(createElement(NodeDetailDrawer, props));
-  });
-  return { container, props };
+  const props: NodeDetailDrawerProps = { runId: RUN_ID, taskId: TASK_ID, locale: 'en', ...overrides };
+  return { ...await mount(createElement(NodeDetailDrawer, props)), props };
 }
 
 describe('formatElapsed', () => {
@@ -214,7 +83,7 @@ describe('summarizeDetail', () => {
       verdict: 'PASS',
     });
     expect(summarizeDetail({ ...detail, provider: 'dsh_opencode', model: 'flash' }, 'en').model)
-      .toBe('DSH / flash');
+      .toBe('DeepSeek Harness · OpenCode Go / flash');
   });
 
   test('keeps two-decimal USD in both locales and renders readable fallbacks', () => {
@@ -283,21 +152,20 @@ describe('task cost that may not have been reported', () => {
 describe('NodeDetailDrawer', () => {
   test('keeps the original event message available inside the Chinese audit list', async () => {
     const original = 'Allocated a model for the selected task.\nProvider details follow.';
-    const { container } = await renderDrawer({ inline: true, locale: 'zh', fetcher: vi.fn().mockResolvedValue(detail),
+    const { container } = await renderDrawer({ onBack: vi.fn(), locale: 'zh', fetcher: vi.fn().mockResolvedValue(detail),
       audit: { task: null, events: [{ id: 7, kind: 'task_allocated', message: original }] } });
-    const events = container.findByAttr('data-field', 'task-events');
-    expect(events?.text).toContain('已为任务分配模型');
-    expect(events?.text).not.toContain('事件详情（英文原文）');
+    const events = byAttr(container, 'data-field', 'task-events');
+    expect(events?.textContent).toContain('已为任务分配模型');
+    expect(events?.textContent).not.toContain('事件详情（英文原文）');
     const raw = events?.find('details', (node) => node.className === 'node-detail-drawer__raw');
-    expect(raw?.find('summary')?.text).toBe(MESSAGES.zh.inspector.originalNote);
-    expect(raw?.find('pre')?.text).toBe(original);
+    expect(raw?.find('summary')?.textContent).toBe(MESSAGES.zh.inspector.originalNote);
+    expect(raw?.find('pre')?.textContent).toBe(original);
   });
 
   test('renders the loading state while the task is being fetched', () => {
     const html = renderToStaticMarkup(createElement(NodeDetailDrawer, {
       runId: RUN_ID,
       taskId: TASK_ID,
-      onClose: () => {},
       locale: 'en',
       fetcher: vi.fn(),
     }));
@@ -305,7 +173,6 @@ describe('NodeDetailDrawer', () => {
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain(MESSAGES.en.guided.nodeDetail.title);
-    expect(html).toContain(MESSAGES.en.guided.nodeDetail.close);
     expect(html).not.toContain(MESSAGES.en.guided.nodeDetail.changedFiles);
   });
 
@@ -314,7 +181,6 @@ describe('NodeDetailDrawer', () => {
     const html = renderToStaticMarkup(createElement(NodeDetailDrawer, {
       runId: RUN_ID,
       taskId: null,
-      onClose: () => {},
       locale: 'en',
       fetcher,
     }));
@@ -330,17 +196,19 @@ describe('NodeDetailDrawer', () => {
 
     expect(fetcher).toHaveBeenCalledOnce();
     expect(fetcher).toHaveBeenCalledWith(RUN_ID, TASK_ID);
-    expect(container.find('div', (node) => node.attrs.get('role') === 'status')).toBeDefined();
+    expect(container.find('div', (node) => node.getAttribute('role') === 'status')).toBeDefined();
     expect(field(container, 'cost')).toBeUndefined();
 
     await act(async () => {
       pending.resolve(detail);
     });
 
-    expect(container.find('div', (node) => node.attrs.get('role') === 'status')).toBeUndefined();
-    expect(container.find('div', (node) => node.attrs.get('role') === 'alert')).toBeUndefined();
-    expect(container.text).toContain('Add task detail endpoint');
-    expect(container.text).toContain(TASK_ID);
+    expect(container.find('div', (node) => node.getAttribute('role') === 'status')).toBeUndefined();
+    expect(container.find('div', (node) => node.getAttribute('role') === 'alert')).toBeUndefined();
+    // Without a back action (Sign-Off) the facts are shown directly and the panel around them closes it.
+    expect(container.find('button')).toBeUndefined();
+    expect(container.textContent).toContain('Add task detail endpoint');
+    expect(container.textContent).toContain(TASK_ID);
     expect(field(container, 'status')).toBe('PASSED');
     expect(field(container, 'model')).toBe('Claude Code / sonnet');
     expect(field(container, 'elapsed')).toBe('1m 30s');
@@ -348,31 +216,43 @@ describe('NodeDetailDrawer', () => {
     expect(field(container, 'tests')).toBe('passed');
     expect(field(container, 'verdict')).toBe('PASS');
 
-    const files = container.findByAttr('data-field', 'changed-files');
-    expect(files?.children.filter((node) => node.tagName === 'li').map((node) => node.text))
+    const files = byAttr(container, 'data-field', 'changed-files');
+    expect(files?.findAll('li').map((node) => node.textContent))
       .toEqual(detail.changed_files);
-    expect(container.text).toContain(detail.summary);
+    expect(container.textContent).toContain(detail.summary);
 
-    const highlight = container.findByAttr('data-term-id', 'plan-dag');
-    expect(highlight?.text).toBe('Plan DAG');
-    expect(highlight?.attrs.get('class')).toBe('term-mark');
+    const highlight = byAttr(container, 'data-term-id', 'plan-dag');
+    expect(highlight?.textContent).toBe('Plan DAG');
+    expect(highlight?.getAttribute('class')).toBe('term-mark');
   });
 
-  test('inside the context drawer it is a plain panel: no scrim, no dialog, no Escape handler, facts under the details', async () => {
+  test('inside the context drawer it is plain content: no dialog, no Escape handler, facts under the details', async () => {
     const addEventListener = vi.fn();
     vi.stubGlobal('document', { addEventListener, removeEventListener: vi.fn() });
-    const { container } = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true });
+    const { container } = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn() });
     expect(addEventListener).not.toHaveBeenCalled();
-    expect(container.findByAttr('role', 'dialog')).toBeUndefined();
-    expect(container.findByAttr('aria-modal', 'true')).toBeUndefined();
-    expect(container.findByAttr('class', 'node-detail-drawer__scrim')).toBeUndefined();
-    expect(container.text).toContain(detail.summary);
+    expect(byAttr(container, 'role', 'dialog')).toBeUndefined();
+    expect(byAttr(container, 'aria-modal', 'true')).toBeUndefined();
+    expect(container.textContent).toContain(detail.summary);
     expect(field(container, 'status')).toBe('PASSED');
-    const details = container.findByAttr('class', 'context-drawer__details-body');
-    expect(details?.findByAttr('data-field', 'model')?.text).toBe('Claude Code / sonnet');
-    expect(details?.findByAttr('data-field', 'cost')?.text).toBe('$0.04');
-    expect(details?.findByAttr('data-field', 'changed-files')).toBeDefined();
-    expect(details?.text).not.toContain(detail.summary);
+    const details = byAttr(container, 'class', 'context-drawer__details-body');
+    expect(byAttr(details, 'data-field', 'model')?.textContent).toBe('Claude Code / sonnet');
+    expect(byAttr(details, 'data-field', 'cost')?.textContent).toBe('$0.04');
+    expect(byAttr(details, 'data-field', 'changed-files')).toBeDefined();
+    expect(details?.textContent).not.toContain(detail.summary);
+    const back = byAttr(container, 'class', 'context-drawer__button');
+    expect(back?.textContent).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
+  });
+
+  test('a back label replaces the run overview label; without one the button keeps its label', async () => {
+    const back = (container: Awaited<ReturnType<typeof renderDrawer>>['container']) =>
+      byAttr(container, 'class', 'context-drawer__button')?.textContent;
+    const custom = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn(),
+      backLabel: MESSAGES.en.guided.decision.planSignoff.back });
+    expect(back(custom.container)).toBe('Back to plan confirmation');
+    unmountAll();
+    const plain = await renderDrawer({ fetcher: vi.fn(async () => detail), onBack: vi.fn() });
+    expect(back(plain.container)).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
   });
 
   test('reads the task again when its live status changes and keeps the old detail on screen meanwhile', async () => {
@@ -380,16 +260,16 @@ describe('NodeDetailDrawer', () => {
     const finished = deferred<RunTaskDetail>();
     const fetcher = vi.fn<NodeDetailFetcher>().mockResolvedValueOnce(running).mockReturnValueOnce(finished.promise);
     const audit = (status: string, updatedAt: number) => ({ task: { id: TASK_ID, status, updated_at: updatedAt }, events: [] });
-    const { container, props } = await renderDrawer({ inline: true, fetcher, audit: audit('RUNNING', 1) });
+    const { container, props, render } = await renderDrawer({ onBack: vi.fn(), fetcher, audit: audit('RUNNING', 1) });
     expect(field(container, 'status')).toBe(summarizeDetail(running, 'en').status);
 
     // A new snapshot of the same task with nothing changed reads nothing.
-    await act(async () => { root!.render(createElement(NodeDetailDrawer, { ...props, audit: audit('RUNNING', 1) })); });
+    await render(createElement(NodeDetailDrawer, { ...props, audit: audit('RUNNING', 1) }));
     expect(fetcher).toHaveBeenCalledOnce();
 
-    await act(async () => { root!.render(createElement(NodeDetailDrawer, { ...props, audit: audit('PASSED', 2) })); });
+    await render(createElement(NodeDetailDrawer, { ...props, audit: audit('PASSED', 2) }));
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(container.find('div', (node) => node.attrs.get('role') === 'status')).toBeUndefined();
+    expect(container.find('div', (node) => node.getAttribute('role') === 'status')).toBeUndefined();
     expect(field(container, 'status')).toBe(summarizeDetail(running, 'en').status);
 
     await act(async () => { finished.resolve(detail); });
@@ -405,72 +285,94 @@ describe('NodeDetailDrawer', () => {
       pending.reject(new Error('detail endpoint unavailable'));
     });
 
-    const alert = container.find('div', (node) => node.attrs.get('role') === 'alert');
-    expect(alert?.text).toContain('detail endpoint unavailable');
+    const alert = container.find('div', (node) => node.getAttribute('role') === 'alert');
+    expect(alert?.textContent).toContain('detail endpoint unavailable');
+    expect(alert?.textContent).toContain(MESSAGES.en.guided.nodeDetail.loadFailed);
+    expect(alert?.textContent).not.toContain(MESSAGES.en.guided.nodeDetail.summary);
     expect(field(container, 'cost')).toBeUndefined();
-    expect(container.findByAttr('data-term-id', 'plan-dag')).toBeUndefined();
-    expect(container.text).toContain(MESSAGES.en.guided.nodeDetail.close);
+    expect(byAttr(container, 'data-term-id', 'plan-dag')).toBeUndefined();
   });
 });
 
-function setupDrawerOverlay() {
-  const doc = new TestDocument();
-  const document = Object.assign(doc, {
-    querySelector: (selector: string) => selector === 'dialog[open]'
-      ? collectElements(doc, (el) => el.tagName === 'DIALOG' && el.open)[0] ?? null
-      : null,
-  });
-  vi.stubGlobal('document', document);
-  Object.assign(window, { innerWidth: 1000, innerHeight: 700, addEventListener() {}, removeEventListener() {} });
-  const container = document.createElement('div');
-  const trigger = document.createElement('button');
-  document.body.appendChild(trigger);
-  document.body.appendChild(container);
-  trigger.focus();
-  const renderer = createRoot(container as unknown as HTMLElement);
-  root = renderer;
+async function setupDrawerOverlay() {
+  let trigger!: TestElement;
+  const { doc: document, render } = await mount(null, { innerWidth: 1000, innerHeight: 700, setup: ({ doc }) => {
+    Object.assign(doc, { querySelector: (selector: string) => selector === 'dialog[open]'
+      ? doc.body.find('dialog', (el) => el.open) ?? null : null });
+    trigger = doc.createElement('button');
+    doc.body.appendChild(trigger);
+    trigger.focus();
+  } });
   const onClose = vi.fn();
   const fetcher = vi.fn(async () => detail);
-  const drawer = (taskId: string | null) => createElement(NodeDetailDrawer, {
-    key: 'drawer', runId: RUN_ID, taskId, onClose, locale: 'en', fetcher,
-  });
-  return { document, renderer, trigger, drawer, onClose };
+  // The Sign-Off call: a modal inspector panel around the details, unmounted by its caller on close.
+  const drawer = (taskId: string | null) => taskId ? createElement(InspectorPanel, {
+    key: 'drawer', modal: true, title: MESSAGES.en.guided.nodeDetail.title, onClose,
+    children: createElement(NodeDetailDrawer, { runId: RUN_ID, taskId, locale: 'en', fetcher }),
+  }) : null;
+  return { document, render, trigger, drawer, onClose };
 }
 
-function pressEscape(target: DomNode) {
+function pressEscape(target: TestNode) {
   const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
   act(() => { target.dispatchEvent(event); });
   return event;
 }
 
+function pressTab(target: TestNode, shiftKey = false) {
+  const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Tab', shiftKey });
+  act(() => { target.dispatchEvent(event); });
+  return event;
+}
+
+function expectTabWrapsInside(panel: TestNode, document: { activeElement: TestNode | null }) {
+  // Buttons and keyboard-reachable term marks (tabindex="0").
+  const controls = collectElements(panel, (el) => (el.tagName === 'BUTTON' && !el.hasAttribute('disabled'))
+    || el.getAttribute('tabindex') === '0');
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  assert(first && last && first !== last);
+  last.focus();
+  expect(pressTab(last).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(first);
+  expect(pressTab(first, true).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+}
+
 describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
-  test('focuses the drawer when it opens and restores the trigger after switching tasks and closing', async () => {
-    const { document, renderer, trigger, drawer } = setupDrawerOverlay();
-    await act(async () => { renderer.render(drawer(TASK_ID)); });
-    const panel = collectElements(document, (el) => el.getAttribute('role') === 'dialog')[0];
+  test('keeps focus while tasks switch and restores the trigger on close', async () => {
+    const { document, render, trigger, drawer } = await setupDrawerOverlay();
+    await render(drawer(TASK_ID));
+    const panel = collectElements(document, (el) => el.tagName === 'DIALOG')[0];
     assert(panel);
-    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(panel.open).toBe(true);
 
     const closeButton = collectElements(panel, (el) => el.tagName === 'BUTTON')[0];
     closeButton.focus();
-    await act(async () => { renderer.render(drawer('M1/T2')); });
+    await render(drawer('M1/T2'));
+    expect(collectElements(document, (el) => el.tagName === 'DIALOG')).toEqual([panel]);
     expect(document.activeElement).toBe(closeButton);
 
-    await act(async () => { renderer.render(drawer(null)); });
+    await render(drawer(null));
     expect(document.activeElement).toBe(trigger);
   });
 
-  test('ignores document Escape while a native dialog is open and handles it once that dialog closes', async () => {
-    const { document, renderer, drawer, onClose } = setupDrawerOverlay();
-    await act(async () => { renderer.render(drawer(TASK_ID)); });
-    const dialog = document.createElement('dialog');
-    document.body.appendChild(dialog);
-    dialog.showModal();
-    pressEscape(dialog);
-    expect(onClose).not.toHaveBeenCalled();
+  test('keeps Tab and Shift+Tab inside the guided tour popover', async () => {
+    const { document, render } = await setupDrawerOverlay();
+    await render(createElement(GuidedTourOverlay, {
+      steps: [TOUR_STEPS[6], TOUR_STEPS[7]], stepIndex: 0, onStepChange: vi.fn(), onClose: vi.fn(),
+    }));
+    const popover = collectElements(document, (el) => el.className === 'guided-tour__popover')[0];
+    assert(popover);
+    expectTabWrapsInside(popover, document);
+  });
 
-    dialog.close();
-    pressEscape(document);
+  test('Escape inside the drawer closes it once', async () => {
+    const { document, render, drawer, onClose } = await setupDrawerOverlay();
+    await render(drawer(TASK_ID));
+    const closeButton = collectElements(document, (el) => el.className.includes('sheet__close'))[0];
+    assert(closeButton);
+    expect(pressEscape(closeButton).defaultPrevented).toBe(true);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -482,21 +384,15 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
     })],
     ['Glossary', (onClose: () => void) => createElement(GlossaryDrawer, { key: 'top', open: true, locale: 'en', onClose })],
     ['Modal', (onClose: () => void) => createElement(Modal, { key: 'top', open: true, title: 'Confirm', onClose, children: null })],
-    ['Overnight briefing', (onClose: () => void) => createElement(OvernightBriefingDialog, {
-      key: 'top', open: true, locale: 'en', briefing: null, onClose,
-      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
-    })],
-    ['Guided tour', (onClose: () => void) => createElement(GuidedTourOverlay, {
-      key: 'top', steps: [TOUR_STEPS[6]], stepIndex: 0, onStepChange: vi.fn(), onClose,
-    })],
-  ] as const)('consumes Escape inside %s before it reaches document listeners', async (_label, topOverlay) => {
-    const { document, renderer, drawer, onClose } = setupDrawerOverlay();
-    await act(async () => { renderer.render(drawer(TASK_ID)); });
+  ] as const)('%s replaces the open drawer and consumes its own Escape before it reaches document listeners', async (_label, topOverlay) => {
+    const { document, render, drawer, onClose } = await setupDrawerOverlay();
+    await render(drawer(TASK_ID));
     const closeTop = vi.fn();
-    await act(async () => { renderer.render([drawer(TASK_ID), topOverlay(closeTop)]); });
+    await render([drawer(TASK_ID), topOverlay(closeTop)]);
+    expect(onClose).toHaveBeenCalledOnce();
+    await render([topOverlay(closeTop)]);
 
-    const top = collectElements(document, (el) => (el.tagName === 'DIALOG' && el.open)
-      || el.className === 'guided-tour__popover')[0];
+    const top = collectElements(document, (el) => el.tagName === 'DIALOG' && el.open)[0];
     assert(top);
     const control = collectElements(top, (el) => el.tagName === 'BUTTON')[0];
     assert(control);
@@ -505,7 +401,7 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
 
     expect(pressEscape(control).defaultPrevented).toBe(true);
     expect(closeTop).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
     expect(onDocumentKey).not.toHaveBeenCalled();
   });
 });

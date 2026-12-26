@@ -1,4 +1,4 @@
-import { GLOSSARY_BY_ID } from '../../data/glossary';
+import { GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
 
 export interface Candidate {
   key: string;
@@ -20,7 +20,7 @@ export function allocateMarks({ candidates, lensOn, knownTermIds, stageTerms = [
   const first = new Map<string, Candidate>();
   for (const candidate of candidates) {
     const { termId, order } = candidate;
-    if (GLOSSARY_BY_ID[termId]?.id !== termId || known.has(termId)) continue;
+    if (GLOSSARY_INDEX_BY_ID[termId]?.id !== termId || known.has(termId)) continue;
     const previous = first.get(termId);
     if (!previous || order < previous.order) first.set(termId, candidate);
   }

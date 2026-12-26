@@ -61,6 +61,49 @@ After a merge is restored, the historical event supplies the pre-merge target;
 the rollback endpoint checks the live base head and rejects a moved head before
 changing it. The UI states that this check occurs on the server.
 
+## CLI registry: keys and prerequisites
+
+Phase 30 adds the fields below. The server computes them after reading the
+scan cache and never stores them in it; `rescan_drivers` results do not carry
+them. Responses never contain key values, only key names.
+
+- `GET /api/cli-registry` also returns `prereqs: CliPrereq[]`, each
+  `{id, name, url_en, url_zh, install?}`. `id` is a runtime the drivers name in
+  `prereq` (`node`, `python`); `install` maps `win32`/`darwin` to an install
+  argv and may be absent. Show the download link for the UI language. A driver
+  prerequisite with no `prereqs` entry keeps only the existing text.
+- `POST /api/cli-registry/scan` returns `{scan, lineup, prereqs}`:
+  - every `scan.drivers[i]` has `keys_needed: string[]`. It is non-empty only
+    when the tool is `ready`, at least one configured provider matches the
+    tool's binary, and none of those providers has its required key in place
+    (environment, Studio credentials, the provider's `env` in `baton.toml`,
+    or DSH's own credential store for providers that read it). It lists their key names in the registry's
+    `provider_ids` order; any one of them is enough. A tool is ready only when
+    `status === 'ready'` and `keys_needed` is empty.
+  - `lineup.providers_ready: string[]` lists the providers a lineup may use:
+    ready tools whose providers run (binary and required keys), then HTTP
+    providers whose key is present. When present, filter selectable
+    providers by it; otherwise keep the existing logic.
+  - `prereqs: {id, present, install_cmd, can_install}[]`, one per registered
+    prerequisite. `install_cmd` is the argv for the server's platform or
+    `null`; `can_install` is true when it exists and its installer (`winget`,
+    `brew`) is found on the host.
+- `POST /api/cli-registry/install` accepts `{prereq, confirmed: true}` instead
+  of `{id, confirmed: true}`. Giving both is `400`; a missing or false
+  `confirmed` is `400`; an unregistered `prereq` is `404`; no install command
+  for the server's platform is `409` and nothing runs. The command comes only
+  from the registry, runs without a shell and returns the usual
+  `{id, ok, command, returncode, output}` with `id` set to the prerequisite.
+  The route stays desktop-only. After a successful install, and before a
+  forced scan, a Windows server appends new registry `Path` directories to its
+  own `PATH`; rescan to see the result.
+- A role whose tier has no recommendation for the only ready provider falls
+  back to that provider's model by cost tier (`model_catalog._provider_tier_fallback`,
+  mirrored by `recommendRoleSpec`). The fallback effort is `medium` for L0/L1
+  and `max` for L2/L3, except where `_PROVIDER_TIER_FALLBACK_EFFORT` lists one:
+  `dsh_deepseek` uses `high` for L0 and L1. The result is still normalized
+  against the provider's efforts.
+
 ## Leaf component props
 
 The following are the interfaces for M3 workers. Optional callbacks determine

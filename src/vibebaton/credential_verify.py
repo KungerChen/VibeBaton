@@ -8,12 +8,13 @@ appears in it.
 from __future__ import annotations
 
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from . import __version__, assistant_config
+from . import __version__, assistant_config, studio_settings
 from .config import BatonConfig
 from .credentials import SUPPORTED_KEYS, _credential_value, _read_local_credentials, default_credentials_path
 
@@ -123,9 +124,14 @@ def verify_credential(
     extra = target[2] if len(target) > 2 else {}
     if not url.startswith("https://") and not url.startswith("http://"):
         return result("unsupported", reason="no_endpoint")
-    request = urllib.request.Request(
-        url, method="GET", headers={**extra, **_headers(style, key), "user-agent": _USER_AGENT},
-    )
+    if style != "anthropic_oauth":
+        # An organization-scoped Anthropic key names its workspace; the OAuth token is bound to its user.
+        extra = {**studio_settings.anthropic_workspace_headers(url, credentials_path, extra), **extra}
+    headers = {**extra, **_headers(style, key), "user-agent": _USER_AGENT}
+    if urllib.parse.urlsplit(url).hostname == studio_settings.ANTHROPIC_API_HOST:
+        # The native models endpoint needs a version header even when a provider authenticates with Bearer.
+        headers.setdefault("anthropic-version", _ANTHROPIC_VERSION)
+    request = urllib.request.Request(url, method="GET", headers=headers)
     try:
         code, body = opener(request, timeout_sec)
     except (urllib.error.URLError, TimeoutError, OSError):

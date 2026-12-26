@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.assistant_fixtures import ScriptedModel
 from tests.http_mock_server import MockChatCompletionsServer
 from tests.test_assistant_chat_integration import CHAT, RUN_B, AssistantChatCase
@@ -26,11 +27,14 @@ class StudioDirectoryTests(unittest.TestCase):
 
     def add_run(self, run_id: str, status: RunStatus, summary: str | None = None) -> None:
         self.store.create_run(self.repo, self.repo / "rfc.md", run_id=run_id)
+        if status == RunStatus.READY_FOR_FINAL_GATE:
+            fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, status, summary=summary)
 
     def test_locations_are_compact_and_use_allowed_templates(self) -> None:
-        directory = assistant_tools_run.build_studio_directory(self.store)
-        self.assertEqual(set(directory), {"locations", "active_runs"})
+        directory = assistant_tools_run.build_studio_directory(self.store, {})
+        self.assertEqual(set(directory), {"locations", "active_runs", "roles", "notes"})
+        self.assertTrue(any("navigate_now" in note for note in directory["notes"]))
         self.assertEqual(directory["active_runs"], [])
         locations = directory["locations"]
         self.assertLessEqual(len(json.dumps(locations, separators=(",", ":"))), 7000)
@@ -55,7 +59,7 @@ class StudioDirectoryTests(unittest.TestCase):
         ):
             self.add_run(run_id, status, summary)
 
-        active_runs = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        active_runs = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual(active_runs, [
             {"run_id": newest, "status": "READY_FOR_FINAL_GATE", "summary": first_line[:80],
              "route": format_route("run.signoff", {"runId": newest})},
@@ -74,13 +78,13 @@ class StudioDirectoryTests(unittest.TestCase):
             self.add_run(f"run-completed-{i}", RunStatus.COMPLETED)
         foreign = self.repo / "foreign-workspace"
         self.store.create_run(foreign, foreign / "rfc.md", run_id="run-foreign")
-        runs = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        runs = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual([run["run_id"] for run in runs], ["run-at-scan-window-edge"])
 
     def test_active_summary_redacts_before_truncating_to_eighty_characters(self) -> None:
         prefix = "x" * 69 + " "
         self.add_run("run-with-sensitive-summary", RunStatus.PAUSED, prefix + "sk-fixture-only-token")
-        [run] = assistant_tools_run.build_studio_directory(self.store)["active_runs"]
+        [run] = assistant_tools_run.build_studio_directory(self.store, {})["active_runs"]
         self.assertEqual(run["summary"], prefix + "[REDACTED]")
 
     def test_run_list_tool_uses_the_canonical_route_for_each_stage(self) -> None:
@@ -124,7 +128,8 @@ class StudioDirectoryPromptTests(AssistantChatCase):
                             "question": question, "current_view": {"run_id": RUN_B, "task_id": None},
                         })
                     else:
-                        self.assertEqual(set(current), {"question", "current_view_facts", "studio_directory"})
+                        self.assertEqual(set(current), {"question", "current_view", "current_view_facts", "studio_directory"})
+                        self.assertEqual(current["current_view"], {"run_id": RUN_B, "task_id": None})
                         self.assertEqual(current["question"], question)
                         self.assertEqual(current["current_view_facts"]["get_run_state"]["data"]["run"]["run_id"], RUN_B)
                         self.assertEqual(current["studio_directory"]["active_runs"], [{

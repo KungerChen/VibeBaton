@@ -37,6 +37,11 @@ class TestReportTelemetry(unittest.TestCase):
         )
         self.store.register_plan(self.run_id, plan)
 
+    def _start_sample_milestone(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+
     def _log_timed_event(self, created_at: float, kind: str, **fields: Any) -> None:
         with patch("vibebaton.db.time.time", return_value=created_at):
             self.store.log_event(self.run_id, kind, **fields)
@@ -66,9 +71,7 @@ class TestReportTelemetry(unittest.TestCase):
             message="Completed tactical_planner (claude_sub/fable@high) in 12.5s (ok)",
             payload={"role": "tactical_planner", "provider": "claude_sub", "model": "fable@high", "duration_sec": 12.5},
         )
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=40.0)
         self.store.update_task(self.run_id, "M1-T2", status=TaskStatus.PASSED, duration_sec=25.0)
         self.store.log_event(
@@ -93,7 +96,9 @@ class TestReportTelemetry(unittest.TestCase):
                 "duration_sec": 25.0,
             },
         )
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.PASSED)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                         (TaskStatus.PASSED.value, self.run_id, "M1"))
         self.store.log_event(self.run_id, "milestone_passed", milestone_id="M1", message="Passed M1")
         self.store.update_run_status(self.run_id, RunStatus.COMPLETED)
 
@@ -244,8 +249,12 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(stage["wall_sec"], 20.0)
 
     def test_milestone_stage_starts_at_its_first_event_while_active(self) -> None:
-        self._register_sample_plan()
+        with patch("vibebaton.db.time.time", return_value=99.0):
+            self._register_sample_plan()
         self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self._log_timed_event(100.0, "node_model_updated", task_id="M1-T1", milestone_id="M1")
+        self._log_timed_event(105.0, "node_model_updated", milestone_id="M1")
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id, now_ts=108)["stages"][1]["wall_sec"], 0.0)
         self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
         self._log_timed_event(110.125, "milestone_started", milestone_id="M1")
         self._log_timed_event(112.0, "task_passed", task_id="M1-T1", milestone_id="M1")
@@ -257,6 +266,51 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertIs(milestone["is_active"], True)
         self.assertEqual(milestone["started_at"], 110.125)
         self.assertEqual(milestone["wall_sec"], 9.9)
+
+    def test_stage_uses_the_tasks_milestone_only_for_events_without_an_explicit_one(self) -> None:
+        self._start_sample_milestone()
+        self._log_timed_event(100, "node_model_updated", task_id="M1-T1")
+        self._log_timed_event(101, "task_started", task_id="unknown")
+        self._log_timed_event(102, "task_started", task_id="M1-T1", milestone_id="M2")
+        self._log_timed_event(105, "task_started", task_id="M1-T1")
+        self._log_timed_event(108, "milestone_gate_failed", milestone_id="M1")
+        stage = compute_run_telemetry(self.store, self.run_id, now_ts=120)["stages"][1]
+        self.assertEqual((stage["started_at"], stage["wall_sec"]), (105, 15))
+
+    def test_running_milestone_clock_follows_run_pause_resume_and_finish(self) -> None:
+        self._start_sample_milestone()
+        start = time.time()
+        self._log_timed_event(start, "milestone_started", milestone_id="M1")
+        for offset, transition, expected in (
+            (10, self.store.pause_run, 10), (20, self.store.resume_run, 25), (30, self.store.mark_run_superseded, 30),
+        ):
+            with self.subTest(transition=transition.__name__), patch("vibebaton.db.time.time", return_value=start + offset):
+                transition(self.run_id)
+                stage = compute_run_telemetry(self.store, self.run_id, now_ts=start + offset + 5)["stages"][1]
+                self.assertEqual(stage["wall_sec"], expected)
+
+    def test_archiving_preserves_eventless_pauses_across_resume_and_repeated_archives(self) -> None:
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        start = self.store.get_run(self.run_id)["created_at"]
+        for offset, action, expected in (
+            (10, self.store.pause_run, 10), (20, self.store.archive_run, 10), (30, self.store.unarchive_run, 10),
+            (40, self.store.archive_run, 10), (50, self.store.unarchive_run, 10), (60, self.store.resume_run, 60),
+            (70, self.store.pause_run, 70), (80, self.store.archive_run, 70), (90, self.store.unarchive_run, 70),
+        ):
+            with self.subTest(offset=offset), patch("vibebaton.db.time.time", return_value=start + offset):
+                action(self.run_id)
+                self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], expected)
+
+    def test_old_archive_events_use_last_recorded_activity_until_the_next_run_update(self) -> None:
+        start = self.store.get_run(self.run_id)["created_at"]
+        with patch("vibebaton.db.time.time", return_value=start + 10):
+            self.store.pause_run(self.run_id, manual_request="Pause")
+        self._log_timed_event(start + 20, "run_archived")
+        self._log_timed_event(start + 30, "run_unarchived")
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], 10)
+        with patch("vibebaton.db.time.time", return_value=start + 40):
+            self.store.pause_run(self.run_id)
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id)["elapsed_sec"], 40)
 
     def test_model_anchor_uses_earliest_unpaired_invocation_still_running(self) -> None:
         self._register_sample_plan()
@@ -276,6 +330,14 @@ class TestReportTelemetry(unittest.TestCase):
         self.assertEqual(model["active_started_at"], 105.0)
         self.assertEqual(model["calls"], 3)
         self.assertEqual(model["duration_sec"], 29.0)
+        self.assertEqual(model.get("active_calls"), 2)
+        self._log_timed_event(121, "role_invoked", actor="milestone_reviewer:flash", milestone_id="M1")
+        groups = compute_run_telemetry(self.store, self.run_id, now_ts=122)["models"]
+        self.assertEqual({m["role"]: m.get("active_calls") for m in groups},
+                         {"bulk_worker": 2, "milestone_reviewer": None})
+        self.store.pause_run(self.run_id)
+        paused = compute_run_telemetry(self.store, self.run_id, now_ts=123)["models"]
+        self.assertTrue(all("active_calls" not in m and m["active_started_at"] is None for m in paused))
 
     def test_unpaired_invocation_with_legacy_end_event_has_no_live_anchor(self) -> None:
         self._register_sample_plan()
@@ -321,9 +383,7 @@ class TestReportTelemetry(unittest.TestCase):
         })
 
     def test_finished_run_clears_stale_stage_model_and_task_anchors(self) -> None:
-        self._register_sample_plan()
-        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.COOLDOWN, duration_sec=7.5)
         self._log_timed_event(
             115.0, "role_invoked", actor="critical_executor:gpt", task_id="M1-T1", milestone_id="M1"
@@ -350,6 +410,66 @@ class TestReportTelemetry(unittest.TestCase):
             "M1-T1": {"duration_sec": 7.5, "started_at": None, "is_active": False},
             "M1-T2": {"duration_sec": 0.0, "started_at": None, "is_active": False},
         })
+
+    def test_battle_report_uses_the_same_tasks_for_summary_and_stage_progress(self) -> None:
+        self._start_sample_milestone()
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.GATE_CHECKING, duration_sec=10)
+        before = self.store.get_tasks(self.run_id)
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=20)
+        # A second read during rendering would see the task pass.
+        with patch.object(self.store, "get_tasks", side_effect=[before, self.store.get_tasks(self.run_id)]) as reads:
+            report = generate_battle_report(self.store, self.run_id)
+        self.assertIn("**Tasks**: `0/2` passed", report)
+        self.assertIn("| `M1` | Core Backend | `RUNNING` | 0/2 |", report)
+        reads.assert_called_once_with(self.run_id)
+
+    def test_superseded_report_status_is_localized(self) -> None:
+        self.store.mark_run_superseded(self.run_id)
+        self.assertIn("**运行状态**：`已被接替`", generate_battle_report(self.store, self.run_id, "zh"))
+        self.assertIn("**Status**: `SUPERSEDED`", generate_battle_report(self.store, self.run_id, "en"))
+
+    def _assert_no_row_queries(self, **preloaded: Any) -> dict[str, Any]:
+        with (
+            patch.object(self.store, "get_run") as get_run,
+            patch.object(self.store, "get_milestones") as get_milestones,
+            patch.object(self.store, "get_tasks") as get_tasks,
+            patch.object(self.store, "get_events") as get_events,
+        ):
+            telemetry = compute_run_telemetry(self.store, self.run_id, now_ts=120, **preloaded)
+        for query in (get_run, get_milestones, get_tasks, get_events):
+            query.assert_not_called()
+        return telemetry
+
+    def test_preloaded_rows_match_store_queries_without_requerying(self) -> None:
+        self._start_sample_milestone()
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.RUNNING, duration_sec=7.5)
+        self._log_timed_event(
+            115.0, "role_invoked", actor="critical_executor:gpt", task_id="M1-T1", milestone_id="M1"
+        )
+        rows: dict[str, Any] = {
+            "run": self.store.get_run(self.run_id),
+            "milestones": self.store.get_milestones(self.run_id),
+            "tasks": self.store.get_tasks(self.run_id),
+            "events": self.store.get_events(self.run_id, limit=-1),
+        }
+        expected = compute_run_telemetry(self.store, self.run_id, now_ts=120)
+
+        self.assertEqual(self._assert_no_row_queries(**rows), expected)
+        for name, value in rows.items():
+            with self.subTest(preloaded=name):
+                self.assertEqual(
+                    compute_run_telemetry(self.store, self.run_id, now_ts=120, **{name: value}), expected
+                )
+
+    def test_empty_preloaded_lists_do_not_fall_back_to_the_store(self) -> None:
+        self._register_sample_plan()
+
+        telemetry = self._assert_no_row_queries(
+            run=self.store.get_run(self.run_id), milestones=[], tasks=[], events=[],
+        )
+
+        self.assertEqual(telemetry["stages"], [])
+        self.assertEqual(telemetry["models"], [])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
+import { useOverlay, handleOverlayEscape } from '../../lib/overlay';
 import './GuidedTourOverlay.css';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
+import { containTabFocus } from '../../lib/focusTrap';
 import { Button } from '../ui/button';
 import { tourSelector, type GuidedTourOverlayProps, type TourStep } from './tourSteps';
 
@@ -238,18 +240,7 @@ export function GuidedTourOverlay({
     nextButtonRef.current?.focus({ preventScroll: true });
   }, [stepId, stepIndex]);
 
-  useEffect(() => {
-    if (!stepId) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    // Handle Escape before document-level shortcuts, even when focus leaves the popover.
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [onClose, stepId]);
+  useOverlay(baseId, !!stepId, onClose, 'background');
 
   if (!step || typeof document === 'undefined') return null;
 
@@ -333,6 +324,10 @@ export function GuidedTourOverlay({
         aria-modal="true"
         aria-labelledby={titleId}
         data-placement={position.placement}
+        onKeyDown={(event) => {
+          handleOverlayEscape(event);
+          containTabFocus(event.currentTarget, event);
+        }}
         style={{ top: `${position.top}px`, left: `${position.left}px` }}
       >
         <p className="guided-tour__progress">

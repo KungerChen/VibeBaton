@@ -1,7 +1,7 @@
 import { isCrossLanguage } from './engineeringText';
-import type { ReactNode } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
+import { MarkdownDocument } from '../ui/MarkdownDocument';
 import { ShortRunId } from './ContextDrawer';
 import { LineageSummary, type LineageSummaryProps } from './LineageSummary';
 import type { RollbackPreview, TimeMachineTarget } from './lineageTargets';
@@ -14,7 +14,6 @@ export type RfcSide =
 export interface LineageTimeMachineProps {
   locale: Locale;
   summary: LineageSummaryProps;
-  outcomeCard?: ReactNode;
   targets: readonly TimeMachineTarget[];
   selectedKey: string | null;
   onSelect: (target: TimeMachineTarget) => void;
@@ -42,10 +41,19 @@ function RfcColumn({ side, label, difference, differenceLabel, copy, locale }: {
   copy: TimeMachineCopy;
 }) {
   const original = (text: string, name: string) => {
-    const content = <pre tabIndex={0} aria-label={name}>{text}</pre>;
+    const content = (
+      <MarkdownDocument
+        text={text}
+        locale={locale}
+        ariaLabel={name}
+        tabIndex={0}
+        role="region"
+      />
+    );
     return isCrossLanguage(text, locale)
       ? <details><summary>{MESSAGES[locale].guided.m3.signOff.outcome.originals}</summary>{content}</details> : content;
   };
+  const changes = (text: string, name: string) => <pre tabIndex={0} aria-label={name}>{text}</pre>;
   return (
     <div className="lineage-time-machine__rfc-column">
       <strong>{label}</strong>
@@ -55,7 +63,7 @@ function RfcColumn({ side, label, difference, differenceLabel, copy, locale }: {
           {original(side.text, label)}
           {difference?.length ? <>
             <strong>{differenceLabel}</strong>
-            {original(difference.join('\n'), differenceLabel)}
+            {changes(difference.join('\n'), differenceLabel)}
           </> : null}
         </>
       ) : (
@@ -100,17 +108,12 @@ function RfcComparison({ mode, rfc, copy, locale }: {
 }
 
 export function LineageTimeMachine({
-  locale, summary, outcomeCard, targets, selectedKey, onSelect, preview, rfc, busy, canConfirm, onConfirm, onCancel, serverChecksHead,
+  locale, summary, targets, selectedKey, onSelect, preview, rfc, busy, canConfirm, onConfirm, onCancel, serverChecksHead,
 }: LineageTimeMachineProps) {
   const { timeMachine: copy, m3 } = MESSAGES[locale].guided;
   return (
     <div className="lineage-time-machine">
-      {outcomeCard ? (
-        <div className="guided-sign-off__hero" data-preview-open={Boolean(preview)}>
-          <LineageSummary {...summary} locale={locale} />
-          {outcomeCard}
-        </div>
-      ) : <LineageSummary {...summary} locale={locale} />}
+      <LineageSummary {...summary} locale={locale} />
       <h3>{copy.title}</h3>
       <ol className="lineage-time-machine__rail" aria-label={copy.railAria}>
         {targets.map((target) => (
@@ -119,10 +122,13 @@ export function LineageTimeMachine({
               data-target={target.key} data-mode={target.mode ?? undefined} aria-pressed={selectedKey === target.key}
               disabled={!target.selectable || busy} onClick={() => target.selectable && onSelect(target)}>
               <strong>{copy.kinds[target.kind]}</strong>
-              <span className="lineage-time-machine__target-detail">
-                {target.runId && <ShortRunId runId={target.runId} />}
-                {target.toSha && <CommitSha sha={target.toSha} />}
-              </span>
+              {/* The base commit and the current run are named in the summary above. */}
+              {target.kind === 'original_base' || target.kind === 'current' ? null : (
+                <span className="lineage-time-machine__target-detail">
+                  {target.runId && <ShortRunId runId={target.runId} />}
+                  {target.toSha && <CommitSha sha={target.toSha} />}
+                </span>
+              )}
             </button>
             {!target.selectable && target.reason && (
               <span className="lineage-time-machine__reason">{copy.reasons[target.reason]}</span>
@@ -148,6 +154,7 @@ export function LineageTimeMachine({
           <h4>{copy.rfcTitle}</h4>
           <RfcComparison locale={locale} mode={preview.mode} rfc={rfc} copy={copy} />
           {serverChecksHead && <p>{m3.rollback.serverChecksHead}</p>}
+          <p>{copy.afterRollback}</p>
           <div className="lineage-time-machine__actions">
             <Button variant="destructive" size="sm" disabled={!canConfirm || busy} onClick={onConfirm}>
               {busy ? m3.rollback.working : m3.rollback.confirm}

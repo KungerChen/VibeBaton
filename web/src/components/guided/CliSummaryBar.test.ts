@@ -1,6 +1,6 @@
 import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { CliScanEntry, CliScanResult, CliScanStatus } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -40,6 +40,8 @@ function renderBar(locale: 'en' | 'zh', props: Partial<CliSummaryBarProps> = {})
       scanning: props.scanning ?? false,
       onScan: props.onScan ?? (() => {}),
       onOpenDetails: props.onOpenDetails ?? (() => {}),
+      detailsOpen: props.detailsOpen,
+      onCloseDetails: props.onCloseDetails,
     }),
   }));
 }
@@ -68,6 +70,23 @@ describe('CliSummaryBar', () => {
     expect(text).toContain(`${copy.prerequisite} 1`);
     expect(text).toContain(copy.rescan);
     expect(text).toContain(copy.details);
+  });
+
+  test.each(['en', 'zh'] as const)('counts a ready tool that needs a key as Key missing, not ready (%s)', (locale) => {
+    const scan = scanWith(['ready', 'ready', 'missing']);
+    scan.drivers[0] = { ...scan.drivers[0], keys_needed: ['DEEPSEEK_API_KEY'] };
+    scan.drivers[1] = { ...scan.drivers[1], keys_needed: [] };
+    const html = renderBar(locale, { scan });
+    const text = visibleText(html);
+    expect(html).toContain('data-status="ready" data-count="1"');
+    expect(html).toContain('data-status="keys_missing" data-count="1"');
+    expect(text).toContain(`${MESSAGES[locale].guided.setup.keysMissing} 1`);
+  });
+
+  test('shows no Key missing count when no tool needs a key', () => {
+    const html = renderBar('en', { scan: scanWith(['ready', 'missing']) });
+    expect(html).not.toContain('keys_missing');
+    expect(html).not.toContain(MESSAGES.en.guided.setup.keysMissing);
   });
 
   test('renders zero ready CLIs alongside the other statuses', () => {
@@ -128,5 +147,19 @@ describe('CliSummaryBar', () => {
     expect(onScan).toHaveBeenCalledOnce();
     expect(onOpenDetails).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('while the details list is open the same button closes it and reports expanded', () => {
+    const copy = MESSAGES.en.guided.m3.cliSummary;
+    const onCloseDetails = vi.fn();
+    const onOpenDetails = vi.fn();
+    const html = renderBar('en', { scan: scanWith(['ready']), detailsOpen: true, onCloseDetails, onOpenDetails });
+    expect(visibleText(html)).toContain(copy.hideDetails);
+    expect(visibleText(html)).not.toContain(copy.details);
+    const toggle = vi.mocked(Button).mock.calls.map(([props]) => props).find((props) => props['aria-expanded'] === true);
+    assert(toggle, 'Expected the details toggle to report aria-expanded');
+    (toggle.onClick as () => void)();
+    expect(onCloseDetails).toHaveBeenCalledOnce();
+    expect(onOpenDetails).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { computeLiveSeconds, formatLiveDuration } from '../../engine/liveClock';
+import type { SceneDomain } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay, translateHandle, translatePresetText, translateRole } from '../../i18n/presets';
 import { cn } from '../../lib/utils';
@@ -32,6 +33,7 @@ import {
   BaseNodeHeaderTitle,
   NodeStatusBadge,
 } from '../ui/base-node';
+import { NODE_HANDLES } from './nodeHandles';
 import { getReadinessState, type ModelPinFields, type ProviderHealthMap } from './readiness';
 
 export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
@@ -49,6 +51,11 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   reviewer_provider?: string;
   reviewer_model?: string;
   review_state?: 'running' | 'passed' | 'rejected';
+  domain?: SceneDomain;
+  /** What the models chosen by hand for this run are; set only on nodes that have such a choice. */
+  manual_models?: string;
+  /** 这一步在等用户决定，徽标不能写成「运行中」。 */
+  waiting_for_user?: boolean;
   state: ExecutionState;
   server_now?: number;
   now_epoch_sec?: number;
@@ -64,17 +71,6 @@ export const NODE_ICONS: Record<NodeType, LucideIcon> = {
   reviewer_node: Eye,
   merge_node: Merge,
   human_gate_node: UserCheck,
-};
-
-// The presets also connect to planner rfc/out and reviewer pass/minor_fix.
-export const NODE_HANDLES: Record<NodeType, { targets: string[]; sources: string[] }> = {
-  planner_node: { targets: ['in'], sources: ['dag', 'critical', 'routine', 'rfc', 'out'] },
-  router_node: { targets: ['in'], sources: ['critical', 'routine', 'out'] },
-  worker_node: { targets: ['in', 'fix'], sources: ['out'] },
-  gate_node: { targets: ['in'], sources: ['pass', 'fail', 'escalate'] },
-  reviewer_node: { targets: ['in'], sources: ['approve', 'reject', 'escalate', 'pass', 'minor_fix'] },
-  merge_node: { targets: ['in'], sources: ['out'] },
-  human_gate_node: { targets: ['in'], sources: ['approve', 'reject'] },
 };
 
 const STATE_BADGE_VARIANT = {
@@ -99,9 +95,11 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const reviewerModel = data.reviewer_model
     && (data.reviewer_provider ? `${formatProviderDisplay(data.reviewer_provider)} / ${data.reviewer_model}` : data.reviewer_model);
   const reviewMark = data.review_state === 'passed' ? ' ✓' : data.review_state === 'rejected' ? ' ✗' : '';
-  const stateText = state !== 'idle' ? messages.nodeStates[state] : undefined;
+  const waiting = data.waiting_for_user === true;
+  const stateText = waiting ? messages.guided.relay.waitingForYou : state !== 'idle' ? messages.nodeStates[state] : undefined;
   const localizedLabel = translatePresetText(label, locale);
   const localizedRole = role ? translateRole(role, locale) : undefined;
+  const domainLabel = data.domain ? messages.guided.m3.lineup.sceneMode.domains[data.domain] : undefined;
   const nodeTypeLabel = messages.nodeTypes[nodeType];
   const showReadiness = data.showReadiness !== false;
   const readinessProvider = data.readinessProvider ?? provider?.trim();
@@ -152,12 +150,17 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
             <span className="baton-node__tier">
               {tier} · {nodeTypeLabel}
             </span>
-            {stateText && state !== 'idle' && (
+            {stateText && (
               <NodeStatusBadge
-                variant={STATE_BADGE_VARIANT[state]}
-                className={state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
+                variant={waiting || state === 'idle' ? 'waiting' : STATE_BADGE_VARIANT[state]}
+                className={waiting ? undefined : state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
               >
                 <span>{stateText}</span>
+              </NodeStatusBadge>
+            )}
+            {data.manual_models && (
+              <NodeStatusBadge variant="outline" title={data.manual_models} data-manual-models="true">
+                {messages.nodeCard.manual}
               </NodeStatusBadge>
             )}
           </div>
@@ -177,14 +180,14 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
         )}
       </BaseNodeHeader>
 
-      {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || reviewerModel || showTiming) && (
+      {(localizedRole || modelLabel || domainLabel || maxLoops !== undefined || parallelCount !== undefined || reviewerModel || showTiming) && (
         <BaseNodeContent>
           {localizedRole && (
             <p className="m-0 text-xs leading-snug text-muted-foreground">
               {localizedRole}
             </p>
           )}
-          {(modelLabel || maxLoops !== undefined || parallelCount !== undefined) && (
+          {(modelLabel || domainLabel || maxLoops !== undefined || parallelCount !== undefined) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {modelLabel && (
                 <span
@@ -193,6 +196,11 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
                 >
                   {modelLabel}
                 </span>
+              )}
+              {domainLabel && (
+                <NodeStatusBadge variant="secondary" data-task-domain={data.domain}>
+                  {domainLabel}
+                </NodeStatusBadge>
               )}
               {parallelCount !== undefined && (
                 <NodeStatusBadge variant="secondary" title={messages.nodeCard.parallelWorkersTitle}>

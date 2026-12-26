@@ -8,23 +8,25 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import tomllib
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import diagnosis
-from .config import BatonConfig, DiagnosisSettings, HotReloadConfig
-from .db import StateStore
+from . import diagnosis, model_catalog
+from .config import BatonConfig, DiagnosisSettings
+from .db import RetriedTasks, RunTerminalError, StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
 
 # Serializes the in-progress check with the start event across request threads.
 _START_LOCK = threading.Lock()
 _SETTINGS_KEYS = ("auto_on_failure", "auto_apply")
-_RETRY_KEYS = ("note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec")
+_RETRY_KEYS = (
+    "note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec", "retry_model",
+    "retry_task_ids",
+)
 
 
 def _not_found(run_id: str) -> tuple[int, dict[str, Any]]:
@@ -70,6 +72,7 @@ def _finish_in_background(
 def post_run_diagnosis(
     store: StateStore, config: BatonConfig, run_id: str, payload: dict[str, Any],
     *, credentials_path: Path, provider_ready: Callable[[str], bool],
+    dispatch: Callable[[diagnosis.DiagnosisStart], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Start a manual diagnosis with the captured workspace and return 202."""
     from .web_server import _BadRequest, _LineageError
@@ -81,23 +84,33 @@ def post_run_diagnosis(
     run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
+    if run["archived_at"] is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     if run["status"] != RunStatus.FAILED.value:
+        if diagnosis.phase_limit_paused(store, run_id):
+            raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits")
         raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
     repo = Path(run["repo_path"])
+    # Bind this request before explicit model selection or a wait behind another manual diagnosis.
+    events = store.get_events(run_id, limit=-1)
     target = None
     if model is not None:
         failed = diagnosis.failed_models(diagnosis.failure_facts(store, run_id))
         try:
-            target = diagnosis.pick_diagnosis_target(config, repo, failed, model)
+            target = diagnosis.pick_diagnosis_target(
+                config, repo, failed, model,
+                subscription_only=diagnosis.run_subscription_only(events, config),
+            )
         except DiagnosisError as exc:
             raise _BadRequest(str(exc)) from exc
 
     with _START_LOCK:
-        if any(entry["status"] == "running" for entry in diagnosis.list_diagnoses(store, run_id)):
+        if any(entry["status"] == "running" for entry in diagnosis.diagnosis_entries(events, True)):
             raise _LineageError("DIAGNOSIS_IN_PROGRESS", f"Run {run_id} already has a diagnosis in progress")
         try:
             start = diagnosis.start_failure_diagnosis(
                 store, config, repo, run_id, trigger="manual", target=target, locale=locale,
+                expected_epoch=diagnosis.failure_epoch(events),
                 expression_style=style, credentials_path=credentials_path, provider_ready=provider_ready,
             )
         except DiagnosisSkipped as exc:
@@ -105,11 +118,24 @@ def post_run_diagnosis(
                 raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits") from exc
             raise _LineageError("NO_READ_ONLY_TARGET", "No ready model can run a read-only diagnosis") from exc
         except DiagnosisError as exc:
-            raise _LineageError("RUN_NOT_FAILED", str(exc)) from exc
-    threading.Thread(
-        target=_finish_in_background, args=(store, config, repo, start, credentials_path),
-        name=f"diagnosis-{run_id}", daemon=True,
-    ).start()
+            code = exc.code.upper() if exc.code in ("diagnosis_in_progress", "diagnosis_stale") else "RUN_NOT_FAILED"
+            raise _LineageError(code, str(exc)) from exc
+    try:
+        if dispatch:
+            dispatch(start)
+        else:
+            threading.Thread(
+                target=_finish_in_background, args=(store, config, repo, start, credentials_path),
+                name=f"diagnosis-{run_id}", daemon=True,
+            ).start()
+    except (RuntimeError, OSError):
+        # No worker took ownership of the start event, including on the recovery route.
+        store.log_event(
+            run_id, diagnosis.FAILED, actor="human",
+            message=f"Failure diagnosis {start.diagnosis_id} failed: interrupted",
+            payload={"diagnosis_id": start.diagnosis_id, "reason": "interrupted"},
+        )
+        raise
     return 202, {
         "run_id": run_id, "diagnosis_id": start.diagnosis_id, "status": "running",
         "target": start.target["spec"], "heterogeneous": start.target["heterogeneous"],
@@ -133,6 +159,8 @@ def post_diagnosis_chat(
     run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
+    if run["archived_at"] is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     try:
         reply = diagnosis.run_diagnosis_chat(
             store, config, Path(run["repo_path"]), run_id, diagnosis_id, message, locale=locale,
@@ -156,74 +184,175 @@ def retry_options(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(payload) - set(_RETRY_KEYS))
     if unknown:
         raise _BadRequest(f"Unknown retry field(s): {', '.join(unknown)}")
-    return {key: payload[key] for key in _RETRY_KEYS if payload.get(key) is not None}
+    if "retry_task_ids" in payload:
+        targets = payload["retry_task_ids"]
+        if not isinstance(targets, list) or not targets:
+            raise _BadRequest("retry_task_ids must be a nonempty array of task IDs")
+    return {key: payload[key] for key in _RETRY_KEYS if key in payload
+            and (key == "retry_model" or payload[key] is not None)}
 
 
-def retry_replay(store: Any, run_id: str, options: dict[str, Any]) -> dict[str, Any] | None:
+def retry_replay(
+    store: StateStore, run_id: str, options: dict[str, Any], *, handoff_mode: bool = False,
+) -> dict[str, Any] | None:
     """The response to a retry whose idempotency_key was already used, or ``None``."""
     key = options.get("idempotency_key")
     retried = diagnosis.find_retry_replay(store.get_events(run_id, limit=-1), key) if key is not None else None
     if retried is None:
         return None
-    return {"run_id": run_id, "status": store.get_run(run_id)["status"], "retried_tasks": retried.get("task_ids") or [],
+    run = store.get_run(run_id)
+    if run is None:
+        return None
+    if (retried.get("mode") == "handoff") != handoff_mode:
+        mode = "non-handoff retry" if handoff_mode else "handoff"
+        raise DiagnosisError("idempotency_key_conflict", f"idempotency_key was already used for a {mode}.")
+    if handoff_mode:
+        diagnosis.check_handoff_replay(retried, options.get("rerun_failed_tasks"))
+    else:
+        diagnosis.check_retry_replay(retried, options.get("retry_task_ids"), options.get("retry_model"))
+    return {"run_id": run_id, "status": run["status"], "retried_tasks": retried.get("task_ids") or [],
             "applied": retried.get("applied"), "replayed": True}
 
 
-def retry_failed_run(store: Any, run_id: str, options: dict[str, Any]) -> Any:
+def retry_failed_run(
+    store: StateStore, run_id: str, options: dict[str, Any], cfg: BatonConfig | None = None,
+    *, before_retry: Callable[[], None] | None = None, resume_message: str | None = None,
+) -> RetriedTasks:
     """``store.retry_failed_run`` with a rejected option as 400, or 409 DIAGNOSIS_STALE."""
     from .web_server import _BadRequest, _LineageError
 
     try:
-        return store.retry_failed_run(run_id, **options)
+        return store.retry_failed_run(
+            run_id, cfg=cfg, before_retry=before_retry, resume_message=resume_message, **options,
+        )
     except DiagnosisError as exc:
         if exc.code == "diagnosis_stale":
             raise _LineageError("DIAGNOSIS_STALE", str(exc)) from exc
         raise _BadRequest(str(exc)) from exc
 
 
+def _available_diagnosis_models(config: BatonConfig, credentials_path: Path | None) -> list[dict[str, Any]]:
+    """List configured read-only models from the model catalog cache and role definitions."""
+    from .web_server import _model_catalog_cache_path
+
+    read_only_providers = {
+        name for name, provider in config.providers.items() if diagnosis.read_only_capable(provider)
+    }
+    if not read_only_providers:
+        return []
+    catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(credentials_path))["models"]
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for model in catalog:
+        for provider in model["providers"]:
+            if provider not in read_only_providers:
+                continue
+            effort = model.get("provider_defaults", {}).get(provider, model["default_effort"])
+            spec = f"{provider}:{model['id']}@{effort}" if effort else f"{provider}:{model['id']}"
+            if spec in seen:
+                continue
+            seen.add(spec)
+            entries.append({
+                "provider": provider,
+                "model": model["id"],
+                "effort": effort,
+                "spec": spec,
+                "label": model["label"],
+            })
+    for role in config.roles.values():
+        role_entries = [(role.provider, role.model), *((fb.provider, fb.model) for fb in role.fallback)]
+        for provider_name, raw_model in role_entries:
+            cleaned = raw_model.strip()
+            if not cleaned or provider_name not in read_only_providers:
+                continue
+            spec = f"{provider_name}:{cleaned}"
+            if spec in seen:
+                continue
+            seen.add(spec)
+            model_id, sep, effort = cleaned.partition("@")
+            entries.append({
+                "provider": provider_name,
+                "model": model_id,
+                "effort": effort if sep else "",
+                "spec": spec,
+                "label": cleaned,
+            })
+    return entries
+
+
 def get_diagnosis_config(server: Any) -> tuple[int, dict[str, Any]]:
     with server.config_lock:
         loader = server.loader
-        settings = loader.current.diagnosis
-    return 200, {**asdict(settings), "config_path": str(loader.path)}
+        config = loader.current
+        credentials_path = server.credentials_path
+        # A later save echoes this identity so it cannot land in a workspace switched to since.
+        workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
+    return 200, {
+        **asdict(config.diagnosis),
+        "available_models": _available_diagnosis_models(config, credentials_path),
+        "config_path": str(loader.path),
+        "workspace": workspace,
+    }
 
 
 def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Write [diagnosis] the way PUT /api/config/limits writes [limits]."""
-    from .web_server import _BadRequest, _editable_config_path, _replace_config_file, _set_toml_table_literals
+    from .web_server import _BadRequest, _edit_repo_toml_locked, _expected_workspace, _LineageError, _TomlEditFailure
 
-    if set(payload) != set(_SETTINGS_KEYS) or any(type(payload[key]) is not bool for key in _SETTINGS_KEYS):
-        raise _BadRequest("Send exactly auto_on_failure and auto_apply, each true or false")
-    settings = DiagnosisSettings(**{key: payload[key] for key in _SETTINGS_KEYS})
-    literals = {key: "true" if payload[key] else "false" for key in _SETTINGS_KEYS}
+    expected_ws = _expected_workspace(payload)
+    payload = {key: value for key, value in payload.items() if key != "expected_workspace"}
+    unknown = set(payload) - {*(_SETTINGS_KEYS), "model"}
+    if unknown or not set(_SETTINGS_KEYS).issubset(payload) or any(type(payload[key]) is not bool for key in _SETTINGS_KEYS):
+        raise _BadRequest("Send auto_on_failure and auto_apply (booleans), and optional model (provider:model or null)")
+
+    has_model = "model" in payload
+    requested_model: str | None = None
+    if has_model:
+        raw_model = payload["model"]
+        if raw_model is not None:
+            if not isinstance(raw_model, str):
+                raise _BadRequest("model must be a provider:model string or null")
+            requested_model = raw_model.strip() or None
 
     with server.config_lock:
+        if expected_ws is not None and expected_ws != (str(server.repo_path), server.workspace_generation):
+            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the diagnosis settings could be saved")
         loader = server.loader
         if loader.path.suffix.lower() != ".toml":
             raise _BadRequest("Diagnosis settings editing requires a TOML configuration")
+        current_cfg = loader.current
+        if has_model:
+            next_model = requested_model
+            if next_model is not None:
+                provider_name, separator, model_name = next_model.partition(":")
+                if not separator or provider_name not in current_cfg.providers or not model_name.strip():
+                    raise _BadRequest("model must name a configured provider and model")
+                if not diagnosis.read_only_capable(current_cfg.providers[provider_name]):
+                    raise _BadRequest(f"{provider_name} has no read-only mode for a diagnosis")
+                next_model = f"{provider_name}:{model_name.strip()}"
+        else:
+            next_model = current_cfg.diagnosis.model
+
+        settings = DiagnosisSettings(
+            auto_on_failure=payload["auto_on_failure"],
+            auto_apply=payload["auto_apply"],
+            model=next_model,
+        )
         try:
-            config_path = _editable_config_path(server.repo_path, loader.path)
-            if loader.path != config_path and config_path.exists():
-                return 409, {"error": "A different repo-local baton.toml already exists"}
-            original = loader.path.read_bytes().decode("utf-8")
-            try:
-                updated = _set_toml_table_literals(original, "diagnosis", literals, create=True)
-                expected = tomllib.loads(original, parse_float=str)
-                table = expected.setdefault("diagnosis", {})
-                if not isinstance(table, dict):
-                    raise TypeError("diagnosis is not a TOML table")
-                table.update(asdict(settings))
-                if tomllib.loads(updated, parse_float=str) != expected:
-                    raise ValueError("The edit did not change exactly the [diagnosis] keys")
-            except (TypeError, ValueError) as exc:
-                raise _BadRequest(f"Cannot edit diagnosis settings ({exc})") from exc
-            _replace_config_file(config_path, updated.encode("utf-8"))
-            if loader.path != config_path:
-                loader = HotReloadConfig(config_path)
-            config = loader.reload(force=True)
-        except OSError as exc:
-            return 500, {"error": f"Cannot save the diagnosis settings ({exc})"}
+            loader, config = _edit_repo_toml_locked(
+                server, "diagnosis", {"auto_on_failure": settings.auto_on_failure, "auto_apply": settings.auto_apply,
+                                      "model": next_model}, mismatch="The edit did not change exactly the [diagnosis] keys",
+                edit_error="Cannot edit diagnosis settings", save_error="Cannot save the diagnosis settings")
+        except _TomlEditFailure as exc:
+            return exc.args
         if config.diagnosis != settings:
             return 500, {"error": "Reloaded diagnosis settings did not match the request"}
         server.loader = loader
-    return 200, {**asdict(config.diagnosis), "config_path": str(loader.path)}
+        credentials_path = server.credentials_path
+        workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
+    return 200, {
+        **asdict(config.diagnosis),
+        "available_models": _available_diagnosis_models(config, credentials_path),
+        "config_path": str(loader.path),
+        "workspace": workspace,
+    }

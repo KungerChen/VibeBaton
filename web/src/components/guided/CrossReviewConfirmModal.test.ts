@@ -1,12 +1,12 @@
 import { act, createElement, useRef, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { CrossReviewSnapshot, PanelSpecialist } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { buildSnapshot } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
+import type { TeamRow } from './GuidedLaunchBar';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -30,14 +30,19 @@ function snapshotFor(third: Pick<PanelSpecialist, 'provider' | 'model'>): CrossR
   return snapshot;
 }
 
+/** Stand-in display rows; the launch bar builds the real ones with `panelistRows`. */
+function rowsFor(snapshot: CrossReviewSnapshot): TeamRow[] {
+  return snapshot.seats.map((seat, index) => ({
+    role: seat.id, roleLabel: `Perspective ${index + 1}`, tool: `Tool ${seat.provider}`, model: `Model ${seat.model}`, effort: seat.effort,
+  }));
+}
+const SYNTHESIZER_LABEL = 'Claude Code · Sonnet';
+
 const TWO_MODELS = snapshotFor(OPUS_OTHER_CHANNEL);
 const THREE_MODELS = snapshotFor(SOL);
 
-let root: Root | undefined;
-
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -82,6 +87,8 @@ async function mountModal({
       (open || !unmountOnClose) && createElement(CrossReviewConfirmModal, {
         open,
         snapshot,
+        seatRows: rowsFor(snapshot),
+        synthesizerLabel: SYNTHESIZER_LABEL,
         limits: LIMITS,
         returnFocusTo: triggerRef,
         onConfirm: (offered) => {
@@ -97,17 +104,10 @@ async function mountModal({
     );
   }
 
-  const doc = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => locale } });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
-  root = testRoot;
-  await act(async () => {
-    testRoot.render(createElement(I18nProvider, null, createElement(LaunchCard)));
-  });
+  const { doc, container } = await mount(
+    createElement(I18nProvider, null, createElement(LaunchCard)),
+    { locale },
+  );
 
   const [trigger] = collectElements(container, (el) => el.getAttribute('role') === 'switch');
   const dialogs = () => collectElements(container, (el) => el.tagName === 'DIALOG');
@@ -129,18 +129,27 @@ describe('CrossReviewConfirmModal', () => {
     const { dialog } = await mountModal({ snapshot });
 
     expect(collectElements(dialog, (el) => el.tagName === 'H2')[0]?.textContent).toBe('Enable cross-review');
+    expect(dialog.textContent).toContain('Specialists');
     const seats = collectElements(dialog, (el) => el.tagName === 'LI');
+    const [, , third] = snapshot.seats;
     expect(seats.map((seat) => seat.textContent)).toEqual([
-      'seat_1 claude_sub:claude-opus-5-5@high',
-      'seat_2 gemini_http:gemini-4-neon@high',
-      'seat_3 ' + thirdSpec,
+      'Perspective 1: Tool claude_sub · Model claude-opus-5-5 · high',
+      'Perspective 2: Tool gemini_http · Model gemini-4-neon · high',
+      `Perspective 3: Tool ${third.provider} · Model ${third.model} · ${third.effort}`,
     ]);
-    expect(collectElements(dialog, (el) => el.getAttribute('data-cross-review-synthesizer') === 'true')[0]?.textContent)
-      .toBe('claude_sub:sonnet@high');
+    // The raw spec stays available on hover.
+    expect(seats.map((seat) => seat.getAttribute('title'))).toEqual([
+      'claude_sub:claude-opus-5-5@high',
+      'gemini_http:gemini-4-neon@high',
+      thirdSpec,
+    ]);
+    const synthesizer = collectElements(dialog, (el) => el.getAttribute('data-cross-review-synthesizer') === 'true')[0];
+    expect(synthesizer?.textContent).toBe(SYNTHESIZER_LABEL);
+    expect(synthesizer?.getAttribute('title')).toBe('claude_sub:sonnet@high');
     expect(dialog.textContent).toContain('Planned calls ' + calls);
-    expect(dialog.textContent).toContain('Limits in effect');
+    expect(dialog.textContent).toContain('Run limits');
     expect(dialog.textContent).toContain(LIMITS);
-    expect(dialog.textContent).toContain('Reading additional reports may use more tokens or subscription quota.');
+    expect(dialog.textContent).toContain("Each model reads the other specialists' reports once more, which uses more tokens or subscription quota.");
     expect(dialog.textContent).not.toMatch(/estimat|\b\d[\d,.]*\s+tokens\b/i);
   });
 
@@ -149,8 +158,9 @@ describe('CrossReviewConfirmModal', () => {
     const { dialog } = await mountModal({ snapshot, locale: 'zh' });
     expect(collectElements(dialog, (el) => el.tagName === 'H2')[0]?.textContent).toBe('开启交叉复核');
     expect(dialog.textContent).toContain('计划调用 4 -> 6 次');
-    expect(collectElements(dialog, (el) => el.getAttribute('data-cross-review-synthesizer') === 'true')[0]?.textContent)
+    expect(collectElements(dialog, (el) => el.getAttribute('data-cross-review-synthesizer') === 'true')[0]?.getAttribute('title'))
       .toBe('claude_sub:sonnet@high');
+    expect(collectElements(dialog, (el) => el.tagName === 'LI')[0]?.textContent).toMatch(/^Perspective 1：/);
     expect(button(dialog, '确认开启').getAttribute('data-primary')).toBe('true');
     expect(button(dialog, '取消').hasAttribute('data-primary')).toBe(false);
   });

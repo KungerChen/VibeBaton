@@ -1,6 +1,5 @@
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react';
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -15,6 +14,7 @@ import type {
   WorkflowRecommendation,
 } from '../api/client';
 import { MESSAGES } from '../i18n/messages';
+import { collectElements, mount, propsOf, TestElement, unmountAll, type TestNode } from '../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 import {
   GuidedBrainstormStep,
@@ -155,6 +155,36 @@ function parseTopLevelCssBlocks(css: string): CssRule[] {
 }
 
 /**
+ * Remove nested rule blocks (and their selector preludes) while preserving declarations
+ * that belong to the enclosing rule.
+ */
+function stripNestedCssBlocks(body: string): string {
+  let result = '';
+  let depth = 0;
+  let declaration = '';
+  for (const ch of body) {
+    if (ch === '{') {
+      if (depth === 0) declaration = '';
+      depth += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+    if (depth > 0) continue;
+    if (ch === ';') {
+      result += `${declaration};`;
+      declaration = '';
+      continue;
+    }
+    declaration += ch;
+  }
+  if (declaration.trim()) result += declaration;
+  return result;
+}
+
+/**
  * Flatten CSS into leaf rule blocks, excluding keyframe selectors by default.
  */
 function parseLeafCssRules(css: string, includeKeyframes = false): CssRule[] {
@@ -167,8 +197,8 @@ function parseLeafCssRules(css: string, includeKeyframes = false): CssRule[] {
     } else if (block.body.includes('{')) {
       // Nested CSS rules: collect inner rules plus own top-level declarations
       const inner = parseLeafCssRules(block.body, includeKeyframes);
-      const strippedInner = block.body.replace(/[^{}]*\{[^{}]*\}/g, '');
-      if (strippedInner.trim()) result.push({ selector: sel, body: strippedInner });
+      const ownDeclarations = stripNestedCssBlocks(block.body);
+      if (ownDeclarations.trim()) result.push({ selector: sel, body: ownDeclarations });
       result.push(...inner);
     } else {
       result.push(block);
@@ -205,26 +235,13 @@ function extractTokenMaps(css: string) {
   const darkVars: Record<string, string> = {};
   const themeInlineVars: Record<string, string> = {};
 
-  for (const block of blocks) {
-    if (selectorMatchesToken(block.selector, ':root')) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) rootVars[prop] = val;
-      }
-    }
-    if (selectorMatchesToken(block.selector, "[data-theme='light']")) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) lightVars[prop] = val;
-      }
-    }
-    if (selectorMatchesToken(block.selector, "[data-theme='dark']")) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) darkVars[prop] = val;
-      }
-    }
-    if (/^@theme\s+inline$/i.test(block.selector.trim())) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) themeInlineVars[prop] = val;
-      }
+  const targets = [[':root', rootVars], ["[data-theme='light']", lightVars], ["[data-theme='dark']", darkVars]] as const;
+
+  for (const { selector, body } of blocks) {
+    const maps = targets.filter(([target]) => selectorMatchesToken(selector, target)).map(([, vars]) => vars);
+    if (/^@theme\s+inline$/i.test(selector.trim())) maps.push(themeInlineVars);
+    for (const [prop, val] of parseDeclarations(body)) {
+      if (prop.startsWith('--')) for (const vars of maps) vars[prop] = val;
     }
   }
 
@@ -284,12 +301,12 @@ const NEUTRAL_AND_DECOR_TOKENS = [
 describe('Token definitions in web/src/index.css', () => {
   const { rootVars, lightVars, darkVars, themeInlineVars } = extractTokenMaps(indexCssRaw);
 
-  test(':root defines the five type-size tokens and none is smaller than 11px', () => {
+  test(':root defines the five type-size tokens and none is smaller than 12px', () => {
     expect(rootVars['--fs-stage']).toBe('1.25rem');
     expect(rootVars['--fs-title']).toBe('0.9375rem');
     expect(rootVars['--fs-body']).toBe('0.8125rem');
     expect(rootVars['--fs-meta']).toBe('0.75rem');
-    expect(rootVars['--fs-badge']).toBe('0.6875rem');
+    expect(rootVars['--fs-badge']).toBe('0.75rem');
 
     const fsEntries = Object.entries(rootVars).filter(([name]) => name.startsWith('--fs-'));
     expect(fsEntries.length).toBeGreaterThanOrEqual(5);
@@ -297,7 +314,7 @@ describe('Token definitions in web/src/index.css', () => {
       const remMatch = /^(\d+(?:\.\d+)?)rem$/.exec(value);
       expect(remMatch, `${name} should use rem units, got ${value}`).not.toBeNull();
       const px = Number.parseFloat(remMatch![1]) * 16;
-      expect(px, `${name} (${value}) must be >= 11px`).toBeGreaterThanOrEqual(11);
+      expect(px, `${name} (${value}) must be >= 12px`).toBeGreaterThanOrEqual(12);
     }
   });
 
@@ -362,6 +379,27 @@ describe('Token definitions in web/src/index.css', () => {
       ).toBe(false);
     }
   });
+
+  test.each([
+    ['light', lightVars],
+    ['dark', darkVars],
+  ] as const)('%s theme defines --warning/--error/--success aliases and --divider from --border', (themeName, vars) => {
+    const aliases = [
+      ['--warning', '--status-waiting'],
+      ['--error', '--status-failed'],
+      ['--success', '--status-passed'],
+    ] as const;
+    for (const [alias, statusToken] of aliases) {
+      expect(vars[alias], `${themeName} missing ${alias}`).toBe(`var(${statusToken})`);
+      expect(
+        resolveColorHex(vars, alias),
+        `${themeName} ${alias} must resolve to ${statusToken}`,
+      ).toBe(resolveColorHex(vars, statusToken));
+    }
+    expect(vars['--divider'], `${themeName} missing --divider`).toBe(
+      'color-mix(in srgb, var(--border) 60%, transparent)',
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -375,53 +413,24 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
     ['light', lightVars],
     ['dark', darkVars],
   ] as const)('%s theme status, primary, selected and ring tokens satisfy WCAG contrast', (themeName, vars) => {
-    const background = resolveColorHex(vars, '--background');
-    const card = resolveColorHex(vars, '--card');
+    const expectContrast = (foreground: string, background: string, minimum: number) => {
+      const [fg, bg] = [resolveColorHex(vars, foreground), resolveColorHex(vars, background)];
+      expect(contrastRatio(fg, bg), `${themeName} ${foreground} (${fg}) vs ${background} (${bg})`).toBeGreaterThanOrEqual(minimum);
+    };
 
     for (const status of STATUS_NAMES) {
-      const fg = resolveColorHex(vars, `--status-${status}`);
-      const soft = resolveColorHex(vars, `--status-${status}-soft`);
-      expect(
-        contrastRatio(fg, background),
-        `${themeName} --status-${status} (${fg}) vs --background (${background})`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(fg, card),
-        `${themeName} --status-${status} (${fg}) vs --card (${card})`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(fg, soft),
-        `${themeName} --status-${status} (${fg}) vs --status-${status}-soft (${soft})`,
-      ).toBeGreaterThanOrEqual(4.5);
+      for (const background of ['--background', '--card', `--status-${status}-soft`]) {
+        expectContrast(`--status-${status}`, background, 4.5);
+      }
     }
-
-    const primary = resolveColorHex(vars, '--primary');
-    const primaryFg = resolveColorHex(vars, '--primary-foreground');
-    expect(
-      contrastRatio(primaryFg, primary),
-      `${themeName} --primary-foreground vs --primary`,
-    ).toBeGreaterThanOrEqual(4.5);
-
-    const selectedBg = resolveColorHex(vars, '--selected-bg');
-    const selectedFg = resolveColorHex(vars, '--selected-fg');
-    expect(
-      contrastRatio(selectedFg, selectedBg),
-      `${themeName} --selected-fg vs --selected-bg`,
-    ).toBeGreaterThanOrEqual(4.5);
-
-    const ring = resolveColorHex(vars, '--ring');
-    expect(
-      contrastRatio(ring, background),
-      `${themeName} --ring vs --background`,
-    ).toBeGreaterThanOrEqual(3.0);
-    expect(
-      contrastRatio(ring, card),
-      `${themeName} --ring vs --card`,
-    ).toBeGreaterThanOrEqual(3.0);
-    expect(
-      contrastRatio(ring, resolveColorHex(vars, '--canvas-bg')),
-      `${themeName} --ring vs --canvas-bg`,
-    ).toBeGreaterThanOrEqual(3.0);
+    expectContrast('--primary-foreground', '--primary', 4.5);
+    expectContrast('--selected-fg', '--selected-bg', 4.5);
+    for (const background of ['--background', '--card', '--canvas-bg']) expectContrast('--ring', background, 3.0);
+    // Help text and placeholders sit on cards and on selected rows; an off switch is only an outline.
+    for (const surface of ['--card', '--muted', '--selected-bg']) {
+      expectContrast('--muted-foreground', surface, 4.5);
+      expectContrast('--switch-off', surface, 3.0);
+    }
   });
 });
 
@@ -430,6 +439,7 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
 // ---------------------------------------------------------------------------
 
 const ALLOWED_CSS_FONT_SIZES = new Set([
+  'var(--fs-figure)',
   'var(--fs-stage)',
   'var(--fs-title)',
   'var(--fs-body)',
@@ -445,6 +455,30 @@ const ALLOWED_CSS_FONT_WEIGHTS = new Set([
   'inherit',
 ]);
 
+const STATUS_ALIASES = {
+  '--warning': '--status-waiting',
+  '--error': '--status-failed',
+  '--success': '--status-passed',
+} as const;
+
+function containsCssToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\w-])${escaped}(?![\\w-])`).test(text);
+}
+
+function referencesStatusColor(text: string, statusToken: string): boolean {
+  if (text.includes(statusToken)) return true;
+  return Object.entries(STATUS_ALIASES)
+    .some(([alias, target]) => target === statusToken && containsCssToken(text, alias));
+}
+
+function referencesAnyStatusColor(text: string): boolean {
+  return text.includes('--status-')
+    || Object.keys(STATUS_ALIASES).some((alias) => containsCssToken(text, alias));
+}
+
+type StatusColorToken = '--status-passed' | '--status-waiting';
+
 const BADGE_SELECTOR_RE = /badge|pill|count|tag|chip|status|kbd|live|shortcut/i;
 const FORBIDDEN_STATUS_SELECTOR_RE =
   /tier|squircle|port-tag|handle|difficulty|preset|readiness--ready|data-all-done|data-passed/;
@@ -456,6 +490,130 @@ const STATUS_PASSED_ALLOWED_FILES = new Set([
   'components/guided/EvidenceMatrix.css',
   'components/guided/GuidedSignOffPanel.css',
 ]);
+const STATUS_WAITING_ALLOWED_FILES = new Set([
+  'index.css',
+  'components/ui/badge.tsx',
+  // The live minimap marks the steps that wait for a person's decision.
+  'components/CanvasWorkspace.tsx',
+  'components/guided/CliSummaryBar.css',
+  'components/guided/ContextDrawer.css',
+  'components/guided/DecisionInbox.css',
+  'components/guided/GuidedDecisionModal.css',
+  // Sign-Off tints the items that still wait for the person's own check.
+  'components/guided/GuidedSignOffPanel.css',
+  'components/guided/GuidedSetupStep.css',
+  'components/guided/GuidedWorkbench.css',
+  'components/guided/LineageSummary.css',
+  'components/guided/NodeDetailDrawer.css',
+  'components/guided/ReadinessCapsule.css',
+  // A toast that warns, such as a run starting on its fallback model.
+  'components/ui/Toaster.css',
+]);
+
+const STATUS_ALLOWED_FILES: Record<StatusColorToken, ReadonlySet<string>> = {
+  '--status-passed': STATUS_PASSED_ALLOWED_FILES,
+  '--status-waiting': STATUS_WAITING_ALLOWED_FILES,
+};
+
+const LEGACY_STATUS_ALIAS_DECLARATIONS = [
+  {
+    path: 'components/ui/MarkdownView.css',
+    selector: ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true']",
+    property: 'color',
+    value: 'var(--success, var(--foreground))',
+    statusToken: '--status-passed',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: ".assistant-compact-banner__bar[data-presentation='done'] .assistant-compact-banner__dot",
+    property: 'background',
+    value: 'var(--success)',
+    statusToken: '--status-passed',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: '.assistant-quota-meter__fill[data-low]',
+    property: 'background',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: '.assistant-compact-banner__dot',
+    property: 'background',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/AssistantToolbar.css',
+    selector: '.assistant-tools__meters [data-alert="true"]',
+    property: 'color',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/AssistantToolbar.css',
+    selector: '.assistant-tools__rows button > span[data-warning="true"]:last-child',
+    property: 'color',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+] as const;
+
+const LEGACY_STATUS_ALIAS_SNIPPETS = [
+  {
+    path: 'components/assistant/ContextPopover.tsx',
+    snippet: 'className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]"',
+    statusToken: '--status-waiting',
+  },
+] as const;
+
+function statusAliasFileViolations(
+  path: string,
+  raw: string,
+  statusToken: StatusColorToken,
+): string[] {
+  if (STATUS_ALLOWED_FILES[statusToken].has(path)) return [];
+
+  if (path.endsWith('.css')) {
+    const remaining = new Map<string, number>();
+    for (const allowance of LEGACY_STATUS_ALIAS_DECLARATIONS) {
+      if (allowance.statusToken !== statusToken) continue;
+      const key = [allowance.path, allowance.selector, allowance.property, allowance.value].join('\u0000');
+      remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    }
+    // Count across the entire file, including keyframes and unparsed at-rules.
+    const clean = stripCssComments(raw);
+    const alias = statusToken === '--status-passed' ? '--success' : '--warning';
+    let unmatched = clean.match(new RegExp(`(?<![\\w-])${alias}(?![\\w-])`, 'g'))?.length ?? 0;
+    for (const rule of parseLeafCssRules(raw)) {
+      for (const [property, value] of parseDeclarations(rule.body)) {
+        if (!referencesStatusColor(value, statusToken)) continue;
+        const key = [path, rule.selector, property, value].join('\u0000');
+        const left = remaining.get(key) ?? 0;
+        if (left > 0) {
+          remaining.set(key, left - 1);
+          unmatched -= 1;
+        }
+      }
+    }
+    return clean.includes(statusToken) || unmatched !== 0
+      ? [`${path}: unexpected reference to ${statusToken} or ${alias}`]
+      : [];
+  }
+
+  let clean = stripTsComments(raw);
+  for (const allowance of LEGACY_STATUS_ALIAS_SNIPPETS) {
+    if (allowance.path !== path || allowance.statusToken !== statusToken) continue;
+    const index = clean.indexOf(allowance.snippet);
+    if (index !== -1) {
+      clean = `${clean.slice(0, index)}${clean.slice(index + allowance.snippet.length)}`;
+    }
+  }
+  return referencesStatusColor(clean, statusToken)
+    ? [`${path}: references ${statusToken} outside the approved legacy snippet`]
+    : [];
+}
 
 describe('Source scan across web/src', () => {
   test('CSS font-size and font-weight declarations use only the five size tokens and three weight tokens', () => {
@@ -576,12 +734,12 @@ describe('Source scan across web/src', () => {
     expect(colourHits).toEqual([]);
   });
 
-  test('no non-status CSS rule (tier, squircle, port-tag, handle, difficulty, preset, readiness--ready, data-all-done, data-passed) references --status-', () => {
+  test('no non-status CSS rule (tier, squircle, port-tag, handle, difficulty, preset, readiness--ready, data-all-done, data-passed) references --status- or its semantic aliases', () => {
     const violations: string[] = [];
 
     for (const [path, raw] of cssSources) {
       for (const rule of parseLeafCssRules(raw)) {
-        if (FORBIDDEN_STATUS_SELECTOR_RE.test(rule.selector) && rule.body.includes('--status-')) {
+        if (FORBIDDEN_STATUS_SELECTOR_RE.test(rule.selector) && referencesAnyStatusColor(rule.body)) {
           violations.push(`${path} (${rule.selector})`);
         }
       }
@@ -590,22 +748,52 @@ describe('Source scan across web/src', () => {
     expect(violations).toEqual([]);
   });
 
-  test('--status-passed is restricted to the allowed files and only [data-verification="passed"] in GuidedSignOffPanel.css', () => {
+  test('AssistantRoot.css no longer shadows the global --warning/--error/--success aliases', () => {
+    const assistantRootCss = cssSources.find(([path]) => path === 'components/assistant/AssistantRoot.css')?.[1] ?? '';
+    const shadowedAliases = (css: string) => Array.from(
+      stripCssComments(css).matchAll(/(?:^|[{};])\s*(--warning|--error|--success)\s*:/g),
+      (match) => match[1],
+    );
+
+    expect(assistantRootCss).toContain('.assistant-root');
+    expect(shadowedAliases(assistantRootCss)).toEqual([]);
+
+    expect(shadowedAliases('.assistant-root { --error: var(--primary); & .child { color: inherit; } }')).toEqual([
+      '--error',
+    ]);
+    for (const alias of ['--warning', '--error', '--success'] as const) {
+      expect(shadowedAliases(`.assistant-root { @media print { ${alias}: red; & .child { color: inherit; } } }`))
+        .toEqual([alias]);
+      for (const body of [
+        `${alias}: var(--primary); & .child { color: inherit; }`,
+        `& .child { color: inherit; } ${alias}: var(--primary);`,
+        `& .child { ${alias}: var(--primary); color: inherit; }`,
+      ]) expect(shadowedAliases(`.assistant-root { ${body} }`), alias).toEqual([alias]);
+    }
+    expect(shadowedAliases(`
+      /* .assistant-root { --warning: var(--primary); --error: var(--primary); --success: var(--primary); } */
+      .assistant-root {
+        --info: var(--status-progress);
+        color: var(--warning);
+        background: var(--error, var(--status-failed));
+        border-color: var(--success);
+      }
+    `)).toEqual([]);
+  });
+
+  test('--status-passed and its --success alias are restricted to the allowed files and only [data-verification="passed"] in GuidedSignOffPanel.css', () => {
     const disallowedFiles: string[] = [];
     const signOffViolations: string[] = [];
 
     for (const [path, raw] of nonTestSources) {
-      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
-      if (!clean.includes('--status-passed')) continue;
-
-      if (!STATUS_PASSED_ALLOWED_FILES.has(path)) {
-        disallowedFiles.push(path);
-      }
+      disallowedFiles.push(
+        ...statusAliasFileViolations(path, raw, '--status-passed'),
+      );
 
       if (path === 'components/guided/GuidedSignOffPanel.css') {
         for (const rule of parseLeafCssRules(raw)) {
           if (
-            rule.body.includes('--status-passed')
+            referencesStatusColor(rule.body, '--status-passed')
             && !/\[data-verification=['"]passed['"]\]/.test(rule.selector)
           ) {
             signOffViolations.push(rule.selector);
@@ -618,35 +806,22 @@ describe('Source scan across web/src', () => {
     expect(signOffViolations).toEqual([]);
   });
 
-  test('--status-waiting is restricted to waiting-for-person surfaces (never escalation, cooldown, or import warnings)', () => {
-    const allowedWaitingFiles = new Set([
-      'index.css',
-      'components/ui/badge.tsx',
-      'components/guided/CliSummaryBar.css',
-      'components/guided/ContextDrawer.css',
-      'components/guided/DecisionInbox.css',
-      'components/guided/GuidedDecisionModal.css',
-      'components/guided/GuidedSetupStep.css',
-      'components/guided/GuidedWorkbench.css',
-      'components/guided/LineageSummary.css',
-      'components/guided/NodeDetailDrawer.css',
-      'components/guided/ReadinessCapsule.css',
-    ]);
+  test('--status-waiting and its --warning alias are restricted to waiting-for-person surfaces (never escalation, cooldown, or import warnings)', () => {
     const disallowedWaitingFiles: string[] = [];
     const selectorOrVarViolations: string[] = [];
 
     for (const [path, raw] of nonTestSources) {
+      disallowedWaitingFiles.push(
+        ...statusAliasFileViolations(path, raw, '--status-waiting'),
+      );
       const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
-      if (clean.includes('--status-waiting') && !allowedWaitingFiles.has(path)) {
-        disallowedWaitingFiles.push(path);
-      }
       if (path.endsWith('.css')) {
         for (const rule of parseLeafCssRules(raw)) {
-          if (rule.body.includes('--status-waiting') && /escalat|cooldown|guided-setup__next/i.test(rule.selector)) {
+          if (referencesStatusColor(rule.body, '--status-waiting') && /escalat|cooldown|guided-setup__next/i.test(rule.selector)) {
             selectorOrVarViolations.push(`${path} (${rule.selector})`);
           }
           for (const [prop, val] of parseDeclarations(rule.body)) {
-            if (val.includes('--status-waiting') && /escalat|cooldown/i.test(prop)) {
+            if (referencesStatusColor(val, '--status-waiting') && /escalat|cooldown/i.test(prop)) {
               selectorOrVarViolations.push(`${path} (${prop}: ${val})`);
             }
           }
@@ -658,6 +833,131 @@ describe('Source scan across web/src', () => {
 
     expect(disallowedWaitingFiles).toEqual([]);
     expect(selectorOrVarViolations).toEqual([]);
+  });
+
+  for (const prefix of ['@keyframes', '@-webkit-keyframes']) {
+    for (const [token, alias] of [
+      ['--status-passed', '--success'],
+      ['--status-waiting', '--warning'],
+    ] as const) {
+      for (const name of [token, alias]) {
+        test(`file scan rejects ${name} in ${prefix}`, () => {
+          const css = `${prefix} example { to { color: var(${name}); } }`;
+          expect(statusAliasFileViolations('components/assistant/AssistantRoot.css', css, token))
+            .not.toEqual([]);
+        });
+      }
+    }
+  }
+
+  test('legacy status alias exemptions allow only the exact existing declarations and snippets, once each', () => {
+    const allowedSamples = [
+      [
+        'components/ui/MarkdownView.css',
+        ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }",
+        '--status-passed',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        ".assistant-compact-banner__bar[data-presentation='done'] .assistant-compact-banner__dot { background: var(--success); }",
+        '--status-passed',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.assistant-quota-meter__fill[data-low] { background: var(--warning); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.assistant-compact-banner__dot { background: var(--warning); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__rows button > span[data-warning="true"]:last-child { color: var(--warning); opacity: 1; }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
+        '--status-waiting',
+      ],
+    ] as const;
+    for (const [path, raw, statusToken] of allowedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken), `${path}: ${raw}`).toEqual([]);
+    }
+
+    const rejectedSamples = [
+      [
+        'components/ui/MarkdownView.css',
+        ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }\n.example { color: var(--status-passed); }",
+        '--status-passed',
+      ],
+      [
+        'components/ui/MarkdownView.css',
+        '.example { color: var(--success); }',
+        '--status-passed',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--status-passed); }',
+        '--status-passed',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--success); }',
+        '--status-passed',
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }\n.example { color: var(--status-waiting); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.example { color: var(--warning); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--status-waiting); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--warning); }',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="example bg-[var(--status-waiting)]" />',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="example bg-[var(--warning)]" />',
+        '--status-waiting',
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" /><span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
+        '--status-waiting',
+      ],
+    ] as const;
+    for (const [path, raw, statusToken] of rejectedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken), `${path}: ${raw}`).not.toEqual([]);
+    }
+
+    expect(statusAliasFileViolations(
+      'components/ui/MarkdownView.css',
+      ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); color: var(--success, var(--foreground)); }",
+      '--status-passed',
+    )).not.toEqual([]);
   });
 
   test('BatonNode, recipePlaza, LeftSidebar and RightInspector do not assign multi-colour tier hexes or status badge variants to difficulty/ready presets', () => {
@@ -881,7 +1181,8 @@ describe('Phase 10 approval and deferral surfaces', () => {
     const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
     expect(rules.length).toBeGreaterThan(0);
     const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => (
-      /--status-passed|\banimate-(?:pulse|ping)\b/.test(value)
+      referencesStatusColor(value, '--status-passed')
+      || /\banimate-(?:pulse|ping)\b/.test(value)
       || ((SPACING_PROPERTY.test(property) || /^(?:min-)?block-size$/.test(property)) && !usesGridSpacing(selector, value))
       || forbiddenPhase9Effect(property, value)
         ? [`${selector} { ${property}: ${value} }`] : []
@@ -890,7 +1191,7 @@ describe('Phase 10 approval and deferral surfaces', () => {
   });
 
   test('policy counts use tabular numerals and approval components contain no emoji or pulse classes', () => {
-    const approvalFiles = /(?:ApprovalPolicyPicker|ProjectDefaults|GuidedWorkbench|GuidedLaunchBar|ContextDrawer|GuidedDecisionModal|BriefingRunBlock|OvernightBriefingDialog|GuidedSignOffPanel)\.(?:tsx|css)$/;
+    const approvalFiles = /(?:ApprovalPolicyPicker|ProjectDefaults|GuidedWorkbench|GuidedLaunchBar|ContextDrawer|DecisionInbox|GuidedDecisionModal|BriefingRunBlock|GuidedSignOffPanel|SignOffEvidence)\.(?:tsx|css)$/;
     for (const [path, source] of nonTestSources.filter(([name]) => approvalFiles.test(name))) {
       expect(source, path).not.toMatch(EMOJI);
       expect(source, path).not.toMatch(/\b(?:animate-pulse|animate-ping|animation(?:-iteration-count)?\s*:[^;]*\binfinite)\b/);
@@ -922,17 +1223,57 @@ describe('Phase 15 assistant surfaces', () => {
     ['settings/PersonaSettings.css', /./],
   ] as const;
 
+  // The approved assistant prototype uses a half grid in the transcript and composer.
+  // Pin those values by selector, keeping the 4px check on all other declarations.
+  const cursor = ".assistant-panel__message[data-streaming-text='true'] > .markdown-view > p:last-child::after";
+  const generatingDot = ".assistant-panel__nav[data-generating='true']::after";
+  const approvedDetails: Record<string, Record<string, Record<string, string>>> = {
+    'assistant/AssistantPanel.css': {
+      '.assistant-panel__header': { padding: '0.625rem 1rem' },
+      '.assistant-panel__temporary': { padding: '0.125rem 0.5rem' },
+      '.assistant-panel__message': { 'margin-block-start': '0.625rem' },
+      '.assistant-panel__message--user': { padding: '0.5rem 0.875rem' },
+      '.assistant-panel__message--assistant > .markdown-view': { gap: '0.625rem' },
+      '.assistant-panel__message--assistant > .markdown-view :not(pre) > code': { padding: '0.125rem 0.25rem' },
+      [cursor]: { height: '0.875rem', 'margin-inline-start': '0.125rem', animation: 'assistant-panel-blink 900ms steps(1) infinite' },
+      '.assistant-panel__followups': { 'margin-top': '0.625rem' },
+      '.assistant-panel__navigation': { 'inset-block-end': '0.625rem' },
+      [generatingDot]: { 'inset-block-start': '2px', 'inset-inline-end': '2px', height: '6px' },
+      '.assistant-panel__toast': { 'inset-block-start': '0.625rem', padding: '0.375rem 0.75rem' },
+      '.assistant-panel__thinking': { gap: '0.375rem' },
+      '.assistant-panel__dots': { 'margin-inline-start': '0.125rem' },
+      '.assistant-panel__composer': { padding: '0.625rem 0.75rem' },
+      '.assistant-panel__composer-card': { gap: '0.375rem' },
+      '.assistant-panel__actions': { gap: '0.375rem' },
+      '.assistant-panel__send-stop': { height: '10px' },
+    },
+    'assistant/ConfirmCard.css': {
+      '.assistant-confirm-card__actions > button': { padding: '0.25rem 0.625rem' },
+    },
+  };
+
   test.each(styles)('%s follows the spacing grid and uses restrained effects', (file, selectors) => {
     const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
     expect(rules.length).toBeGreaterThan(0);
+    const expected = approvedDetails[file] ?? {};
+    const actual: Record<string, Record<string, string>> = {};
     const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => {
+      if (expected[selector]?.[property] !== undefined) {
+        expect(value, selector + ' ' + property).toBe(expected[selector][property]);
+        (actual[selector] ??= {})[property] = value;
+        return [];
+      }
       const fillsContainer = /^(?:max-)?height$/.test(property) && value === '100%';
       const offGrid = SPACING_PROPERTY.test(property) && !fillsContainer && !usesGridSpacing(selector, value);
       const broadTransition = property.startsWith('transition') && /\ball\b/.test(value);
-      return offGrid || broadTransition || forbiddenPhase9Effect(property, value)
+      // In addition to the cursor above, Phase 15 acceptance 13 requires the thinking dots
+      // until the first token arrives; they fade by opacity and stop under reduced motion.
+      const thinkingDots = selector === '.assistant-panel__dot' && /^animation/.test(property);
+      return offGrid || broadTransition || (forbiddenPhase9Effect(property, value) && !thinkingDots)
         ? [`${selector} { ${property}: ${value} }`]
         : [];
     }));
+    expect(actual).toEqual(expected);
     expect(violations).toEqual([]);
   });
 
@@ -961,117 +1302,6 @@ describe('Phase 15 assistant surfaces', () => {
 // ---------------------------------------------------------------------------
 // 6. One primary button per stage & status marks have text or icon
 // ---------------------------------------------------------------------------
-
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(
-    public nodeType: number,
-    public nodeName: string,
-    public ownerDocument: TestDocument,
-  ) {}
-  appendChild(node: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.push(node);
-    node.parentNode = this;
-    return node;
-  }
-  removeChild(node: TestNode) {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1);
-    node.parentNode = null;
-    return node;
-  }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
-    node.parentNode = this;
-    return node;
-  }
-  get firstChild() {
-    return this.childNodes[0] ?? null;
-  }
-  get textContent(): string {
-    return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
-  }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) {
-    super(1, tag.toUpperCase(), document);
-    this.tagName = this.nodeName;
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes[name] = String(value);
-  }
-  removeAttribute(name: string) {
-    delete this.attributes[name];
-  }
-  setAttributeNS(_namespace: string, name: string, value: string) {
-    this.setAttribute(name, value);
-  }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) =>
-      child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
-    );
-  }
-  focus() {
-    this.ownerDocument.activeElement = this;
-  }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) {
-    return new TestElement(tag, this);
-  }
-  createElementNS(_namespace: string, tag: string) {
-    return this.createElement(tag);
-  }
-  createTextNode(value: string) {
-    const node = new TestNode(3, '#text', this);
-    node.nodeValue = value;
-    return node;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-function reactProps(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
-
-function findTestNode(
-  root: TestNode,
-  predicate: (node: TestNode, props: Record<string, unknown>) => boolean,
-): TestNode | undefined {
-  if (predicate(root, reactProps(root))) return root;
-  for (const child of root.childNodes) {
-    const found = findTestNode(child, predicate);
-    if (found) return found;
-  }
-  return undefined;
-}
 
 function serializeTestNode(node: TestNode): string {
   if (node.nodeType === 3) return node.nodeValue ?? '';
@@ -1166,11 +1396,8 @@ function extractSpanByClass(html: string, classToken: string): string | null {
 }
 
 describe('One primary button per stage and accessible status marks', () => {
-  let root: Root | undefined;
-
   afterEach(() => {
-    if (root) act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -1190,21 +1417,6 @@ describe('One primary button per stage and accessible status marks', () => {
       }),
     );
     expect(countPrimaryButtons(initialHtml)).toBe(1);
-
-    const document = new TestDocument();
-    const storageData = new Map<string, string>();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', {
-      document,
-      HTMLIFrameElement: class {},
-      matchMedia: () => ({ matches: true }),
-      localStorage: {
-        getItem: (k: string) => storageData.get(k) ?? null,
-        setItem: (k: string, v: string) => void storageData.set(k, v),
-        removeItem: (k: string) => void storageData.delete(k),
-      },
-    });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     const turn = readyTurnResult();
     const session: GuidedSession = {
@@ -1260,38 +1472,30 @@ describe('One primary button per stage and accessible status marks', () => {
       })),
     };
 
-    const container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(
-        createElement(GuidedBrainstormStep, {
-          locale: 'en',
-          lineup: LINEUP,
-          onLaunched: vi.fn(),
-          api: emptyApi,
-          projectPath: '/repo',
-          services: services as never,
-        }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    const launchBtn = findTestNode(
-      container,
-      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__launch'),
+    const { container } = await mount(
+      createElement(GuidedBrainstormStep, {
+        locale: 'en',
+        lineup: LINEUP,
+        onLaunched: vi.fn(),
+        api: emptyApi,
+        projectPath: '/repo',
+        services: services as never,
+      }),
+      { setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: true }) }); } },
     );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    const byClass = (name: string) => collectElements(container, (el) => (el.attributes.class ?? '').split(' ').includes(name))[0];
+    const launchBtn = byClass('guided-launch-bar__launch');
     expect(launchBtn).toBeDefined();
     expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
 
     await act(async () => {
-      (reactProps(launchBtn!).onClick as () => void)();
+      (propsOf(launchBtn).onClick as () => void)();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const confirmBtn = findTestNode(
-      container,
-      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__confirm-start'),
-    );
+    const confirmBtn = byClass('guided-launch-bar__confirm-start');
     expect(confirmBtn).toBeDefined();
     expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
   });
@@ -1329,16 +1533,14 @@ describe('One primary button per stage and accessible status marks', () => {
     expect(countPrimaryButtons(html)).toBe(1);
   });
 
+  // A run that is working needs nothing from the user, so its page has no main button; every other state has one.
   test.each([
-    ['build', 'RUNNING'],
-    ['build', 'PAUSED'],
-    ['build', 'FAILED'],
-    ['signoff', 'PAUSED'],
-    ['signoff', 'READY_FOR_FINAL_GATE'],
-  ] as const)('GuidedWorkbench in %s (%s) shows exactly one data-primary="true" button', async (stage, runStatus) => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-
+    ['build', 'RUNNING', 0],
+    ['build', 'PAUSED', 1],
+    ['build', 'FAILED', 1],
+    ['signoff', 'PAUSED', 1],
+    ['signoff', 'READY_FOR_FINAL_GATE', 1],
+  ] as const)('GuidedWorkbench in %s (%s) shows %i data-primary="true" buttons', async (stage, runStatus, primaries) => {
     const stored: GuidedSession = {
       schema_version: 1,
       active_stage: stage,
@@ -1426,33 +1628,28 @@ describe('One primary button per stage and accessible status marks', () => {
     } as unknown as BatonApiClient;
 
     let view: ReactNode = null;
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-
     function Probe(props: GuidedWorkbenchProps) {
       view = useGuidedWorkbenchView(props);
       return null;
     }
 
-    await act(async () => {
-      root!.render(
-        createElement(Probe, {
-          locale: 'en',
-          client,
-          apiMode: 'local',
-          liveSnapshot: current,
-          onFollowRun: vi.fn(),
-          recentRuns,
-          syncStatus: 'synced',
-          controlsBusy: false,
-          onSelectRun: vi.fn(),
-          onChangeRun: vi.fn(async () => true),
-        }),
-      );
-    });
+    await mount(
+      createElement(Probe, {
+        locale: 'en',
+        client,
+        apiMode: 'local',
+        liveSnapshot: current,
+        onFollowRun: vi.fn(),
+        recentRuns,
+        syncStatus: 'synced',
+        controlsBusy: false,
+        onSelectRun: vi.fn(),
+        onChangeRun: vi.fn(async () => true),
+      }),
+    );
 
     const html = renderToStaticMarkup(view);
-    expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(1);
+    expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(primaries);
   });
 
   test('BatonNode readiness mark always includes an icon or text, and passed state does not render green passed/success badge', () => {

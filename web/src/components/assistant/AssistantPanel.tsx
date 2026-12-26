@@ -1,31 +1,55 @@
 import './AssistantPanel.css';
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
+import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
+import { formatProviderDisplay } from '../../i18n/presets';
+import { dispatchBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { deviceReducesMotion } from '../../lib/motion';
+import { useReducedMotion } from '../../lib/motion';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { typewriterFrames } from '../guided/GuidedBrainstormStep';
 import { useTypewriterPref } from '../guided/typewriterStore';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
-import { Button } from '../ui/button';
-import { formatProviderDisplay } from '../../i18n/presets';
-import { MESSAGES } from '../../i18n/messages';
-import { Textarea } from '../ui/input';
+import { Chevron } from '../ui/Chevron';
 import { MarkdownView } from '../ui/MarkdownView';
 import { detectSecret } from './api';
 import {
-  assistantStore, latestPendingCard, useAssistantStore, type AssistantMessage, type AssistantStore, type DividerEntry,
+  assistantStore, latestPendingCard, useAssistantStore, useQuotaCooldown, type AssistantMessage, type AssistantStore, type DividerEntry,
 } from './assistantStore';
+import { AssistantToolbar, type AssistantControls } from './AssistantToolbar';
 import { BoundaryCard } from './BoundaryCard';
+import { CompactBanner } from './CompactBanner';
+import { ComposerGhostInput } from './ComposerGhostInput';
 import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
-import { MemoryDrawer } from './MemoryDrawer';
+import { EmptyStage, SuggestionChips } from './EmptyStage';
 import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
+import { PANEL_COPY } from './panelCopy';
 import { PersonaAvatar } from './PersonaAvatar';
+import { QuestionCard } from './QuestionCard';
+import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
+import { useAssistantScroll } from './useAssistantScroll';
+
+import type { MemoryDrawerProps } from './MemoryDrawer';
+
+function FailedMemoryDrawer({ onClose, locale }: MemoryDrawerProps) {
+  return (
+    <div className="assistant-panel__notice" role="alert">
+      <span>{locale === 'zh' ? '记忆抽屉加载失败，请刷新重试。' : 'Failed to load memory drawer. Refresh and try again.'}</span>
+      <button type="button" onClick={onClose}>{locale === 'zh' ? '关闭' : 'Close'}</button>
+    </div>
+  );
+}
+
+const MemoryDrawer = lazy<React.ComponentType<MemoryDrawerProps>>(() =>
+  import('./MemoryDrawer')
+    .then(({ MemoryDrawer: Drawer }) => ({ default: Drawer }))
+    .catch(() => ({ default: FailedMemoryDrawer })),
+);
 
 type OpenMemoryPanel = () => 'pending' | 'unavailable';
 let openMemoryPanel: OpenMemoryPanel | undefined;
@@ -52,6 +76,9 @@ export interface AssistantPanelProps {
   canSend?: boolean;
   verifiedWorkspace?: WorkspaceIdentity | null;
   lockGuidedSession?(): GuidedSessionSwitchLock | undefined;
+  controls?: AssistantControls;
+  liveSnapshot?: LiveRunSnapshot | null;
+  loadingLabel?: string;
   composerNotice?: ReactNode;
   offlineGuide?: ReactNode;
   /** Consume the memory request that opened a closed assistant surface. */
@@ -65,19 +92,34 @@ function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
   return -1;
 }
 
+const ATTACHMENT_ROLES: ReadonlySet<AssistantMessage['role']> = new Set(['card', 'boundary', 'navigate', 'question']);
+
+/** Where a message sits in a run of adjacent attachments; a lone attachment is not grouped. */
+export function attachmentGroup(messages: readonly AssistantMessage[], index: number): 'start' | 'middle' | 'end' | undefined {
+  const attached = (at: number) => at >= 0 && at < messages.length && ATTACHMENT_ROLES.has(messages[at].role);
+  if (!attached(index)) return undefined;
+  const before = attached(index - 1);
+  const after = attached(index + 1);
+  return before && after ? 'middle' : before ? 'end' : after ? 'start' : undefined;
+}
+
 function dividersBefore(dividers: readonly DividerEntry[], index: number): DividerEntry[] {
   return dividers.filter((divider) => divider.beforeMessageIndex === index);
 }
 
 /** Replies that already typed out once; reopening the panel remounts them and must not replay them. */
 const typedReplies = new WeakSet<object>();
+const thinkingTimes = new WeakMap<AssistantMessage, number>();
 
 /** Older replies show in full; only the latest completed reply uses the typewriter, and only once. */
-export function AssistantReply({ text, animate, replyKey }: { text: string; animate: boolean; replyKey: object }) {
+export function AssistantReply({ text, animate, replyKey, locale, reducedMotion = false }: {
+  text: string; animate: boolean; replyKey: object; locale?: Locale; reducedMotion?: boolean;
+}) {
   const { frames, intervalMs } = useMemo(() => typewriterFrames(text), [text]);
   // Decide once, when the reply appears. Starting the next turn hides the animation briefly;
   // it must not restart this reply if that turn ends before producing any text of its own.
   const play = useRef(animate && frames.length > 1 && !typedReplies.has(replyKey));
+  if (reducedMotion) play.current = false;
   if (play.current) typedReplies.add(replyKey);
   const animating = play.current;
   const [step, setStep] = useState(animating ? 0 : frames.length - 1);
@@ -100,7 +142,82 @@ export function AssistantReply({ text, animate, replyKey }: { text: string; anim
     return () => globalThis.clearInterval(timer);
   }, [animating, frames, intervalMs]);
 
-  return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} />;
+  const isStreaming = animating && step < frames.length - 1;
+  return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} locale={locale} copyStyle="icon" breaks streaming={isStreaming} />;
+}
+
+/** The button directly follows the reply's Markdown: a selection wholly inside it is carried instead of the whole reply. */
+function CarryIn({ text, workspace, copy }: { text: string; workspace: WorkspaceIdentity; copy: typeof PANEL_COPY[Locale]['carryIn'] }) {
+  const [result, setResult] = useState<'done' | 'failed'>();
+  return <>
+    <button type="button" className="assistant-panel__carry" onMouseDown={(event) => event.preventDefault()} onClick={(event) => {
+      const reply = event.currentTarget.previousElementSibling;
+      const selection = window.getSelection();
+      const selected = selection && reply?.contains(selection.anchorNode) && reply.contains(selection.focusNode) ? `${selection}` : '';
+      setResult(dispatchBlueprintCarryIn(selected.trim() ? selected : text, workspace) ? 'done' : 'failed');
+    }}>{copy.action}</button>
+    {result && <p className="assistant-panel__stopped" role="status">{copy[result]}</p>}
+  </>;
+}
+
+/** Collapsible container for model thinking process: expanded while streaming, auto-collapsed once finished. */
+export function ThinkingBox({
+  text,
+  defaultOpen,
+  streaming = false,
+  label,
+  locale,
+  onToggle,
+  thinking = false,
+}: {
+  text: string;
+  defaultOpen: boolean;
+  streaming?: boolean;
+  label: string;
+  locale?: Locale;
+  onToggle?(): void;
+  thinking?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
+  return (
+    <div
+      className="assistant-thinking-box"
+      data-assistant-thinking-box="true"
+      data-expanded={open ? 'true' : 'false'}
+    >
+      <button
+        type="button"
+        className="assistant-thinking-box__toggle"
+        data-assistant-thinking-toggle="true"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => {
+          onToggle?.();
+          setOpen((current) => !current);
+        }}
+      >
+        <Chevron open={open} />
+        <span className="assistant-thinking-box__label">{label}</span>
+        {thinking && <ThinkingDots />}
+      </button>
+      <div id={bodyId} className="assistant-thinking-box__content" inert={!open} aria-hidden={!open}>
+        <div className="assistant-thinking-box__fold">
+          <div className="assistant-thinking-box__body" data-assistant-thinking-body={open ? 'true' : undefined}>
+            <MarkdownView markdown={text} locale={locale} copyStyle="icon" breaks streaming={streaming} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThinkingDots() {
+  return (
+    <span className="assistant-panel__dots" aria-hidden="true" data-thinking-dots="true">
+      <span className="assistant-panel__dot" /><span className="assistant-panel__dot" /><span className="assistant-panel__dot" />
+    </span>
+  );
 }
 
 /**
@@ -108,52 +225,49 @@ export function AssistantReply({ text, animate, replyKey }: { text: string; anim
  * owns no transport state; the store keeps the conversation across panel remounts.
  */
 export function AssistantPanel({ store, locale: localeOverride, canSend = true, verifiedWorkspace, lockGuidedSession,
-  composerNotice, offlineGuide, onMemoryRequestConsumed }: AssistantPanelProps) {
+  controls, liveSnapshot, loadingLabel, composerNotice, offlineGuide, onMemoryRequestConsumed }: AssistantPanelProps) {
   const { locale } = useI18n();
   const language = localeOverride ?? locale;
   const copy = ASSISTANT_STRINGS[language];
+  const design = PANEL_COPY[language];
   const panelStore = store ?? assistantStore;
   const state = useAssistantStore(panelStore);
   const typewriterEnabled = useTypewriterPref();
-  const reducedMotion = deviceReducesMotion();
+  const reducedMotion = useReducedMotion();
   const titleId = useId();
   const input = state.draft;
   const [secretBlocked, setSecretBlocked] = useState(false);
   const [failedCardId, setFailedCardId] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const messagesRef = useRef<HTMLOListElement>(null);
-  // Follow new output while the reader is at the bottom; once they scroll up, stay put and offer a jump back.
-  const pinned = useRef(true);
-  const [awayFromBottom, setAwayFromBottom] = useState(false);
-
-  function scrollToLatest(smooth = false) {
-    const list = messagesRef.current;
-    if (!list) return;
-    pinned.current = true;
-    setAwayFromBottom(false);
-    if (typeof list.scrollTo === 'function') list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
-    else list.scrollTop = list.scrollHeight;
-  }
+  const scroll = useAssistantScroll(reducedMotion);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const modeRef = useRef<HTMLButtonElement>(null);
+  const memoryRef = useRef<HTMLButtonElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const toastRef = useRef<HTMLDivElement>(null);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [toastOpen, setToastOpen] = useState(false);
+  const [toastHovered, setToastHovered] = useState(false);
+  const [toastFocused, setToastFocused] = useState(false);
+  const toastRemaining = useRef(4000);
 
   useEffect(() => {
-    const list = messagesRef.current;
-    if (!list) return;
-    const onScroll = () => {
-      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
-      pinned.current = atBottom;
-      setAwayFromBottom(!atBottom);
-    };
-    list.addEventListener('scroll', onScroll, { passive: true });
-    // Streamed text and the typewriter grow the list without a state change here, so watch the DOM.
-    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
-      if (pinned.current) list.scrollTop = list.scrollHeight;
-    });
-    observer?.observe(list, { childList: true, subtree: true, characterData: true });
+    if (!toastOpen || toastHovered || toastFocused) return;
+    const started = Date.now();
+    const timer = globalThis.setTimeout(() => setToastOpen(false), toastRemaining.current);
     return () => {
-      list.removeEventListener('scroll', onScroll);
-      observer?.disconnect();
+      globalThis.clearTimeout(timer);
+      toastRemaining.current = Math.max(0, toastRemaining.current - (Date.now() - started));
     };
-  }, []);
+  }, [toastOpen, toastHovered, toastFocused]);
+
+  useEffect(() => {
+    if (toastOpen) return;
+    const toast = toastRef.current;
+    if (toast?.contains(toast.ownerDocument.activeElement)) modeRef.current?.focus();
+    setToastHovered(false);
+    setToastFocused(false);
+  }, [toastOpen]);
 
   useEffect(() => {
     const open = () => {
@@ -178,6 +292,10 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
 
   const answer = state.activeAnswer;
   const generating = answer !== null;
+  const compacting = state.compactPhase === 'compacting';
+  const locked = compacting || state.busyCardId !== null;
+  const composerDisabled = generating || locked || !canSend;
+  const cooldown = useQuotaCooldown(state.quotas[state.connection?.provider ?? '']?.quota);
   const tierDecision = answer?.tierDecision ?? state.connection?.tierDecision;
   const streamingTier = tierDecision ? isStreamingTier(tierDecision) : false;
   // A non-stream reply arrives as one full-text delta and then its done event. With the typewriter
@@ -185,6 +303,37 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const typewriterReply = typewriterEnabled && !reducedMotion && !streamingTier;
   const animateReplies = typewriterReply && !generating;
   const latestAssistant = lastAssistantIndex(state.messages);
+  // A streaming tier shows text as it arrives. A fast model sends a whole reply in a few chunks, so the
+  // panel releases it at typing speed, and the finished message carries on from where the stream was.
+  const paceStream = typewriterEnabled && !reducedMotion && streamingTier;
+  const stream = useRef({
+    turn: 0, generating: false, repliesBefore: -1, tail: null as AssistantMessage | null,
+    startedAt: 0, firstTextAt: null as number | null,
+  });
+  if (generating !== stream.current.generating) {
+    if (generating) {
+      Object.assign(stream.current, {
+        turn: stream.current.turn + 1, repliesBefore: latestAssistant, tail: null, startedAt: Date.now(), firstTextAt: null,
+      });
+    } else {
+      // A stopped turn without a reply must never replay an older assistant message.
+      stream.current.tail = latestAssistant > stream.current.repliesBefore ? state.messages[latestAssistant] : null;
+      if (stream.current.tail) {
+        const elapsed = (stream.current.firstTextAt ?? Date.now()) - stream.current.startedAt;
+        thinkingTimes.set(stream.current.tail, Math.max(0, Math.floor(elapsed / 1000)));
+      }
+    }
+    stream.current.generating = generating;
+  }
+  if (answer?.text && stream.current.firstTextAt === null) stream.current.firstTextAt = Date.now();
+  const tail = stream.current.tail !== null && stream.current.tail === state.messages[latestAssistant] ? stream.current.tail : null;
+  const shown = useSteadyReveal(
+    answer ? answer.text : tail?.role === 'assistant' ? tail.content : '', stream.current.turn, paceStream, generating,
+  );
+  const paceThinking = typewriterEnabled && !reducedMotion;
+  const shownThinking = useSteadyReveal(
+    answer?.thinking ?? '', stream.current.turn, paceThinking, generating,
+  );
   const primaryCardId = latestPendingCard(state)?.cardId;
   const workspace = state.currentWorkspace;
   const profile = state.profile;
@@ -192,29 +341,40 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const temporary = state.mode === 'temporary';
   const secretWarning = secretBlocked || state.error?.code === 'SECRET_DETECTED';
   const [now, setNow] = useState(() => Date.now());
-  const answerStarted = useRef<number | null>(null);
-  if (generating && answerStarted.current === null) answerStarted.current = Date.now();
-  if (!generating) answerStarted.current = null;
   useEffect(() => {
     if (!generating) return;
     const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
     return () => globalThis.clearInterval(timer);
   }, [generating]);
-  const elapsedSec = answerStarted.current === null ? 0 : Math.max(0, Math.floor((now - answerStarted.current) / 1000));
+  const elapsedSec = generating ? Math.max(0, Math.floor((now - stream.current.startedAt) / 1000)) : 0;
+  const thoughtSec = stream.current.firstTextAt === null ? elapsedSec
+    : Math.max(0, Math.floor((stream.current.firstTextAt - stream.current.startedAt) / 1000));
   // Each phase names what is really happening: plain thinking unless a tool is running.
   const phaseText = !answer ? '' : answer.status === 'tool' && answer.toolName
     ? copy.toolStatus[answer.toolName] ?? copy.status.tool : copy.status[answer.status];
   const statusText = answer && elapsedSec >= 10 ? `${phaseText} · ${language === 'zh' ? `${elapsedSec} 秒` : `${elapsedSec}s`}` : phaseText;
 
+  function setDraft(text: string) {
+    panelStore.setDraft(text);
+    setSecretBlocked(false);
+  }
+
+  function pickSuggestion(text: string) {
+    if (composerDisabled) return;
+    setDraft(text);
+    inputRef.current?.focus();
+  }
+
   function submit() {
     const message = input.trim();
-    if (!message || generating || !canSend) return;
+    if (!message || composerDisabled || cooldown > 0) return;
     if (detectSecret(message)) {
       setSecretBlocked(true);
       return;
     }
     setSecretBlocked(false);
-    scrollToLatest();
+    setToastOpen(false);
+    scroll.scrollToLatest();
     void panelStore.send(message, workspace);
   }
 
@@ -224,15 +384,21 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   }
 
   function newConversation() {
+    if (locked) return;
     resetLocalState();
+    setToastOpen(false);
+    scroll.scrollToLatest();
     panelStore.newConversation();
   }
 
   function selectMode(mode: ConversationMode) {
     // A conversation keeps the mode it started with; switching always begins a new session.
-    if (generating || mode === state.mode) return;
+    if (generating || locked || mode === state.mode) return;
     resetLocalState();
+    scroll.scrollToLatest();
     panelStore.newConversation(mode);
+    toastRemaining.current = 4000;
+    setToastOpen(mode === 'temporary');
   }
 
   async function actOnCard(cardId: string, action: 'confirmCard' | 'dismissCard' | 'refreshCard') {
@@ -263,10 +429,21 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         return <p className="assistant-panel__user-text">{message.content}</p>;
       case 'assistant': {
         const origin = renderOrigin(message.workspace);
-        if (!origin && !message.content && !message.stopped) return null;
+        if (!origin && !message.content && !message.thinking && !message.stopped) return null;
+        const duration = thinkingTimes.get(message);
+        const thinkingLabel = duration ? design.thoughtFor(duration) : copy.thinking.done;
         return <>
           {origin}
-          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} /> : null}
+          {message.thinking ? (
+            <ThinkingBox text={message.thinking} defaultOpen={false} label={thinkingLabel} locale={language}
+              onToggle={scroll.keepReading} />
+          ) : null}
+          {!message.content ? null : message === tail && shown < message.content.length
+            ? <MarkdownView markdown={revealedText(message.content, shown)} locale={language} copyStyle="icon" breaks streaming />
+            : <><AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
+              reducedMotion={reducedMotion} />
+              {workspace && message.workspace && !origin
+                && <CarryIn text={message.content} workspace={message.workspace} copy={design.carryIn} />}</>}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -276,7 +453,8 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           card={card}
           currentWorkspace={verifiedWorkspace === undefined ? workspace : verifiedWorkspace}
           generating={generating}
-          isPrimary={card.cardId === primaryCardId}
+          busy={locked}
+          isPrimary={!generating && !locked && card.cardId === primaryCardId}
           requestFailed={card.cardId === failedCardId}
           awaitingReceipt={card.awaitingReceipt}
           onConfirm={() => { void actOnCard(card.cardId, 'confirmCard'); }}
@@ -291,168 +469,264 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
       case 'navigate':
         return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
           sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+      case 'question': {
+        const { groupId } = message.question;
+        return <QuestionCard question={message.question} locale={language}
+          currentWorkspace={verifiedWorkspace === undefined ? workspace : verifiedWorkspace}
+          disabled={composerDisabled || cooldown > 0}
+          edit={message.edit} onEdit={(edit) => panelStore.editQuestion(groupId, edit)}
+          onSubmit={(answers) => {
+            setSecretBlocked(false);
+            scroll.scrollToLatest();
+            void panelStore.answerQuestion(groupId, answers);
+          }} />;
+      }
     }
   }
 
   function renderDivider(divider: DividerEntry, key: string) {
     return (
       <li className="assistant-panel__divider" key={key}>
-        <ContextDivider divider={divider} locale={language} />
+        <ContextDivider divider={divider} locale={language} onToggle={scroll.keepReading} />
       </li>
     );
   }
 
+  const modeHintId = useId();
+  const lockedHintId = useId();
+  const modeHint = temporary ? copy.conversationMode.temporaryHint : copy.conversationMode.projectHint;
+  const showEmpty = state.messages.length === 0 && !answer && state.dividers.length === 0;
+  const showSuggestions = !showEmpty && !generating && state.suggestions.length > 0;
+  const compactedBefore = state.dividers.reduce((index, entry) =>
+    entry.kind === 'compacted' ? Math.max(index, entry.beforeMessageIndex) : index, 0);
+  const lockedHint = state.busyCardId ? design.cardBusy : compacting ? design.compactBusy : undefined;
+  const connection = canSend ? state.connection : null;
+  const destination = connection?.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection?.dataDestination;
+  const hasConnectionDetails = connection && destination;
+
   return (
-    <aside className="assistant-panel" data-assistant-panel="true" aria-labelledby={titleId}>
+    <aside className="assistant-panel" data-assistant-panel="true" aria-labelledby={titleId}
+      data-reduced-motion={reducedMotion || undefined}
+      onKeyDown={(event) => {
+        if (showEmpty || memoryOpen || event.defaultPrevented || !event.altKey || event.ctrlKey || event.metaKey
+          || event.nativeEvent.isComposing || event.currentTarget.querySelector?.('[data-assistant-popup]:not([aria-hidden="true"]):not([hidden])')) return;
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          scroll.jumpToPrevious();
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          scroll.scrollToLatest(true);
+        }
+      }}>
       <header className="assistant-panel__header">
-        <div className="assistant-panel__top">
-          <div className="assistant-panel__identity">
-            <div className="assistant-panel__title-row">
-              <PersonaAvatar avatar={profile?.avatar ?? 'default'} name={personaName} />
-              <h2 className="assistant-panel__title" id={titleId}>{personaName}</h2>
-              {temporary ? (
-                <span className="assistant-panel__temporary" data-assistant-temporary="true">
-                  {copy.conversationMode.labels.temporary}
-                </span>
-              ) : null}
-            </div>
-            {workspace ? (
-              <p className="assistant-panel__project" data-assistant-project="true" title={workspace.path}>
-                {workspaceName(workspace.path)}
-              </p>
-            ) : null}
-          </div>
-          <div className="assistant-panel__header-actions">
-            <Button variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={memoryOpen}
-              onClick={() => setMemoryOpen(true)}>
-              {copy.memoryDrawer.title}
-            </Button>
-            <Button variant="ghost" size="sm" className="assistant-panel__new" onClick={newConversation}>
-              {copy.newConversation}
-            </Button>
-          </div>
+        <div className="assistant-panel__title-row">
+          {profile && profile.avatar !== 'default'
+            ? <PersonaAvatar avatar={profile.avatar} name={personaName} size={24} />
+            : <span className="assistant-panel__brand" title={personaName} aria-hidden="true">V</span>}
+          <h2 className="assistant-panel__title" id={titleId} title={personaName}>VibeBaton</h2>
+          {temporary && <span className="assistant-panel__temporary" data-assistant-temporary="true">{design.temporaryBadge}</span>}
         </div>
-        <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating} />
-        <p className="assistant-panel__meta">
-          {canSend && state.connection ? (() => {
-            const connection = state.connection;
-            const effortNames = MESSAGES[language].settings.effortNames as Record<string, string>;
-            const effort = connection.effort ? effortNames[connection.effort] ?? connection.effort : copy.effortDefault;
-            // A CLI sends data to the tool it names; an HTTP endpoint names its host separately.
-            const who = connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? connection.provider;
-            return <span className="assistant-panel__model-chip" data-assistant-model="true" data-assistant-channel={connection.channel}
-              data-assistant-destination={connection.channel === 'cli' ? 'true' : undefined}
-              title={connection.dataDestination ? `${copy.dataDestination} ${connection.dataDestination}` : undefined}>
-              {who} · {connection.model} · {copy.effortLabel} {effort}
-            </span>;
-          })() : null}
-          <span className="assistant-panel__tier-badge" data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
-        </p>
-        {canSend && state.connection?.channel === 'api' && state.connection.dataDestination ? (
-          <p className="assistant-panel__destination" data-assistant-destination="true">
-            {copy.dataDestination} {state.connection.dataDestination}
-          </p>
-        ) : null}
+        <div className="assistant-panel__header-actions">
+          <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating || locked}
+            buttonRef={modeRef} describedBy={modeHintId} />
+          <button type="button" className="assistant-panel__icon" aria-label={copy.memoryDrawer.title} title={copy.memoryDrawer.title}
+            aria-haspopup="dialog" aria-expanded={memoryOpen} ref={memoryRef} onClick={() => setMemoryOpen(true)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3 8a5 5 0 1 0 1.46-3.54L3 6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M3 3.2V6h2.8M8 5.2V8l2 1.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button type="button" className="assistant-panel__icon assistant-panel__new" aria-label={copy.newConversation}
+            title={copy.newConversation} disabled={locked} onClick={newConversation}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M9.5 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <path d="M12.75 2.25a1.06 1.06 0 0 1 1.5 1.5L9 9l-2 .5.5-2 5.25-5.25Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <div className="assistant-panel__sr-only">
+          <p id={modeHintId}>{modeHint}</p>
+          {workspace && <span data-assistant-project="true" title={workspace.path}>{workspaceName(workspace.path)}</span>}
+          {hasConnectionDetails && (
+            <span data-assistant-model="true" data-assistant-destination="true" data-assistant-channel={connection.channel}
+              title={`${copy.dataDestination} ${destination}`}>
+              {destination} · {connection.model}
+            </span>
+          )}
+          <span data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
+        </div>
       </header>
 
-      <ol ref={messagesRef} className="assistant-panel__messages" aria-live="polite">
-        {state.messages.map((message, index) => {
-          const content = renderMessage(message, index);
-          return (
-            <Fragment key={`message-${index}`}>
-              {dividersBefore(state.dividers, index).map((divider, dividerIndex) =>
-                renderDivider(divider, `divider-${index}-${dividerIndex}`))}
-              {content ? (
-                <li className={`assistant-panel__message assistant-panel__message--${message.role}`} data-role={message.role}>
-                  {content}
-                </li>
-              ) : null}
-            </Fragment>
-          );
-        })}
-
-        {state.dividers
-          .filter((divider) => divider.beforeMessageIndex >= state.messages.length)
-          .map((divider, index) => renderDivider(divider, `divider-end-${index}`))}
-
-        {answer ? (
-          <li
-            className="assistant-panel__message assistant-panel__message--assistant"
-            data-role="assistant"
-            data-active-answer="true"
-          >
-            {renderOrigin(answer.workspace)}
-            {answer.text && !typewriterReply ? (
-              <MarkdownView markdown={answer.text} />
-            ) : (
-              <div
-                className="assistant-panel__thinking"
-                role="status"
-                data-thinking="true"
-                data-reduced-motion={reducedMotion ? 'true' : undefined}
-              >
-                <span className="assistant-panel__status">{statusText}</span>
-                {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
-              </div>
+      <div className="assistant-panel__conversation" data-empty={showEmpty || undefined}>
+        <div className="assistant-panel__toast" data-open={toastOpen} aria-hidden={!toastOpen} inert={!toastOpen} ref={toastRef}
+          onMouseEnter={() => setToastHovered(true)} onMouseLeave={() => setToastHovered(false)}
+          onFocus={() => setToastFocused(true)} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setToastFocused(false);
+          }}>
+          <span role="status">{toastOpen ? design.temporaryOn : ''}</span>
+          <button type="button" disabled={locked || generating} onClick={() => {
+            if (panelStore.undoTemporaryConversation()) {
+              modeRef.current?.focus();
+              setToastOpen(false);
+            }
+          }}>{design.undo}</button>
+        </div>
+        <div className="assistant-panel__viewport" ref={scroll.viewport} tabIndex={-1}>
+          <ol ref={scroll.transcript} className="assistant-panel__messages" aria-live="polite">
+            {showEmpty && !offlineGuide && <EmptyStage locale={language} temporary={temporary} dimmed={inputFocused}
+              workspace={workspace ? workspaceName(workspace.path) : undefined} run={state.view.run_id}
+              snapshot={!temporary && workspace && (!liveSnapshot?.run?.repo_path || liveSnapshot.run.repo_path === workspace.path)
+                ? liveSnapshot : null}
+              disabled={composerDisabled} onPick={pickSuggestion} />}
+            {state.messages.map((message, index) => {
+              const content = renderMessage(message, index);
+              const next = state.messages[index + 1];
+              const turnEnd = message.role !== 'user' && (next?.role === 'user' || !next && !generating);
+              return (
+                <Fragment key={`message-${index}`}>
+                  {dividersBefore(state.dividers, index).map((divider, dividerIndex) =>
+                    renderDivider(divider, `divider-${index}-${dividerIndex}`))}
+                  {content ? (
+                    <li className={`assistant-panel__message assistant-panel__message--${message.role}`} data-role={message.role}
+                      data-compacted={index < compactedBefore || undefined} data-turn-end={turnEnd || undefined}
+                      data-attachment-group={attachmentGroup(state.messages, index)}
+                      data-settled-reply={message === tail || undefined}>
+                      {content}
+                    </li>
+                  ) : null}
+                </Fragment>
+              );
+            })}
+            {state.dividers
+              .filter((divider) => divider.beforeMessageIndex >= state.messages.length)
+              .map((divider, index) => renderDivider(divider, `divider-end-${index}`))}
+            {answer && (
+              <li className="assistant-panel__message assistant-panel__message--assistant" data-role="assistant" data-active-answer="true" data-streaming-text={Boolean(answer.text && !typewriterReply) || undefined}>
+                {renderOrigin(answer.workspace)}
+                {answer.thinking && (
+                  <ThinkingBox
+                    text={revealedText(answer.thinking, shownThinking)}
+                    defaultOpen
+                    thinking={!answer.text}
+                    streaming={generating && (!answer.text || shownThinking < answer.thinking.length)}
+                    label={answer.text ? (thoughtSec ? design.thoughtFor(thoughtSec) : copy.thinking.done)
+                      : (elapsedSec ? design.thinkingFor(elapsedSec) : copy.thinking.active)}
+                    locale={language}
+                    onToggle={scroll.keepReading}
+                  />
+                )}
+                {answer.text && !typewriterReply ? (
+                  <MarkdownView markdown={revealedText(answer.text, shown)} locale={language} copyStyle="icon" breaks streaming />
+                ) : (!answer.thinking || answer.status === 'tool') ? (
+                  <div className="assistant-panel__thinking" role="status" data-thinking="true"
+                    data-reduced-motion={reducedMotion ? 'true' : undefined}>
+                    <span className="assistant-panel__status">{statusText}</span>
+                    <ThinkingDots />
+                    {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
+                  </div>
+                ) : null}
+              </li>
             )}
-          </li>
-        ) : null}
-        {awayFromBottom && (
-          <li className="assistant-panel__to-bottom-slot" aria-hidden="false">
-            <Button size="sm" variant="secondary" className="assistant-panel__to-bottom" data-assistant-to-bottom="true"
-              onClick={() => scrollToLatest(true)}>↓ {copy.toLatest}</Button>
-          </li>
-        )}
-      </ol>
+            {showSuggestions && (
+              <li className="assistant-panel__followups">
+                <SuggestionChips label={design.followups} suggestions={state.suggestions} onPick={pickSuggestion}
+                  disabled={composerDisabled} animated />
+              </li>
+            )}
+          </ol>
+        </div>
+        <div className="assistant-panel__navigation" hidden={showEmpty}>
+          <button type="button" className="assistant-panel__nav" data-assistant-to-previous="true"
+            aria-label={design.previousTurn} title={`${design.previousTurn} (Alt+↑)`}
+            aria-hidden={!scroll.navigation.previous} inert={!scroll.navigation.previous}
+            onClick={() => {
+              scroll.viewport.current?.focus({ preventScroll: true });
+              scroll.jumpToPrevious();
+            }}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 9.5L8 6l3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button type="button" className="assistant-panel__nav" data-assistant-to-bottom="true"
+            aria-label={copy.toLatest} title={`${copy.toLatest} (Alt+↓)`}
+            aria-hidden={!scroll.navigation.latest} inert={!scroll.navigation.latest}
+            data-generating={generating || undefined}
+            onClick={() => {
+              scroll.viewport.current?.focus({ preventScroll: true });
+              scroll.scrollToLatest(true);
+            }}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
 
       {offlineGuide && <div className="assistant-panel__offline">{offlineGuide}</div>}
-      {(!offlineGuide || composerNotice || input) && <div className="assistant-panel__composer">
-        {composerNotice}
-        <Textarea
-          className="assistant-panel__input"
-          value={input}
-          rows={2}
-          aria-label={copy.ask}
-          placeholder={copy.ask}
-          disabled={generating || !canSend}
-          onChange={(event) => {
-            panelStore.setDraft(event.currentTarget.value);
-            setSecretBlocked(false);
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent?.isComposing) return;
-            event.preventDefault();
-            submit();
-          }}
-        />
-        {secretWarning ? (
-          <p className="assistant-panel__warning" role="alert">
-            {copy.secretWarning}{' '}
-            <a className="assistant-panel__settings-link" href="#/settings/assistant">{copy.setUp}</a>
-          </p>
-        ) : null}
-        {state.error && !secretWarning ? (
-          <p className="assistant-panel__error" role="alert">
-            {state.error.code === 'WORKSPACE_CHANGED' ? copy.workspaceChangedBeforeSend : copy.requestFailed}
-          </p>
-        ) : null}
-        <div className="assistant-panel__actions">
-          <Button
-            variant={primaryCardId ? 'outline' : 'default'}
-            onClick={generating ? () => { void panelStore.stop(); } : submit}
-            disabled={generating ? answer?.stopping : !canSend || !input.trim()}
-          >
-            {generating ? copy.stop : copy.send}
-          </Button>
+      {(!offlineGuide || composerNotice || input) && (
+        <div className="assistant-panel__composer">
+          {composerNotice}
+          <CompactBanner store={panelStore} locale={language} onLocate={scroll.locateDivider}
+            windowTokens={state.connection?.window_tokens} onSwitchModel={() => modelTriggerRef.current?.click()} />
+          <div className="assistant-panel__composer-card" data-temporary={temporary || undefined}
+            onMouseDown={(event) => {
+              if (!composerDisabled && !(event.target instanceof Element && event.target.closest('button, textarea, a, [data-assistant-popup]'))) {
+                event.preventDefault();
+                inputRef.current?.focus();
+              }
+            }}>
+            <ComposerGhostInput inputRef={inputRef} value={input} disabled={composerDisabled} popupOpen={memoryOpen}
+              label={design.inputLabel} placeholder={temporary ? design.temporaryPlaceholder : design.inputPlaceholder}
+              hint={design.ghostHint} prediction={showSuggestions ? state.suggestions[0] : undefined}
+              predictionKey={`${state.sessionId}-${stream.current.turn}-${latestAssistant}`}
+              describedBy={lockedHint ? lockedHintId : undefined}
+              onChange={setDraft} onSubmit={submit} onFocusChange={setInputFocused} />
+            {lockedHint && <p id={lockedHintId} className="assistant-panel__lock-hint" role="status">{lockedHint}</p>}
+            {secretWarning ? (
+              <p className="assistant-panel__warning" role="alert">
+                {copy.secretWarning}{' '}
+                <a className="assistant-panel__settings-link" href="#/settings/assistant">{copy.setUp}</a>
+              </p>
+            ) : null}
+            {state.error && !secretWarning ? (
+              <p className="assistant-panel__error" role="alert">
+                {state.error.code === 'WORKSPACE_CHANGED' ? copy.workspaceChangedBeforeSend : copy.requestFailed}
+              </p>
+            ) : null}
+            <div className="assistant-panel__actions">
+              {loadingLabel ? (
+                <div className="assistant-tools assistant-tools__loading" data-assistant-loading="true" role="status" aria-atomic="true">
+                  <span className="assistant-tools__relay" aria-hidden="true"><span /><span /><span /></span>
+                  {loadingLabel}
+                </div>
+              ) : (
+                <AssistantToolbar store={panelStore} locale={language} controls={controls} disabled={generating || locked}
+                  modelTriggerRef={modelTriggerRef} />
+              )}
+              <button type="button" className="assistant-panel__send"
+                data-primary={generating || !locked && !primaryCardId ? 'true' : undefined}
+                aria-label={generating ? copy.stop : copy.send}
+                title={generating ? copy.stop : cooldown > 0 ? design.cooldown : copy.send}
+                data-mode={generating ? 'stop' : 'send'}
+                onClick={generating ? () => { void panelStore.stop(); } : submit}
+                disabled={locked || (generating ? answer.stopping : !canSend || cooldown > 0 || !input.trim())}
+              >
+                <svg className="assistant-panel__send-arrow" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4.25 7.25L8 3.5l3.75 3.75" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className="assistant-panel__send-stop" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </div>
-      </div>}
+      )}
       {memoryOpen ? (
-        <MemoryDrawer
-          open
-          onClose={() => setMemoryOpen(false)}
-          locale={language}
-          workspace={workspace}
-        />
+        <Suspense fallback={null}>
+          <MemoryDrawer open onClose={() => {
+            setMemoryOpen(false);
+            memoryRef.current?.focus();
+          }} locale={language} workspace={workspace} />
+        </Suspense>
       ) : null}
     </aside>
   );

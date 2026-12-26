@@ -3,6 +3,12 @@ import { memo } from 'react';
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, type EdgeProps } from '@xyflow/react';
 import { useI18n } from '../../i18n';
 import { translateHandle } from '../../i18n/presets';
+import { useReducedMotion } from '../../lib/motion';
+
+export type CanvasRunState = 'running' | 'paused' | 'failed' | 'complete';
+/** Only `flowing` edges may animate; CanvasWorkspace derives the state for every edge. */
+export type EdgeVisualState = 'flowing' | 'active' | 'paused' | 'failed' | 'static';
+export const MAX_FLOWING_EDGES = 6;
 
 export type EdgeSemanticTone = 'normal' | 'retry' | 'escalate';
 
@@ -51,6 +57,7 @@ export const BatonEdge = memo(function BatonEdge({
   data,
 }: EdgeProps) {
   const { locale } = useI18n();
+  const reducedMotion = useReducedMotion();
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -65,13 +72,18 @@ export const BatonEdge = memo(function BatonEdge({
     active?: boolean;
     traversed?: boolean;
     semanticTone?: EdgeSemanticTone;
+    visualState?: EdgeVisualState;
   };
-  const active = Boolean(edgeData.active);
+  const visualState = edgeData.visualState ?? (edgeData.active ? 'active' : 'static');
+  const active = visualState === 'flowing' || visualState === 'active';
   const traversed = Boolean(edgeData.traversed);
   const tone = edgeData.semanticTone ?? edgeSemanticTone(sourceHandleId);
   const palette = EDGE_TONE_COLORS[tone];
-  const stroke = active ? palette.active : traversed ? palette.traversed : 'var(--muted-foreground)';
-  const strokeWidth = active ? 3 : traversed ? 2 : 1.35;
+  const stroke = active ? palette.active
+    : visualState === 'failed' ? 'var(--status-failed)'
+    : visualState === 'paused' ? 'var(--border-strong)'
+    : traversed ? palette.traversed : 'var(--muted-foreground)';
+  const strokeWidth = visualState !== 'static' ? 3 : traversed ? 2.5 : 1.35;
 
   return (
     <>
@@ -83,10 +95,11 @@ export const BatonEdge = memo(function BatonEdge({
           ...style,
           stroke,
           strokeWidth,
+          strokeDasharray: visualState === 'paused' ? '8 5' : visualState === 'failed' ? 'none' : style?.strokeDasharray,
           filter: active ? `drop-shadow(0 0 6px ${palette.active})` : undefined,
         }}
       />
-      {active && (
+      {visualState === 'flowing' && !reducedMotion && (
         <g className="baton-edge__particles" aria-hidden="true">
           <circle r={7.5} fill={palette.active} opacity={0.28}>
             <animateMotion dur="0.85s" repeatCount="indefinite" path={edgePath} />

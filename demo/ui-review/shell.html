@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>UI 优化审核</title>
+<link rel="stylesheet" href="shell.css">
+</head>
+<body>
+<aside>
+  <header><h1>UI 优化审核</h1><p id="progress"></p></header>
+  <nav id="list" aria-label="审核清单"></nav>
+  <footer><button id="copy">复制审核意见</button><span id="copied" role="status"></span></footer>
+</aside>
+<main>
+  <div class="bar">
+    <div class="seg" id="version" role="group" aria-label="版本"></div>
+    <div class="seg" id="width" role="group" aria-label="窗口宽度"></div>
+    <div class="seg" id="theme" role="group" aria-label="主题"></div>
+    <div class="seg" id="locale" role="group" aria-label="语言"></div>
+    <label class="scene">场景 <select id="scene"></select></label>
+    <button id="marks" class="live" aria-pressed="true" title="在页面上圈出改了哪里">圈出改动</button>
+    <span class="grow"></span>
+    <a href="/all" target="_blank">一页看全部改动</a>
+    <button id="reset" title="数据恢复到最初，并重新定位到改动处。点左侧这一条也一样">回到起点</button>
+    <button id="pop" title="在新标签页里单独打开">单独打开</button>
+  </div>
+  <section id="card" aria-live="polite"></section>
+  <div id="stage"></div>
+</main>
+<script src="items.js"></script>
+<script src="marks.js"></script>
+<script src="shell.js"></script>
+</body>
+</html>

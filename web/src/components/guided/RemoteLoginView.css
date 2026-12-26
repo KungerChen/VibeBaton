@@ -1,0 +1,166 @@
+.remote-login {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 1.5rem;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.remote-login__card {
+  display: grid;
+  gap: 1rem;
+  width: min(26rem, 100%);
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--card);
+}
+
+.remote-login__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.remote-login__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.remote-login__subtitle {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.remote-login__desktop-hint {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+}
+
+.remote-login__desktop-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.remote-login__desktop-body {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.remote-login__desktop-expired {
+  margin: 0;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
+}
+
+.remote-login__form {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.remote-login__label {
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.remote-login__input {
+  display: flex;
+  gap: 1.25rem;
+}
+
+.remote-login__input:has(:disabled) {
+  opacity: 0.6;
+}
+
+/* The groups share the row: about 22px a slot on a 390px phone. */
+.remote-login__group {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: var(--radius-md);
+}
+
+.remote-login__group + .remote-login__group::before {
+  position: absolute;
+  top: 50%;
+  left: -0.875rem;
+  width: 0.5rem;
+  border-top: 1.5px solid var(--border-strong);
+  content: '';
+}
+
+.remote-login__slot {
+  display: grid;
+  flex: 1 1 0;
+  place-items: center;
+  min-width: 0;
+  height: 2.25rem;
+  margin-left: -1px;
+  border: 1px solid var(--input);
+  background: var(--background);
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.remote-login__slot:first-child {
+  margin-left: 0;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+
+.remote-login__slot:last-child {
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.remote-login__input:has([aria-invalid='true']) .remote-login__slot {
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+}
+
+/* The ring goes around the current slot, or around a group once all of it is selected. */
+.remote-login__group:has(:not([data-active])) > [data-active],
+.remote-login__group:not(:has(:not([data-active]))) {
+  z-index: 1;
+  border-color: var(--primary);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.remote-login__slot[data-active]:empty::after {
+  width: 1.5px;
+  height: 1.125rem;
+  background: var(--text-strong);
+  animation: remote-login-caret 1.1s steps(1) infinite;
+  content: '';
+}
+
+@keyframes remote-login-caret {
+  50% { opacity: 0; }
+}
+
+.remote-login__error {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--status-failed-border);
+  border-radius: 0.5rem;
+  background: var(--status-failed-soft);
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+}

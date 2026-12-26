@@ -7,12 +7,12 @@
   inset-block-start: 10px;
   inset-block-end: 10px;
   inset-inline-start: 0;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--decor-tier);
+  box-sizing: border-box;
+  width: 5px;
+  border-radius: 0 5px 5px 0;
+  background: var(--border-strong);
   content: '';
   pointer-events: none;
-  opacity: 0.85;
 }
 
 .baton-node__squircle {
@@ -26,13 +26,9 @@
   align-items: center;
   max-width: 100%;
   overflow: hidden;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--secondary);
-  color: var(--secondary-foreground);
+  color: var(--muted-foreground);
   font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-  letter-spacing: 0.02em;
+  font-weight: var(--fw-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -78,10 +74,6 @@
 }
 
 .baton-node__port-tag {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--card) 85%, transparent);
-  border: 1px solid var(--border);
   color: var(--muted-foreground);
   font-size: var(--fs-badge);
   font-weight: var(--fw-medium);
@@ -108,13 +100,63 @@
   border-color: var(--muted-foreground);
 }
 
+/* The header strip carries the state, so it reads from across the room; the bar on the left is the baton. */
+.baton-node > header {
+  border-radius: 15px 15px 0 0;
+}
+
+.baton-node > header + div:not(.react-flow__handle) {
+  padding-top: 0.5rem;
+}
+
 .baton-node--active {
   border-color: var(--status-progress);
-  box-shadow: 0 0 0 1px var(--status-progress), var(--node-shadow);
+  box-shadow: 0 0 0 1px var(--status-progress), var(--shadow-md);
+}
+
+.baton-node:is(.baton-node--active, .baton-node--retrying, .baton-node--escalated) > header {
+  background: var(--status-progress-soft);
+}
+
+.baton-node:is(.baton-node--active, .baton-node--retrying, .baton-node--escalated)::before {
+  background: var(--status-progress);
 }
 
 .baton-node--passed {
   border-color: var(--border-strong);
+}
+
+.baton-node--passed::before {
+  background: var(--decor-tier);
+}
+
+.baton-node--passed .baton-node__squircle {
+  border-color: transparent;
+  background: var(--baton-soft);
+  color: var(--decor-tier);
+}
+
+/* Not started yet: an outline waiting for the baton. Only in a run; in the editor every node is idle. */
+.guided-workbench__canvas .baton-node--idle {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--node-bg) 45%, var(--canvas-bg));
+  box-shadow: none;
+}
+
+.guided-workbench__canvas .baton-node--idle::before {
+  border: 1px solid var(--muted-foreground);
+  border-inline-start: 0;
+  background: transparent;
+  opacity: 0.6;
+}
+
+.guided-workbench__canvas .baton-node--idle h3 {
+  color: var(--muted-foreground);
+  font-weight: var(--fw-medium);
+}
+
+.guided-workbench__canvas .baton-node--idle > footer {
+  background: transparent;
 }
 
 .baton-node--retrying {
@@ -128,6 +170,15 @@
 
 .baton-node--failed {
   border-color: var(--status-failed);
+  box-shadow: 0 0 0 1px var(--status-failed), var(--shadow-md);
+}
+
+.baton-node--failed > header {
+  background: var(--status-failed-soft);
+}
+
+.baton-node--failed::before {
+  background: var(--status-failed);
 }
 
 .baton-node--selected {
@@ -137,23 +188,9 @@
     var(--shadow-md);
 }
 
-/* Green stays reserved for gate receipts; a done task reads as strong neutral text instead. */
+/* Green stays reserved for gate receipts; a done task wears the baton's copper instead. */
 .baton-node__badge--passed {
-  border-color: var(--muted-foreground);
-  background-color: var(--muted);
-  color: var(--text-strong);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .baton-node,
-  .react-flow__handle.baton-node__handle {
-    transition: none;
-  }
-
-  .baton-node--active,
-  .baton-node--retrying,
-  .baton-node__badge--active,
-  .baton-node-timing[data-active='true'] {
-    animation: none;
-  }
+  border-color: transparent;
+  background-color: var(--baton-soft);
+  color: color-mix(in srgb, var(--decor-tier) 60%, var(--text-strong));
 }

@@ -9,8 +9,9 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, web_server, workflow_recommend
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -145,6 +146,7 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
     def test_cli_run_uses_readiness_snapshot_and_saved_lineup(self) -> None:
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         config = _write_config(repo / "baton.toml", "[panel]\nauto_team = false\n")
+        (repo / "00_RFC.md").write_text("# RFC\n\nReview the project.\n", encoding="utf-8")
         credentials_path = repo / "credentials.json"
         lineup_path = credentials_path.with_name("lineup_profiles.json")
         snapshot = workflow_recommend.ReadinessSnapshot(providers=(
@@ -154,6 +156,7 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
             workflow_recommend.ProviderReadiness("gemini_sub", "cli", True, False),
         ), catalog=tuple(_CATALOG_MODELS))
         resolver = self.enterContext(patch("vibebaton.panel.resolve_cli_panel_settings", side_effect=PanelPhaseError("test")))
+        self.enterContext(all_ready_host())
         readiness = self.enterContext(patch.object(workflow_recommend, "build_readiness_snapshot", return_value=snapshot))
         self.enterContext(patch.object(cli, "default_credentials_path", return_value=credentials_path))
         self.enterContext(redirect_stdout(StringIO()))
@@ -199,6 +202,29 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
         self.assertEqual([(m.id, m.provider, m.model) for m in settings.members], [
             ("recorded", "codex_sub", "gpt-6.2-astra@high"),
         ])
+
+    def test_lineup_write_locks_the_read_and_releases_after_a_failed_replace(self) -> None:
+        from vibebaton.regression_lock import _try_lock
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device" / "lineup_profiles.json"
+        web_server._correct_lineup_store(path, _CATALOG_MODELS, persist=False)
+        self.assertFalse(path.parent.exists())
+        web_server._save_lineup_profile(path, "Original", {"planner": "claude_sub"}, {})
+        original = path.read_bytes()
+        lock = path.with_name(".lineup_profiles.json.lock")
+        read = web_server._read_lineup_store
+
+        def inspect_read(target):
+            with lock.open("r+b") as other:
+                self.assertFalse(_try_lock(other))
+            return read(target)
+
+        with (patch.object(web_server, "_read_lineup_store", inspect_read),
+              patch("vibebaton.web_server.os.replace", side_effect=PermissionError), self.assertRaises(PermissionError)):
+            web_server._save_lineup_profile(path, "Other", {"planner": "codex_sub"}, {})
+        self.assertEqual(path.read_bytes(), original)
+        with lock.open("r+b") as released:
+            self.assertTrue(_try_lock(released))
 
     def test_lineup_store_persists_panelists_and_panel_auto_team(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -260,8 +286,9 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
             ("_post_lineup_profile", "profile"), ("_post_lineup_last_used", "last_used"),
         ):
             with self.subTest(method=method):
-                handler = Mock()
+                handler = MagicMock()
                 handler.server.credentials_path = directory / "credentials.json"
+                handler.server.repo_path = directory
                 handler._catalog_models.return_value = _CATALOG_MODELS
                 handler._read_json_body.return_value = {
                     "name": "My Panel", "roles": {"planner": "claude_sub"}, "panelists": _SAVED_PANELISTS,

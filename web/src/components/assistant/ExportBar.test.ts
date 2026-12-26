@@ -1,9 +1,8 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { ExportBar, type ExportBarProps } from './ExportBar';
 import { ASSISTANT_STRINGS } from './strings';
 import type { AssistantExportResponse } from './types';
@@ -13,12 +12,10 @@ const RESPONSE: AssistantExportResponse = {
   content: '# Assistant export',
 };
 
-let root: Root | undefined;
 let testDocument: TestDocument | undefined;
 
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   testDocument = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -26,24 +23,10 @@ afterEach(() => {
 });
 
 async function mountExportBar(props: Partial<ExportBarProps> = {}) {
-  const document = new TestDocument();
-  testDocument = document;
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    matchMedia: () => ({ matches: false }),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+  const { container, doc } = await mount(createElement(ExportBar, { locale: 'en', ...props }), {
+    setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: false }) }); },
   });
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    root!.render(createElement(ExportBar, { locale: 'en', ...props }));
-  });
+  testDocument = doc;
   return container;
 }
 
@@ -159,7 +142,10 @@ describe('ExportBar', () => {
       selectedSessionIds: ['session-9'],
       expectedWorkspace: workspace,
     });
+    expect(container.textContent).not.toContain('Ticked:');
     await choose(container, 0, 'selected');
+    const statuses = collectElements(container, (element) => element.attributes.role === 'status');
+    expect(statuses.map((element) => element.textContent)).toEqual(['Ticked: 1 memories, 1 conversations']);
     await choose(container, 1, 'json');
     await toggleRedaction(container);
     expect(redactionSwitch(container).attributes['aria-checked']).toBe('false');
@@ -226,5 +212,7 @@ describe('ExportBar', () => {
     expect(toggle.attributes['aria-labelledby']).toBeDefined();
     expect(collectElements(container, (element) => element.attributes.id === toggle.attributes['aria-labelledby']))
       .toHaveLength(1);
+    const hint = collectElements(container, (element) => element.attributes.id === toggle.attributes['aria-describedby']);
+    expect(hint.map((element) => element.textContent)).toEqual([ASSISTANT_STRINGS.en.export.redactedHint]);
   });
 });

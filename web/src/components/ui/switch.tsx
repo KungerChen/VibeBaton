@@ -21,8 +21,9 @@ export function Switch({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent p-0.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
-        checked ? 'bg-primary' : 'bg-border-strong',
+        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border p-0.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        // 关闭时只画轮廓：禁用后变淡，也不会和「开着但禁用」看混。
+        checked ? 'border-transparent bg-primary' : 'border-[var(--switch-off)] bg-transparent',
         className,
       )}
       {...props}
@@ -30,8 +31,8 @@ export function Switch({
       <span
         aria-hidden="true"
         className={cn(
-          'pointer-events-none block h-4 w-4 rounded-full shadow-sm transition-transform duration-150',
-          checked ? 'translate-x-4 bg-primary-foreground' : 'translate-x-0 bg-card',
+          'pointer-events-none block rounded-full transition-transform duration-150',
+          checked ? 'h-4 w-4 translate-x-4 bg-primary-foreground shadow-sm' : 'h-3 w-3 translate-x-0.5 bg-[var(--switch-off)]',
         )}
       />
     </button>

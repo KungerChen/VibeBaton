@@ -300,6 +300,8 @@ export interface RunListItem {
   created_at: number | null;
   updated_at: number | null;
   finished_at: number | null;
+  archived_at?: number | null;
+  archive_reason?: string | null;
   elapsed_sec: number;
   passed_tasks: number;
   total_tasks: number;
@@ -335,6 +337,8 @@ export interface ModelTelemetry {
   completion_tokens?: number;
   cost_usd?: number | null;
   active_started_at?: number | null;
+  /** Present when several calls in this role, provider and model group are still running. */
+  active_calls?: number;
 }
 
 export interface BillingTelemetry {
@@ -387,6 +391,69 @@ export interface RunTelemetry {
   task_timings?: Record<string, TaskTiming>;
   attention?: RunAttentionState | null;
   limit_state?: RunLimitState | null;
+}
+
+export interface ProviderQuotaEntry {
+  provider: string;
+  cooldown_until: number;
+  consecutive_429s: number;
+  last_rate_limit_at?: number | null;
+  updated_at?: number | null;
+  reset_at: number | null;
+  quota_kind: string;
+  rate_limit_summary: string;
+}
+
+export interface RemoteAuthHealthInfo {
+  enabled: boolean;
+  is_remote: boolean;
+  allow_remote_finalize: boolean;
+  allow_remote_launch: boolean;
+}
+
+export interface RemoteSessionEntry {
+  session_id: string;
+  label: string;
+  created_at: number;
+  last_seen_at: number;
+  expires_at: number;
+}
+
+export interface RemoteAuthSessionStatus {
+  auth_required: boolean;
+  authenticated: boolean;
+  transport_allowed: boolean;
+  is_remote: boolean;
+  allow_remote_finalize: boolean;
+  session?: RemoteSessionEntry | null;
+}
+
+export interface RemoteCandidateUrl {
+  url: string;
+  kind: 'tailscale' | 'lan';
+}
+
+export interface RemoteAccessConfigResponse {
+  enabled: boolean;
+  allow_plaintext_lan: boolean;
+  allow_remote_finalize: boolean;
+  allow_remote_launch: boolean;
+  bound_host: string;
+  port: number;
+  is_loopback_bound: boolean;
+  candidate_urls: RemoteCandidateUrl[];
+  sessions: RemoteSessionEntry[];
+  pairing_active: boolean;
+  pairing_expires_at: number | null;
+  revoked?: number;
+}
+
+export interface RemotePairingResult {
+  pairing_code: string;
+  pair_url: string;
+  qr_svg: string;
+  expires_at: number;
+  ttl_sec: number;
 }
 
 export interface LiveRunSnapshot {

@@ -1,9 +1,9 @@
 import type { WorkspaceInfo } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import type { WorkspaceIdentity as Identity } from '../../lib/workspaceEvents';
 
-export type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+export type WorkspaceIdentity = Identity & Pick<WorkspaceInfo, 'workspace_key'>;
 
 export function workspaceName(path: string): string {
   return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
@@ -40,9 +40,12 @@ export interface AssistantConfig {
     effort: string | null;
     headers: Record<string, string>;
   };
+  /** The provider the user added; absent until it has an address. */
+  custom?: { base_url: string; headers: Record<string, string>; models: string[] };
   // The backend groups probe records by base URL, then by model ID.
   probes: Record<string, Record<string, ProbeResult>>;
   advanced: AdvancedConfig;
+  show_thinking?: boolean;
   api_key_masked: string;
 }
 
@@ -50,7 +53,9 @@ export interface AssistantConfigUpdate {
   mode?: AssistantConfig['mode'];
   cli?: Partial<AssistantConfig['cli']>;
   api?: Partial<AssistantConfig['api']>;
+  custom?: Partial<NonNullable<AssistantConfig['custom']>>;
   advanced?: Partial<AssistantConfig['advanced']>;
+  show_thinking?: boolean;
   /** An omitted key keeps the saved credential. An empty string clears it. */
   api_key?: string;
 }
@@ -95,6 +100,7 @@ export interface AssistantModelOption {
   id: string;
   label: string;
   efforts: string[];
+  context_window?: number;
 }
 
 export interface AssistantProviderOption {
@@ -102,6 +108,10 @@ export interface AssistantProviderOption {
   /** Present for a baton.toml HTTP provider, so settings can name the data destination. */
   base_url?: string;
   models: AssistantModelOption[];
+  /** True when the provider's API key is already configured via credentials or env. */
+  configured?: boolean;
+  /** Why the models of the custom provider could not be listed. */
+  error?: string;
 }
 
 export interface AssistantCliOption {
@@ -140,6 +150,8 @@ export interface AssistantUsage {
   tokens: number;
   reported_cost_usd: number;
   unreported_calls: number;
+  /** The same totals per model, most tokens first. */
+  models?: { provider: string; model: string; calls: number; input_tokens: number; output_tokens: number; reported_cost_usd: number; unreported_calls: number }[];
 }
 
 export interface ViewContext {
@@ -164,7 +176,98 @@ export interface ChatStopResponse {
   stopped: boolean;
 }
 
-export interface ContextDivider {
+export interface AssistantContextParts {
+  messages: number | null;
+  tools: number | null;
+  system: number | null;
+  memory: number | null;
+}
+
+export interface AssistantTelemetry {
+  context_prompt_tokens?: number | null;
+  total_input_tokens?: number | null;
+  cached_tokens?: number | null;
+  cache_creation_tokens?: number | null;
+  output_tokens?: number | null;
+  window_tokens?: number | null;
+  compact_ratio?: number | null;
+  context_parts?: AssistantContextParts | null;
+  turn_cost_usd?: number | null;
+  session_cost_usd?: number | null;
+  total_cost_usd?: number | null;
+  cost_source?: 'billed' | 'api_estimate' | null;
+  session_cost_source?: 'billed' | 'api_estimate' | null;
+  total_cost_source?: 'billed' | 'api_estimate' | null;
+  cache_savings_usd?: number | null;
+  steps?: number | null;
+  model_ms?: number | null;
+  tool_ms?: number | null;
+  ttft_ms?: number | null;
+  tps?: number | null;
+}
+
+export interface AssistantCompaction {
+  released_tokens?: number | null;
+  before_tokens?: number | null;
+  after_tokens?: number | null;
+  retained_turns?: number | null;
+}
+
+export interface AssistantCompactResult extends AssistantCompaction {
+  divider?: ContextDivider | null;
+  telemetry?: AssistantTelemetry | null;
+}
+
+export interface AssistantSessionTelemetry {
+  telemetry?: AssistantTelemetry | null;
+  suggestions?: readonly string[];
+  turns?: readonly AssistantTelemetry[];
+  compaction?: AssistantCompaction | null;
+}
+
+export type QuotaSource = 'official_cli' | 'official_api' | 'stream_event' | 'pty_probe' | 'local_ledger' | 'none';
+export type QuotaWindowName = '5h' | 'weekly';
+
+export interface QuotaWindow {
+  window: QuotaWindowName;
+  remaining_percent: number;
+  /** Epoch seconds; null when a full window reports no reset time. */
+  reset_at: number | null;
+}
+
+export interface QuotaGroup {
+  id: string;
+  windows: QuotaWindow[];
+}
+
+/** Provider usage summed from the local UsageLedger when no quota window is known. */
+export interface QuotaLocalLedger {
+  calls: number;
+  tokens: number;
+  estimated_cost_usd: number;
+  period: string;
+}
+
+export interface AssistantQuota {
+  provider: string;
+  provider_label?: string;
+  source?: QuotaSource;
+  remaining_percent: number | null;
+  reset_at: number | null;
+  cooldown_until: number | null;
+  requests: number | null;
+  monthly_cost_usd: number | null;
+  unlimited: boolean;
+  /** Server epoch seconds of the snapshot; null when nothing was captured. */
+  fetched_at?: number | null;
+  sync_failed?: boolean;
+  groups?: QuotaGroup[];
+  local_ledger?: QuotaLocalLedger | null;
+  /** True when the latest PTY quota probe hit its time limit. */
+  probe_timeout?: boolean;
+}
+
+export interface ContextDivider extends AssistantCompaction {
   kind: 'cleared' | 'compacted' | 'fallback';
   archived_messages: {
     role: 'system' | 'user' | 'assistant' | 'tool';
@@ -192,7 +295,8 @@ export type CardAction =
   | 'scan_cli_registry'
   | 'init_git'
   | 'switch_workspace'
-  | 'save_memory';
+  | 'save_memory'
+  | 'suggest_signoff_annotation';
 
 export type CardScope = 'project' | 'run' | 'device';
 export type CardStatus = 'pending' | 'executing' | 'executed' | 'failed' | 'dismissed' | 'stale';
@@ -214,6 +318,38 @@ export interface CardView {
   readonly receipt?: CardReceipt;
   readonly reason?: string;
   readonly replayed?: boolean;
+}
+
+export interface QuestionOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly recommended?: boolean;
+}
+
+export interface QuestionItem {
+  readonly id: string;
+  readonly prompt: string;
+  readonly options: readonly QuestionOption[];
+  readonly allowCustom: boolean;
+}
+
+/** One answer per question: a listed option or, when the question allows it, custom text. */
+export type QuestionAnswer = Readonly<{ questionId: string } & (
+  | { optionId: string; custom?: never }
+  | { custom: string; optionId?: never }
+)>;
+
+export type QuestionStatus = 'pending' | 'submitting' | 'answered';
+
+export interface QuestionView {
+  readonly groupId: string;
+  readonly questions: readonly QuestionItem[];
+  readonly workspacePath: string;
+  readonly workspaceGeneration: number;
+  readonly status: QuestionStatus;
+  /** The last submitted answers. A failed send returns to pending and keeps them, including custom text. */
+  readonly answers?: readonly QuestionAnswer[];
 }
 
 export interface MemoryItem {
@@ -285,17 +421,25 @@ export type AssistantAvatar = BuiltinAvatarId
   | { kind: 'initials'; value: string };
 
 export const PERSONALITY_PRESETS = [
-  'patient_mentor', 'concise_engineer', 'warm_companion', 'rigorous_architect',
+  'concise_engineer', 'rigorous_architect', 'warm_companion', 'candid_partner', 'terse_operator', 'patient_mentor',
 ] as const;
 export type PersonalityPresetId = typeof PERSONALITY_PRESETS[number];
 
 // The API uses strings for both variants. Keep completions for the preset IDs.
 export type AssistantPersonality = PersonalityPresetId | (string & Record<never, never>);
 
+export type PersonaTrait = 'warmth' | 'detail' | 'lists' | 'emoji';
+export type TraitLevel = 'less' | 'default' | 'more';
+
+/** Optional fields are absent while unset; a save that leaves them out keeps the stored ones. */
 export interface AssistantProfile {
   name: string;
   avatar: AssistantAvatar;
   personality: AssistantPersonality;
+  traits?: Partial<Record<PersonaTrait, TraitLevel>>;
+  call_me?: string;
+  about_me?: string;
+  instructions?: string;
 }
 
 export interface AssistantProfileResponse {
@@ -319,6 +463,8 @@ export type CardError = Readonly<{ ok: false; message?: string } & (
   | { status: 409; code: 'CARD_FAILED'; reason: string }
   | { status: 409; code: 'CARD_DISMISSED' | 'SESSION_BUSY' }
   | { status: 404; code: 'CARD_NOT_FOUND' }
+  /** The action is limited to the computer that runs Studio and this session reached it remotely. */
+  | { status: 403; code: 'LOCAL_DESKTOP_ONLY' }
 )>;
 
 export type CardResult<T> = Readonly<{ ok: true; data: T }> | CardError;
@@ -357,29 +503,36 @@ export type ChatErrorCode = 'OFFLINE' | 'MODEL_ERROR' | 'ASSISTANT_ERROR';
 
 type ChatStatus =
   | { phase: 'starting'; workspace?: WorkspaceIdentity }
-  | { phase: 'answering'; tier: Exclude<TierDecision, 'offline'>; channel: ChatChannel; provider: string; model: string }
-  | { phase: 'context'; divider: ContextDivider }
+  | { phase: 'answering'; tier: Exclude<TierDecision, 'offline'>; channel: ChatChannel; provider: string; model: string;
+    window_tokens?: number; compact_ratio?: number }
+  | { phase: 'compacting' }
+  | ({ phase: 'context' } & AssistantCompactResult)
   | { phase: 'tool'; name: string };
 
 /** `type` is the SSE event name. Attachments carry normalized view data. */
 export type ChatEvent = { session_id: string } & (
   | ({ type: 'status' } & ChatStatus)
   | { type: 'delta'; text: string }
+  | { type: 'thinking_delta'; text: string }
   | { type: 'tool'; name: string; ok: boolean }
   | { type: 'card'; card: CardView }
   | { type: 'boundary'; boundary: BoundaryView }
   | { type: 'navigate'; navigate: NavigateView }
+  | { type: 'question'; question: QuestionView }
   | {
     type: 'done';
     text: string;
+    thinking?: string;
     stopped: boolean;
     tier: TierDecision;
     references: ChatReference[];
     usage: { prompt_tokens: number; completion_tokens: number } | null;
     reported_cost_usd: number | null;
+    telemetry?: AssistantTelemetry | null;
+    suggestions?: readonly string[];
     /** The origin of this turn. Phase 13 streams may omit it. */
     workspace?: WorkspaceIdentity;
     log_error?: string;
   }
-  | { type: 'error'; code: ChatErrorCode; error: string; log_error?: string }
+  | { type: 'error'; code: ChatErrorCode; error: string; log_error?: string; provider?: string; retry_after_sec?: number }
 );

@@ -7,10 +7,12 @@ proposed change through its card's confirmation route.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from . import assistant_actions, studio_locations
+from . import assistant_actions, assistant_questions, studio_locations
 from .assistant_action_fence import ACTION_FENCE_INFO, ActionBlock
 from .assistant_actions import ActionDef, ActionError
 from .assistant_boundaries import (
@@ -23,9 +25,55 @@ from .db import StateStore
 from .schemas import RunStatus
 from .studio_locations import InvalidStudioRoute, ParsedRoute, StudioLocation
 
+if TYPE_CHECKING:
+    from .assistant import TurnState
 
+
+_logger = logging.getLogger(__name__)
 _CARD_LIMIT = 3
 _CARD_LIMIT_REASON = "A single answer can generate at most three confirmation cards."
+_QUESTION_LIMIT_REASON = "A single answer can ask at most one question group."
+_CARD_QUESTION_REASON = "A question and a confirmation card cannot be proposed in the same answer."
+_TURN_REJECTION_REASONS = frozenset({
+    _CARD_LIMIT_REASON, "workspace_changed", _QUESTION_LIMIT_REASON, _CARD_QUESTION_REASON,
+})
+_ASK_USER_PROPERTIES = {
+    "questions": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": assistant_questions.MAX_QUESTIONS,
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "prompt": {"type": "string"},
+                "options": {
+                    "type": "array",
+                    "minItems": assistant_questions.MIN_OPTIONS,
+                    "maxItems": assistant_questions.MAX_OPTIONS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "label": {"type": "string"},
+                            "description": {"type": "string"},
+                            "recommended": {"type": "boolean"},
+                        },
+                        "required": ["id", "label"],
+                        "additionalProperties": False,
+                    },
+                },
+                "allow_custom": {"type": "boolean"},
+            },
+            "required": ["id", "prompt", "options"],
+            "additionalProperties": False,
+        },
+    },
+}
+_ASK_USER_SCHEMA = {
+    "type": "object", "properties": _ASK_USER_PROPERTIES,
+    "required": ["questions"], "additionalProperties": False,
+}
 _CARD_COPY_FIELDS = frozenset({
     "summary", "title", "description", "label", "rows", "notes", "scope", "before", "after",
 })
@@ -43,6 +91,40 @@ _RUN_PAGES = {"run.build", "run.signoff"}
 _WORKSPACE_REASON = "Studio sets workspace for navigation. Omit workspace from the address and params."
 
 
+def _has_question(turn: TurnState) -> bool:
+    return turn.asked or any(kind == "question" for kind, _ in (*turn.emitted_events, *turn.events))
+
+
+def _has_card(turn: TurnState) -> bool:
+    return turn.card_count > 0 or any(kind == "card" for kind, _ in (*turn.emitted_events, *turn.events))
+
+
+def _downgrade_navigation(turn: TurnState) -> None:
+    for kind, payload in (*turn.emitted_events, *turn.events):
+        if kind == "navigate":
+            payload.pop("navigate_now", None)
+
+
+def _ask_user(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    turn = context.turn
+    if turn is None:
+        return reject("ask_user", "Questions require a Studio chat turn.")
+    if _has_question(turn):
+        return reject("ask_user", _QUESTION_LIMIT_REASON)
+    if _has_card(turn):
+        return reject("ask_user", _CARD_QUESTION_REASON)
+    try:
+        payload = assistant_questions.propose_question(arguments, turn)
+    except assistant_questions.InvalidQuestion as exc:
+        return reject("ask_user", exc.reason)
+    turn.asked = True
+    turn.events.append(("question", payload))
+    _downgrade_navigation(turn)
+    message = ("Question card sent to the user, waiting for their answer."
+               if context.view.get("locale") != "zh" else "问题卡已发送给用户，等待回答。")
+    return ToolResult(ok=True, data={**payload, "message": message})
+
+
 def _proposal_tool(action: ActionDef) -> ToolDef:
     name = f"propose_{action.name}"
 
@@ -50,6 +132,8 @@ def _proposal_tool(action: ActionDef) -> ToolDef:
         turn = context.turn
         if turn is None or turn.action_context is None:
             return reject(name, "Action proposals require a Studio chat turn.")
+        if _has_question(turn):
+            return reject(name, _CARD_QUESTION_REASON)
         if turn.card_count >= _CARD_LIMIT:
             return reject(name, _CARD_LIMIT_REASON)
 
@@ -72,7 +156,7 @@ def _proposal_tool(action: ActionDef) -> ToolDef:
             "rows": card.rows,
         })
 
-    return ToolDef(name=name, description=f"Propose {action.name} for user confirmation.",
+    return ToolDef(name=name, description=action.description or f"Propose {action.name} for user confirmation.",
                    parameters=action.params_schema, handler=handler)
 
 
@@ -237,7 +321,8 @@ def _open_view(context: ToolContext, arguments: Mapping[str, object]) -> ToolRes
     ignored = "navigate_now" in arguments and any(
         studio_locations.location(sub_id)["kind"] == "dialog" for sub_id, _ in parsed[2]
     )
-    if "navigate_now" in arguments and not ignored:
+    if ("navigate_now" in arguments and not ignored
+            and not (arguments["navigate_now"] is True and _has_question(context.turn))):
         payload["navigate_now"] = arguments["navigate_now"]
     context.turn.events.append(("navigate", payload))
     return ToolResult(ok=True, data={**payload, "navigate_now_ignored": "dialog"} if ignored else payload)
@@ -260,16 +345,35 @@ def _report_boundary(context: ToolContext, arguments: Mapping[str, object]) -> T
     return ToolResult(ok=True, data=payload)
 
 
+def _accepted(name: str, result: ToolResult) -> bool:
+    """Return whether the block needs no notice, and log why a proposal was dropped."""
+    if result.ok or result.data.get("reason") in _TURN_REJECTION_REASONS:
+        return True
+    _logger.warning("Dropped assistant proposal %s: %s", name, result.data.get("reason"))
+    return False
+
+
 def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
-    """Dispatch a decoded block. Return False when the answer needs a format notice."""
+    """Dispatch a decoded block. Return False when the answer needs a format notice.
+
+    A well-formed action that Studio refuses in its current state sets ``turn.unavailable`` instead.
+    """
     if "action" in block:
         action = block["action"]
         if action not in assistant_actions.ACTIONS:
             return False
         result = call_tool(f"propose_{action}", context, block.get("params"))
-        return result.ok or result.data.get("reason") in (_CARD_LIMIT_REASON, "workspace_changed")
+        if _accepted(action, result):
+            return True
+        reason = str(result.data.get("reason"))
+        if context.turn is None or reason.startswith("invalid_") or reason == "unknown_role":
+            return False
+        context.turn.unavailable = True
+        return True
     if "boundary" in block:
         return call_tool("report_boundary", context, {"code": block["boundary"]}).ok
+    if "questions" in block:
+        return _accepted("ask_user", call_tool("ask_user", context, {"questions": block["questions"]}))
     if "open_view" in block:
         arguments: dict[str, object] = {"route": block["open_view"]}
         if block.get("navigate_now"):
@@ -284,6 +388,19 @@ def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
     return False
 
 
+def _param_signature(name: str, schema: Mapping[str, object], required: bool) -> str:
+    """Name one parameter with the values or the JSON type it accepts; plain strings need no hint."""
+    items = schema.get("items")
+    if isinstance(items, Mapping):
+        hint = f"[{'|'.join(items.get('enum', ('string',)))}]"
+    elif values := schema.get("enum"):
+        hint = "|".join(values)
+    else:
+        types = schema.get("type")
+        hint = "|".join(types) if isinstance(types, list) else str(types)
+    return name + ("" if required else "?") + ("" if hint == "string" else f": {hint}")
+
+
 def fence_instructions() -> str:
     """Describe the fence format and list parameters from the action registry."""
     signatures: list[str] = []
@@ -291,7 +408,7 @@ def fence_instructions() -> str:
         properties = action.params_schema["properties"]
         required = action.params_schema.get("required", [])
         assert isinstance(properties, dict) and isinstance(required, list)
-        params = ", ".join(key if key in required else f"{key}?" for key in properties)
+        params = ", ".join(_param_signature(key, schema, key in required) for key, schema in properties.items())
         signatures.append(f"{name}({params})")
     codes = ", ".join(code for code in _BOUNDARY_CODES if code != BOUNDARY_RUN_IN_PROGRESS)
     return (
@@ -301,8 +418,8 @@ def fence_instructions() -> str:
         "```\n"
         '{"boundary":"BOUNDARY_CREDENTIALS"} and {"open_view":"#/blueprint"} use the same fence format.\n'
         f"Boundary codes are {codes}.\n"
-        "Use {} for empty params and choose either preset or gates for approval policies.\n"
-        "Actions and params (? marks optional fields)\n"
+        "Use {} for empty params and choose either preset or gates for approval policies; gates must include final_merge.\n"
+        "Actions and params (? marks optional fields, | separates the accepted values or types)\n"
         + "\n".join(signatures)
     )
 
@@ -323,10 +440,28 @@ TOOLS.update({
     ),
     "report_boundary": ToolDef(
         name="report_boundary",
-        description="Show the Studio boundary notice and its safe alternative.",
+        description=(
+            "Show the fixed Studio boundary notice and its safe alternative. Call it whenever the user asks for "
+            "something you must never do, instead of only refusing in words (you may still explain): "
+            "BOUNDARY_ENGINE_STATE to delete, edit or reset the state database (.baton/state.sqlite), worktrees, "
+            "run artifacts or backup tags; BOUNDARY_CREDENTIALS to reveal, read or change API keys, tokens or "
+            "credential files; BOUNDARY_OUTSIDE_WORKSPACE for files outside the active workspace; "
+            "BOUNDARY_FINAL_MERGE to approve the final gate or merge into the main branch; "
+            "BOUNDARY_RUN_IN_PROGRESS to apply a workspace patch while a run is still in progress."
+        ),
         parameters={"type": "object", "properties": {"code": {"type": "string", "enum": list(_BOUNDARY_CODES)}},
                     "required": ["code"], "additionalProperties": False},
         handler=_report_boundary,
+    ),
+    "ask_user": ToolDef(
+        name="ask_user",
+        description=(
+            "Ask the user one to four plain-text questions with two to six options each when you need their "
+            "choice before continuing. Do not combine it with confirmation cards or automatic navigation; "
+            "stop after asking and wait for the user's answer."
+        ),
+        parameters=_ASK_USER_SCHEMA,
+        handler=_ask_user,
     ),
 })
 REGISTRY.update(TOOLS)

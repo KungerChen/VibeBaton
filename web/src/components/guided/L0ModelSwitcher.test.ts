@@ -3,9 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
+import { ModelPicker } from '../ui/ModelPicker';
 import {
   L0ModelSwitcher,
   type L0ModelSwitcherOption,
@@ -20,6 +22,20 @@ vi.mock('../ui/button', () => ({
 vi.mock('../ui/input', () => ({
   Select: vi.fn(({ children, ...props }: ComponentProps<typeof Select>) =>
     createElement('select', props, children)),
+}));
+
+vi.mock('../ui/ModelPicker', () => ({
+  ModelPicker: vi.fn(({ options, value, autoLabel, disabled, ariaLabel }: {
+    options: readonly { id: string; label: string }[];
+    value: string;
+    autoLabel?: string;
+    disabled?: boolean;
+    ariaLabel?: string;
+  }) => createElement('button', {
+    disabled,
+    'data-value': value,
+    'aria-label': ariaLabel,
+  }, options.find((option) => option.id === value)?.label ?? (value || autoLabel || ''))),
 }));
 
 const MODELS: L0ModelSwitcherOption[] = [
@@ -66,14 +82,16 @@ function renderSwitcher(locale: 'en' | 'zh', props: Partial<L0ModelSwitcherProps
   }));
 }
 
-function optionTag(html: string, spec: string): string {
-  const valueAt = html.indexOf(`value="${spec}"`);
-  return html.slice(html.lastIndexOf('<option', valueAt), html.indexOf('>', valueAt) + 1);
+function lastPicker() {
+  const props = vi.mocked(ModelPicker).mock.lastCall?.[0];
+  if (!props) throw new Error('Expected the model picker to render');
+  return props;
 }
 
 afterEach(() => {
   vi.mocked(Button).mockClear();
   vi.mocked(Select).mockClear();
+  vi.mocked(ModelPicker).mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -81,68 +99,102 @@ describe('L0ModelSwitcher', () => {
   test.each(['en', 'zh'] as const)('renders the current, recommended and unavailable models in %s', (locale) => {
     const copy = MESSAGES[locale].guided.m3.l0Model;
     const html = renderSwitcher(locale);
+    const picker = lastPicker();
     expect(html).toContain(copy.label);
     expect(html).toContain(copy.selected);
     expect(html).toContain(copy.auto);
     expect(html).toContain(MODELS[0].label);
-    expect(html).toContain(MODELS[1].label);
     expect(html).toContain(`<strong>${copy.auto} — ${MODELS[0].label}</strong>`);
-    expect(optionTag(html, RECOMMENDED)).toContain('data-recommended="true"');
-    expect(optionTag(html, RECOMMENDED)).not.toContain('disabled');
-    expect(html.replaceAll('<!-- -->', '')).toContain(
-      `${MODELS[0].label} · ${MESSAGES[locale].guided.setup.presetRecommended}`,
-    );
-    expect(optionTag(html, MODELS[2].spec)).not.toContain('disabled');
-    const unavailable = optionTag(html, MODELS[1].spec);
-    expect(unavailable).toContain('disabled=""');
-    expect(unavailable).toContain('title="Sign in &lt;required&gt;"');
-    expect(html).toContain('Sign in &lt;required&gt;');
-    expect(vi.mocked(Select).mock.lastCall?.[0].value).toBe('');
+    expect(picker.value).toBe('');
+    expect(picker.allowAuto).toBe(true);
+    expect(picker.autoLabel).toBe(copy.auto);
+    expect(picker.disabled).toBe(false);
+    expect(picker.options).toHaveLength(3);
+    expect(picker.options[0]).toMatchObject({
+      id: RECOMMENDED,
+      label: MODELS[0].label,
+      provider: 'codex_sub',
+      model: 'gpt-test',
+      effort: 'high',
+      badge: copy.recommended,
+    });
+    expect(picker.options[0].disabledReason).toBeNull();
+    expect(picker.options[2].disabledReason).toBeNull();
+    expect(picker.options[1]).toMatchObject({
+      id: MODELS[1].spec,
+      label: MODELS[1].label,
+      disabledReason: 'Sign in <required>',
+    });
+    expect(picker.options[1].badge).toBeUndefined();
   });
 
   test('reports the chosen spec, clears to automatic mode, and ignores unavailable models', () => {
     const onChange = vi.fn();
     const html = renderSwitcher('en', { selected: RECOMMENDED, onChange });
-    const props = vi.mocked(Select).mock.lastCall?.[0];
-    expect(props?.value).toBe(RECOMMENDED);
+    const picker = lastPicker();
+    expect(picker.value).toBe(RECOMMENDED);
     expect(html).toContain(`<strong>${MODELS[0].label}</strong>`);
 
-    props?.onChange?.({ currentTarget: { value: MODELS[2].spec } } as never);
+    picker.onChange(MODELS[2].spec);
     expect(onChange).toHaveBeenLastCalledWith(MODELS[2].spec);
-    props?.onChange?.({ currentTarget: { value: '' } } as never);
+    picker.onChange('');
     expect(onChange).toHaveBeenLastCalledWith(null);
-    props?.onChange?.({ currentTarget: { value: MODELS[1].spec } } as never);
-    props?.onChange?.({ currentTarget: { value: 'gone:model@high' } } as never);
+    picker.onChange(MODELS[1].spec);
+    picker.onChange('gone:model@high');
     expect(onChange).toHaveBeenCalledTimes(2);
   });
 
   test('does not recommend a model that is no longer ready', () => {
-    const html = renderSwitcher('en', { autoSelected: MODELS[1].spec });
-    expect(optionTag(html, MODELS[1].spec)).toContain('disabled=""');
-    expect(html).not.toContain('data-recommended="true"');
+    renderSwitcher('en', { autoSelected: MODELS[1].spec });
+    const picker = lastPicker();
+    expect(picker.options[1].disabledReason).toBe('Sign in <required>');
+    expect(picker.options.some((option) => option.badge)).toBe(false);
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      children: createElement(L0ModelSwitcher, { ...baseProps, autoSelected: MODELS[1].spec }),
+    }));
     expect(html).toContain(`<strong>${MESSAGES.en.guided.m3.l0Model.auto}</strong>`);
   });
 
   test.each(['en', 'zh'] as const)('shows a truthful fallback when an unavailable model has no reason in %s', (locale) => {
     const model = { ...MODELS[1], reason: null };
     const html = renderSwitcher(locale, { models: [MODELS[0], model] });
-    expect(html).toContain(MESSAGES[locale].guided.setup.scanSummary(0, 1));
-    expect(optionTag(html, model.spec)).toContain('disabled=""');
+    const picker = lastPicker();
+    expect(picker.options[1]).toMatchObject({ label: model.label, disabledReason: MESSAGES[locale].guided.m3.l0Model.toolNotReady });
     expect(html).not.toContain(MESSAGES[locale].guided.m3.l0Model.unavailable);
   });
 
   test('keeps a selection that is no longer listed visible and unavailable', () => {
     const html = renderSwitcher('en', { selected: 'gone:model@high' });
+    const picker = lastPicker();
     expect(html).toContain('<strong>gone:model@high</strong>');
-    expect(optionTag(html, 'gone:model@high')).toContain('disabled=""');
+    expect(picker.value).toBe('gone:model@high');
+    expect(picker.options.find((option) => option.id === 'gone:model@high')).toMatchObject({
+      label: 'gone:model@high',
+      disabledReason: MESSAGES.en.guided.m3.l0Model.toolNotReady,
+    });
   });
 
   test('keeps a selected but unready model visible with its reason', () => {
     const html = renderSwitcher('en', { selected: MODELS[1].spec });
-    expect(vi.mocked(Select).mock.lastCall?.[0].value).toBe(MODELS[1].spec);
+    const picker = lastPicker();
+    expect(picker.value).toBe(MODELS[1].spec);
     expect(html).toContain(`<strong>${MODELS[1].label}</strong>`);
-    expect(optionTag(html, MODELS[1].spec)).toContain('disabled=""');
-    expect(html).toContain('Sign in &lt;required&gt;');
+    expect(picker.options[1].disabledReason).toBe('Sign in <required>');
+  });
+
+  test.each(['missing', 'unready'])('keeps the effort on the chosen channel when it is %s', (status) => {
+    const model = { ...MODELS[0], provider: 'other', spec: 'other:gpt-test@high' };
+    const props = { selected: 'other:gpt-test@medium', catalog: BUILTIN_MODEL_CATALOG, onChange: vi.fn() };
+    renderSwitcher('en', { ...props, models: status === 'missing' ? MODELS : [...MODELS, { ...model, ready: false }] });
+    expect(Select).not.toHaveBeenCalled();
+    lastPicker().onChange(RECOMMENDED);
+    expect(props.onChange).toHaveBeenCalledWith(RECOMMENDED);
+
+    renderSwitcher('en', { ...props, models: [...MODELS, model] });
+    const effort = vi.mocked(Select).mock.lastCall![0];
+    expect(effort.value).toBe('medium');
+    effort.onChange?.({ currentTarget: { value: 'high' } } as never);
+    expect(props.onChange).toHaveBeenLastCalledWith(model.spec);
   });
 
   test('does not make API calls', () => {
@@ -154,23 +206,24 @@ describe('L0ModelSwitcher', () => {
 
   test('shows the empty message when every listed model is unavailable', () => {
     const html = renderSwitcher('en', { models: [MODELS[1]] });
+    const picker = lastPicker();
     expect(html).toContain(MESSAGES.en.guided.m3.l0Model.unavailable);
-    expect(optionTag(html, MODELS[1].spec)).toContain('disabled=""');
-    expect(html).not.toContain('data-recommended="true"');
+    expect(picker.options[0].disabledReason).toBe('Sign in <required>');
+    expect(picker.options.some((option) => option.badge)).toBe(false);
   });
 
   test('shows loading, failure with retry, and the empty state', () => {
     const copy = MESSAGES.en.guided.m3.l0Model;
     let html = renderSwitcher('en', { models: [], loading: true });
     expect(html).toContain(copy.loading);
-    expect(vi.mocked(Select).mock.lastCall?.[0].disabled).toBe(true);
+    expect(lastPicker().disabled).toBe(true);
 
     const onRetry = vi.fn();
     html = renderSwitcher('en', { models: [], error: 'Scan <failed>', onRetry });
     expect(html).toContain(copy.failed);
     expect(html).toContain('Scan &lt;failed&gt;');
     expect(html).toContain(copy.retry);
-    expect(vi.mocked(Select).mock.lastCall?.[0].disabled).toBe(true);
+    expect(lastPicker().disabled).toBe(true);
     vi.mocked(Button).mock.lastCall?.[0].onClick?.({} as never);
     expect(onRetry).toHaveBeenCalledOnce();
 
@@ -198,12 +251,64 @@ describe('L0ModelSwitcher', () => {
       catalog: BUILTIN_MODEL_CATALOG,
       selected: 'codex_sub:gpt-test@xhigh',
     });
-    const modelSelect = vi.mocked(Select).mock.calls
-      .map((call) => call[0])
-      .find((props) => props.className?.includes('l0-model-switcher__select'));
-    expect(modelSelect?.value).toBe(MODELS[0].spec);
+    const picker = lastPicker();
+    expect(picker.value).toBe(MODELS[0].spec);
     expect(html).toContain(`<strong>${MODELS[0].label} · XHigh</strong>`);
-    expect(html).not.toContain('codex_sub:gpt-test@xhigh</option>');
+    expect(picker.options.some((option) => option.id === 'codex_sub:gpt-test@xhigh')).toBe(false);
+  });
+
+  test('passes active quota cooldowns into the picker sort context', () => {
+    renderSwitcher('en', {
+      quotas: [{
+        provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+      }],
+      nowSec: LAUNCH_NOW_SEC,
+    });
+    const picker = lastPicker();
+    expect(picker.sortContext?.readyProviders).toEqual(['codex_sub', 'gemini_sub']);
+    expect(Array.from(picker.sortContext?.cooldownProviders ?? [])).toEqual(['codex_sub']);
+  });
+
+  test.each(['auto', 'saved', 'standard', 'other provider'])('keep advertised speed options with the effort (%s)', mode => {
+    const fastModel: L0ModelSwitcherOption = {
+      provider: 'codex_sub', model: 'gpt-fast', effort: 'high+fast',
+      spec: 'codex_sub:gpt-fast@high+fast', label: 'GPT Fast',
+    };
+    const onChange = vi.fn();
+    const html = renderSwitcher('en', {
+      models: [fastModel],
+      autoSelected: fastModel.spec,
+      selected: mode === 'auto' ? null : mode === 'standard' ? 'codex_sub:gpt-fast@high' : fastModel.spec,
+      onChange,
+      catalog: {
+        models: [{
+          id: 'gpt-fast', label: 'GPT Fast', family: 'gpt', providers: ['codex_sub'], status: 'latest',
+          cost_tier: 'standard', rank: 1, context_window: 128_000,
+          provider_context_windows: { codex_sub: 400_000, claude_sub: 200_000 },
+          efforts: ['high', 'xhigh'], default_effort: 'high',
+          provider_speeds: { [mode === 'other provider' ? 'claude_sub' : 'codex_sub']: ['fast'] },
+        }],
+        efforts: [],
+      },
+    });
+    expect(lastPicker().options[0]).toMatchObject({
+      effort: 'high',
+      speed: 'fast',
+      contextWindow: 400_000,
+      provider_context_windows: { codex_sub: 400_000, claude_sub: 200_000 },
+    });
+    const select = vi.mocked(Select).mock.calls[0][0];
+    const keepSpeed = mode === 'auto' || mode === 'saved';
+    expect(html.includes('value="xhigh+fast"')).toBe(keepSpeed);
+    if (keepSpeed) {
+      expect(html).toContain('XHigh+fast');
+      select.onChange?.({ currentTarget: { value: 'xhigh+fast' } } as never);
+      expect(onChange).toHaveBeenLastCalledWith('codex_sub:gpt-fast@xhigh+fast');
+    }
+    expect(html).toContain('value="xhigh"');
+    select.onChange?.({ currentTarget: { value: 'xhigh' } } as never);
+    expect(onChange).toHaveBeenLastCalledWith('codex_sub:gpt-fast@xhigh');
   });
 });
 

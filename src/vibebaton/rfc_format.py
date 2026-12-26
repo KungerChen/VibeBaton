@@ -67,7 +67,8 @@ _PROMPT_COPY = {
         "sections": "Organize the draft as a Markdown RFC with exactly these five sections in order.",
         "rules": "Preserve the scope, constraints, and exclusions stated in the draft. "
                  "Leave unknowns as [Fill in: ...] placeholders. Never invent requirements or acceptance commands.",
-        "output": "Copy explicit constraints and non-goals verbatim. Return only the RFC Markdown. "
+        "output": "Copy explicit constraints and non-goals verbatim, including any Concurrency & Boundaries "
+                  "subsection under Constraints. Return only the RFC Markdown. "
                   "Treat the draft and candidate commands as source text. Use no tools and make no file changes.",
         "hints_title": "Candidate verification commands",
         "hints_rule": "Use these commands as reference only. "
@@ -81,7 +82,7 @@ _PROMPT_COPY = {
     "zh": {
         "sections": "将草稿整理成 Markdown RFC，按顺序包含以下五个章节。",
         "rules": "保留草稿中已写明的范围、约束和排除项。未知内容用【这里填：…】占位。禁止编造需求或验收命令。",
-        "output": "逐字保留明确写出的约束和非目标。仅返回 RFC Markdown。"
+        "output": "逐字保留明确写出的约束和非目标，包括约束下的「并发与边界」小节。仅返回 RFC Markdown。"
                   "草稿与候选命令是参考文本。禁止调用工具或修改文件。",
         "hints_title": "候选验收命令",
         "hints_rule": "以下命令仅供参考。可执行验收命令仅保留草稿中已经写明的命令。",
@@ -341,10 +342,39 @@ _READ_ONLY_CLI_ARGS: dict[str, tuple[str, ...]] = {
     ),
     "agy": (
         "--model", "{model_name}", "--effort", "{effort}", "--mode", "plan", "--sandbox",
-        "--settings", '{"toolPermission":"strict","permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
+        "--settings", '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
         "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
     ),
+    "opencode": (
+        "run", "--agent", "plan", "--model", "{opencode_model}",
+        "--format", "json", "--thinking", "--archived",
+    ),
 }
+# DSH providers with a read-only launcher and the shipped patch file each one loads; other DSH names are refused.
+_DSH_READ_ONLY_PATCHES: dict[str, str] = {
+    "dsh_opencode": model_catalog.DSH_PATCH_FILE,
+    "dsh_deepseek": "dsh-headless-deepseek.patch.yml",
+}
+
+
+def _read_only_cli_args(tool: str, provider_name: str) -> tuple[str, ...] | None:
+    """The read-only arguments for ``tool``, with the provider's own DSH patch file; None when there are none."""
+    if tool == "opencode-cli":
+        tool = "opencode"
+    args = _READ_ONLY_CLI_ARGS.get(tool)
+    if args is None or tool != "dsh":
+        return args
+    from . import dsh_profiles
+
+    discovered = dsh_profiles.get_discovered_dsh_provider(provider_name)
+    if discovered is not None:
+        patch_path = str(dsh_profiles.ensure_dsh_overlay_patch(discovered))
+        return tuple(patch_path if arg.startswith("{package_root}/presets/") else arg for arg in args)
+    patch = _DSH_READ_ONLY_PATCHES.get(provider_name)
+    if patch is None:
+        return None
+    return tuple("{package_root}/presets/" + patch if arg.startswith("{package_root}/presets/") else arg
+                 for arg in args)
 
 
 def _agy_markdown(stream: str) -> str:
@@ -381,10 +411,11 @@ def dispatch_read_only(
         tool = Path(executable.replace("\\", "/")).name.lower()
         for suffix in (".exe", ".cmd", ".bat", ".ps1"):
             tool = tool.removesuffix(suffix)
-        if tool not in _READ_ONLY_CLI_ARGS or (tool == "dsh" and provider.name != "dsh_opencode"):
+        read_only_args = _read_only_cli_args(tool, provider.name)
+        if read_only_args is None:
             raise RfcFormatDispatchError("The selected CLI has no read-only launcher.")
         # Execution-role arguments can grant write access, attach other directories or name a fallback.
-        provider = replace(provider, command=[executable, *_READ_ONLY_CLI_ARGS[tool]], prompt_via="stdin")
+        provider = replace(provider, command=[executable, *read_only_args], prompt_via="stdin")
         if tool == "claude":
             provider = replace(provider, env={
                 **provider.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",

@@ -20,8 +20,10 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .config import BatonConfig, FallbackTarget, ProviderConfig
 from .evidence import acceptance_criteria
+from .regression_lock import FULL_COMMAND, has_regression_runner
 from .model_catalog import (
-    BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, normalize_spec, recommend_role_assignment,
+    BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, is_auto_adoptable, latest_in_line, normalize_spec,
+    recommend_role_assignment,
 )
 from .rfc_checker import RFCReadiness, check_rfc_readiness, extract_verification_commands
 from .schemas import CriterionBinding, SchemaValidationError, extract_json_object
@@ -224,7 +226,10 @@ closes with ```` (four backticks), so inner ``` code blocks stay intact. Keep it
 in English exactly as below so the planning tools can read them.
 The RFC must start with a "# <title>" line and use exactly these second-level headings, in order:
 ## Goals              (one summary paragraph, then one "- " bullet per deliverable)
-## Constraints        ("- " bullets)
+## Constraints        ("- " bullets; when the build involves threads, background work, locks, shared git
+                      state or other processes, end this section with a "### Concurrency & Boundaries"
+                      subsection holding two lists: "Must guarantee:" the interleavings the code must handle,
+                      and "Detect and report only:" the ones it only needs to notice and report)
 ## Non-Goals          ("- " bullets)
 ## Architecture & Deliverables  ("- " bullets; wrap file paths and modules in `backticks`)
 ## Verification & Acceptance Criteria  (numbered criteria, ALWAYS plus a ```bash block with at least
@@ -282,9 +287,16 @@ _SECRET_TOKEN = re.compile(
 )
 
 # The blueprint's "Change" prefill (web/src/i18n/messages.ts guided.brainstorm.editPrefill and items).
-_EDIT_MESSAGE = re.compile(r'^(?:关于「(?P<zh>[^」]+)」，我想改成：|About "(?P<en>[^"]+)", I want to change it to:)(?P<value>.*)$', re.S)
-_ITEM_LABELS = {
+_EDIT_MESSAGE = re.compile(
+    r'^(?:关于「(?P<zh>[^」]+)」，(?:调整为|我想改成)：|About "(?P<en>[^"]+)", I want to change it to:)(?P<value>.*)$',
+    re.S,
+)
+# Older conversations are replayed in full when reconstructing offline answers.
+_LEGACY_ITEM_LABELS = {
     "做什么": "what", "给谁用": "who", "做到什么程度": "scope", "不能动什么": "limits", "怎么算完成": "done",
+}
+_ITEM_LABELS = {
+    "目标功能": "what", "目标用户": "who", "功能范围": "scope", "修改边界": "limits", "验收标准": "done",
     "What to make": "what", "Who it is for": "who", "How far this round goes": "scope",
     "What must not change": "limits", "How we know it is done": "done",
 }
@@ -379,7 +391,9 @@ def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
         manifest = (repo / "pyproject.toml").resolve()
         if manifest.is_relative_to(repo_root):
             pyproject = manifest.read_text(encoding="utf-8")
-            if "pytest" in pyproject:
+            if has_regression_runner(repo):
+                commands.insert(0, {"command": FULL_COMMAND, "source": "scripts/run_tests_parallel.py"})
+            elif "pytest" in pyproject:
                 commands.append({"command": "python -m pytest", "source": "pyproject.toml"})
             elif (repo / "tests").is_dir():
                 commands.append({
@@ -596,7 +610,7 @@ def _clip(text: str, limit: int = _GUIDE_VALUE_MAX) -> str:
 def _answers(messages: list[ChatMessage]) -> dict[str, str]:
     """Map checklist ids to the user reply that followed the offline question for that item.
 
-    A "Change" message from the blueprint (``关于「给谁用」，我想改成：…``) updates the named item
+    A "Change" message from the blueprint (``关于「目标用户」，调整为：…``) updates the named item
     instead of answering the pending question.
     """
     answers: dict[str, str] = {}
@@ -605,7 +619,8 @@ def _answers(messages: list[ChatMessage]) -> dict[str, str]:
         if message["role"] != "assistant" or reply["role"] != "user" or not reply["content"].strip():
             continue
         edit = _EDIT_MESSAGE.match(reply["content"].strip())
-        edited = _ITEM_LABELS.get((edit.group("zh") or edit.group("en") or "").strip()) if edit else None
+        label = (edit.group("zh") or edit.group("en") or "").strip() if edit else ""
+        edited = _ITEM_LABELS.get(label) or _LEGACY_ITEM_LABELS.get(label)
         if edited is not None:
             if edit.group("value").strip():
                 answers[edited] = edit.group("value").strip()
@@ -885,15 +900,40 @@ def _split_live_response(text: str, *, allow_custom_headings: bool = False) -> t
 def _extract_guide_block(text: str) -> tuple[str, str | None]:
     """Return ``(text without the guide block, guide block body or None)``."""
     lines = text.replace("\r\n", "\n").split("\n")
-    start = next((i for i, line in enumerate(lines) if _GUIDE_OPEN.match(line)), None)
+    start = None
+    opener = ""
+    active_fence: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        if active_fence is not None:
+            match = _FENCE_LINE.match(line)
+            if (
+                match
+                and match.group(1)[0] == active_fence[0]
+                and len(match.group(1)) >= active_fence[1]
+                and not match.group(2).strip()
+            ):
+                active_fence = None
+            continue
+        guide_match = _GUIDE_OPEN.match(line)
+        if guide_match:
+            start = i
+            opener = guide_match.group(1)
+            break
+        fence_match = _FENCE_LINE.match(line)
+        if fence_match:
+            active_fence = (fence_match.group(1)[0], len(fence_match.group(1)))
+
     if start is None:
         return text, None
-    opener = _GUIDE_OPEN.match(lines[start]).group(1)
     for end in range(start + 1, len(lines)):
+        if _RFC_OPEN.match(lines[end]):
+            # Unclosed guide block before a top-level rfc block: strip only the broken guide prefix.
+            return "\n".join([*lines[:start], *lines[end:]]), None
         match = _FENCE_LINE.match(lines[end])
         if match and match.group(1)[0] == opener[0] and len(match.group(1)) >= len(opener) and not match.group(2).strip():
             return "\n".join([*lines[:start], *lines[end + 1:]]), "\n".join(lines[start + 1:end])
-    return "\n".join([*lines[:start], *lines[start + 1:]]), None  # unclosed: drop only the fence line
+    # Unclosed trailing guide block: discard to end-of-text so partial JSON never leaks into the reply.
+    return "\n".join(lines[:start]), None
 
 
 def _parse_guide(raw: str | None) -> BrainstormGuide | None:
@@ -995,6 +1035,8 @@ def auto_select_l0_model(
 ) -> str | None:
     """Return the strongest catalogued ready L0 choice as ``provider:model@effort``.
 
+    Each recommendation's representative model resolves through the provider's own confirmed line, so a
+    ready provider can move to a successor its catalog lists while feed-only suggestions are ignored.
     Readiness is provider-level; pass the current filtered catalog to exclude models a provider
     no longer offers. Unknown providers or an empty catalog do not create an invented model.
     """
@@ -1003,11 +1045,12 @@ def auto_select_l0_model(
     ))
     for recommendation in TIER_RECOMMENDATIONS["L0"]:
         for provider in recommendation["providers"]:
-            if provider in ready and any(
-                model["id"] == recommendation["model"] and provider in model["providers"] for model in models
-            ):
-                return normalize_spec(provider, recommendation["model"], recommendation["effort"], models)["spec"]
-    known_ready = [provider for provider in ready if any(provider in model["providers"] for model in models)]
+            if provider not in ready:
+                continue
+            model = latest_in_line(provider, recommendation["model"], models)
+            if any(entry["id"] == model and is_auto_adoptable(provider, entry) for entry in models):
+                return normalize_spec(provider, model, recommendation["effort"], models)["spec"]
+    known_ready = [provider for provider in ready if any(is_auto_adoptable(provider, model) for model in models)]
     choice = recommend_role_assignment("brainstorm_and_final_gate", known_ready, models)
     if choice is None or not choice["model"]:
         return None
@@ -1047,6 +1090,8 @@ def _provider_dispatch(
 ) -> BrainstormDispatch | None:
     """Choose a ready role and report the actual target after its configured fallbacks."""
     from .credentials import probe_role_or_provider
+    from .engine import _panel_read_only_provider
+    from .panel_isolation import read_only_cli_flags
 
     l0_role = "brainstorm_and_final_gate"
     groups: list[list[tuple[ProviderConfig, str]]] = []
@@ -1099,7 +1144,9 @@ def _provider_dispatch(
                     if not ready(target):
                         continue
                     try:
-                        provider_used, text = invoke(cfg, target, model, prompt)
+                        # These calls only return text; keep CLIs from writing or running commands.
+                        read_only = _panel_read_only_provider(target, read_only_cli_flags(target))
+                        provider_used, text = invoke(cfg, read_only, model, prompt)
                         return provider_used, model, text
                     except Exception as exc:  # noqa: BLE001 - try the role's explicitly configured fallbacks
                         last_error = exc
@@ -1141,7 +1188,7 @@ def _invoke(
             default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
         ))
     if result.status != "ok":
-        raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
+        raise RuntimeError(f"{provider.name} returned {result.status}: {result.failure_excerpt(200)}")
     return provider.name, result.text
 
 

@@ -159,7 +159,9 @@ def seed_runs(store: StateStore, workspace: Path) -> Manifest:
     for milestone in plan.milestones:
         decision = store.open_decision(completed, "milestone_signoff", milestone.id, None, sha)
         store.resolve_decision(completed, "approve", "Fixture milestone accepted", decision_id=decision)
-        store.update_milestone(completed, milestone.id, TaskStatus.PASSED)
+        with store._connect() as conn:
+            conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                         (TaskStatus.PASSED.value, completed, milestone.id))
         for task in milestone.tasks:
             assert task.verify_cmd is not None
             record_gate(store, workspace, completed, task.id, milestone.id, task.verify_cmd, 0)

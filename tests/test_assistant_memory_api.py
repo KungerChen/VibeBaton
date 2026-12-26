@@ -467,6 +467,28 @@ class AssistantMemoryApiTests(unittest.TestCase):
         self.assertEqual(status, 200, listing)
         self.assertEqual(observed, [(True, True)])
 
+    def test_corrupt_files_allow_log_listing_memory_clear_and_save_recovery(self) -> None:
+        store = MemoryStore(self.repo_a)
+        healthy = self.append_log(self.repo_a, SESSION_ID, "Healthy session")
+        log_path = store.directory / "logs" / f"{SESSION_ID}.jsonl"
+        log_path.write_bytes(log_path.read_bytes() + b"\n" + b'{"truncated":\n')
+        (store.directory / "logs" / f"{OTHER_SESSION_ID}.jsonl").write_bytes(b"\xff\xfe{bad\n")
+
+        self.assertEqual([entry["session_id"] for entry in self.logs()], [SESSION_ID])
+        self.assertEqual(self.log(SESSION_ID), [healthy])
+
+        memory_path = store.directory / "memory.json"
+        memory_path.write_bytes(b'{"schema_version": 1, "items": [')
+        status, cleared = self.request("POST", "memory/clear", {})
+        self.assertEqual((status, cleared), (200, {"deleted": 0}))
+        self.assertEqual(self.memory()["items"], [])
+
+        memory_path.write_bytes(b"\xff\xfecorrupt")
+        status, saved = self.request("POST", "memory", {"content": "Recovered via API"})
+        self.assertEqual(status, 200, saved)
+        assert isinstance(saved, dict) and isinstance(saved["item"], dict)
+        self.assertEqual([item["content"] for item in self.memory()["items"]], ["Recovered via API"])
+
 
 if __name__ == "__main__":
     unittest.main()

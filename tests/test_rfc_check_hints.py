@@ -67,6 +67,16 @@ class TestRepoCheckCommands(unittest.TestCase):
             {"command": "python -m unittest discover -s tests", "source": "pyproject.toml, tests/"},
         ])
 
+    def test_local_regression_runner_takes_precedence_over_optional_pytest(self) -> None:
+        (self.repo / "pyproject.toml").write_text('dev = ["pytest"]', encoding="utf-8")
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        for name in ("run_tests_parallel.py", "run_wsl_regression.py", "wsl_trial_studio.py"):
+            (scripts / name).touch()
+        self.assertEqual(brainstorm.detect_repo_check_commands(self.repo), [
+            {"command": "python scripts/run_tests_parallel.py", "source": "scripts/run_tests_parallel.py"},
+        ])
+
     def test_no_manifests(self) -> None:
         (self.repo / "tests").mkdir()
 

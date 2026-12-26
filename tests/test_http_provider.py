@@ -155,6 +155,22 @@ class TestInvokeProvider(unittest.IsolatedAsyncioTestCase):
 
 
 class TestCostHelper(unittest.TestCase):
+    def test_overflowing_cost_is_unknown_and_can_be_serialized(self) -> None:
+        from vibebaton import pricing
+
+        model = "fixture-price"
+        rates = {model: {"input_per_1m": 1e308, "output_per_1m": 1}}
+        for count, expected in ((0, 0), (1_000_000, 1e308), (2_000_000, None), (10**350, None)):
+            with self.subTest(count=count):
+                cost = compute_token_cost_usd(model, count, 0, pricing_table=rates)
+                self.assertEqual(json.loads(json.dumps(cost, allow_nan=False)), expected)
+        for amount, expected in ((0, 0), (2.5, 2.5), (None, None), (float("inf"), None),
+                                 (float("nan"), None), (-1, None), (10**350, None)):
+            with self.subTest(amount=amount):
+                cost = pricing.compute_token_cost_usd(model, 0, 0, reported_usd=amount)
+                self.assertEqual(json.loads(json.dumps(cost, allow_nan=False)), expected)
+        self.assertIsNone(pricing.compute_token_cost_usd(model, 0, 0, reported_usd=10**5000))
+
     def test_exact_cost_at_per_million_rates(self) -> None:
         pricing = {"example": {"input_per_1m": 0.5, "output_per_1m": 1.5}}
         self.assertEqual(compute_token_cost_usd("example", 1000, 500, pricing_table=pricing), 0.00125)
@@ -315,6 +331,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
         model: str = "local.model",
         output_file: Path | None = None,
         hard_timeout_sec: float | None = None,
+        metered: bool = False,
     ) -> CLIResult:
         return await run_http_provider(
             provider,
@@ -325,6 +342,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
             cwd=self.credentials_path.parent,
             credentials_path=self.credentials_path,
             hard_timeout_sec=hard_timeout_sec,
+            metered=metered,
         )
 
     async def test_ok_returns_usage_cost_and_writes_output_file(self) -> None:
@@ -430,6 +448,25 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((quota.status, quota.exit_code), ("rate_limited", 200))
         self.assertEqual((busy.status, busy.exit_code, busy.retry_after_sec), ("rate_limited", 503, 3.0))
 
+    async def test_metered_error_uses_only_service_quota_signals(self) -> None:
+        cases = (
+            (503, {"error": {"message": "service offline"}}, ""),
+            (400, {"error": {"request_id": "req-429", "spend_control_reached": False}}, ""),
+            (200, {"choices": [{"message": {"refusal": "An example of insufficient_quota"}}]}, ""),
+            (200, {"choices": [{"message": {"error": {"code": "insufficient_quota"}}}]}, "billing_exhausted"),
+            (400, {"spend_control_reached": True}, "billing_exhausted"),
+            (429, {"error": "busy"}, "window_cooldown"),
+        )
+        replies = [MockResponse.from_json({**body, "usage": {"prompt_tokens": 429}}, status=status)
+                   for status, body, _ in cases]
+        with MockChatCompletionsServer(replies) as server:
+            for status, body, expected in cases:
+                with self.subTest(body=body):
+                    result = await self._run(self._provider(server), metered=True)
+                    self.assertEqual((result.status, result.quota_kind),
+                                     ("rate_limited" if expected else "error", expected))
+                    self.assertEqual((result.exit_code, result.prompt_tokens), (status, 429))
+
     async def test_valid_completion_can_discuss_rate_limits(self) -> None:
         reply = "A rate limit can cause HTTP 429."
         response = MockResponse.from_json({"choices": [{"message": {"content": reply}}]})
@@ -524,7 +561,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
             denied = await self._run(provider)
             accepted = await self._run(provider, output_file=self.output_file)
 
-        self.assertEqual((denied.status, denied.exit_code), ("error", 401))
+        self.assertEqual((denied.status, denied.exit_code), ("auth_failed", 401))
         self.assertEqual(accepted.status, "ok")
         for result in (denied, accepted):
             for field in (result.stdout, result.stderr, " ".join(result.command)):
@@ -622,3 +659,160 @@ class TestProbeHTTPProvider(unittest.TestCase):
             reason,
             f"API key not configured (env {_KEY_ENV} or ~/.vibebaton/credentials.json)",
         )
+
+
+class TestAnthropicMessagesProvider(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.credentials_path = self.folder / "credentials.json"
+        self.enterContext(patch.dict(os.environ, {"ANTHROPIC_API_KEY": _SECRET}))
+
+    def test_build_request_targets_messages_api_with_output_config_effort(self) -> None:
+        provider = ProviderConfig(
+            "anthropic_http", type="http", base_url="https://api.anthropic.com/v1/", api_key_env="ANTHROPIC_API_KEY",
+        )
+        url, body, headers = build_chat_completions_request(provider, "claude-sonnet-4-6", "Hello", "high")
+        self.assertEqual(url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(headers["anthropic-version"], "2023-06-01")
+        decoded = json.loads(body)
+        self.assertEqual(decoded["model"], "claude-sonnet-4-6")
+        self.assertEqual(decoded["max_tokens"], 32000)
+        self.assertEqual(decoded["messages"], [{"role": "user", "content": "Hello"}])
+        self.assertEqual(decoded["output_config"], {"effort": "high"})
+        self.assertNotIn("reasoning_effort", decoded)
+
+        _, no_effort_body, _ = build_chat_completions_request(provider, "claude-3-5-haiku-20241022", "Hi", None)
+        no_effort = json.loads(no_effort_body)
+        self.assertEqual(no_effort["max_tokens"], 8192)
+        self.assertNotIn("output_config", no_effort)
+
+        bare_provider = replace(provider, base_url="https://api.anthropic.com")
+        bare_url, _, _ = build_chat_completions_request(bare_provider, "claude-3-opus-20240229", "Hi", "low")
+        self.assertEqual(bare_url, "https://api.anthropic.com/v1/messages")
+
+    async def test_run_http_provider_sends_anthropic_headers_and_bills_cached_tokens(self) -> None:
+        from vibebaton import studio_settings
+
+        studio_settings.save_anthropic_workspace_id(self.credentials_path, "wrkspc_01AbCdEfGhJkLmNp")
+        provider = ProviderConfig(
+            "anthropic_http", type="http", base_url="https://api.anthropic.com/v1", api_key_env="ANTHROPIC_API_KEY",
+        )
+        reply_payload = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "internal trace"},
+                {"type": "text", "text": "Anthropic "},
+                {"type": "text", "text": "reply"},
+            ],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 100,
+                "cache_creation_input_tokens": 50,
+                "cache_read_input_tokens": 250,
+                "output_tokens": 80,
+            },
+        }
+        seen_headers: dict[str, str] = {}
+
+        class _FakeHTTPResponse:
+            status = 200
+            headers = Message()
+
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def geturl(self) -> str:
+                return "https://api.anthropic.com/v1/messages"
+
+            def read(self, _n: int = -1) -> bytes:
+                return self._body
+
+            def __enter__(self) -> _FakeHTTPResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def fake_urlopen(request: Request, timeout: float = 0) -> _FakeHTTPResponse:
+            seen_headers.update({k.lower(): v for k, v in request.header_items()})
+            return _FakeHTTPResponse(json.dumps(reply_payload).encode("utf-8"))
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = await run_http_provider(
+                provider,
+                prompt="Hello",
+                model="claude-sonnet-4-6",
+                effort="medium",
+                output_file=None,
+                cwd=self.folder,
+                credentials_path=self.credentials_path,
+            )
+
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(res.stdout, "Anthropic reply")
+        self.assertEqual(res.command, ["POST https://api.anthropic.com/v1/messages"])
+        self.assertEqual(seen_headers["x-api-key"], _SECRET)
+        self.assertEqual(seen_headers["anthropic-version"], "2023-06-01")
+        self.assertEqual(seen_headers["anthropic-workspace-id"], "wrkspc_01AbCdEfGhJkLmNp")
+        self.assertNotIn("authorization", seen_headers)
+        self.assertEqual((res.prompt_tokens, res.completion_tokens, res.cached_tokens), (400, 80, 250))
+        self.assertEqual(
+            res.cost_usd,
+            compute_token_cost_usd("claude-sonnet-4-6", 400, 80, 250),
+        )
+
+    async def test_run_http_provider_uses_oauth_bearer_without_workspace_header(self) -> None:
+        from vibebaton import studio_settings
+
+        studio_settings.save_anthropic_workspace_id(self.credentials_path, "wrkspc_01AbCdEfGhJkLmNp")
+        oauth_token = "sk-ant-oat01-" + "x" * 24
+        provider = ProviderConfig(
+            "anthropic_http", type="http", base_url="https://api.anthropic.com/v1", api_key_env="CLAUDE_CODE_OAUTH_TOKEN",
+        )
+        seen_headers: dict[str, str] = {}
+
+        class _FakeHTTPResponse:
+            status = 200
+            headers = Message()
+
+            def geturl(self) -> str:
+                return "https://api.anthropic.com/v1/messages"
+
+            def read(self, _n: int = -1) -> bytes:
+                return json.dumps({
+                    "content": [{"type": "text", "text": "OAuth ok"}],
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }).encode("utf-8")
+
+            def __enter__(self) -> _FakeHTTPResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def fake_urlopen(request: Request, timeout: float = 0) -> _FakeHTTPResponse:
+            seen_headers.update({k.lower(): v for k, v in request.header_items()})
+            return _FakeHTTPResponse()
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": oauth_token}), patch(
+            "urllib.request.urlopen", side_effect=fake_urlopen,
+        ):
+            res = await run_http_provider(
+                provider,
+                prompt="Hi",
+                model="claude-sonnet-4-6",
+                effort="high",
+                output_file=None,
+                cwd=self.folder,
+                credentials_path=self.credentials_path,
+            )
+
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(res.stdout, "OAuth ok")
+        self.assertEqual(seen_headers["authorization"], f"Bearer {oauth_token}")
+        self.assertIn("oauth-2025-04-20", seen_headers["anthropic-beta"])
+        self.assertNotIn("x-api-key", seen_headers)
+        self.assertNotIn("anthropic-workspace-id", seen_headers)
+

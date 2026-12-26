@@ -3,6 +3,7 @@ import { act, Children, createElement, isValidElement, type ReactElement, type R
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { elements } from '../../testSupport/reactDom';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 import {
@@ -102,14 +103,6 @@ function setupDom(initialStorage: Record<string, string> = {}) {
     CSS: cssStub,
   });
   return { doc, storage };
-}
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) =>
-    isValidElement<Record<string, unknown>>(child)
-      ? [child, ...elements(child.props.children as ReactNode)]
-      : [],
-  );
 }
 
 function makeSpecialistNode(
@@ -1688,7 +1681,7 @@ describe('Phase 8 M2 color, client, i18n, and guardrails', () => {
       root!.render(createElement(Probe));
     });
 
-    const canvas = elements(view).find((node) => typeof node.type === 'function' && node.type.name === 'GuidedLiveCanvas');
+    const canvas = elements(view).find((node) => 'handoffs' in node.props && 'manualModels' in node.props);
     assert(canvas, 'Expected GuidedLiveCanvas element');
 
     await act(async () => {

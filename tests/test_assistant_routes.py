@@ -17,23 +17,18 @@ GENERATED = Path(__file__).resolve().parents[1] / "web/src/lib/locations.gen.ts"
 class AssistantRoutesTests(unittest.TestCase):
     def test_registry_ids_and_labels_match_generated_typescript(self) -> None:
         source = GENERATED.read_text(encoding="utf-8").replace("\r\n", "\n")
-        literal = re.search(
-            r"export const STUDIO_LOCATIONS: readonly StudioLocation\[\] = (\[.*?\]);\n\n"
-            r"export const LOCATION_TERM_IDS",
-            source,
-            re.DOTALL,
-        )
+        literal = re.search(r"const LOCATION_ROWS: readonly LocationRow\[\] = (\[.*?\]);\n", source, re.DOTALL)
         assert literal is not None
-        generated = json.loads(literal[1])
-        self.assertEqual(
-            [(entry["id"], entry["label_zh"], entry["label_en"]) for entry in LOCATIONS],
-            [(entry["id"], entry["label_zh"], entry["label_en"]) for entry in generated],
-        )
+        defaults = re.search(r"  \.\.\.(\{.*?\}),\n  \.\.\.row,", source)
+        assert defaults is not None
+        shared = json.loads(defaults[1])
+        generated = [{**shared, **entry} for entry in json.loads(literal[1])]
+        self.assertEqual(json.loads(json.dumps(LOCATIONS)), generated)
 
     def test_returns_canonical_route_and_labels(self) -> None:
         for route, expected in (
             ("#/blueprint", ("#/blueprint", "蓝图", "Blueprint")),
-            ("/settings/", ("#/settings/preferences", "偏好设置", "Preferences")),
+            ("/settings/", ("#/settings/preferences", "常规", "General")),
             ("#/settings/assistant", ("#/settings/assistant", "助手", "Assistant")),
             ("#/run/run%2fa b/build/", ("#/run/run%2Fa%20b/build", "施工", "Build")),
             ("#/run/run-a/signoff", ("#/run/run-a/signoff", "验收", "Sign-off")),

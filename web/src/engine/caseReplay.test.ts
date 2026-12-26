@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
+import { memoryStorage } from '../testSupport/reactDom';
 import { flagship_4tier, starter_2tier } from '../data/presets';
 import { getStage1ReplayTrace, STAGE1_REPLAY_META } from '../data/stage1Replay';
 import { MESSAGES } from '../i18n/messages';
@@ -29,14 +30,6 @@ function loadGoldenCase(): BatonCaseBundle {
   const result = parseAndValidateCaseBundle(goldenCase);
   if (!result.ok) throw new Error(result.errors.join(' '));
   return result.bundle;
-}
-
-function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => { entries.set(key, value); },
-  };
 }
 
 describe('parseAndValidateCaseBundle', () => {
@@ -164,7 +157,7 @@ describe('detectTransferInput', () => {
   test.each([
     ['plain text', 'unrecognized text', /Enter a recipe/],
     ['JSON null', 'null', /JSON object/],
-    ['a malformed fragment', '#recipe=invalid+encoding', /Malformed recipe encoding/],
+    ['a damaged link', '#recipe=invalid+encoding', /link is incomplete or damaged/],
     ['an incomplete case', JSON.stringify({ schema_version: 'baton-case/v1' }), /case_id/],
     ['a future case version', JSON.stringify({ ...goldenCase, schema_version: 'baton-case/v2' }), /schema_version/],
     ['an invalid recipe graph', JSON.stringify(graphWithDanglingEdge), /dangling target 'missing-node'/],

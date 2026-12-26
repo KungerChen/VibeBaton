@@ -1,0 +1,6 @@
+{
+  "$base": "missing.json",
+  "overrides": {
+    "extra": "[unattended]\nenabled = false"
+  }
+}

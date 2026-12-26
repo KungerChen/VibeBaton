@@ -110,6 +110,56 @@ describe('AssistantApiClient', () => {
     ]);
   });
 
+  test('decodes a question group and drops malformed ones without ending the stream', async () => {
+    const valid = {
+      question_group_id: 'a1b2c3d4e5f6', workspace_path: workspace.path, workspace_generation: workspace.generation,
+      questions: [{ id: 'q_1', prompt: 'Which database?', allow_custom: true, options: [
+        { id: 'opt_1', label: 'SQLite', description: 'Single file', recommended: true },
+        { id: 'opt_2', label: 'Postgres', recommended: false },
+      ] }],
+    };
+    const option = valid.questions[0].options[1];
+    const item = valid.questions[0];
+    const malformed: unknown[] = [
+      { ...valid, question_group_id: '' },
+      { ...valid, workspace_generation: '7' },
+      { ...valid, workspace_path: 7 },
+      { ...valid, questions: [] },
+      { ...valid, questions: Array(5).fill(item) },
+      { ...valid, questions: [item, item] },
+      { ...valid, questions: [{ ...item, allow_custom: 'yes' }] },
+      { ...valid, questions: [{ ...item, prompt: '  ' }] },
+      { ...valid, questions: [{ ...item, options: [option] }] },
+      { ...valid, questions: [{ ...item, options: [option, option] }] },
+      { ...valid, questions: [{ ...item, options: [{ ...option, recommended: true }, { ...option, id: 'opt_3', recommended: true }] }] },
+      { ...valid, questions: [{ ...item, options: [option, { ...option, id: 'opt_3', label: 3 }] }] },
+      { ...valid, questions: [{ ...item, options: [option, { ...option, id: 'opt_3', description: null }] }] },
+    ];
+    const done: ChatEvent = {
+      type: 'done', session_id: sessionId, text: 'Choose first.', stopped: false,
+      tier: 'page_only', references: [], usage: null, reported_cost_usd: null, workspace,
+    };
+    const body = malformed.map((payload) => `event: question\ndata: ${JSON.stringify({ session_id: sessionId, ...payload as object })}\n\n`).join('')
+      + 'event: question\ndata: {broken\n\n'
+      + `event: question\ndata: ${JSON.stringify(valid)}\n\n`
+      + `event: question\ndata: ${JSON.stringify({ session_id: sessionId, ...valid })}\n\n` + frame(done);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(eventStream(body));
+    const events: ChatEvent[] = [];
+
+    await new AssistantApiClient(fetch).startChat({ message: 'Plan it' }, (event) => events.push(event)).finished;
+
+    expect(events).toEqual([
+      { type: 'question', session_id: sessionId, question: {
+        groupId: valid.question_group_id, workspacePath: workspace.path, workspaceGeneration: workspace.generation,
+        status: 'pending', questions: [{ id: 'q_1', prompt: 'Which database?', allowCustom: true, options: [
+          { id: 'opt_1', label: 'SQLite', description: 'Single file', recommended: true },
+          { id: 'opt_2', label: 'Postgres' },
+        ] }],
+      } },
+      done,
+    ]);
+  });
+
   test('posts to encoded card routes and reads the workspace details from Studio', async () => {
     const executed = { status: 'executed', receipt: { daily_cost_limit: 0 } };
     const replay = { status: 'failed', reason: 'invalid_limits', replayed: true };
@@ -165,7 +215,7 @@ describe('AssistantApiClient', () => {
     await expect(client.confirmCard(card.cardId)).rejects.toBe(lostConnection);
   });
 
-  test('stops a new chat once its ID is available and aborts the original fetch', async () => {
+  test('stops an accepted chat and aborts the original fetch', async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; }, cancel });
@@ -178,12 +228,12 @@ describe('AssistantApiClient', () => {
     const onEvent = vi.fn<(event: ChatEvent) => void>();
     const chat = client.startChat({ message: 'Stop this answer' }, onEvent);
     const signal = fetch.mock.calls[0][1]?.signal;
+    stream.enqueue(encoder.encode(frame({ type: 'status', session_id: newId, phase: 'starting' })));
+    await vi.waitFor(() => { expect(onEvent).toHaveBeenCalledTimes(1); });
 
     const stop = chat.stop();
     expect(chat.stop()).toBe(stop);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(signal?.aborted).toBe(false);
-    stream.enqueue(encoder.encode(frame({ type: 'status', session_id: newId, phase: 'starting' })));
+    expect(signal?.aborted).toBe(true);
 
     await expect(stop).resolves.toEqual(receipt);
     await chat.finished;
@@ -192,6 +242,36 @@ describe('AssistantApiClient', () => {
     expect(signal?.aborted).toBe(true);
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  test('aborts before headers without sending a stop against an unaccepted session', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+    }));
+    const onEvent = vi.fn();
+    const chat = new AssistantApiClient(fetch).startChat({ message: 'Stop now', session_id: sessionId }, onEvent);
+    const stop = chat.stop();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await expect(stop).resolves.toBeNull();
+    await expect(chat.finished).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  test('cancels a pending read before the first frame and ignores late events', async () => {
+    let reading!: () => void;
+    const waiting = new Promise<void>((resolve) => { reading = resolve; });
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ pull: reading, cancel }, { highWaterMark: 0 });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(eventStream(body));
+    const onEvent = vi.fn();
+    const chat = new AssistantApiClient(fetch).startChat({ message: 'Stop before the first frame' }, onEvent);
+    await waiting;
+    await expect(chat.stop()).resolves.toBeNull();
+    await expect(chat.finished).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   test('preserves an HTTP error without stopping another turn using the same session', async () => {
@@ -248,7 +328,7 @@ describe('AssistantApiClient', () => {
     const client = new AssistantApiClient(fetch);
 
     await expect(client.getConfig()).resolves.toEqual({
-      ...configured, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
+      ...configured, show_thinking: false, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
     });
     await expect(client.updateConfig({ api_key: '' })).resolves.toMatchObject({ api_key_masked: '' });
     await expect(client.probe({ model: probe.model })).resolves.toEqual(probe);
@@ -264,19 +344,66 @@ describe('AssistantApiClient', () => {
     ]);
   });
 
+  test('asks for usage of the last days or between two moments', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
+    const client = new AssistantApiClient(fetch);
+    await client.getUsage(30);
+    await client.getUsage({ since: '1796716800', until: '1797580800' });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/assistant/usage?days=30', '/api/assistant/usage?since=1796716800&until=1797580800']);
+  });
+
+  test.each([true, false])('round-trips show_thinking=%s as a top-level boolean', async (show_thinking) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
+      Response.json({ ...config, show_thinking }));
+    const client = new AssistantApiClient(fetch);
+    const expected = { ...config, show_thinking, advanced: { ...config.advanced, memoryInjectChars: 3000 } };
+    await expect(client.getConfig()).resolves.toEqual(expected);
+    await expect(client.updateConfig({ show_thinking })).resolves.toEqual(expected);
+    expect(fetch.mock.calls[1]).toEqual(['/api/assistant/config', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_thinking }),
+    }]);
+  });
+
   test('translates the memory injection limit in both directions, including zero', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 8000 } }))
       .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 0 } }));
     const client = new AssistantApiClient(fetch);
 
-    await expect(client.getConfig()).resolves.toEqual({ ...config, advanced: { ...config.advanced, memoryInjectChars: 8000 } });
+    await expect(client.getConfig()).resolves.toEqual({
+      ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 8000 },
+    });
     await expect(client.updateConfig({ advanced: { memoryInjectChars: 0 } })).resolves.toEqual({
-      ...config, advanced: { ...config.advanced, memoryInjectChars: 0 },
+      ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 0 },
     });
     expect(fetch).toHaveBeenLastCalledWith('/api/assistant/config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"advanced":{"memory_inject_chars":0}}',
     });
+  });
+
+  test('queries provider quota and posts workspace-bound compaction using encoded routes', async () => {
+    const id = 'session/with space';
+    const telemetry = { context_prompt_tokens: 8000, total_input_tokens: 19_000 };
+    const compacted = { released_tokens: 1000, before_tokens: 9000, after_tokens: 8000, divider: null, telemetry };
+    const quota = { provider: 'OpenCode Go & API', remaining_percent: 22, cooldown_until: 1_796_515_200 };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(compacted))
+      .mockResolvedValueOnce(Response.json({ telemetry }))
+      .mockResolvedValueOnce(Response.json(quota))
+      .mockResolvedValueOnce(Response.json(quota));
+    const client = new AssistantApiClient(fetch);
+    const root = '/api/assistant/chat/session%2Fwith%20space';
+    const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+    await expect(client.compactSession(id, workspace)).resolves.toEqual(compacted);
+    await expect(client.fetchSessionTelemetry(id, workspace)).resolves.toEqual({ telemetry });
+    await expect(client.fetchQuota(quota.provider)).resolves.toEqual(quota);
+    await expect(client.fetchQuota(quota.provider, true)).resolves.toEqual(quota);
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [`${root}/compact`, 'POST', JSON.stringify({ expected_workspace: workspace })],
+      [`${root}/telemetry?${query}`, 'GET', undefined],
+      ['/api/assistant/quota?provider=OpenCode+Go+%26+API', 'GET', undefined],
+      ['/api/assistant/quota?provider=OpenCode+Go+%26+API&refresh=1', 'GET', undefined],
+    ]);
   });
 });
 
@@ -418,5 +545,15 @@ describe('detectSecret', () => {
     'https://not-hooks.slack.com/services/example',
   ])('ignores ordinary or already-redacted text in %s', (text) => {
     expect(detectSecret(text)).toBe(false);
+  });
+});
+
+test('a confirmation refused for a remote session is a card outcome, not a lost response', async () => {
+  const body = { error: 'This action is restricted to the local desktop Studio.', code: 'LOCAL_DESKTOP_ONLY' };
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(body, { status: 403 }));
+  const client = new AssistantApiClient(fetch);
+
+  await expect(client.confirmCard('0123456789abcdef0123456789abcdef')).resolves.toEqual({
+    ok: false, status: 403, code: 'LOCAL_DESKTOP_ONLY',
   });
 });

@@ -1,43 +1,7 @@
-.node-detail-drawer__root {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.node-detail-drawer__scrim {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--background) 58%, transparent);
-}
-
 .node-detail-drawer {
-  position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
-  box-sizing: border-box;
-  width: min(24rem, 100vw);
-  height: 100%;
-  padding: 1rem 1rem 1.25rem;
-  border-left: 1px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--shadow-lg);
-  color: var(--foreground);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-/* Inside the context drawer: the drawer is the panel, so no width, shadow or own scrolling. */
-.node-detail-drawer--inline {
-  width: auto;
-  height: auto;
-  padding: 0;
-  overflow: visible;
-  border-left: 0;
-  background: transparent;
-  box-shadow: none;
 }
 
 .node-detail-drawer__header {
@@ -47,31 +11,13 @@
   gap: 0.75rem;
 }
 
-.node-detail-drawer__heading {
-  display: grid;
-  justify-items: start;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.node-detail-drawer__eyebrow {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-}
-
-.node-detail-drawer__title {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
+.node-detail-drawer__header > .context-drawer__button {
+  flex: none;
 }
 
 .node-detail-drawer__task-id {
   display: inline-block;
+  min-width: 0;
   max-width: 100%;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--border);
@@ -80,93 +26,9 @@
   color: var(--foreground);
   font-family: inherit;
   font-size: var(--fs-meta);
-  overflow-wrap: anywhere;
-}
-
-.node-detail-drawer__status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: var(--secondary);
-  color: var(--text-strong);
-  font-size: var(--fs-badge);
-  font-weight: var(--fw-strong);
-}
-
-.node-detail-drawer__status-pill[data-status='FAILED'],
-.node-detail-drawer__status-pill[data-status='REJECTED'],
-.node-detail-drawer__status-pill[data-status='HALTED'] {
-  border-color: var(--status-failed-border);
-  background: var(--status-failed-soft);
-  color: var(--status-failed);
-}
-
-.node-detail-drawer__status-pill[data-status='RUNNING'],
-.node-detail-drawer__status-pill[data-status='IN_PROGRESS'],
-.node-detail-drawer__status-pill[data-status='REVIEWING'],
-.node-detail-drawer__status-pill[data-status='GATE_CHECKING'] {
-  border-color: var(--status-progress-border);
-  background: var(--status-progress-soft);
-  color: var(--status-progress);
-}
-
-.node-detail-drawer__status-pill[data-status='WAITING_HUMAN'],
-.node-detail-drawer__status-pill[data-status='PAUSED'] {
-  border-color: var(--status-waiting-border);
-  background: var(--status-waiting-soft);
-  color: var(--status-waiting);
-}
-
-.node-detail-drawer__status-pill[data-status='IDLE'],
-.node-detail-drawer__status-pill[data-status='PENDING'],
-.node-detail-drawer__status-pill[data-status='SUPERSEDED'] {
-  border-color: var(--status-idle-border);
-  background: var(--status-idle-soft);
-  color: var(--status-idle);
-}
-
-.node-detail-drawer__close {
-  flex: none;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--card);
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--fs-meta);
-  cursor: pointer;
-}
-
-.node-detail-drawer__close:hover,
-.node-detail-drawer__close:focus-visible {
-  border-color: var(--border-strong);
-  color: var(--text-strong);
-}
-
-.node-detail-drawer__close:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.node-detail-drawer__close[data-primary='true'] {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-weight: var(--fw-strong);
-}
-
-.node-detail-drawer__section {
-  display: grid;
-  gap: 0.375rem;
-}
-
-.node-detail-drawer__section h3 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .node-detail-drawer__summary {
@@ -174,47 +36,6 @@
   font-size: var(--fs-body);
   line-height: 1.6;
   overflow-wrap: anywhere;
-}
-
-.node-detail-drawer__facts {
-  display: grid;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0.75rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--muted);
-}
-
-.node-detail-drawer__fact {
-  display: grid;
-  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
-  align-items: baseline;
-  gap: 0.5rem;
-  font-size: var(--fs-meta);
-}
-
-.node-detail-drawer__fact dt {
-  color: var(--muted-foreground);
-}
-
-.node-detail-drawer__fact dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.node-detail-drawer__fact code {
-  font-family: inherit;
-  font-size: var(--fs-meta);
-}
-
-.node-detail-drawer__files {
-  display: grid;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
 .node-detail-drawer__files li {
@@ -233,16 +54,6 @@
   overflow-wrap: anywhere;
 }
 
-.node-detail-drawer__empty {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
-.node-detail-drawer__section p {
-  margin: 0;
-}
-
 .node-detail-drawer__error-text,
 .node-detail-drawer__raw-text {
   max-height: 7rem;
@@ -259,11 +70,6 @@
 }
 
 .node-detail-drawer__events {
-  display: grid;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
   font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
@@ -316,18 +122,5 @@
 @keyframes node-detail-drawer-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .node-detail-drawer__spinner {
-    animation: none;
-  }
-}
-
-@media (max-width: 40rem) {
-  .node-detail-drawer {
-    width: 100%;
-    border-left: 0;
   }
 }

@@ -1,8 +1,11 @@
 import './Term.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
+import { useGlossary } from '../../data/useGlossary';
 import { useI18n } from '../../i18n';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { handleOverlayEscape, useOverlay } from '../../lib/overlay';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { placePopover } from './placement';
 import { termCardContent } from './termContent';
 import { getKnownTermIds, isTermLensOn, markTermKnown, useTermLensStore } from './termStore';
@@ -25,6 +28,8 @@ export function TermLensRoot() {
   const id = useId();
   const { on, knownTermIds } = useTermLensStore();
   const [open, setOpen] = useState<Popover | null>(null);
+  const term = open && GLOSSARY_INDEX_BY_ID[open.activeId];
+  const { entries, failed, retry } = useGlossary(on && !!term?.category, term?.category);
   const current = useRef<Popover | null>(null);
   const popover = useRef<HTMLDivElement>(null);
   const show = useCallback((next: Popover | null) => {
@@ -33,7 +38,7 @@ export function TermLensRoot() {
   }, []);
   const anchor = open?.anchor;
   const level = open?.level;
-  useExclusiveOverlay(id, level === 'card' && !anchor?.closest('dialog'), () => show(null));
+  useOverlay(id, level === 'card', () => show(null), anchor?.closest('dialog') ? 'child' : 'exclusive', anchor);
 
   useLayoutEffect(() => {
     if (open && (!on || knownTermIds.includes(open.termId))) show(null);
@@ -80,13 +85,8 @@ export function TermLensRoot() {
     }
     function key(event: KeyboardEvent) {
       const mark = markAt(event.target);
-      if (event.key === 'Escape' && current.current) {
+      if (event.key === 'Escape' && current.current?.level === 'hint') {
         cancelTimer();
-        if (current.current.level === 'card' || document.activeElement === current.current.anchor) {
-          event.preventDefault();
-          event.stopPropagation();
-          current.current.anchor.focus();
-        }
         show(null);
       } else if (mark && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
@@ -143,6 +143,7 @@ export function TermLensRoot() {
       panel.style.left = box.left + 'px';
     }
     position();
+    if (open.level === 'card') panel.addEventListener('keydown', handleOverlayEscape);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
@@ -153,24 +154,27 @@ export function TermLensRoot() {
       observer?.observe(el, { childList: true, attributeFilter: ['hidden', 'open', 'data-term-id'] });
     }
     return () => {
+      panel.removeEventListener('keydown', handleOverlayEscape);
       resize?.disconnect();
       observer?.disconnect();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };
-  }, [open, locale, show]);
+  }, [open, locale, show, entries, failed]);
 
-  const content = open && termCardContent(open.activeId, locale);
-  if (!open || !content || !on) return null;
+  if (!open || !term || term.id !== open.activeId || !on) return null;
+  const content = termCardContent(entries?.find(entry => entry.id === term.id), locale);
   const card = open.level === 'card';
   return createPortal(
     <div ref={popover} id={id} className="term-lens-popover" data-term-popover={open.level}
-      role={card ? 'dialog' : 'tooltip'} aria-label={card ? content.term : undefined} tabIndex={card ? -1 : undefined}>
-      {card && <strong>{content.term}</strong>}
-      <p>{content.oneLiner}</p>
-      {card && <>
-        <dl><dt>{labels.plain}</dt><dd>{content.plain}</dd>
-          <dt>{labels.pro}</dt><dd>{content.pro}</dd></dl>
+      role={card ? 'dialog' : 'tooltip'} aria-label={card ? term.term : undefined} tabIndex={card ? -1 : undefined}>
+      {card && <strong>{term.term}</strong>}
+      {!content && <p role="status">{failed ? labels.loadFailed : labels.loading}
+        {failed && card && <button type="button" onClick={retry}>{labels.retry}</button>}</p>}
+      {content && <p><MarkdownInline text={content.oneLiner} locale={locale} disableLinks /></p>}
+      {card && content && <>
+        <dl><dt>{labels.plain}</dt><dd><MarkdownInline text={content.plain} locale={locale} disableLinks /></dd>
+          <dt>{labels.pro}</dt><dd><MarkdownInline text={content.pro} locale={locale} disableLinks /></dd></dl>
         <div className="term-lens-related" role="group" aria-label={labels.related}>
           <span>{labels.related}</span>
           {content.related.map((related) => <button type="button" key={related.id}

@@ -8,13 +8,15 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.test_core import _init_temp_git_repo
+from tests.timing_diagnostics import Timeline
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig, NotificationSettings, ProviderConfig
 from vibebaton.db import StateStore
@@ -29,10 +31,12 @@ class RecordingNotifier(AttentionNotifier):
     def __init__(self, *, raise_on_notify: bool = False) -> None:
         super().__init__()
         self.calls: list[tuple[str, str | None, str | None]] = []
+        self.events: list[AttentionEvent] = []
         self.thread_ids: list[int] = []
         self.raise_on_notify = raise_on_notify
 
     def notify(self, event: AttentionEvent, settings: NotificationSettings) -> NotificationResult:
+        self.events.append(event)
         self.calls.append((event.category, event.milestone_id, event.task_id))
         self.thread_ids.append(threading.get_ident())
         if self.raise_on_notify:
@@ -59,10 +63,10 @@ def _make_engine(
     roles = ("tactical_planner", "bulk_worker", "critical_executor", "micro_orchestrator", "milestone_reviewer")
     notification_settings: dict[str, Any] = {"desktop_toast": False, "terminal_bell": False}
     notification_settings.update(notifications or {})
-    providers: dict[str, Any] = {"stub": {"command": ["stub-agent"]}}
+    providers: dict[str, Any] = {"stub": {"command": ["stub-agent", "--model", "{model}"]}}
     role_providers = {role: "stub" for role in roles}
     if worker_provider is not None:
-        providers[worker_provider] = {"command": ["stub-agent"]}
+        providers[worker_provider] = {"command": ["stub-agent", "--model", "{model}"]}
         role_providers["bulk_worker"] = worker_provider
         role_providers["critical_executor"] = worker_provider
     config_path = tmp_path / "baton.json"
@@ -93,9 +97,12 @@ def _pipeline_runner(task_verdict: VerdictKind = VerdictKind.PASS) -> _Runner:
             stdout = "Feature implemented."
         elif role == "micro_orchestrator":
             summary = "Approve the revised feature scope." if task_verdict == VerdictKind.PLAN_AMENDMENT else "Pass."
-            stdout = json.dumps({"verdict": task_verdict.value, "summary": summary})
+            stdout = (fx.pass_review(kwargs["prompt"], summary) if task_verdict == VerdictKind.PASS and
+                      '"candidate_id"' in kwargs["prompt"] else
+                      json.dumps({"verdict": task_verdict.value, "summary": summary}))
         elif role == "milestone_reviewer":
-            stdout = json.dumps({"verdict": "PASS", "summary": "Milestone passed."})
+            stdout = (fx.pass_review(kwargs["prompt"], "Milestone passed.") if '"candidate_id"' in kwargs["prompt"]
+                      else json.dumps({"verdict": "PASS", "summary": "Milestone passed."}))
         else:
             raise AssertionError(f"Unexpected role {role}")
         return CLIResult(status="ok", exit_code=0, stdout=stdout, stderr="", duration_sec=0, command=[])
@@ -130,14 +137,29 @@ def _with_role_hook(base: _Runner, role_name: str, callback: Callable[[], None])
     return run
 
 
-def _fixed_provider_cooldown(remaining_sec: float) -> Callable[[str], float]:
-    """Report a fixed cooldown on the first stub-worker query, then zero."""
-    pending = {"stub-worker": remaining_sec}
+@contextmanager
+def _worker_cooldown(engine: OrchestrationEngine, run_id: str, seconds: float) -> Iterator[None]:
+    # Routing also queries availability. Start the simulated wait at dispatch, not at preview.
+    original_slot = engine._provider_slot
+    original_cooldown = engine.store.get_provider_cooldown
 
-    def get_cooldown(provider: str) -> float:
-        return pending.pop(provider, 0.0)
+    def remaining(name: str) -> float:
+        if name != "stub-worker":
+            return original_cooldown(name)
+        events = engine.store.get_events(run_id, limit=-1)
+        return 0.0 if any(e["kind"] == "quota_cooldown_wait" for e in events) else seconds
 
-    return get_cooldown
+    @asynccontextmanager
+    async def slot(provider: ProviderConfig) -> AsyncIterator[None]:
+        async with original_slot(provider):
+            if provider.name == "stub-worker":
+                with patch.object(engine.store, "get_provider_cooldown", remaining):
+                    yield
+            else:
+                yield
+
+    with patch.object(engine, "_provider_slot", slot):
+        yield
 
 
 def _plan_runner(plan: dict[str, Any]) -> _Runner:
@@ -170,6 +192,41 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.tmp_path = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.rfc_path = self.tmp_path / "rfc.md"
 
+    async def test_failed_delivery_after_diagnosis(self) -> None:
+        notifier = RecordingNotifier()
+        runner = _with_role_result(_pipeline_runner(), "tactical_planner", lambda: _cli_result("{}"))
+        engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
+        for title, fault in (("RFC file missing", TimeoutError()), ("Run failed", RuntimeError()),
+                             ("Planning failed", None)):
+            with self.subTest(title=title):
+                if title != "RFC file missing":
+                    self.rfc_path.write_text("# RFC", encoding="utf-8")
+                run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+                error = (patch.object(engine, "_ensure_plan", side_effect=RuntimeError("unexpected"))
+                         if title == "Run failed" else nullcontext())
+                observed = []
+
+                async def diagnose(*args, **kwargs):
+                    observed.append((len(_attention_events(engine.store, run_id)), len(notifier.events),
+                                     engine.store.has_run_executor(run_id)))
+                    if fault:
+                        raise fault
+                    return {"recommended_action": {"kind": "stop_and_replan"}}
+
+                with error, patch("vibebaton.engine.diagnosis.auto_diagnose_failed_run", diagnose):
+                    self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+                self.assertEqual(observed, [(1, 0, False)])
+                [event] = notifier.events
+                notifier.events.clear()
+                self.assertEqual(event.title, title)
+                self.assertEqual(event.deep_link, f"#/run/{run_id}/build")
+                if fault:
+                    self.assertNotIn("诊断建议：", event.action_hint)
+                else:
+                    self.assertIn("诊断建议：stop_and_replan", event.action_hint)
+                [receipt] = [e for e in engine.store.get_events(run_id, limit=-1) if e["kind"] == "attention_delivery"]
+                self.assertTrue(json.loads(receipt["payload_json"])["channels"][0]["ok"])
+
     async def test_missing_rfc_logs_one_failed_attention_when_notifier_raises(self) -> None:
         notifier = RecordingNotifier(raise_on_notify=True)
         engine = self.enterContext(_make_engine(self.tmp_path, _pipeline_runner(), notifier))
@@ -193,8 +250,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         notifier = RecordingNotifier()
         runner = _pipeline_runner(VerdictKind.PLAN_AMENDMENT)
         engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
+        # This notification checks a pre-contract PLAN_AMENDMENT with the original decision payload.
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        fx.legacy_sample(engine.store, run_id)
 
         self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
 
@@ -219,7 +278,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
     async def test_completed_run_clears_final_gate_attention(self) -> None:
         notifier = RecordingNotifier()
         engine = self.enterContext(_make_engine(self.tmp_path, _pipeline_runner(), notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
         self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
@@ -240,8 +299,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         notifier = RecordingNotifier()
         runner = _milestone_verdict_runner("PLAN_AMENDMENT", "Revise the milestone scope.")
         engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
+        # This notification checks a pre-contract PLAN_AMENDMENT with the original decision payload.
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        fx.legacy_sample(engine.store, run_id)
 
         self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
 
@@ -262,14 +323,19 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
     async def test_task_merge_conflict_exhaustion_emits_one_waiting_human(self) -> None:
         notifier = RecordingNotifier()
         engine = self.enterContext(_make_engine(self.tmp_path, _pipeline_runner(), notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
         conflict = MergeConflictError(
             "baton/branch", "milestone/branch", ["src/feature.py"], reason="resolution attempts exhausted",
         )
 
-        with patch("vibebaton.engine.merge_branch_with_resolver", side_effect=conflict):
+        # A v1 task only enters the resolver after the candidate merge detects a conflict.
+        with (
+            patch("vibebaton.engine.prepare_candidate_merge", side_effect=conflict),
+            patch("vibebaton.engine.merge_branch_with_resolver", side_effect=conflict) as resolver,
+        ):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
+        resolver.assert_called_once()
 
         [event] = _attention_events(engine.store, run_id)
         self.assertEqual((event["milestone_id"], event["task_id"]), ("M1", "T1"))
@@ -295,7 +361,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
 
         runner = _with_role_hook(_pipeline_runner(), "tactical_planner", pause_run)
         engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
         engine_ref["engine"] = engine
         engine_ref["run_id"] = run_id
@@ -324,11 +390,22 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             return await base(provider, workdir=workdir, extra_env=extra_env, **kwargs)
 
         engine = self.enterContext(_make_engine(self.tmp_path, run, notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+        original = notifier.notify
+        def retry(event, settings):
+            self.assertEqual(compute_run_telemetry(engine.store, run_id)["attention"]["category"], "failed")
+            engine.store.retry_failed_run(run_id)
+            return original(event, settings)
 
+        async def diagnose(*args, **kwargs):
+            order.append((len(_attention_events(engine.store, run_id)), len(notifier.calls)))
+
+        order = []
+        with patch.object(notifier, "notify", retry), patch("vibebaton.engine.diagnosis.auto_diagnose_failed_run", diagnose):
+            self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual(order, [(1, 0)])
         [event] = _attention_events(engine.store, run_id)
         self.assertEqual((event["milestone_id"], event["task_id"]), ("M1", None))
         payload = json.loads(event["payload_json"])
@@ -336,7 +413,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             (payload["category"], payload["severity"], payload["title"]), ("failed", "error", "Milestone failed"),
         )
         self.assertEqual(notifier.calls, [("failed", "M1", None)])
-        self.assertEqual(compute_run_telemetry(engine.store, run_id)["attention"]["category"], "failed")
+        self.assertEqual(engine.store.get_run(run_id)["status"], RunStatus.PAUSED)
 
     async def test_dag_deadlock_emits_one_failed_attention(self) -> None:
         notifier = RecordingNotifier()
@@ -351,7 +428,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             }],
         }
         engine = self.enterContext(_make_engine(self.tmp_path, _plan_runner(plan), notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
         with patch.object(PlanDAG, "validate_graph", return_value=None):
@@ -378,12 +455,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             notifications={"on_long_cooldown_sec": 1},
             worker_provider="stub-worker",
         ))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(0.5),
-        ):
+        with _worker_cooldown(engine, run_id, 0.5):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         self.assertEqual(_events_with_category(engine.store, run_id, "long_cooldown"), [])
@@ -400,12 +475,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             notifications={"on_long_cooldown_sec": 1},
             worker_provider="stub-worker",
         ))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(1.0),
-        ):
+        with _worker_cooldown(engine, run_id, 1.0):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         [event] = _events_with_category(engine.store, run_id, "long_cooldown")
@@ -426,12 +499,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             notifications={"on_long_cooldown_sec": 0},
             worker_provider="stub-worker",
         ))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(0.5),
-        ):
+        with _worker_cooldown(engine, run_id, 0.5):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         self.assertEqual(_events_with_category(engine.store, run_id, "long_cooldown"), [])
@@ -440,13 +511,32 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.assertIn("quota_cooldown_wait", event_kinds)
 
     async def test_notifier_failure_does_not_change_status_or_hang(self) -> None:
+        timing = Timeline()
         notifier = RecordingNotifier(raise_on_notify=True)
         engine = self.enterContext(_make_engine(self.tmp_path, _pipeline_runner(), notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        timing.mark("repository and run created")
 
-        with self.assertLogs("vibebaton.engine", level="WARNING"):
-            status = await asyncio.wait_for(engine.execute_run(run_id), timeout=30)
+        emit = engine._emit_attention
+
+        async def bounded_attention(*args: Any, **kwargs: Any) -> None:
+            await asyncio.wait_for(emit(*args, **kwargs), timeout=30)
+
+        # Real Git work precedes the notification. Watch for stalling separately from delivery.
+        with (timing.diagnose(engine.store, run_id), timing.engine_steps(), timing.watch(notifier, "notify"),
+              patch.object(engine, "_emit_attention", bounded_attention),
+              self.assertLogs("vibebaton.engine", level="WARNING")):
+            async with asyncio.timeout(300), asyncio.TaskGroup() as group:
+                running = group.create_task(engine.execute_run(run_id))
+                latest = engine.store.get_events(run_id, limit=1)
+                while not running.done():
+                    await asyncio.wait([running], timeout=30)
+                    if not running.done():
+                        current = engine.store.get_events(run_id, limit=1)
+                        self.assertNotEqual(current, latest, "No engine progress for 30 seconds")
+                        latest = current
+            status = running.result()
 
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
         run = engine.store.get_run(run_id)
@@ -495,8 +585,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         notifier = RecordingNotifier()
         runner = _pipeline_runner(VerdictKind.PLAN_AMENDMENT)
         engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
-        self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
+        self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
+        # This notification checks a pre-contract PLAN_AMENDMENT with the original decision payload.
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        fx.legacy_sample(engine.store, run_id)
 
         self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
         self.assertEqual(len(_attention_events(engine.store, run_id)), 1)
@@ -555,7 +647,9 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
 
         engine = self.enterContext(_make_engine(self.tmp_path, scope_aware_runner, notifier))
         self.rfc_path.write_text("# RFC\nAdd cases.\n", encoding="utf-8")
+        # This notification checks a pre-contract PLAN_AMENDMENT with the original decision payload.
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        fx.legacy_sample(engine.store, run_id)
 
         self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
         run = engine.store.get_run(run_id)

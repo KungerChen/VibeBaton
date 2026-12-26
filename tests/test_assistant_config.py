@@ -61,6 +61,20 @@ class TestAssistantConfig(unittest.TestCase):
         })
         self.assertEqual(list(self.config_path.parent.iterdir()), [self.config_path])
 
+    def test_the_custom_provider_survives_choosing_another_one_and_reads_older_files(self) -> None:
+        address = {"base_url": "https://gateway.example.test/v1", "headers": {"X-Client": "studio"}}
+        old = AssistantConfig.from_dict({"mode": "api", "api": {"source": "custom", "model": "a", **address}})
+        self.assertEqual(old.to_dict()["custom"], {**address, "models": []})
+        document = old.to_dict()
+        document["api"] = {"source": "openai_http", "model": "b"}
+        other = AssistantConfig.from_dict(document)
+        self.assertEqual((other.api.source, other.api.base_url), ("openai_http", ""))
+        document = other.to_dict()
+        document["api"]["source"] = "custom"
+        back = AssistantConfig.from_dict(document)
+        self.assertEqual((back.api.base_url, back.api.headers), tuple(address.values()))
+        self.assertNotIn("custom", AssistantConfig().to_dict())
+
     def test_replace_failure_preserves_previous_file_and_removes_temporary_file(self) -> None:
         assistant_config.save(AssistantConfig(mode="cli"), self.config_path)
         previous = self.config_path.read_bytes()
@@ -173,3 +187,16 @@ class TestAssistantConfig(unittest.TestCase):
         }, saved)
         self.assertNotIn(secret, json.dumps(saved))
         self.assertEqual(json.loads(credentials_path.read_text(encoding="utf-8")), {key: secret})
+
+    def test_show_thinking_defaults_false_round_trips_and_validates(self) -> None:
+        self.assertFalse(AssistantConfig().show_thinking)
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        for bad in ("true", 1, None, []):
+            self.config_path.write_text(json.dumps({"show_thinking": bad}), encoding="utf-8")
+            self.assertFalse(assistant_config.load(self.config_path).show_thinking)
+
+        config = AssistantConfig(mode="cli", show_thinking=True)
+        assistant_config.save(config, self.config_path)
+        loaded = assistant_config.load(self.config_path)
+        self.assertTrue(loaded.show_thinking)
+        self.assertTrue(json.loads(self.config_path.read_text(encoding="utf-8"))["show_thinking"])

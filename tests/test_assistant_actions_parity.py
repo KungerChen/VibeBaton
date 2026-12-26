@@ -156,16 +156,31 @@ class NavigationToolParityTests(AssistantChatCase):
 
                 self.assertEqual(self.done(events, "Here are the links.")["tier"], tier)
                 tools = transport.call_args_list[0].kwargs["tools"]
+                query_requirements = {
+                    "get_studio_config": [], "get_git_diff": [],
+                    "get_live_output": ["run_id"], "get_task_diff": ["run_id", "task_id"],
+                    "read_task_file": ["run_id", "task_id", "path"], "get_run_events": ["run_id"],
+                    "get_run_artifact": ["run_id", "kind"], "get_run_diff": ["run_id"],
+                    "get_run_facts": ["run_id"],
+                    "get_inbox_and_briefing": [], "get_guided_blueprint": [],
+                    "get_takeover_brief": ["run_id"], "get_project_conventions": [],
+                }
                 self.assertCountEqual([tool.name for tool in tools], [
-                    "get_studio_context", "list_locations", "list_runs", "get_run_state", "get_task_detail",
+                    *query_requirements,
+                    "get_studio_context", "list_locations", "list_glossary_terms", "list_runs", "get_run_state",
+                    "get_task_detail",
                     "get_gate_log", "get_plan_lint", "get_failure_diagnosis", "get_git_summary",
-                    "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary",
+                    "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary", "ask_user",
                     "propose_set_budget_profile", "propose_set_project_approval_policy", "propose_set_project_limits",
                     "propose_set_role_model", "propose_save_memory", "propose_pause_run", "propose_resume_run",
-                    "propose_set_run_approval_policy", "propose_run_role_doctor", "propose_scan_cli_registry",
-                    "propose_init_git", "propose_switch_workspace",
+                    "propose_set_run_approval_policy", "propose_resolve_decision", "propose_execute_recovery",
+                    "propose_run_role_doctor", "propose_scan_cli_registry",
+                    "propose_init_git", "propose_switch_workspace", "propose_suggest_signoff_annotation",
                 ])
                 schemas = {tool.name: tool.parameters for tool in tools}
+                for name, required in query_requirements.items():
+                    self.assertIs(schemas[name]["additionalProperties"], False, name)
+                    self.assertCountEqual(schemas[name].get("required", []), required, name)
                 self.assertEqual(schemas["list_locations"], {
                     "type": "object", "properties": {}, "additionalProperties": False,
                 })
@@ -184,7 +199,7 @@ class NavigationToolParityTests(AssistantChatCase):
                 [task_location] = [item for item in directory["data"]["locations"] if item["id"] == "run.build.task"]
                 self.assertEqual(task_location["example_route"], "#/run/{runId}/build?task={taskId}")
                 task = {"route": f"#/run/{RUN_B}/build?task={TASK_B}", "label": "Build task", "navigate_now": True}
-                pricing = {"route": "#/settings/data?dialog=pricing", "label": "Model pricing"}
+                pricing = {"route": "#/settings/workflow?dialog=pricing", "label": "Model pricing"}
                 self.assertEqual([
                     {key: value for key, value in data.items() if key != "session_id"}
                     for event, data in events if event == "navigate"

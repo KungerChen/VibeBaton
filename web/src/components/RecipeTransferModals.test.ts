@@ -3,13 +3,15 @@ import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { assert, expect, test, vi } from 'vitest';
+import { elements } from '../testSupport/reactDom';
 import { BatonApiClient } from '../api/client';
 import { flagship_4tier } from '../data/presets/flagship_4tier';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { detectTransferInput, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { MESSAGES } from '../i18n/messages';
 import type { WorkflowGraph } from '../types/graph';
-import { ExportCaseModal, ImportTransferModal } from './RecipeTransferModals';
+import { ExportCaseModal } from './transfer/ExportCaseModal';
+import { ImportTransferModal } from './transfer/ImportTransferModal';
 import exportCaseSource from './transfer/ExportCaseModal.tsx?raw';
 import exportRecipeSource from './transfer/ExportRecipeModal.tsx?raw';
 import importTransferSource from './transfer/ImportTransferModal.tsx?raw';
@@ -22,16 +24,11 @@ import { Textarea } from './ui/input';
 
 vi.mock('./ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
-function elements(node: ReactNode): ReactElement<{ children?: ReactNode }>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<{ children?: ReactNode }>(child)
-    ? [child, ...elements(child.props.children)]
-    : []);
-}
-
 // Capture the real dialog controls in the Node test environment.
 function createModalTestRoot() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, setTimeout, clearTimeout });
+  vi.stubGlobal('document', new EventTarget());
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   return createRoot(container as unknown as HTMLElement);
 }
@@ -198,6 +195,17 @@ const modalSources = [
   ['ExportCaseModal', exportCaseSource],
 ] as const;
 
+const { readFileSync } = await vi.importActual<{
+  readFileSync(path: URL, encoding: 'utf8'): string;
+}>('node:fs');
+
+test('ExportCaseModal loads its layout before Lab opens', () => {
+  expect(exportCaseSource).toContain("import './TransferModals.css'");
+  const transferCss = readFileSync(new URL('./transfer/TransferModals.css', import.meta.url), 'utf8');
+  expect(transferCss).toMatch(/\.transfer-export-case-body\s*\{[^}]*display:\s*grid/);
+  expect(transferCss).toMatch(/\.transfer-export-case-actions\s*\{[^}]*display:\s*flex/);
+});
+
 test.each(modalSources)('%s uses transfer keys defined in both locales', (_name, source) => {
   const keys = new Set(source.match(/\btransfer\.[a-zA-Z.]+/g));
   // Follow local aliases to check message fields as well as their section names.
@@ -222,9 +230,6 @@ test.each(modalSources)('%s uses transfer keys defined in both locales', (_name,
 });
 
 test('accepts the Python golden case bundle in the replay parser', async () => {
-  const { readFileSync } = await vi.importActual<{
-    readFileSync(path: URL, encoding: 'utf8'): string;
-  }>('node:fs');
   const fixture = new URL('../../../tests/fixtures/golden_case_bundle.json', import.meta.url);
   const raw: unknown = JSON.parse(readFileSync(fixture, 'utf8'));
 
@@ -250,14 +255,13 @@ test('ImportTransferModal rejects oversized dropped files before reading them in
       onLoadCase: vi.fn(),
     })));
 
-    const dropZone = elements(content()).find((element) => element.type === Button);
-    assert(dropZone, 'Expected drop zone button');
-    const onDrop = (dropZone.props as ButtonProps).onDrop;
+    const [body] = elements(content());
+    const { onDrop } = body.props as ComponentProps<'div'>;
     assert(onDrop, 'Expected onDrop handler');
 
     await act(async () => onDrop({
       preventDefault: vi.fn(),
-      dataTransfer: { files: [hugeFile] },
+      dataTransfer: { files: [hugeFile], types: ['Files'] },
     } as unknown as Parameters<typeof onDrop>[0]));
 
     expect(textSpy).not.toHaveBeenCalled();

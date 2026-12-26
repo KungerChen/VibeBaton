@@ -12,7 +12,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vibebaton import pricing
+from tests import repair_fixtures as fx
+from tests.process_tree_probe import require_process_tree_kill
+from tests.timing_diagnostics import Timeline
+from vibebaton import cli_runner, pricing
 from vibebaton.cli_runner import ParsedCLIOutput, invoke_provider, parse_cli_output_and_usage, run_provider_cli
 from vibebaton.config import HotReloadConfig, PricingSettings, ProviderConfig, parse_config_dict
 from vibebaton.db import StateStore
@@ -206,7 +209,7 @@ class TestParseCLIOutput(unittest.TestCase):
                 command=["agy", "-p", "--model", "gemini-4-carbon", "--effort", "medium", "--output-format", "json"],
                 provider_name="agy_sub",
             ),
-            ParsedCLIOutput("Antigravity task complete", 10415, 657, 8113, structured=True),
+            ParsedCLIOutput("Antigravity task complete", 18528, 657, 8113, structured=True),
         )
         cmd = cli_runner.format_command_template(
             ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json", "-p", "{prompt}"],
@@ -253,7 +256,7 @@ class TestParseCLIOutput(unittest.TestCase):
                 command=["agy", "--mode", "plan", "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json"],
                 provider_name="agy_sub",
             ),
-            ParsedCLIOutput("Streamed agy answer", 2000, 150, 500, structured=True, error=None),
+            ParsedCLIOutput("Streamed agy answer", 2500, 150, 500, structured=True, error=None),
         )
 
         denied_stdout = json.dumps({
@@ -300,9 +303,10 @@ class TestParseCLIOutput(unittest.TestCase):
         cfg = parse_config_dict(tomllib.loads(path.read_text(encoding="utf-8")))
         claude = cfg.providers["claude_sub"].command
         mode_index = claude.index("--output-format") + 1
-        self.assertEqual(claude[mode_index], "json")
+        self.assertEqual(claude[mode_index], "stream-json")
+        self.assertIn("--verbose", claude)
         agy = cfg.providers["agy_sub"].command
-        self.assertEqual(agy[agy.index("--output-format") + 1], "json")
+        self.assertEqual(agy[agy.index("--output-format") + 1], "stream-json")
         self.assertEqual(cfg.roles["brainstorm_and_final_gate"].provider, "agy_sub")
         self.assertEqual(cfg.roles["brainstorm_and_final_gate"].model, "gemini-4-carbon@medium")
         self.assertIn("--json", cfg.providers["codex_sub"].command)
@@ -334,16 +338,26 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         self.assertIn("read_file", res.stderr)
 
     async def test_timeout_applies_while_cli_has_not_read_prompt(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)
-            script = "import time; from pathlib import Path; time.sleep(1.5); Path('finished').touch()"
+            script = ("import time; from pathlib import Path; time.sleep(1.5); "
+                      "Path('finished').write_text(str(time.monotonic_ns()))")
             provider = ProviderConfig(name="slow", command=[sys.executable, "-c", script], prompt_via="stdin")
-            result = await run_provider_cli(
-                provider, model="local", prompt="a" * 1_000_000, workdir=wd,
-                prompt_file=wd / "prompt.md", output_file=wd / "output.json", default_hard_timeout=1,
-            )
-            self.assertEqual(result.status, "timeout")
-            self.assertFalse((wd / "finished").exists())
+            timing = Timeline()
+            with (
+                timing.diagnose(), timing.watch(cli_runner, "_start_cli_process"),
+                timing.watch(cli_runner, "terminate_and_reap_process"), timing.watch(cli_runner, "_taskkill"),
+            ):
+                result = await run_provider_cli(
+                    provider, model="local", prompt="a" * 1_000_000, workdir=wd,
+                    prompt_file=wd / "prompt.md", output_file=wd / "output.json", default_hard_timeout=1,
+                )
+                self.assertEqual(result.status, "timeout")
+                finished = wd / "finished"
+                if finished.exists():
+                    timing.mark(f"finished_ns={finished.read_text(encoding='ascii')}")
+                self.assertFalse(finished.exists())
 
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, {"VIBEBATON_DISABLE_PRICING_SYNC": "1"}))
@@ -394,6 +408,60 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "ok", result.stderr)
         self.assertEqual(result.text, "Done")
         self.assertIsNone(result.cost_usd)
+
+    async def test_cache_reads_reported_outside_the_input_are_counted_and_priced(self) -> None:
+        # Token counts of two real calls, and the public feed's name for the Gemini model.
+        cache_path = self.root / "pricing_cache.json"
+        cache_path.write_text(json.dumps({"models": {
+            "gemini/gemini-4-neon": {"input_per_1m": 3, "output_per_1m": 15, "cached_input_per_1m": 0.15},
+            "deepseek-v4.1-flash": {"input_per_1m": 0.3, "output_per_1m": 1.2, "cached_input_per_1m": 0.006},
+        }}), encoding="utf-8")
+        for name, model, event, usage, cost in (
+            ("agy_sub", "gemini-4-neon@high", {"event": "result", "result": {"status": "SUCCESS", "response": "Done", "usage": {
+                "input_tokens": 473756, "output_tokens": 66629, "cache_read_tokens": 7384043,
+            }}}, (7857799, 66629, 7384043), 3.52830945),
+            ("opencode_cli", "deepseek-v4.1-flash@max", {"type": "step_finish", "part": {"tokens": {
+                "input": 143639, "output": 14900, "reasoning": 23011, "cache": {"read": 3105792, "write": 0},
+            }}}, (3249431, 37911, 3105792), 0.107219652),
+        ):
+            with self.subTest(provider=name):
+                result = await invoke_provider(
+                    ProviderConfig(name, command=_python_cli(_jsonl(event))),
+                    model=model, effort=None, prompt="Respond", cwd=self.root, prompt_file=self.root / "prompt.md",
+                    output_file=self.root / "output.json", pricing_settings=PricingSettings(cache_path=str(cache_path)),
+                )
+                self.assertEqual((result.prompt_tokens, result.completion_tokens, result.cached_tokens), usage)
+                self.assertEqual(result.cost_usd, cost)
+
+    async def test_claude_amount_replaces_every_rate_except_a_custom_one(self) -> None:
+        # A real call. All its cache writes were 1-hour writes, charged at twice the input rate.
+        real = {"input_tokens": 2, "cache_read_input_tokens": 649, "cache_creation_input_tokens": 56087, "output_tokens": 5336}
+
+        async def cost(model: str, basis: str | None, amount: float | None = 0.5555538, usage=real, subtype="success", **custom):
+            stdout = json.dumps({"type": "result", "subtype": subtype, "result": "Done", "usage": usage,
+                                 "total_cost_usd": amount, "modelUsage": {model: {"costBasis": basis} if basis else {}} if usage else {}})
+            result = await invoke_provider(
+                ProviderConfig("claude_sub", command=_python_cli(stdout, "--output-format", "json")),
+                model=f"{model}@high", effort=None, prompt="Respond", cwd=self.root,
+                prompt_file=self.root / "prompt.md", output_file=self.root / "output.json",
+                pricing_settings=PricingSettings(cache_path=str(self.root / "no_cache.json"), custom=custom),
+            )
+            return result.cost_usd
+
+        rates = {"claude-opus-5-5": {"input_per_1m": 1, "output_per_1m": 1, "cached_input_per_1m": 1}}
+        for label, call, expected in (
+            ("list price", cost("claude-opus-5-5", "list"), 0.5555538),
+            ("model in no table", cost("claude-in-no-table", "list"), 0.5555538),
+            ("company price table", cost("glm-5", "managed"), 0.5555538),
+            ("refused before using tokens", cost("claude-opus-5-5", None, 0, {}), 0),
+            ("zeros written after a crash", cost("claude-opus-5-5", None, 0, {}, "error_during_execution"), None),
+            ("no amount", cost("claude-opus-5-5", "list", None), 0.3312058),
+            ("price the CLI guessed", cost("claude-opus-5-5", "unknown"), 0.3312058),
+            ("guess of an older CLI, unmarked", cost("kimi-k2.6", None), 0.07473239),
+            ("custom rate", cost("claude-opus-5-5", "list", **rates), 0.062074),
+        ):
+            with self.subTest(label):
+                self.assertEqual(await call, expected)
 
     async def test_pricing_sync_start_failure_preserves_run_validation(self) -> None:
         config_path = self.root / "baton.json"
@@ -481,7 +549,9 @@ model = "deepseek-v4-pro@high"
         rfc_path = self.root / "rfc.md"
         rfc_path.write_text("# CLI billing integration\n", encoding="utf-8")
         store = StateStore(self.root / "state.sqlite")
+        # The recorded billing transcripts contain a fixed pre-contract PASS response.
         run_id = store.create_run(repo, rfc_path)
+        fx.legacy_sample(store, run_id)
         engine = OrchestrationEngine(repo, HotReloadConfig(config_path), store)
         sync_results = []
         trigger_sync = pricing.trigger_background_pricing_sync

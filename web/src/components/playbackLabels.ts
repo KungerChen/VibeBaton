@@ -12,8 +12,7 @@ export const CASE_OPTION_PREFIX = 'case:';
 
 export type SwitcherOption =
   | { kind: 'case'; value: string; label: string; caseId: string }
-  | { kind: 'import'; value: 'import'; label: string }
-  | { kind: 'reset'; value: 'reset'; label: string };
+  | { kind: 'import'; value: 'import'; label: string };
 
 export function replayToggleLabel(
   { isCustomCaseActive, activeCaseTitle }: { isCustomCaseActive: boolean; activeCaseTitle: string },
@@ -47,9 +46,6 @@ export function switcherOptions(
     });
   }
 
-  options.push(
-    { kind: 'import', value: 'import', label: copy.importAnother },
-    { kind: 'reset', value: 'reset', label: copy.resetTutorial },
-  );
+  options.push({ kind: 'import', value: 'import', label: copy.importAnother });
   return options;
 }

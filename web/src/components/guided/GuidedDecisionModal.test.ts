@@ -1,28 +1,25 @@
 import { act, Children, createElement, isValidElement } from 'react';
 import type { ComponentProps, ReactElement, ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type ApprovalPolicySnapshot, type OpenDecision } from '../../api/client';
-import { TestDocument, collectElements } from '../../testSupport/reactDom';
+import { collectElements, elements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { Modal } from '../ui/Modal';
+import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import {
   buildResolvePayload,
   cleanHumanPrompt,
-  GuidedDecisionModal,
   optionsFromEvent,
   toResolveRunRequest,
+  useGuidedDecisionContent,
   type GuidedDecisionModalProps,
   type GuidedDecisionOption,
   type GuidedResolvePayload,
 } from './GuidedDecisionModal';
 import { waitingDecision } from './GuidedWorkbench';
-
-vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
 const OPTIONS: GuidedDecisionOption[] = [
   {
@@ -37,7 +34,7 @@ const OPTIONS: GuidedDecisionOption[] = [
     label_en: 'Send it back',
     label_zh: '退回',
     hint_en: 'Ask the team for changes.',
-    hint_zh: '请团队继续修改。',
+    hint_zh: '请阵容继续修改。',
   },
 ];
 
@@ -47,6 +44,23 @@ const OPEN_DECISION: OpenDecision = {
   milestone_id: 'M1',
   task_id: 'M2-T10',
   candidate_sha: 'a'.repeat(40),
+};
+
+const AUTH_OPEN_DECISION: OpenDecision = {
+  ...OPEN_DECISION,
+  decision_kind: 'general',
+  reason: 'auth_expired',
+  provider: 'claude_sub',
+  login_cmd: 'claude auth login',
+  api_key_env: null,
+};
+
+const ENV_OPEN_DECISION: OpenDecision = {
+  ...OPEN_DECISION,
+  decision_kind: 'general',
+  reason: 'gate_environment_error',
+  command: 'npm test',
+  environment_error: 'FileNotFoundError: missing shell',
 };
 
 const STEP_BY_STEP_POLICY: ApprovalPolicySnapshot = {
@@ -61,50 +75,34 @@ const EXEMPT_POLICY: ApprovalPolicySnapshot = {
   gates: ['milestone_amendment', 'final_merge'],
 };
 
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)]
-    : []);
-}
+let view: ReactNode;
+let mounted: Awaited<ReturnType<typeof mountDom>> | undefined;
 
-function createTestRoot(): Root {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  return createRoot(container as unknown as HTMLElement);
+function Probe(props: GuidedDecisionModalProps): null {
+  view = useGuidedDecisionContent(props);
+  return null;
 }
-
-let root: Root | undefined;
 
 afterEach(() => {
-  try {
-    act(() => root?.unmount());
-  } finally {
-    root = undefined;
-    vi.unstubAllGlobals();
-    vi.mocked(Modal).mockClear();
-  }
+  unmountAll();
+  mounted = undefined;
+  vi.unstubAllGlobals();
 });
 
 async function mount(props: GuidedDecisionModalProps): Promise<void> {
-  root ??= createTestRoot();
-  await act(async () => {
-    root!.render(createElement(I18nProvider, { children: createElement(GuidedDecisionModal, props) }));
-  });
-}
-
-function modalContent(): ReactNode {
-  return vi.mocked(Modal).mock.lastCall?.[0].children;
+  const element = createElement(I18nProvider, { children: createElement(Probe, props) });
+  if (mounted) await mounted.render(element);
+  else mounted = await mountDom(element);
 }
 
 function findNode(predicate: (node: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> {
-  const found = elements(modalContent()).find(predicate);
-  assert(found, 'Expected the modal to render a matching node');
+  const found = elements(view).find(predicate);
+  assert(found, 'Expected the form to render a matching node');
   return found;
 }
 
 function markup(): string {
-  return renderToStaticMarkup(createElement(I18nProvider, { children: modalContent() }));
+  return renderToStaticMarkup(createElement(I18nProvider, { children: view }));
 }
 
 function decisionProps(overrides: Partial<GuidedDecisionModalProps> = {}): GuidedDecisionModalProps {
@@ -121,11 +119,11 @@ function decisionProps(overrides: Partial<GuidedDecisionModalProps> = {}): Guide
 }
 
 function sameKindCheckbox(): ReactElement<Record<string, unknown>> | undefined {
-  return elements(modalContent()).find((node) => node.type === 'input' && node.props.type === 'checkbox');
+  return elements(view).find((node) => node.type === 'input' && node.props.type === 'checkbox');
 }
 
 async function chooseOption(value: string): Promise<void> {
-  const option = elements(modalContent()).find((node) => node.type === 'input' && node.props.value === value);
+  const option = elements(view).find((node) => node.type === 'input' && node.props.value === value);
   assert(option, `Expected the ${value} radio`);
   await act(async () => {
     (option.props as ComponentProps<'input'>).onChange!({} as never);
@@ -141,7 +139,7 @@ async function toggleSameKind(checked = true): Promise<void> {
 }
 
 async function submitDecision(): Promise<void> {
-  const form = elements(modalContent()).find((node) => node.type === 'form');
+  const form = elements(view).find((node) => node.type === 'form');
   assert(form, 'Expected the decision form');
   const onSubmit = (form.props as ComponentProps<'form'>).onSubmit;
   assert(onSubmit, 'Expected the decision form submit handler');
@@ -283,6 +281,44 @@ describe('optionsFromEvent', () => {
 });
 
 describe('GuidedDecisionModal', () => {
+  test('a blocked milestone review goes only to a chosen model that did not write the code', async () => {
+    const decision: OpenDecision = {
+      ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable', purpose: 'review_retry',
+      options: ['reassign_reviewer', 'waive_once', 'redo', 'abort'], blocked_reviewers: ['claude-opus-5-6'],
+    };
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => undefined);
+    const offer = (provider: string, model: string) => (
+      { provider, model, label: model, family: '', efforts: ['medium', 'high'], default_effort: 'high' });
+    await mount(decisionProps({
+      taskId: '', question: '当前没有符合职责分离要求的模型。', options: optionsFromEvent(decision), openDecisions: [decision],
+      resolver, loadReviewModels: async () => [offer('claude_sub', 'claude-opus-5-6'), offer('codex_sub', 'gpt-6.3-astra')],
+    }));
+    expect(markup()).toContain(MESSAGES.en.guided.decision.separationNotice);
+    expect(markup()).not.toMatch(/当前没有|What this approval allows/);
+    const submit = () => findNode((node) => node.type === Button && node.props.type === 'submit');
+    await chooseOption('redo');
+    expect(submit().props.disabled).toBe(false);
+    await chooseOption('reassign_reviewer');
+    expect(submit().props.disabled).toBe(true);
+    const picker = findNode((node) => node.type === ModelPicker).props as unknown as ModelPickerProps;
+    expect(picker.options.map((option) => [option.id, Boolean(picker.getOptionDisabledReason?.(option))]))
+      .toEqual([['claude_sub:claude-opus-5-6', true], ['codex_sub:gpt-6.3-astra', false]]);
+    await act(async () => { picker.onChange('codex_sub:gpt-6.3-astra'); });
+    await submitDecision();
+    expect(toResolveRunRequest(resolver.mock.calls[0][0])).toMatchObject({
+      decision: 'reassign_reviewer', decision_id: 'decision-1', review_model: 'codex_sub:gpt-6.3-astra@high',
+    });
+  });
+
+  test('a milestone that no model may fix names the way out', async () => {
+    const decision: OpenDecision = {
+      ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable',
+      options: ['redo', 'abort'], blocked_reviewers: [],
+    };
+    await mount(decisionProps({ taskId: '', options: optionsFromEvent(decision), openDecisions: [decision] }));
+    expect(markup()).toContain(MESSAGES.en.guided.decision.fixBlockedNotice);
+  });
+
   test('renders highlighted question text and radio choice cards', async () => {
     await mount({
       open: true,
@@ -296,25 +332,49 @@ describe('GuidedDecisionModal', () => {
 
     const copy = MESSAGES.en.guided.decision;
     const html = markup();
-    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(copy.title);
-    expect(html).toContain(copy.intro);
     expect(html).toContain(copy.noteLabel);
     expect(html).toContain(copy.submit);
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('type="radio"');
-    const doc = new TestDocument();
-    const questionRoot = createRoot(doc.body as unknown as HTMLElement);
+    const { doc, unmount } = await mountDom(view);
     try {
-      await act(async () => { questionRoot.render(modalContent()); });
       const marks = collectElements(doc.body, (el) => el.className === 'term-mark');
       expect(marks.map((el) => [el.getAttribute('data-term-id'), el.textContent])).toEqual([['rfc', 'RFC']]);
     } finally {
-      act(() => questionRoot.unmount());
+      unmount();
     }
     expect(html).toContain(OPTIONS[0].label_en);
     expect(html).toContain(OPTIONS[0].hint_en);
-    const submitButton = elements(modalContent()).find((node) => node.type === Button && node.props.type === 'submit');
+    const submitButton = elements(view).find((node) => node.type === Button && node.props.type === 'submit');
     expect(submitButton?.props.disabled).toBe(true);
+  });
+
+  test('names the consequence of the selected option on the submit button', async () => {
+    const copy = MESSAGES.en.guided.decision;
+    const submitText = () => {
+      const button = findNode((node) => node.type === Button && node.props.type === 'submit');
+      return button.props.children;
+    };
+    await mount(decisionProps({ submitLabel: 'Reply to task M2-T10' }));
+    expect(submitText()).toBe('Reply to task M2-T10');
+
+    await chooseOption('approve');
+    expect(submitText()).toBe(copy.submitApprove);
+
+    await chooseOption('reject');
+    expect(submitText()).toBe(copy.submitReject);
+  });
+
+  test('shows the blocker before the reviewer summary', async () => {
+    await mount(decisionProps({
+      context: { kind: 'general', summary: 'Reviewer summary text.' },
+    }));
+    const copy = MESSAGES.en.guided.decision;
+    const html = markup();
+    expect(html).not.toContain('guided-decision__intro');
+    expect(html.indexOf(copy.blockerLabel)).toBeGreaterThan(-1);
+    expect(html.indexOf(copy.progressLabel)).toBeGreaterThan(html.indexOf(copy.blockerLabel));
+    expect(html.indexOf('guided-decision__summary')).toBeGreaterThan(html.indexOf('guided-decision__question'));
   });
 
   test('shows only the default approve/reject cards when no options are supplied', async () => {
@@ -452,11 +512,112 @@ describe('GuidedDecisionModal', () => {
     });
     const html = markup();
     expect(html).toContain('OOXML 编解码用例批量编写');
-    expect(html).toContain('自动自测已通过');
-    expect(html).toContain('范围限制：任务要求超出了本任务允许修改的文件范围');
-    expect(html).toContain('按当前文件范围继续放行');
+    expect(html).toContain('门禁已通过');
+    expect(html).toContain('范围限制：任务需求超出允许修改的文件范围');
+    expect(html).toContain('按当前白名单放行');
     expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
     expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
+  });
+
+  test.each([
+    ['en', AUTH_OPEN_DECISION, 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
+    ['zh', { ...AUTH_OPEN_DECISION, provider: 'anthropic_http', login_cmd: null, api_key_env: 'ANTHROPIC_API_KEY' },
+      'Anthropic API 登录已失效：请检查 ANTHROPIC_API_KEY，再选「批准」'],
+    ['en', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
+      'my_custom_cli login has expired: sign in again, then continue'],
+    ['zh', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
+      'my_custom_cli 登录已失效：请重新登录，再选「批准」'],
+  ] as const)('shows the sign-in notice of an auth-expired decision (%s)', async (locale, decision, notice) => {
+    await mount(decisionProps({
+      locale,
+      openDecisions: [decision],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+    const html = markup();
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain(notice);
+  });
+
+  test.each([
+    ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障，再选「批准」。'],
+  ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
+    await mount(decisionProps({
+      locale,
+      openDecisions: [ENV_OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+    const html = markup();
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(notice);
+    expect(html).not.toContain('data-auth-expired');
+  });
+
+  test.each([
+    ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
+    ['zh', '阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行'],
+  ] as const)('says how much work the task decision holds up, from the snapshot count of its own decision (%s)', async (locale, sentence) => {
+    const decisionBlocking = {
+      'decision-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 },
+      'decision-2': { in_milestone: 9, later_milestones: 9, later_tasks: 9 },
+    };
+    await mount(decisionProps({ locale, openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, decisionBlocking }));
+    const html = markup();
+    expect(html).toContain(`<p class="guided-decision__blocked" data-field="blocked">${sentence}</p>`);
+    expect(html.match(/data-field="blocked"/g)).toHaveLength(1);
+    // It reads before the choices, and the form still offers them.
+    expect(html.indexOf('data-field="blocked"')).toBeLessThan(html.indexOf('role="radiogroup"'));
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+  });
+
+  test.each([
+    ['all three counts are zero', { 'decision-1': { in_milestone: 0, later_milestones: 0, later_tasks: 0 } }],
+    ['the snapshot counts other decisions only', { 'decision-2': { in_milestone: 3, later_milestones: 2, later_tasks: 7 } }],
+    ['the snapshot has no counts', undefined],
+  ])('shows no blocked sentence when %s', async (_case, decisionBlocking) => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, decisionBlocking }));
+    const html = markup();
+    expect(html).not.toContain('data-field="blocked"');
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+  });
+
+  test('a legacy decision without an open record shows no blocked sentence', async () => {
+    await mount(decisionProps({ decisionBlocking: { 'decision-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 } } }));
+    expect(markup()).not.toContain('data-field="blocked"');
+  });
+
+  test('leaves a decision without a reason on its ordinary copy', async () => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
+    expect(markup()).not.toContain('data-auth-expired');
+  });
+
+  test('keeps the decision open and says still not signed in when the provider is not ready', async () => {
+    let fail!: (reason: unknown) => void;
+    const resolver = vi.fn((_payload: GuidedResolvePayload) => new Promise<unknown>((_resolve, reject) => {
+      fail = reject;
+    }));
+    const onResolved = vi.fn();
+    await mount(decisionProps({
+      openDecisions: [AUTH_OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+      onResolved,
+    }));
+    await chooseOption('approve');
+    await submitDecision();
+    expect(resolver).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      fail(new ApiError(409, 'Provider is still not ready', {
+        code: 'PROVIDER_STILL_NOT_READY', provider: 'claude_sub', reason: 'not_authenticated',
+        login_cmd: 'claude auth login', api_key_env: null,
+      }));
+      await Promise.resolve();
+    });
+
+    expect(markup()).toContain(MESSAGES.en.guided.decision.authExpired.stillNotReady);
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(findNode((node) => node.type === Button && node.props.type === 'submit').props.disabled).toBe(false);
   });
 });
 
@@ -568,7 +729,7 @@ describe('GuidedDecisionModal policy awareness', () => {
     expect(html).toMatch(new RegExp(`<button[^>]*data-primary="true"[^>]*>${copy.applyPolicyAndContinue(2)}</button>`));
     expect(html).toContain(copy.effects.task_scope_amendment);
     expect(html).toContain(copy.effects.milestone_signoff);
-    expect(html).toContain(copy.version(5));
+    expect(html).toContain(MESSAGES.en.guided.decision.exemptLead(5));
     expect(html).not.toContain('type="radio"');
     expect(html).not.toContain(copy.autoApproveSameKind);
     expect(html.match(/data-primary="true"/g)).toHaveLength(1);
@@ -683,8 +844,150 @@ describe('GuidedDecisionModal policy awareness', () => {
     for (const { props, expected } of cases) {
       await mount(decisionProps(props));
       expect(markup().match(/data-primary="true"/g) ?? []).toHaveLength(expected);
-      act(() => root?.unmount());
-      root = undefined;
+      unmountAll();
+      mounted = undefined;
     }
+  });
+});
+
+describe('GuidedDecisionModal plan_signoff', () => {
+  test.each(['en', 'zh'] as const)('uses its own title, choices and button text, without the same-kind opt-in (%s)', async (locale) => {
+    const plan = MESSAGES[locale].guided.decision.planSignoff;
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({
+      locale,
+      openDecisions: [{ ...OPEN_DECISION, decision_kind: 'plan_signoff' }],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+    }));
+
+    const html = markup();
+    expect(html).toContain('data-decision-kind="plan_signoff"');
+    for (const text of [plan.title, plan.approve, plan.approveHint, plan.reject, plan.rejectHint]) expect(html).toContain(text);
+    for (const text of [OPTIONS[0].label_en, OPTIONS[0].label_zh, MESSAGES[locale].approvalPolicy.autoApproveSameKind]) {
+      expect(html).not.toContain(text);
+    }
+    expect(sameKindCheckbox()).toBeUndefined();
+
+    const submitText = () => findNode((node) => node.type === Button).props.children;
+    await chooseOption('approve');
+    expect(submitText()).toBe(plan.approve);
+    await chooseOption('reject');
+    expect(submitText()).toBe(plan.reject);
+    await submitDecision();
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(resolver.mock.calls[0][0]).toMatchObject({ choice: 'reject', decisionId: 'decision-1', autoApproveSameKind: false });
+  });
+});
+
+describe('GuidedDecisionModal approval purposes (AC29)', () => {
+  const DIGEST = 'd'.repeat(64);
+  const PATHS: OpenDecision = {
+    ...OPEN_DECISION,
+    decision_kind: 'task_scope_amendment',
+    purpose: 'repair_paths',
+    cycle: 1,
+    candidate_id: 'cand-1',
+    repair_paths_digest: DIGEST,
+    repair_paths: {
+      baseline: {
+        candidate: {
+          node: { run_id: 'run-42', node_kind: 'task', target_id: 'M2-T10' }, cycle: 1, candidate_id: 'cand-1',
+          base_sha: 'b'.repeat(40), candidate_sha: 'a'.repeat(40), tree_sha: 'c'.repeat(40), repair_contract: 1,
+        },
+        round: 1,
+      },
+      missing: [
+        { issue_id: 'B002', operation: 'rename', path: 'src/old.ts', reason: 'Move the parser' },
+        { issue_id: 'B002', operation: 'rename', path: 'src/new.ts', reason: 'Move the parser' },
+        { issue_id: 'B003', operation: 'create', path: 'tests/<script>x</script>.ts', reason: '[link](javascript:alert(1)) **bold**' },
+      ],
+    },
+  };
+
+  test.each([
+    ['review_retry', 'general'], ['review_auth', 'general'], ['scope_amendment', 'task_scope_amendment'],
+    ['repair_paths', 'task_scope_amendment'], ['merge_conflict', 'merge_conflict'], ['milestone_signoff', 'milestone_signoff'],
+    ['plan_signoff', 'plan_signoff'],
+  ] as const)('states what a %s approval continues, in both locales', async (purpose, kind) => {
+    for (const locale of ['en', 'zh'] as const) {
+      await mount(decisionProps({ locale, openDecisions: [{ ...PATHS, purpose, decision_kind: kind }], approvalPolicy: STEP_BY_STEP_POLICY }));
+      const block = findNode((node) => node.props['data-field'] === 'purpose');
+      expect(block.props['data-purpose']).toBe(purpose);
+      expect(markup()).toMatch(locale === 'zh' ? /本次批准的用途/ : /What this approval allows/);
+      expect(markup().includes('data-field="repair-paths"')).toBe(purpose === 'repair_paths');
+    }
+  });
+
+  test('a decision without a purpose keeps the ordinary card', async () => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
+    expect(markup()).not.toContain('data-field="purpose"');
+  });
+
+  test('lists every requested path as text and echoes the digest only on approve', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [PATHS], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    const html = markup();
+    expect(html.match(/data-operation="rename"/g)).toHaveLength(2);
+    expect(html).toContain('src/old.ts');
+    expect(html).toContain('src/new.ts');
+    // Paths and reasons from the server are plain text: no element, no link, no markdown.
+    expect(html).toContain('tests/&lt;script&gt;x&lt;/script&gt;.ts');
+    expect(html).toContain('[link](javascript:alert(1)) **bold**');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('href=');
+    // Exact grants are never approved for the same kind in bulk.
+    expect(sameKindCheckbox()).toBeUndefined();
+
+    await chooseOption('approve');
+    await submitDecision();
+    const requests = resolver.mock.calls.map(([payload]) => toResolveRunRequest(payload));
+    expect(requests[0]).toMatchObject({ decision: 'approve', decision_id: 'decision-1', repair_paths_digest: DIGEST, auto_approve_same_kind: false });
+  });
+
+  test('a reject never carries the digest', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [PATHS], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    await chooseOption('reject');
+    await submitDecision();
+    expect(toResolveRunRequest(resolver.mock.calls[0][0])).not.toHaveProperty('repair_paths_digest');
+  });
+
+  test.each([
+    ['no digest', { repair_paths_digest: undefined }],
+    ['no file list', { repair_paths: undefined }],
+    ['an empty file list', { repair_paths: { ...PATHS.repair_paths!, missing: [] } }],
+  ])('without confirmation data (%s) only reject stays possible', async (_label, patch) => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [{ ...PATHS, ...patch }], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    expect(markup()).toContain('data-field="repair-paths-missing"');
+    await chooseOption('approve');
+    const submit = findNode((node) => node.type === Button && node.props.type === 'submit');
+    expect(submit.props.disabled).toBe(true);
+    await submitDecision();
+    expect(resolver).not.toHaveBeenCalled();
+    await chooseOption('reject');
+    await submitDecision();
+    expect(resolver.mock.calls.map(([payload]) => payload.choice)).toEqual(['reject']);
+  });
+
+  test('applying an exempting policy skips exact path grants', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({
+      openDecisions: [PATHS, { ...OPEN_DECISION, decision_id: 'decision-2', task_id: 'M2-T11' }],
+      approvalPolicy: EXEMPT_POLICY,
+      resolver,
+    }));
+    // The focused grant is not exempt, so the person answers it directly.
+    expect(markup()).toContain('type="radio"');
+    expect(markup()).not.toContain(MESSAGES.en.approvalPolicy.applyPolicyAndContinue(1));
+    await mount(decisionProps({
+      taskId: 'M2-T11',
+      openDecisions: [PATHS, { ...OPEN_DECISION, decision_id: 'decision-2', task_id: 'M2-T11' }],
+      approvalPolicy: EXEMPT_POLICY,
+      resolver,
+    }));
+    await submitDecision();
+    expect(resolver.mock.calls.map(([payload]) => payload.decisionId)).toEqual(['decision-2']);
   });
 });

@@ -1,31 +1,40 @@
 import './ContextDrawer.css';
+import { recoveryCopy } from './recoveryCopy';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type DecisionKind, type OpenDecision, type ResolveRunRequest,
+  ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type BlockedScope, type DecisionKind, type OpenDecision, type ResolveRunRequest,
   type RunApprovalState, type RunSnapshot, type UpdateRunApprovalPolicyRequest, type UpdateRunApprovalPolicyResult,
 } from '../../api/client';
-import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
-import type { LiveRunGraphView } from '../../engine/liveRunGraph';
+import { computeLiveSeconds, formatDurationSec, isRunStatusActive, useLiveClock } from '../../engine/liveClock';
+import { mapRunStatusToExecutionState, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
-import { translateTier } from '../../i18n/liveEvents';
+import { formatBlockedScope } from '../../i18n/blockedScope';
+import { eventPayload, translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
+import { taskDomain } from '../../engine/taskDomain';
 import { isRunLimitKey, limitPauseNotice, limitUsageRows, resumeAllowanceLabel } from '../../i18n/runLimits';
 import { gatesForPreset, isPolicyGateKind, type ApprovalGate } from '../../policy/approvalPolicy';
-import { LIVE_EVENT_LIMIT } from '../../state/runStore';
+import { isRunArchived, LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { ExecutionState, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
-import { NODE_HANDLES } from '../nodes/BatonNode';
+import { NODE_HANDLES } from '../nodes/nodeHandles';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
-import { TermScope } from '../term/TermScope';
+import { Chevron } from '../ui/Chevron';
+import { InspectorPanel } from '../ui/InspectorPanel';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
+import { RollingNumber } from '../ui/RollingNumber';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
+import { FailureRecoverySection, type RepairFailureSummary } from './FailureRecoverySection';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
 import { PanelTraceDetails, PanelTraceSection, type PanelTraceLoadState } from './PanelTraceSection';
 import { isPanelNodeId } from './panelTrace';
+import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
 export type DrawerOwner = 'decision' | 'task' | 'node' | 'handoff' | 'overview';
@@ -59,19 +68,23 @@ export function ShortRunId({ runId }: { runId: string }) {
   return <code className="run-short-id" title={runId}>{shortRunId(runId)}</code>;
 }
 
-/** The fixed side panel of Build: never a layer over the graph, never takes focus. */
+/** The docked panel of Build. Its header names the kind of content; each panel names its own object. */
 export function ContextDrawer({ locale, owner, pendingSelectionNotice = false, children }: {
   locale: Locale; owner: DrawerOwner; pendingSelectionNotice?: boolean; children?: ReactNode;
 }) {
+  const { guided, landing, palette } = MESSAGES[locale];
+  const title = owner === 'overview' ? guided.relay.overview.title
+    : owner === 'task' ? guided.nodeDetail.title
+      : owner === 'decision' ? palette.groups.inbox : guided.relay.drawerAria;
   return (
-    <aside className="context-drawer" aria-label={MESSAGES[locale].guided.relay.drawerAria} data-owner={owner}>
-      {pendingSelectionNotice ? (
-        <p className="context-drawer__notice" role="status" data-pending-selection="true">
-          {MESSAGES[locale].landing.pendingSelection}
-        </p>
-      ) : null}
-      {children}
-    </aside>
+    <InspectorPanel title={title} ariaLabel={guided.relay.drawerAria}>
+      <div className="context-drawer" data-owner={owner}>
+        {pendingSelectionNotice ? (
+          <p className="context-drawer__notice" role="status" data-pending-selection="true">{landing.pendingSelection}</p>
+        ) : null}
+        {children}
+      </div>
+    </InspectorPanel>
   );
 }
 
@@ -81,6 +94,34 @@ export function DrawerPanel({ panel, owner, children }: { panel: DrawerOwner; ow
   const isHidden = panel !== owner;
   useLayoutEffect(() => { termRegistry.refresh(); }, [termRegistry, isHidden]);
   return <section className="context-drawer__panel" data-panel={panel} hidden={isHidden}>{children}</section>;
+}
+
+/** The recorded and planned lines around a node: the way to a handoff without pointing at its line on the map. */
+export function NodeHandoffs({ nodeId, edges, labelOf, locale, onSelect }: {
+  nodeId: string;
+  edges: readonly { id: string; source: string; target: string }[];
+  labelOf(nodeId: string): string;
+  locale: Locale;
+  onSelect(edgeId: string): void;
+}) {
+  const copy = MESSAGES[locale].guided.relay;
+  const around = edges.filter((edge) => edge.source === nodeId || edge.target === nodeId);
+  if (!around.length) return null;
+  return (
+    <section className="context-drawer__section" data-field="node-handoffs">
+      <h3>{copy.nodeHandoffs}</h3>
+      <ul className="context-drawer__rows">
+        {around.map((edge) => (
+          <li key={edge.id}>
+            <button type="button" className="context-drawer__task" data-edge={edge.id} onClick={() => onSelect(edge.id)}>
+              <span className="context-drawer__label">{edge.target === nodeId ? copy.receivedFrom : copy.passedTo}</span>
+              <span className="context-drawer__row-main">{labelOf(edge.target === nodeId ? edge.source : edge.target)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /** Technical details, collapsed by default; only the user's own toggle is remembered, per panel type. */
@@ -96,7 +137,7 @@ export function DrawerDetails({ panel, locale, children, primary = false }: {
       <button type="button" className="context-drawer__details-toggle" aria-expanded={open} aria-controls={bodyId}
         data-primary={primary ? 'true' : undefined}
         onClick={() => { setOpen(!open); writeDrawerDetails(browserStorage(), panel, !open); }}>
-        {MESSAGES[locale].guided.relay.details}
+        <Chevron open={open} /> {MESSAGES[locale].guided.relay.details}
       </button>
       <div id={bodyId} className="context-drawer__details-body" hidden={!open}>{children}</div>
     </div>
@@ -134,14 +175,13 @@ function formatNodeRoleCost(
 
 /** Planner, milestone review, final gate and panel nodes. */
 export function RelayNodePanel({
-  node, state, locale, models, leanFlow = false, primary = false, panelTrace, focusProposalId, onSelectProposal,
+  node, state, locale, models, leanFlow = false, panelTrace, focusProposalId, onSelectProposal,
 }: {
   node: WorkflowNode;
   state: ExecutionState;
   locale: Locale;
   models?: readonly ModelTelemetry[];
   leanFlow?: boolean;
-  primary?: boolean;
   panelTrace?: PanelTraceLoadState;
   focusProposalId?: string | null;
   onSelectProposal?: (memberId: string, proposalId: string) => void;
@@ -179,7 +219,7 @@ export function RelayNodePanel({
           onSelectProposal={onSelectProposal}
         />
       ) : null}
-      <DrawerDetails panel="node" locale={locale} primary={primary}>
+      <DrawerDetails panel="node" locale={locale}>
         <dl className="context-drawer__facts">
           <dt>{relay.node.role}</dt>
           <dd data-field="role">{node.role ? translateRole(node.role, locale) : relay.unknown}</dd>
@@ -219,18 +259,6 @@ function hasRunReportClient(client: RunOverviewClient | undefined): client is Ru
     && typeof client.getPricing === 'function'
     && typeof client.syncPricing === 'function'
     && typeof client.saveCustomPricing === 'function';
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
-
-function eventPayload(event: Record<string, unknown>): Record<string, unknown> {
-  const raw = event.payload ?? event.payload_json;
-  if (typeof raw !== 'string') return asRecord(raw);
-  try { return asRecord(JSON.parse(raw)); } catch { return {}; }
 }
 
 /** The status endpoint supplies the full run event history in order. */
@@ -420,7 +448,8 @@ function PolicyApplyEffects({ ids, decisions, locale }: {
   const kinds = new Set(decisions?.filter(({ decision_id }) => ids.includes(decision_id)).map(({ decision_kind }) => decision_kind));
   return kinds.size > 0 ? (
     <ul className="context-drawer__rows">
-      {[...kinds].map((kind) => <li key={kind}>{MESSAGES[locale].approvalPolicy.effects[kind]}</li>)}
+      {[...kinds].map((kind) => <li key={kind}>{kind === 'plan_signoff'
+        ? MESSAGES[locale].guided.decision.planSignoff.effect : MESSAGES[locale].approvalPolicy.effects[kind]}</li>)}
     </ul>
   ) : null;
 }
@@ -434,22 +463,20 @@ function count(value: unknown): number {
 }
 
 /** The battle report and the model prices; both open as dialogs over the workbench. */
-function RunReportActions({ client, runId, locale, onToast, primary, onOpenPricing }: {
+function RunReportActions({ client, runId, locale, onToast, onOpenPricing }: {
   client: Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
   runId: string;
   locale: Locale;
   onToast: ReportToast;
-  primary: boolean;
   onOpenPricing?: () => void;
 }) {
   const messages = MESSAGES[locale];
   const reports = useBattleReport(client, locale, onToast);
   return (
     <>
-      <button type="button" className="context-drawer__button" aria-haspopup="dialog" disabled={reports.loading}
-        data-primary={primary ? 'true' : undefined}
+      <button type="button" className="context-drawer__button context-drawer__button--quiet" aria-haspopup="dialog" disabled={reports.loading}
         onClick={() => void reports.show(runId)}>{messages.guided.signOff.battleReport}</button>
-      <button type="button" className="context-drawer__button" aria-haspopup="dialog"
+      <button type="button" className="context-drawer__button context-drawer__button--quiet" aria-haspopup="dialog"
         onClick={onOpenPricing}>{messages.pricing.openButton}</button>
       {reports.report ? (
         <BattleReportModal report={reports.report} locale={locale} onClose={reports.close} onToast={onToast} />
@@ -482,8 +509,9 @@ export interface RunOverviewPanelProps extends DrawerApprovalProps {
 }
 
 /** The run history: choosing a run opens it. In Build it sits in the run overview, elsewhere in the top row. */
-export function RunHistorySelect({ runs, value, locale, onSelect }: {
+export function RunHistorySelect({ runs, value, locale, onSelect, current }: {
   runs: readonly RunListItem[]; value: string; locale: Locale; onSelect(runId: string): void;
+  current?: { status?: string; passed?: number; total?: number; elapsed?: string; archived?: boolean };
 }) {
   const inspector = MESSAGES[locale].inspector;
   return (
@@ -492,12 +520,22 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
       <select onMouseDown={closeAllOverlays} onFocus={closeAllOverlays} className="context-drawer__select" value={value} onChange={(event) => onSelect(event.currentTarget.value)}>
         {/* No run is shown yet (Blueprint): an empty choice, so that picking any run is a change. */}
         {runs.some((item) => item.id === value) ? null : <option value="">-</option>}
-        {runs.map((item) => (
-          <option key={item.id} value={item.id}>
-            {inspector.runHistoryOption(item.id, inspector.runStatuses[item.status] ?? item.status,
-              item.passed_tasks, item.total_tasks, formatDurationSec(item.elapsed_sec, locale))}
-          </option>
-        ))}
+        {runs.map((item) => {
+          // The header already names the shown run, so a choice says when it started; the full ID is on hover.
+          const started = item.created_at === null || item.created_at === undefined ? shortRunId(item.id)
+            : new Date(item.created_at * 1000).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          const shown = item.id === value ? current : undefined;
+          const status = shown?.status || item.status;
+          const archived = shown?.archived ?? (item.archived_at != null);
+          const base = inspector.runHistoryOption(started, inspector.runStatuses[status] ?? status,
+            shown?.passed ?? item.passed_tasks, shown?.total ?? item.total_tasks,
+            shown?.elapsed ?? formatDurationSec(item.elapsed_sec, locale));
+          return (
+            <option key={item.id} value={item.id} title={item.id}>
+              {archived ? `${base} · ${MESSAGES[locale].guided.inbox.archived}` : base}
+            </option>
+          );
+        })}
       </select>
     </label>
   );
@@ -663,8 +701,8 @@ export function RunOverviewPanel({
   const limitsCopy = messages.guided.limits;
   const approvalCopy = messages.approvalPolicy;
   const runId = text(snapshot.run?.id);
-  const short = shortRunId(runId);
   const status = typeof snapshot.run?.status === 'string' ? snapshot.run.status : '';
+  const isArchived = isRunArchived(snapshot.run, history?.runs);
   const done = snapshot.tasks.filter((task) => task.status === 'PASSED').length;
   const working = view.graph.nodes.filter((node) => view.nodeStates[node.id] === 'active').map((node) => node.label);
   const telemetry = snapshot.telemetry ?? null;
@@ -672,7 +710,10 @@ export function RunOverviewPanel({
   // The telemetry already counts up to server_now, so the clock adds only the time since then.
   const isActive = isRunStatusActive(status) && liveNowSec !== undefined && Number.isFinite(serverNow);
   const now = liveNowSec ?? 0;
+  const fallbackNow = useLiveClock(liveNowSec === undefined && activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0, serverNow);
+  const quotaNowSec = liveNowSec ?? fallbackNow;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);
+  const elapsedLabel = formatDurationSec(elapsed, locale, isActive);
   const billing = telemetry?.billing && (telemetry.billing.has_exact_billing === true || (telemetry.billing.total_calls ?? 0) > 0)
     ? telemetry.billing : null;
   const coverage = usageCoverage(billing, locale);
@@ -684,39 +725,43 @@ export function RunOverviewPanel({
   const models = telemetry?.models ?? [];
   const modelTimings = models.map((item) => {
     const active = isActive && Number.isFinite(item.active_started_at);
-    return { active, durationSec: computeLiveSeconds(item.duration_sec, serverNow, active, now) };
+    const elapsedPerCall = computeLiveSeconds(0, serverNow, active, now);
+    return { active, durationSec: item.duration_sec + elapsedPerCall * (item.active_calls ?? 1) };
   });
   const modelLiveTotal = modelTimings.reduce((sum, { durationSec }) => sum + durationSec, 0);
-  const pauseOrResume = controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
+  const pauseOrResume = !isArchived && controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
   const reportClient = hasRunReportClient(client) ? client : null;
-  const waiting = status === 'WAITING_HUMAN';
+  const waiting = !isArchived && status === 'WAITING_HUMAN';
   const { editor, openDecisions, blocked: approvalBusy, application } = useDrawerApprovalPolicy({
     runId, locale, client, snapshotPolicy: snapshot.approval_policy, snapshotDecisions: snapshot.open_decisions,
-    canEdit: Boolean(runId && (waiting || isRunStatusActive(status) || status === 'PENDING' || status === 'PAUSED')),
+    canEdit: Boolean(!isArchived && runId && (waiting || isRunStatusActive(status) || status === 'PENDING' || status === 'PAUSED')),
     disabled: Boolean(controls && (controls.busy || !controls.synced)), waiting,
     newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
   });
   const overviewEvents = useOverviewEvents(runId, snapshot.events, client);
   const openDeferrals = useMemo(() => overviewEvents && openDeferralCount(overviewEvents), [overviewEvents]);
   const showApply = application.remaining.length > 0;
-  const primaryTarget = !primaryAction ? null : showApply ? 'apply' : pauseOrResume ? 'control' : reportClient && onToast ? 'report' : 'export';
+  // Pausing, the report and the export are always at hand but never the next thing to do.
+  const primaryTarget = !primaryAction ? null : showApply ? 'apply' : status === 'PAUSED' ? 'control' : null;
 
   return (
     <>
-      <header className="context-drawer__head">
-        <h2 className="context-drawer__title">{copy.overview.title}</h2>
-      </header>
       <div className="context-drawer__upper">
-        <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p className="context-drawer__status-row">
           <span className="context-drawer__badge" data-field="status-badge" data-status={status}>
             {inspector.runStatuses[status] ?? (status || copy.unknown)}
           </span>
-          <span data-field="elapsed">{inspector.totalElapsed(formatDurationSec(elapsed, locale, isActive))}</span>
+          <span data-field="elapsed">{inspector.totalElapsed(elapsedLabel)}</span>
         </p>
-        <p data-field="tasks-done">{copy.overview.tasksDone(done, snapshot.tasks.length)}</p>
+        <p data-field="tasks-done"><RollingNumber>{copy.overview.tasksDone(done, snapshot.tasks.length)}</RollingNumber></p>
+        {snapshot.tasks.length > 0 ? (
+          <div className="relay-track" aria-hidden="true">
+            {snapshot.tasks.map((task, index) => <span key={text(task.id) || index} data-state={mapRunStatusToExecutionState(task.status)} />)}
+          </div>
+        ) : null}
+        <p data-field="run-status">{copy.overview.statuses[status] ?? copy.overview.statusOther(status || copy.unknown)}</p>
         <p data-field="cost">
-          {[inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale)), coverage].filter(Boolean).join(' · ')}
+          <RollingNumber>{inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale))}</RollingNumber>{coverage && ` · ${coverage}`}
         </p>
         {limitRows.length > 0 ? (
           <ul data-field="limit-usage" className="context-drawer__rows">
@@ -734,7 +779,8 @@ export function RunOverviewPanel({
           </p>
         ) : attention ? (
           <p data-field="attention" className="context-drawer__attention" title={attentionDetail}>
-            <strong>{messages.attention.badges[attention.category]}</strong>{` · ${attentionDetail}`}
+            <strong>{messages.attention.badges[attention.category]}</strong>{' · '}
+            <MarkdownInline text={attentionDetail} locale={locale} disableLinks />
           </p>
         ) : null}
         <p data-field="holder">{working.length
@@ -759,31 +805,33 @@ export function RunOverviewPanel({
                 data-primary={primaryTarget === 'control' ? 'true' : undefined}
                 onClick={() => pauseOrResume.changeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}>
                 {status === 'RUNNING'
-                  ? copy.overview.pauseRun(short)
+                  ? copy.overview.pauseRun
                   : limitPause && isRunLimitKey(limitPause.limit)
                     ? resumeAllowanceLabel(limitPause, projectLimits, locale)
-                    : copy.overview.resumeRun(short)}
+                    : copy.overview.resumeRun}
               </button>
             ) : null}
             {onStop ? (
               <button type="button" className="context-drawer__button" disabled={approvalBusy}
-                onClick={onStop}>{copy.overview.stopRun(short)}</button>
+                onClick={onStop}>{copy.overview.stopRun}</button>
             ) : null}
             {onExportCase && runId && (
-              <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}
-                data-primary={primaryTarget === 'export' ? 'true' : undefined}>
+              <button type="button" className="context-drawer__button context-drawer__button--quiet" onClick={() => onExportCase(runId)}>
                 {copy.overview.exportCase}
               </button>
             )}
-            {reportClient && onToast ? <RunReportActions onOpenPricing={onOpenPricing} client={reportClient} runId={runId} locale={locale} onToast={onToast}
-              primary={primaryTarget === 'report'} /> : null}
+            {reportClient && onToast ? (
+              <RunReportActions key={`${text(snapshot.run?.repo_path)}:${runId}`} onOpenPricing={onOpenPricing}
+                client={reportClient} runId={runId} locale={locale} onToast={onToast} />
+            ) : null}
           </div>
         ) : null}
         {history && history.runs.length > 0 ? (
-          <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect} />
+          <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect}
+            current={{ status, archived: isArchived, passed: done, total: snapshot.tasks.length, elapsed: telemetry ? elapsedLabel : undefined }} />
         ) : null}
-        <p className="context-drawer__hint">{copy.overview.hint}</p>
       </div>
+      <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
       <RunPlanCheck key={runId} events={overviewEvents ?? snapshot.events} historyPending={!overviewEvents} locale={locale} />
       <DrawerDetails panel="overview" locale={locale}>
         {telemetry && telemetry.stages.length > 0 ? (
@@ -823,6 +871,7 @@ export function RunOverviewPanel({
             <ul className="context-drawer__rows">
               {models.map((item, index) => {
                 const { active, durationSec } = modelTimings[index];
+                const average = active && item.calls > 0 ? durationSec / item.calls : item.avg_sec;
                 // The server's share is of the total model time; recount it once active models have moved on.
                 const rawShare = typeof item.share_pct === 'number' && Number.isFinite(item.share_pct) ? item.share_pct : 0;
                 const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : rawShare;
@@ -832,7 +881,7 @@ export function RunOverviewPanel({
                       <strong>{formatProviderModel(item.display_provider || item.provider, item.model)}</strong>
                       <span className="context-drawer__label">{translateRole(item.role, locale)}</span>
                       <span className="context-drawer__label">
-                        {`${inspector.callCount(item.calls)} · ${inspector.avgDuration(formatDurationSec(item.avg_sec, locale))} · ${share.toFixed(1)}%`}
+                        {`${inspector.callCount(item.calls)} · ${inspector.avgDuration(formatDurationSec(average, locale))} · ${share.toFixed(1)}%`}
                       </span>
                       {billing ? (
                         <span className="context-drawer__label">
@@ -859,6 +908,8 @@ export function RunOverviewPanel({
                 const taskId = text(task.id, `task-${index}`);
                 const taskStatus = text(task.status);
                 const role = text(task.current_role ?? task.assignee_role);
+                const domain = taskDomain(task);
+                const domainLabel = domain ? MESSAGES[locale].guided.m3.lineup.sceneMode.domains[domain] : '';
                 const timing = telemetry?.task_timings?.[taskId];
                 const taskActive = isActive && timing?.is_active === true && Number.isFinite(timing.started_at);
                 const seconds = timing ? computeLiveSeconds(timing.duration_sec, serverNow, taskActive, now) : count(task.duration_sec);
@@ -867,10 +918,10 @@ export function RunOverviewPanel({
                     <button type="button" className="context-drawer__task" data-task={taskId}
                       onClick={onSelectTask ? () => onSelectTask(taskId) : undefined}>
                       <span className="context-drawer__row-main">
-                        <strong>{taskId} {text(task.title)}</strong>
+                        <strong>{taskId} <MarkdownInline text={text(task.title)} locale={locale} disableLinks /></strong>
                         <span className="context-drawer__label">
                           {[inspector.runStatuses[taskStatus] ?? taskStatus, task.tier ? translateTier(text(task.tier), locale) : '',
-                            role ? translateRole(role, locale) : ''].filter(Boolean).join(' · ')}
+                            role ? translateRole(role, locale) : '', domainLabel].filter(Boolean).join(' · ')}
                         </span>
                       </span>
                       <span className="context-drawer__row-value">{formatDurationSec(seconds, locale, taskActive)}</span>
@@ -882,8 +933,6 @@ export function RunOverviewPanel({
           ) : <p className="context-drawer__label">{inspector.noTasks}</p>}
         </section>
         <dl className="context-drawer__facts">
-          <dt>{copy.overview.runId}</dt>
-          <dd className="context-drawer__run-id"><code>{String(snapshot.run?.id ?? copy.unknown)}</code></dd>
           <dt>{copy.overview.runStatus}</dt>
           <dd>{status || copy.unknown}</dd>
         </dl>
@@ -910,12 +959,16 @@ export interface RunDecisionPanelProps extends DrawerApprovalProps {
   decisionId?: string | null;
   approvalPolicy?: ApprovalPolicySnapshot | null;
   openDecisions?: readonly OpenDecision[];
+  /** The snapshot's blocked counts by decision ID; the panel shows the one of its own decision. */
+  decisionBlocking?: Readonly<Record<string, BlockedScope>>;
   /** Forward the supplied guards to resolveRun and return true once the server accepts the answer. */
   onDecide(runId: string, action: 'approve' | 'reject', note: string, options?: RunDecisionOptions): Promise<boolean>;
   client?: RunApprovalClient;
 }
 
 export interface FailedRunDecisionPanelProps {
+  onOpenRecovery?: () => void;
+  advanced?: boolean;
   runId: string;
   detail: string | null;
   locale: Locale;
@@ -928,14 +981,27 @@ export interface FailedRunDecisionPanelProps {
   onLater(): void;
   /** Reads and acts on the run's failure diagnosis; without it the panel offers retry, replan and later only. */
   diagnosis?: FailureDiagnosisBinding;
+  /** The run's repair state (`useRepairSummary`); on a repair-contract run retry and hand-back act per task. */
+  repair?: RepairFailureSummary | null;
 }
 
 /** A FAILED run asks what to do next; its failure diagnosis decides which action leads. */
 export function FailedRunDecisionPanel({
-  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater, diagnosis,
+  runId, detail, locale, busy, disabled = false, primary = true, onOpenRecovery, advanced, onRetry, onStopAndReplan, onLater, diagnosis, repair,
 }: FailedRunDecisionPanelProps) {
   const copy = MESSAGES[locale].guided.m3.failed;
   const blocked = busy || disabled;
+  if (onOpenRecovery) return (
+    <div className="run-decision" data-run={runId} data-failed="true">
+      <h2 className="context-drawer__title">{copy.decisionTitle(shortRunId(runId))}</h2>
+      <div className="context-drawer__actions">
+        <button className="context-drawer__button" data-primary={primary ? 'true' : undefined} aria-haspopup="dialog"
+          disabled={blocked} onClick={onOpenRecovery}>{recoveryCopy[locale].title}</button>
+        <button className="context-drawer__button" onClick={onLater}>{recoveryCopy[locale].later}</button>
+      </div>
+      <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
+    </div>
+  );
   return (
     <div className="run-decision" data-run={runId} data-failed="true">
       <header className="context-drawer__head">
@@ -944,8 +1010,10 @@ export function FailedRunDecisionPanel({
       <div className="context-drawer__upper">
         {/* The decision leads: the raw output below repeats the failure banner and would push it out of view. */}
         <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
-          primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
+          primary={primary} advanced={advanced} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
           onLater={onLater} />
+        <FailureRecoverySection key={runId} runId={runId} locale={locale} blocked={blocked} diagnosis={diagnosis}
+          repair={repair} />
         <p className="context-drawer__hint">{copy.retryHint}</p>
         {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
         <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
@@ -957,7 +1025,7 @@ export function FailedRunDecisionPanel({
 /** A decision of the whole run that names no task, for example a milestone review asking to change the plan. */
 export function RunDecisionPanel({
   runId, question, milestoneId, locale, busy, disabled = false, primary = true,
-  decisionKind, decisionId, approvalPolicy, newlyExemptDecisionIds, openDecisions,
+  decisionKind, decisionId, approvalPolicy, newlyExemptDecisionIds, openDecisions, decisionBlocking,
   onDecide, client, onPolicyUpdated, onApprovalRefresh,
 }: RunDecisionPanelProps) {
   const messages = MESSAGES[locale];
@@ -976,15 +1044,17 @@ export function RunDecisionPanel({
     canEdit: true, waiting: true, disabled: busy || disabled || submitting,
     newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
   });
-  const short = shortRunId(runId);
   const currentDecision = currentDecisions?.find(({ decision_id }) => decision_id === decisionId);
   const decisionBlocked = blocked || Boolean(decisionId
     && (application.settled?.has(decisionId) || (currentDecisions && !currentDecision)));
   const kind = currentDecision?.decision_kind ?? decisionKind;
+  // The stop after planning is a launch option, not an approval gate: its own copy and no policy editor.
+  const planSignoff = kind === 'plan_signoff' ? messages.guided.decision.planSignoff : null;
   const expectedVersion = version ?? 0;
   const sameKind = sameKindVersion === expectedVersion;
   const showSameKind = Boolean(decisionId) && isPolicyGateKind(kind);
   const showApply = application.remaining.length > 0;
+  const holdsUp = formatBlockedScope(decisionId ? decisionBlocking?.[decisionId] : undefined, locale);
 
   async function decide(action: 'approve' | 'reject') {
     if (decisionBlocked || submitPending.current) return;
@@ -1024,12 +1094,20 @@ export function RunDecisionPanel({
   return (
     <div className="run-decision" data-run={runId} data-decision-kind={kind ?? undefined}>
       <header className="context-drawer__head">
-        <h2 className="context-drawer__title">{copy.runDecisionTitle(short)}</h2>
+        <h2 className="context-drawer__title">{planSignoff ? planSignoff.title : copy.runDecisionTitle(shortRunId(runId))}</h2>
       </header>
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
-        {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
-        <p className="context-drawer__hint">{copy.runDecisionHint}</p>
+        {question ? (
+          <MarkdownAuto
+            className="run-decision__question"
+            text={cleanHumanPrompt(question)}
+            locale={locale}
+            termLocale={locale}
+          />
+        ) : null}
+        {holdsUp ? <p className="run-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
+        <p className="context-drawer__hint">{planSignoff ? planSignoff.hint : copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
         <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={decisionBlocked}
           onChange={(event) => setDraft({ key: draftKey, note: event.currentTarget.value, sameKindVersion })} />
@@ -1041,7 +1119,7 @@ export function RunDecisionPanel({
             <span>{approvalCopy.autoApproveSameKind}</span>
           </label>
         ) : null}
-        {editor}
+        {planSignoff ? null : editor}
         {showApply ? <PolicyApplyEffects ids={application.remaining} decisions={currentDecisions} locale={locale} /> : null}
         {application.error || decisionError ? (
           <p className="context-drawer__policy-error" role="alert">{application.error || decisionError}</p>
@@ -1050,10 +1128,11 @@ export function RunDecisionPanel({
           <button type="button" className="context-drawer__button context-drawer__button--primary"
             disabled={showApply ? blocked || !application.canApply : decisionBlocked} data-primary={primary ? 'true' : undefined}
             onClick={() => showApply ? application.apply(decisionId ? { decisionId, text: note } : undefined) : decide('approve')}>
-            {showApply ? approvalCopy.applyPolicyAndContinue(application.remaining.length) : copy.approveRun(short)}
+            {showApply ? approvalCopy.applyPolicyAndContinue(application.remaining.length)
+              : planSignoff ? planSignoff.approve : copy.approveRun}
           </button>
           <button type="button" className="context-drawer__button" disabled={decisionBlocked}
-            onClick={() => decide('reject')}>{copy.rejectRun(short)}</button>
+            onClick={() => decide('reject')}>{planSignoff ? planSignoff.reject : copy.rejectRun}</button>
         </div>
       </div>
     </div>

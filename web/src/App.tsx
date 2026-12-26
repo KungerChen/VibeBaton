@@ -1,25 +1,34 @@
 import './App.css';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { ApiError, BatonApiClient, takeLoginCodeFromUrl, type ApiMode, type InboxBriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
+import { AssistantHeaderButton } from './components/assistant/AssistantHeaderButton';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
-import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { DecisionInbox, GuidedWorkbench } from './components/guided';
+import { recoveryRoute } from './components/guided/recoveryCopy';
+import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
-import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
-import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
-import { SettingsCentre } from './components/settings/SettingsCentre';
+import { shortRunId } from './components/guided/ContextDrawer';
+import type { ReviewSettings } from './components/guided/reviewSeparation';
+import { LaunchPolicySlot } from './components/guided/LaunchPolicySlot';
+import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
+import { SceneModeOffer } from './components/guided/SceneModeOffer';
+import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
+import type { SettingsEntry } from './components/settings/settingsEntry';
+import type { SettingsCentreProps } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
-import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
+import type { BlueprintDraft, GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
-import { setTypewriterOn, useTypewriterPref } from './components/guided/typewriterStore';
-import { buildPaletteCommands, CommandPalette, isPaletteBlocked, paletteShortcutAction } from './components/palette';
+import { isPaletteBlocked, paletteShortcutAction } from './components/palette/shortcut';
+import { buildPaletteCommands } from './components/palette/registry';
+import { PaletteLauncher } from './components/palette/PaletteLauncher';
 import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRoot';
-import { setTermLensOn, toggleTermLens, useTermLensStore } from './components/term/termStore';
+import { toggleTermLens } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
-import { LabHost } from './components/lab/LabHost';
 import type { LabLineupHandoff } from './components/lab/labLineup';
+import { PageErrorBoundary } from './components/ui/PageErrorBoundary';
 import { ToastHost, useToasts } from './components/ui/Toast';
 import {
   buildAlertFingerprint,
@@ -33,23 +42,38 @@ import {
 } from './engine/attentionAlerts';
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
+import type { Locale } from './i18n/messages';
 import { formatRoute, parseHash, useHashRoute, type Route, type RunRoute, type SettingsSection } from './lib/hashRoute';
 import {
   dispatchLanding, expireLanding, hasLandingParams, LANDING_TIMEOUT_MS, landingParentLabel,
   setLandingNavigator, setLandingNotifier, type LandingNotice,
 } from './lib/locationLanding';
 import { registerOverlayLandings } from './lib/overlayLanding';
-import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
+import { useMobileViewport } from './lib/mobileViewport';
+import { trustSystemAnimations } from './lib/motion';
+import { hasActiveOverlay } from './lib/overlay';
+import { isWorkspaceIdentity, sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
 import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
 
+const SettingsCentre = lazy(() => import('./components/settings/SettingsCentre'));
+const GlossaryDrawer = lazy(() => import('./components/guided/GlossaryDrawer').then(({ GlossaryDrawer }) => ({ default: GlossaryDrawer })));
+const RemoteLoginView = lazy(() => import('./components/guided/RemoteLoginView').then(({ RemoteLoginView }) => ({ default: RemoteLoginView })));
+const MobileWorkbench = lazy(() => import('./components/guided/MobileWorkbench').then(({ MobileWorkbench }) => ({ default: MobileWorkbench })));
+// Inside the settings window, so its close button and navigation keep working when a section cannot load.
+function SettingsContent(props: SettingsCentreProps) {
+  const { locale } = useI18n();
+  return <PageErrorBoundary locale={locale}><SettingsCentre {...props} /></PageErrorBoundary>;
+}
+const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
+
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
 
 interface OpenedRunLink {
   runId: string;
-  workspace: WorkspaceIdentity;
+  workspace: WorkspaceIdentity & { workspace_key?: string };
   client: BatonApiClient;
   snapshot: LiveRunSnapshot;
 }
@@ -76,12 +100,15 @@ function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
 
 function AppContent() {
   const { locale, messages, setLocale } = useI18n();
-  const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled, soundVolume } = useTheme();
-  const { on: termLens } = useTermLensStore();
-  const typewriter = useTypewriterPref();
+  const { soundEnabled, soundVolume } = useTheme();
   const [client] = useState(() => new BatonApiClient());
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  // Resizing unmounts the desktop workbench. Keep its pending drafts only within this login.
+  const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
+  const [blueprintPending, setBlueprintPending] = useState(false);
+  const isMobileViewport = useMobileViewport();
   const { route, navigate } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
   const [baseRoute, setBaseRoute] = useState<BaseRoute>(() => {
@@ -92,39 +119,71 @@ function AppContent() {
   });
   const baseRouteRef = useRef(baseRoute);
   const requestedView = route.view === 'settings' ? baseRoute : route;
-  const linkedRun = requestedView.view === 'run' && requestedView.workspacePath ? requestedView : null;
+  const linkedRun = requestedView.view === 'run' && (requestedView.workspacePath || requestedView.workspaceKey) ? requestedView : null;
   const [openedRun, setOpenedRun] = useState<OpenedRunLink | null>(null);
   const activeRunLink = linkedRun && openedRun && openedRun.runId === linkedRun.runId
-    && openedRun.workspace.path === linkedRun.workspacePath ? openedRun : null;
+    && (linkedRun.workspaceKey ? openedRun.workspace.workspace_key === linkedRun.workspaceKey : openedRun.workspace.path === linkedRun.workspacePath) ? openedRun : null;
   const openingRunLink = linkedRun !== null && activeRunLink === null;
   const effectiveRoute = openingRunLink ? BLUEPRINT_ROUTE : requestedView;
   const inLab = effectiveRoute.view === 'lab';
   const guidedView = useRef<HTMLDivElement>(null);
+  const [selectedTask, setSelectedTask] = useState<{ runId: string | null; taskId: string | null }>({ runId: null, taskId: null });
+  const handleSelectedTaskChange = useCallback((runId: string | null, taskId: string | null) => {
+    setSelectedTask({ runId, taskId });
+  }, []);
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
-  const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string }>({ open: false });
+  // Null until the first open, then the drawer stays mounted so closing can hand focus back.
+  const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string } | null>(null);
   const openGlossary = useCallback((termId?: string) => setGlossaryState({ open: true, termId }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsIndex, setSettingsIndex] = useState<readonly SettingsEntry[]>([]);
+  useEffect(() => {
+    if (paletteOpen) void import('./components/settings/searchIndex').then(({ SETTINGS_ENTRIES }) => setSettingsIndex(SETTINGS_ENTRIES), () => {});
+  }, [paletteOpen]);
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
   const followedRunRef = useRef<{ runId: string; stage: 'build' | 'signoff' } | null>(null);
   const [, refreshPaletteTargets] = useReducer((version: number) => version + 1, 0);
   const [providersVersion, setProvidersVersion] = useState(0);
   const wasInSettings = useRef(route.view === 'settings');
-  const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
   const lockGuidedSessionRef = useRef<(() => GuidedSessionSwitchLock) | null>(null);
   const lineupDraftRef = useRef<LineupDraft | null>(null);
   const pricingWrite = useRef<Promise<void> | null>(null);
   const [defaultsVersion, setDefaultsVersion] = useState(0);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null);
+  const notificationSettingsSeq = useRef(0);
+  const [reviewSeparation, setReviewSeparation] = useState<ReviewSettings>();
+  const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
   const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
-  const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
+  const [inboxSnapshot, setInboxSnapshot] = useState<InboxBriefingResponse>();
+  const inboxState = inboxSnapshot?.inbox ?? { window: 20, items: [] };
+  const inboxWorkspaceKey = inboxSnapshot?.workspace_key;
+  const briefing = inboxSnapshot?.briefing ?? null;
   const inboxRequests = useRef({ sent: 0, applied: 0 });
-  const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
-  const [briefingOpen, setBriefingOpen] = useState(false);
-  const briefingRequests = useRef({ sent: 0, applied: 0 });
-  const { toasts, push } = useToasts();
+  const [briefingFailed, setBriefingFailed] = useState(false);
+  const refreshRequested = useRef(false);
+  useEffect(() => {
+    if (mode !== 'local' || authRequired || refreshRequested.current) return;
+    refreshRequested.current = true;
+    void client.refreshModelCatalogInBackground?.().catch(() => {});
+  }, [client, mode, authRequired]);
+
+  const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
+  const [sceneOfferAllowed, setSceneOfferAllowed] = useState(false);
+  const [sceneOfferHidden, setSceneOfferHidden] = useState(false);
+  const sceneModeRequests = useRef({ sent: 0, applied: 0, workspace: 0, write: 0 });
+  const [upgradeSkipped, setUpgradeSkipped] = useState<ReadonlySet<string>>(() => new Set());
+  const [upgradeFailedDismissals, setUpgradeFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
+  const upgradeSession = useMemo<ModelUpgradeSession>(() => ({
+    skipped: upgradeSkipped,
+    onSkip: (fingerprints) => setUpgradeSkipped((previous) => new Set([...previous, ...fingerprints])),
+    failedDismissals: upgradeFailedDismissals,
+    onDismissFailed: (ids) => setUpgradeFailedDismissals(new Set(ids)),
+  }), [upgradeSkipped, upgradeFailedDismissals]);
+  const { toasts, push, dismiss } = useToasts();
   const landingRequested = hasLandingParams(route);
   const [readyRunLanding, setReadyRunLanding] = useState<RunRoute | null>(null);
   const runLandingDeadline = useRef<{ hash: string; expiresAt: number } | null>(null);
@@ -133,7 +192,9 @@ function AppContent() {
   const showLandingNote = useEffectEvent(({ route, locationId, reason }: LandingNotice) => {
     const parent = landingParentLabel(route, locationId, locale);
     push(messages.landing.unavailable
-      .replace('{reason}', () => messages.landing[reason])
+      .replace('{reason}', () => reason === 'handled' ? messages.landing.no_decision
+        : reason === 'policy_changed' ? messages.approvalPolicy.decisionChanged
+        : reason === 'workspace_changed' ? ASSISTANT_STRINGS[locale].workspaceCheckFailed : messages.landing[reason])
       .replace('{parent}', () => parent), 'err');
   });
 
@@ -161,21 +222,21 @@ function AppContent() {
   });
 
   useEffect(() => {
-    const workspacePath = linkedRun?.workspacePath;
-    if (!linkedRun || !workspacePath) {
+    const sourceId = linkedRun?.workspacePath ?? linkedRun?.workspaceKey;
+    if (!linkedRun || !sourceId) {
       setOpenedRun(null);
       return;
     }
-    if (mode === null) return;
+    if (mode === null || authRequired) return;
     const copy = ASSISTANT_STRINGS[locale];
     const { runId } = linkedRun;
-    const sourceHint = copy.navigateOtherProject.replace('{project}', () => workspacePath);
+    const sourceHint = copy.navigateOtherProject.replace('{project}', () => sourceId);
     let active = true;
     async function openRunLink() {
       const workspace = mode === 'local' ? await assistantStore.refreshWorkspaceInfo() : null;
       if (!active) return;
       if (!workspace) { rejectRunLink(copy.workspaceCheckFailed); return; }
-      if (workspace.path !== workspacePath) { rejectRunLink(sourceHint); return; }
+      if ((linkedRun?.workspaceKey ? workspace.workspace_key : workspace.path) !== sourceId) { rejectRunLink(sourceHint); return; }
       const scopedClient = client.withRunWorkspace(workspace);
       try {
         const snapshot = await scopedClient.getRun(runId);
@@ -183,6 +244,9 @@ function AppContent() {
         if (!sameWorkspace(workspace, assistantStore.getSnapshot().currentWorkspace)) {
           rejectRunLink(sourceHint);
           return;
+        }
+        if (linkedRun?.workspacePath && workspace.workspace_key && route === linkedRun) {
+          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state });
         }
         setOpenedRun((previous) => previous?.runId === runId && sameWorkspace(previous.workspace, workspace)
           ? previous : { runId, workspace, client: scopedClient, snapshot });
@@ -195,7 +259,7 @@ function AppContent() {
     }
     void openRunLink();
     return () => { active = false; };
-  }, [client, linkedRun, locale, mode]);
+  }, [client, linkedRun, locale, mode, authRequired]);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -212,13 +276,14 @@ function AppContent() {
     wasInSettings.current = route.view === 'settings';
   }, [route, effectiveRoute, inLab]);
 
-  function openSettings(section: SettingsSection) {
+  function openSettings(section: SettingsSection, query?: Readonly<Record<string, string>>) {
     const switching = route.view === 'settings';
     const base = switching ? baseRouteRef.current : route;
     baseRouteRef.current = base;
     setBaseRoute(base);
     const baseHash = base.view === 'none' ? '' : formatRoute(base);
-    navigate({ view: 'settings', section }, {
+    const params = mode === 'local' ? query : undefined;
+    navigate({ view: 'settings', section, params }, {
       replace: switching,
       state: { settingsBase: baseHash, settingsFrom: switching ? window.history.state?.settingsFrom : baseHash },
     });
@@ -276,45 +341,48 @@ function AppContent() {
     return () => window.removeEventListener?.('keydown', onGlobalShortcut, true);
   }, []);
 
-  useLayoutEffect(() => {
-    const workbench = guidedView.current;
+  useEffect(() => {
     const selectedRun = effectiveRoute.view === 'run' ? effectiveRoute : null;
     const hash = route.view === 'none' ? '' : formatRoute(route);
-    const syncView = () => {
-      let taskId: string | null = null;
-      // The dock identifies the rendered run while a route can already point at the next one.
-      if (selectedRun && workbench?.querySelector?.('.bottom-dock')?.getAttribute('data-run') === selectedRun.runId) {
-        if (selectedRun.stage === 'build') {
-          const nodeId = workbench.querySelector('.guided-relay__node--selected')?.getAttribute('data-id');
-          taskId = nodeId ? taskIdFromNodeId(nodeId) : null;
-        } else {
-          taskId = workbench.querySelector('.node-detail-drawer__task-id')?.textContent ?? null;
-        }
-      }
-      assistantStore.setView({ route: hash, run_id: selectedRun?.runId ?? null, task_id: taskId, locale });
-    };
-    syncView();
-    if (!selectedRun || !workbench || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(syncView);
-    observer.observe(workbench, {
-      subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-id', 'data-run'],
+    assistantStore.setView({
+      route: hash,
+      run_id: selectedRun?.runId ?? null,
+      task_id: selectedRun && selectedTask.runId === selectedRun.runId ? selectedTask.taskId : null,
+      locale,
     });
-    return () => observer.disconnect();
-  }, [route, effectiveRoute, locale]);
+  }, [route, effectiveRoute, selectedTask, locale]);
 
   useEffect(() => {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
   }, [mode, route.view, navigate]);
 
+  // Keep the stream, history, controls and approval forms on the same workspace as the displayed run.
+  const [runWorkspace, setRunWorkspace] = useState<WorkspaceIdentity | null>();
+  const noteRunWorkspace = useCallback((workspace: WorkspaceIdentity) => {
+    if (!isWorkspaceIdentity(workspace)) return;
+    assistantStore.noteLoadedWorkspace(workspace);
+    setRunWorkspace(previous => sameWorkspace(previous ?? null, workspace) ? previous : workspace);
+  }, []);
+  // Mobile does not mount the desktop session reader. Verify its source before opening the run.
+  useEffect(() => {
+    if (!isMobileViewport || mode !== 'local' || authRequired || linkedRun || runWorkspace !== undefined) return;
+    let current = true;
+    void assistantStore.refreshWorkspaceInfo().then(workspace => { if (current) setRunWorkspace(workspace); });
+    return () => { current = false; };
+  }, [isMobileViewport, mode, authRequired, linkedRun, runWorkspace]);
+  const runClient = useMemo(() => activeRunLink?.client ?? (runWorkspace ? client.withRunWorkspace(runWorkspace) : undefined),
+    [activeRunLink, runWorkspace, client]);
+  const runReady = runClient && !openingRunLink;
+  const pendingRun = useRef<{ id: string; follow: boolean } | null>(null);
   const runStore = useMemo(() => createRunStore({
-    client: activeRunLink?.client ?? client,
+    client: runClient ?? client,
     initialSnapshot: activeRunLink?.snapshot,
     onError: (error) => {
-      if (activeRunLink && error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
+      if (error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
         void assistantStore.refreshWorkspaceInfo();
       } else push(errorMessage(error), 'err');
     },
-    onStreamError: activeRunLink ? () => { void assistantStore.refreshWorkspaceInfo(); } : undefined,
+    onStreamError: () => { void assistantStore.refreshWorkspaceInfo(); },
     onStreamSnapshot: (snapshot) => {
       if (initialSnapshotHydratedRef.current) return;
       const streamRunId = typeof snapshot.run?.id === 'string' ? snapshot.run.id : null;
@@ -324,7 +392,14 @@ function AppContent() {
       }
       initialSnapshotHydratedRef.current = true;
     },
-  }), [client, activeRunLink, push]);
+  }), [client, runClient, activeRunLink, push]);
+  const showRun = useCallback((id: string, follow = false) => {
+    if (openingRunLink) return;
+    // Restoring a session can select its run in the same render that reports its workspace.
+    if (!runClient) { pendingRun.current = { id, follow }; return; }
+    if (follow) void runStore.followRun(id);
+    else void runStore.selectRun(id, true);
+  }, [openingRunLink, runClient, runStore]);
   const {
     snapshot: liveSnapshot,
     recentRuns,
@@ -353,72 +428,108 @@ function AppContent() {
   const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
   const liveRunStatus = run?.status;
 
-  const refreshInbox = useEffectEvent(() => {
+  const refreshInboxBriefing = useEffectEvent(async () => {
     const requests = inboxRequests.current;
     const requestId = ++requests.sent;
-    void client.getInbox().then((response) => {
+    try {
+      const response = await client.getInboxBriefing();
+      if (requestId <= requests.applied) return;
+      const activeKey = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
+      if (activeKey && response.workspace_key && response.workspace_key !== activeKey) return;
+      requests.applied = requestId;
+      setInboxSnapshot(response);
+      setBriefingFailed(false);
+    } catch {
+      if (requestId > requests.applied) setBriefingFailed(true);
+      // Snapshot availability must not interrupt or clear the rest of the workbench.
+    }
+  });
+
+  useEffect(() => {
+    if (mode === 'local' && !authRequired) {
+      void refreshInboxBriefing();
+    }
+  }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
+
+  function applyScene(updated: SceneModeResponse) {
+    const requests = sceneModeRequests.current;
+    if (requests.workspace !== workspaceChangeCount) return;
+    requests.write++;
+    requests.applied = requests.sent;
+    setSceneMode(updated);
+  }
+
+  const lastSceneRefresh = useRef(0);
+  const refreshSceneMode = useEffectEvent(() => {
+    if (mode !== 'local' || authRequired || typeof client.getSceneMode !== 'function') return;
+    lastSceneRefresh.current = Date.now();
+    const requests = sceneModeRequests.current;
+    const requestId = ++requests.sent;
+    void client.getSceneMode().then((response) => {
       if (requestId <= requests.applied) return;
       requests.applied = requestId;
-      setInboxState(response);
+      setSceneMode(response);
+      setSceneOfferAllowed(response.state === 'unset' && response.eligible
+        && !hasActiveOverlay() && !isPaletteBlocked(typeof document !== 'undefined' ? document.body : null));
     }, () => {});
   });
 
-  const refreshBriefing = useEffectEvent(async () => {
-    const requests = briefingRequests.current;
-    const requestId = ++requests.sent;
-    try {
-      const response = await client.getBriefing();
-      if (requestId <= requests.applied) return;
-      requests.applied = requestId;
-      setBriefing(response);
-    } catch {
-      // Briefing availability must not interrupt the rest of the workbench.
-    }
-  });
+  useEffect(() => {
+    refreshSceneMode();
+  }, [client, mode, authRequired, defaultsVersion, providersVersion, workspaceChangeCount]);
 
   useEffect(() => {
-    if (mode === 'local') {
-      refreshInbox();
-      void refreshBriefing();
-    }
-  }, [mode, recentRuns, liveRunStatus, workspaceChangeCount]);
+    if (mode !== 'local' || authRequired || typeof client.getNotificationSettings !== 'function') return;
+    const seq = ++notificationSettingsSeq.current;
+    void client.getNotificationSettings().then((res) => {
+      if (seq === notificationSettingsSeq.current) setNotificationSettings(res);
+    }, () => {});
+  }, [client, mode, authRequired, defaultsVersion, workspaceChangeCount]);
 
   useEffect(() => {
-    if (mode !== 'local') return;
+    if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
-    const briefingSequence = briefingRequests.current;
-    // A hidden tab does not poll. When it shows again the inbox is read here and the briefing by the listener below.
+    // A hidden tab does not poll. One request refreshes the inbox and briefing on return.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
-      refreshInbox();
-      void refreshBriefing();
+      void refreshInboxBriefing();
     }, 5000);
+    const maybeRefreshScene = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
+    };
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') refreshInbox();
+      if (document.visibilityState !== 'hidden') {
+        void refreshInboxBriefing();
+        maybeRefreshScene();
+      }
     };
     document.addEventListener?.('visibilitychange', onVisibility);
+    window.addEventListener?.('focus', maybeRefreshScene);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener?.('visibilitychange', onVisibility);
+      window.removeEventListener?.('focus', maybeRefreshScene);
       inboxSequence.applied = inboxSequence.sent;
-      briefingSequence.applied = briefingSequence.sent;
     };
-  }, [mode]);
+  }, [mode, authRequired]);
 
+  const briefingWorkspace = useSyncExternalStore(
+    assistantStore.subscribe, () => assistantStore.getSnapshot().currentWorkspace ?? undefined, () => undefined,
+  );
   useEffect(() => {
-    if (mode !== 'local') return;
+    if (mode !== 'local' || authRequired) return;
     let sent = false;
     const leave = () => {
       if (sent) return;
       sent = true;
-      client.recordBriefingLeave();
+      client.recordBriefingLeave(briefingWorkspace);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
         leave();
       } else {
         sent = false;
-        void refreshBriefing();
       }
     };
     document.addEventListener?.('visibilitychange', onVisibility);
@@ -427,12 +538,45 @@ function AppContent() {
       document.removeEventListener?.('visibilitychange', onVisibility);
       window.removeEventListener?.('pagehide', leave);
     };
-  }, [client, mode]);
+  }, [client, mode, authRequired, briefingWorkspace]);
 
   function openBriefing() {
     closeTermLensPopover();
-    setBriefingOpen(true);
-    void refreshBriefing();
+    openDecisionInbox('briefing');
+    void refreshInboxBriefing();
+  }
+
+  function openInboxItem(item: InboxResponse['items'][number]) {
+    const wk = inboxWorkspaceKey ?? assistantStore.getSnapshot().currentWorkspace?.workspace_key;
+    if (item.kind === 'failed') {
+      navigate({ ...recoveryRoute(item.run_id), workspaceKey: wk });
+      return;
+    }
+    navigate(item.decision_id && wk
+      ? decisionLocatorToRoute({ workspaceKey: wk, runId: item.run_id, decisionId: item.decision_id, policyVersion: item.policy_version })
+      : { view: 'run', runId: item.run_id, stage: item.target.stage });
+  }
+
+  async function archiveInboxItem(item: { run_id: string }, undo = false) {
+    if (!isWorkspaceIdentity(inboxSnapshot?.workspace)) return;
+    const { inbox } = messages.guided;
+    const source = client.withRunWorkspace(inboxSnapshot.workspace);
+    try {
+      await (undo ? source.unarchiveRun(item.run_id) : source.archiveRun(item.run_id));
+      void refreshInboxBriefing();
+      if (runReady) void runStore.refresh();
+      push(undo ? inbox.unarchivedToast : inbox.archivedToast, 'ok', {
+        // The same short ID the inbox row shows.
+        detail: shortRunId(item.run_id),
+        action: undo ? undefined : { label: messages.settings.layout.undo, run: () => void archiveInboxItem(item, true) },
+      });
+    } catch (error) {
+      const changed = error instanceof ApiError && error.code === 'WORKSPACE_CHANGED';
+      push(changed ? inbox.projectChanged : errorMessage(error), 'err', {
+        detail: shortRunId(item.run_id),
+        action: undo && !changed ? { label: messages.settings.layout.retry, run: () => void archiveInboxItem(item, true) } : undefined,
+      });
+    }
   }
 
   const openLandingBriefing = useEffectEvent(openBriefing);
@@ -444,7 +588,7 @@ function AppContent() {
   }), [openGlossary]);
 
   useEffect(() => {
-    if (!landingRequested || mode === null || openingRunLink || route.view === 'none') {
+    if (!landingRequested || mode === null || authRequired || openingRunLink || route.view === 'none') {
       runLandingDeadline.current = null;
       return;
     }
@@ -465,14 +609,16 @@ function AppContent() {
       if (window.location.hash === hash) expireLanding(route);
     }, Math.max(0, remainingMs));
     return () => clearTimeout(timer);
-  }, [route, landingRequested, mode, openingRunLink, inLab, runStageReady]);
+  }, [route, landingRequested, mode, authRequired, openingRunLink, inLab, runStageReady]);
 
   async function markBriefingRead(runId?: string) {
     try {
-      if (runId === undefined) await client.markBriefingSeen();
-      else await client.markBriefingSeen(runId);
-      await refreshBriefing();
+      await client.markBriefingSeen(runId, briefingWorkspace);
+      await refreshInboxBriefing();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'WORKSPACE_CHANGED') {
+        void assistantStore.refreshWorkspaceInfo();
+      }
       push(errorMessage(error), 'err');
     }
   }
@@ -482,8 +628,25 @@ function AppContent() {
       return;
     }
     announcedFingerprints.current.add(episode);
-    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, window.Notification);
-    playAttentionChime(visibleAttentionAlert.category, soundEnabled, soundVolume);
+    const source = assistantStore.getSnapshot().currentWorkspace;
+    const wk = inboxWorkspaceKey ?? source?.workspace_key;
+    const match = runId ? inboxState.items.find((it) => it.run_id === runId && it.decision_id) : undefined;
+    const clickRoute = visibleAttentionAlert.category === 'failed' && runId
+      ? { ...recoveryRoute(runId), workspaceKey: wk }
+      : match && match.decision_id && wk
+        ? decisionLocatorToRoute({ workspaceKey: wk, runId: match.run_id, decisionId: match.decision_id, policyVersion: match.policy_version })
+        : null;
+    const NotificationCtor = clickRoute && window.Notification ? class extends window.Notification {
+      constructor(title: string, options?: NotificationOptions) {
+        super(title, options);
+        this.onclick = () => {
+          window.focus();
+          if (clickRoute) navigate(clickRoute);
+        };
+      }
+    } : window.Notification;
+    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, NotificationCtor, notificationSettings);
+    playAttentionChime(visibleAttentionAlert.category, soundEnabled, soundVolume, undefined, notificationSettings);
   });
 
   const updateAttentionTitle = useEffectEvent((tickOdd: boolean) => {
@@ -508,7 +671,7 @@ function AppContent() {
 
   useEffect(() => {
     if (mode === null || !hasOpenedGuided) return;
-    if (mode !== 'local') {
+    if (mode !== 'local' || authRequired) {
       setDismissedReady(true);
       return;
     }
@@ -535,11 +698,36 @@ function AppContent() {
   useEffect(() => {
     let active = true;
     void (initialization.current ??= client.init()).then(
-      (nextMode) => { if (active) setMode(nextMode); },
+      (nextMode) => {
+        if (!active) return;
+        setMode(nextMode);
+        setAuthRequired(client.authRequired === true);
+      },
       (error) => { if (active) push(errorMessage(error), 'err'); },
     );
     return () => { active = false; };
   }, [client, push]);
+
+  // Before a sign-in the server does not say it, so this looks again after one.
+  useEffect(() => { if (client.health?.system_animates === true) trustSystemAnimations(); }, [client, mode, authRequired]);
+
+  // A signed-in phone that scans again has no use for the code. Left in the address, it would undo the next Lock.
+  // Checked at every address: going back can bring up one from before the session was known.
+  useEffect(() => { if (mode === 'local' && !authRequired) takeLoginCodeFromUrl('pair'); }, [mode, authRequired, route]);
+
+  const reloadSession = useCallback(async () => {
+    const nextMode = await client.init();
+    setMode(nextMode);
+    setAuthRequired(client.authRequired === true);
+  }, [client]);
+
+  const signOutRemote = useCallback(async () => {
+    try {
+      await client.logoutRemote();
+    } finally {
+      await reloadSession();
+    }
+  }, [client, reloadSession]);
 
   const changeWorkspace = useEffectEvent(() => {
     // A run URL and the run stream belong to the workspace that was active before the switch.
@@ -548,11 +736,18 @@ function AppContent() {
     clearProjectCache(client);
     setLabLineup(null);
     inboxRequests.current.applied = inboxRequests.current.sent;
-    briefingRequests.current.applied = briefingRequests.current.sent;
-    setInboxState((current) => ({ ...current, items: [] }));
-    setBriefing(null);
+    setInboxSnapshot(undefined);
+    setRunWorkspace(undefined);
+    pendingRun.current = null;
     initialSnapshotHydratedRef.current = false;
     runStore.reset();
+    const requests = sceneModeRequests.current;
+    requests.workspace++;
+    requests.applied = requests.sent;
+    setSceneMode(null);
+    setSceneOfferHidden(false);
+    setSubscriptionOnly(undefined);
+    setReviewSeparation(undefined);
     setWorkspaceChangeCount((count) => count + 1);
   });
 
@@ -566,7 +761,7 @@ function AppContent() {
   // Leaving a source-bound run link (e.g. picking another run from history) rebuilds the run store.
   // The new store follows the latest run by default, so load the run the route already shows.
   const routedRunIdRef = useRef<string | null>(null);
-  routedRunIdRef.current = requestedView.view === 'run' && !requestedView.workspacePath ? requestedView.runId : null;
+  routedRunIdRef.current = requestedView.view === 'run' && !linkedRun ? requestedView.runId : null;
   const leftRunLinkRef = useRef(false);
   const previousRunLinkRef = useRef(activeRunLink);
   if (previousRunLinkRef.current !== activeRunLink) {
@@ -575,18 +770,29 @@ function AppContent() {
   }
 
   useEffect(() => {
-    if (mode !== 'local') {
+    if (mode !== 'local' || authRequired) {
       runStore.reset();
       initialSnapshotHydratedRef.current = false;
       return;
     }
-    if (!hasOpenedGuided || openingRunLink) return;
+    if (!hasOpenedGuided || !runReady) return;
     runStore.connect();
-    const reload = runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    const pending = pendingRun.current;
+    const reload = activeRunLink ? null : pending?.id ?? runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    pendingRun.current = null;
     leftRunLinkRef.current = false;
-    if (reload) void runStore.selectRun(reload);
+    if (reload) showRun(reload, pending?.follow);
     return () => runStore.disconnect();
-  }, [mode, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
+  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, runReady, activeRunLink, showRun]);
+
+  // The desktop workbench loads the run its address names. The mobile page replaces it, so the same has to happen here.
+  // The run stays pinned: a newer one starting elsewhere must not take the page over under the same address.
+  const mobileRunId = isMobileViewport && !openingRunLink ? routedRunIdRef.current : null;
+  useEffect(() => {
+    if (mode !== 'local' || authRequired || !mobileRunId || !runReady) return;
+    const { selectedRunId, followLatest } = runStore.getState();
+    if (selectedRunId !== mobileRunId || followLatest) void runStore.selectRun(mobileRunId, true);
+  }, [mode, authRequired, runStore, mobileRunId, runReady]);
 
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
@@ -606,9 +812,12 @@ function AppContent() {
   const commands = paletteOpen ? buildPaletteCommands({
     serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
     shownRun: effectiveRoute.view === 'run' ? { runId: effectiveRoute.runId, stage: effectiveRoute.stage } : null,
+    settings: settingsIndex,
     recentRuns,
-    inboxItems: inboxState.items,
-    prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
+    inboxItems: inboxState.items.map((item) => ({
+      ...item,
+      workspaceKey: inboxWorkspaceKey ?? briefingWorkspace?.workspace_key,
+    })),
   }, {
     navigate: (next) => navigate(next),
     backToWorkbench: () => navigate(lastWorkbenchRouteRef.current),
@@ -620,48 +829,121 @@ function AppContent() {
     openGlossary,
     openBriefing,
     toggleAssistant: assistantStore.toggle,
-    setTermLens: setTermLensOn,
-    setTheme: (next) => setTheme(next),
-    setLocale,
-    setSound: setSoundEnabled,
-    setMotion: setMotionPreference,
-    setTypewriter: setTypewriterOn,
   }) : [];
-  return (
+  if (mode === 'local' && authRequired) {
+    return (
+      <>
+        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
+          <RemoteLoginView
+            client={client}
+            locale={locale}
+            onChangeLocale={setLocale}
+            onAuthenticated={reloadSession}
+          />
+        </Suspense>
+        <ToastHost toasts={toasts} onDismiss={dismiss} />
+      </>
+    );
+  }
+  let mobileView = null;
+  if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
+    // Never show one run under another's address: its buttons would act on the wrong run.
+    const mobileSnapshot = !runReady || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
+    const mobileLoad = !runClient ? (runWorkspace === null ? 'failed' : 'loading')
+      : !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
+    const isRemote = client.remoteAuthInfo?.is_remote === true;
+    const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
+    mobileView = (
+      <>
+        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
+          <MobileWorkbench
+            client={runClient ?? client}
+            locale={locale}
+            snapshot={mobileSnapshot}
+            load={openingRunLink ? 'loading' : mobileLoad}
+            onRetryLoad={() => { if (!runClient) setRunWorkspace(undefined); else if (mobileRunId) showRun(mobileRunId); }}
+            recentRuns={recentRuns}
+            inboxItems={inboxState.items}
+            liveNowSec={liveNowSec}
+            controlsBusy={controlsBusy}
+            reconnecting={liveReconnecting}
+            isRemoteSession={isRemote}
+            allowRemoteFinalize={allowRemoteFinalize}
+            onChangeLocale={setLocale}
+            onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build', workspaceKey: linkedRun?.workspaceKey }); }}
+            onChangeRun={runReady ? runStore.changeRun : async () => false}
+            onRunUpdated={runReady ? async (id) => {
+              const { selectedRunId, followLatest } = runStore.getState();
+              if (selectedRunId !== id) return true;
+              await runStore.selectRun(id, !followLatest);
+              const state = runStore.getState();
+              return state.selectedRunId !== id || state.syncStatus !== 'error';
+            } : undefined}
+            onOpenSettings={() => openSettings('preferences')}
+            onSignOut={signOutRemote}
+            onToast={push}
+          />
+        </Suspense>
+        <ToastHost toasts={toasts} onDismiss={dismiss} />
+      </>
+    );
+  }
+  const hideGuided = inLab || !!mobileView;
+  const desktopWorkspaces = (
     <>
-      {hasOpenedGuided && (
-        <div ref={guidedView} className="guided-app" hidden={inLab}>
-          {!inLab && (
+      {hasOpenedGuided && (!mobileView || blueprintPending) && (
+        <div ref={guidedView} className="guided-app" hidden={hideGuided}>
+          {!hideGuided && (
             <HeaderBar mode={mode ?? 'demo'}
+              assistant={<AssistantHeaderButton />}
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
-                  briefing={{ attention: briefing?.has_attention ?? false, onOpen: openBriefing }}
-                  onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
+                  briefing={{
+                    attention: briefing?.has_attention ?? false,
+                    data: briefing,
+                    failed: briefingFailed && briefing === null,
+                    client,
+                    workspaceKey: inboxWorkspaceKey ?? briefingWorkspace?.workspace_key,
+                    onOpen: openBriefing,
+                    onOpenRun: (nextRunId, stage) => navigate({ view: 'run', runId: nextRunId, stage }),
+                    onMarkRead: markBriefingRead,
+                  }}
+                  onArchive={inboxSnapshot ? archiveInboxItem : undefined}
+                  onOpen={openInboxItem} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
               onOpenPalette={openPalette}
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
-            active={!inLab}
+            draftRecovery={draftRecovery}
+            onBlueprintPending={setBlueprintPending}
+            reviewSeparation={reviewSeparation} setReviewSeparation={setReviewSeparation}
+            subscriptionOnly={subscriptionOnly}
+            onResetSubscriptionOnly={() => setSubscriptionOnly(undefined)}
+            policySlot={(props) => <LaunchPolicySlot {...props} locale={locale} onToggle={setSubscriptionOnly} />}
+            active={!hideGuided && route.view !== 'settings'}
             locale={locale}
             client={client}
-            runClient={activeRunLink?.client}
+            runClient={runClient}
+            runWorkspace={activeRunLink?.workspace}
             apiMode={mode}
-            onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
-            liveSnapshot={openingRunLink ? null : liveSnapshot}
-            onFollowRun={(id) => { if (!openingRunLink) void runStore.followRun(id); }}
-            onResetSession={dismissCurrentAttention}
+            onWorkspaceLoaded={noteRunWorkspace}
+            liveSnapshot={runReady ? liveSnapshot : null}
+            onFollowRun={(id) => { setSubscriptionOnly(undefined); showRun(id, true); }}
+            onResetSession={() => { setSubscriptionOnly(undefined); dismissCurrentAttention(); }}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}
-            liveNowSec={liveNowSec}
+            liveNowSec={isSelectedRunActive ? liveNowSec : undefined}
             controlsBusy={controlsBusy}
-            onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
-            onChangeRun={runStore.changeRun}
+            onSelectRun={showRun}
+            onSelectedTaskChange={handleSelectedTaskChange}
+            onChangeRun={runReady ? runStore.changeRun : undefined}
+            onRunArchivedChange={() => { void refreshInboxBriefing(); }}
             onToast={push}
-            route={inLab || openingRunLink ? null : effectiveRoute}
+            route={hideGuided || openingRunLink ? null : effectiveRoute}
             landingPending={landingRequested}
             onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
@@ -678,73 +960,95 @@ function AppContent() {
             }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
-            onOpenBudget={() => openSettings('project')}
-            onOpenPricing={() => openSettings('data')}
-            onOpenExpressionStyle={() => openSettings('preferences')}
-            onOpenProviders={() => openSettings('providers')}
-            resetActionRef={resetActionRef}
+            onOpenBudget={() => openSettings('workflow', { group: 'roles' })}
+            onOpenPricing={() => openSettings('workflow', { dialog: 'pricing' })}
+            sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
+            onSceneModeUpdated={applyScene}
+            sceneOffer={mode === 'local' && !authRequired && !hideGuided && !openingRunLink && !landingRequested
+              && route.view !== 'settings' && !paletteOpen && !glossaryState?.open && sceneOfferAllowed
+              && !sceneOfferHidden && sceneMode?.eligible && sceneMode.state === 'unset' ? (
+                <SceneModeOffer locale={locale} sceneMode={sceneMode} onHide={() => setSceneOfferHidden(true)}
+                  onChoose={async state => {
+                    const requests = sceneModeRequests.current;
+                    const write = ++requests.write;
+                    const updated = await client.updateSceneMode({ state, expected_workspace: briefingWorkspace });
+                    if (write === requests.write) applyScene(updated);
+                  }} />
+              ) : null}
+            onOpenSceneSettings={() => openSettings('workflow', { group: 'lineups' })}
+            onOpenExpressionStyle={() => openSettings('personalization', { group: 'expression' })}
+            onOpenProviders={() => openSettings('providers', { group: 'tools' })}
             lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}
             followedRunRef={followedRunRef}
             onPaletteTargetsChange={paletteOpen ? refreshPaletteTargets : undefined}
             providersVersion={providersVersion}
             defaultsVersion={defaultsVersion}
+            upgradeSession={upgradeSession}
           />
         </div>
       )}
-      {hasOpenedLab && (
-        <LabHost
-          client={client}
-          apiMode={mode}
-          active={inLab}
-          sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
-          onLaunchWithLineup={mode === 'local' ? (handoff) => {
-            setLabLineup({ ...handoff, token: Date.now() });
-            navigate({ view: 'blueprint' });
-          } : undefined}
-          onToast={push}
-          renderHeader={(lab) => (
-            <HeaderBar mode={mode ?? 'demo'}
-              graphName={lab.graphName} replayActive={lab.replayActive} inLab
-              onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
-              onOpenPalette={openPalette}
-              onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
-          )}
-        />
+      {!mobileView && hasOpenedLab && (
+        <PageErrorBoundary active={inLab} locale={locale} onBack={() => navigate(lastWorkbenchRouteRef.current)}>
+          <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
+            <LabHost
+              client={client}
+              apiMode={mode}
+              active={inLab}
+              sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
+              onLaunchWithLineup={mode === 'local' ? (handoff) => {
+                setLabLineup({ ...handoff, token: Date.now() });
+                navigate({ view: 'blueprint' });
+              } : undefined}
+              onToast={push}
+              renderHeader={(lab) => (
+                <HeaderBar mode={mode ?? 'demo'}
+                  assistant={<AssistantHeaderButton />}
+                  graphName={lab.graphName} replayActive={lab.replayActive} inLab
+                  onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
+                  onOpenPalette={openPalette}
+                  onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
+              )}
+            />
+          </Suspense>
+        </PageErrorBoundary>
       )}
-      {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
+    </>
+  );
+  if (mobileView) return <>{desktopWorkspaces}{mobileView}</>;
+  return (
+    <>
+      {desktopWorkspaces}
+      {route.view === 'settings' && <SettingsCentreOverlay content={SettingsContent} key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         landingPending={landingRequested}
         running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
         defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
-        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
-        resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
-      <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
-        onClose={() => setGlossaryState({ open: false })} locale={locale} />
-      {mode === 'local' && (
-        <OvernightBriefingDialog
-          open={briefingOpen}
-          locale={locale}
-          briefing={briefing}
-          onClose={() => setBriefingOpen(false)}
-          onOpenRun={(nextRunId, stage) => {
-            setBriefingOpen(false);
-            navigate({ view: 'run', runId: nextRunId, stage });
-          }}
-          onOpenItem={(item) => {
-            setBriefingOpen(false);
-            navigate({ view: 'run', runId: item.run_id, stage: item.target.stage });
-          }}
-          onMarkRead={markBriefingRead}
-        />
+        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current} />}
+      {glossaryState && (
+        <Suspense fallback={null}>
+          <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
+            onClose={() => setGlossaryState({ open: false })} locale={locale} />
+        </Suspense>
       )}
-      <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
-        onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
+      {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
+        onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
+        liveSnapshot={openingRunLink ? null : liveSnapshot}
         lockGuidedSession={() => lockGuidedSessionRef.current?.()} />
-      <ToastHost toasts={toasts} />
+      <ToastHost toasts={toasts} onDismiss={dismiss} />
     </>
+  );
+}
+
+function GuardedApp() {
+  const { locale } = useI18n();
+  return (
+    <PageErrorBoundary locale={locale}>
+      <AppContent />
+      <TermLensRoot />
+    </PageErrorBoundary>
   );
 }
 
@@ -752,8 +1056,7 @@ export default function App() {
   return (
     <ThemeProvider>
       <I18nProvider>
-        <AppContent />
-        <TermLensRoot />
+        <GuardedApp />
       </I18nProvider>
     </ThemeProvider>
   );

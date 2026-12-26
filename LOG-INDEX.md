@@ -286,3 +286,391 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-031500-anthropic-workspace-key | 2026-12-08 | Anthropic 组织级密钥需工作区头：检查带上提供方请求头；整理接入步骤与多用户处理建议 | [LOG.md:3916](LOG.md#20261208-031500-anthropic-workspace-key) | 8ab15b9 与本条记录
 20261207-170341-p16-m4-integration | 2026-12-07 | Phase 16 M4 落点修复与 592 项矩阵走查 | [LOG.md:3924](LOG.md#20261207-170341-p16-m4-integration) | 浏览器与前端已自测，Python 宿主门禁与用户验收待完成
 20261208-100000-p16-final-gate-merge | 2026-12-08 | Phase 16 终审：P16 改动三方应用到 main，解 11 处冲突，全量门禁与 8 组走查通过 | [LOG.md:3951](LOG.md#20261208-100000-p16-final-gate-merge) | 本条所在合并提交
+20261208-120000-anthropic-workspace-id | 2026-12-08 | 本机 Anthropic 工作区 ID：凭据设置新增输入，发往 api.anthropic.com 的请求自动带工作区头 | [LOG.md:3965](LOG.md#20261208-120000-anthropic-workspace-id) | 57d0b44 与本条记录
+20261208-123000-anthropic-http-provider | 2026-12-08 | 本机 baton.toml 加 anthropic_http 提供方；修检查缺 anthropic-version 头 | [LOG.md:3976](LOG.md#20261208-123000-anthropic-http-provider) | 49b2d58 与本条记录
+20261208-131500-assistant-on-anthropic-http | 2026-12-08 | 助手切到 anthropic_http / claude-opus-5-5，检测连接四项通过 | [LOG.md:3984](LOG.md#20261208-131500-assistant-on-anthropic-http) | 本条记录
+20261208-140000-real-endpoint-acceptance | 2026-12-08 | P13–P16 真实端点实测：修工具结构顶层 oneOf 致 400；记忆、确认卡、跳转通过，边界卡未触发等 4 项待定 | [LOG.md:3990](LOG.md#20261208-140000-real-endpoint-acceptance) | 59ec301 与本条记录
+20261208-160000-real-endpoint-fixes | 2026-12-08 | 修真实端点实测 4 项：终审后摘要、边界卡说明、词条 ID 工具、无工具档目录说明；复测通过 | [LOG.md:4004](LOG.md#20261208-160000-real-endpoint-fixes) | 944b7fb 与本条记录
+20261208-171500-assistant-settings-layout | 2026-12-08 | 助手设置页改用分组卡片 + 行版式（人设、连接、高级、用量） | [LOG.md:4016](LOG.md#20261208-171500-assistant-settings-layout) | cbad3ab 与本条记录
+20261208-183000-assistant-settings-advisor | 2026-12-08 | 助手设置文案与交互经 Gemini 顾问复核：采纳 10 条、部分 1 条、不采纳 1 条 | [LOG.md:4028](LOG.md#20261208-183000-assistant-settings-advisor) | 6b1573c 与本条记录
+20261208-203000-settings-advisor-pass | 2026-12-08 | 其余五个设置分区经 Gemini 顾问复核：45 条中采纳约 28 条，其余逐条记明不采纳理由 | [LOG.md:4037](LOG.md#20261208-203000-settings-advisor-pass) | 0e5037f 与本条记录
+20261208-213000-project-config-advisor-followup | 2026-12-08 | 项目配置补做顾问暂缓项：角色折叠摘要、预算与角色说明、直接执行依赖自动诊断 | [LOG.md:4049](LOG.md#20261208-213000-project-config-advisor-followup) | 4149c8b 与本条记录
+20261208-223000-project-config-adversarial-review | 2026-12-08 | 项目配置中文与 375 宽走查，对抗式审查后修复折叠、角色说明、诊断开关与读屏关联 | [LOG.md:4059](LOG.md#20261208-223000-project-config-adversarial-review) | 8c5c052 与本条记录
+20261208-235900-whole-project-adversarial-review | 2026-12-08 | 全项目对抗式审查：25 条确认缺陷修 24（1 部分、1 跳过）；第一性原理分析写成 docs/NEXT_STEPS_ANALYSIS.md | [LOG.md:4075](LOG.md#20261208-235900-whole-project-adversarial-review) | d79185c..7ed6314 与本条记录
+20261208-235950-studio-copy-advisor-pass | 2026-12-08 | 全站九个界面文案与交互经 Gemini 顾问复核：采纳 106 条，检查员问题与走查发现均已修 | [LOG.md:4123](LOG.md#20261208-235950-studio-copy-advisor-pass) | 0d5e9e4..519c303 与本条记录
+20261209-003000-p17-rfc-promoted | 2026-12-09 | Phase 17 立项：发车起点、登录就绪、门禁启动失败；两轮对抗复核修正 44 处 | [LOG.md:4176](LOG.md#20261209-003000-p17-rfc-promoted) | 本条提交
+20261209-010000-p17-launch | 2026-12-09 | Phase 17 发车：种子引擎经 Studio 谱系路径，起点 7eeb3b4 | [LOG.md:4200](LOG.md#20261209-010000-p17-launch) | 本条提交
+20261209-013000-assistant-thinking-dots | 2026-12-09 | 助手「思考中」恢复三点动效（P15 验收 13 的回归） | [LOG.md:4216](LOG.md#20261209-013000-assistant-thinking-dots) | f5bab72 与本条记录
+20261209-p17-m4t3-scope-approved | 2026-12-09 | P17 运行中 M4-T3 扩大写入范围（晨报投影、工作台横幅），按推荐值批准 | [LOG.md:4225](LOG.md#20261209-p17-m4t3-scope-approved) | 运行中，无提交
+20261208-083529-p17-m1-lineage-remediation | 2026-12-08 | Phase 17 M1 发车夹具、Git 仓库探测与跨入口活动运行回归 | [LOG.md](LOG.md#20261208-083529-p17-m1-lineage-remediation) | 专项通过，全量待宿主复验
+20261208-104337-p17-m2-readiness-remediation | 2026-12-08 | Phase 17 M2 扫描字段契约、离线发车夹具与规划者前置检查回归 | [LOG.md](LOG.md#20261208-104337-p17-m2-readiness-remediation) | 已自测，全量待宿主复验
+20261208-125054-p17-m3-auth-remediation | 2026-12-08 | Phase 17 M3 晨报与收件箱的认证详情、执行器退出后的批准重试 | [LOG.md](LOG.md#20261208-125054-p17-m3-auth-remediation) | 已自测，全量待宿主复验
+20261208-144500-p17-m4-wrapup | 2026-12-08 | Phase 17 收尾：中英 README 运行与门禁补三项行为，LOG 记录 | [LOG.md](LOG.md#20261208-144500-p17-m4-wrapup) | 文档已写；验证命令受沙箱限制未执行，待宿主复验
+20261208-145707-p17-m4-remediation | 2026-12-08 | Phase 17 M4 晨报只读门禁补修及双语回归 | [LOG.md](LOG.md#20261208-145707-p17-m4-remediation) | 已自测，Python 全量待宿主复验，界面待用户验收
+20261209-p17-final-gate-merge | 2026-12-09 | Phase 17 终审合入 main（da2c5ea），另一会话改动逐行恢复 | [LOG.md:4305](LOG.md#20261209-p17-final-gate-merge) | da2c5ea 与本条记录
+20261209-p17-ui-walkthrough | 2026-12-09 | P17 界面人工走查（夹具工作区）：修门禁环境错误提示与中文标签页标题 | [LOG.md:4324](LOG.md#20261209-p17-ui-walkthrough) | a5b82a3 与本条记录
+20261209-p18-draft-and-c22 | 2026-12-09 | c22 收尾（导入图错误本地化）；起草 Phase 18「人工介入次数」（未立项） | [LOG.md:4345](LOG.md#20261209-p18-draft-and-c22) | d8a3ea7 与本条记录
+20261208-p18-rfc-promoted | 2026-12-08 | Phase 18 立项：人工介入次数（夹具回算 8/4/4/1，两轮复核）；更正前几条日期 | [LOG.md:4361](LOG.md#20261208-p18-rfc-promoted) | 本条提交
+20261208-204313-p18-launch | 2026-12-08 | Phase 18 发车（按用户设置的角色与模型，overnight） | [LOG.md:4386](LOG.md#20261208-204313-p18-launch) | 本条提交
+20261208-222015-p18-final-gate-merge | 2026-12-08 | Phase 18 终审合入（657406f）；独立复核；晨报中文括号小修 | [LOG.md:4398](LOG.md#20261208-222015-p18-final-gate-merge) | 657406f、721512d 与本条记录
+20261209-040604-p18-copy-review | 2026-12-09 | P18 合入后文案复核（Gemini 顾问，采纳 6 否决 4） | [LOG.md:4420](LOG.md#20261209-040604-p18-copy-review) | 95a2455 与本条记录
+20261209-041106-next-steps-round2 | 2026-12-09 | 第二轮第一性原理分析：推荐外部试点，其次自动裁决扩权 | [LOG.md:4441](LOG.md#20261209-041106-next-steps-round2) | 本条提交
+20261209-045003-pilot-workschedule | 2026-12-09 | 外部试点 WorkSchedule：能直接合入；发现新项目首跑 4 个问题 | [LOG.md:4457](LOG.md#20261209-045003-pilot-workschedule) | 本条提交
+20261209-051559-p19-draft | 2026-12-09 | 起草 P19「新项目首跑可靠性」：两轮对抗复核，待拍板 3 项（未立项） | [LOG.md:4474](LOG.md#20261209-051559-p19-draft) | 本条提交
+20261209-052834-p19-rfc-promoted | 2026-12-09 | Phase 19 立项：新项目首跑可靠性（三项拍板取推荐值） | [LOG.md:4497](LOG.md#20261209-052834-p19-rfc-promoted) | 本条提交
+20261209-052935-p19-launch | 2026-12-09 | Phase 19 发车（overnight，按用户设置的角色与模型） | [LOG.md:4509](LOG.md#20261209-052935-p19-launch) | 本条提交
+20261209-090815-p19-merged | 2026-12-09 | Phase 19 终审合入 f9f3308（m2 一次重试，人工介入 1 次） | [LOG.md:4518](LOG.md#20261209-090815-p19-merged) | 本条提交
+20261209-092231-p19-retest | 2026-12-09 | P19 合入后人工复测两项通过（无身份首跑、提交失败 agy 诊断） | [LOG.md:4546](LOG.md#20261209-092231-p19-retest) | 本条提交
+20261209-093217-p20-rfc-promoted | 2026-12-09 | Phase 20 立项：里程碑级失败可诊断（三项取推荐值） | [LOG.md:4567](LOG.md#20261209-093217-p20-rfc-promoted) | 本条提交
+20261209-093310-p20-launch | 2026-12-09 | Phase 20 发车（overnight，按用户新设的阵容） | [LOG.md:4588](LOG.md#20261209-093310-p20-launch) | 本条提交
+20261209-101411-p20-m1-repair-output-tail | 2026-12-09 | Phase 20 M1 修复超长日志的尾部读取 | [LOG.md](LOG.md#20261209-101411-p20-m1-repair-output-tail) | 已自测待复审，全量门禁待复验
+20261209-122218-p20-m2-repair-round-summary | 2026-12-09 | Phase 20 M2 修正运行摘要的修复轮归属 | [LOG.md](LOG.md#20261209-122218-p20-m2-repair-round-summary) | 已自测待复审，全量门禁待复验
+20261209-142500-p20-merged | 2026-12-09 | Phase 20 终审合入 | [LOG.md:4623](LOG.md#20261209-142500-p20-merged) | e39fbab
+20261209-150500-p20-fix-artifact-key | 2026-12-09 | P20 回放发现并修复修复轮输出被覆盖；记录评审 CLI 报错被计为驳回 | [LOG.md:4633](LOG.md#20261209-150500-p20-fix-artifact-key) | 0da7625
+20261209-151500-p20-finding2-correction | 2026-12-09 | 更正：评审报错计为驳回已在 dce92d6 修复 | [LOG.md:4642](LOG.md#20261209-151500-p20-finding2-correction) | 本条提交
+20261209-165500-diagnosis-reply-paths | 2026-12-09 | 诊断报告改写诊断检出的绝对路径 | [LOG.md:4647](LOG.md#20261209-165500-diagnosis-reply-paths) | 4d9fe9d
+20261209-165800-p20-retest | 2026-12-09 | Phase 20 合入后人工复测全链通过 | [LOG.md:4654](LOG.md#20261209-165800-p20-retest) | 本条提交
+20261209-174000-final-gate-dedupe | 2026-12-09 | 终审重新跑门禁时去掉重复命令 | [LOG.md:4673](LOG.md#20261209-174000-final-gate-dedupe) | 4806fec
+20261209-184500-gate-bytecode-experiment | 2026-12-09 | 实验：门禁禁用字节码不是变慢主因（不改） | [LOG.md:4684](LOG.md#20261209-184500-gate-bytecode-experiment) | 本条提交
+20261209-181000-sandbox-taskkill-skip | 2026-12-09 | 执行者沙箱里杀不掉子进程树的四个用例改为明确跳过 | [LOG.md:4691](LOG.md#20261209-181000-sandbox-taskkill-skip) | 2b58aa8
+20261209-184500-p21-rfc-promoted | 2026-12-09 | Phase 21 立项：终审后台化与进度（三项取推荐值） | [LOG.md:4707](LOG.md#20261209-184500-p21-rfc-promoted) | 本条提交
+20261209-202436-p21-m1-remediation | 2026-12-09 | Phase 21 M1 后台批准：跨实例并发、状态一致性、锁恢复与同步兼容 | [LOG.md](LOG.md#20261209-202436-p21-m1-remediation) | 已自测，待用户验收
+20261209-213501-p21-m1-review-repair | 2026-12-09 | Phase 21 M1 批准失败恢复、终态持久化、回执范围、修订互斥及日志访问 | [LOG.md](LOG.md#20261209-213501-p21-m1-review-repair) | 已自测，待用户验收
+20261209-232124-p21-m1-retry | 2026-12-09 | Phase 21 M1 发布超时、stash 归属、门禁失败收尾和兼容性 | [LOG.md](LOG.md#20261209-232124-p21-m1-retry) | 已自测，待用户验收
+20261210-003414-p21-m1-publication-receipts | 2026-12-10 | Phase 21 M1 发布归属、门禁回执、stash 与助手日志分页 | [LOG.md](LOG.md#20261210-003414-p21-m1-publication-receipts) | 已自测，待用户验收
+20261210-022200-p21-m1-event-5435 | 2026-12-10 | Phase 21 M1 回退归属、门禁清理、批准登记与兼容性 | [LOG.md](LOG.md#20261210-022200-p21-m1-event-5435) | 已自测，待用户验收
+20261210-031500-p21-m1-approval-review | 2026-12-10 | Phase 21 M1 Git 回退、日志描述符和跨实例状态 | [LOG.md](LOG.md#20261210-031500-p21-m1-approval-review) | 已自测，待用户验收
+20261210-073000-p21-manual-merge | 2026-12-10 | Phase 21 自举失败后手工收尾 M1、手写 M2 并合入 | [LOG.md:4789](LOG.md#20261210-073000-p21-manual-merge) | 本条提交
+20261210-080500-p21-readme | 2026-12-10 | README 补上后台批准 | [LOG.md:4811](LOG.md#20261210-080500-p21-readme) | 本条提交
+20261210-063000-p22-rfc-promoted | 2026-12-10 | Phase 22 立项：场景模式（十一项取推荐值） | [LOG.md:4818](LOG.md#20261210-063000-p22-rfc-promoted) | 本条提交
+20261210-071607-p22-m1-scene-remediation | 2026-12-10 | Phase 22 M1 修复领域推断、单行反引号、空模型校验和推荐上限 | [LOG.md](LOG.md#20261210-071607-p22-m1-scene-remediation) | 定向和全量门禁通过，待复审与用户验收
+20261210-084652-p22-m2-route-remediation | 2026-12-10 | Phase 22 M2 修复场景回退、调用证据、审核结论和合入归属 | [LOG.md](LOG.md#20261210-084652-p22-m2-route-remediation) | 定向和全量门禁通过，待复审与用户验收
+20261210-092203-p22-m2-route-gate | 2026-12-10 | Phase 22 M2 稳定 CLI 回退回归，补充审核登录失效覆盖 | [LOG.md](LOG.md#20261210-092203-p22-m2-route-gate) | 定向和全量门禁通过，待复审与用户验收
+20261210-105506-p22-m2-cli-dispatch | 2026-12-10 | Phase 22 M2 限定场景 CLI 错误转换，恢复阵容兼容行为 | [LOG.md](LOG.md#20261210-105506-p22-m2-cli-dispatch) | 定向和全量门禁通过，待复审与用户验收
+20261210-115042-p22-m2-cli-startup | 2026-12-10 | Phase 22 M2 修复场景执行与核心审核的 CLI 启动失败回退 | [LOG.md](LOG.md#20261210-115042-p22-m2-cli-startup) | 定向和全量门禁通过，待复审与用户验收
+20261210-131837-p22-m2-cli-recovery | 2026-12-10 | Phase 22 M2 统一 CLI 失败回退，补全审核证据并绑定合入 SHA | [LOG.md](LOG.md#20261210-131837-p22-m2-cli-recovery) | 两项门禁通过，复审发现启动参数错误
+20261210-145503-p22-m2-env-startup | 2026-12-10 | Phase 22 M2 回退启动参数错误，补齐精简流程模型断言 | [LOG.md](LOG.md#20261210-145503-p22-m2-env-startup) | 定向和全量门禁通过，待复审与用户验收
+20261210-063500-p22-launch | 2026-12-10 | Phase 22 发车（overnight，种子引擎谱系路径，起点 a7d1b68） | [LOG.md:4922](LOG.md#20261210-063500-p22-launch) | 本条提交
+20261210-154000-p22-manual-merge | 2026-12-10 | Phase 22 自举 M2 三连退回熔断后完成 M2–M4、独立复核、合入与人工复测 | [LOG.md:4928](LOG.md#20261210-154000-p22-manual-merge) | a63357d 与本条记录
+20261210-160000-fix-no-terminal-assistant-reopen | 2026-12-10 | 合入修复分支：消除探测子进程终端闪现与助手重开卡顿 | [LOG.md:4948](LOG.md#20261210-160000-fix-no-terminal-assistant-reopen) | 313294f 与本条记录
+20261210-160500-fix-milestone-remediation-display | 2026-12-10 | 修复里程碑修复轮在施工画布与时间线上不可见的问题 | [LOG.md:4956](LOG.md#20261210-160500-fix-milestone-remediation-display) | e37d584 与本条记录
+20261210-160600-next-steps-candidates | 2026-12-10 | 下一步分析补充对照 Mira、T3 Code、Orca 的候选项 | [LOG.md:4965](LOG.md#20261210-160600-next-steps-candidates) | 0ff9e13 与本条记录
+20261210-162500-p22-readme-closeout | 2026-12-10 | Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档 | [LOG.md:4970](LOG.md#20261210-162500-p22-readme-closeout) | 3013e0a
+20261210-163000-p22-gemini-copy-adopted | 2026-12-10 | 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前 | [LOG.md:4979](LOG.md#20261210-163000-p22-gemini-copy-adopted) | 7114d8b
+20261210-165500-p23-rfc-promoted | 2026-12-10 | Phase 23 立项：失败面板人工接手交还与换模型重试（五项取推荐值） | [LOG.md:4987](LOG.md#20261210-165500-p23-rfc-promoted) | 本条提交
+20261210-180900-p23-m1-handoff-remediation | 2026-12-10 | Phase 23 M1 修复自动重试草稿保护、交还门禁顺序、批量卸载检查和路径边界 | [LOG.md](LOG.md#20261210-180900-p23-m1-handoff-remediation) | 两项门禁通过，待复审和用户验收
+20261210-190811-p23-m1-sync-approval-cleanup | 2026-12-10 | Phase 23 M1 同步审批在回复成功前释放执行锁 | [LOG.md](LOG.md#20261210-190811-p23-m1-sync-approval-cleanup) | 两项门禁通过，待复审和用户验收
+20261210-204000-p23-m1-takeover-retry-safety | 2026-12-10 | Phase 23 M1 接手目录保护、重试状态恢复与换模型派发 | [LOG.md](LOG.md#20261210-204000-p23-m1-takeover-retry-safety) | 两项门禁通过，待复审和用户验收
+20261210-221508-p23-m1-takeover-resume | 2026-12-10 | Phase 23 M1 构建产物卸载、独立工作树隔离与模型升档恢复 | [LOG.md](LOG.md#20261210-221508-p23-m1-takeover-resume) | 两项门禁通过，待复审和用户验收
+20261211-063400-p23-m2-http-remediation | 2026-12-11 | Phase 23 M2 重试草稿保护、事务内恢复准入、换模型就绪刷新 | [LOG.md](LOG.md#20261211-063400-p23-m2-http-remediation) | 两项门禁通过，待复审和用户验收
+20261211-080237-p23-m2-handoff-ref | 2026-12-11 | Phase 23 M2 校验并锁定交还提交 | [LOG.md](LOG.md#20261211-080237-p23-m2-handoff-ref) | 两项门禁通过，待复审和用户验收
+20261211-114000-p23-merged-and-closed | 2026-12-11 | Phase 23 终审合入与收尾：人工接手交还、换模型重试及 Phase 24–29 交接总计划 | [LOG.md:5066](LOG.md#20261211-114000-p23-merged-and-closed) | 本条提交
+20261211-090206-assistant-stream-pacing | 2026-12-11 | 修复助手流式回答的打字机效果：按打字节奏匀速显示 | [LOG.md:5078](LOG.md#20261211-090206-assistant-stream-pacing) | 5ad85fc
+20261211-103532-gate-speedup | 2026-12-11 | 门禁提速：git 调用少起一个进程，并行脚本失败立即复核并可提前结束 | [LOG.md:5098](LOG.md#20261211-103532-gate-speedup) | 本条提交
+20261210-063300-review-tiers | 2026-12-10 | 评审意见分级：只有真实场景问题才触发返工 | [LOG.md:5133](LOG.md#20261210-063300-review-tiers) | d455392、9213ae5
+20261211-121023-review-tiers-merged | 2026-12-11 | 合入评审意见分级分支，并补上与 Phase 22、Phase 23 的衔接 | [LOG.md:5167](LOG.md#20261211-121023-review-tiers-merged) | 本条提交
+20261211-121258-p24-rfc-promoted | 2026-12-11 | Phase 24 立项：签收页代码变更审阅与逐行批注（十二项取推荐值，不再自举） | [LOG.md:5195](LOG.md#20261211-121258-p24-rfc-promoted) | 本条提交
+20261211-143306-p24-merged | 2026-12-11 | Phase 24 完成：签收页代码变更审阅与逐行批注（宿主直接施工，未自举） | [LOG.md:5212](LOG.md#20261211-143306-p24-merged) | 本条提交
+20261211-192111-scene-test-hermetic | 2026-12-11 | 查明并修掉全量回归占满内存的原因：一条测试读了本机配置 | [LOG.md:5244](LOG.md#20261211-192111-scene-test-hermetic) | 本条提交
+20261211-194308-p25-rfc-promoted | 2026-12-11 | Phase 25 立项：未运行节点单点改模型与规划后暂停 | [LOG.md:5261](LOG.md#20261211-194308-p25-rfc-promoted) | 本条提交
+20261211-194445-audit-fixes | 2026-12-11 | 专项修复 B01–B15，Git、运行恢复、签收、用量与分发 | [LOG.md](LOG.md#20261211-194445-audit-fixes) | 已自测待验收，独立工作树未合入
+20261211-201449-audit-integration | 2026-12-11 | 审计修复合入检查，修正实时推送占用 SQLite 文件 | [LOG.md](LOG.md#20261211-201449-audit-integration) | 主分支已合入 685a616，全量通过，待用户验收
+20261211-215413-p25-merged | 2026-12-11 | Phase 25 完成：未运行节点单点改模型与规划后暂停 | [LOG.md:5301](LOG.md#20261211-215413-p25-merged) | 本条提交
+20261211-222409-p26-rfc-promoted | 2026-12-11 | Phase 26 立项：运行中模型调用的实时输出与阻塞计数 | [LOG.md:5336](LOG.md#20261211-222409-p26-rfc-promoted) | 本条提交
+20261211-232051-p26-cloud-takeover | 2026-12-11 | Phase 26 云端接手：后端 M1 与前端 M2 实现完，两处待用户决定，未合入 | [LOG.md:5351](LOG.md#20261211-232051-p26-cloud-takeover) | 已自测待用户验收，未合入 main
+20261211-233500-p26-cloud-wiring | 2026-12-11 | Phase 26：引擎接线与快照 decision_blocking 提交，改了五处既有断言（用户已同意） | [LOG.md:5374](LOG.md#20261211-233500-p26-cloud-wiring) | 已自测待用户验收，未合入 main
+20261211-233200-p26-cloud-merged | 2026-12-11 | Phase 26 云端实现合入 main（用户决定；Windows、真实样例、走查未做） | [LOG.md:5391](LOG.md#20261211-233200-p26-cloud-merged) | 已合入 main，待本机验证与用户验收
+20261212-014300-p26-local-closeout | 2026-12-12 | Phase 26 本机收尾：补齐真实样例、AGY 换行与底坞滚动修复、Windows 全量与走查通过 | [LOG.md:5406](LOG.md#20261212-014300-p26-local-closeout) | 本条提交（已快进合入 main 并推送）
+20261212-small-fixes-stream-json-and-anthropic-effort | 2026-12-12 | 两项小修：api.anthropic.com 原生 Messages 思考强度 + Claude/AGY 流式输出前提与默认模板切换 | [LOG.md:5431](LOG.md#20261212-small-fixes-stream-json-and-anthropic-effort) | 本条提交（已快进合入 main 并推送）
+20261212-live-model-catalog-refresh | 2026-12-12 | 修复新发布模型（GPT-6.3 Astra 等）不及时刷新：实时 Codex 叠加、官方 /models 探针、场景过滤与前端刷新 | [LOG.md:5451](LOG.md#20261212-live-model-catalog-refresh) | 本条提交（已快进合入 main 并推送）
+20261212-p27-rfc-promoted | 2026-12-12 | Phase 27 立项（AI_BOT 试点）、Phase 28 配额调研、旧工作树清理与文档同步 | [LOG.md:5475](LOG.md#20261212-p27-rfc-promoted) | 本条提交（已快进合入 main 并推送）
+20261212-p27-worktree-presets | 2026-12-12 | Phase 27（M1+M2）：`[worktree]` 通用预置配置、安全挂载解绑、副本还原事件、PYTHONPATH 优先、探测/保存接口与 Studio 设置 | [LOG.md:5485](LOG.md#20261212-p27-worktree-presets) | 全量门禁通过，分支待确认合入 main（合入后用 AI_BOT 试点）
+20261212-p27-pilot-ai-bot | 2026-12-12 | Phase 27 外部真实项目试点（`AI_BOT-Pilot`）：发现并修复 Windows `cmd.exe` 前导正斜杠门禁路径缺陷，Run 2 零干预一次通过并合入 | [LOG.md:5503](LOG.md#20261212-p27-pilot-ai-bot) | 本条提交（含 `gates.py` 修复，已合并推送 `main`）
+20261212-p28-rfc-promoted | 2026-12-12 | Phase 28 立项（配额可见性与撞限额停到重置时间）：归档 P27、打 `pre-rfc-p28-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5517](LOG.md#20261212-p28-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）
+20261212-p28-quota-reset | 2026-12-12 | Phase 28（M1+M2）：多厂商配额解析、DSH 误判修复、`max_quota_sleep_sec` 精准休眠唤醒、`billing_exhausted` 快速升级与 Studio 配额展示 | [LOG.md:5525](LOG.md#20261212-p28-quota-reset) | 本条提交（已快进合入 `main` 并推送）
+20261212-p29-rfc-promoted | 2026-12-12 | Phase 29 立项（外网访问认证与手机端最小闭环）：归档 P28、打 `pre-rfc-p29-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5543](LOG.md#20261212-p29-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）
+20261212-agy-readonly-no-strict | 2026-12-12 | agy 只读启动去掉 `toolPermission: strict`，修复无人值守读文件被拒（真实 agy 实测读通、写/命令/MCP 仍被拦） | [LOG.md:5550](LOG.md#20261212-agy-readonly-no-strict) | 本条提交
+20261212-195708-windows-gates | 2026-12-12 | 修复 Windows 门禁路径、引号与重定向误判，恢复 Python 3.11 导入和 UTF-8 模式下的中文诊断 | [LOG.md](LOG.md#20261212-195708-windows-gates) | 7d4a36c 已自测，待用户验收
+20261212-212839-windows-gates-main | 2026-12-12 | Windows 门禁修复合入 main，保留主线及其他会话修改 | [LOG.md](LOG.md#20261212-212839-windows-gates-main) | 合并自测通过，待用户验收
+20261212-p29-remote-mobile | 2026-12-12 | Phase 29（M1–M3）：纯标准库 QR 与 SHA-256 扫码鉴权、HTTP/SSE 与桌面权限隔离、桌面配对设置及 `<640px` 单列四卡片移动工作台 | [LOG.md:5584](LOG.md#20261212-p29-remote-mobile) | 本条提交（已快进合入 `main` 并推送）
+20261212-214420-assistant-council | 2026-12-12 | 助手借鉴 Claude Duet 的 20 项候选：双模型只读会审与最终方案；记下 Phase 29 合入后仍在的助手接口缺口 | [LOG.md:5601](LOG.md#20261212-214420-assistant-council) | 本条提交，只改文档
+20261212-v130-release-and-cleanup | 2026-12-12 | `v1.3.0` 发布文档收口（README/CHANGELOG/ROADMAP/版本号）、刷新 `.bootstrap-runner` 与清理已合入工作树/分支 | [LOG.md:5620](LOG.md#20261212-v130-release-and-cleanup) | 本条提交（已合入 `main` 并打标签 `v1.3.0`）
+20261212-readme-homepage-overhaul | 2026-12-12 | GitHub 主页完全重构与图示事实校验：重写中英文 README、重绘 hero/timeline 矢量图并替换 `v1.3.0` 三端实机截图 | [LOG.md:5632](LOG.md#20261212-readme-homepage-overhaul) | 本条提交（已合入 `main` 并推送）
+20261212-readme-homepage-review | 2026-12-12 | GitHub 主页复审：修正版本徽章、两处发布日期与自举期数口径，重排快速开始，重画流程图，接口清单收进折叠表 | [LOG.md:5645](LOG.md#20261212-readme-homepage-review) | 本条提交
+20261212-230123-assistant-desktop-only | 2026-12-12 | 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径 | [LOG.md:5663](LOG.md#20261212-230123-assistant-desktop-only) | 765b6e7、8ad0bd1，全量通过
+20261212-studio-overview-reshoot | 2026-12-12 | 重拍施工页截图（替身 CLI 演示运行，放大到节点可读）；三个 Release 已由别处建好 | [LOG.md:5689](LOG.md#20261212-studio-overview-reshoot) | 本条提交
+20261212-233258-p29-1-desktop-session-launch | 2026-12-12 | Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工 | [LOG.md:5699](LOG.md#20261212-233258-p29-1-desktop-session-launch) | 本条提交，待发车
+20261213-003547-m1-desktop-session-gate | 2026-12-13 | M1 监听配置隔离与助手并发测试复修，209 项通过 | [LOG.md](LOG.md#20261213-003547-m1-desktop-session-gate) | 已自测，待用户验收
+20261213-005031-m1-desktop-session-contract | 2026-12-13 | M1 修正重新开启时的会话签发、吊销和口令覆盖竞态，214 项通过 | [LOG.md](LOG.md#20261213-005031-m1-desktop-session-contract) | 已自测，待用户验收
+20261213-013451-m1-session-write-failure | 2026-12-13 | M1 会话写入失败后保留原状态，验证吊销重试与凭据重载，226 项通过 | [LOG.md](LOG.md#20261213-013451-m1-session-write-failure) | 已自测，待用户验收
+20261213-014839-m1-read-only-snapshot | 2026-12-13 | M1 响应快照只读，访问日志省略查询串，231 项通过 | [LOG.md](LOG.md#20261213-014839-m1-read-only-snapshot) | 已自测，待用户验收
+20261213-030620-m2-launcher-loopback-port | 2026-12-13 | M2 限制桌面口令仅用于回环地址，启动提示使用实际端口，102 项通过 | [LOG.md](LOG.md#20261213-030620-m2-launcher-loopback-port) | 已自测，待用户验收
+20261213-033059-m3-settings-desktop-login | 2026-12-13 | M3 设置页在路由解析前提取桌面口令，保留分组，前端 2830 项通过 | [LOG.md](LOG.md#20261213-033059-m3-settings-desktop-login) | 已自测，待用户验收
+20261212-215557-windows-regression-perf | 2026-12-12 | Windows 全量回归并发实测、跨工作树排队、Git 查询减量和时序修复 | [LOG.md](LOG.md#20261212-215557-windows-regression-perf) | 8465939 连续 3 轮通过，中位 18 分 10 秒，已自测待用户验收
+20261213-032030-windows-regression-main | 2026-12-13 | Windows 全量回归优化合入主线，验证并发调度、工作树隔离与进程回收 | [LOG.md](LOG.md#20261213-032030-windows-regression-main) | 合并自测通过，待用户验收
+20261212-233546-p29-1-run-launch | 2026-12-12 | Phase 29.1 发车（overnight，种子引擎谱系路径）与两次人工接手 | [LOG.md](LOG.md#20261212-233546-p29-1-run-launch) | 见条目
+20261213-042112-p29-1-final-review | 2026-12-13 | Phase 29.1 桌面会话终审通过，合入本地 main（未推送） | [LOG.md](LOG.md#20261213-042112-p29-1-final-review) | 见条目
+20261213-072022-p30-onboarding-launch | 2026-12-13 | Phase 30「新手上路」立项（DSH 与 DeepSeek 官方密钥，引导第一步通用改进） | [LOG.md](LOG.md#20261213-072022-p30-onboarding-launch) | 见条目
+20261213-092100-p30-final-review | 2026-12-13 | Phase 30「新手上路」接管复验、干净环境 DSH 实测与隔离浏览器走查通过 | [LOG.md](LOG.md#20261213-092100-p30-final-review) | `d4ba438` 待快进合入 `main`
+20261213-093000-p31-model-defaults-launch | 2026-12-13 | 合入 Phase 30（`b52527d`）并立项 Phase 31「默认模型机制」（VibeBaton 自举施工） | [LOG.md](LOG.md#20261213-093000-p31-model-defaults-launch) | 见条目
+20261214-205252-live-model-dock | 2026-12-14 | 施工底栏置顶并高亮运行中的模型，显示并行数量 | [LOG.md](LOG.md#20261214-205252-live-model-dock) | 已自测，待用户验收
+20261214-210129-dock-selected | 2026-12-14 | 选中运行项保留蓝色 | [LOG.md](LOG.md#20261214-210129-dock-selected) | 已自测，待用户验收
+20261213-105602-p31-m1-gates | 2026-12-13 | Phase 31 M1 修复蓝图编辑解析及场景设置断言 | [LOG.md](LOG.md#20261213-105602-p31-m1-gates) | 已自测，待用户验收
+20261213-133013-p31-m1-review | 2026-12-13 | Phase 31 M1 交叉评审确认身份与跨渠道别名 | [LOG.md](LOG.md#20261213-133013-p31-m1-review) | 已自测，待用户验收
+20261213-145427-p31-m1-presets | 2026-12-13 | Phase 31 M1 外部预设保留目录外型号 | [LOG.md](LOG.md#20261213-145427-p31-m1-presets) | 已自测，待用户验收
+20261214-055227-p31-m2-review | 2026-12-14 | Phase 31 M2 发车升级事件、混合选择与设置写入 | [LOG.md](LOG.md#20261214-055227-p31-m2-review) | 已自测，待用户验收
+20261214-070428-p31-m2-toml | 2026-12-14 | Phase 31 M2 父表、三引号备用与 Claude 旧型号升级 | [LOG.md](LOG.md#20261214-070428-p31-m2-toml) | 已自测，待用户验收
+20261214-090112-p31-m2-dotted | 2026-12-14 | Phase 31 M2 点分角色键升级 | [LOG.md](LOG.md#20261214-090112-p31-m2-dotted) | 已自测，待用户验收
+20261214-180656-p31-m3-gates | 2026-12-14 | Phase 31 M3 首次确认与设置回归 | [LOG.md](LOG.md#20261214-180656-p31-m3-gates) | 已自测，待用户验收
+20261214-191023-p31-m3-remediation | 2026-12-14 | Phase 31 M3 发车确认复审修复 | [LOG.md](LOG.md#20261214-191023-p31-m3-remediation) | 已自测，待用户验收
+20261214-201131-p31-m3-async | 2026-12-14 | M3 更换期间的绑定建议与手工发车后的首次状态 | [LOG.md](LOG.md#20261214-201131-p31-m3-async) | 已自测，待用户验收
+20261214-205230-p31-m3-reopen | 2026-12-14 | M3 确认卡重开与手工阵容 | [LOG.md](LOG.md#20261214-205230-p31-m3-reopen) | 已自测，待用户验收
+20261214-234103-p31-m3-viewport | 2026-12-14 | M3 移动视图下保存场景与英文提醒 | [LOG.md](LOG.md#20261214-234103-p31-m3-viewport) | 已自测，待用户验收
+20261215-013650-p31-m3-seats | 2026-12-15 | M3 首次推荐过滤与交叉评审新席位 | [LOG.md](LOG.md#20261215-013650-p31-m3-seats) | 已自测，待用户验收
+20261215-042751-p31-m3-retry | 2026-12-15 | M3 项目写入后在原确认卡重试场景保存 | [LOG.md](LOG.md#20261215-042751-p31-m3-retry) | 已自测，待用户验收
+20261215-131411-p31-m3-catalog | 2026-12-15 | M3 确认卡打开前刷新完成时同步角色和专家强度 | [LOG.md](LOG.md#20261215-131411-p31-m3-catalog) | 已自测，待用户验收
+20261215-155300-p31-final-review | 2026-12-15 | Phase 31「默认模型机制」L0 终审、目录同步与 OpenCode 合并修复、全量回归与隔离浏览器走查通过并合入 main | [LOG.md](LOG.md#20261215-155300-p31-final-review) | 已自测终审并快进合入 `main`
+20261215-094348-assistant-redesign | 2026-12-15 | Studio 助手界面、上下文压缩、遥测与配额 | [LOG.md](LOG.md#20261215-094348-assistant-redesign) | 当时受基线失败阻塞，已由 [后续修复](LOG.md#20261215-162843-assistant-integration) 合入
+20261215-162843-assistant-integration | 2026-12-15 | 修复测试与类型错误，验证助手及 Studio 主工作区更新 | [LOG.md](LOG.md#20261215-162843-assistant-integration) | 已合入本地主工作区并更新 Studio，已自测，待用户验收
+20261215-203720-assistant-live | 2026-12-15 | 真实助手三轮临时对话和压缩，长编号修复 | [LOG.md](LOG.md#20261215-203720-assistant-live) | 已自测，待用户验收
+20261215-205007-empty-motion | 2026-12-15 | 恢复始终开启下的助手接力动画 | [LOG.md](LOG.md#20261215-205007-empty-motion) | 已自测，待用户验收
+20261215-205944-assistant-loading-efforts | 2026-12-15 | 等待动效、恢复模型支持的思考档位，7860 桌面复验 | [LOG.md](LOG.md#20261215-205944-assistant-loading-efforts) | 已自测，待用户验收
+20261216-042648-high-max | 2026-12-16 | 高档和 Max 同题实测、补齐双语 Max 说明 | [LOG.md](LOG.md#20261216-042648-high-max) | 已自测，待用户验收
+20261216-063810-engineering-lessons | 2026-12-16 | 全局经验检索规则、标准库脚本与 VibeBaton 70 条经验索引 | [LOG.md](LOG.md#20261216-063810-engineering-lessons) | 已自测，待用户验收
+20261216-065043-lessons-integration | 2026-12-16 | 经验库与检索工具 354c9e2 已快进合入本地 main，保留并行工作，未推送 | [LOG.md](LOG.md#20261216-065043-lessons-integration) | 已自测，待用户验收
+20261214-044620-p32-v02-approved | 2026-12-14 | 自动升级与专精修复 v0.2 定稿 | [LOG.md](LOG.md#20261214-044620-p32-v02-approved) | 用户确认规范
+20261215-155900-p32-launch | 2026-12-15 | Phase 31 合入后复核并立项 Phase 32，隔离复现审核缺陷与基线失败 | [LOG.md](LOG.md#20261215-155900-p32-launch) | 施工中
+20261215-164029-p32-m1-store | 2026-12-15 | Phase 32 M1 问题历史、版本隔离、基线差异与 SQLite 事务验证 | [LOG.md](LOG.md#20261215-164029-p32-m1-store) | 已自测，待用户验收
+20261215-174100-p32-m1-isolation | 2026-12-15 | M1 面板阵容和测试凭据隔离 | [LOG.md](LOG.md#20261215-174100-p32-m1-isolation) | 已自测，待用户验收
+20261215-182752-p32-m1-review | 2026-12-15 | M1 候选绑定、过期回包与历史验证轮 | [LOG.md](LOG.md#20261215-182752-p32-m1-review) | 已自测，待用户验收
+20261215-190634-p32-m1-replay | 2026-12-15 | Phase 32 M1 返修结果重放修正 | [LOG.md](LOG.md#20261215-190634-p32-m1-replay) | 已自测，待自举复审
+20261215-201116-p32-m2-review | 2026-12-15 | Phase 32 M2 四类审核、一次补正、重审待办与原子核销 | [LOG.md](LOG.md#20261215-201116-p32-m2-review) | 已自测，待用户验收
+20261215-204337-p32-m2-fix1 | 2026-12-15 | M2 首次复审七项修正及门禁 | [LOG.md](LOG.md#20261215-204337-p32-m2-fix1) | 已自测，待复审
+20261215-230100-p32-m2-fix2 | 2026-12-15 | M2 重复键、补正席位、原文证据、角色异常与冻结章节 | [LOG.md](LOG.md#20261215-230100-p32-m2-fix2) | 已自测，待复审
+20261216-022741-p32-m2-fix3 | 2026-12-16 | M2 嵌套条款、异常回复、批处理计量、补正模板和范围挂账 | [LOG.md](LOG.md#20261216-022741-p32-m2-fix3) | 已自测，待复审
+20261216-045416-p32-m2-fix4 | 2026-12-16 | M2 旧审批、行内条款、备用冷却、模板计量与补正 | [LOG.md](LOG.md#20261216-045416-p32-m2-fix4) | 已自测，待集成门禁与复审
+20261216-061916-p32-m2-handoff | 2026-12-16 | Phase 32 M2 审核恢复、范围复核及返修提速实测 | [LOG.md](LOG.md#20261216-061916-p32-m2-handoff) | 已自测，待自举复审
+20261216-074706-p32-m2-fix5 | 2026-12-16 | M2 完整回执、审核派发与恢复、模板预检和复审材料 | [LOG.md](LOG.md#20261216-074706-p32-m2-fix5) | 已自测，待集成门禁与复审
+20261216-091246-p32-m2-fix6 | 2026-12-16 | M2 计划和增量核验、审核写入检查、备用计量与登录决定绑定 | [LOG.md](LOG.md#20261216-091246-p32-m2-fix6) | 已自测，待集成门禁与复审
+20261216-104022-p32-review-host | 2026-12-16 | M2 累计返修接管与验证 | [LOG.md](LOG.md#20261216-104022-p32-review-host) | 已自测，待自举复审
+20261216-113725-p32-m2-review-trust | 2026-12-16 | M2 宿主复核审核依据、权限及传输失败 | [LOG.md](LOG.md#20261216-113725-p32-m2-review-trust) | 已自测，待自举复审
+20261216-123442-p32-m2-evidence | 2026-12-16 | M2 宿主收紧审核依据与失败终态判定 | [LOG.md](LOG.md#20261216-123442-p32-m2-evidence) | 已自测，待自举复审
+20261216-133528-p32-m2-transport | 2026-12-16 | M2 宿主验证新旧审核协议与传输故障 | [LOG.md](LOG.md#20261216-133528-p32-m2-transport) | 已自测，待自举复审
+20261216-143255-p32-m2-envelope | 2026-12-16 | M2 直接接管审核正文与传输封装的边界 | [LOG.md](LOG.md#20261216-143255-p32-m2-envelope) | 已自测，待自举复审
+20261216-152653-p32-m2-terminal | 2026-12-16 | M2 宿主补齐审核终态与旧报告兼容 | [LOG.md](LOG.md#20261216-152653-p32-m2-terminal) | 已自测，待自举复审
+20261216-162337-p32-m2-stream | 2026-12-16 | M2 交还前核对末回合、截断和计量 | [LOG.md](LOG.md#20261216-162337-p32-m2-stream) | 已自测，待自举复审
+20261216-172513-p32-m2-traces | 2026-12-16 | M2 宿主统一终态、正文与费用记录 | [LOG.md](LOG.md#20261216-172513-p32-m2-traces) | 已自测，待自举复审
+20261216-182241-p32-m2-review-plan | 2026-12-16 | 第 16 次打回后接管与自举提速方案 | [LOG.md](LOG.md#20261216-182241-p32-m2-review-plan) | 已自测，待自举复审
+20261216-225920-micro-source | 2026-12-16 | M2 审核正文来源与终态组合回归 | [LOG.md](LOG.md#20261216-225920-micro-source) | 已定向自测，待原运行核销
+20261216-231411-m2-owner-proof | 2026-12-16 | M2 事件 591 七项接管修复 | [LOG.md](LOG.md#20261216-231411-m2-owner-proof) | 已定向验证，待原验收命令及核验
+20261217-043825-m2-host-closure | 2026-12-17 | M2 宿主接管输入边界、计量与章节识别 | [LOG.md](LOG.md#20261217-043825-m2-host-closure) | 已自测，待独立核验
+20261217-044759-m2-transport | 2026-12-17 | M2 校验彩色警告、纯文本故障与结构化诊断 | [LOG.md](LOG.md#20261217-044759-m2-transport) | 宿主自测通过，待签收
+20261217-045610-m2-quota-proof | 2026-12-17 | M2 请求编号、支出限制与可靠冷却复验 | [LOG.md](LOG.md#20261217-045610-m2-quota-proof) | 定向验证通过
+20261217-050255-m2-wait | 2026-12-17 | M2 保留可靠冷却时间 | [LOG.md](LOG.md#20261217-050255-m2-wait) | 定向核验通过
+20261217-050804-duration-label | 2026-12-17 | M2 时长数字与限流信号隔离 | [LOG.md](LOG.md#20261217-050804-duration-label) | 已自测，待独立核定
+20261217-064800-m3-routing | 2026-12-17 | M3 路由、派发复核、授权和实际调用计量 | [LOG.md](LOG.md#20261217-064800-m3-routing) | 已自测，待用户验收
+20261217-071620-m3-remediation | 2026-12-17 | M3 复审修复，授权、回归证明、冷却及核销，定向 82 项通过 | [LOG.md](LOG.md#20261217-071620-m3-remediation) | 已自测，待引擎门禁和用户验收
+20261217-073841-m3-dispatch | 2026-12-17 | M3 第二次复审修复 12 项，授权、派发计量、证据及旧版隔离，定向 96 项通过 | [LOG.md](LOG.md#20261217-073841-m3-dispatch) | 已自测，待引擎门禁和用户验收
+20261217-080155-m3-owner | 2026-12-17 | M3 两轮后接管派发授权与未启动计量 | [LOG.md](LOG.md#20261217-080155-m3-owner) | 已定向自测，待独立核销
+20261217-081823-m3-authority | 2026-12-17 | M3 生效锁、重试阶梯及启动失败计量 | [LOG.md](LOG.md#20261217-081823-m3-authority) | 已定向自测，待独立核销
+20261217-083415-m3-host-seal | 2026-12-17 | M3 机械回退、因果证据与未启动占额 | [LOG.md](LOG.md#20261217-083415-m3-host-seal) | 已定向自测，待独立核销
+20261217-091350-m3-contract | 2026-12-17 | M3 持久化计数与机械自愈契约对照 | [LOG.md](LOG.md#20261217-091350-m3-contract) | 已定向自测，待独立核销
+20261217-105705-m4-scope | 2026-12-17 | M4 专项返修、候选封存与隔离验证 | [LOG.md](LOG.md#20261217-105705-m4-scope) | 57 项通过，待引擎门禁和用户验收
+20261217-113006-m4-remediation | 2026-12-17 | M4 复审修复，验证回执、路径授权、增量与自愈 | [LOG.md](LOG.md#20261217-113006-m4-remediation) | 69 项通过，待引擎门禁和用户验收
+20261217-115201-m4-gate-recheck | 2026-12-17 | M4 零测试、同名方法和门禁补正 | [LOG.md](LOG.md#20261217-115201-m4-gate-recheck) | 旧审核夹具受阻，待验收
+20261217-121429-m4-receipts | 2026-12-17 | M4 旧测试夹具迁移和门禁接口复验 | [LOG.md](LOG.md#20261217-121429-m4-receipts) | 已定向自测，待独立核销
+20261217-124108-m4-host | 2026-12-17 | M4 授权来源、自愈目标、验收原文与跨方法检查 | [LOG.md](LOG.md#20261217-124108-m4-host) | 已定向自测，待独立核销
+20261217-125742-m4-final-delta | 2026-12-17 | M4 撤销交付与 TypeScript 方法边界 | [LOG.md](LOG.md#20261217-125742-m4-final-delta) | 已定向自测，待独立核销
+20261217-170143-m5-merge | 2026-12-17 | M5 接管、返修、三条合入路径与签收守卫 | [LOG.md](LOG.md#20261217-170143-m5-merge) | 已定向自测，待集成门禁和用户验收
+20261217-181050-m5-scene | 2026-12-17 | M5 旧场景按门禁提交合入，保留 v1 源引用校验 | [LOG.md](LOG.md#20261217-181050-m5-scene) | 已定向自测，待引擎门禁和用户验收
+20261217-204135-m5-receipt | 2026-12-17 | M5 接管旧交付和计量撤销夹具 | [LOG.md](LOG.md#20261217-204135-m5-receipt) | 已定向自测，待独立核销
+20261217-214003-m5-host-guards | 2026-12-17 | M5 返工额度封顶后宿主处理合入保护、派发验证和审核等待 | [LOG.md](LOG.md#20261217-214003-m5-host-guards) | 进行中
+20261217-221247-m5-owner-verification | 2026-12-17 | M5 接管修复 16 项审查发现并通过 201 项组合验证 | [LOG.md](LOG.md#20261217-221247-m5-owner-verification) | 已定向自测，待独立核销
+20261217-225324-m5-routing-worktrees | 2026-12-17 | M5 迁移路由样例到真实 Git 目录，恢复核对全部 17 项 | [LOG.md](LOG.md#20261217-225324-m5-routing-worktrees) | 已定向自测，待独立核销
+20261217-230448-m5-live-bindings | 2026-12-17 | M5 处理并行批准后的版本失效与模型短暂冷却 | [LOG.md](LOG.md#20261217-230448-m5-live-bindings) | 已定向自测，待独立核销
+20261217-231812-m5-cooldown-lock | 2026-12-17 | M5 在冷却唤醒和登记时重查同一有效执行目标 | [LOG.md](LOG.md#20261217-231812-m5-cooldown-lock) | 已定向自测，待独立核销
+20261217-232829-m5-admission-races | 2026-12-17 | M5 用 18 项时序对照验证额度与改选的事务边界 | [LOG.md](LOG.md#20261217-232829-m5-admission-races) | 已定向自测，待独立核销
+20261217-234307-m5-effective-queue | 2026-12-17 | M5 清理改选前失效备用，认证等待只指向实际提供方 | [LOG.md](LOG.md#20261217-234307-m5-effective-queue) | 已定向自测，待独立核销
+20261218-0500-m6-recovery-entry | 2026-12-18 | M6 统一任务恢复入口、限额守卫与跨阶段验证，汇总 M6 | [LOG.md](LOG.md#20261218-0500-m6-recovery-entry) | 已定向自测，待引擎门禁和独立核销
+20261218-0730-m6-auto-apply-hold | 2026-12-18 | M6 诊断遇未决决定交由存储层拦截，修复 T05/T08 守卫冲突 | [LOG.md](LOG.md#20261218-0730-m6-auto-apply-hold) | 已定向自测，待引擎门禁和独立核销
+20261218-063357-m6-host-retry-admission | 2026-12-18 | M6 宿主接管，修复调度恢复、授权、周期和调用计量 | [LOG.md](LOG.md#20261218-063357-m6-host-retry-admission) | 宿主处理中，尚未交还
+20261218-065158-m6-host-recovery-receipts | 2026-12-18 | M6 以 Git 回执恢复中断并核验人工交还的每个节点 | [LOG.md](LOG.md#20261218-065158-m6-host-recovery-receipts) | 宿主处理中，尚未交还
+20261218-071856-m6-host-integration-boundaries | 2026-12-18 | M6 补齐旧周期交还、审批并发与检出缺失的集成路径 | [LOG.md](LOG.md#20261218-071856-m6-host-integration-boundaries) | 已分组自测，待完整门禁及独立核销
+20261218-083338-m6-host-closed-outputs | 2026-12-18 | M6 核销后追加的 7 个断点和交还场景 | [LOG.md](LOG.md#20261218-083338-m6-host-closed-outputs) | 已定向自测，待独立签收和全部门禁
+20261218-091604-m6-host-recovery-signoff | 2026-12-18 | M6 宿主签收前修复四条阻断路径 | [LOG.md](LOG.md#20261218-091604-m6-host-recovery-signoff) | 已定向自测，待独立核验及正式门禁
+20261218-092337-m6-retry-identity | 2026-12-18 | 修复连续明确重试后失去原审核依据的阻断 | [LOG.md](LOG.md#20261218-092337-m6-retry-identity) | 已定向自测，待原项签收
+20261218-142000-m7-walkthrough | 2026-12-18 | M7 四条离线走查、库副本回退、AC01–AC38 对照 | [LOG.md](LOG.md#20261218-142000-m7-walkthrough) | 定向 4/4，战报和交还界面待修，待引擎门禁及用户验收
+20261218-153900-m7-gate0-repair | 2026-12-18 | M7 gate-0：新版契约默认启用后六个模块的旧样本与断言同步 | [LOG.md](LOG.md#20261218-153900-m7-gate0-repair) | 定向 16 模块通过（1 FLAKY），待引擎门禁
+20261218-163000-m7-fix3 | 2026-12-18 | M7 终审三项阻断：失败恢复与签收接线、v1 战报打回数、场景执行授权 | [LOG.md](LOG.md#20261218-163000-m7-fix3) | 定向通过，待引擎门禁与宿主复验
+20261218-171939-m7-repair-rounds | 2026-12-18 | M7 人工交还按实际派发显示轮次和停止原因，双语面板 41 项和隔离浏览器通过 | [LOG.md](LOG.md#20261218-171939-m7-repair-rounds) | 定向已过，待审核与用户验收
+20261218-191335-m7-gate-1549 | 2026-12-18 | M7 审核门禁 1549 的三个测试夹具，五条最终失败用例已通过 | [LOG.md](LOG.md#20261218-191335-m7-gate-1549) | 待独审和全量门禁
+20261218-213933-m7-gate-1577 | 2026-12-18 | M7 审核门禁 1577，限流与通知继续走新版，手工样本明确来源，33 项定向通过 | [LOG.md](LOG.md#20261218-213933-m7-gate-1577) | 待独审及全量门禁
+20261219-000045-m7-gate-1602 | 2026-12-19 | M7 手工待签收样本和工作树预设，22 例已定向通过 | [LOG.md](LOG.md#20261219-000045-m7-gate-1602) | 待独审及全量门禁
+20261219-003751-m7-wsl-fixtures | 2026-12-19 | WSL2 278 个模块一次收集失败，26 个具名例与 14 个审批模块定向通过 | [LOG.md](LOG.md#20261219-003751-m7-wsl-fixtures) | 待独审及正式门禁
+20261219-010640-m7-cross-platform-mount | 2026-12-19 | 合并冲突共享链接仅改临时样本，保留 73 处断言，双端各 4 例首跑通过 | [LOG.md](LOG.md#20261219-010640-m7-cross-platform-mount) | 待独审及正式门禁
+20261219-012055-m7-guided-loop | 2026-12-19 | 向导启动预览四例复现，补工作区和顺序校验，定向 278 例通过 | [LOG.md](LOG.md#20261219-012055-m7-guided-loop) | 待独审及正式门禁
+20261219-032000-p32-closeout | 2026-12-19 | Phase 32 收口：拆分超长生产文件，体量检查通过，全量 4139 例与基线逐条一致 | [LOG.md](LOG.md#20261219-032000-p32-closeout) | d4a8e4da
+20261219-041500-p32-closeout-lessons | 2026-12-19 | Phase 32 收口经验入库：TEST-009 拆分模块的测试替换、TEST-010 全量接续与回执复用 | [LOG.md](LOG.md#20261219-041500-p32-closeout-lessons) | c02bb50e
+20261219-004048-design-baseline | 2026-12-19 | 三方会审设计文档入库、执行计划按决议改写、决议事实更正，仅文档 | [LOG.md](LOG.md#20261219-004048-design-baseline) | 已自测，待用户验收
+20261219-012228-design-decisions | 2026-12-19 | 用户逐条拍板 15 项审计待定事项并写入设计文档，仅文档 | [LOG.md](LOG.md#20261219-012228-design-decisions) | 已记录，待用户验收
+20261219-012652-budget-confirmed | 2026-12-19 | 用户知悉更正后确认功能期预算保持净增不超过 0，仅文档 | [LOG.md](LOG.md#20261219-012652-budget-confirmed) | 已记录
+20261219-013517-size-budget-gate | 2026-12-19 | 代码量自动检查脚本 size_budget.py 与 9 项测试 | [LOG.md](LOG.md#20261219-013517-size-budget-gate) | 已自测，待用户验收
+20261219-020322-p32-closeout-handoff | 2026-12-19 | Phase 32 合入前收口的拍板与交接文件，仅文档 | [LOG.md](LOG.md#20261219-020322-p32-closeout-handoff) | 已交接，待其他会话施工
+20261219-033303-p32-host-review | 2026-12-19 | 收口、模块首导修复与体量门禁已在独立工作树集成，复用 M7 和收口全量回执 | [LOG.md](LOG.md#20261219-033303-p32-host-review) | 已自测，继续 Step 0
+20261219-003936-p32-wsl-compare | 2026-12-19 | M7 原始回归对照与同机 WSL2 试验 | [LOG.md](LOG.md#20261219-003936-p32-wsl-compare) | 进行中
+20261219-014110-wsl-milestone | 2026-12-19 | 同一审核提交的双平台回归与逐用例核对 | [LOG.md](LOG.md#20261219-014110-wsl-milestone) | 已自测，待用户验收
+20261219-030726-wsl-independent | 2026-12-19 | WSL2 独立分支全量与自举里程碑入口 | [LOG.md](LOG.md#20261219-030726-wsl-independent) | 已自测，待用户验收
+20261219-031358-wsl-closeout | 2026-12-19 | 收口会话使用通用入口完成独立回归，与基线逐例对齐 | [LOG.md](LOG.md#20261219-031358-wsl-closeout) | 已自测，待用户验收
+20261219-035450-p32-step0-integration | 2026-12-19 | 归档助手、解决冲突并验证额度隔离、焦点、OpenCode Go 及提速入口，保留工作区无关改动 | [LOG.md](LOG.md#20261219-035450-p32-step0-integration) | 已自测，待主线快进
+20261219-035905-p32-local-main | 2026-12-19 | 先引入含收口和双平台工具的候选，再合入经验库，核验 73 条索引与 20 个保留文件 | [LOG.md](LOG.md#20261219-035905-p32-local-main) | 本地已合入，未推送
+20261219-041215-default-regression | 2026-12-19 | 全量提速默认路由与设备高级开关 | [LOG.md](LOG.md#20261219-041215-default-regression) | 已自测，待用户验收
+20261219-050817-agents-regression | 2026-12-19 | 明确 AI 全量必须走加速入口，保留定向测试与设备选择 | [LOG.md](LOG.md#20261219-050817-agents-regression) | 已自测，待用户验收
+20261219-072813-regression-policy | 2026-12-19 | 全量统一执行与门禁回执校验 | [LOG.md](LOG.md#20261219-072813-regression-policy) | 已自测，待用户验收
+20261219-075824-studio-startup | 2026-12-19 | 桌面启动本地版本校验、加速偏好和四层防护自检 | [LOG.md](LOG.md#20261219-075824-studio-startup) | 已自测，待用户验收
+20261219-120000-p33-launch | 2026-12-19 | 立项 Phase 33：无人值守模式与速赢批删减（暂不发车） | [LOG.md](LOG.md#20261219-120000-p33-launch) | 已立项，待发车
+20261219-125510-p33-canvas-model | 2026-12-19 | 画布按改派和实际调用显示模型 | [LOG.md](LOG.md#20261219-125510-p33-canvas-model) | 已自测，等候画面验收
+20261219-213110-studio-opencode-live | 2026-12-19 | Studio 显示 OpenCode CLI 正文、工具状态和后台等待 | [LOG.md](LOG.md#20261219-213110-studio-opencode-live) | 独立分支已自测，待加载和用户验收
+20261219-215855-regression-progress | 2026-12-19 | 并行测试按首轮结果递增编号，复核不重复计数 | [LOG.md](LOG.md#20261219-215855-regression-progress) | 独立分支已自测，待合入
+20261219-222155-live-cli-transport | 2026-12-19 | Studio 内置 CLI 过程事件与助手最终答复 | [LOG.md](LOG.md#20261219-222155-live-cli-transport) | 独立分支已自测，待加载和用户验收
+20261219-222400-p33-opencode-worker | 2026-12-19 | OpenCode Go 执行命令预检与启动一致 | [LOG.md](LOG.md#20261219-222400-p33-opencode-worker) | 已自测，待用户验收
+20261219-223642-p33-gate-live | 2026-12-19 | Studio 对运行中的旧版门禁按完成顺序显示进度 | [LOG.md](LOG.md#20261219-223642-p33-gate-live) | 已加载 7860，待用户验收
+20261219-232735-p33-claude-notices | 2026-12-19 | Claude 审核通知与最终判定分离 | [LOG.md](LOG.md#20261219-232735-p33-claude-notices) | 独立分支已自测，待合入
+20261219-234100-p33-final | 2026-12-19 | Phase 33 五项里程碑终审与 Studio 修复集成 | [LOG.md](LOG.md#20261219-234100-p33-final) | 已终审，待用户验收
+20261220-033808-wsl-targets | 2026-12-20 | 全项目定向验证共用 WSL2 加速策略 | [LOG.md](LOG.md#20261220-033808-wsl-targets) | 进行中
+20261220-050000-studio-delivery-authorization | 2026-12-20 | 用户确认合并范围与仅此一次的代码量预算 | [LOG.md](LOG.md#20261220-050000-studio-delivery-authorization) | 进行中
+20261219-111241-studio-recovery-plan | 2026-12-19 | Studio 统一修复窗口与排期建议 | [LOG.md](LOG.md#20261219-111241-studio-recovery-plan) | 独立草案待评审
+20261219-111354-studio-recovery-order | 2026-12-19 | 统一修复窗口将在 Phase 33 合入后独立交付 | [LOG.md](LOG.md#20261219-111354-studio-recovery-order) | 顺序已确认，待 Phase 33 合入
+20261219-111920-studio-ux | 2026-12-19 | Studio 七项易用性建议及验收和回退 | [LOG.md](LOG.md#20261219-111920-studio-ux) | 只读核对，待评审
+20261219-112050-studio-recovery-count | 2026-12-19 | 人工交还后的累计派修次数 | [LOG.md](LOG.md#20261219-112050-studio-recovery-count) | 只读核对，待评审
+20261219-112905-studio-ux-acceptance | 2026-12-19 | 细化首批七项的插入点、验收和回退 | [LOG.md](LOG.md#20261219-112905-studio-ux-acceptance) | 只读核对，待评审
+20261219-113354-studio-pause | 2026-12-19 | Studio 暂停期间显示在途审核的建议 | [LOG.md](LOG.md#20261219-113354-studio-pause) | 只读核对，待评审
+20261220-000013-recovery-launch | 2026-12-20 | Phase 33 合入后单独交付统一修复窗口 | [LOG.md](LOG.md#20261220-000013-recovery-launch) | 进行中
+20261220-041635-recovery-evidence | 2026-12-20 | 统一修复窗口的五道门禁与宿主实测 | [LOG.md](LOG.md#20261220-041635-recovery-evidence) | 已自测，待独立审核及最终合入
+20261220-045200-recovery-signoff | 2026-12-20 | 统一修复窗口独立审核与正式签收 | [LOG.md](LOG.md#20261220-045200-recovery-signoff) | 已自测，待用户验收
+20261220-052200-studio-wsl-signoff | 2026-12-20 | 统一修复窗口、Python 加速与审核重试判定联合签收 | [LOG.md](LOG.md#20261220-052200-studio-wsl-signoff) | 已自测，待用户验收
+20261220-093000-pre-p34-security-glossary | 2026-12-20 | 前置修补期：SAFE-002 恢复写入桌面限制、UI-003 晨报游标工作区核验与 229 条术语正文按需读取 | [LOG.md](LOG.md#20261220-093000-pre-p34-security-glossary) | 已终审，待合入推送
+20261220-114200-phase34a-notify-inbox | 2026-12-20 | Phase 34a：失败通知后置、零依赖安静时段、#03 手机签收、#05 定位协议、收件箱/晨报合一与 #09 在途审核 | [LOG.md](LOG.md#20261220-114200-phase34a-notify-inbox) | 已终审，待合入推送
+20261220-121500-phase34b-run-queries-chat | 2026-12-20 | Phase 34b：共享只读查询层、四态分诊、get_run_facts、拔除 DOM 爬虫、运行级对话、3 套配方与非默认「先给结论」 | [LOG.md](LOG.md#20261220-121500-phase34b-run-queries-chat) | 已终审，准备合入推送
+20261220-124200-phase34c-controlled-cards | 2026-12-20 | Phase 34c：无 handler 锁内助手、显式 local_desktop、受控决策卡（排除 /finalize）、受控恢复卡与远端桌面守卫 | [LOG.md](LOG.md#20261220-124200-phase34c-controlled-cards) | 已终审，准备合入推送
+20261220-180000-fix-review-parts-win-acl | 2026-12-20 | 修复 Windows 下 review_parts.py 使用 mkdtemp 剥离继承 ACL 导致沙箱审校拒绝访问；新增 Windows icacls 回归与 WIN-015 经验 | [LOG.md](LOG.md#20261220-180000-fix-review-parts-win-acl) | 已合入并推送（ac26ade3 全量回归通过）
+20261221-055000-fix-agy-readonly-review | 2026-12-21 | 修复 agy_sub 只读审查模式拒绝 shell 命令导致空响应（审查模板禁 shell、新增单测与 CLI-006 经验，实测无 denied_actions） | [LOG.md](LOG.md#20261221-055000-fix-agy-readonly-review) | 已合入并推送（含 2ee37453 基线修复，fa9c0236 全量通过）
+20261221-061800-claude-local-review-parts | 2026-12-21 | 扩展 review_parts.local_lineup() 支持 claude -p --permission-mode plan 本地只读分片 | [LOG.md](LOG.md#20261221-061800-claude-local-review-parts) | 已合入并推送（7f34de02 全量回归通过）
+20261221-060506-m1-acl-output | 2026-12-21 | M1 Windows ACL 本地化输出回归 | [LOG.md](LOG.md#20261221-060506-m1-acl-output) | 待登记门禁重跑
+20261221-070017-m2-escape | 2026-12-21 | M2 嵌套确认框 Escape 只关闭一层 | [LOG.md](LOG.md#20261221-070017-m2-escape) | 待登记门禁重跑
+20261221-075000-step2-ui-p0-p1a-closeout | 2026-12-21 | Step 2（UI-P0 精简底座 + UI-P1a 深链协议）交付：M1/M2 自举通过，M3 完整整合 T3.1a/T3.1b(Opus)/T3.2 并完成去重收口，Fable PASS_WITH_NOTES，全量 4,559/4,559 通过 | [LOG.md](LOG.md#20261221-075000-step2-ui-p0-p1a-closeout) | 已合入并推送
+| 20261221-172600-phase35a-closeout | 2026-12-21 | Phase 35a 收官：渠道窗口隔离、canonical_model_key 下沉、TOML 锁内收敛、终态 providers 卡片页 | [LOG.md](LOG.md#20261221-172600-phase35a-closeout) | 已验·待主工作区合入（`origin/feat/phase35a`） |
+20261221-182800-phase35b-closeout | 2026-12-21 | Phase 35b 收官：统一 ModelPicker、9 处选择器迁移、#06 完整换型影响预览与防静默落盘 | [LOG.md](LOG.md#20261221-182800-phase35b-closeout) | 已验·待主工作区合入（`origin/feat/phase35b`）
+20261221-132128-m2-launch-remediation | 2026-12-21 | UI-P2 M2 发车与配置浮层回归修复 | [LOG.md](LOG.md#20261221-132128-m2-launch-remediation) | 前端已自测，待审核节点 Python 全量和用户验收
+20261221-134100-step4-ui-p2-closeout | 2026-12-21 | Step 4（UI-P2 蓝图发车面外壳定型）收官：Sheet/ActionDock/launchReadiness、发车确认模态与预留钩子③、内联 SceneModeOffer 与 Phase 35b 4 项收口，双异族终审 B1-B5 全部修毕，全量 3,565 前端 + 4,608 Python 通过 | [LOG.md](LOG.md#20261221-134100-step4-ui-p2-closeout) | 已合入并推送
+20261221-144217-p35-m1-remediation | 2026-12-21 | Phase 35 M1 费用锁与旧事件兼容修复 | [LOG.md](LOG.md#20261221-144217-p35-m1-remediation) | 待审核节点复验
+20261221-154100-p35-m2-remediation | 2026-12-21 | Phase 35 M2 配额收敛与体量修复，六道门禁本地通过 | [LOG.md](LOG.md#20261221-154100-p35-m2-remediation) | 待审核节点复验
+20261221-154824-p35-m2-contract | 2026-12-21 | M2 恢复配额输入契约，六条本地检查通过 | [LOG.md](LOG.md#20261221-154824-p35-m2-contract) | 待补登记 Python 门禁并复审
+20261221-162200-step5-phase35-closeout | 2026-12-21 | Step 5（Phase 35 多渠道备用、三域配额与费用锁）收官：dispatch_policy.py + subscription_only + 预留钩子④ candidate_predicate、三域隔离 lib/providerQuota.ts、ProjectPricing Sheet 与 ModelPicker 排序建议，双异族终审 B1-B5 全部闭环 | [LOG.md](LOG.md#20261221-162200-step5-phase35-closeout) | 已验，准备合入推送
+20261221-1915-step6-phase36-review-separation | 2026-12-21 | Step 6（Phase 36 `review_separation` 异构审核职责分离）自举交付、双模型 L0 终审与 B1–B9 收口 | [LOG.md](LOG.md#20261221-1915-step6-phase36-review-separation) | 已验收待合入
+20261221-204018-model-picker-groups | 2026-12-21 | 模型选择器分组标题重做：加粗吸顶、组间分隔、数据去向移到右侧 | [LOG.md](LOG.md#20261221-204018-model-picker-groups) | e76383c3
+20261221-205500-step6-5-engine-hardening | 2026-12-21 | Step 6.5：自举引擎并发恢复与交付链校验、ReviewParts read_receipt 异构分片审核（Claude+agy 真机通过）、夹具瘦身（净减 ~2,300 行）与 clean_worktrees.py | [LOG.md](LOG.md#20261221-205500-step6-5-engine-hardening) | 待全量回归与合入
+20261221-223000-step7-ui-p1b | 2026-12-21 | Step 7 (UI-P1b)：44px 单行顶栏与 OverflowMenu、命令面板去重 6 开关、设置两级组头与 ScopeBadge 图标化、44 份测试 mount 收拢、GlossaryDrawer 懒加载 | [LOG.md](LOG.md#20261221-223000-step7-ui-p1b) | 已通过双审与全量门禁
+20261222-001600-step8-ui-p3 | 2026-12-22 | Step 8 (UI-P3 + Phase 36 4a/4b)：BatonEdge SMIL 止动与并发上限、InspectorPanel 收编、cooldownProviderSet 统一、P36 4a/4b 收口、BottomDock 主行动与未读跟随、主包压至 <=560KB | [LOG.md](LOG.md#20261222-001600-step8-ui-p3) | 已通过双审与全量门禁
+20261222-014000-step9-ui-p4 | 2026-12-22 | Step 9 (UI-P4 签收面三段式、草稿恢复与报告去补丁)：Verdict→Evidence→Changes 三段骨架、战报入 InspectorPanel、SignOffFileActions 合并、signoffAnnotations 草稿恢复与未保存防丢、MobileWorkbench Diff 竞态守卫、report.py 预加载与移除 monkey-patch、CanvasWorkspace 懒加载主包压至 ~485KB | [LOG.md](LOG.md#20261222-014000-step9-ui-p4) | 已通过双审与全量门禁
+20261222-024700-step9-5-markdown | 2026-12-22 | Step 9.5 (Markdown 解析器换库 `marked`)：删除自研 `blocks.ts` + `inline.ts`（-1,345 行），新增 `marked` 适配层 `parser.ts` 保留 React 零 HTML 渲染与 KaTeX/GFM 提示块/安全链接过滤，懒加载 `MemoryDrawer` 带失败回退，净减生产 -819 / 合计 -628 行，主包 498.5 KB | [LOG.md](LOG.md#20261222-024700-step9-5-markdown) | 已通过双审与全量门禁
+20261222-040900-step10-assistant2 | 2026-12-22 | Step 10 (助手第二批)：Takeover Brief 只读交接单、签收批注建议卡直写 `signoffAnnotations.ts`（含 `signOffLineage.ts` 拆包主包降至 497.5 KB）、项目约定只读扫描与非破坏性带入蓝图 | [LOG.md](LOG.md#20261222-040900-step10-assistant2) | 已通过双审与全量门禁
+20261222-041600-step12-ui-p5c | 2026-12-22 | Step 12 (UI-P5C 契约收口与全矩阵核验)：清理 6 份样式表净删 111 行冗余/旧 CSS（双审恢复动态拼接 `.bottom-dock__pass`/`.bottom-dock__fail` 并补单测）、归档 Step 6.5–10 工程经验（ENGINE-001/UI-014/DATA-004）并重建索引、完成 clean_worktrees.py 盘点与最终五联全量门禁（主包 < 500 KB） | [LOG.md](LOG.md#20261222-041600-step12-ui-p5c) | 已通过双审复核与全量门禁
+20261222-111524-ui-review-settings | 2026-12-22 | UI 审查落地与设置重做：九页设置、逐件审批、手机合并核对、可拖动的助手面板、统一箭头与叫法，删除 87 条无用文案 | 7461 | 5384263f
+20261222-112358-remote-off-refuses-lan | 2026-12-22 | 关闭远程访问后立即拒绝其他设备（原先认证随之停用而端口仍对局域网开放，修 B1） | 7484 | 873a5245
+20261222-113534-backend-audit-b3-b8 | 2026-12-22 | 后端审查 B3–B7：慢客户端不再占锁、推送只带最近 200 条、手机实时输出续读、静态文件压缩、文档现状收敛；B8 不单独重构 | 7501 | fc3ab360
+20261222-113923-assistant-proposal-format | 2026-12-22 | 助手的提问和操作提议不再被误判为格式不对：提示词补全字段、可选值与角色名，不能执行时如实提示 | 7521 | 340031f1
+20261223-070407-ui-distinct-surfaces | 2026-12-23 | 界面拉开区分度：底色四层、铜色只表示已交棒、标题分级；画布上没轮到的评审卡和验收卡不再跟着显示运行中或失败 | 7543 | 214bb284
+20261223-075142-small-defects | 2026-12-23 | 小缺陷修复：没打开的新路径不再作用到旧项目、新人运行失败可诊断、发车确认写明起点、里程碑修复不再重复跑全量、实验室预设拉开列距 | 7571 | b7ca9b75
+20261223-085203-docs-post-v130 | 2026-12-23 | 补 v1.3.0 之后的文档：更新日志、中英文 README 与新截图、路线图，归档 Step 2 与 Step 6–10 的 RFC | 7593 | f187db82
+20261223-092839-v140-release | 2026-12-23 | 发布 v1.4.0：版本号、更新日志与路线图定日期、README 版本表与时间线图、升级与安装验证 | 7614 | 3db1c59e
+20261223-200415-review-separation-launch | 2026-12-23 | 评审职责分离在命令行和 MCP 发车时真正生效：改用已同步的型号目录，只计已就绪的渠道，没启用时说明原因；返修重新判断当时没能启用的规则 | 7632 | d39b83e7
+20261223-231544-run-recovery | 2026-12-23 | 修好五种「出一次小状况，运行就再也推不动」：余额耗尽后充值、首次施工被打断、修复没有结果、修复或评审途中暂停、评审途中引擎被杀 | 7655 | 521ec348
+20261224-024611-limited-repairs | 2026-12-24 | 返修时能修的模型都没有额度，改成停下等人：待办写明模型、限流或余额用完、预计恢复时间，批准后接着修；写到一半撞上限流也一样 | 7683 | 138cdb65
+20261224-062000-quota-wait-recovery | 2026-12-24 | 「修复并继续」撞上限流后停在里程碑上等人，批准后能接着返修 | 7713 | 9e952567
+20261223-211231-mcp-utf8-and-real-cost | 2026-12-23 | 修自查 G1、C1、C2：`baton mcp` 收发改为 UTF-8；OpenCode、agy 的缓存计入输入，Gemini 能查到单价；Claude 用自报金额，单价表只补缺 | 7728 | 1a860836
+20261223-230021-rework-rules | 2026-12-23 | 返工规则：写进配置的新型号返修时可以提高思考强度、接手和当备用；里程碑第一次返修计入返工次数，已发出的运行照旧计 | 7756 | 853a4323
+20261224-015500-rework-metering-mark | 2026-12-24 | 返工新算法的标记改记在运行创建事件里，v1.4.0 仍能打开新版发的无人值守运行；更正上一条的适用范围 | 7779 | a849aae4
+20261223-221250-blocked-review-and-replan | 2026-12-23 | 修自查 A6、A7、A8：退回蓝图再启动只用修订后的规范；没有合规评审模型时，桌面、手机和命令行都能改派、单次豁免、重做或中止，改派须先选模型；单次豁免只认人，MCP 不能代答 | 7793 | cfcbb5b5
+20261224-010630-replan-draft-and-review-list | 2026-12-24 | 合入前审查的修复：退回蓝图时草稿按真正跑过的规范重建，手机上的修改要求和逐行批注不再丢；「改派」只列出引擎真会用来评审的模型；写明中止后不能继续 | 7826 | ff37aed5
+20261224-004000-remote-launch-and-settings-roles | 2026-12-24 | 手机默认不能发起施工，另设开关；附言里的命令一律不执行；设置里改过的角色从 Studio 发车时真正用上，不会带到别的项目；发车页不再误报评审冲突 | 7851 | 4cdafc79
+20261224-061500-remote-launch-and-settings-roles-recheck | 2026-12-24 | 复查后修正手机发车和设置角色：附言逐行引用不带来命令，设置里的型号不外传，选定的阵容刷新后保留，角色可恢复默认 | 7885 | 7ab57403
+20261224-053000-dsh-local-channels | 2026-12-24 | DeepSeek Harness 用账号登录或本机有配置时，引擎认得按渠道生成的配置文件，写代码和评审不再被拒绝 | 7913 | 553a6c7a
+20261224-072500-five-branches-merged | 2026-12-24 | 五个修复分支合入本地 main，没有推送：运行卡死、退回蓝图与改派、手机发车开关与设置里的模型、MCP 中文与费用、返工规则、DeepSeek Harness 渠道 | 7927 | 6543c508
+20261224-073300-after-merge-checks | 2026-12-24 | 修合入后发现的两个小问题：中断的调用不再把空等的时间算成模型用时；设置页晚到的搜索索引不再让前端测试偶尔报错 | 7957 | 4d2cfd1d
+20261225-065500-last-review-before-v141 | 2026-12-25 | v1.4.1 发版前终审修复收口：忽略产物不再判脏、接管与合并中断恢复、发车阵容稳定性、保留下一份计划与平板提意见、对话框改掉的行批注不再拼回规范 | 7975 | 865a3dc4（待用户决定合入）
+20261225-075800-v141-release | 2026-12-25 | 发布 v1.4.1 准备与推送：版本号、更新日志、中英文 README 与时间线图，合入 main 并推送 | 7994 | 834c723e
+20261226-051228-audit-limits | 2026-12-26 | 多 Agent 对抗审查首轮，修复达到模型分钟上限仍继续派发 | [LOG.md](LOG.md#20261226-051228-audit-limits) | 68c6f897，已自测，待用户验收
+20261226-051407-audit-decisions-drafts | 2026-12-26 | 修复并发中止、接管预览、草稿归属、迟到请求和部分修改批注 | [LOG.md](LOG.md#20261226-051407-audit-decisions-drafts) | 522beb74，已自测，待用户验收
+20261226-052547-audit-integration | 2026-12-26 | 合并中断恢复、冷却让锁、拒绝后重询、蓝图工作区与同名节点清单 | [LOG.md](LOG.md#20261226-052547-audit-integration) | f5fe0061，已自测，待用户验收
+20261226-053447-audit-handoff-session | 2026-12-26 | 接管误清理、审批恢复、跨页重置保护和 Windows 读取阻塞 | [LOG.md](LOG.md#20261226-053447-audit-handoff-session) | a11d5fdf，已自测，待用户验收
+20261226-054247-audit-lessons | 2026-12-26 | 补充 Git 管道、接管目录归属和跨页重置的验证经验 | [LOG.md](LOG.md#20261226-054247-audit-lessons) | 已自测，待用户验收
+20261226-055446-audit-reviews-billing | 2026-12-26 | 并行审查中止恢复、候补调度、蓝图批注、返修计数与停止提醒 | [LOG.md](LOG.md#20261226-055446-audit-reviews-billing) | 2eab2eab，已自测，待用户验收
+20261226-055458-audit-first-full | 2026-12-26 | 第一轮独立全量和后续定向验证，待解决净增行数 | [LOG.md](LOG.md#20261226-055458-audit-first-full) | 0a2de8af，已自测，待用户验收
+20261226-060111-audit-retry-usage | 2026-12-26 | 恢复原候选的审查，未启动退位与返修候补的计数 | [LOG.md](LOG.md#20261226-060111-audit-retry-usage) | e4613d14，已自测，待用户验收
+20261226-060149-audit-resume-dialog | 2026-12-26 | 暂停恢复跨页面、跨服务去重和发车中断接续 | [LOG.md](LOG.md#20261226-060149-audit-resume-dialog) | 4a1d6a47，已自测，待用户验收
+20261226-061145-audit-quota-handoff | 2026-12-26 | 欠费和冷却并发、精确路径审批、过期阵容请求 | [LOG.md](LOG.md#20261226-061145-audit-quota-handoff) | a9d77019，已自测，待用户验收
+20261226-061238-audit-bound-control | 2026-12-26 | 同名运行绑定、跟随选择、战报校正及审批验证 | [LOG.md](LOG.md#20261226-061238-audit-bound-control) | 758e80c3，已自测，待用户验收
+20261226-062403-audit-recovery-meter | 2026-12-26 | 修复恢复框、阵容撤销、异常计费和计时，复核工作区回归 | [LOG.md](LOG.md#20261226-062403-audit-recovery-meter) | a982034d，已自测，待用户验收
+20261226-064317-audit-shared-lineups | 2026-12-26 | 修复跨窗口及跨进程阵容覆盖，缩减首屏加载内容，校正历史状态和阶段耗时 | [LOG.md](LOG.md#20261226-064317-audit-shared-lineups) | 42309ee9，已自测，待用户验收
+20261226-064720-audit-quota-regression | 2026-12-26 | 复核评审冷却与用量回执，第三轮双平台回归 | [LOG.md](LOG.md#20261226-064720-audit-quota-regression) | 58d50c25，体量超标，继续审查
+20261226-065525-audit-user-input | 2026-12-26 | 修复恢复选项重读、文件迟到覆盖与慢保存丢稿 | [LOG.md](LOG.md#20261226-065525-audit-user-input) | 8e5054eb，已自测，待用户验收
+20261226-065635-audit-pause-and-progress | 2026-12-26 | 修复评审续跑、并发暂停、战报和并行模型计时 | [LOG.md](LOG.md#20261226-065635-audit-pause-and-progress) | b373908f，已自测，待用户验收
+20261225-100030-ui-libraries | 2026-12-25 | 把用户选定的组件库接进 Studio：sonner 提示、单价表排序与连续滚动、用量按日期、模型顺序拖动、配对码、数字滚动、教程翻页、highlight.js 着色、行内差异等 13 项，等用户看审核页 | 8007 | 58470df0
+20261225-223000-ui-libraries-review | 2026-12-25 | 按用户审核意见改 7 条：Edge 误报减少动效导致数字、教程和拖动不滑动，提示叠放，单价表对齐，日历加「今天」，教程循环与自动翻页，去掉重复报错；等用户复看 | 8035 | 58470df0
+20261225-224812-ui-libraries-approved | 2026-12-25 | 用户复看后 13 条全部通过；启动器在依赖和锁文件对不上时先安装，升级的用户不会构建失败；README 补一句，经验库加 4 条；用户放行净增，合入本地 main | 8067 | 58470df0
+20261226-070100-audit-ui-compat | 2026-12-26 | 在隔离审查分支核对已批准的主线组件升级 | [LOG.md](LOG.md#20261226-070100-audit-ui-compat) | 86ee62cf + 05f3d6cf，进行中
+20261226-071455-audit-integration | 2026-12-26 | 合并新版界面后的独立回归、归档撤销和暂停计时 | [LOG.md](LOG.md#20261226-071455-audit-integration) | f0b5a64a / c910934e / eb0ed3ea，已自测，待用户验收
+20261226-071507-audit-drafts-signals | 2026-12-26 | 保留待存蓝图、隔离战报操作和服务额度诊断 | [LOG.md](LOG.md#20261226-071507-audit-drafts-signals) | 082b8527，已自测，待用户验收
+20261226-072742-audit-visible-archive | 2026-12-26 | 隔离归档操作、撤销停止确认、核对复审和命令状态 | [LOG.md](LOG.md#20261226-072742-audit-visible-archive) | 8992f797，已自测，待用户验收
+20261226-072802-audit-resize-copy | 2026-12-26 | 修复发送过程中切换布局的漏发与重复发送、纠正复制反馈 | [LOG.md](LOG.md#20261226-072802-audit-resize-copy) | 98a951bd / 4d1a46a8，已自测，待用户验收
+20261226-074655-audit-return-export | 2026-12-26 | 前台返回、建议答复和导出内容切换的迟到结果 | [LOG.md](LOG.md#20261226-074655-audit-return-export) | d5bfb918 / ec531380 / 912f229c，已自测，待用户验收
+20261226-074719-audit-review-stop | 2026-12-26 | 未派发复审卡住停止流程的修复及 61b58543 独立全量回归 | [LOG.md](LOG.md#20261226-074719-audit-review-stop) | 61b58543，已自测，待用户验收
+20261226-074830-audit-mobile-retry | 2026-12-26 | 移动重试反馈、独立读取失败恢复与清空草稿确认 | [LOG.md](LOG.md#20261226-074830-audit-mobile-retry) | 92c0b5d9 / 13db7a4b，已自测，待用户验收
+20261226-075611-audit-model-finalize | 2026-12-26 | 连续选择模型的保存与恢复、移动后台验收互斥 | [LOG.md](LOG.md#20261226-075611-audit-model-finalize) | 7fecb62d / 6f09b33e / d50d1c11，已自测，待用户验收
+20261226-075622-audit-wait-reap | 2026-12-26 | 撤销旧签收的后续影响及最后一项批准后异常退出的恢复 | [LOG.md](LOG.md#20261226-075622-audit-wait-reap) | fbf0cf4f / 457b4ab3，已自测，待用户验收
+20261226-080943-audit-project-answer | 2026-12-26 | 隔离移动端的跨项目回执、区分显式模型选择和回复 | [LOG.md](LOG.md#20261226-080943-audit-project-answer) | 1ecc404f / 5a3e775b / ec442818 / 483c8e6a，已自测，待用户验收
+20261226-081002-audit-report-language | 2026-12-26 | 切换语言时旧战报仍可复制、战报链接语言和工作区不一致 | [LOG.md](LOG.md#20261226-081002-audit-report-language) | 83f4888a / 6da86990，已自测，待用户验收
+20261226-082801-audit-mobile-evidence | 2026-12-26 | 移动验收更新本次门禁结果，复用 App 测试装配 | [LOG.md](LOG.md#20261226-082801-audit-mobile-evidence) | ef73dee2 / 5ee1134e，已自测，待用户验收
+20261226-082815-audit-approval-launch | 2026-12-26 | 防止旧批准重放抢先启动，保留后续有效的里程碑恢复操作 | [LOG.md](LOG.md#20261226-082815-audit-approval-launch) | 62a14ac6 / 9dd38b71，已自测，待用户验收
+20261226-083350-audit-recovery-overlap | 2026-12-26 | 恢复操作与发起事件对应，处理额度暂停及归档后旧答复 | [LOG.md](LOG.md#20261226-083350-audit-recovery-overlap) | a8a1e64c / 05b1a74d / 100ab39e / 0a96139d，已自测，待用户验收
+20261226-083505-audit-desktop-evidence | 2026-12-26 | 桌面验收更新证据，归档后禁止确认新的检查绑定 | [LOG.md](LOG.md#20261226-083505-audit-desktop-evidence) | 17f4bf67 / 663c2e38，已自测，待用户验收
+20261226-084919-audit-action-handoff | 2026-12-26 | 排队与交接期间保留后来暂停和新待办，重试与交还只启动本次操作 | [LOG.md](LOG.md#20261226-084919-audit-action-handoff) | 0c101648 / 2c2d680e / 7b324769 / 8d75219e，已自测，待用户验收
+20261226-085004-audit-report-evidence | 2026-12-26 | 验收后重读战报与证据，移动端读取失败可以单独重试 | [LOG.md](LOG.md#20261226-085004-audit-report-evidence) | 3aa7b9eb / ba712c40 / fd44682b，已自测，待用户验收
+20261226-085011-audit-draft-reset | 2026-12-26 | 返修正文与自动带入分开保存，重置期间切换屏幕保留操作结果 | [LOG.md](LOG.md#20261226-085011-audit-draft-reset) | 9e055c8c / 57625722 / 69dc0126 / b8294955，已自测，待用户验收
+20261226-085035-audit-archive-protection | 2026-12-26 | 归档后禁改节点模型与样本标记，清除未完成的恢复意图 | [LOG.md](LOG.md#20261226-085035-audit-archive-protection) | 882661e0 / 3759b5f1 / c5b1ecb5，已自测，待用户验收
+20261226-090014-audit-session-carry | 2026-12-26 | 重开对话允许带入同一草稿，切屏恢复后保留手动改写 | [LOG.md](LOG.md#20261226-090014-audit-session-carry) | c4a79806 / 2268b110，已自测，待用户验收
+20261226-090018-audit-db-open | 2026-12-26 | 通过第二轮双平台独立回归，修正命令开库等待后误答后来的问题 | [LOG.md](LOG.md#20261226-090018-audit-db-open) | 38ae45e5，已自测，待用户验收
+20261226-090915-audit-model-locale | 2026-12-26 | 模型下线保留手选，首次打开战报即可切换语言 | [LOG.md](LOG.md#20261226-090915-audit-model-locale) | 77ff6627 / 651e524d，已自测，待用户验收
+20261226-090924-audit-diagnosis-cancel | 2026-12-26 | 归档与诊断受理互斥，执行取消后可恢复 | [LOG.md](LOG.md#20261226-090924-audit-diagnosis-cancel) | f2d530f4 / 6d89b103，已自测，待用户验收
+20261226-092841-audit-rfc-original | 2026-12-26 | 同轮切换保留恢复原稿，取消确认丢弃迟到导入，提示词按当前命令刷新 | [LOG.md](LOG.md#20261226-092841-audit-rfc-original) | f0cc6a70 / 2c272a52 / 06328bc3，已自测，待用户验收
+20261226-092846-audit-effort-options | 2026-12-26 | 合法速度档可随思考强度保留，目录未到不提交旧档位 | [LOG.md](LOG.md#20261226-092846-audit-effort-options) | 8d1d3c6b / 9d64fb45，已自测，待用户验收
+20261226-092913-audit-diagnosis-turn | 2026-12-26 | 同文追问按轮保留，诊断编号与失败轮次一并复核 | [LOG.md](LOG.md#20261226-092913-audit-diagnosis-turn) | 8e88867d / 8f063cc1 / 58d8a12d / 4cdaf25f / 18ae3b03，已自测，待用户验收
+20261226-092929-audit-http-delivery | 2026-12-26 | 已送达的模型用量在取消和超时后仍计一次，拒绝非有限费用 | [LOG.md](LOG.md#20261226-092929-audit-http-delivery) | 72c63a90 / 6d73bca7 / 2eaf3e26，已自测，待用户验收
+20261226-093741-audit-viewport | 2026-12-26 | 窄屏保留整理预览与原稿，核实独立全量回执 | [LOG.md](LOG.md#20261226-093741-audit-viewport) | 3ea19518，已自测，待用户验收
+20261226-093800-audit-replay-queue | 2026-12-26 | 审批重放锁定原卡，追问校验完整结果与最新失败 | [LOG.md](LOG.md#20261226-093800-audit-replay-queue) | 7180d16c，已自测，待用户验收
+20261226-093922-audit-lessons | 2026-12-26 | 补充计量、审批重放和诊断排队的工程经验 | [LOG.md](LOG.md#20261226-093922-audit-lessons) | 已自测，待用户验收
+20261226-095121-audit-blueprint-revisit | 2026-12-26 | 查看历史时保留整理结果，只读蓝图拒绝助手写入 | [LOG.md](LOG.md#20261226-095121-audit-blueprint-revisit) | a844bb47，已自测，待用户验收
+20261226-095136-audit-diagnosis-refresh | 2026-12-26 | 自动诊断按轮次受理，重读结果只发一次请求，摘要显示建议任务 | [LOG.md](LOG.md#20261226-095136-audit-diagnosis-refresh) | 44139fa0，已自测，待用户验收
+20261226-095154-audit-implicit-approvals | 2026-12-26 | 无编号审批重放只处理原待办，保留并发最后一张卡的启动权 | [LOG.md](LOG.md#20261226-095154-audit-implicit-approvals) | 8e552ba4，已自测，待用户验收
+20261226-101104-audit-queued-resume | 2026-12-26 | 旧继续请求让位给较新的人工决定，双连接验证只启动一次 | [LOG.md](LOG.md#20261226-101104-audit-queued-resume) | 5526188c，已自测，待用户验收
+20261226-101149-audit-epoch-read | 2026-12-26 | 诊断摘要和详情共用一份失败记录，未上报耗时明确标出 | [LOG.md](LOG.md#20261226-101149-audit-epoch-read) | d7b8d0f8，已自测，待用户验收
+20261226-101150-audit-locked-blueprint | 2026-12-26 | 蓝图只读状态覆盖编辑入口，清单跨语言修改保留原文缩进 | [LOG.md](LOG.md#20261226-101150-audit-locked-blueprint) | 4aadcb62，已自测，待用户验收
+20261226-101234-audit-receipt-order | 2026-12-26 | 签收摘要与证据表一致，保留后到失败、环境错误和零测试 | [LOG.md](LOG.md#20261226-101234-audit-receipt-order) | 29a39f80，已自测，待用户验收
+20261226-101235-audit-retry-pause | 2026-12-26 | 自动重试等待期间尊重新人工暂停，核对诊断及签收批次的独立全量 | [LOG.md](LOG.md#20261226-101235-audit-retry-pause) | db90d686，已自测，待用户验收
+20261226-102449-audit-late-approvals | 2026-12-26 | 拒绝过期无编号审批，保留被拒绝任务的原问题和原候选 | [LOG.md](LOG.md#20261226-102449-audit-late-approvals) | ab03b10c，已自测，待用户验收
+20261226-102450-audit-diagnosis-thread | 2026-12-26 | 后台线程启动失败立即结束诊断，允许接着手动重试 | [LOG.md](LOG.md#20261226-102450-audit-diagnosis-thread) | 27b9bd25，已自测，待用户验收
+20261226-102623-audit-signoff-refresh | 2026-12-26 | 签收页保留当前翻译和通俗说明，补齐长运行的早期文件 | [LOG.md](LOG.md#20261226-102623-audit-signoff-refresh) | c42e02c5，已自测，待用户验收
+20261226-102624-audit-start-receipts | 2026-12-26 | 启动准备失败只回读核对，两个窗口正文冲突保留现稿并阻止误发 | [LOG.md](LOG.md#20261226-102624-audit-start-receipts) | cedc7598，已自测，待用户验收
+20261226-102704-audit-stop | 2026-12-26 | 按用户要求完成在修项并停审，留存隔离分支、定向验证和待办 | [LOG.md](LOG.md#20261226-102704-audit-stop) | cedc7598，已自测，待用户验收
+20261226-111800-audit-round2-fixes-and-full-regression | 2026-12-26 | 接手第二轮多路对抗审查与修复（跨来源证据、双窗口乐观锁、跨入口/远端权限、Windows 预设大小写、前端测试夹具收口）并通过双平台全量回归 | [LOG.md](LOG.md#20261226-111800-audit-round2-fixes-and-full-regression) | 448b24a8，已自测（双全量通过），待用户验收
+20261226-114100-audit-wave4-5-fixes-and-full-regression | 2026-12-26 | 第四五波对抗审查修复（模型目录缓存自愈、MCP 图校验边界与符号链接防护、CLI 异常与 status 退出码）并通过 342 模块双平台全量回归 | [LOG.md](LOG.md#20261226-114100-audit-wave4-5-fixes-and-full-regression) | 9366c4ff，已自测（双全量通过），待用户验收
+20261226-115600-audit-wave6-responses-sse-and-full-regression | 2026-12-26 | 第六波对抗审查修复 OpenAI Responses SSE response.failed 吞错与非流式失败判定并通过 343 模块双平台全量回归 | [LOG.md](LOG.md#20261226-115600-audit-wave6-responses-sse-and-full-regression) | 8c517e7f，已自测（双全量通过），待用户验收
+20261226-121400-audit-wave7-panel-planlint-and-full-regression | 2026-12-26 | 第七波对抗审查修复专家互审失败重试死循环与 plan_lint 等价路径冲突并通过 343 模块 5,085 项双平台全量回归 | [LOG.md](LOG.md#20261226-121400-audit-wave7-panel-planlint-and-full-regression) | 195030a8，已自测（双全量通过），待用户验收
+20261226-124300-audit-wave8-security-engine-gates-and-full-regression | 2026-12-26 | 第八波深水区对抗审查修复 6 项远端安全、门禁尾部截断、冲突解决取消与重检分支泄漏缺陷并通过 5,096 项双平台全量回归 | [LOG.md](LOG.md#20261226-124300-audit-wave8-security-engine-gates-and-full-regression) | 5e6798ea，已自测（双全量通过），待用户验收
+20261226-130300-audit-wave9-assistant-shutdown-hotreload-cooldown-and-full-regression | 2026-12-26 | 第九波对抗审查修复 5 项助手持久化/账本并发、后台终审关停、热重载容错与冷却期同 provider 模型热切换缺陷并通过 5,113 项双平台全量回归 | [LOG.md](LOG.md#20261226-130300-audit-wave9-assistant-shutdown-hotreload-cooldown-and-full-regression) | bfcc0126，已自测（双全量通过），待用户验收
+20261226-131800-audit-wave10-report-gate-verdict-and-full-regression | 2026-12-26 | 第十波深角审查修复 report.py 仅按 exit_code==0 判门禁通过的问题并通过 344 模块 5,115 项双平台全量回归 | [LOG.md](LOG.md#20261226-131800-audit-wave10-report-gate-verdict-and-full-regression) | 743f3cf2，已自测（双全量通过），待用户验收
+20261226-140300-audit-wave11-deep-fixes-and-full-regression | 2026-12-26 | 第十一波三路深挖修复 7 项前端深链接/探测、CLI 失败分类、配额时间戳与周额度、Anthropic 超限、里程碑恢复事务与幽灵干预计数缺陷并通过双全量回归 | [LOG.md](LOG.md#20261226-140300-audit-wave11-deep-fixes-and-full-regression) | d68e7a17，已自测（双全量通过），待用户验收
+20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression | 2026-12-26 | 第十二波三路深挖修复 6 项设置中心异步竞态、诊断纯订阅崩溃/绕过、RFC 子标题截断、重启互斥回滚与 baton open 身份校验缺陷并通过双全量回归 | [LOG.md](LOG.md#20261226-142300-audit-wave12-settings-diagnosis-rfc-restart-open-and-full-regression) | 429c4e69，已自测（双全量通过），待用户验收
+20261226-144800-audit-1226-main-delivery | 2026-12-26 | 经用户授权清理 34 个本轮临时工作树与分支、合入最新 main（5386f67d）并通过双全量回归后本地快进合入 main（未推送），留存回退标签 pre-audit-1226-merge | [LOG.md](LOG.md#20261226-144800-audit-1226-main-delivery) | 17e5dcf8，已本地合入 main，未推送，待用户终验
+20261226-024432-signoff-fold | 2026-12-26 | 验收页的运行级回执、运行级改动文件和改动的文件默认收起，标题写明条数和没通过的，用户看过示例后合入本地 main | 8084 | 7ebe245d
+20261226-024300-lock-after-second-scan | 2026-12-26 | 手机已登录时又扫了配对码，「锁定退出」后不再自动登录：确认已登录就清掉地址里的配对码，返回和刷新也不会再提交；未登录时扫码自动登录不变 | 8105 | 3160c81b

@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from typing import TypedDict
 
+from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE
+
 PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
+
+# A revision joins the spec and the note with the first line. Studio's replan puts the whole rewritten blueprint
+# after the second one, inside the note.
+REQUESTED_CHANGES = "\n\n# Requested changes\n\n"
+REVISED_BLUEPRINT = "Revised blueprint:\n\n"
 
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
 _SECTION_WEIGHTS = {"goal": 30, "constraints": 25, "acceptance": 25}
@@ -15,6 +23,19 @@ _UNFILLED_SLOT_WARNING = "Unfilled placeholder slots found outside fenced code b
 _MISSING_VERIFICATION_COMMAND_WARNING = (
     "Put full verification commands in a fenced code block in the acceptance section."
 )
+MISSING_BOUNDARIES_WARNING = (
+    "The RFC involves concurrency. Add a \"Concurrency & Boundaries\" subsection under Constraints listing "
+    "the interleavings that must be guaranteed and those that only need to be detected and reported."
+)
+_BOUNDARY_HEADING = re.compile(
+    r"concurrency|boundar|known limitation|guarantee|review scope|并发|边界|已知限制|必须保证|评审口径", re.IGNORECASE,
+)
+_CONCURRENCY_WORDS = re.compile(
+    r"\b(?:concurren\w*|threads?|threading|race conditions?|interleav\w*|locks?|locking|mutex)\b"
+    r"|并发|线程|竞态|加锁|交错",
+    re.IGNORECASE,
+)
+_BOUNDARIES_MAX_CHARS = 6000
 
 _SECTION_PATTERNS = {
     "goal": re.compile(r"^(?:(?:goals?|objectives?)\b|目标)", re.IGNORECASE),
@@ -92,7 +113,7 @@ class GeneratedRFC(TypedDict):
 
 def _clean_label(label: str) -> str:
     label = label.strip().strip("*_`").strip().rstrip("#").strip()
-    label = re.sub(r"^\d+[.)]\s+", "", label)
+    label = re.sub(r"^(?:\d+[.)]\s+|(?:\d+|[一二三四五六七八九十百零]+)[、．]\s*|[一二三四五六七八九十百零]+\.\s*)", "", label)
     label = re.sub(r"\s+", " ", label)
     return label.rstrip(":：").strip()
 
@@ -155,7 +176,9 @@ def _parse_heading(line: str) -> tuple[str, str | None, str] | None:
     label = _clean_label(bold.group("label"))
     section = _match_section(label)
     if section is None:
-        return None
+        if not _BOUNDARY_HEADING.search(label):
+            return None
+        return label, None, ""
     rest = bold.group("rest").strip(" \t:：-—–")
     inline_body = " ".join(part for part in (_label_tail(label, section), rest) if part)
     return label, section, inline_body
@@ -199,6 +222,10 @@ def _is_data_block(language: str, lines: list[str]) -> bool:
 
 
 def _detect_commands(text: str) -> list[str]:
+    # Keep module names intact in multi-command acceptance blocks.
+    line = text.strip()
+    if line in (FULL_COMMAND, STUDIO_MILESTONE) or line.startswith(FULL_COMMAND + " "):
+        return [line]
     matches: list[tuple[int, int, str]] = []
     for name, pattern in _COMMAND_PATTERNS:
         for match in pattern.finditer(text):
@@ -246,8 +273,13 @@ def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -
     return commands
 
 
+def _atx_heading_level(line: str) -> int:
+    stripped = line.lstrip(" \t")
+    return len(stripped) - len(stripped.lstrip("#"))
+
+
 def _parse_document(
-    text: str,
+    text: str, *, include_bold_boundaries: bool = False,
 ) -> tuple[dict[str, list[str]], list[str], list[str], list[tuple[str, list[str]]], set[str]]:
     sections: dict[str, list[str]] = {}
     headings: list[str] = []
@@ -255,6 +287,7 @@ def _parse_document(
     acceptance_blocks: list[tuple[str, list[str]]] = []
     populated: set[str] = set()
     section: str | None = None
+    section_level: int | None = None
     fence: tuple[str, int, str] | None = None
     block: list[str] = []
 
@@ -280,13 +313,29 @@ def _parse_document(
 
         commands.extend(_detect_commands(line))
         heading = _parse_heading(line)
+        if heading and heading[1] is None and not include_bold_boundaries and _BOLD_RE.match(line):
+            heading = None  # A bold note must not remove commands from an existing plan.
         if heading is not None:
-            label, section, inline_body = heading
+            label, next_section, inline_body = heading
             headings.append(label)
-            if section is not None:
+            level = _atx_heading_level(line) if _HEADING_RE.match(line) else None
+            if next_section is not None:
+                if not (
+                    next_section == section
+                    and level is not None
+                    and section_level is not None
+                    and level > section_level
+                ):
+                    section_level = level
+                section = next_section
                 sections.setdefault(section, []).append(inline_body)
                 if inline_body.strip():
                     populated.add(section)
+            elif section is None or section_level is None or level is None or level <= section_level:
+                section = None
+                section_level = None
+            else:
+                sections[section].append("")
         elif section is not None:
             sections[section].append(line)
             if line.strip():
@@ -313,6 +362,33 @@ def _strip_fenced_blocks(text: str) -> str:
             continue
         kept.append(line)
     return "\n".join(kept)
+
+
+def extract_boundary_sections(rfc_text: str) -> str:
+    """Return every concurrency, boundary or known-limitation section of the RFC, headings included."""
+    chunks: list[list[str]] = []
+    active_level: int | None = None
+    fence: tuple[str, int, str] | None = None
+    for line in rfc_text.splitlines():
+        heading = None
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
+        elif (opening := _opening_fence(line)) is not None:
+            fence = opening
+        else:
+            heading = _HEADING_RE.match(line)
+        if heading is not None:
+            level = len(line.lstrip(" ")) - len(line.lstrip(" ").lstrip("#"))
+            if active_level is not None and level <= active_level:
+                active_level = None
+            if active_level is None and _BOUNDARY_HEADING.search(heading.group("label")):
+                active_level = level
+                chunks.append([])
+        if active_level is not None:
+            chunks[-1].append(line)
+    text = "\n\n".join("\n".join(chunk).strip() for chunk in chunks)
+    return text if len(text) <= _BOUNDARIES_MAX_CHARS else text[:_BOUNDARIES_MAX_CHARS].rstrip() + "\n…"
 
 
 def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
@@ -349,6 +425,8 @@ def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
         warnings.append(_UNFILLED_SLOT_WARNING)
     if not has_verification_commands and (detected_commands or "acceptance" in populated):
         warnings.append(_MISSING_VERIFICATION_COMMAND_WARNING)
+    if _CONCURRENCY_WORDS.search(scannable) and not extract_boundary_sections(rfc_text):
+        warnings.append(MISSING_BOUNDARIES_WARNING)
 
     return {
         "score": score,
@@ -372,6 +450,79 @@ def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[s
             lines = [line for line in lines if _detect_commands(line)]
         commands.extend(line for line in lines if not _COMMENT_LINE.match(line))
     return list(dict.fromkeys(commands))
+
+
+def split_note(note: str) -> tuple[str, str]:
+    """What a revision asks for in words, and the revised blueprint it brings, if any."""
+    note = note.replace("\r\n", "\n").replace("\r", "\n")
+    words, _, blueprint = note.partition(REVISED_BLUEPRINT)
+    return (words, blueprint) if blueprint.strip() else (note, "")
+
+
+_LINE_NOTES = "## Line annotations"
+
+
+def original_line_notes(words: str, saved: object) -> tuple[str, str] | None:
+    """Restore the saved quotes only when this client sent that exact annotation block."""
+    if not isinstance(saved, str):
+        return None
+    notes = saved.strip().replace("\r\n", "\n").replace("\r", "\n")
+    if not notes.startswith(_LINE_NOTES + "\n"):
+        return None
+    # Studio protects the blueprint separator with a space. Older clients also escaped inline labels.
+    marker = REVISED_BLUEPRINT.rstrip()
+    for encoded in (notes, notes.replace(REVISED_BLUEPRINT, marker + " \n\n"), notes.replace(marker, marker + " ")):
+        prefix, match, tail = words.rstrip().rpartition(encoded)
+        if match and not tail and (not prefix or prefix.endswith("\n\n")):
+            return prefix, notes
+    return None
+
+
+def _annotation_blocks(text: str, *, require_header: bool) -> list[str]:
+    """Read complete notes, keeping headings inside a quoted diff or comment as ordinary text."""
+    lines = text.splitlines()
+    blocks = []
+    enabled = not require_header
+    start = None
+    fence = None
+    for index, line in enumerate(lines):
+        if fence:
+            if _closes_fence(line, fence):
+                if start is not None and fence[2] == "text":
+                    blocks.append("\n".join(lines[start:index + 1]))
+                    start = None
+                fence = None
+        elif line == _LINE_NOTES:
+            enabled = True
+        elif enabled and re.fullmatch(r"### .+:\d+(?:-\d+)? \((?:old|new)\)", line):
+            start = index  # Early clients omitted the "Note on" prefix.
+        elif line.strip():
+            fence = _opening_fence(line)
+            if not fence or start is None:
+                start = None
+                enabled = not require_header
+    return blocks
+
+
+def line_notes(words: str, sent: list[str] | None = None) -> str:
+    """Carry over each original annotation that the user kept in the chat."""
+    kept = _annotation_blocks(words, require_header=True)
+    if kept and sent is not None:
+        available = Counter(note for turn in sent for note in _annotation_blocks(turn, require_header=False))
+        selected = []
+        for note in kept:
+            if available[note]:
+                available[note] -= 1
+                selected.append(note)
+        kept = selected
+    return "\n\n".join([_LINE_NOTES, *kept]) if kept else ""
+
+
+def with_request(spec: str, words: str) -> str:
+    """The spec, and below it what was asked for in words. Quoting every line keeps it from reading as the spec's own."""
+    quoted = "\n".join(f"> {line}".rstrip() for line in words.strip().splitlines())
+    # A top-level heading ends whatever section the spec closes with.
+    return spec.rstrip() + (REQUESTED_CHANGES + quoted if quoted else "") + "\n"
 
 
 def extract_verification_commands(rfc_text: str) -> list[str]:

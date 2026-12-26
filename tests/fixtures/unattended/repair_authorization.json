@@ -1,0 +1,237 @@
+{
+  "task:T1": {
+    "authorization": {
+      "workspace": "<repo>",
+      "seats": [
+        {
+          "target": {
+            "role": "critical_executor",
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol",
+            "effort": "max",
+            "speed": ""
+          },
+          "source": "default",
+          "purpose": "execute",
+          "fallback": false,
+          "allocated": false,
+          "allocation_source": "primary",
+          "shadowed_pin": false
+        }
+      ],
+      "allow_repair_effort_step_up": false,
+      "escalate_role": "critical_executor",
+      "lineup_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "scenes_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "exclusions": []
+    },
+    "slots": [
+      {
+        "start": {
+          "role": "critical_executor",
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol",
+          "effort": "max",
+          "speed": ""
+        },
+        "upgrades": [],
+        "takeovers": [],
+        "fallbacks": [],
+        "highest_effort": "max",
+        "restriction": "unknown_effort",
+        "unavailable_reason": "",
+        "verified_capability": false
+      }
+    ],
+    "version": 1,
+    "generated_at": ""
+  },
+  "milestone:": {
+    "authorization": {
+      "workspace": "<repo>",
+      "seats": [
+        {
+          "target": {
+            "role": "critical_executor",
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol",
+            "effort": "max",
+            "speed": ""
+          },
+          "source": "default",
+          "purpose": "execute",
+          "fallback": false,
+          "allocated": false,
+          "allocation_source": "primary",
+          "shadowed_pin": false
+        }
+      ],
+      "allow_repair_effort_step_up": false,
+      "escalate_role": "critical_executor",
+      "lineup_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "scenes_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "exclusions": []
+    },
+    "slots": [
+      {
+        "start": {
+          "role": "critical_executor",
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol",
+          "effort": "max",
+          "speed": ""
+        },
+        "upgrades": [],
+        "takeovers": [],
+        "fallbacks": [],
+        "highest_effort": "max",
+        "restriction": "unknown_effort",
+        "unavailable_reason": "",
+        "verified_capability": false
+      }
+    ],
+    "version": 1,
+    "generated_at": ""
+  },
+  "milestone:backend": {
+    "authorization": {
+      "workspace": "<repo>",
+      "seats": [
+        {
+          "target": {
+            "role": "critical_executor",
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol",
+            "effort": "max",
+            "speed": ""
+          },
+          "source": "default",
+          "purpose": "execute",
+          "fallback": false,
+          "allocated": false,
+          "allocation_source": "primary",
+          "shadowed_pin": false
+        }
+      ],
+      "allow_repair_effort_step_up": false,
+      "escalate_role": "critical_executor",
+      "lineup_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "scenes_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "exclusions": []
+    },
+    "slots": [
+      {
+        "start": {
+          "role": "critical_executor",
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol",
+          "effort": "max",
+          "speed": ""
+        },
+        "upgrades": [],
+        "takeovers": [],
+        "fallbacks": [],
+        "highest_effort": "max",
+        "restriction": "unknown_effort",
+        "unavailable_reason": "",
+        "verified_capability": false
+      }
+    ],
+    "version": 1,
+    "generated_at": ""
+  },
+  "milestone:frontend": {
+    "authorization": {
+      "workspace": "<repo>",
+      "seats": [
+        {
+          "target": {
+            "role": "critical_executor",
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol",
+            "effort": "max",
+            "speed": ""
+          },
+          "source": "default",
+          "purpose": "execute",
+          "fallback": false,
+          "allocated": false,
+          "allocation_source": "primary",
+          "shadowed_pin": false
+        }
+      ],
+      "allow_repair_effort_step_up": false,
+      "escalate_role": "critical_executor",
+      "lineup_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "scenes_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "exclusions": []
+    },
+    "slots": [
+      {
+        "start": {
+          "role": "critical_executor",
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol",
+          "effort": "max",
+          "speed": ""
+        },
+        "upgrades": [],
+        "takeovers": [],
+        "fallbacks": [],
+        "highest_effort": "max",
+        "restriction": "unknown_effort",
+        "unavailable_reason": "",
+        "verified_capability": false
+      }
+    ],
+    "version": 1,
+    "generated_at": ""
+  },
+  "milestone:copy": {
+    "authorization": {
+      "workspace": "<repo>",
+      "seats": [
+        {
+          "target": {
+            "role": "critical_executor",
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol",
+            "effort": "max",
+            "speed": ""
+          },
+          "source": "default",
+          "purpose": "execute",
+          "fallback": false,
+          "allocated": false,
+          "allocation_source": "primary",
+          "shadowed_pin": false
+        }
+      ],
+      "allow_repair_effort_step_up": false,
+      "escalate_role": "critical_executor",
+      "lineup_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "scenes_digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "exclusions": []
+    },
+    "slots": [
+      {
+        "start": {
+          "role": "critical_executor",
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol",
+          "effort": "max",
+          "speed": ""
+        },
+        "upgrades": [],
+        "takeovers": [],
+        "fallbacks": [],
+        "highest_effort": "max",
+        "restriction": "unknown_effort",
+        "unavailable_reason": "",
+        "verified_capability": false
+      }
+    ],
+    "version": 1,
+    "generated_at": ""
+  }
+}

@@ -85,7 +85,7 @@
 
 ---
 
-## ✅ Stage 4.8 · v1.0.4 — Intuitive Recipe Backup/Share, Sanitized Case Export & Universal Case Replay（已正式发布：2026-11-22）
+## ✅ Stage 4.8 · v1.0.4 — Intuitive Recipe Backup/Share, Sanitized Case Export & Universal Case Replay（已正式发布：2026-11-23）
 
 1. **左侧「配方与案例分享（Save, Import & Share）」专区**：用一句话区分配方（`.baton.json`，保存工作流图与模型路由，不含运行记录）与运行案例（`.baton-case.json`，脱敏后的图 + 轨迹 + 元数据 + 脱敏报告），并提供导入、导出配方、导出案例三张动作卡。配方会把当前工作流图原样序列化，节点标题、配置等自定义内容会一并带出，分享前可用「预览 JSON」检查是否含本机路径或密钥。
 2. **四层脱敏案例导出**：密钥、主机路径与用户名、邮箱与内网 IP、原始 diff 与堆栈四层清洗，附可核验的 `redaction_report`（含 `clean` 标志）；新增 `baton export-case --repo . --run-id <id>` 命令与 `GET /api/runs/{id}/case-export` 接口。
@@ -95,7 +95,7 @@
 
 ---
 
-## ✅ Stage 5 · `v1.1.0` — Specialist Panel mode（已正式发布：2026-11-23）
+## ✅ Stage 5 · `v1.1.0` — Specialist Panel mode（已正式发布：2026-11-24）
 
 1. **多专家会诊阶段（`00_PANEL`）**：`baton.toml` 新增 `[panel]` 与 `[[panel.members]]` 配置，多位只读专家按 `max_concurrency` 并发审查 RFC，Synthesizer 将各方意见合并为 `master_spec.md`；单个专家失败会被跳过，全部专家失败或合成失败才会让运行失败。
 2. **会诊结论直接进入规划**：`master_spec.md` 会追加到原 RFC 之后，作为 `01_PLAN` 规划师的输入；中断恢复时复用已生成的 master spec，不重复调用专家。
@@ -103,7 +103,7 @@
 4. **可观测性与案例生态**：`00_PANEL` 阶段耗时、逐专家 token 与成本进入实时看板、双语战报和 `.baton-case.json` 脱敏案例导出；内置 `specialist_panel` 预设，Studio 可实时跟随每位专家与合成过程，保持 `EN | 中文` 双语一致。
 5. **成本均衡档位默认值（cost-balanced tier defaults）**：`hydrogen` 归入 `eco` 档，`sonnet` / `neon` / `sol` 归入 `standard` 档，使默认模型选型更贴近成本与质量的平衡点。
 
-> `v1.1.0` 已于 2026-11-23 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
+> `v1.1.0` 已于 2026-11-24 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ---
 
@@ -116,3 +116,30 @@
 5. **验收回滚锚点**：运行开始时在主分支创建 `baton-backup/<run_id>` 轻量标签，最终批准前幂等复核；Studio 的回滚只撤销本次获批合并并恢复到批准前记录的基准提交，不会连带丢弃运行期间落在主分支上的其他提交。
 
 > `v1.2.0` 已于 2026-11-24 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
+
+---
+
+## ✅ Stage 7 · `v1.3.0` — Three-Stage Studio Workbench, Autonomous Guardrails & Mobile Loop（已正式发布：2026-12-12）
+
+1. **三幕渐进工作台、位置注册表与 Studio 助手**：收束为 **蓝图 / 施工 / 验收** 三阶段主视图（`#/blueprint`、`#/run/<id>/build`、`#/run/<id>/signoff`），隔离 `#/lab` 实验室、统一 `#/settings/<section>` 设置中心、`Ctrl+K` 命令面板、`Alt+T` 术语透镜与单一来源 `studio_locations.py`；落地 Studio 助手 I-a/I-b（HTTP/CLI 只读问答、13 项白名单动作确认卡、硬边界、`memory.json` 记忆与脱敏导出）。
+2. **审批策略、计划体检、运行上限与隔夜晨报**：支持 `step_by_step` / `smart_guard` / `final_gate_only` 与范围推迟挂账、`Plan Lint`、调用/时长/上报美元三项硬上限、确定性 **离开期间** 晨报（`GET /api/briefing`）与人工介入统计 `count_human_interventions`。
+3. **任务分工、失败接手与节点改模**：6 格领域×级别分工（`GET/PUT /api/scene-mode`）、未开跑节点单点改模型与 `pause_after_plan`（`GET/PUT /api/runs/{id}/node-models`）、只读失败诊断与追问对话、`takeover-<里程碑>` 人工接手工作树（`GET/POST /api/runs/{id}/handoff`）与单次 `retry_model`。
+4. **实时输出流、阻塞计数、后台终审与风险排序 Diff**：`GET /api/runs/{id}/live-output` 实时渲染终端与抽屉文本流、DAG 阻塞计数（`decision_blocking`）、`background: true` 后台终审合并（`GET /api/runs/{id}/approval`），以及五级确定性风险排序的 `SignoffDiffViewer`（`GET /api/runs/{id}/diff`）与直传修订轮的多行代码批注。
+5. **`[worktree]` 通用预置与配额精准休眠**：支持 `shared_dirs` 联接与元数据追踪 `copy_files`（`GET/PUT /api/workspace/worktree-presets`）、`PYTHONPATH` 源码优先、`quota_parser.py` 解析重置时刻与欠费区分、`policies.max_quota_sleep_sec` 到点自动续跑及单点改派立即唤醒。
+6. **外网扫码认证与手机端最小闭环**：纯标准库 SVG 二维码（`qr_svg.py`）、SHA-256 会话与防爆破配对（`web_auth.py`）、Tailscale / HTTPS 隧道与桌面专属/远程终审权限守卫，以及 `< 640px` 单列四卡片 `MobileWorkbench`。
+
+> `v1.3.0` 已于 2026-12-12 正式发布，详见 [CHANGELOG.md](../CHANGELOG.md) 与 [RFC 索引](RFC_HISTORY.md)。
+
+---
+
+## ✅ Stage 8 · `v1.4.0` — Unattended Mode, One-Step Recovery & Review Separation（已正式发布：2026-12-23）
+
+1. **无人值守与整期上限**：开启后，正常情况下只在发车前和合入前确认。中途由引擎在授权范围内自动处理；调用次数、模型时长、已报费用和返工次数各有提醒线和停车线，按项目自己的历史推荐，首次运行只提醒。仅对用「新建项目」创建的项目默认开启。
+2. **专精修复与统一恢复**：跨轮跟踪未解决的评审问题，限制修复范围并强制复审；失败或停下的运行统一从「修复并继续」恢复，只重做受影响的部分。
+3. **评审职责分离与费用锁**：`review_separation` 三档（`relaxed` / `default` / `strict`）避免模型评审自己写的代码；「仅用已确认套餐」保证运行不会切换到按量计费的 API。
+4. **模型与服务商**：推荐阵容随模型目录更新，首次使用需确认，有新型号时提醒而不自动更换；新增 `dsh_deepseek` 与 `opencode_cli`，统一模型选择器，订阅类 CLI 显示 5 小时与每周额度。
+5. **助手第二、三批**：运行级对话、带选项的提问、待决策卡与恢复卡、人工接手交接单、项目约定扫描与带入蓝图、签收批注建议、上下文压缩和按模型统计用量。
+6. **通知与桌面会话**：失败通知等自动诊断后再发并附处置建议，支持免打扰时段；远程访问开启后，桌面专属权限只认桌面会话，`baton open` 用一次性口令打开窗口。
+7. **界面重做**：九页设置、三段式签收页、统一右侧面板、四层底色与统一状态色。
+
+> `v1.4.0` 已于 2026-12-23 正式发布；`v1.4.1`（2026-12-25）修好发布后全项目自查发现的问题。详见 [CHANGELOG.md](../CHANGELOG.md) 与 [RFC 索引](RFC_HISTORY.md)。

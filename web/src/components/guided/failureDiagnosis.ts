@@ -1,6 +1,20 @@
 import type {
-  DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
+  DiagnosisExecution, DiagnosisFacts, DiagnosisRecommendedAction, PostRunHandoffRequest, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
 } from '../../api/diagnosis';
+import { formatDurationSec } from '../../engine/liveClock';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import { createLaunchRequestId } from './useGuidedSession';
+
+/** One key per exact submission in this confirmation, including a restored earlier choice. */
+export function createRetryConfirmation() {
+  const keys = new Map<string, string>();
+  return <T extends RetryRunRequest | PostRunHandoffRequest>(body: T) => {
+    const request = JSON.stringify(body);
+    const idempotency_key = keys.get(request) ?? createLaunchRequestId();
+    keys.set(request, idempotency_key);
+    return { ...body, idempotency_key };
+  };
+}
 
 /** Every control the failed-run panel can show; the three `retry_with_*` actions confirm before they run. */
 export type FailureActionId =
@@ -25,6 +39,24 @@ export const DEFAULT_GATE_TIMEOUT_SEC = 1800;
 export function currentDiagnosis(data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id'> | null): RunDiagnosisEntry | null {
   if (!data || data.diagnoses.length === 0) return null;
   return data.diagnoses.find((entry) => entry.diagnosis_id === data.current_id) ?? data.diagnoses[data.diagnoses.length - 1];
+}
+
+/** What the drawer and the dialog say about the current diagnosis before, or instead of, its result. */
+export function diagnosisStatusText(
+  data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id' | 'skipped'> | null,
+  load: 'loading' | 'ready' | 'error',
+  locale: Locale,
+): string | null {
+  const copy = MESSAGES[locale].guided.m3.diagnosis;
+  const reasons: Record<string, string> = copy.reasons;
+  const entry = currentDiagnosis(data);
+  const reasonOf = (reason: string | null | undefined) => (reason ? reasons[reason] : undefined);
+  // A skip of the current failure outranks a diagnosis of an earlier one.
+  if (data?.skipped && (!entry || entry.superseded)) return [copy.skipped, reasonOf(data.skipped.reason)].filter(Boolean).join(' ');
+  if (!entry) return load === 'loading' ? copy.loading : load === 'error' ? copy.loadFailed : copy.none;
+  if (entry.status === 'running') return copy.running;
+  if (entry.status === 'failed') return [copy.failedStatus, reasonOf(entry.reason)].filter(Boolean).join(' ');
+  return entry.superseded ? copy.superseded : null;
 }
 
 function failedTask(facts: DiagnosisFacts | null, taskId: string | null | undefined) {
@@ -67,9 +99,10 @@ export function primaryFailureAction(
     if (validScope(action, facts)) {
       return { primary: 'retry_with_scope', secondary: ['retry', ...replan, 'view_diagnosis', 'later'], executable: action };
     }
+    const noted: FailureActionId[] = action?.kind === 'retry' && action.note?.trim() ? ['retry_with_note'] : [];
     return hasSession
-      ? { primary: 'replan', secondary: ['retry', 'view_diagnosis', 'later'], executable: null }
-      : { primary: 'view_diagnosis', secondary: ['retry', 'later'], executable: null };
+      ? { primary: 'replan', secondary: ['retry', ...noted, 'view_diagnosis', 'later'], executable: null }
+      : { primary: 'view_diagnosis', secondary: ['retry', ...noted, 'later'], executable: null };
   }
   return { primary: 'retry', secondary: ['diagnose', ...replan, ...(diagnosis ? ['view_diagnosis' as const] : []), 'later'], executable: null };
 }
@@ -83,7 +116,7 @@ export function retryRequestFor(
   action: ConfirmedRetryAction,
   diagnosis: RunDiagnosisEntry,
   note: string,
-  idempotencyKey: string,
+  idempotencyKey?: string,
 ): RetryRunRequest | null {
   const suggested = diagnosis.recommended_action;
   // A `diagnosis` note is valid only with its diagnosis_id, which every confirmed request carries.
@@ -105,23 +138,42 @@ export function retryRequestFor(
   return { ...base, gate_timeout_sec: seconds, ...forwarded };
 }
 
-export interface FailedTaskSummary {
+type ModelTime = { durationSec: number | null; incomplete?: true };
+
+function modelTime(calls: DiagnosisExecution[]): ModelTime {
+  // An executor can exit before reporting a duration, even when other calls did report theirs.
+  const recorded = calls.map(call => call.duration_sec).filter((sec): sec is number =>
+    sec != null && Number.isFinite(sec) && sec >= 0);
+  const durationSec = recorded.length ? recorded.reduce((sum, sec) => sum + sec, 0) : null;
+  return recorded.length === calls.length ? { durationSec } : { durationSec, incomplete: true };
+}
+
+export function formatDiagnosisTime(value: ModelTime | DiagnosisExecution[], locale: Locale): string {
+  const { durationSec, incomplete } = Array.isArray(value) ? modelTime(value) : value;
+  const copy = MESSAGES[locale].guided.m3.diagnosis;
+  if (durationSec === null) return incomplete ? copy.notRecorded : copy.facts.none;
+  const time = durationSec > 0 && durationSec < 0.1
+    ? `${durationSec < 0.001 ? '<1' : Math.round(durationSec * 1000)}${locale === 'zh' ? '毫秒' : 'ms'}`
+    : formatDurationSec(durationSec, locale);
+  return incomplete ? `${time} + ${copy.notRecorded}` : time;
+}
+
+export interface FailedTaskSummary extends ModelTime {
   taskId: string;
   moreTasks: number;
   attempts: number;
-  durationSec: number;
   lastExitCode: number | null;
 }
 
-/** The drawer's fact line: the first failed task, its attempts, its total model time and its last gate exit code. */
-export function failedTaskSummary(facts: DiagnosisFacts | null): FailedTaskSummary | null {
-  const task = facts?.failed_tasks[0];
+/** Show the task behind an executable suggestion, or the first failure when no task was specified. */
+export function failedTaskSummary(facts: DiagnosisFacts | null, taskId?: string | null): FailedTaskSummary | null {
+  const task = taskId ? failedTask(facts, taskId) : facts?.failed_tasks[0];
   if (!facts || !task) return null;
   return {
     taskId: task.task_id,
     moreTasks: facts.failed_tasks.length - 1,
     attempts: task.attempts,
-    durationSec: task.executions.reduce((sum, call) => sum + (call.duration_sec ?? 0), 0),
+    ...modelTime(task.executions),
     lastExitCode: task.gate_receipts.at(-1)?.exit_code ?? null,
   };
 }

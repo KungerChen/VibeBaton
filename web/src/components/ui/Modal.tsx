@@ -1,5 +1,5 @@
 import { TermHostProvider } from '../term/TermHost';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useOverlay, clickedBackdrop, reconcileDialogClose, handleOverlayEscape } from '../../lib/overlay';
 import './ui.css';
 import { X } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
@@ -19,37 +19,36 @@ export function Modal({ open, title, wide = false, nested = false, onClose, chil
   const { messages } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useExclusiveOverlay(titleId, open && !nested, onClose);
+  const accepted = useOverlay(titleId, open, onClose, nested ? 'child' : 'exclusive');
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!canOpenModalDialog(open, dialog)) return;
+    if (!accepted.current || !dialog || !canOpenModalDialog(open, dialog)) return;
 
-    dialog?.showModal();
+    if (typeof dialog.showModal !== 'function') {
+      dialog.setAttribute('open', '');
+      return () => dialog.removeAttribute('open');
+    }
+
+    function nativeClose() {
+      if (dialog && !dialog.open && !reconcileDialogClose(titleId) && dialog.isConnected) dialog.showModal();
+    }
+    dialog.addEventListener('close', nativeClose);
+    dialog.showModal();
     return () => {
-      if (dialog?.open) dialog.close();
+      dialog.removeEventListener('close', nativeClose);
+      if (dialog.open) dialog.close();
     };
-  }, [open]);
+  }, [accepted, open, nested, titleId]);
 
   return (
     <TermHostProvider><dialog data-term-host="true"
       className="modal"
       ref={dialogRef}
       aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && !event.defaultPrevented) {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-        }
-      }}
+      onKeyDown={handleOverlayEscape}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (clickedBackdrop(event)) onClose();
       }}
     >
       <div className={`modal__panel${wide ? ' modal__panel--wide' : ''} panel`}>

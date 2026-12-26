@@ -20,11 +20,16 @@ import {
   type LiquidThemeController,
 } from '../liquid-theme';
 
-import { MOTION_STORAGE_KEY, deviceReducesMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
+import { MOTION_STORAGE_KEY, deviceReducesMotion, followedMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
 
 export type Theme = LiquidTheme;
 
 export const THEME_STORAGE_KEY = 'vibebaton.theme';
+/** Set while the theme follows the system; the key above keeps the last colors for the first paint. */
+const FOLLOW_SYSTEM_KEY = 'vibebaton.themeFollowsSystem';
+const readFollowsSystem = () => {
+  try { return window.localStorage.getItem(FOLLOW_SYSTEM_KEY) === 'true'; } catch { return false; }
+};
 
 export function readStoredTheme(): Theme {
   if (typeof window === 'undefined') return 'dark';
@@ -35,10 +40,11 @@ export function readStoredTheme(): Theme {
   }
 }
 
-export function shouldRespectReducedMotion(): boolean {
+function shouldRespectReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    return deviceReducesMotion() || new URLSearchParams(window.location.search).get('motion') !== 'full';
+    if (deviceReducesMotion()) return true;
+    return new URLSearchParams(window.location.search).get('motion') !== 'full';
   } catch {
     return true;
   }
@@ -49,6 +55,8 @@ export interface ThemeContextValue {
   setMotionPreference(next: MotionPreference): void;
   theme: Theme;
   setTheme(next: Theme, origin?: LiquidOrigin): void;
+  followsSystem: boolean;
+  followSystem(): void;
   toggleTheme(origin?: LiquidOrigin): void;
   isTransitioning: boolean;
   soundEnabled: boolean;
@@ -63,6 +71,8 @@ const ThemeContext = createContext<ThemeContextValue>({
   setMotionPreference: () => {},
   theme: 'dark',
   setTheme: () => {},
+  followsSystem: false,
+  followSystem: () => {},
   toggleTheme: () => {},
   isTransitioning: false,
   soundEnabled: false,
@@ -125,10 +135,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [motionPreference, setMotion] = useState(readMotionPreference);
   const setMotionPreference = useCallback((next: MotionPreference) => {
     setMotion(next);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.motion = followedMotion(next);
+    }
     try { window.localStorage.setItem(MOTION_STORAGE_KEY, next); } catch { /* Storage may be unavailable. */ }
   }, []);
   useEffect(() => {
-    document.documentElement.dataset.motion = motionPreference;
+    document.documentElement.dataset.motion = followedMotion(motionPreference);
   }, [motionPreference]);
   const [theme, setThemeState] = useState<Theme>(() => readStoredTheme());
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -221,7 +234,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const setTheme = useCallback(
+  const showTheme = useCallback(
     (next: Theme, origin?: LiquidOrigin) => {
       if (origin) {
         triggerTransition(next, origin);
@@ -237,13 +250,35 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [triggerTransition],
   );
 
+  const [followsSystem, setFollowsSystem] = useState(() => typeof window !== 'undefined' && readFollowsSystem());
+  const keepFollowing = useCallback((follow: boolean) => {
+    setFollowsSystem(follow);
+    try { window.localStorage.setItem(FOLLOW_SYSTEM_KEY, String(follow)); } catch { /* Applies to this page only. */ }
+  }, []);
+  const followSystem = useCallback(() => keepFollowing(true), [keepFollowing]);
+  useEffect(() => {
+    const system = followsSystem ? window.matchMedia?.('(prefers-color-scheme: light)') : undefined;
+    if (!system) return;
+    const follow = () => showTheme(system.matches ? 'light' : 'dark');
+    follow();
+    system.addEventListener('change', follow);
+    return () => system.removeEventListener('change', follow);
+  }, [followsSystem, showTheme]);
+
+  // Choosing a theme by hand ends following the system.
+  const setTheme = useCallback((next: Theme, origin?: LiquidOrigin) => {
+    keepFollowing(false);
+    showTheme(next, origin);
+  }, [keepFollowing, showTheme]);
+
   const toggleTheme = useCallback(
     (origin?: LiquidOrigin) => {
       const base = pendingThemeRef.current ?? themeRef.current;
       const next: Theme = base === 'dark' ? 'light' : 'dark';
+      keepFollowing(false);
       triggerTransition(next, origin);
     },
-    [triggerTransition],
+    [keepFollowing, triggerTransition],
   );
 
   const setSoundEnabled = useCallback((enabled: boolean) => {
@@ -282,6 +317,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => ({
       theme,
       setTheme,
+      followsSystem,
+      followSystem,
       toggleTheme,
       motionPreference,
       setMotionPreference,
@@ -295,6 +332,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [
       theme,
       setTheme,
+      followsSystem,
+      followSystem,
       toggleTheme,
       motionPreference,
       setMotionPreference,

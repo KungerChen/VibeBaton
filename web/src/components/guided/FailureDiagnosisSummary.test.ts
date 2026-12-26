@@ -1,13 +1,14 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, Children, createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import type {
-  DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
-} from '../../api/diagnosis';
+import type { RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import {
+  diagnosisEntry, diagnosisFacts, diagnosisResponse as response, fakeDiagnosisClient as fakeClient,
+  SCOPE_ACTION as SCOPE, TIMEOUT_ACTION as TIMEOUT,
+} from '../../testSupport/diagnosisFixtures';
+import { deferred, elements, mount, unmountAll } from '../../testSupport/reactDom';
 import { FailedRunDecisionPanel } from './ContextDrawer';
-import { FailureDiagnosisDialog } from './FailureDiagnosisDialog';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding, type FailureDiagnosisSummaryProps } from './FailureDiagnosisSummary';
 
 // Vitest stubs `.css?raw` as an empty string, so the sheet is read from disk.
@@ -16,73 +17,24 @@ const diagnosisCss = readFileSync(new URL('./FailureDiagnosis.css', import.meta.
 
 type Tree = ReactElement<Record<string, unknown>>;
 
-function elements(node: ReactNode): Tree[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
+/** The dialog is lazy, so its element is known by the props only it takes. */
+const isDiagnosisDialog = (node: Tree) => 'onRediagnose' in node.props && 'returnFocusTo' in node.props;
 
-function facts(exitCodes: number[] = [1, 1, 1], hasSession = false): DiagnosisFacts {
-  return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_guided_session: hasSession },
-    milestones: [{ milestone_id: 'M1', status: 'FAILED' }],
-    tasks: [{ task_id: 'M1-T02', status: 'FAILED' }],
-    failed_tasks: [{
-      task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest tests.test_web_server',
-      attempts: 3,
-      executions: [1043.5, 729.6, 476.6].map((duration_sec) => ({ model: 'codex_sub:gpt-6.2-sol@max', duration_sec, cost_usd: null })),
-      gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30, output_tail: 'FAILED (failures=2)' })),
-      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
-    }],
-    gate_timeout_sec: 1800,
-    failure_epoch: 0,
-  };
-}
+const facts = (exitCodes: number[] = [1, 1, 1], hasSession = false) => diagnosisFacts({ exitCodes, hasSession });
 
-const SCOPE: DiagnosisRecommendedAction = {
-  kind: 'retry_with_scope', task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'], note: 'Update the pinned key set.',
-};
-const TIMEOUT: DiagnosisRecommendedAction = { kind: 'retry_with_gate_timeout', task_id: 'M1-T02', gate_timeout_sec: 3600, note: null };
+const entry = (extra: Partial<RunDiagnosisEntry> = {}) => diagnosisEntry({
+  recommended_action: SCOPE, root_cause: 'tests/test_web_server.py pins the response keys.', ...extra,
+});
 
-function entry(extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
-  return {
-    diagnosis_id: 'd1', trigger: 'auto', status: 'completed', category: 'deterministic', recommended_action: SCOPE,
-    heterogeneous: true, superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3,
-    root_cause: 'tests/test_web_server.py pins the response keys.', ...extra,
-  };
-}
-
-function response(current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}): RunDiagnosisResponse {
-  return {
-    facts: facts(), signals: { timed_out: false, exec_error: false, out_of_scope_tests: ['tests/test_web_server.py'], repeated_gate_failure: true },
-    diagnoses: current ? [current] : [], current_id: current?.diagnosis_id ?? null,
-    report_markdown: '## Cause\n\nThe key set is pinned.', chat: [], ...extra,
-  };
-}
-
-function fakeClient(data: RunDiagnosisResponse | Error) {
-  return {
-    getRunDiagnosis: vi.fn(async () => { if (data instanceof Error) throw data; return data; }),
-    startRunDiagnosis: vi.fn(async () => ({ diagnosis_id: 'd2', status: 'running' as const })),
-    sendDiagnosisChat: vi.fn(async () => ({ reply: 'It pins six keys.', turn: 1, responding_model: 'agy_sub:g@medium', facts_at: 9 })),
-    retryRun: vi.fn(async (runId: string, _body?: RetryRunRequest) => ({ run_id: runId, status: 'RUNNING', retried_tasks: ['M1-T02'] })),
-    getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
-  };
-}
-
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
-function stubWindow(localStorage: Pick<Storage, 'getItem'> = { getItem: () => null }) {
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage, addEventListener() {}, removeEventListener() {} });
-}
-
-async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { data?: RunDiagnosisResponse | Error; locale?: Locale }) {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  if (typeof window === 'undefined') stubWindow();
+async function mountSummary(
+  props: Partial<FailureDiagnosisSummaryProps> & { data?: RunDiagnosisResponse | Error; locale?: Locale },
+  storage?: Pick<Storage, 'getItem'>,
+) {
   const client = fakeClient(props.data ?? response(entry()));
   const binding: FailureDiagnosisBinding = { client, refreshKey: 1, onRetried: vi.fn() };
   const handlers = { onRetry: vi.fn(), onStopAndReplan: vi.fn(), onLater: vi.fn() };
@@ -91,9 +43,9 @@ async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { dat
   };
   let view: ReactNode = null;
   function Probe() { view = FailureDiagnosisSummary(full); return null; }
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => { root!.render(createElement(Probe)); });
+  const { render } = await mount(createElement(Probe), {
+    setup: ({ win }) => { if (storage) Object.assign(win, { localStorage: storage }); },
+  });
   const tree = () => elements(view);
   const button = (action: string) => {
     const found = tree().find((node) => node.type === 'button' && node.props['data-action'] === action);
@@ -101,7 +53,7 @@ async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { dat
     return found;
   };
   return {
-    client, binding, handlers, tree, button,
+    client, binding, handlers, tree, button, refresh: () => render(createElement(Probe)),
     actions: () => tree().filter((node) => node.props['data-action']).map((node) => node.props['data-action']),
     primaries: () => tree().filter((node) => node.props['data-primary'] === 'true'),
     text: () => tree().flatMap((node) => Children.toArray(node.props.children as ReactNode)
@@ -111,6 +63,42 @@ async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { dat
 }
 
 describe('drawer summary', () => {
+  test.each([
+    [[], '无'], [[null], '未记录'], [[0], '0秒'], [[0.003], '3毫秒'], [[0.0004], '<1毫秒'],
+    [[5.1, null], '5.1秒 + 未记录'], [[null, 0], '0秒 + 未记录'],
+  ] as const)('model time reflects only recorded durations in %j', async (durations, expected) => {
+    const pack = facts();
+    pack.failed_tasks[0].executions = durations.map(duration_sec => ({ model: 'local:stub', duration_sec, cost_usd: null }));
+    const view = await mountSummary({ data: response(null, { facts: pack }), locale: 'zh' });
+    expect(view.tree().find(node => node.props['data-field'] === 'elapsed')?.props.children).toBe(expected);
+  });
+
+  test.each([
+    ['zh', 'transient', TIMEOUT, 124, '37分30秒'],
+    ['en', 'deterministic', SCOPE, 1, '37m 30s'],
+  ] as const)('the %s summary shows facts for the suggested task, even when another failed first', async (
+    locale, category, action, exit, time,
+  ) => {
+    const pack = facts([exit]);
+    const target = pack.failed_tasks[0];
+    pack.failed_tasks.unshift({ ...target, task_id: 'M1-T01', attempts: 1, executions: [],
+      gate_receipts: [{ ...target.gate_receipts[0], exit_code: 2 }] });
+    const data = response(entry({ category, recommended_action: action }), { facts: pack });
+    const view = await mountSummary({ data, locale });
+    expect(view.actions()[0]).toBe(action.kind);
+    expect(view.text()).toContain(target.task_id);
+    expect(view.text()).toContain(MESSAGES[locale].guided.m3.diagnosis.moreTasks(1));
+    const field = (name: string) => view.tree().find(node => node.props['data-field'] === name)?.props.children;
+    expect([field('attempts'), field('elapsed'), field('exit-code')]).toEqual([3, time, exit]);
+
+    view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ category, recommended_action: action, superseded: true }), { facts: pack }));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    expect(view.actions()).not.toContain(action.kind);
+    expect(view.text()).toContain('M1-T01');
+    expect([field('attempts'), field('exit-code')]).toEqual([1, 2]);
+  });
+
   test('a deterministic diagnosis with a valid scope suggestion leads with the scope retry and lists the path', async () => {
     const copy = MESSAGES.en.guided.m3.diagnosis;
     const view = await mountSummary({});
@@ -175,6 +163,42 @@ describe('drawer summary', () => {
     expect(view.actions()[0]).toBe('retry_with_scope');
   });
 
+  test('a replacement diagnosis needs a new confirmation for its own scope', async () => {
+    const view = await mountSummary({});
+    await view.click(view.button('retry_with_scope'));
+    const paths = ['tests/another_test.py'];
+    const next = response(entry({ diagnosis_id: 'd2', recommended_action: { ...SCOPE, add_paths: paths } }));
+    next.facts.failed_tasks[0].out_of_scope_tests = next.signals.out_of_scope_tests = paths;
+    const read = deferred<RunDiagnosisResponse>();
+    view.client.getRunDiagnosis.mockReturnValueOnce(read.promise);
+    view.client.retryRun.mockRejectedValueOnce(Object.assign(new Error('stale'), { status: 409, code: 'DIAGNOSIS_STALE' }));
+    await view.click(view.primaries()[0]);
+    expect(view.primaries()[0].props.disabled).toBe(true);
+    await act(async () => { read.resolve(next); });
+    expect(view.tree().some(node => node.props['data-confirm-open'])).toBe(false);
+    await view.click(view.button('retry_with_scope'));
+    expect(view.client.retryRun).toHaveBeenCalledOnce();
+    await view.click(view.primaries()[0]);
+    const [first, second] = view.client.retryRun.mock.calls.map(([, body]) => body!);
+    expect(second).toMatchObject({ diagnosis_id: 'd2', scope_extension: { add_paths: paths } });
+    expect(second.idempotency_key).not.toBe(first.idempotency_key);
+  });
+
+  test('a retry key follows the trimmed note within one confirmation', async () => {
+    const view = await mountSummary({ data: response(entry({ category: 'transient', recommended_action: TIMEOUT })) });
+    view.client.retryRun.mockRejectedValue(new Error('lost response'));
+    await view.click(view.button('retry_with_note'));
+    for (const value of ['Try A', ' Try A ', 'Try B', 'Try A']) {
+      const note = view.tree().find(node => node.type === 'textarea')!;
+      await act(async () => { (note.props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
+      await view.click(view.primaries()[0]);
+    }
+    const [first, same, edited, restored] = view.client.retryRun.mock.calls.map(([, body]) => body!);
+    expect(first).toEqual(same);
+    expect(first).toEqual(restored);
+    expect(edited.idempotency_key).not.toBe(first.idempotency_key);
+  });
+
   test('a replayed key reads as the retry it repeats: no error, the confirmation closes and the run is read again', async () => {
     const view = await mountSummary({});
     view.client.retryRun.mockResolvedValueOnce({
@@ -208,8 +232,7 @@ describe('drawer summary', () => {
       // The confirmation stays open beside the message, so the user can retry it or cancel.
       expect(view.tree().some((node) => node.props['data-confirm-open'] === 'retry_with_scope'), failure.message).toBe(true);
       expect(view.binding.onRetried).not.toHaveBeenCalled();
-      act(() => root!.unmount());
-      root = undefined;
+      unmountAll();
     }
   });
 
@@ -242,7 +265,7 @@ describe('drawer summary', () => {
   test('a run without a guided session offers no replan, and a deterministic failure without a fix leads with the diagnosis', async () => {
     const view = await mountSummary({ onStopAndReplan: undefined });
     expect(view.actions()).toEqual(['retry_with_scope', 'retry', 'view_diagnosis', 'later']);
-    act(() => root!.unmount());
+    unmountAll();
     const unfixable = await mountSummary({ onStopAndReplan: undefined, data: response(entry({ recommended_action: null })) });
     expect(unfixable.actions()).toEqual(['view_diagnosis', 'retry', 'later']);
     expect(unfixable.primaries().map((node) => node.props['data-action'])).toEqual(['view_diagnosis']);
@@ -276,26 +299,132 @@ describe('drawer summary', () => {
           expect(view.tree().some((node) => node.props['data-field'] === 'scope-paths'), name).toBe(false);
         }
         if (name === 'running') expect(view.button('diagnose').props.disabled, name).toBe(true);
-        act(() => root!.unmount());
-        root = undefined;
+        unmountAll();
       }
     }
   });
 
   test('asking for a diagnosis sends the locale and the expression style, then reads the diagnosis again', async () => {
     const style = { tone: 'strict', clarity: 'technical', structure: 'detailed' };
-    stubWindow({ getItem: () => JSON.stringify(style) });
-    const view = await mountSummary({ data: response(null), locale: 'zh' });
+    const view = await mountSummary({ data: response(null), locale: 'zh' }, { getItem: () => JSON.stringify(style) });
     expect(view.button('diagnose').props.children).toBe(MESSAGES.zh.guided.m3.diagnosis.diagnose);
     await view.click(view.button('diagnose'));
     expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', { locale: 'zh', expression_style: style });
     expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
   });
 
+  async function openDiagnosis(chat: RunDiagnosisResponse['chat'] = []) {
+    const view = await mountSummary({ data: response(entry(), { chat }) });
+    await view.click(view.button('view_diagnosis'));
+    const dialog = () => view.tree().find(isDiagnosisDialog)!.props;
+    const rediagnose = () => act(async () => { (dialog().onRediagnose as (model: string) => void)('two:second@high'); });
+    return { ...view, dialog, rediagnose };
+  }
+
+  test('accepted requests wait for a fresh read, even if the event stream overtakes that read', async () => {
+    const view = await mountSummary({ data: response(null) });
+    const pending = deferred<RunDiagnosisResponse>();
+    view.client.getRunDiagnosis.mockReturnValueOnce(pending.promise);
+    await view.click(view.button('diagnose'));
+    expect(view.button('diagnose').props.disabled).toBe(true);
+    await view.click(view.button('diagnose'));
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledOnce();
+    view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ diagnosis_id: 'd2' })));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    await act(async () => pending.reject(new Error('late')));
+    expect(view.actions()).toContain('retry_with_scope');
+    expect(view.text()).not.toContain(MESSAGES.en.guided.m3.diagnosis.loadFailed);
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(3);
+  });
+
+  test.each(['accepted', 'DIAGNOSIS_IN_PROGRESS', 'DIAGNOSIS_STALE'])('after %s, retry a failed read without another POST', async code => {
+    const view = await openDiagnosis();
+    if (code !== 'accepted') view.client.startRunDiagnosis.mockRejectedValueOnce(Object.assign(new Error(code), { status: 409, code }));
+    view.client.getRunDiagnosis.mockRejectedValueOnce(new Error('offline'));
+    await view.rediagnose();
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
+    expect(view.text()).toContain(MESSAGES.en.guided.m3.diagnosis.loadFailed);
+    expect(view.dialog().diagnosing).toBe(false);
+    expect(view.button('retry_with_scope').props.disabled).toBe(true);
+    expect(await (view.dialog().onSend as (message: string) => Promise<boolean>)('old?')).toBe(false);
+    expect(view.client.sendDiagnosisChat).not.toHaveBeenCalled();
+    const read = deferred<RunDiagnosisResponse>();
+    view.client.getRunDiagnosis.mockReturnValueOnce(read.promise);
+    await view.rediagnose();
+    expect(view.dialog().startStatus).toBe('loading');
+    expect(view.dialog().diagnosing).toBe(true);
+    await view.rediagnose();
+    await act(async () => read.resolve(response(entry({ diagnosis_id: 'd2' }))));
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(3);
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledOnce();
+    expect((view.dialog().data as RunDiagnosisResponse).current_id).toBe('d2');
+    expect(view.button('retry_with_scope').props.disabled).toBe(false);
+    expect(view.dialog().error).toBeNull();
+  });
+
+  test.each(['success', 'failure'])('late start %s cannot touch a new project with the same IDs', async outcome => {
+    const view = await openDiagnosis();
+    const start = deferred<{ diagnosis_id: string; status: 'running' }>();
+    view.client.startRunDiagnosis.mockReturnValueOnce(start.promise);
+    await view.rediagnose();
+    const next = fakeClient(response(entry()));
+    view.binding.client = next;
+    await view.refresh();
+    expect(view.dialog().diagnosing).toBe(false);
+    await act(async () => outcome === 'failure' ? start.reject(new Error('late')) : start.resolve({ diagnosis_id: 'd2', status: 'running' }));
+    expect(next.getRunDiagnosis).toHaveBeenCalledOnce();
+    expect(view.dialog().error).toBeNull();
+  });
+
+  async function pendingChat(chat: RunDiagnosisResponse['chat'] = []) {
+    const view = await openDiagnosis(chat);
+    const chatCall = deferred<{ reply: string; turn: number; responding_model: string; facts_at: number }>();
+    view.client.sendDiagnosisChat.mockReturnValueOnce(chatCall.promise);
+    const finish = (error?: boolean) => error
+      ? chatCall.reject(new Error('Late failure'))
+      : chatCall.resolve({ reply: 'Answer', turn: 1 + chat.length / 2, responding_model: 'stub:one', facts_at: 9 });
+    let sent!: Promise<boolean>;
+    await act(async () => { sent = (view.dialog().onSend as (message: string) => Promise<boolean>)('Why?'); });
+    return { ...view, sent, finish };
+  }
+
+  test.each(['history first', 'receipt first'])('identical questions appear once per turn, %s', async order => {
+    const pair: RunDiagnosisResponse['chat'] = [
+      { role: 'user', content: 'Why?' }, { role: 'assistant', content: 'Answer', model: 'stub:one' },
+    ];
+    const view = await pendingChat(pair);
+    const read = deferred<RunDiagnosisResponse>();
+    const historyFirst = order === 'history first';
+    view.client.getRunDiagnosis.mockReturnValueOnce(read.promise);
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    const reply = response(entry(), { chat: historyFirst ? [...pair, ...pair] : pair });
+    if (historyFirst) await act(async () => read.resolve(reply));
+    await act(async () => { view.finish(); expect(await view.sent).toBe(true); });
+    if (!historyFirst) await act(async () => read.resolve(reply));
+    expect(view.client.sendDiagnosisChat).toHaveBeenCalledOnce();
+    expect((view.dialog().data as RunDiagnosisResponse).chat).toEqual([...pair, ...pair]);
+  });
+
+  test.each(['diagnosis', 'workspace'])('a new %s is isolated from earlier chat results', async change => {
+    const view = await pendingChat();
+    if (change === 'workspace') view.binding.client = fakeClient(response(entry()));
+    else view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ diagnosis_id: 'd2' })));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    await act(async () => { view.finish(change === 'diagnosis'); });
+    expect((view.dialog().data as RunDiagnosisResponse).chat).toEqual([]);
+    expect(view.dialog().error).toBeNull();
+    expect(await view.sent).toBe(false);
+    expect(view.client.sendDiagnosisChat).toHaveBeenCalledOnce();
+    if (change === 'workspace') expect(view.binding.client.sendDiagnosisChat).not.toHaveBeenCalled();
+  });
+
   test('the dialog opens from the summary and chats with the current diagnosis', async () => {
     const view = await mountSummary({});
     await view.click(view.button('view_diagnosis'));
-    const dialog = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    const dialog = view.tree().find(isDiagnosisDialog);
     assert(dialog);
     expect(dialog.props).toMatchObject({ title: MESSAGES.en.guided.m3.diagnosis.dialog.title('abc123'), diagnosing: false });
     let sent = false;
@@ -304,7 +433,7 @@ describe('drawer summary', () => {
     expect(view.client.sendDiagnosisChat).toHaveBeenCalledWith('run-abc123', expect.objectContaining({
       diagnosis_id: 'd1', message: 'Why this file?', locale: 'en', expression_style: expect.any(Object),
     }));
-    const reopened = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    const reopened = view.tree().find(isDiagnosisDialog);
     expect((reopened?.props.data as RunDiagnosisResponse).chat).toEqual([
       { role: 'user', content: 'Why this file?' },
       { role: 'assistant', content: 'It pins six keys.', model: 'agy_sub:g@medium' },
@@ -312,7 +441,7 @@ describe('drawer summary', () => {
     await act(async () => { (reopened?.props.onRediagnose as (model: string | null) => void)('two:second@high'); });
     expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', expect.objectContaining({ model: 'two:second@high' }));
     await act(async () => { (reopened?.props.onClose as () => void)(); });
-    expect(view.tree().some((node) => node.type === FailureDiagnosisDialog)).toBe(false);
+    expect(view.tree().some(isDiagnosisDialog)).toBe(false);
   });
 });
 

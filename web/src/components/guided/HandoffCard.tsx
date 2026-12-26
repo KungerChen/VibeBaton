@@ -1,10 +1,15 @@
+import { receiptHistory, receiptDetail } from './gateReceipt';
 import './HandoffCard.css';
 import { useState } from 'react';
 import { ApiError, type ArtifactText, type HandoffInvocation, type RunArtifactResponse, type RunHandoff } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
+import { translateCallPurpose } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { DrawerDetails } from './ContextDrawer';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownDocument } from '../ui/MarkdownDocument';
+import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { localizeGuidedError } from './guidedErrors';
 
 export interface HandoffCardProps {
@@ -78,7 +83,11 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
     return (
       <>
         {part.truncated ? <p className="handoff-card__muted">{card.truncated}</p> : null}
-        <pre className="handoff-card__text">{part.text}</pre>
+        <MarkdownDocument
+          text={toArtifactMarkdown(part.text)}
+          locale={locale}
+          rawClassName="handoff-card__text"
+        />
       </>
     );
   }
@@ -108,9 +117,14 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           <h3>{card.deliverables}</h3>
           {invocations.length ? (
             <ul className="handoff-card__list" data-field="deliverables">
-              {invocations.map((call) => (
-                <li key={call.event_id} data-field="invocation">
-                  <p><span className="context-drawer__label">{card.sides[call.side]}</span> <strong>{translateRole(call.role, locale)}</strong></p>
+              {invocations.map((call) => {
+                // A repair-contract call names its seat by purpose; the role is who actually ran it.
+                const seat = translateCallPurpose(call.purpose, locale);
+                return (
+                <li key={call.event_id} data-field="invocation" data-purpose={call.purpose}>
+                  <p><span className="context-drawer__label">{card.sides[call.side]}</span>{' '}
+                    {seat ? <><strong>{seat}</strong>{' · '}</> : null}
+                    {seat ? translateRole(call.role, locale) : <strong>{translateRole(call.role, locale)}</strong>}</p>
                   <p className="handoff-card__muted">
                     {copy.nodeDetail.model}: {call.model || relay.unknown}{' · '}
                     {card.callStatus}: {call.status ?? relay.unknown}{' · '}
@@ -124,7 +138,8 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
                   ) : <p className="handoff-card__muted">{relay.notRecorded}</p>}
                   {artifactText(call)}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           ) : <p data-field="deliverables">{relay.unknown}</p>}
         </section>
@@ -140,15 +155,14 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           <h3>{card.gates}</h3>
           {receipts.length ? (
             <ul className="handoff-card__list">
-              {receipts.map((receipt) => {
-                const passed = receipt.exit_code === 0;
+              {receiptHistory(receipts, locale).map(({ receipt, flag, label, suffix }) => {
                 return (
-                  <li key={receipt.event_id} data-field="receipt" data-passed={passed}>
+                  <li key={receipt.event_id} data-field="receipt" data-passed={flag}>
                     <code>{receipt.command}</code>
                     <p>
-                      <strong className={passed ? 'handoff-card__pass' : 'handoff-card__fail'}>
-                        {passed ? card.receiptPassed : card.receiptFailed}
-                      </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
+                      <strong className={'handoff-card__' + suffix}>
+                        {label}
+                      </strong>{' · '}{receiptDetail(receipt, card)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
                     </p>
                     {receipt.output_tail ? (
                       <details>
@@ -168,7 +182,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           {review ? (
             <div data-field="review">
               <p><strong>{copy.nodeDetail.verdicts[review.verdict] ?? review.verdict}</strong>{' · '}{card.reviewer} {review.reviewer || relay.unknown}</p>
-              {review.summary ? <p>{review.summary}</p> : null}
+              {review.summary ? <MarkdownAuto text={review.summary} locale={locale} /> : null}
             </div>
           ) : <p data-field="review">{relay.unknown}</p>}
         </section>
@@ -185,7 +199,11 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
 
         <section className="handoff-card__section">
           <h3>{card.blocked}</h3>
-          <p data-field="blocked">{handoff?.blocked_reason || card.noBlocked}</p>
+          {handoff?.blocked_reason ? (
+            <MarkdownAuto text={handoff.blocked_reason} locale={locale} />
+          ) : (
+            <p data-field="blocked">{card.noBlocked}</p>
+          )}
         </section>
       </DrawerDetails>
     </div>

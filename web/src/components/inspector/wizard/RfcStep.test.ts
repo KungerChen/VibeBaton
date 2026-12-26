@@ -1,11 +1,10 @@
-import { act, createElement, useEffect, useState, type ComponentProps } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, createElement, useEffect, useState, type ChangeEvent, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { L0ModelOption, RfcCheckHint, RfcFormatResult } from '../../../api/client';
 import { checkRfcReadiness } from '../../../api/offlineRfc';
 import { MESSAGES } from '../../../i18n/messages';
-import { collectElements, propsOf as reactProps, TestDocument, TestElement, type TestNode } from '../../../testSupport/reactDom';
+import { collectElements, mount, propsOf as reactProps, TestElement, type TestNode, unmountAll } from '../../../testSupport/reactDom';
 import type { RfcReadinessResult } from '../../../types/graph';
 import {
   appendMissingSections,
@@ -74,6 +73,62 @@ describe('dropping a file onto the RFC box', () => {
     expect(droppedFileProblem({ name: 'shot.png', type: 'image/png', size: 1200 })).toBe('not_text');
     expect(droppedFileProblem({ name: 'spec.docx', type: '', size: 1200 })).toBe('not_text');
     expect(droppedFileProblem({ name: 'huge.md', type: 'text/markdown', size: MAX_DROPPED_RFC_BYTES + 1 })).toBe('too_large');
+  });
+
+  const COPY = MESSAGES.en.guided.pasteRfc;
+  const image = new File(['png'], 'shot.png', { type: 'image/png' });
+  const plan = new File([ORIGINAL], 'plan.md', { type: 'text/markdown' });
+
+  async function mountBox(readOnly = false) {
+    const onChange = vi.fn();
+    const { container } = await mountStep({ initial: 'Draft', readOnly, onChange });
+    const box = findTextarea(container, 'rfc-step__markdown') as TestElement;
+    async function drag(type: string, ...files: File[]) {
+      const dataTransfer = { files, types: ['Files'], dropEffect: 'copy' };
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer });
+      await act(async () => { box.dispatchEvent(event); });
+      return { prevented: event.defaultPrevented, effect: dataTransfer.dropEffect };
+    }
+    return { box, container, drag, onChange };
+  }
+
+  test('marks the box while a file is over it', async () => {
+    const { box, drag } = await mountBox();
+    expect(await drag('dragover', plan)).toEqual({ prevented: true, effect: 'copy' });
+    expect(box.attributes['data-drag']).toBe('true');
+    await drag('dragleave', plan);
+    expect(box.attributes['data-drag']).toBe('false');
+    await drag('dragover', plan);
+    await drag('drop', plan);
+    expect(box.attributes['data-drag']).toBe('false');
+  });
+
+  test('a read-only box neither takes the file nor lets the browser open it', async () => {
+    const { box, drag, onChange } = await mountBox(true);
+    expect(await drag('dragover', plan)).toEqual({ prevented: true, effect: 'none' });
+    expect(box.attributes['data-drag']).toBe('false');
+    expect((await drag('drop', plan)).prevented).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('reads the first of several files and says the rest were not read until the next edit', async () => {
+    const { box, container, drag, onChange } = await mountBox();
+    await drag('drop', plan, image);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(ORIGINAL);
+    expect(container.textContent).toContain(COPY.dropSkipped);
+    expect(container.textContent).not.toContain(COPY.dropNotText);
+
+    const { onChange: onType } = reactProps(box) as ComponentProps<'textarea'>;
+    await act(async () => onType?.({ currentTarget: { value: 'Edited' } } as ChangeEvent<HTMLTextAreaElement>));
+    expect(container.textContent).not.toContain(COPY.dropSkipped);
+
+    await drag('drop', image, plan);
+    expect(container.textContent).toContain(COPY.dropNotText);
+    expect(container.textContent).toContain(COPY.dropSkipped);
+    expect(onChange).toHaveBeenLastCalledWith('Edited');
+
+    await drag('drop', plan);
+    expect(container.textContent).not.toContain(COPY.dropSkipped);
   });
 });
 
@@ -191,22 +246,12 @@ function Harness({ initial, readiness: checkedReadiness, deriveReadiness, onChan
   });
 }
 
-let root: Root | undefined;
-
-async function mount(props: HarnessProps) {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', document.defaultView);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => { root!.render(createElement(Harness, props)); });
-  return container;
-}
-
-async function rerender(props: HarnessProps) {
-  await act(async () => { root!.render(createElement(Harness, props)); });
+async function mountStep(props: HarnessProps) {
+  const { container, render } = await mount(createElement(Harness, props));
+  return {
+    container,
+    rerender: (next: HarnessProps) => render(createElement(Harness, next)),
+  };
 }
 
 function queryButton(container: TestNode, label: string): TestNode | undefined {
@@ -241,18 +286,43 @@ async function click(node: TestNode) {
   await act(async () => onClick!());
 }
 
-afterEach(async () => {
-  if (root) await act(async () => { root!.unmount(); });
-  root = undefined;
+async function dropMarkdown(container: TestNode, text: () => Promise<string>) {
+  const editor = reactProps(findTextarea(container, 'rfc-step__markdown')!);
+  const file = { name: 'plan.md', type: 'text/plain', size: 100, text };
+  await act(async () => {
+    (editor.onDrop as (event: unknown) => void)({ dataTransfer: { files: [file] }, preventDefault() {} });
+  });
+}
+
+afterEach(() => {
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('draft actions while editing', () => {
+  test.each(['edit', 'file', 'workspace', 'read only'])('ignores a pending file after a newer %s action', async (action) => {
+    const props = { initial: ORIGINAL, workspaceId: 'a', onChange: vi.fn() };
+    const { container, rerender } = await mountStep(props);
+    const editor = () => reactProps(findTextarea(container, 'rfc-step__markdown')!);
+    let finish!: (text: string) => void;
+    await dropMarkdown(container, () => new Promise((resolve) => { finish = resolve; }));
+    if (action === 'edit') await act(async () => {
+      (editor().onChange as (event: unknown) => void)({ currentTarget: { value: FORMATTED } });
+    });
+    if (action === 'file') await dropMarkdown(container, async () => FORMATTED);
+    if (action === 'workspace') await rerender({ ...props, workspaceId: 'b' });
+    if (action === 'read only') await rerender({ ...props, readOnly: true });
+    props.onChange.mockClear();
+    await act(async () => finish('Old file'));
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(editor().value).toBe(action === 'file' || action === 'edit' ? FORMATTED : ORIGINAL);
+  });
+
   test.each(['en', 'zh'] as const)('fills the empty draft with the complete %s template', async (locale) => {
     const onChange = vi.fn();
-    const container = await mount({ initial: '', locale, onChange });
+    const { container } = await mountStep({ initial: '', locale, onChange });
 
     await click(findButton(container, MESSAGES[locale].guided.pasteRfc.draftActions.fillTemplate));
 
@@ -262,7 +332,7 @@ describe('draft actions while editing', () => {
 
   test('append keeps the original verbatim, remains idempotent, and notes empty headings once', async () => {
     const onChange = vi.fn();
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onChange });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), onChange });
     const expected = appendMissingSections(PARTIAL_DRAFT, 'en');
 
     await click(findButton(container, ACTIONS.appendMissingSections));
@@ -283,7 +353,7 @@ describe('draft actions while editing', () => {
   test('view template toggles the inline read-only block and copies it', async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false) });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false) });
     const viewTemplate = findButton(container, ACTIONS.viewTemplate);
 
     expect(reactProps(viewTemplate)['aria-expanded']).toBe(false);
@@ -309,7 +379,7 @@ describe('draft actions while editing', () => {
     ];
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -324,7 +394,7 @@ describe('draft actions while editing', () => {
   test('copies the formatting prompt without a hints section when hints are null', async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -338,7 +408,7 @@ describe('draft actions while editing', () => {
     { name: 'the clipboard write is rejected', clipboard: { writeText: async () => { throw new Error('denied'); } } },
   ])('$name and reveals a selectable read-only textarea', async ({ clipboard }) => {
     vi.stubGlobal('navigator', clipboard ? { clipboard } : {});
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -357,7 +427,7 @@ describe('draft actions while editing', () => {
 
   test('carry draft into chat hands the current draft to the caller', async () => {
     const onCarryDraft = vi.fn();
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onCarryDraft });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), onCarryDraft });
 
     await click(findButton(container, ACTIONS.appendMissingSections));
     await click(findButton(container, ACTIONS.carryDraftIntoChat));
@@ -372,7 +442,7 @@ describe('draft actions while editing', () => {
       .mockReturnValueOnce(first)
       .mockResolvedValueOnce(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: '', hints: null });
+    const { container } = await mountStep({ initial: '', hints: null });
     const copyPrompt = findButton(container, ACTIONS.copyFormattingPrompt);
 
     await click(copyPrompt);
@@ -383,12 +453,39 @@ describe('draft actions while editing', () => {
     expect(Boolean(findTextarea(container, 'rfc-step__fallback-text'))).toBe(false);
   });
 
+  test.each(['draft', 'workspace', 'language', 'hints', 'same hints'])('a rejected copy follows its original prompt (%s)', async mode => {
+    const deny: (() => void)[] = [];
+    const writeText = vi.fn(() => new Promise<void>((_, reject) => { deny.push(() => reject(new Error('denied'))); }));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const hints = [{ command: 'npm test', source: 'package.json' }];
+    const initial = { initial: PARTIAL_DRAFT, readiness: readiness(false), workspaceId: 'one', hints };
+    const { container, rerender } = await mountStep(initial);
+    const copy = () => click(findButton(container, ACTIONS.copyFormattingPrompt));
+    const fallback = () => findTextarea(container, 'rfc-step__fallback-text');
+    const next: HarnessProps = { ...initial, hints: structuredClone(hints) };
+    if (mode === 'draft') next.initial = 'A new RFC';
+    if (mode === 'workspace') next.workspaceId = 'two';
+    if (mode === 'language') next.locale = 'zh';
+    if (mode === 'hints') next.hints = null;
+    await copy();
+    await act(async () => deny[0]());
+    expect(fallback()).toBeDefined();
+    await rerender(next);
+    expect(Boolean(fallback())).toBe(mode === 'same hints');
+    await rerender(initial);
+    await copy();
+    await rerender(next);
+    await act(async () => deny[1]());
+    expect(Boolean(fallback())).toBe(mode === 'same hints');
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
   test('no draft action performs a network or model call', async () => {
     const fetch = vi.fn();
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('fetch', fetch);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: '', readiness: readiness(false), hints: null, onCarryDraft: vi.fn() });
+    const { container } = await mountStep({ initial: '', readiness: readiness(false), hints: null, onCarryDraft: vi.fn() });
 
     await click(findButton(container, ACTIONS.fillTemplate));
     await click(findButton(container, ACTIONS.appendMissingSections));
@@ -429,7 +526,7 @@ describe('model formatting', () => {
     { profile: 'max_quality', expected: 'first-standard' },
   ] as const)('$profile picks the first ready dropdown option in its preferred tier', async ({ profile, expected }) => {
     const formatRfc = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, readiness: readiness(false), models: FORMAT_MODELS, budgetProfile: profile, formatRfc,
     });
 
@@ -453,7 +550,7 @@ describe('model formatting', () => {
     { name: 'unavailable model', models: [formatOption('offline', { cost_tier: 'eco', ready: false })] },
   ])('disables Start formatting with the reason for an $name', async ({ models }) => {
     const formatRfc = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, readiness: readiness(false), models, formatRfc,
     });
 
@@ -468,11 +565,45 @@ describe('model formatting', () => {
     expect(formatRfc).not.toHaveBeenCalled();
   });
 
+  test.each(['removed', 'not ready', 'new effort', 'reappears', 'replacement', 'workspace', 'automatic'])(
+    'keeps an explicit formatting channel through a catalog refresh (%s)', async mode => {
+      const formatRfc = vi.fn().mockResolvedValue(FORMAT_RESULT);
+      const other = formatOption('astra');
+      const chosen = { ...other, provider: 'openai_http', spec: 'openai_http:astra@high', label: 'Astra API' };
+      const props = { initial: ORIGINAL, readiness: readiness(false), workspaceId: 'a', models: [other, chosen], formatRfc };
+      const { container, rerender } = await mountStep(props);
+      const start = () => findButton(container, FORMAT.start);
+      await click(findButton(container, ACTIONS.formatWithModel));
+      if (mode !== 'automatic') await changeField(findSelect(container), chosen.spec);
+      const models = mode === 'not ready' ? [other, { ...chosen, ready: false }]
+        : mode === 'new effort' ? [other, { ...chosen, spec: 'openai_http:astra@medium', effort: 'medium' }]
+        : mode === 'automatic' ? [chosen] : [other];
+      await rerender({ ...props, models });
+      if (mode !== 'automatic') {
+        const select = findSelect(container);
+        expect(reactProps(select)).toMatchObject({ value: chosen.spec, disabled: false });
+        expect(select.options.some(option => reactProps(option).value === chosen.spec && reactProps(option).disabled)).toBe(true);
+        expect(reactProps(start()).disabled).toBe(true);
+        expect(container.textContent).toContain(MESSAGES.en.guided.m3.lineup.unavailable);
+        await act(async () => { (reactProps(start()).onClick as () => void)(); });
+        expect(formatRfc).not.toHaveBeenCalled();
+      }
+      if (mode === 'reappears') await rerender(props);
+      else if (mode === 'replacement') await changeField(findSelect(container), other.spec);
+      else if (mode === 'workspace') {
+        await rerender({ ...props, workspaceId: 'b' });
+        await click(findButton(container, ACTIONS.formatWithModel));
+      } else if (mode !== 'automatic') return;
+      await click(start());
+      expect(formatRfc).toHaveBeenCalledOnce();
+      expect(formatRfc.mock.calls[0][0].model_spec).toBe(['automatic', 'reappears'].includes(mode) ? chosen.spec : other.spec);
+    });
+
   test('uses the selected model and shows static elapsed seconds through an in-flight edit', async () => {
     vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
     const pending = pendingFormat();
     const formatRfc = vi.fn(() => pending.promise);
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS, formatRfc,
     });
 
@@ -499,13 +630,15 @@ describe('model formatting', () => {
 
     await act(async () => pending.resolve(FORMAT_RESULT));
     expect(elapsed()).toBeUndefined();
+    expect(collectElements(container, (node) => node.tagName === 'H2').length).toBeGreaterThan(0);
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
     expect(findPreview(container)?.textContent).toBe(FORMATTED);
     expect(reactProps(editor(container)).value).toBe(manual);
   });
 
   test('previews before adoption and keeps exact download and restore after the action bar hides', async () => {
     const onChange = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL,
       deriveReadiness: checkRfcReadiness,
       models: FORMAT_MODELS,
@@ -514,6 +647,8 @@ describe('model formatting', () => {
     });
 
     await startFormat(container);
+    expect(collectElements(container, (node) => node.tagName === 'H2').length).toBeGreaterThan(0);
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
 
     const preview = findPreview(container)!;
     const [actionBar] = collectElements(container, (node) => node.className === 'rfc-step__draft-tools');
@@ -564,9 +699,9 @@ describe('model formatting', () => {
     expect(findPreview(container)?.textContent).toBe(FORMATTED);
   });
 
-  test('asks before replacing manual edits and preserves them on cancel', async () => {
+  test.each(['no file', 'during confirmation', 'after cancel'])('asks before replacing manual edits and preserves them on cancel (%s)', async (when) => {
     const onChange = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS,
       formatRfc: async () => FORMAT_RESULT, onChange,
     });
@@ -575,6 +710,8 @@ describe('model formatting', () => {
 
     const manual = `${FORMATTED}\r\nManual note.  \r\n`;
     await changeField(editor(container), manual);
+    let finish!: (text: string) => void;
+    if (when !== 'no file') await dropMarkdown(container, () => new Promise((resolve) => { finish = resolve; }));
 
     await click(findButton(container, FORMAT.restoreOriginal));
 
@@ -584,11 +721,18 @@ describe('model formatting', () => {
     expect(dialog()?.textContent).toContain(FORMAT.confirmRestoreBody);
     expect(reactProps(editor(container)).value).toBe(manual);
     onChange.mockClear();
+    if (when === 'during confirmation') await act(async () => finish('Old file'));
     await click(findButton(dialog(), MESSAGES.en.inspector.cancel));
+    if (when === 'after cancel') await act(async () => finish('Old file'));
 
     expect(reactProps(editor(container)).value).toBe(manual);
     expect(onChange).not.toHaveBeenCalled();
     expect(dialog()).toBeUndefined();
+    if (when !== 'no file') {
+      await dropMarkdown(container, async () => 'Fresh file');
+      expect(reactProps(editor(container)).value).toBe('Fresh file');
+      onChange.mockClear();
+    }
 
     await click(findButton(container, FORMAT.restoreOriginal));
     await click(findButton(dialog(), FORMAT.restoreOriginal));
@@ -612,7 +756,7 @@ describe('model formatting', () => {
       formatRfc,
       workspaceId: 'workspace-a',
     };
-    const container = await mount(props);
+    const { container, rerender } = await mountStep(props);
 
     await startFormat(container);
     const firstSignal = formatRfc.mock.calls[0][1];
@@ -632,6 +776,7 @@ describe('model formatting', () => {
 
     const nextPreview = `${nextDraft}\nWorkspace B preview.\n`;
     await act(async () => second.resolve({ ...FORMAT_RESULT, rfc_markdown: nextPreview }));
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
     expect(findPreview(container)?.textContent).toBe(nextPreview);
     expect(reactProps(editor(container)).value).toBe(nextDraft);
   });

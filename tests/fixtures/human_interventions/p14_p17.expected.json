@@ -1,0 +1,50 @@
+{
+  "p14": {
+    "total": 8,
+    "by_category": {
+      "decision": 1,
+      "failure_action": 5,
+      "run_control": 2,
+      "outcome": 0,
+      "policy": 0,
+      "scope_extension": 0
+    },
+    "required_signoffs": 1
+  },
+  "p15": {
+    "total": 4,
+    "by_category": {
+      "decision": 3,
+      "failure_action": 1,
+      "run_control": 0,
+      "outcome": 0,
+      "policy": 0,
+      "scope_extension": 0
+    },
+    "required_signoffs": 1
+  },
+  "p16": {
+    "total": 4,
+    "by_category": {
+      "decision": 4,
+      "failure_action": 0,
+      "run_control": 0,
+      "outcome": 0,
+      "policy": 0,
+      "scope_extension": 0
+    },
+    "required_signoffs": 1
+  },
+  "p17": {
+    "total": 1,
+    "by_category": {
+      "decision": 1,
+      "failure_action": 0,
+      "run_control": 0,
+      "outcome": 0,
+      "policy": 0,
+      "scope_extension": 0
+    },
+    "required_signoffs": 1
+  }
+}

@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, TypedDict
 
-from . import case_export
+from . import case_export, cli_registry, credentials, model_catalog, pricing, studio_settings
 from .assistant_boundaries import (
     BOUNDARY_CREDENTIALS,
     BOUNDARY_ENGINE_STATE,
@@ -48,6 +48,8 @@ class ToolContext:
     # Supply the Studio readiness snapshot for this workspace when available.
     readiness: ReadinessSnapshot | None = None
     turn: TurnState | None = field(default=None, kw_only=True)
+    # Redact this server's stored credentials, not only the default file.
+    credentials_path: Path | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -180,8 +182,13 @@ def resolve_repo_path(repo_root: Path, path: str | Path) -> Path:
     return resolved
 
 
-def finalize_result(result: ToolResult) -> ToolResult:
-    """Redact all outbound text while leaving the handler's result intact."""
+def finalize_result(result: ToolResult, literals: tuple[re.Pattern[str], ...] | None = None) -> ToolResult:
+    """Redact all outbound text while leaving the handler's result intact.
+
+    ``literals`` are the configured secret patterns; the default covers only environment and default-file keys.
+    """
+    if literals is None:
+        literals = case_export._literal_secret_patterns(None)
     home = Path.home()
     home_path = re.escape(home.as_posix())
     if home.drive:
@@ -192,7 +199,7 @@ def finalize_result(result: ToolResult) -> ToolResult:
 
     def clean_text(text: str) -> str:
         nonlocal redacted
-        text, count = case_export.redact_secrets(text, None)
+        text, count = case_export._replace_secrets(text, literals)
         redacted += count
         return home_pattern.sub("~", text)
 
@@ -242,6 +249,88 @@ def _get_studio_context(context: ToolContext, arguments: Mapping[str, object]) -
     })
 
 
+_CONFIG_SECTIONS = ("all", "roles", "models", "cli_registry", "pricing", "scene_mode", "settings")
+
+
+def _safe_catalog_section(loader: Callable[[], object]) -> object:
+    try:
+        return loader()
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"available": False, "error": str(exc)}
+
+
+def _get_studio_config(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    """Read non-sensitive project and Studio configuration, catalogs, pricing, and scene mode."""
+    name = "get_studio_config"
+    unknown = sorted(set(arguments) - {"section"})
+    if unknown:
+        return reject(name, f"Unknown argument(s): {', '.join(unknown)}.")
+    section = arguments.get("section", "all")
+    if not isinstance(section, str) or section not in _CONFIG_SECTIONS:
+        return reject(name, f"`section` must be one of: {', '.join(_CONFIG_SECTIONS)}.")
+
+    config = context.config
+    cred_path = credentials.default_credentials_path(context.credentials_path)
+    want_all = section == "all"
+    data: dict[str, object] = {"section": section}
+
+    if want_all or section == "roles":
+        data["roles"] = {
+            "roles": {
+                role_name: {
+                    "provider": role.provider,
+                    "model": role.model,
+                    "fallback": [{"provider": fb.provider, "model": fb.model} for fb in role.fallback],
+                }
+                for role_name, role in config.roles.items()
+            },
+            "providers": {
+                provider_name: {
+                    "type": provider.type,
+                    "base_url": provider.base_url if provider.type == "http" else None,
+                    "max_concurrency": provider.max_concurrency,
+                    "stall_timeout_sec": provider.stall_timeout_sec,
+                    "hard_timeout_sec": provider.hard_timeout_sec,
+                }
+                for provider_name, provider in config.providers.items()
+            },
+            "policies": {
+                "approval_policy": approval_policy_of(config.policies),
+                "budget_profile": config.policies.budget_profile,
+                "gate_timeout_sec": config.policies.gate_timeout_sec,
+                "max_quota_sleep_sec": config.policies.max_quota_sleep_sec,
+                "machine_gate_before_ai_review": config.policies.machine_gate_before_ai_review,
+                "max_self_heal_attempts": config.policies.max_self_heal_attempts,
+                "max_review_rejects": config.policies.max_review_rejects,
+                "auto_resolve_merge_conflicts": config.policies.auto_resolve_merge_conflicts,
+            },
+            "limits": asdict(config.limits),
+            "diagnosis": asdict(config.diagnosis),
+            "worktree": asdict(config.worktree),
+        }
+
+    if want_all or section == "models":
+        cache_path = cred_path.with_name("model_catalog_cache.json")
+        data["models"] = _safe_catalog_section(lambda: model_catalog.get_model_catalog(cache_path=cache_path))
+
+    if want_all or section == "cli_registry":
+        data["cli_registry"] = _safe_catalog_section(cli_registry.load_cli_registry)
+
+    if want_all or section == "pricing":
+        data["pricing"] = _safe_catalog_section(lambda: pricing.build_pricing_catalog(config.pricing))
+
+    if want_all or section == "scene_mode":
+        data["scene_mode"] = _safe_catalog_section(lambda: studio_settings.load_scene_mode(cred_path))
+
+    if want_all or section == "settings":
+        data["settings"] = _safe_catalog_section(lambda: {
+            **studio_settings.load(cred_path),
+            "motion_preference": studio_settings.load_motion_preference(cred_path),
+        })
+
+    return ToolResult(ok=True, data=data)
+
+
 REGISTRY: dict[str, ToolDef] = {
     "get_studio_context": ToolDef(
         name="get_studio_context",
@@ -249,10 +338,58 @@ REGISTRY: dict[str, ToolDef] = {
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
         handler=_get_studio_context,
     ),
+    "get_studio_config": ToolDef(
+        name="get_studio_config",
+        description=(
+            "Read non-sensitive project and Studio settings: role routing, non-secret provider metadata, "
+            "policies, limits, diagnosis, worktree config, model catalog, CLI registry, pricing, scene mode, "
+            "and Studio preferences."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "section": {
+                    "type": "string",
+                    "enum": list(_CONFIG_SECTIONS),
+                    "default": "all",
+                    "description": "Which configuration section to read; defaults to 'all'.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        handler=_get_studio_config,
+    ),
 }
 
 
-REPO_READ_TOOLS = frozenset({"read_repo_file", "search_repo_code", "list_repo_files", "get_gate_log"})
+REPO_READ_TOOLS = frozenset({
+    "read_repo_file",
+    "search_repo_code",
+    "list_repo_files",
+    "get_git_diff",
+    "get_gate_log",
+    "get_live_output",
+    "get_task_diff",
+    "read_task_file",
+    "get_run_events",
+    "get_run_artifact",
+    "get_run_diff",
+    "get_run_facts",
+    "get_inbox_and_briefing",
+    "get_guided_blueprint",
+    "get_takeover_brief",
+    "get_project_conventions",
+})
+# These run tools carry raw gate output tails, which count as repository content when present.
+GATE_OUTPUT_TOOLS = frozenset({"get_task_detail", "get_failure_diagnosis"})
+
+
+def _has_gate_output(value: object) -> bool:
+    """Find the raw gate output tails in task details and failure diagnosis."""
+    if isinstance(value, dict):
+        tail = value.get("output_tail")
+        return (isinstance(tail, str) and bool(tail)) or any(_has_gate_output(item) for item in value.values())
+    return isinstance(value, list) and any(_has_gate_output(item) for item in value)
 
 
 def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
@@ -269,7 +406,10 @@ def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
             result = tool.handler(context, arguments)
         except RepoPathError as exc:
             result = reject(name, str(exc), exc.code)
-    return finalize_result(result)
+    if context.turn is not None and name in GATE_OUTPUT_TOOLS and _has_gate_output(result.data):
+        context.turn.after_repo_read = True
+    literals = case_export._literal_secret_patterns(None, context.credentials_path, context.config)
+    return finalize_result(result, literals)
 
 
 # Register the location directory once the shared tool contracts are defined.

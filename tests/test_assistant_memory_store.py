@@ -280,6 +280,44 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual({item["id"] for item in self.store.list_items()}, left_ids | right_ids | {seed["id"]})
         self.assertCountEqual(self.store.read_session(SESSION_ID), [left_record, right_record])
 
+    def test_corrupt_log_lines_and_files_are_isolated_from_healthy_sessions(self) -> None:
+        first = LogRecord(id="a" * 32, at=STARTED_AT, role="user", text="First healthy line")
+        second = LogRecord(id="b" * 32, at=ENDED_AT, role="assistant", text="Second healthy line")
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_path.write_bytes(
+            b"\n   \n"
+            + (json.dumps(first) + "\n").encode("utf-8")
+            + b'{"id": "truncated\n'
+            + b'{"id": "not-a-valid-id", "at": "2026-12-07T08:00:30Z", "role": "user"}\n'
+            + b"\xff\xfecorrupt-utf8\n"
+            + (json.dumps(second) + "\n").encode("utf-8")
+        )
+        broken_log = self.log_path.parent / f"{OTHER_SESSION_ID}.jsonl"
+        broken_log.write_bytes(b"\xff\xfe{not valid json\n")
+
+        self.assertEqual(self.store.read_session(SESSION_ID), [first, second])
+        self.assertEqual(self.store.read_session(OTHER_SESSION_ID), [])
+        self.assertEqual(self.store.list_sessions(), [{
+            "session_id": SESSION_ID,
+            "started_at": STARTED_AT,
+            "updated_at": ENDED_AT,
+            "message_count": 2,
+            "preview": "First healthy line",
+        }])
+
+    def test_clear_and_add_item_recover_from_corrupt_memory_json(self) -> None:
+        self.store.directory.mkdir(parents=True, exist_ok=True)
+        for raw in (b'{"schema_version": 1, "items": [', b"\xff\xfe", b'{"schema_version": 99, "items": "bad"}'):
+            with self.subTest(action="clear", raw=raw):
+                self.memory_path.write_bytes(raw)
+                self.assertEqual(self.store.clear(), 0)
+                self.assertEqual(json.loads(self.memory_path.read_bytes()), {"schema_version": 1, "items": []})
+                self.assertEqual(self.store.list_items(), [])
+            with self.subTest(action="add_item", raw=raw):
+                self.memory_path.write_bytes(raw)
+                item = self.store.add_item("Recovered preference")
+                self.assertEqual(self.store.list_items(), [item])
+
 
 class AssistantProfileTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -296,7 +334,7 @@ class AssistantProfileTests(unittest.TestCase):
         self.assertFalse(self.local.exists())
         self.local.mkdir()
         for bad in (b"{", b"\xff", b"[]", b'{"name":"x"}',
-                    json.dumps({**asdict(DEFAULT_PROFILE()), "personality": "x" * 301}).encode()):
+                    json.dumps({**DEFAULT_PROFILE().to_dict(), "personality": "x" * 301}).encode()):
             with self.subTest(raw=bad):
                 self.profile_path.write_bytes(bad)
                 self.assertEqual(load_profile(self.profile_path, "zh"), DEFAULT_PROFILE("zh"))
@@ -319,7 +357,7 @@ class AssistantProfileTests(unittest.TestCase):
                 self.assertEqual(profile.personality, "温" * 300)
 
     def test_profile_rejects_invalid_names_avatar_values_and_personalities(self) -> None:
-        valid = asdict(DEFAULT_PROFILE())
+        valid = DEFAULT_PROFILE().to_dict()
         cases = {
             "name": ("", " " * 4, "a" * 25, "\nName", "Name\t", "Name\u202e", "Name\u2028"),
             "avatar": ("unknown", {"kind": "initials", "value": "ABC"}, {"kind": "initials", "value": "A\0"},
@@ -344,7 +382,7 @@ class AssistantProfileTests(unittest.TestCase):
             self.assertEqual(destination, self.profile_path)
             self.assertEqual(temporary.parent, destination.parent)
             self.assertEqual(destination.read_bytes(), previous)
-            self.assertEqual(json.loads(temporary.read_bytes()), asdict(custom))
+            self.assertEqual(json.loads(temporary.read_bytes()), custom.to_dict())
             real_replace(temporary, destination)
 
         with patch.object(os, "replace", side_effect=check_replace) as replace:
@@ -453,7 +491,7 @@ class AssistantMemoryApiTests(unittest.TestCase):
         session = sessions.create(mode="temporary")
         ctx = ActionContext(self.server, session.session_id, "en", 1, session.mode)
         original = propose("set_budget_profile", {"profile": "eco"}, ctx, registry, after_repo_read=True)
-        status, event = refresh_card(self.server, registry, sessions, original.card_id)
+        status, event = refresh_card(self.server, registry, sessions, original.card_id, local_desktop=True)
         self.assertEqual(status, 200, event)
         fresh = registry.get(event["card_id"])
         assert fresh is not None

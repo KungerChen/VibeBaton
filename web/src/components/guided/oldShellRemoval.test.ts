@@ -25,6 +25,26 @@ describe('workbench shell removal (AC 13)', () => {
     }
   });
 
+  test('loads the sign-off page and the diagnosis dialog on demand only', () => {
+    const base = 'http://src/components/guided/';
+    const files = new Map(Object.entries(sources).map(([path, source]) => [new URL(path, base).href, source]));
+    const entry = new URL('../../App.tsx', base).href;
+    const reached = new Set([entry]);
+    for (const file of reached) {
+      // Dynamic `import()` and type-only statements add nothing to the first bundle.
+      for (const [, typeOnly, target] of files.get(file)!.matchAll(/^(?:import|export)\s(type\s)?(?:[^;'"]*?\sfrom\s)?['"](\.[^'"]+)['"]/gm)) {
+        if (typeOnly) continue;
+        const url = new URL(target, file).href;
+        const found = [url, `${url}.ts`, `${url}.tsx`, `${url}/index.ts`, `${url}/index.tsx`].find((path) => files.has(path));
+        if (found) reached.add(found);
+      }
+    }
+    const names = [...reached].map((path) => path.split('/').at(-1));
+    expect(names).toEqual(expect.arrayContaining(['GuidedWorkbench.tsx', 'FailureDiagnosisSummary.tsx', 'signOffLineage.ts']));
+    for (const name of ['GuidedSignOffPanel.tsx', 'SignOffEvidence.tsx', 'SignoffDiffViewer.tsx', 'EvidenceMatrix.tsx', 'LineageTimeMachine.tsx',
+      'FailureDiagnosisDialog.tsx']) expect(names).not.toContain(name);
+  });
+
   test('mounts the time machine as the only rollback selector in sign-off', () => {
     expect(signOff).toContain('<LineageTimeMachine');
     for (const mode of ['revert_revision', 'abandon_all', 'undo']) {

@@ -12,6 +12,7 @@ import { MESSAGES, type Locale } from '../../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../../types/graph';
 import { Badge } from '../../ui/badge';
 import { Label, Select, Textarea } from '../../ui/input';
+import { MarkdownView } from '../../ui/MarkdownView';
 import { Modal } from '../../ui/Modal';
 import {
   appendMissingSections,
@@ -32,18 +33,20 @@ const CHECK_DELAY_MS = 350;
 export const MAX_DROPPED_RFC_BYTES = 256 * 1024;
 const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
 
-type CheckedDraft = { markdown: string; readiness: RfcReadinessResult | null };
+type CheckedDraft = { markdown: string; readiness?: RfcReadinessResult | null };
 
-export function useRfcDraft(client: Pick<BatonApiClient, 'checkRfc'>, active: boolean) {
+export function useRfcDraft(client: Pick<BatonApiClient, 'checkRfc'>, active: boolean, deferCheck = false) {
   const [markdown, setMarkdown] = useState('');
   const [checked, setChecked] = useState<CheckedDraft>();
   const currentCheck = checked?.markdown === markdown ? checked : undefined;
-  const checking = active && Boolean(markdown.trim()) && !currentCheck;
+  // Suspend a queued check while hidden. An issued request can still score the same draft.
+  const checking = active && Boolean(markdown.trim()) && currentCheck?.readiness === undefined && (!deferCheck || !!currentCheck);
 
   useEffect(() => {
     if (!checking) return;
     let current = true;
     const timer = setTimeout(() => {
+      setChecked({ markdown });
       void client.checkRfc(markdown).then(
         (readiness) => { if (current) setChecked({ markdown, readiness }); },
         () => { if (current) setChecked({ markdown, readiness: null }); },
@@ -78,6 +81,11 @@ type RfcStepProps = {
   /** Receives edits from the paste box, file drops, template and preview actions. */
   onChange(markdown: string): void;
   readOnly?: boolean;
+  /** Keep the current preview and undo snapshot while Guided hides this editor. */
+  hidden?: boolean;
+  onFormatRetentionChange?(retain: boolean): void;
+  /** The same editor can stay mounted while the user leaves or switches entry modes. */
+  entryMode?: 'chat' | 'paste';
   /** Shown inside the empty box. */
   placeholder?: string;
   /** Workspace verification candidates; null when the hints API is unavailable. */
@@ -118,6 +126,9 @@ export function RfcStep({
   rfc,
   onChange,
   readOnly = false,
+  hidden = false,
+  entryMode,
+  onFormatRetentionChange,
   placeholder,
   hints = null,
   onCarryDraft,
@@ -133,13 +144,17 @@ export function RfcStep({
   const { guided, inspector, wizard } = MESSAGES[locale];
   const copy = LAUNCH_MESSAGES[locale];
   const id = useId();
+  const [dropping, setDropping] = useState(false);
   const [dropProblem, setDropProblem] = useState<'not_text' | 'too_large' | null>(null);
+  const [dropSkipped, setDropSkipped] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<string | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [clipboardFallback, setClipboardFallback] = useState<ClipboardFallback | null>(null);
+  const [previewMode, setPreviewMode] = useState<'markdown' | 'raw'>('markdown');
   const copyRequest = useRef(0);
+  const dropRequest = useRef(0);
   const formatAbort = useRef<AbortController | null>(null);
   const formatWorkspaceId = workspaceId ?? '';
   const [formatState, dispatchFormat] = useReducer(
@@ -159,16 +174,21 @@ export function RfcStep({
   const formatPanelId = `${id}-format-panel`;
   const templateId = `${id}-template`;
   const modelOptions = models ?? [];
-  const selectedModel = modelOptions.find((option) => option.spec === selectedSpec && option.ready !== false)
-    ?? pickDefaultFormatModel(modelOptions, budgetProfile).model;
+  const automatic = pickDefaultFormatModel(modelOptions, budgetProfile).model;
+  // A catalog refresh cannot authorize a different provider or effort for this draft.
+  const chosen = selectedSpec === null ? automatic : modelOptions.find((option) => option.spec === selectedSpec) ?? null;
+  const selectedModel = chosen?.ready === false ? null : chosen;
   const elapsedSeconds = formatState.request.status === 'formatting' ? formatState.request.elapsedSeconds : null;
   const formatting = elapsedSeconds !== null;
   const previewText = formatState.preview?.result.rfc_markdown;
   const canFormat = formatRfc !== undefined && selectedModel !== null && !readOnly;
-  const formatReason = canFormat ? null : formatDisabledReason ?? (selectedModel === null ? copy.format.noReadyModel : null);
+  const unavailableReason = automatic ? guided.m3.lineup.unavailable : copy.format.noReadyModel;
+  const formatReason = canFormat ? null : formatDisabledReason ?? (selectedModel === null ? unavailableReason : null);
 
   useLayoutEffect(() => {
     dispatchFormat({ type: 'workspaceChanged', newId: formatWorkspaceId });
+    setDropProblem(null);
+    setDropSkipped(false);
     setFormatOpen(false);
     setSelectedSpec(null);
     return () => {
@@ -180,6 +200,26 @@ export function RfcStep({
   useLayoutEffect(() => {
     dispatchFormat({ type: 'editorChanged', text: rfc.markdown });
   }, [formatWorkspaceId, rfc.markdown]);
+
+  useLayoutEffect(() => () => onFormatRetentionChange?.(false), [formatWorkspaceId, onFormatRetentionChange]);
+  useLayoutEffect(() => {
+    if (formatState.request.status === 'failed' && !formatState.preview) onFormatRetentionChange?.(false);
+  }, [formatState.request, formatState.preview, onFormatRetentionChange]);
+  useLayoutEffect(() => {
+    if (hidden && formatState.needsConfirm) dispatchFormat({ type: 'cancelRestore' });
+  }, [hidden, formatState.needsConfirm]);
+
+  // A late clipboard denial must not reveal another draft or a prompt with stale commands.
+  const promptHints = JSON.stringify(hints ?? []);
+  useLayoutEffect(() => {
+    copyRequest.current += 1;
+    setClipboardFallback(null);
+  }, [formatWorkspaceId, rfc.markdown, locale, promptHints]);
+
+  // A delayed file read belongs only to the editable draft it was dropped on.
+  useLayoutEffect(() => () => { dropRequest.current += 1; }, [
+    formatWorkspaceId, rfc.markdown, readOnly, entryMode, hidden, formatState.needsConfirm,
+  ]);
 
   useEffect(() => {
     if (!formatting) return;
@@ -196,6 +236,7 @@ export function RfcStep({
     const originalSnapshot = rfc.markdown;
     const controller = new AbortController();
     formatAbort.current = controller;
+    onFormatRetentionChange?.(true);
     dispatchFormat({ type: 'start', workspaceId: formatWorkspaceId, originalSnapshot });
     try {
       const result = await formatRfc({
@@ -243,20 +284,33 @@ export function RfcStep({
   }
 
   function drop(event: DragEvent<HTMLTextAreaElement>) {
-    const file = event.dataTransfer.files[0];
+    const { files } = event.dataTransfer;
+    const file = files[0];
+    const skipped = files.length > 1;
+    setDropping(false);
     // Dragged text needs nothing: the browser inserts it into the box as plain text.
-    if (!file || readOnly) return;
+    if (!file) return;
     event.preventDefault();
+    if (readOnly) return;
+    const request = ++dropRequest.current;
     const problem = droppedFileProblem(file);
     setDropProblem(problem);
-    if (!problem) void file.text().then(editDraft, () => setDropProblem('not_text'));
+    setDropSkipped(skipped);
+    if (!problem) void file.text().then(
+      (text) => {
+        if (request !== dropRequest.current) return;
+        editDraft(text);
+        setDropSkipped(skipped);
+      },
+      () => { if (request === dropRequest.current) setDropProblem('not_text'); },
+    );
   }
 
   function editDraft(next: string) {
+    dropRequest.current += 1;
     setDropProblem(null);
+    setDropSkipped(false);
     setActionNote(null);
-    copyRequest.current += 1;
-    setClipboardFallback(null);
     onChange(next);
   }
 
@@ -280,6 +334,7 @@ export function RfcStep({
     }
   }
 
+  if (hidden) return null;
   return (
     <div className="grid gap-3">
       <div className="rfc-step__field" data-term-skip="true">
@@ -292,7 +347,14 @@ export function RfcStep({
           readOnly={readOnly}
           placeholder={placeholder}
           onChange={(event) => editDraft(event.currentTarget.value)}
-          onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          data-drag={dropping}
+          onDragOver={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return;
+            event.preventDefault();
+            if (readOnly) event.dataTransfer.dropEffect = 'none';
+            setDropping(!readOnly);
+          }}
+          onDragLeave={() => setDropping(false)}
           onDrop={drop}
         />
       </div>
@@ -301,6 +363,7 @@ export function RfcStep({
           {dropProblem === 'too_large' ? guided.pasteRfc.dropTooLarge : guided.pasteRfc.dropNotText}
         </p>
       )}
+      {dropSkipped && <p className="rfc-step__note" role="status">{guided.pasteRfc.dropSkipped}</p>}
       {showDraftActions && (
         <div className="rfc-step__draft-tools">
           <div className="rfc-step__actions">
@@ -347,10 +410,11 @@ export function RfcStep({
                 <Select
                   className="rfc-step__format-select"
                   aria-label={copy.formatWithModel}
-                  value={selectedModel?.spec ?? ''}
-                  disabled={formatting || selectedModel === null || readOnly}
+                  value={selectedSpec ?? automatic?.spec ?? ''}
+                  disabled={formatting || automatic === null || readOnly}
                   onChange={(event) => setSelectedSpec(event.currentTarget.value)}
                 >
+                  {selectedSpec !== null && !chosen && <option disabled value={selectedSpec}>{selectedSpec}</option>}
                   {modelOptions.map((option) => (
                     <option key={option.spec} value={option.spec} disabled={option.ready === false}>
                       {option.label}
@@ -411,14 +475,50 @@ export function RfcStep({
       )}
       {previewText !== undefined && (
         <div className="rfc-step__preview">
-          <pre
-            className="rfc-step__preview-text"
-            tabIndex={0}
-            role="region"
-            aria-label={guided.pasteRfc.previewTitle}
-          >
-            {previewText}
-          </pre>
+          <div className="markdown-document__head">
+            <div
+              className="markdown-document__modes"
+              role="group"
+              aria-label={guided.dock.viewModeAria}
+            >
+              <button
+                type="button"
+                className="markdown-document__mode"
+                aria-pressed={previewMode === 'markdown'}
+                onClick={() => setPreviewMode('markdown')}
+              >
+                {guided.dock.viewMarkdown}
+              </button>
+              <button
+                type="button"
+                className="markdown-document__mode"
+                aria-pressed={previewMode === 'raw'}
+                onClick={() => setPreviewMode('raw')}
+              >
+                {guided.dock.viewRaw}
+              </button>
+            </div>
+          </div>
+          {previewMode === 'markdown' ? (
+            <div
+              className="rfc-step__preview-rendered"
+              data-markdown="block"
+              tabIndex={0}
+              role="region"
+              aria-label={guided.pasteRfc.previewTitle}
+            >
+              <MarkdownView markdown={previewText} locale={locale} />
+            </div>
+          ) : (
+            <pre
+              className="rfc-step__preview-text"
+              tabIndex={0}
+              role="region"
+              aria-label={guided.pasteRfc.previewTitle}
+            >
+              {previewText}
+            </pre>
+          )}
           <div className="rfc-step__actions">
             <button
               type="button"

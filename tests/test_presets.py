@@ -67,7 +67,7 @@ class TestPresetsModule(unittest.TestCase):
     def test_original_presets_declare_metadata(self) -> None:
         expected = {
             "flagship_4tier": (
-                "general", ["claude_sub", "codex_sub", "dsh_opencode"], "high",
+                "general", ["claude_sub", "codex_sub", "opencode_cli"], "high",
                 "VibeBaton Stage 1 four-tier workflow",
             ),
             "review_only_audit": (
@@ -75,11 +75,11 @@ class TestPresetsModule(unittest.TestCase):
                 "VibeBaton mechanical gate principle",
             ),
             "solo_coder_3tier": (
-                "general", ["claude_sub", "dsh_opencode", "codex_sub"], "medium",
+                "general", ["claude_sub", "opencode_cli", "codex_sub"], "medium",
                 "VibeBaton Stage 1 Golden Example",
             ),
             "starter_2tier": (
-                "small_project", ["dsh_opencode"], "low",
+                "small_project", ["opencode_cli"], "low",
                 "VibeBaton Stage 1 single-provider workflow",
             ),
         }
@@ -100,10 +100,10 @@ class TestPresetsModule(unittest.TestCase):
 
     def test_legacy_presets_derive_summary_metadata(self) -> None:
         expected = {
-            "flagship_4tier": ("general", ["claude_sub", "codex_sub", "dsh_opencode"]),
+            "flagship_4tier": ("general", ["claude_sub", "codex_sub", "opencode_cli"]),
             "review_only_audit": ("audit", ["codex_sub", "claude_sub"]),
-            "solo_coder_3tier": ("general", ["claude_sub", "dsh_opencode", "codex_sub"]),
-            "starter_2tier": ("small_project", ["dsh_opencode"]),
+            "solo_coder_3tier": ("general", ["claude_sub", "opencode_cli", "codex_sub"]),
+            "starter_2tier": ("small_project", ["opencode_cli"]),
         }
         with TemporaryDirectory() as directory:
             for preset_id in expected:
@@ -125,7 +125,7 @@ class TestPresetsModule(unittest.TestCase):
         expected = (
             ("claude_only_3tier", "same_family", "claude_sub", "high"),
             ("codex_only_3tier", "same_family", "codex_sub", "medium"),
-            ("deepseek_bulk_factory", "bulk_batch", "dsh_opencode", "low"),
+            ("deepseek_bulk_factory", "bulk_batch", "opencode_cli", "low"),
         )
         summaries = {summary.id: summary.to_dict() for summary in list_presets()}
         for preset_id, category, provider, cost_tier in expected:
@@ -143,7 +143,7 @@ class TestPresetsModule(unittest.TestCase):
 
         self.assertEqual(graph.category, "panel")
         self.assertEqual(graph.cost_tier, "medium")
-        self.assertEqual(graph.required_providers, ["claude_sub", "gemini_http", "codex_sub", "dsh_opencode"])
+        self.assertEqual(graph.required_providers, ["claude_sub", "gemini_http", "codex_sub", "opencode_cli"])
         self.assertEqual(len(graph.nodes), 8)
         self.assertEqual(summaries["specialist_panel"]["category"], "panel")
         self.assertEqual(summaries["specialist_panel"]["cost_tier"], "medium")
@@ -180,7 +180,7 @@ class TestPresetsModule(unittest.TestCase):
 
         workers = next(node for node in graph.nodes if node.label == "Isolated Workers")
         self.assertEqual(workers.type, NodeType.worker_node)
-        self.assertEqual(workers.config["provider"], "dsh_opencode")
+        self.assertEqual(workers.config["provider"], "opencode_cli")
         self.assertIn(workers.config["model"], {"deepseek-v4.1-flash@max", "gemini-4-hydrogen-high"})
 
         gate = next(node for node in graph.nodes if node.label == "Mechanical Gate")
@@ -231,14 +231,14 @@ class TestPresetsModule(unittest.TestCase):
                 self.assertCountEqual([node.type for node in tiers], tier_types)
                 self.assertEqual([node.config.get("provider") for node in tiers], [provider] * 3)
 
-    def test_deepseek_bulk_factory_uses_api_branding_and_model(self) -> None:
+    def test_deepseek_bulk_factory_uses_opencode_go_and_deepseek_model(self) -> None:
         graph = load_preset("deepseek_bulk_factory")
         display_strings = [graph.name, graph.description, *graph.recommended_for]
         display_strings.extend(node.label for node in graph.nodes)
         for display in display_strings:
             with self.subTest(display=display):
-                self.assertRegex(display, r"\b(?:DSH|DeepSeek\s+API)\b")
-                self.assertNotIn("opencode", display.casefold())
+                self.assertIn("OpenCode Go", display)
+                self.assertNotRegex(display, r"\b(?:DSH|DeepSeek\s+API)\b")
 
         workers = [node for node in graph.nodes if node.type is NodeType.worker_node]
         self.assertTrue(workers)
@@ -246,9 +246,14 @@ class TestPresetsModule(unittest.TestCase):
             if node.type in {NodeType.planner_node, NodeType.worker_node}:
                 with self.subTest(node=node.id):
                     provider = node.config["provider"]
-                    self.assertEqual(provider, "dsh_opencode")
-                    self.assertEqual(display_provider_name(provider), "DSH")
+                    self.assertEqual(provider, "opencode_cli")
+                    self.assertEqual(display_provider_name(provider), "OpenCode")
                     self.assertEqual(node.config.get("model"), "deepseek-v4.1-flash@max")
+
+    def test_legacy_dsh_provider_still_uses_its_own_display_name(self) -> None:
+        display = display_provider_name("dsh_opencode")
+        self.assertEqual(display, "DSH")
+        self.assertNotIn("opencode", display.casefold())
 
     def test_load_preset_by_id_and_path(self) -> None:
         presets_dir = Path(__file__).resolve().parents[1] / "presets"

@@ -1,4 +1,4 @@
-import { GLOSSARY_BY_ID } from '../../data/glossary';
+import { type GlossaryEntry, GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
 import type { Locale } from '../../i18n/messages';
 
 export interface TermCardContent {
@@ -11,9 +11,8 @@ export interface TermCardContent {
 }
 
 /** Localized popover content for a term, or null when the id is not in the glossary. */
-export function termCardContent(termId: string, locale: Locale): TermCardContent | null {
-  const entry = GLOSSARY_BY_ID[termId];
-  if (!entry || entry.id !== termId) return null;
+export function termCardContent(entry: GlossaryEntry | undefined, locale: Locale): TermCardContent | null {
+  if (!entry) return null;
   const zh = locale === 'zh';
   return {
     id: entry.id,
@@ -22,7 +21,7 @@ export function termCardContent(termId: string, locale: Locale): TermCardContent
     plain: zh ? entry.plainExplain_zh : entry.plainExplain_en,
     pro: zh ? entry.proExplain_zh : entry.proExplain_en,
     related: entry.related.flatMap((id) => {
-      const target = GLOSSARY_BY_ID[id];
+      const target = GLOSSARY_INDEX_BY_ID[id];
       return target ? [{ id, term: target.term }] : [];
     }),
   };

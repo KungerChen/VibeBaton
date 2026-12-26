@@ -376,10 +376,10 @@ async function walkPanel(cdp, preview) {
   assert.equal(await cdp.eval(state), 'false');
   assert.equal(result.requests.filter(({ path }) => path === '/api/runs/start').length, 0);
   const shown = await cdp.eval('Array.from(document.querySelectorAll("[data-cross-review-seat]"), ' +
-    'e => [e.dataset.crossReviewSeat, e.querySelector("code").textContent])');
+    'e => [e.dataset.crossReviewSeat, e.title])');
   const expected = fixture.expectedSnapshot;
   assert.deepEqual(shown, expected.seats.map(s => [s.id, s.provider + ':' + s.model + '@' + s.effort]));
-  assert.equal(await cdp.eval(textOf('[data-cross-review-synthesizer]')),
+  assert.equal(await cdp.eval('document.querySelector("[data-cross-review-synthesizer]").title'),
     expected.synthesizer.provider + ':' + expected.synthesizer.model);
   assert.match(await cdp.eval(textOf('[data-cross-review-calls]')), /4\s*(?:->|→)\s*7/);
   await cdp.check('Cross-review confirmation');
