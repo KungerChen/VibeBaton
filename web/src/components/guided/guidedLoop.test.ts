@@ -59,6 +59,7 @@ describe('Guided loop integration', () => {
 
   async function mount(saved: GuidedSession, snapshot: LiveRunSnapshot | null = null) {
     const client = {
+      withRunWorkspace: vi.fn((workspace: WorkspaceIdentity) => ({ workspace })),
       getGuidedSession: vi.fn(async () => structuredClone(saved)),
       saveGuidedSession: vi.fn(async () => structuredClone(saved)),
       resetGuidedSession: vi.fn(), getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
@@ -86,7 +87,9 @@ describe('Guided loop integration', () => {
     const { onWorkspaceLoaded } = await mount(saved);
 
     expect(onWorkspaceLoaded).toHaveBeenCalledExactlyOnceWith(saved.workspace);
-    expect(elements(view).find((node) => node.type === GuidedBrainstormStep)?.props.projectPath).toBe('/repo');
+    const props = elements(view).find((node) => node.type === GuidedBrainstormStep)?.props;
+    expect(props?.projectPath).toBe('/repo');
+    expect(props?.services).toMatchObject({ workspace: saved.workspace });
   });
 
   test('restored sign-off receives revision and rollback routes from the host', async () => {
