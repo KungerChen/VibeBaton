@@ -3530,6 +3530,7 @@ export class BatonApiClient {
 
   private workspaceRequestPath(path: string): string {
     const scoped = path === '/api/runs' || path.startsWith('/api/runs/')
+      || path.startsWith('/api/briefing?run_id=')
       || path === '/api/workspace/open' || path === '/api/workspace/stash/restore';
     if (!this.runWorkspace || !scoped) return path;
     const query = new URLSearchParams({ expected_workspace: JSON.stringify(this.runWorkspace) });

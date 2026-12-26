@@ -2326,3 +2326,19 @@ test('getInboxBriefing and getBriefingRun hit the expected endpoints', async () 
   expect(run.run_id).toBe('run-1');
   expect(fetchImpl.mock.calls.slice(1).map((c) => c[0])).toEqual(['/api/inbox-briefing', '/api/briefing?run_id=run-1']);
 });
+
+test('getBriefingRun binds expected_workspace when runWorkspace is set while getBriefing stays unbound', async () => {
+  const workspace = { path: '/repo-a', generation: 1 };
+  const { client, fetchImpl } = await localClient(
+    { run_id: 'run-1', scope_deferrals: [] },
+    { window: 20, cursor: null, has_attention: false, runs: [] },
+  );
+  const scoped = client.withRunWorkspace(workspace);
+  await scoped.getBriefingRun<{ run_id: string }>('run-1');
+  await scoped.getBriefing();
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+  expect(fetchImpl.mock.calls.slice(1).map((c) => c[0])).toEqual([
+    `/api/briefing?run_id=run-1&${query}`,
+    '/api/briefing',
+  ]);
+});

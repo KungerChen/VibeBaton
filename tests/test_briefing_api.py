@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
@@ -1117,6 +1117,65 @@ class TestBriefingHttpApi(unittest.TestCase):
         self.assertEqual(non_db_files_before, non_db_files_after)
         self.assertEqual(_snapshot_event_count(store), events_before)
         self.assertEqual(_snapshot_run_updated_at(store), updated_before)
+
+    def test_get_briefing_run_id_rejects_stale_expected_workspace_after_switch(self) -> None:
+        base, repo_a, _credentials_path, store_a = self._start_server()
+        _create_run_with_plan(store_a, repo_a, "run-1")
+        store_a.log_event(
+            "run-1",
+            "scope_deferred",
+            milestone_id="M1",
+            task_id="T1",
+            payload={
+                "deferral_id": "def-a",
+                "source_task_id": "T1",
+                "target_milestone_id": "M1",
+                "summary": "deferral from project A",
+                "reason": "scope split A",
+                "criterion_refs": ["1"],
+            },
+        )
+        ws_a = {"path": str(repo_a), "generation": 1}
+
+        temp_b = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_b.cleanup)
+        repo_b = Path(temp_b.name).resolve()
+        (repo_b / ".baton").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(EXAMPLE_CONFIG, repo_b / ".baton" / "baton.toml")
+        (repo_b / ".baton" / "00_RFC.md").write_text("# Project B RFC\n", encoding="utf-8")
+
+        status, ws_b_info = self._post_json(base, "/api/workspace/select", {"path": str(repo_b)})
+        self.assertEqual(status, 200, ws_b_info)
+        ws_b = {"path": ws_b_info["path"], "generation": ws_b_info["generation"]}
+
+        store_b = StateStore(repo_b / ".baton" / "state.sqlite")
+        _create_run_with_plan(store_b, repo_b, "run-1")
+        store_b.log_event(
+            "run-1",
+            "scope_deferred",
+            milestone_id="M1",
+            task_id="T1",
+            payload={
+                "deferral_id": "def-b",
+                "source_task_id": "T1",
+                "target_milestone_id": "M1",
+                "summary": "deferral from project B",
+                "reason": "scope split B",
+                "criterion_refs": ["1"],
+            },
+        )
+
+        # Stale expected_workspace from project A must be rejected with 409 WORKSPACE_CHANGED.
+        stale_query = urlencode({"run_id": "run-1", "expected_workspace": json.dumps(ws_a)})
+        status, body = self._get(base, f"/api/briefing?{stale_query}")
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
+
+        # Matching expected_workspace for project B returns project B's deferral.
+        fresh_query = urlencode({"run_id": "run-1", "expected_workspace": json.dumps(ws_b)})
+        status, body = self._get(base, f"/api/briefing?{fresh_query}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([d["deferral_id"] for d in body["scope_deferrals"]], ["def-b"])
 
 
 if __name__ == "__main__":

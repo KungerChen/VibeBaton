@@ -944,6 +944,7 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
     "_preview_launch_review", "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
+    "_get_briefing",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
@@ -4283,7 +4284,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             # Run reads and writes and Sign-Off workspace actions can carry the source identity.
             run_route = path == "/api/runs" or path.startswith("/api/runs/")
             expected = (_expected_workspace_query(target.query)
-                        if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore") else None)
+                        if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore", "/api/briefing") else None)
             self._run_expected = expected
             for method, pattern, handler_name in ROUTES:
                 if self.command != method:
@@ -6175,6 +6176,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_briefing(self) -> None:
         with self.server.config_lock:
+            self._check_run_workspace(getattr(self, "_run_expected", None))
             repo_path = self.server.repo_path
             store = self.server.store
         run_ids = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("run_id")
