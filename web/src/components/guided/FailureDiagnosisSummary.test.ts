@@ -178,9 +178,12 @@ describe('drawer summary', () => {
     const paths = ['tests/another_test.py'];
     const next = response(entry({ diagnosis_id: 'd2', recommended_action: { ...SCOPE, add_paths: paths } }));
     next.facts.failed_tasks[0].out_of_scope_tests = next.signals.out_of_scope_tests = paths;
-    view.client.getRunDiagnosis.mockResolvedValueOnce(next);
+    let release!: () => void;
+    view.client.getRunDiagnosis.mockReturnValueOnce(new Promise(resolve => { release = () => resolve(next); }));
     view.client.retryRun.mockRejectedValueOnce(Object.assign(new Error('stale'), { status: 409, code: 'DIAGNOSIS_STALE' }));
     await view.click(view.primaries()[0]);
+    expect(view.primaries()[0].props.disabled).toBe(true);
+    await act(async () => { release(); });
     expect(view.tree().some(node => node.props['data-confirm-open'])).toBe(false);
     await view.click(view.button('retry_with_scope'));
     expect(view.client.retryRun).toHaveBeenCalledOnce();

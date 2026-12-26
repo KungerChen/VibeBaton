@@ -184,6 +184,37 @@ test('a temporary gap preserves the draft and only a new event refreshes its rec
   expect(propsOf(note()).value).toBe('Keep this instruction');
 });
 
+test('a failed plan read preserves the draft and refresh checks the available models again', async () => {
+  const { send, open, note, action, click, host } = await openModelRetry();
+  const fallback = send.getMockImplementation()!;
+  let online = false;
+  let release!: () => void;
+  const checkingModels = new Promise<void>(resolve => { release = resolve; });
+  send.mockImplementation(async (input, init) => {
+    if (String(input).includes('/recovery?')) return online
+      ? Response.json({ ...plan, plan_id: 'p2', problem: 'Updated failure' }) : Response.json({}, { status: 503 });
+    if (online && String(input).includes('/handoff?')) {
+      await checkingModels;
+      return Response.json({
+        run_id: plan.run_id, handoff: null, failed_models: [],
+        retry_models: [{ provider: 'gemini_sub', model: 'third', label: 'Third', family: 'Gemini', efforts: [], default_effort: '' }],
+      });
+    }
+    return fallback(input, init);
+  });
+  await open(2);
+  expect(host.textContent).toContain('Unable to confirm');
+  expect(action('submit_retry_with_model')?.hasAttribute('disabled')).toBe(true);
+  online = true;
+  await act(async () => click('Refresh plan'));
+  expect(host.textContent).toContain('Updated failure');
+  expect(action('submit_retry_with_model').hasAttribute('disabled')).toBe(true);
+  await act(async () => { release(); });
+  expect(propsOf(note()).value).toBe('Keep this instruction');
+  expect(action('submit_retry_with_model').hasAttribute('disabled')).toBe(true);
+  expect(send.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
 test.each(['submit_retry_with_model', 'retry', 'recovery'])('only %s submits while a recovery action is pending', async (first) => {
   const { send, action, find, note } = await openModelRetry();
   let finish!: (response: Response) => void;

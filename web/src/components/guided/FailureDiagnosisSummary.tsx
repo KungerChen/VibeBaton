@@ -29,7 +29,9 @@ export interface FailureDiagnosisBinding {
   beginRunChange?(): (() => void) | null;
 }
 
-type LoadState = { runId: string; data: RunDiagnosisResponse | null; load: 'loading' | 'ready' | 'error' };
+type LoadState = {
+  runId: string; data: RunDiagnosisResponse | null; load: 'loading' | 'ready' | 'error'; refreshKey?: unknown; attempt?: number;
+};
 
 /** The run's diagnosis, read again whenever `refreshKey` changes; a failed read keeps the last good answer. */
 export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefined, runId: string, refreshKey: unknown) {
@@ -40,7 +42,7 @@ export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefi
     if (!enabled) return;
     let active = true;
     client.getRunDiagnosis!(runId).then(
-      (data) => { if (active) setState({ runId, data, load: 'ready' }); },
+      (data) => { if (active) setState({ runId, data, load: 'ready', refreshKey, attempt }); },
       () => { if (active) setState((previous) => ({ runId, data: previous.runId === runId ? previous.data : null, load: 'error' })); },
     );
     return () => { active = false; };
@@ -49,7 +51,7 @@ export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefi
   return {
     enabled,
     data: own.data,
-    load: own.load,
+    load: own.load === 'ready' && (state.refreshKey !== refreshKey || state.attempt !== attempt) ? 'loading' as const : own.load,
     reload: () => setAttempt((value) => value + 1),
     /** Shows a finished chat turn at once; the next read returns the same turns from `chat.jsonl`. */
     appendChat(message: string, reply: string, model: string | null) {
@@ -137,7 +139,7 @@ export function FailureDiagnosisSummary({
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
   // A confirmation lasts only while the diagnosis it came from is still the current one.
   const confirmOpen = usable && confirming?.diagnosisId === usable.diagnosis_id ? confirming : null;
-  const confirmRequest = confirmOpen && usable
+  const confirmRequest = confirmOpen && usable && diagnosis.load === 'ready'
     ? retryRequestFor(confirmOpen.action, usable, confirmOpen.note)
     : null;
   const status = binding ? (starting ? copy.starting : diagnosisStatusText(diagnosis.data, diagnosis.load, locale)) : null;

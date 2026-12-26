@@ -257,7 +257,7 @@ type RecoveryCopy = (typeof MESSAGES)[Locale]['guided']['relay']['failureRecover
 type RecoveryError = keyof RecoveryCopy['errors'];
 type RecoveryAction = 'retry' | 'prepare' | 'return';
 type CopyField = 'handoff-path' | 'handoff-branch';
-type Snapshot = { data: RunHandoffResponse; open: boolean };
+type Snapshot = { data: RunHandoffResponse; open: boolean; refreshKey: unknown };
 type RetryDraft = { model: string; effort: string; note: string; tasks: string[]; request: ReturnType<typeof createRetryConfirmation> };
 
 const RETURN_REFRESH_ERRORS: ReadonlySet<RecoveryError> = new Set([
@@ -268,7 +268,7 @@ function modelId(option: RetryModelOption): string {
   return `${option.provider}:${option.model}`;
 }
 
-function updatedSnapshot(previous: Snapshot | null, data: RunHandoffResponse): Snapshot {
+function updatedSnapshot(previous: Snapshot | null, data: RunHandoffResponse, refreshKey: unknown): Snapshot {
   const sameRun = previous?.data.run_id === data.run_id ? previous : null;
   const before = sameRun?.data.handoff;
   const handoff = data.handoff;
@@ -279,7 +279,7 @@ function updatedSnapshot(previous: Snapshot | null, data: RunHandoffResponse): S
       || (handoff.ahead_commits > 0 && before.ahead_commits === 0)
       || (!handoff.worktree_exists && before.worktree_exists)
     : handoff.dirty || handoff.ahead_commits > 0 || !handoff.worktree_exists);
-  return { data, open };
+  return { data, open, refreshKey };
 }
 
 function handoffStatus(handoff: RunHandoffInfo, copy: RecoveryCopy['status']): string {
@@ -300,10 +300,11 @@ function recoveryError(failure: unknown, action: RecoveryAction, copy: RecoveryC
   return action === 'retry' ? 'PROVIDER_NOT_READY' : 'HANDOFF_UNAVAILABLE';
 }
 
-export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repair, quotas, nowSec }: FailureRecoverySectionProps) {
+export function FailureRecoverySection({ runId, locale, blocked: busy, diagnosis, repair, quotas, nowSec }: FailureRecoverySectionProps) {
   const copy = MESSAGES[locale].guided.relay.failureRecovery;
   const repairCopy = REPAIR_COPY[locale];
   const client = diagnosis?.client;
+  const refreshKey = diagnosis?.refreshKey;
   const enabled = typeof client?.getRunHandoff === 'function';
   const confirmTitle = useId();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -323,16 +324,16 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
     const request = ++latestRead.current;
     try {
       const data = await client.getRunHandoff(runId);
-      if (request === latestRead.current) setSnapshot((previous) => updatedSnapshot(previous, data));
+      if (request === latestRead.current) setSnapshot((previous) => updatedSnapshot(previous, data, refreshKey));
     } catch {
       // Keep the last readable status when a background refresh fails.
     }
-  }, [client, runId]);
+  }, [client, runId, refreshKey]);
 
   useEffect(() => {
     void refresh();
     return () => { ++latestRead.current; };
-  }, [refresh, diagnosis?.refreshKey]);
+  }, [refresh]);
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -344,6 +345,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
 
   const visible = snapshot?.data.run_id === runId ? snapshot : null;
   if (!diagnosis || !enabled || !visible || repair === null) return null;
+  const blocked = busy || visible.refreshKey !== refreshKey;
   const { handoff, retry_models: models, failed_models: failedModels } = visible.data;
   if (!handoff && !models.length && !handoffError) return null;
 
@@ -429,7 +431,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
       if ('handoff' in result) {
         ++latestRead.current;
         setSnapshot((previous) => previous?.data.run_id === result.run_id
-          ? updatedSnapshot(previous, { ...previous.data, handoff: result.handoff }) : previous);
+          ? updatedSnapshot(previous, { ...previous.data, handoff: result.handoff }, previous.refreshKey) : previous);
       }
     });
   }

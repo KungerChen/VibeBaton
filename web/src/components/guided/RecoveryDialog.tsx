@@ -1,4 +1,4 @@
-import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, type BatonApiClient } from '../../api/client';
 import type { RecoveryPlan } from '../../api/recovery';
 import { formatRoute } from '../../lib/hashRoute';
@@ -34,7 +34,9 @@ export default function RecoveryDialog({ client, workspacePath, children, readin
   useEffect(() => {
     if (!readingRun && !sending) setRefreshKey(diagnosis?.refreshKey);
   }, [readingRun, sending, diagnosis?.refreshKey]);
-  const busy = !!readingRun || panel.busy || panel.disabled || !!sending;
+  const checks = useMemo(() => [refreshKey, attempt], [refreshKey, attempt]);
+  const unavailable = notice === 'unavailable';
+  const busy = !!readingRun || unavailable || panel.busy || panel.disabled || !!sending;
   const executable = !children && !!client && !busy && !remote && plan?.state === 'ready'
     && plan.can_execute === true && plan.action !== 'manual' && !!plan.plan_id.trim();
 
@@ -121,11 +123,11 @@ export default function RecoveryDialog({ client, workspacePath, children, readin
         </details>}
         {!remote && client && notice !== 'workspace' && children}
         {!remote && client && !children && (!panel.disabled || (readingRun && advanced !== undefined))
-          && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
+          && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked' || (unavailable && advanced !== undefined)) &&
           <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
             <summary>{manual ? copy.choose : copy.advanced}</summary>
             {advanced !== undefined && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced
-              diagnosis={diagnosis && { ...diagnosis, refreshKey, beginRunChange }} />}
+              diagnosis={diagnosis && { ...diagnosis, refreshKey: checks, beginRunChange }} />}
           </details>}
       </section>
     </Modal>
