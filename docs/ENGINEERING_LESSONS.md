@@ -100,6 +100,11 @@
 - **约束模型副作用（`20261206-152500-dsh-no-probe-files`）**：在 DSH 工作者提示词中明确禁止在工作树新建临时探测/草稿文件。
 <!-- lesson: ENG-010 | 参考示例路径不存在时回退文本 | golden_example 路径 | src/vibebaton/engine.py -->
 - **参考示例降级（`20261207-150000-p15-m4-golden-example`）**：计划中传入的参考示例路径若不是真实文件，引擎应安全降级为纯文本参考而非硬报错。
+<!-- lesson: ENG-014 | 流式与门禁失败信号完整性 | SSE response.failed 截断 VB-REGRESSION gate_receipt_passed exit_code 吞错 | src/vibebaton/openai_responses.py, src/vibebaton/gates.py, src/vibebaton/evidence.py, src/vibebaton/report.py | ENG-008 HTTP-001 -->
+- **流式解析、门禁输出截断与回执判定任意一环丢弃尾部或结构化错误，都会把真实失败伪装成通过或空结果**：
+  - OpenAI Responses SSE 流式解析必须显式处理 `response.failed` / `error` 事件并抛出异常，同时把 `incomplete` 映射为明确的截断原因，严禁静默吞错或当正常结束；
+  - 门禁流读取（`_drain_gate_stream`）超长截断时必须保留尾部字节，防止末尾的 `VB-REGRESSION` 校验行、失败摘要与回溯栈被头部日志挤掉；
+  - 报告与摘要层判断门禁成败必须统一复用 `evidence.gate_receipt_passed`，严禁只看 `exit_code == 0`（零退出码仍可能包含空测试或协议级失败回执）。
 
 ### 4. 配额精准休眠与快速升级
 <!-- lesson: ENG-011 | 配额重置时间与余额耗尽 | 限额 休眠 退避 认证 | src/vibebaton/quota_parser.py, src/vibebaton/engine.py -->
@@ -202,6 +207,10 @@
 - Node 通过管道启动 Python，宿主用标准输入等退出信号时，Git for Windows 连 `ls-files -z` 和 `rev-parse` 都可能要等管道关闭才返回。
 - 无输入的非交互调用显式使用 `stdin=DEVNULL`。需要经标准输入提交路径或引用的调用继续传入原始字节。
 - 保持宿主管道开启复测，普通与字节查询均在 0.05 秒内返回，显式传路径的暂存也通过。见[浏览器与管道实测](../LOG.md#20261226-053447-audit-handoff-session)。
+<!-- lesson: WIN-018 | Windows 大小写不敏感预设与文件锁轮转 | casefold copy_files shared_dirs replace PermissionError 账本 轮转 退避 | src/vibebaton/git_ops.py, src/vibebaton/assistant_telemetry.py, src/vibebaton/web_assistant.py, tests/test_worktree_presets.py, tests/test_assistant_telemetry.py | DATA-003 -->
+- **Windows NTFS 默认大小写不敏感且打开文件会阻塞 `os.replace()`**：
+  - `git_ops` 处理工作树预设的 `copy_files` / `shared_dirs` 匹配时，在 Windows 下必须按 `casefold()` 归一化路径，并在覆盖前清理 Git 索引中的大小写变体，避免同路径不同大小写并存或漏匹配；
+  - 账本/日志轮转（如 `UsageLedger`）执行 `replace()` 时必须与读路径共用同一把进程内锁，并对 Windows `PermissionError`（`winerror` 5 / 32，常见于杀软或并发句柄瞬时占用）做短退避重试，避免轮转失败打断写入或读出半截文件。
 
 ---
 
@@ -318,6 +327,10 @@
   修复前失败的 3 项断言均通过。见 [终端输出记录](../LOG.md#20261203-212500-dock-terminal-output)和 [`BottomDock.test.ts`](../web/src/components/guided/BottomDock.test.ts)（`89472b3`）。
 <!-- lesson: UI-003 | 服务端绑定源工作区避免串写 | 竞态 串数据 切换 workspace_generation | src/vibebaton/web_server.py, src/vibebaton/web_assistant.py -->
 - **跨工作区切换隔离（`20261207-034318-p14-m3-run-workspace-guards`、`20261207-035849-p14-m3-workspace-concurrency`）**：所有写入、诊断、重试与运行链接在并发切换工作区时，必须在服务端同一把锁内校验并绑定**源工作区及其 `workspace_generation`**，防止“切换后把 A 项目的草稿/限额写进 B 项目”。
+<!-- lesson: UI-019 | 前端深链接鉴权门控与异步代次守卫 | authRequired 深链接 URL 参数 loader 切换 epoch 代次 迟到响应 竞态 | web/src/App.tsx, web/src/components/guided/EvidenceMatrix.tsx, web/src/components/inspector/GraphEditor.tsx, web/src/components/settings/AssistantSettings.tsx, web/src/components/settings/CredentialSettings.tsx | UI-001 UI-003 -->
+- **未登录门控与组件复用边界最易因副作用过早执行或迟到响应回写导致丢参、串态**：
+  - 当应用处于 `authRequired` 未登录态时，不得触发会改写或剥离 URL 深链接参数的副作用，应待鉴权通过后再消费并清理参数；
+  - 组件在复用边界切换 `loader`、目标工作区或表单配置时，必须立即清空依赖旧源的派生状态，并用单调递增的请求代次（`epoch` / 序号）与归属校验丢弃迟到的诊断探测、凭据校验、保存与回执加载响应。
 
 ### 2. React 状态更新的闭包陷阱
 <!-- lesson: UI-004 | React 闭包覆盖刚更新的上下文窗口 | draft chooseMode 状态 覆盖 | web/src/components/settings/AssistantSettings.tsx | HTTP-007 -->
@@ -374,6 +387,11 @@
 <!-- lesson: SAFE-002 | 桌面专属接口与远端鉴权 | 回环 远程 Origin 同源 白名单 | src/vibebaton/web_auth.py, src/vibebaton/web_server.py, src/vibebaton/web_assistant.py -->
 - **教训（`20261212-230123-assistant-desktop-only`、`20261213-030620-m2-launcher-loopback-port`）**：外网认证上线后，曾出现助手接口绕过桌面专属限制的缺口。
 - **解法**：桌面免配对口令严格限定在回环地址（loopback），非回环访问强制走 SHA-256 扫码会话鉴权，敏感与本地专属接口逐一校验请求来源与作用域；`Origin` 校验收紧为同源加显式白名单 `VIBEBATON_DEV_ORIGINS`；文件打开接口只读取不执行脚本。
+<!-- lesson: SAFE-003 | 远端安全守卫三原则 | LOCAL_DESKTOP_ONLY SSE 吊销 重检 X-Forwarded-For Host Tailscale 伪造 反代 | src/vibebaton/web_server.py, src/vibebaton/web_auth.py, tests/test_web_auth.py | SAFE-002 DATA-003 -->
+- **远端访问与反代场景下的三项强约束（缺一即构成越权缺口）**：
+  - **写接口默认归口桌面专属白名单**：任何新增的本地凭据、配置、暂存恢复或工作区写接口，必须显式登记到 `_LOCAL_DESKTOP_ONLY_HANDLERS`，并在鉴权测试中覆盖远端拒绝；
+  - **SSE 长连接唤醒前重检权限**：已建立的 SSE 推送流不可只在握手时鉴权，每次唤醒写帧前必须重新核验会话有效性、锁屏状态与传输权限，会话吊销后立即断流；
+  - **反代地址取最右端且不信客户端 `Host`**：解析 `X-Forwarded-For` 时取受信任反代追加的最右端地址而非可由客户端伪造的最左端；绝不把客户端自报的 `Host` 头当作 Tailscale 等私网传输层的身份证明。
 
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
@@ -389,6 +407,16 @@
 - 旧发车请求重放时，新输入可能还没有请求编号。两个页面也可能指向同一工作区和同一父运行，却看到不同版本的草稿。
 - 重放只回填空白会话或同一请求。重置可见对话时，在同一把锁内比较工作区、父运行和确认时的草稿，内容已变化就保留新稿并提示刷新。
 - 交叉验证未发送输入、在线草稿、对话消息和粘贴文本，并保留正常重放、重置及重启后的恢复用例。见[蓝图实测](../LOG.md#20261226-053447-audit-handoff-session)。
+
+<!-- lesson: DATA-006 | SQLite 写事务内复核控制态与归档态 | BEGIN IMMEDIATE 写事务 archived_at status run_stop_requests 竞态 回滚 恢复 | src/vibebaton/web_server.py, src/vibebaton/milestone_recovery.py, tests/test_guided_lineage_api.py, tests/test_milestone_recovery.py | ENG-005 DATA-005 -->
+- **跨外部 IO 的先读后写极易覆盖并发归档、暂停或停止指令**：`_rollback_lineage`、`milestone_recovery` 等流程在事务外检查运行状态后，若经过外部 Git 或文件系统 IO 再进入 SQLite 写事务，期间原运行可能已被并发归档、暂停或收到停止请求。
+- **规则**：凡经历事务外 IO 再提交状态变更的写路径，必须在 `BEGIN IMMEDIATE` 写事务内重新查询并核验 `status`、`archived_at` 与 `run_stop_requests`，条件已变则立即中止回滚，绝不凭旧快照覆写控制态。
+
+<!-- lesson: DATA-007 | 本地持久化损坏自愈与配置热重载容错 | 缓存 损坏 字段类型 单行截断 自愈 热重载 KeyError TypeError AttributeError | src/vibebaton/model_catalog.py, src/vibebaton/assistant_memory.py, src/vibebaton/assistant_export.py, src/vibebaton/config.py | DATA-001 DATA-002 -->
+- **本地缓存、记忆、导出日志与配置文件损坏不应造成永久 500 或打崩运行引擎**：
+  - 缓存反序列化（如 `model_catalog`）须校验关键字段类型，遇类型损坏或结构异常时安全降级回退，保证清除或强制同步能够覆盖重建；
+  - 记忆与 JSONL 日志读路径须容忍单行截断与非法 JSON，隔离损坏文件以便自愈，不阻断后续读取与清空；
+  - `HotReloadConfig.reload` 等配置热重载入口须捕获 `KeyError`、`TypeError`、`AttributeError` 等解析与结构异常，保留上一次有效配置并记警告，绝不让一次手改失误击穿在线主循环。
 
 ---
 
