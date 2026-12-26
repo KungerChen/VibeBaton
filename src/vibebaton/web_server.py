@@ -5775,6 +5775,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     guided_entry="chat", guided_pasted_rfc="", guided_turn_snapshot=None, guided_responding_models=[],
                     guided_retry_error=None, guided_scenario=None, guided_draft_parent_run_id=parent,
                 )
+                session["brainstorm"].pop("guided_carried_draft_token", None)
                 session["workflow"]["launch_request_id"] = None
             else:
                 old, session = guided_session.load_session(repo), guided_session.default_session()

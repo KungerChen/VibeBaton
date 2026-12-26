@@ -329,11 +329,15 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         source = self._get("/api/guided/session")[1]["workspace"]
         request = {"expected_workspace": source, "active_run_id": None}
         draft = {"messages": self.MESSAGE, "latest_rfc_draft": self.RFC, "has_online_draft": True,
+                 "guided_carried_draft_token": "rfc:1234567890abcdef",
                  "guided_pasted_rfc": "# Also pasted", "guided_input": "unsent", "selected_l0_model": "codex_sub:model"}
+        kept = {"guided_input": "hidden", "guided_carried_draft_token": "rfc:abcdef1234567890"}
         status, body = self.put_session({"active_stage": "blueprint", "brainstorm": draft,
-                                         "workflow": {"lineup": self.lineup()}, "kept_draft": {"guided_input": "hidden"}})
+                                         "workflow": {"lineup": self.lineup()}, "kept_draft": kept})
         self.assertEqual(status, 200, body)
         before = body["session"]
+        self.assertEqual(before["kept_draft"], kept)
+        self.assertEqual(before["brainstorm"]["guided_carried_draft_token"], draft["guided_carried_draft_token"])
         self.assertEqual(self._post(route, request)[0], 400)
         request["brainstorm"] = before["brainstorm"]
         self.assertEqual(self.put_session({"brainstorm": {"has_online_draft": False}})[0], 400)
@@ -345,6 +349,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         for key in ("workflow", "active_stage", "kept_draft"):
             self.assertEqual(after[key], before[key])
         self.assertEqual(after["brainstorm"]["selected_l0_model"], draft["selected_l0_model"])
+        self.assertNotIn("guided_carried_draft_token", after["brainstorm"])
         for key in ("messages", "latest_rfc_draft", "has_online_draft", "guided_pasted_rfc", "guided_input"):
             self.assertFalse(after["brainstorm"].get(key))
         self.assertEqual(self.put_session({"brainstorm": {"guided_input": "new"}})[0], 200)
