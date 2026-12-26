@@ -956,6 +956,7 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_post_remote_auth_pair",
     "_post_remote_auth_revoke",
     "_post_credentials",
+    "_put_opencode_settings",
     "_post_cli_registry_install",
     "_post_cli_registry_login",
     "_post_workspace_browse",
@@ -963,6 +964,7 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_post_workspace_create",
     "_post_workspace_open",
     "_post_workspace_init_git",
+    "_post_workspace_stash_restore",
     # The assistant configuration stores the API key and names the endpoint the server will call.
     "_put_assistant_config",
     "_post_assistant_probe",

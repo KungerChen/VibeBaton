@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
-from vibebaton import credentials, guided_session, qr_svg, web_auth, web_server
+from vibebaton import credentials, guided_session, opencode_api, qr_svg, web_auth, web_server
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 
@@ -547,6 +547,93 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
                 self.assertEqual(stream.readline(), b"event: snapshot\n")
                 self.server.remote_auth.update_config(enabled=False)
                 stream.read()  # Times out if the server keeps the stream open.
+
+    def _pair_remote_phone(self) -> tuple[dict[str, str], dict[str, str]]:
+        _, headers, _ = self._raw_http("PUT", "/api/remote-auth/config", body={"enabled": True})
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+        tunnel = {
+            "X-Forwarded-For": "203.0.113.10",
+            "X-Forwarded-Proto": "https",
+            "Host": "studio.example.com",
+            "Origin": "https://studio.example.com",
+        }
+        _, _, pair = self._raw_http(
+            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
+        )
+        status, login_headers, _ = self._raw_http(
+            "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel,
+        )
+        self.assertEqual(status, 200)
+        phone = {**tunnel, "Cookie": login_headers["set-cookie"].split(";", 1)[0]}
+        return desktop, phone
+
+    def test_paired_device_cannot_modify_opencode_settings(self) -> None:
+        self.enterContext(patch.dict(os.environ, {}, clear=False))
+        os.environ.pop("OPENCODE_API_KEY", None)
+        credentials.save_credentials(
+            {"OPENCODE_API_KEY": "sk-opencode-host-secret"},
+            credentials_path=self.server.credentials_write_path(),
+        )
+        desktop, phone = self._pair_remote_phone()
+
+        with patch("vibebaton.opencode_api.fetch_me", return_value={"email": "host@example.com"}):
+            st_remote, _, body_remote = self._raw_http(
+                "PUT", "/api/opencode/settings", body={"api_key": ""}, headers=phone,
+            )
+            self.assertEqual(st_remote, 403, body_remote)
+            self.assertEqual(body_remote.get("code"), "LOCAL_DESKTOP_ONLY")
+            self.assertEqual(
+                opencode_api.resolve_opencode_api_key(self.server.credentials_path),
+                "sk-opencode-host-secret",
+            )
+
+            st_desktop, _, body_desktop = self._raw_http(
+                "PUT", "/api/opencode/settings", body={"api_key": "sk-opencode-desktop-updated"}, headers=desktop,
+            )
+            self.assertEqual(st_desktop, 200, body_desktop)
+            self.assertTrue(body_desktop.get("configured"))
+            self.assertEqual(
+                opencode_api.resolve_opencode_api_key(self.server.credentials_path),
+                "sk-opencode-desktop-updated",
+            )
+
+    def test_paired_device_cannot_restore_workspace_stash(self) -> None:
+        local_file = self.repo / "local-stash-note.txt"
+        local_file.write_text("desktop local edit\n", encoding="utf-8")
+        _git(self.repo, "stash", "push", "-u", "-m", "desktop-only-stash")
+        stash_sha = _git(self.repo, "rev-parse", "stash@{0}").strip()
+        self.assertFalse(local_file.exists())
+
+        desktop, phone = self._pair_remote_phone()
+
+        # Default allow_remote_finalize=False -> refused as LOCAL_DESKTOP_ONLY, stash untouched.
+        st_remote, _, body_remote = self._raw_http(
+            "POST", "/api/workspace/stash/restore", body={"stash_sha": stash_sha}, headers=phone,
+        )
+        self.assertEqual(st_remote, 403, body_remote)
+        self.assertEqual(body_remote.get("code"), "LOCAL_DESKTOP_ONLY")
+        self.assertFalse(local_file.exists())
+        self.assertIn(stash_sha, _git(self.repo, "stash", "list", "--format=%H"))
+
+        # Even with allow_remote_finalize=True, stash restore remains desktop-only.
+        st_cfg, _, _ = self._raw_http(
+            "PUT", "/api/remote-auth/config", body={"allow_remote_finalize": True}, headers=desktop,
+        )
+        self.assertEqual(st_cfg, 200)
+        st_remote2, _, body_remote2 = self._raw_http(
+            "POST", "/api/workspace/stash/restore", body={"stash_sha": stash_sha}, headers=phone,
+        )
+        self.assertEqual(st_remote2, 403, body_remote2)
+        self.assertEqual(body_remote2.get("code"), "LOCAL_DESKTOP_ONLY")
+        self.assertFalse(local_file.exists())
+
+        # Local desktop can still restore the stash normally.
+        st_desktop, _, body_desktop = self._raw_http(
+            "POST", "/api/workspace/stash/restore", body={"stash_sha": stash_sha}, headers=desktop,
+        )
+        self.assertEqual(st_desktop, 200, body_desktop)
+        self.assertTrue(body_desktop.get("restored"))
+        self.assertEqual(local_file.read_text(encoding="utf-8"), "desktop local edit\n")
 
 
 if __name__ == "__main__":
