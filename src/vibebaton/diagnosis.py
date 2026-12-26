@@ -2209,18 +2209,35 @@ def read_result(repo: Path, run_id: str, diagnosis_id: str) -> dict[str, Any] | 
 def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]]:
     path = _diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "chat.jsonl"
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        # Split only at CR/LF. Unicode separators in a pasted question are legal JSON string content.
+        lines = path.read_bytes().splitlines()
     except (FileNotFoundError, NotADirectoryError):
         return []
     turns = []
     for line in lines:
         try:
-            turn = json.loads(line)
+            turn = json.loads(line.decode("utf-8"))
         except ValueError:
             continue
         if isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and isinstance(turn.get("content"), str):
             turns.append(turn)
     return turns
+
+
+def _next_chat_turn(history: list[dict[str, Any]], events: list[dict[str, Any]], diagnosis_id: str) -> int:
+    # A damaged line can leave either half of a turn. Never reuse an already recorded artifact key.
+    last, previous = 0, None
+    for row in history:
+        if row["role"] == "user" or previous != "user":
+            last += 1
+        previous = row["role"]
+    for event in events:
+        if event["kind"] == CHAT_TURN:
+            payload = _payload(event)
+            turn = payload.get("turn")
+            if payload.get("diagnosis_id") == diagnosis_id and type(turn) is int:
+                last = max(last, turn)
+    return last + 1
 
 
 def diagnosis_overview(store: StateStore, repo: Path, run_id: str, *, diagnosis_id: str | None = None) -> dict[str, Any]:
@@ -2330,7 +2347,7 @@ def run_diagnosis_chat(
             _log_skipped(store, run_id, "limit_reached", "chat", failure_epoch(events), diagnosis_id=diagnosis_id)
             raise DiagnosisSkipped("limit_reached")
         history = read_chat(repo, run_id, diagnosis_id)
-        turn = 1 + sum(1 for item in history if item["role"] == "user")
+        turn = _next_chat_turn(history, events, diagnosis_id)
         artifact_key = f"{diagnosis_id}_chat_{turn}"
         facts = failure_facts(store, run_id)
         facts_at = time.time()
@@ -2410,12 +2427,16 @@ def run_diagnosis_chat(
         responding = f"{provider_name}:{responding_model}"
         now = time.time()
         chat_path = _diagnosis_dir(run_dir, diagnosis_id) / "chat.jsonl"
-        with chat_path.open("a", encoding="utf-8") as stream:
-            for line in (
-                {"role": "user", "content": message, "model": None, "at": now},
-                {"role": "assistant", "content": reply, "model": responding, "at": now},
-            ):
-                stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+        pair = (
+            {"role": "user", "content": message, "model": None, "at": now},
+            {"role": "assistant", "content": reply, "model": responding, "at": now},
+        )
+        with chat_path.open("a+b") as stream:
+            if stream.seek(0, 2):
+                stream.seek(-1, 2)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")  # Keep an interrupted last line separate from the new question.
+            stream.write("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in pair).encode("utf-8"))
         store.log_event(
             run_id, CHAT_TURN, actor="human", message=f"Diagnosis chat turn {turn} on {diagnosis_id}",
             payload={"diagnosis_id": diagnosis_id, "turn": turn, "artifact_key": artifact_key},

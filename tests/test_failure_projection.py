@@ -158,6 +158,20 @@ class CaseExportProjectionTests(unittest.TestCase):
             ],
         }])
 
+    def test_damaged_chat_row_keeps_the_report_and_other_redacted_rows(self) -> None:
+        self._write_diagnosis()
+        _log_phase11(self.store)
+        path = run_directory(self.repo, _RUN_ID) / "diagnosis" / "diagnosis_1" / "chat.jsonl"
+        user, reply, _ = path.read_bytes().splitlines()
+        for newline in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(newline=newline):
+                path.write_bytes(newline.join([user, b'{"content":"\xe6', reply]))
+                bundle = export_sanitized_case(self.store, _RUN_ID)
+                [entry] = bundle["diagnoses"]
+                self.assertIn("Why it failed", entry["report_markdown"])
+                self.assertEqual([row["role"] for row in entry["chat"]], ["user", "assistant"])
+                self.assertNotIn(_SECRET, json.dumps(bundle))
+
     def test_trace_maps_diagnosis_events_and_scope_extension(self) -> None:
         self._write_diagnosis()
         _log_phase11(self.store)

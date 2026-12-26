@@ -721,6 +721,48 @@ class LimitTests(unittest.TestCase):
 
 
 class ChatTests(unittest.TestCase):
+    def _conversation(self):
+        run = FailedRun(self)
+        self.assertIsNotNone(run.diagnose(FakeDiagnostician()))
+
+        def ask(message, answer):
+            return diagnosis.run_diagnosis_chat(
+                run.store, run.cfg, run.repo, run.run_id, "diagnosis_1", message, locale="zh",
+                dispatch=lambda **_: ("local", answer),
+            )["turn"]
+
+        return run, run.run_dir / "diagnosis" / "diagnosis_1" / "chat.jsonl", ask
+
+    def test_pasted_unicode_separators_and_missing_final_newline_keep_both_turns(self):
+        run, path, ask = self._conversation()
+        text = ["门禁\u2028未完成？", "第一行\u2029第二行", "补充\u0085问题", "第二轮"]
+        self.assertEqual(ask(*text[:2]), 1)
+        path.write_bytes(path.read_bytes().rstrip(b"\r\n"))
+        self.assertEqual(ask(*text[2:]), 2)
+        chat = diagnosis.diagnosis_overview(run.store, run.repo, run.run_id)["chat"]
+        self.assertEqual([row["content"] for row in chat], text)
+        self.assertEqual((run.run_dir / "out" / "diagnosis_1_chat_1.json").read_text(encoding="utf-8"), text[1])
+
+    def test_unfinished_chat_does_not_overwrite_previous_receipts_or_swallow_the_next_question(self):
+        run, path, ask = self._conversation()
+        self.assertEqual(ask("First?", "One"), 1)
+        first = path.read_bytes()
+        self.assertEqual(ask("Second?", "Two"), 2)
+        path.write_bytes(first + b'{"role":"user","content":"\xe6')
+        self.assertEqual(ask("Third?", "Three"), 3)
+        self.assertEqual((run.run_dir / "out" / "diagnosis_1_chat_2.json").read_text(encoding="utf-8"), "Two")
+        self.assertEqual([item["turn"] for item in run.payloads("failure_chat_turn")], [1, 2, 3])
+        self.assertEqual([row["content"] for row in diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1")],
+                         ["First?", "One", "Third?", "Three"])
+
+    def test_orphaned_answer_and_question_cannot_share_a_turn_across_a_complete_pair(self):
+        _, path, ask = self._conversation()
+        path.write_bytes(b'{"role":"assistant","content":"One"}\r\n')
+        self.assertEqual(ask("Second?", "Two"), 2)
+        with path.open("ab") as stream:
+            stream.write(b'{"role":"user","content":"Third?"}\n{"role":"assistant"')
+        self.assertEqual(ask("Fourth?", "Four"), 4)
+
     def test_chat_turns_are_metered_saved_and_run_outside_the_repo(self) -> None:
         run = FailedRun(self)
         run.diagnose(FakeDiagnostician())
