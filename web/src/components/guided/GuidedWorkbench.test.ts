@@ -2187,10 +2187,11 @@ describe('GuidedWorkbench live interactions', () => {
   ];
   const has = (predicate: (node: ReactElement<Record<string, unknown>>) => boolean) => elements(view).some(predicate);
   const overview = () => find((node) => node.type === RunOverviewPanel);
-  async function viewOld() {
+  async function selectHistory(id: string) {
     const history = overview().props.history as { onSelect(runId: string): void };
-    await act(async () => { history.onSelect(OLD); });
+    await act(async () => { history.onSelect(id); });
   }
+  const viewOld = () => selectHistory(OLD);
   function useStore(more: Partial<GuidedWorkbenchProps> = {}) {
     const store = { onSelectRun: vi.fn(), onChangeRun: vi.fn(async () => true) };
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
@@ -3223,6 +3224,55 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   describe('archiving and unarchiving runs', () => {
+    const pausedRun = (id = 'r1', archived_at: number | null = null) =>
+      relaySnapshot({}, { id, status: 'PAUSED', archived_at });
+
+    test.each([
+      ['history', 'archive', 'success'], ['history', 'unarchive', 'failure'],
+      ['generation', 'archive', 'failure'], ['workspace', 'unarchive', 'success'],
+    ])('switching %s isolates the pending %s request (%s)', async (change, action, result) => {
+      const archivedAt = action === 'archive' ? null : 5;
+      setup(pausedRun('r1', archivedAt));
+      const first = deferred<unknown>(), second = deferred<unknown>();
+      const request = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const onToast = vi.fn(), onRunArchivedChange = vi.fn();
+      api[action === 'archive' ? 'archiveRun' : 'unarchiveRun'] = request;
+      const here = { path: '/repo', generation: 7 };
+      useStore({ runWorkspace: here, onToast, onRunArchivedChange });
+      const rerender = await mount();
+      const switchTo = async (other: boolean) => {
+        if (change === 'history') {
+          const id = other ? OLD : 'r1';
+          await selectHistory(id);
+          current = pausedRun(id, archivedAt);
+        } else {
+          const there = change === 'generation' ? { ...here, generation: 8 } : { ...here, path: '/other' };
+          extra = { ...extra, runWorkspace: other ? there : here };
+        }
+        await rerender();
+      };
+      const button = () => find(node => node.props[`data-${action}-run`] === current.run?.id);
+      const click = () => act(async () => { (button().props.onClick as () => void)(); });
+      await click();
+      expect(button().props.disabled).toBe(true);
+      await switchTo(true);
+      expect(button().props.disabled).toBeFalsy();
+      await click();
+      await switchTo(false);
+      expect(button().props.disabled).toBe(true);
+      await click();
+      expect(request).toHaveBeenCalledTimes(2);
+      await switchTo(true);
+      await act(async () => { if (result === 'success') first.resolve({}); else first.reject(new Error('Old failure')); });
+      expect(button().props.disabled).toBe(true);
+      expect(onToast).not.toHaveBeenCalled();
+      expect(onRunArchivedChange).toHaveBeenCalledTimes(result === 'success' ? 1 : 0);
+      await act(async () => second.resolve({}));
+      expect(button().props.disabled).toBeFalsy();
+      expect(onToast).toHaveBeenCalledOnce();
+      expect(onRunArchivedChange).toHaveBeenCalledTimes(result === 'success' ? 2 : 1);
+    });
+
     test.each([[null, false], [undefined, true]] as const)(
       'an archive timestamp of %s overrides history only when explicitly provided', async (archived_at, expected) => {
         setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at }));
@@ -3290,24 +3340,21 @@ describe('GuidedWorkbench live interactions', () => {
     });
 
     test.each(['archive', 'history', 'workspace'])('a stop confirmation cannot survive a change to %s', async (change) => {
-      const paused = relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: null });
+      const paused = pausedRun();
       setup(paused);
       useStore({ runWorkspace: { path: '/repo', generation: 7 } });
       const rerender = await mount();
       const confirming = () => has(node => node.props['data-confirm-open'] === 'true');
       await act(async () => { (overview().props.onStop as () => void)(); });
       expect(confirming()).toBe(true);
-      if (change === 'archive') current = relaySnapshot({}, { ...paused.run, archived_at: 9 });
+      if (change === 'archive') current = pausedRun('r1', 9);
       else if (change === 'history') {
-        await viewOld();
-        current = relaySnapshot({}, { id: OLD, status: 'PAUSED' });
+        await selectHistory(OLD);
+        current = pausedRun(OLD);
       } else extra = { ...extra, runWorkspace: { path: '/repo', generation: 8 } };
       await rerender();
       expect(confirming()).toBe(false);
-      if (change === 'history') {
-        const history = overview().props.history as { onSelect(runId: string): void };
-        await act(async () => { history.onSelect('r1'); });
-      }
+      if (change === 'history') await selectHistory('r1');
       current = paused;
       await rerender();
       expect(confirming()).toBe(false);
