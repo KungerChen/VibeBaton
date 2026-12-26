@@ -83,6 +83,7 @@ describe('primaryFailureAction', () => {
       .toBe('retry');
     expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 3600 }, false).primary).toBe('retry');
     expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 2400 }, false).primary).toBe('retry_with_gate_timeout');
+    expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, task_id: 'missing' }), facts([124]), false).executable).toBeNull();
   });
 
   test('a deterministic failure with a valid scope suggestion makes the scope retry primary', () => {
@@ -234,6 +235,7 @@ describe('reading the response', () => {
     const two = facts([]);
     two.failed_tasks.push({ ...two.failed_tasks[0], task_id: 'M1-T03' });
     expect(failedTaskSummary(two)).toMatchObject({ taskId: 'M1-T02', moreTasks: 1, lastExitCode: null });
+    expect(failedTaskSummary(two, 'missing')).toBeNull();
     expect(failedTaskSummary({ ...two, failed_tasks: [] })).toBeNull();
     expect(failedTaskSummary(null)).toBeNull();
   });

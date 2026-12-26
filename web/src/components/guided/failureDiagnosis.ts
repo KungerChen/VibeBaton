@@ -145,9 +145,9 @@ export interface FailedTaskSummary {
   lastExitCode: number | null;
 }
 
-/** The drawer's fact line: the first failed task, its attempts, its total model time and its last gate exit code. */
-export function failedTaskSummary(facts: DiagnosisFacts | null): FailedTaskSummary | null {
-  const task = facts?.failed_tasks[0];
+/** Show the task behind an executable suggestion, or the first failure when no task was specified. */
+export function failedTaskSummary(facts: DiagnosisFacts | null, taskId?: string | null): FailedTaskSummary | null {
+  const task = taskId ? failedTask(facts, taskId) : facts?.failed_tasks[0];
   if (!facts || !task) return null;
   return {
     taskId: task.task_id,

@@ -108,6 +108,32 @@ async function mountSummary(
 }
 
 describe('drawer summary', () => {
+  test.each([
+    ['zh', 'transient', TIMEOUT, 124, '37分30秒'],
+    ['en', 'deterministic', SCOPE, 1, '37m 30s'],
+  ] as const)('the %s summary shows facts for the suggested task, even when another failed first', async (
+    locale, category, action, exit, time,
+  ) => {
+    const pack = facts([exit]);
+    const target = pack.failed_tasks[0];
+    pack.failed_tasks.unshift({ ...target, task_id: 'M1-T01', attempts: 1, executions: [],
+      gate_receipts: [{ ...target.gate_receipts[0], exit_code: 2 }] });
+    const data = response(entry({ category, recommended_action: action }), { facts: pack });
+    const view = await mountSummary({ data, locale });
+    expect(view.actions()[0]).toBe(action.kind);
+    expect(view.text()).toContain(target.task_id);
+    expect(view.text()).toContain(MESSAGES[locale].guided.m3.diagnosis.moreTasks(1));
+    const field = (name: string) => view.tree().find(node => node.props['data-field'] === name)?.props.children;
+    expect([field('attempts'), field('elapsed'), field('exit-code')]).toEqual([3, time, exit]);
+
+    view.client.getRunDiagnosis.mockResolvedValueOnce(response(entry({ category, recommended_action: action, superseded: true }), { facts: pack }));
+    view.binding.refreshKey = 2;
+    await view.refresh();
+    expect(view.actions()).not.toContain(action.kind);
+    expect(view.text()).toContain('M1-T01');
+    expect([field('attempts'), field('exit-code')]).toEqual([1, 2]);
+  });
+
   test('a deterministic diagnosis with a valid scope suggestion leads with the scope retry and lists the path', async () => {
     const copy = MESSAGES.en.guided.m3.diagnosis;
     const view = await mountSummary({});

@@ -156,8 +156,8 @@ export function FailureDiagnosisSummary({
 
   const current = currentDiagnosis(diagnosis.data);
   const facts = diagnosis.data?.facts ?? null;
-  const summary = failedTaskSummary(facts);
   const plan = primaryFailureAction(current, facts, Boolean(onStopAndReplan));
+  const summary = failedTaskSummary(facts, plan.executable?.task_id);
   const actions = [plan.primary, ...plan.secondary]
     .filter((id) => !advanced || id !== 'later')
     .filter((id) => binding || (id !== 'diagnose' && id !== 'view_diagnosis'));
