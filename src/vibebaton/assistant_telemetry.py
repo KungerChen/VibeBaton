@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import time
@@ -126,7 +127,38 @@ class TurnTelemetry:
 
 
 USAGE_ROTATE_BYTES = 5 * 1024 * 1024
+_ROTATE_RETRY_TIMEOUT_SEC = 0.25
+_ROTATE_RETRY_INTERVAL_SEC = 0.01
+_WINDOWS_SHARING_WINERRORS = (5, 32)
 _usage_lock = Lock()
+logger = logging.getLogger(__name__)
+
+
+def _rotate_ledger_file(source: Path, backup: Path) -> bool:
+    """Rotate ``source`` to ``backup``, retrying transient Windows sharing locks.
+
+    Returns ``True`` when rotation completed (or ``source`` is already absent),
+    and ``False`` when a Windows sharing error (winerror 5/32) persisted past
+    the retry window so the caller can append in place without losing the row
+    or aborting a completed assistant reply.
+    """
+    deadline = time.monotonic() + _ROTATE_RETRY_TIMEOUT_SEC
+    while True:
+        try:
+            source.replace(backup)
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in _WINDOWS_SHARING_WINERRORS:
+                raise
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "Usage ledger rotation deferred after transient Windows lock on %s",
+                    source.name,
+                )
+                return False
+            time.sleep(_ROTATE_RETRY_INTERVAL_SEC)
 
 
 class UsageLedger:
@@ -180,7 +212,7 @@ class UsageLedger:
             except FileNotFoundError:
                 size = 0
             if size + len(line) > USAGE_ROTATE_BYTES:
-                self.path.replace(self.path.with_name(self.path.name + ".1"))
+                _rotate_ledger_file(self.path, self.path.with_name(self.path.name + ".1"))
             with self.path.open("ab") as ledger:
                 ledger.write(line)
 
@@ -234,23 +266,24 @@ def summarize_provider_usage(path: str | Path, provider: str, *, now: float | No
     """Aggregate one provider's retained 7-day calls, tokens and estimated cost."""
     ledger_path = Path(path); current = time.time() if now is None else float(now); cutoff = current - _USAGE_SUMMARY_WINDOW_SEC
     calls = tokens = 0; cost = 0.0
-    for source_path in (ledger_path.with_name(ledger_path.name + ".1"), ledger_path):
-        try: stream = source_path.open("r", encoding="utf-8", errors="replace")
-        except OSError: continue
-        with stream:
-            for line in stream:
-                try: row = json.loads(line)
-                except (ValueError, RecursionError): continue
-                if not isinstance(row, dict) or row.get("provider") != provider: continue
-                stamp = _ledger_row_time(row)
-                if stamp is None or stamp < cutoff or stamp > current: continue
-                calls += 1
-                counts = row.get("tokens")
-                if isinstance(counts, dict):
-                    tokens += sum(value for key in ("prompt_tokens", "completion_tokens")
-                                  if isinstance(value := counts.get(key), int) and not isinstance(value, bool) and value > 0)
-                amount = _ledger_cost(row.get("reported_cost_usd"))
-                if amount is None: amount = _ledger_cost(row.get("api_estimated_cost_usd"))
-                if amount is not None: cost += amount
+    with _usage_lock:
+        for source_path in (ledger_path.with_name(ledger_path.name + ".1"), ledger_path):
+            try: stream = source_path.open("r", encoding="utf-8", errors="replace")
+            except OSError: continue
+            with stream:
+                for line in stream:
+                    try: row = json.loads(line)
+                    except (ValueError, RecursionError): continue
+                    if not isinstance(row, dict) or row.get("provider") != provider: continue
+                    stamp = _ledger_row_time(row)
+                    if stamp is None or stamp < cutoff or stamp > current: continue
+                    calls += 1
+                    counts = row.get("tokens")
+                    if isinstance(counts, dict):
+                        tokens += sum(value for key in ("prompt_tokens", "completion_tokens")
+                                      if isinstance(value := counts.get(key), int) and not isinstance(value, bool) and value > 0)
+                    amount = _ledger_cost(row.get("reported_cost_usd"))
+                    if amount is None: amount = _ledger_cost(row.get("api_estimated_cost_usd"))
+                    if amount is not None: cost += amount
     if not math.isfinite(cost): cost = 0.0
     return {"calls": calls, "tokens": tokens, "estimated_cost_usd": round(cost, 6), "period": USAGE_SUMMARY_PERIOD}

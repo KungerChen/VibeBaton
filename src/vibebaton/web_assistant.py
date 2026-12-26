@@ -22,6 +22,7 @@ from .assistant_actions import ActionContext, CardResponse, confirm_card, dismis
 from .assistant_cli import _read_only_provider
 from .assistant_config import ApiConfig, AssistantConfig, _non_secret_url
 from .assistant_probe import decide_tier, probe_endpoint
+from .assistant_telemetry import _usage_lock
 from .assistant_tools import AssistantView
 from .assistant_transport import TransportError, _endpoint_address, chat_completions
 from .config import BatonConfig, ProviderConfig
@@ -407,44 +408,45 @@ def summarize_usage(path: Path, since: float | None = None, until: float = math.
     are both read. Malformed rows are skipped so a partially written append cannot fail the settings page.
     """
     models: dict[tuple[str, str], dict[str, object]] = {}
-    for ledger_path in (path.with_name(path.name + ".1"), path):
-        try:
-            stream = ledger_path.open("r", encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        with stream:
-            for line in stream:
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                if not ({"channel", "provider", "model", "tokens", "reported_cost_usd",
-                         "stopped", "time"} & row.keys()):
-                    continue
-                if since is not None:
+    with _usage_lock:
+        for ledger_path in (path.with_name(path.name + ".1"), path):
+            try:
+                stream = ledger_path.open("r", encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            with stream:
+                for line in stream:
                     try:
-                        if not since <= datetime.fromisoformat(str(row.get("time"))).timestamp() < until:
-                            continue
-                    except ValueError:
+                        row = json.loads(line)
+                    except (ValueError, RecursionError):
                         continue
-                provider, model = (value if isinstance(value, str) else "" for value in (row.get("provider"), row.get("model")))
-                entry = models.setdefault((provider, model), {
-                    "provider": provider, "model": model, "calls": 0, "input_tokens": 0, "output_tokens": 0,
-                    "reported_cost_usd": 0.0, "unreported_calls": 0,
-                })
-                entry["calls"] = cast(int, entry["calls"]) + 1
-                tokens = row.get("tokens")
-                if isinstance(tokens, dict):
-                    entry["input_tokens"] = cast(int, entry["input_tokens"]) + _token_count(tokens.get("prompt_tokens"))
-                    entry["output_tokens"] = cast(int, entry["output_tokens"]) + _token_count(tokens.get("completion_tokens"))
-                cost = row.get("reported_cost_usd")
-                if (isinstance(cost, (int, float)) and not isinstance(cost, bool)
-                        and math.isfinite(cost) and cost >= 0):
-                    entry["reported_cost_usd"] = cast(float, entry["reported_cost_usd"]) + float(cost)
-                else:
-                    entry["unreported_calls"] = cast(int, entry["unreported_calls"]) + 1
+                    if not isinstance(row, dict):
+                        continue
+                    if not ({"channel", "provider", "model", "tokens", "reported_cost_usd",
+                             "stopped", "time"} & row.keys()):
+                        continue
+                    if since is not None:
+                        try:
+                            if not since <= datetime.fromisoformat(str(row.get("time"))).timestamp() < until:
+                                continue
+                        except ValueError:
+                            continue
+                    provider, model = (value if isinstance(value, str) else "" for value in (row.get("provider"), row.get("model")))
+                    entry = models.setdefault((provider, model), {
+                        "provider": provider, "model": model, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+                        "reported_cost_usd": 0.0, "unreported_calls": 0,
+                    })
+                    entry["calls"] = cast(int, entry["calls"]) + 1
+                    tokens = row.get("tokens")
+                    if isinstance(tokens, dict):
+                        entry["input_tokens"] = cast(int, entry["input_tokens"]) + _token_count(tokens.get("prompt_tokens"))
+                        entry["output_tokens"] = cast(int, entry["output_tokens"]) + _token_count(tokens.get("completion_tokens"))
+                    cost = row.get("reported_cost_usd")
+                    if (isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                            and math.isfinite(cost) and cost >= 0):
+                        entry["reported_cost_usd"] = cast(float, entry["reported_cost_usd"]) + float(cost)
+                    else:
+                        entry["unreported_calls"] = cast(int, entry["unreported_calls"]) + 1
     rows = sorted(models.values(), key=lambda row: -(cast(int, row["input_tokens"]) + cast(int, row["output_tokens"])))
     for row in rows:
         cost = cast(float, row["reported_cost_usd"])
