@@ -38,21 +38,46 @@ test.each([['next', '/a', 'success'], ['original', '/b', 'failure']])(
   },
 );
 
-test('closing during a language reload lets the user open the report again', async () => {
+test.each(['close', 'back', 'hide'])('cancel a language reload via %s without blocking later requests', async (action) => {
   let state!: ReturnType<typeof useBattleReport>;
   let finish!: (value: string) => void;
   const client = { getRunReport: vi.fn().mockResolvedValueOnce('English')
     .mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; })).mockResolvedValue('New') };
   const onToast = vi.fn();
-  function Probe({ lang }: { lang: 'en' | 'zh' }) { state = useBattleReport(client, lang, onToast); return null; }
+  function Probe({ lang, visible }: { lang: 'en' | 'zh'; visible?: boolean }) {
+    state = useBattleReport(client, lang, onToast, visible);
+    return null;
+  }
   const { render } = await mount(createElement(Probe, { lang: 'en' }));
   await act(async () => state.show('sample'));
   await render(createElement(Probe, { lang: 'zh' }));
-  await act(async () => state.close());
+  expect(state.loading).toBe(true);
+  if (action === 'close') await act(async () => state.close());
+  else await render(createElement(Probe, { lang: action === 'back' ? 'en' : 'zh', visible: action !== 'hide' }));
+  expect(state.loading).toBe(false);
   await act(async () => finish('Old'));
   expect(state.loading).toBe(false);
-  await act(async () => state.show('sample'));
+  expect(state.report?.markdown).toBe(action === 'close' ? undefined : 'English');
+  if (action === 'hide') await render(createElement(Probe, { lang: 'zh' }));
+  else await act(async () => state.show('sample'));
   expect(state.report?.markdown).toBe('New');
+});
+
+test('changing locale during the first request keeps the open button disabled until the new report arrives', async () => {
+  let state!: ReturnType<typeof useBattleReport>;
+  const pending: ((text: string) => void)[] = [];
+  const client = { getRunReport: () => new Promise<string>(resolve => pending.push(resolve)) };
+  const onToast = vi.fn();
+  function Probe({ lang }: { lang: 'en' | 'zh' }) { state = useBattleReport(client, lang, onToast); return null; }
+  const { render } = await mount(createElement(Probe, { lang: 'en' }));
+  await act(async () => { void state.show('sample'); });
+  await render(createElement(Probe, { lang: 'zh' }));
+  expect(state.loading).toBe(true);
+  await act(async () => pending[0]('English'));
+  expect(state.loading).toBe(true);
+  await act(async () => pending[1]('中文'));
+  expect(state.loading).toBe(false);
+  expect(state.report?.markdown).toBe('中文');
 });
 
 test.each(['missing', 'denied', 'available'])('copy feedback with a %s clipboard', async (state) => {
@@ -73,4 +98,28 @@ test.each(['missing', 'denied', 'available'])('copy feedback with a %s clipboard
     expect(container.textContent).toContain(report.markdown);
     expect(container.textContent).not.toContain(MESSAGES.en.inspector.copiedInline);
   }
+});
+
+test.each(['success', 'failure', 'already copied'])('changing report language resets old copy feedback (%s)', async (result) => {
+  let finish!: () => void;
+  const writeText = () => new Promise<void>((resolve, reject) => {
+    finish = () => result === 'failure' ? reject(new Error('Denied')) : resolve();
+  });
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const onToast = vi.fn();
+  const modal = (lang: 'en' | 'zh') => createElement(BattleReportModal, {
+    report: { runId: 'sample', lang, markdown: '# ' + lang }, locale: lang, onToast, onClose: vi.fn(),
+  });
+  const { container, render } = await mount(modal('en'), {
+    setup: ({ win }) => { Object.assign(win, { setTimeout, clearTimeout }); },
+  });
+  const click = (label: string) => act(async () => { (button(container, label).onClick as () => void)(); });
+  if (result === 'already copied') await click(MESSAGES.en.inspector.reportRaw);
+  await click(MESSAGES.en.inspector.reportCopy);
+  if (result === 'already copied') await act(async () => finish());
+  await render(modal('zh'));
+  if (result !== 'already copied') await act(async () => finish());
+  expect(onToast).toHaveBeenCalledTimes(result === 'already copied' ? 1 : 0);
+  expect(container.textContent).not.toContain(MESSAGES.zh.inspector.copiedInline);
+  expect(container.textContent.includes('# zh')).toBe(result === 'already copied');
 });

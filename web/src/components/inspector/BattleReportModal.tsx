@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -30,27 +30,7 @@ export function useBattleReport(
   const request = useRef(0);
   useEffect(() => () => { request.current++; }, []);
 
-  useEffect(() => {
-    if (!visible || !report || report.lang === locale) return;
-    let active = true;
-    const targetRunId = report.runId;
-    setLoading(true);
-    void client.getRunReport(targetRunId, locale).then(
-      (markdown) => {
-        if (active) setReport({ runId: targetRunId, lang: locale, markdown });
-      },
-      (error) => {
-        if (active) onToast(errorText(error), 'err');
-      },
-    ).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
-  }, [client, locale, onToast, report, visible]);
-
-  async function show(runId: string) {
-    if (loading) return;
-    const id = ++request.current;
+  const load = useCallback(async (id: number, runId: string) => {
     setLoading(true);
     try {
       const markdown = await client.getRunReport(runId, locale);
@@ -60,6 +40,21 @@ export function useBattleReport(
     } finally {
       if (id === request.current) setLoading(false);
     }
+  }, [client, locale, onToast]);
+
+  useEffect(() => {
+    if (!visible || !report || report.lang === locale) return;
+    const id = ++request.current;
+    void load(id, report.runId);
+    return () => {
+      if (id !== request.current) return;
+      request.current++;
+      setLoading(false);
+    };
+  }, [load, locale, report, visible]);
+
+  async function show(runId: string) {
+    if (!loading) await load(++request.current, runId);
   }
 
   function close() {
@@ -84,12 +79,15 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
   const copyTimer = useRef<number | undefined>(undefined);
   const copyRequest = useRef(0);
 
-  useEffect(() => () => {
-    copyRequest.current++;
-    if (copyTimer.current !== undefined && typeof window !== 'undefined') {
-      window.clearTimeout(copyTimer.current);
-    }
-  }, []);
+  useEffect(() => {
+    setCopied(false);
+    return () => {
+      copyRequest.current++;
+      if (copyTimer.current !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(copyTimer.current);
+      }
+    };
+  }, [locale, report]);
 
   async function copyMarkdown() {
     const id = ++copyRequest.current;
