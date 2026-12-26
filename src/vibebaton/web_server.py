@@ -6965,19 +6965,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo = self.server.repo_path
         with _session_lock(repo):
             session = _load_guided_session(repo)
+            key = session["workflow"]["launch_request_id"]
+            fields = ("messages", "latest_rfc_draft", "guided_pasted_rfc", "guided_input")
+            has_draft = any(session["brainstorm"].get(k) for k in fields)
             if only_if_current:
-                if (session["active_run_id"] is not None
-                        or session["workflow"]["launch_request_id"] not in (None, run["launch_request_id"])):
+                if session["active_run_id"] is not None or (key != run["launch_request_id"] and (key or has_draft)):
                     return
                 if run["status"] in ("READY_FOR_FINAL_GATE", "COMPLETED", "PAUSED"):
                     stage = "signoff"
                 elif run["status"] == "SUPERSEDED":
                     stage = "blueprint"
             # A revision from another device can hide a new plan even if the two RFCs are identical.
-            fields = ("messages", "latest_rfc_draft", "guided_pasted_rfc", "guided_input")
             if (run.get("parent_run_id") and session["active_run_id"] != run["parent_run_id"]
-                    and session["active_stage"] in ("setup", "blueprint")
-                    and any(session["brainstorm"].get(k) for k in fields)):
+                    and session["active_stage"] in ("setup", "blueprint") and has_draft):
                 session["displaced_draft"] = True
             session["workspace_path"] = str(repo)
             session["active_stage"] = stage
