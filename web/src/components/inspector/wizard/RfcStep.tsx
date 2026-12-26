@@ -33,18 +33,20 @@ const CHECK_DELAY_MS = 350;
 export const MAX_DROPPED_RFC_BYTES = 256 * 1024;
 const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
 
-type CheckedDraft = { markdown: string; readiness: RfcReadinessResult | null };
+type CheckedDraft = { markdown: string; readiness?: RfcReadinessResult | null };
 
-export function useRfcDraft(client: Pick<BatonApiClient, 'checkRfc'>, active: boolean) {
+export function useRfcDraft(client: Pick<BatonApiClient, 'checkRfc'>, active: boolean, deferCheck = false) {
   const [markdown, setMarkdown] = useState('');
   const [checked, setChecked] = useState<CheckedDraft>();
   const currentCheck = checked?.markdown === markdown ? checked : undefined;
-  const checking = active && Boolean(markdown.trim()) && !currentCheck;
+  // Suspend a queued check while hidden. An issued request can still score the same draft.
+  const checking = active && Boolean(markdown.trim()) && currentCheck?.readiness === undefined && (!deferCheck || !!currentCheck);
 
   useEffect(() => {
     if (!checking) return;
     let current = true;
     const timer = setTimeout(() => {
+      setChecked({ markdown });
       void client.checkRfc(markdown).then(
         (readiness) => { if (current) setChecked({ markdown, readiness }); },
         () => { if (current) setChecked({ markdown, readiness: null }); },
@@ -79,8 +81,9 @@ type RfcStepProps = {
   /** Receives edits from the paste box, file drops, template and preview actions. */
   onChange(markdown: string): void;
   readOnly?: boolean;
-  /** Keep the current preview and undo snapshot while Guided shows only the conversation. */
+  /** Keep the current preview and undo snapshot while Guided hides this editor. */
   hidden?: boolean;
+  onFormatRetentionChange?(retain: boolean): void;
   /** The same editor can stay mounted while the user leaves or switches entry modes. */
   entryMode?: 'chat' | 'paste';
   /** Shown inside the empty box. */
@@ -125,6 +128,7 @@ export function RfcStep({
   readOnly = false,
   hidden = false,
   entryMode,
+  onFormatRetentionChange,
   placeholder,
   hints = null,
   onCarryDraft,
@@ -197,6 +201,14 @@ export function RfcStep({
     dispatchFormat({ type: 'editorChanged', text: rfc.markdown });
   }, [formatWorkspaceId, rfc.markdown]);
 
+  useLayoutEffect(() => () => onFormatRetentionChange?.(false), [formatWorkspaceId, onFormatRetentionChange]);
+  useLayoutEffect(() => {
+    if (formatState.request.status === 'failed' && !formatState.preview) onFormatRetentionChange?.(false);
+  }, [formatState.request, formatState.preview, onFormatRetentionChange]);
+  useLayoutEffect(() => {
+    if (hidden && formatState.needsConfirm) dispatchFormat({ type: 'cancelRestore' });
+  }, [hidden, formatState.needsConfirm]);
+
   // A late clipboard denial must not reveal another draft or a prompt with stale commands.
   const promptHints = JSON.stringify(hints ?? []);
   useLayoutEffect(() => {
@@ -224,6 +236,7 @@ export function RfcStep({
     const originalSnapshot = rfc.markdown;
     const controller = new AbortController();
     formatAbort.current = controller;
+    onFormatRetentionChange?.(true);
     dispatchFormat({ type: 'start', workspaceId: formatWorkspaceId, originalSnapshot });
     try {
       const result = await formatRfc({

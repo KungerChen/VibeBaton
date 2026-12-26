@@ -402,6 +402,7 @@ export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'polic
   guidedSession?: GuidedSessionState;
   workspaceSwitchPending?: boolean;
   onBusyChange?(busy: boolean): void;
+  formatRetention?: { retained: boolean; onChange(retain: boolean): void };
   suppressPrimary?: boolean;
   /** The host routes a stopped parent's launch through the lineage revision API. */
   allowReplanLaunch?: boolean;
@@ -745,7 +746,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 }
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
-  onBusyChange,
+  onBusyChange, formatRetention,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion: incomingDefaults, providersVersion: incomingProviders,
   configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
@@ -798,7 +799,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
   const lastModelVersions = useRef({ ...currentVersions, deferRefresh: false });
   // A hidden editor can render once more after saving the reply and just before unmount.
-  const deferRefresh = !active && (busyAction !== null || guidedSession.saving || lastModelVersions.current.deferRefresh);
+  const deferRefresh = !active && (formatRetention?.retained || busyAction !== null || guidedSession.saving || lastModelVersions.current.deferRefresh);
   const { defaultsVersion, providersVersion, modelLocale } = deferRefresh ? lastModelVersions.current : currentVersions;
   const lastAutoModelRefresh = useRef(Date.now());
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
@@ -825,7 +826,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const started = messages.length > 0 || pendingText !== null;
   const pasting = entry === 'paste';
   const showPasteEditor = pasting || !started;
-  const rfc = useRfcDraft(services, pasting);
+  const rfc = useRfcDraft(services, pasting, deferRefresh);
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
   const [requestedPasteReview, setRequestedPasteReview] = useState<string | null>(null);
   const [recommendError, setRecommendError] = useState<string | null>(null);
@@ -1265,17 +1266,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     }
   });
 
+  // Hiding pauses delivery. Only a new draft, retry or recommendation context needs another request.
+  const requestRecommendation = useMemo(() => {
+    if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return null;
+    let request: ReturnType<typeof services.recommendBlueprint> | undefined;
+    return () => request ??= services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current);
+  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services]);
   useEffect(() => {
-    if (deferRefresh || !sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
+    if (deferRefresh || !requestRecommendation || recommendFor === null) return;
     let active = true;
     setRecommendError(null);
-    void services.recommendBlueprint(recommendFor, refreshSize, initializedSelection.current).then(({ recommendation: next }) => {
+    void requestRecommendation().then(({ recommendation: next }) => {
       if (!active) return;
       receiveRecommendation(recommendFor, next, refreshFor !== null);
       if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
-  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services, deferRefresh]);
+  }, [requestRecommendation, deferRefresh, recommendFor, refreshFor, defaultsVersion]);
 
   const lastIndex = messages.length - 1;
   const question = !typing && !busy && messages[lastIndex]?.role === 'assistant' ? turn?.guide?.question ?? '' : '';
@@ -1925,7 +1932,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         <div hidden={!showPasteEditor} className={pasting ? 'guided-brainstorm__paste'
           : showPasteEditor ? 'guided-brainstorm__paste guided-brainstorm__paste--entry' : undefined}>
           {showPasteEditor && <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>}
-          <RfcStep key={`${session?.active_run_id ?? ''}:${editorVersion}`} hidden={!showPasteEditor}
+          <RfcStep key={`${session?.active_run_id ?? ''}:${editorVersion}`} hidden={!showPasteEditor || !active}
+            onFormatRetentionChange={formatRetention?.onChange}
             rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
             entryMode={active && !confirming ? entry : undefined}
             placeholder={paste.hint} {...pasteDraftActions} />

@@ -5,6 +5,7 @@ import {
   ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch, type UnattendedClient,
   type L0ModelsResult, type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
 } from '../../api/client';
+import { checkRfcReadiness } from '../../api/offlineRfc';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import App from '../../App';
@@ -473,6 +474,81 @@ describe('Phase 31 workbench', () => {
     expect(control().value).toBe(next);
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(next);
     expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['pending', 'preview', 'adopted', 'confirming', 'failed reset'])('preserves RFC formatting across a mobile resize (%s)', async order => {
+    const { api, container, toMobile, toDesktop, control, edit } = await mountApp(modelList);
+    let copy = MESSAGES.en.guided.pasteRfc;
+    const answer = deferred<void>();
+    const check = vi.spyOn(BatonApiClient.prototype, 'checkRfc').mockImplementation(async text => checkRfcReadiness(text));
+    const format = vi.spyOn(BatonApiClient.prototype, 'formatRfc').mockImplementation(async ({ model_spec }) => {
+      await answer.promise;
+      return { rfc_markdown: '# Formatted', responding_model: model_spec, readiness: checkRfcReadiness('# Formatted') };
+    });
+    const editor = 'rfc-step__markdown';
+    async function waitForCheck(action: () => Promise<void>) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await action();
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      } finally { vi.useRealTimers(); }
+    }
+    await waitForCheck(() => edit('# Original', editor));
+    await click(container, copy.draftActions.formatWithModel);
+    if (order !== 'pending') {
+      await click(container, copy.format.start);
+      await act(async () => answer.resolve());
+    }
+    const adopted = order !== 'pending' && order !== 'preview';
+    if (adopted) await click(container, copy.format.adopt);
+    const openDialogs = () => collectElements(container, el => el.tagName === 'DIALOG' && el.open);
+    if (order === 'confirming') {
+      await edit('# Manual', editor);
+      await click(container, copy.format.restoreOriginal);
+      expect(openDialogs()).toHaveLength(1);
+    }
+    const reset = deferred<GuidedSession>();
+    if (order === 'failed reset') {
+      vi.spyOn(BatonApiClient.prototype, 'resetGuidedSession').mockReturnValue(reset.promise);
+      await click(container, MESSAGES.en.guided.m3.session.reset);
+      await click(container, MESSAGES.en.guided.m3.session.confirmReset);
+    }
+    api.getL0Models.mockClear();
+    check.mockClear();
+    if (order === 'pending') {
+      await act(async () => {
+        button(container, copy.format.start).dispatchEvent(new Event('click', { bubbles: true }));
+        await toMobile();
+      });
+      await click(container, '中文');
+      copy = MESSAGES.zh.guided.pasteRfc;
+      await act(async () => answer.resolve());
+    } else await toMobile();
+    if (order === 'failed reset') await act(async () => reset.reject(Error('offline')));
+    expect(openDialogs()).toHaveLength(0);
+    expect(collectElements(container, el => el.className === 'guided-app').map(el => propsOf(el).hidden)).toEqual([true]);
+    expect(api.getL0Models).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    await waitForCheck(toDesktop);
+    if (order === 'pending') expect(api.getL0Models).toHaveBeenCalledOnce();
+    if (adopted) expect(check).toHaveBeenCalledExactlyOnceWith(order === 'confirming' ? '# Manual' : '# Formatted');
+    expect(openDialogs()).toHaveLength(0);
+    expect(control(editor).value).toBe(order === 'confirming' ? '# Manual' : adopted ? '# Formatted' : '# Original');
+    if (order === 'adopted') {
+      api.recommendBlueprint.mockClear().mockRejectedValueOnce(new Error('offline'));
+      await click(container, copy.reviewDraftLaunch);
+      await toMobile();
+      await toDesktop();
+      expect(api.recommendBlueprint).toHaveBeenCalledOnce();
+      await click(container, copy.retry);
+      expect(api.recommendBlueprint).toHaveBeenCalledTimes(2);
+    }
+    if (!adopted) await click(container, copy.format.adopt);
+    await click(container, copy.format.restoreOriginal);
+    if (order === 'confirming') await click(openDialogs()[0], copy.format.restoreOriginal);
+    expect(control(editor).value).toBe('# Original');
+    expect(format).toHaveBeenCalledTimes(1);
+    expect(format.mock.calls[0][1]?.aborted).toBe(false);
   });
 
   test('recovering a pasted RFC respects a newer manual clear in the chat box', async () => {

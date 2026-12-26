@@ -1019,6 +1019,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [rawSaveSession, guidedSession.canSave]);
   const [resetError, setResetError] = useState<string | null>(null);
   const [childBusy, setChildBusy] = useState(false);
+  const [retainFormat, setRetainFormat] = useState(false);
+  const reportFormatRetention = useCallback((retain: boolean) => {
+    // The first resize can arrive before the formatting state has rendered.
+    if (retain) onBlueprintPending?.(true);
+    setRetainFormat(retain);
+  }, [onBlueprintPending]);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const archiveInFlight = useRef(new Set<string>());
   const hasSession = session !== null;
@@ -1202,11 +1208,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A pending reply reads the next draft from the editor. Keep that editor until the request settles.
   const keepBusyBlueprint = childBusy && viewingOther && !runId && step === 'brainstorm' && blueprintPanel !== null;
-  // Retain the desktop editor from submit through the reply's final save, even during a resize.
-  const blueprintBusy = childBusy && blueprintPanel !== null;
+  // Resizing cannot discard a preview or the original captured on adoption. Neither prevents launch.
+  const retainEditor = (childBusy || retainFormat) && blueprintPanel !== null;
   useLayoutEffect(() => {
-    if (blueprintBusy || !guidedSession.saving) onBlueprintPending?.(blueprintBusy);
-  }, [blueprintBusy, guidedSession.saving, session, onBlueprintPending]);
+    if (retainEditor || !guidedSession.saving) onBlueprintPending?.(retainEditor);
+  }, [retainEditor, guidedSession.saving, session, onBlueprintPending]);
   useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
@@ -2234,7 +2240,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       return false;
     } finally {
       resetInFlight.current = false;
-      if (mounted.current) onBlueprintPending?.(false);
+      if (mounted.current && !retainFormat) onBlueprintPending?.(false);
       setResetBusy(false);
     }
   }
@@ -2696,6 +2702,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   carriedDraft={carriedDraft}
                   onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
                   onBusyChange={setChildBusy}
+                  formatRetention={{ retained: retainFormat, onChange: reportFormatRetention }}
                   allowReplanLaunch
                   labLineup={adjustment ?? labLineup}
                   onLabLineupApplied={lineupApplied}
