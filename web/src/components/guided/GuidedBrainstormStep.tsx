@@ -869,7 +869,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   useEffect(() => {
     let active = true;
-    if (catalogAttempt === 0) setCatalogLoaded(false);
+    setCatalogLoaded(false);
     void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
       .finally(() => { if (active) setCatalogLoaded(true); });
     return () => { active = false; };
@@ -1783,7 +1783,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             <div className="guided-brainstorm__toolbar">
               <fieldset className="guided-brainstorm__model-controls" disabled={busy || !!pendingLaunch || !sessionReady}>
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
-                  loading={modelsLoading} error={modelError} catalog={catalog} quotas={quotas}
+                  loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
                   onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
               {started ? (

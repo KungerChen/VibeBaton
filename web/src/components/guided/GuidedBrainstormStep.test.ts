@@ -619,6 +619,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each(['first load', 'refresh', 'failed refresh'])('wait for the effort catalog on %s', async mode => {
+  const spec = 'codex_sub:gpt-6.2-astra@high';
+  const lane = await mount(blankSession(), {}, 'balanced', {
+    models: [{ provider: 'codex_sub', model: 'gpt-6.2-astra', effort: 'high', spec, label: 'Astra' }], auto_selected: spec,
+  });
+  let finish!: () => void;
+  lane.services.getModelCatalog.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => mode === 'failed refresh' ? reject(Error('offline')) : resolve({ ...BUILTIN_MODEL_CATALOG, cache: {} });
+  }));
+  if (mode === 'first load') await lane.remount();
+  else await lane.rerender({ providersVersion: 1 });
+  const disabled = () => reactProps(lane.byClass('l0-model-switcher__effort')).disabled;
+  expect(disabled()).toBe(true);
+  await act(async () => finish());
+  expect(disabled()).toBe(false);
+  expect(lane.state.session.brainstorm.selected_l0_model).toBeFalsy();
+});
+
 test.each(['retry', 'option'])('%s sends only its own text and keeps the latest draft', async (action) => {
   const api = fakeApi([turnResult('First reply', false)]);
   if (action === 'retry') api.brainstormChat.mockRejectedValueOnce(new Error('offline'));
