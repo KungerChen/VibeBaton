@@ -48,6 +48,7 @@ MAX_ADD_PATHS = 10
 MAX_NOTE_CHARS = 4000
 MAX_ROOT_CAUSE_CHARS = 300
 MAX_CHAT_MESSAGE_CHARS = 4000
+_MAX_RESULT_BYTES = 2 * 1024 * 1024
 _COMMIT_DIFF_HEAD_CHARS = 4000
 _READ_ONLY_SCOPE_INSTRUCTION = (
     "只读当前工作目录内的文件。证据里的路径都相对于仓库根目录；不要去读其他位置的绝对路径。"
@@ -2198,12 +2199,37 @@ def read_report(repo: Path, run_id: str, diagnosis_id: str) -> str | None:
 
 
 def read_result(repo: Path, run_id: str, diagnosis_id: str) -> dict[str, Any] | None:
-    blob = _read_bounded(_diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "result.json")
+    # A structured result includes the full facts snapshot. A preview prefix cannot establish its identity.
+    path = _diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "result.json"
+    blob = _read_bounded(path, limit=_MAX_RESULT_BYTES, strict=True)
+    if not blob or blob["truncated"]:
+        return None
     try:
-        data = json.loads(blob["text"]) if blob else None
-    except ValueError:
+        data = json.loads(blob["text"])
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _chat_target(result: dict[str, Any], entry: dict[str, Any], run_id: str) -> tuple[str, str] | None:
+    """Honor explicit bindings without requiring optional metadata in older results."""
+    facts = result.get("facts", {})
+    run = facts.get("run", {}) if isinstance(facts, dict) else None
+    if not isinstance(run, dict) or any(row.get("run_id", run_id) != run_id for row in (result, run)):
+        return None
+    for key in ("diagnosis_id", "trigger", "target"):
+        if key in result and entry.get(key) is not None and result[key] != entry[key]:
+            return None
+    for row in (result, facts):
+        if "failure_epoch" in row and (
+            type(row["failure_epoch"]) is not int or row["failure_epoch"] != entry["failure_epoch"]
+        ):
+            return None
+    target = result.get("target")
+    if not isinstance(target, str):
+        return None
+    provider, _, model = target.partition(":")
+    return (provider, model) if provider.strip() and model.strip() else None
 
 
 def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]]:
@@ -2331,10 +2357,17 @@ def run_diagnosis_chat(
             raise DiagnosisSkipped("limit_reached")
         raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} no longer matches the run's failure")
     result = read_result(repo, run_id, diagnosis_id)
+    if result is None:
+        raise DiagnosisError(
+            "unknown_diagnosis", f"Diagnosis {diagnosis_id} requires a complete result.json of at most 2 MiB",
+        )
+    saved_target = _chat_target(result, entry, run_id)
+    if saved_target is None:
+        raise DiagnosisError("unknown_diagnosis", f"Saved result does not match diagnosis {diagnosis_id} of run {run_id}")
     report = read_report(repo, run_id, diagnosis_id)
-    if result is None or report is None:
+    if report is None:
         raise DiagnosisError("unknown_diagnosis", f"Diagnosis {diagnosis_id} has no saved report")
-    provider_name, _, model = str(result["target"]).partition(":")
+    provider_name, model = saved_target
     provider = cfg.providers.get(provider_name)
     if provider is None:
         raise DiagnosisError("provider_error", f"Provider {provider_name!r} is no longer configured")

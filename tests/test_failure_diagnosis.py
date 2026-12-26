@@ -30,7 +30,7 @@ from vibebaton.diagnosis import (
     validate_gate_timeout,
     validate_scope_extension,
 )
-from vibebaton.evidence import receipt_payload
+from vibebaton.evidence import ARTIFACT_MAX_BYTES, receipt_payload
 from vibebaton.panel_isolation import IsolatedTree, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove
 from vibebaton.report import compute_run_limit_state
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
@@ -721,8 +721,8 @@ class LimitTests(unittest.TestCase):
 
 
 class ChatTests(unittest.TestCase):
-    def _conversation(self):
-        run = FailedRun(self)
+    def _conversation(self, run=None):
+        run = run or FailedRun(self)
         self.assertIsNotNone(run.diagnose(FakeDiagnostician()))
 
         def ask(message, answer):
@@ -732,6 +732,48 @@ class ChatTests(unittest.TestCase):
             )["turn"]
 
         return run, run.run_dir / "diagnosis" / "diagnosis_1" / "chat.jsonl", ask
+
+    def test_completed_diagnosis_with_large_gate_receipts_can_still_take_questions(self):
+        run = FailedRun(self)
+        for _ in range(18):
+            run.store.log_event(run.run_id, "gate_receipt", task_id="T1", milestone_id="M1",
+                                payload=receipt_payload("task", "T1", {
+                                    "command": VERIFY, "exit_code": 1, "duration_sec": 2,
+                                    "stdout": "", "stderr": "项目校验记录项" * 580,
+                                }))
+        _, path, ask = self._conversation(run)
+        self.assertGreater(path.with_name("result.json").stat().st_size, ARTIFACT_MAX_BYTES)
+        self.assertEqual(ask("Which gate?", "The API tests"), 1)
+
+    def test_invalid_or_conflicting_results_never_dispatch_and_legacy_target_still_works(self):
+        run, chat, ask = self._conversation()
+        path = chat.with_name("result.json")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        legacy = json.dumps({"target": saved["target"]}).encode()
+        before = run.kinds()
+        for name, data in (
+            ("invalid utf8", legacy[:-1] + b', "detail":"\xe6"}'),
+            ("broken json", legacy[:-1]),
+            ("no model", b"{}"),
+            ("another model", {"target": "codex_sub:other"}),
+            ("another diagnosis", {"diagnosis_id": "diagnosis_2"}),
+            ("another trigger", {"trigger": "other"}),
+            ("another run", {"facts": {"run": {"run_id": "another"}}}),
+            ("another failure", {"failure_epoch": 1}),
+            ("another snapshot", {"facts": {"failure_epoch": 1}}),
+        ):
+            with self.subTest(name=name):
+                path.write_bytes(data if isinstance(data, bytes) else json.dumps({**saved, **data}).encode())
+                with self.assertRaises(DiagnosisError) as caught:
+                    ask("Why?", "Should not run")
+                self.assertEqual(caught.exception.code, "unknown_diagnosis")
+        path.write_bytes(legacy.ljust(2 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(DiagnosisError, "2 MiB"):
+            ask("Why?", "Should not parse a valid prefix")
+        self.assertEqual(run.kinds(), before)
+        self.assertFalse(chat.exists())
+        path.write_bytes(legacy.ljust(2 * 1024 * 1024))
+        self.assertEqual(ask("Why?", "Answer"), 1)
 
     def test_pasted_unicode_separators_and_missing_final_newline_keep_both_turns(self):
         run, path, ask = self._conversation()
