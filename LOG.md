@@ -8583,3 +8583,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 整体验证回执：
   - Python 双平台独立全量（`743f3cf2`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,108 passed, 0 failed, 7 skipped**（349.0s），回执 `743f3cf26f33-ba9551f4bb55`，`report.json` SHA256 `268887fc74ca0d0fc0e947dd347447dee64d81eb8b51fb500caa6e599e5cee46`。
   - 前端全量自 `4f964457` 后无前端改动（251/251 文件、4,402/4,402 项通过，`typecheck` 0 错，`build` 通过）；全部单文件体量红线通过。已自测，待用户验收。
+
+## 20261226-140300-audit-wave11-deep-fixes-and-full-regression
+
+- 2026-12-26 14:03 UTC。第十一波三路深水区对抗审查（交叉验证排除 `append_policy_baseline` 有意设计契约）共确认并修复 7 项真实缺陷（全部在互斥独立工作树先复现再修复并由宿主复核集成）：
+  - `bc3efd90`：`web/src/App.tsx` 为 `openRunLink` 与落点调度补齐 `authRequired` 守卫（未登录保留深链接 hash、不弹错不超时，登录后自动落点）；`web/src/components/inspector/GraphEditor.tsx` 为 `DoctorControl.runDoctor` 补齐 `requestSeqRef` 失效守卫，丢弃配置变更或卸载后迟到的探测结果/超时（4 文件 60 项通过 + 前端全量 251/251、4,406 项、`typecheck` 与 `build` 全绿）。
+  - `7411c4b2`：`assistant_transport.py` `_CONTEXT_MARKERS` 补齐 Anthropic `"exceed context limit"` 及其常见变体，恢复上下文超限自动压缩重试（4 模块 73 项通过）。
+  - `456a09b0`：`quota_parser.py` 拒绝 Go 零值及历史 ISO 时间戳（兼容 Windows `timestamp()` 异常），校验 `parsed > now`，并在 Codex `rate_limits` 存在已耗尽 `secondary` 周额度窗口时优先采用其未来 `resets_at`，阻止无限冷却死循环（5 模块 155 项 + Windows 补验通过）。
+  - `fe08c6b4`：`cli_runner.py` 取消 `classify_failure` 对 `(review_startup or meter_cli)` 的限制（改为 `exit_code != 0 or bool(parsed.error)`），默认模式下 `exit_code == 0` 的结构化限流/欠费/鉴权错误不再被降级跳过分类，同时保持正常正文含错误关键词不被误判（5 模块 171 项通过）。
+  - `eca70f8b`：`milestone_recovery.py` 新增 `_require_running_control(conn, run_id)` 并在 `run_pending()` 与 `_return()` 写事务内统一复核 `RUNNING`、未归档与无停止请求，防止并发暂停/停止/归档被覆盖回 `RUNNING`（5 模块 106 项通过）。
+  - `d68e7a17`：`db.py` `interrupt_retry_for_takeover()` 改写 `failure_retried` 时同步将紧随的配对 `run_resumed` 改写为 `run_resume_interrupted`，消除撤回重试产生的幽灵 `run_control` 人工干预计数（10 模块 243 项通过）。
+- 整体验证回执：
+  - Python 双平台独立全量（`d68e7a17`，`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`）：344 模块（340 WSL2 + 17 Windows），**5,118 passed, 0 failed, 7 skipped**（352.8s），回执 `d68e7a17a5f7-edb2593bd2ce`，`report.json` SHA256 `c6e6e605205d2e8c1dd76ff4f472329445af9c1412b1dfb4479aaf9fed84ebe3`。
+  - 前端全量（`bc3efd90`，其后无前端改动）：**251/251 文件、4,406/4,406 项通过**，`tsc --noEmit` 0 错，`vite build` 成功（9.10s）；全部单文件体量红线通过。已自测，待用户验收。
