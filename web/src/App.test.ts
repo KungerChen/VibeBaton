@@ -315,7 +315,7 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
 
     await show('visible');
     const afterShow = reads('/api/inbox-briefing');
-    expect(afterShow).toBeGreaterThanOrEqual(initial + 2);
+    expect(afterShow).toBe(initial + 2);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(reads('/api/inbox-briefing')).toBe(afterShow + 1);
     expect(reads('/api/briefing/seen')).toBe(1);
@@ -355,6 +355,10 @@ test('assistant run links follow the latest workspace check and never use the un
         return new Promise<Response>((resolve) => { workspaceReads.push(resolve); });
       case '/api/assistant/config':
       case '/api/assistant/models': return Response.json({}, { status: 503 });
+      case '/api/runs/current/control':
+      case '/api/runs/current/retry':
+      case '/api/runs/current/resolve': return Response.json({ run_id: 'current' });
+      case '/api/runs/current':
       case '/api/runs/first':
       case '/api/runs/second':
         if (expected && expected !== JSON.stringify(workspace)) {
@@ -398,6 +402,19 @@ test('assistant run links follow the latest workspace check and never use the un
         key: id, locale: 'en', label: id, route: { view: 'run', runId: id, stage: 'signoff' },
         sourceWorkspace: source, verifiedWorkspace: { ...source, workspace_key: 'alpha' },
       })))));
+    const workbench = () => vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
+    expect(workbench().onChangeRun).toBeUndefined();
+    await act(async () => {
+      workbench().onWorkspaceLoaded!(source);
+      workbench().onFollowRun('current');
+    });
+    expect(readRun('current').map(url => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    for (const action of ['pause', 'resume', 'retry', 'approve'] as const) {
+      await act(async () => { expect(await workbench().onChangeRun!('current', action)).toBe(true); });
+    }
+    const operations = fetchImpl.mock.calls.filter(([, options]) => options?.method === 'POST')
+      .map(([url]) => new URL(String(url), 'http://studio.test')).filter(url => url.pathname.startsWith('/api/runs/current/'));
+    expect(operations.map(url => url.searchParams.get('expected_workspace'))).toEqual(Array(4).fill(JSON.stringify(source)));
     await clickLink('Open first');
     expect(workspaceReads).toHaveLength(1);
     const launcher = collectElements(container, (el) => el.attributes['data-assistant-launcher'] === 'true')[0];
@@ -506,7 +523,16 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     expect(location.hash).toBe('#/blueprint');
     // Verify snapkey from /api/inbox-briefing enters the hash route when opening an inbox item (34a note #1).
     const headerCalls = vi.mocked(HeaderBar).mock.calls;
-    const lastInbox = headerCalls[headerCalls.length - 1]?.[0]?.inbox as { props?: { onOpen?: (x: typeof item) => void } } | undefined;
+    const lastInbox = headerCalls[headerCalls.length - 1]?.[0]?.inbox as { props: {
+      onOpen(x: typeof item): void; onArchive(x: typeof item): Promise<void>;
+    } };
+    const reads = () => fetchImpl.mock.calls.filter(([path]) => path === '/api/inbox-briefing').length;
+    const before = reads();
+    await act(async () => { await lastInbox.props.onArchive(item); });
+    const archive = fetchImpl.mock.calls.find(([url]) => String(url).startsWith('/api/runs/run-1/archive'));
+    expect(new URL(String(archive?.[0]), 'http://studio.test').searchParams.get('expected_workspace'))
+      .toBe(JSON.stringify({ path: '/repo', generation: 1 }));
+    expect(reads()).toBe(before + 1);
     expect(typeof lastInbox?.props?.onOpen).toBe('function');
     await act(async () => { lastInbox?.props?.onOpen?.(item); });
     expect(location.hash).toContain('snapkey');
@@ -519,6 +545,9 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
 test('the mobile page shows the run its address names, not the latest one, and the picker updates the address', async () => {
   const document = new TestDocument();
   const location = { hash: '#/run/old/build' };
+  const workspace = { path: '/repo', generation: 1 };
+  const runSources: (string | null)[] = [];
+  let verify: (response: Response) => void;
   const snapshot = (id: string) => ({ run: { id, status: 'COMPLETED' }, tasks: [], milestones: [], events: [], quotas: [] });
   let source: { emit(type: string, data: unknown): void; onerror?: () => void } | undefined;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -528,7 +557,11 @@ test('the mobile page shows the run its address names, not the latest one, and t
     history: { state: null, pushState: (_state: unknown, _title: string, hash: string) => { location.hash = hash; } },
     localStorage: { getItem: () => 'zh' },
   }));
-  vi.stubGlobal('fetch', async (path: string) => {
+  vi.stubGlobal('fetch', async (input: string) => {
+    const url = new URL(input, 'http://studio.test');
+    const path = url.pathname;
+    if (path === '/api/workspace/info') return new Promise<Response>(resolve => { verify = resolve; });
+    if (path.startsWith('/api/runs')) runSources.push(url.searchParams.get('expected_workspace'));
     const run = /^\/api\/runs\/(old|new)$/.exec(path)?.[1];
     if (run) return Response.json(snapshot(run));
     if (path === '/api/runs') return Response.json({ runs: ['new', 'old'].map((id) => ({ id, status: 'COMPLETED' })) });
@@ -536,7 +569,10 @@ test('the mobile page shows the run its address names, not the latest one, and t
   });
   vi.stubGlobal('EventSource', class {
     listeners = new Map<string, (event: { data: string }) => void>();
-    constructor() { source = this; }
+    constructor(path: string) {
+      runSources.push(new URL(path, 'http://studio.test').searchParams.get('expected_workspace'));
+      source = this;
+    }
     addEventListener(type: string, listener: (event: { data: string }) => void) { this.listeners.set(type, listener); }
     emit(type: string, data: unknown) { this.listeners.get(type)?.({ data: JSON.stringify(data) }); }
     removeEventListener() {}
@@ -547,6 +583,9 @@ test('the mobile page shows the run its address names, not the latest one, and t
   const shown = () => collectElements(container, (el) => el.hasAttribute('data-mobile-workbench'))[0]?.getAttribute('data-run-id');
   try {
     await act(async () => root.render(createElement(App)));
+    expect(runSources).toEqual([]);
+    await act(async () => { verify(Response.json(workspace)); });
+    await act(async () => { await vi.dynamicImportSettled(); });
     await act(async () => { source!.emit('snapshot', snapshot('new')); });
     // The mobile page loads on demand.
     await vi.waitFor(async () => { await act(async () => {}); expect(shown()).toBe('old'); });
@@ -557,7 +596,9 @@ test('the mobile page shows the run its address names, not the latest one, and t
     // A newer run starting elsewhere does not take the page over under this address.
     await act(async () => { source!.emit('snapshot', { ...snapshot('newer'), run: { id: 'newer', status: 'RUNNING' } }); });
     expect([location.hash, shown()]).toEqual(['#/run/new/build', 'new']);
+    expect(new Set(runSources)).toEqual(new Set([JSON.stringify(workspace)]));
     await act(async () => { source!.onerror!(); });
+    await act(async () => { verify(Response.json(workspace)); });
     expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileReconnecting);
   } finally {
     await act(async () => root.unmount());

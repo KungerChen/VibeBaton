@@ -1,6 +1,6 @@
 import './App.css';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
+import { ApiError, BatonApiClient, type ApiMode, type InboxBriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { AssistantHeaderButton } from './components/assistant/AssistantHeaderButton';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -51,7 +51,7 @@ import {
 import { registerOverlayLandings } from './lib/overlayLanding';
 import { useMobileViewport } from './lib/mobileViewport';
 import { hasActiveOverlay } from './lib/overlay';
-import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
+import { isWorkspaceIdentity, sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
 import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
 import { ThemeProvider, useTheme } from './theme';
@@ -153,12 +153,12 @@ function AppContent() {
   const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
   const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
-  const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
+  const [inboxSnapshot, setInboxSnapshot] = useState<InboxBriefingResponse>();
+  const inboxState = inboxSnapshot?.inbox ?? { window: 20, items: [] };
+  const inboxWorkspaceKey = inboxSnapshot?.workspace_key;
+  const briefing = inboxSnapshot?.briefing ?? null;
   const inboxRequests = useRef({ sent: 0, applied: 0 });
-  const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
   const [briefingFailed, setBriefingFailed] = useState(false);
-  const [inboxWorkspaceKey, setInboxWorkspaceKey] = useState<string | undefined>(undefined);
-  const briefingRequests = useRef({ sent: 0, applied: 0 });
   const refreshRequested = useRef(false);
   useEffect(() => {
     if (mode !== 'local' || authRequired || refreshRequested.current) return;
@@ -351,15 +351,33 @@ function AppContent() {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
   }, [mode, route.view, navigate]);
 
+  // Keep the stream, history, controls and approval forms on the same workspace as the displayed run.
+  const [runWorkspace, setRunWorkspace] = useState<WorkspaceIdentity | null>();
+  const noteRunWorkspace = useCallback((workspace: WorkspaceIdentity) => {
+    if (!isWorkspaceIdentity(workspace)) return;
+    assistantStore.noteLoadedWorkspace(workspace);
+    setRunWorkspace(previous => sameWorkspace(previous ?? null, workspace) ? previous : workspace);
+  }, []);
+  // Mobile does not mount the desktop session reader. Verify its source before opening the run.
+  useEffect(() => {
+    if (!isMobileViewport || mode !== 'local' || authRequired || linkedRun || runWorkspace !== undefined) return;
+    let current = true;
+    void assistantStore.refreshWorkspaceInfo().then(workspace => { if (current) setRunWorkspace(workspace); });
+    return () => { current = false; };
+  }, [isMobileViewport, mode, authRequired, linkedRun, runWorkspace]);
+  const runClient = useMemo(() => activeRunLink?.client ?? (runWorkspace ? client.withRunWorkspace(runWorkspace) : undefined),
+    [activeRunLink, runWorkspace, client]);
+  const runReady = runClient && !openingRunLink;
+  const pendingRun = useRef<string | null>(null);
   const runStore = useMemo(() => createRunStore({
-    client: activeRunLink?.client ?? client,
+    client: runClient ?? client,
     initialSnapshot: activeRunLink?.snapshot,
     onError: (error) => {
-      if (activeRunLink && error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
+      if (error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
         void assistantStore.refreshWorkspaceInfo();
       } else push(errorMessage(error), 'err');
     },
-    onStreamError: activeRunLink ? () => { void assistantStore.refreshWorkspaceInfo(); } : undefined,
+    onStreamError: () => { void assistantStore.refreshWorkspaceInfo(); },
     onStreamSnapshot: (snapshot) => {
       if (initialSnapshotHydratedRef.current) return;
       const streamRunId = typeof snapshot.run?.id === 'string' ? snapshot.run.id : null;
@@ -369,7 +387,14 @@ function AppContent() {
       }
       initialSnapshotHydratedRef.current = true;
     },
-  }), [client, activeRunLink, push]);
+  }), [client, runClient, activeRunLink, push]);
+  function showRun(id: string, follow = false) {
+    if (openingRunLink) return;
+    // Restoring a session can select its run in the same render that reports its workspace.
+    if (!runClient) { pendingRun.current = id; return; }
+    if (follow) void runStore.followRun(id);
+    else void runStore.selectRun(id, true);
+  }
   const {
     snapshot: liveSnapshot,
     recentRuns,
@@ -407,18 +432,13 @@ function AppContent() {
       const activeKey = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
       if (activeKey && response.workspace_key && response.workspace_key !== activeKey) return;
       requests.applied = requestId;
-      briefingRequests.current.applied = Math.max(briefingRequests.current.applied, requestId);
-      setInboxState(response.inbox);
-      setBriefing(response.briefing);
+      setInboxSnapshot(response);
       setBriefingFailed(false);
-      if (response.workspace_key) setInboxWorkspaceKey(response.workspace_key);
     } catch {
       if (requestId > requests.applied) setBriefingFailed(true);
       // Snapshot availability must not interrupt or clear the rest of the workbench.
     }
   });
-  const refreshInbox = useEffectEvent(() => { void refreshInboxBriefing(); });
-  const refreshBriefing = useEffectEvent(async () => { await refreshInboxBriefing(); });
 
   useEffect(() => {
     if (mode === 'local' && !authRequired) {
@@ -464,8 +484,7 @@ function AppContent() {
   useEffect(() => {
     if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
-    const briefingSequence = briefingRequests.current;
-    // A hidden tab does not poll. When it shows again the inbox is read here and the briefing by the listener below.
+    // A hidden tab does not poll. One request refreshes the inbox and briefing on return.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void refreshInboxBriefing();
@@ -476,7 +495,7 @@ function AppContent() {
     };
     const onVisibility = () => {
       if (document.visibilityState !== 'hidden') {
-        refreshInbox();
+        void refreshInboxBriefing();
         maybeRefreshScene();
       }
     };
@@ -487,9 +506,8 @@ function AppContent() {
       document.removeEventListener?.('visibilitychange', onVisibility);
       window.removeEventListener?.('focus', maybeRefreshScene);
       inboxSequence.applied = inboxSequence.sent;
-      briefingSequence.applied = briefingSequence.sent;
     };
-  }, [mode]);
+  }, [mode, authRequired]);
 
   const briefingWorkspace = useSyncExternalStore(
     assistantStore.subscribe, () => assistantStore.getSnapshot().currentWorkspace ?? undefined, () => undefined,
@@ -507,7 +525,6 @@ function AppContent() {
         leave();
       } else {
         sent = false;
-        void refreshBriefing();
       }
     };
     document.addEventListener?.('visibilitychange', onVisibility);
@@ -521,7 +538,7 @@ function AppContent() {
   function openBriefing() {
     closeTermLensPopover();
     openDecisionInbox('briefing');
-    void refreshBriefing();
+    void refreshInboxBriefing();
   }
 
   function openInboxItem(item: InboxResponse['items'][number]) {
@@ -536,11 +553,11 @@ function AppContent() {
   }
 
   async function archiveInboxItem(item: { run_id: string }) {
+    if (!isWorkspaceIdentity(inboxSnapshot?.workspace)) return;
     try {
-      await client.archiveRun(item.run_id);
-      refreshInbox();
-      void refreshBriefing();
-      void runStore.refresh();
+      await client.withRunWorkspace(inboxSnapshot.workspace).archiveRun(item.run_id);
+      void refreshInboxBriefing();
+      if (runReady) void runStore.refresh();
       push(messages.guided.inbox.archivedToast, 'ok');
     } catch (error) {
       push(errorMessage(error), 'err');
@@ -582,7 +599,7 @@ function AppContent() {
   async function markBriefingRead(runId?: string) {
     try {
       await client.markBriefingSeen(runId, briefingWorkspace);
-      await refreshBriefing();
+      await refreshInboxBriefing();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'WORKSPACE_CHANGED') {
         void assistantStore.refreshWorkspaceInfo();
@@ -697,9 +714,9 @@ function AppContent() {
     clearProjectCache(client);
     setLabLineup(null);
     inboxRequests.current.applied = inboxRequests.current.sent;
-    briefingRequests.current.applied = briefingRequests.current.sent;
-    setInboxState((current) => ({ ...current, items: [] }));
-    setBriefing(null);
+    setInboxSnapshot(undefined);
+    setRunWorkspace(undefined);
+    pendingRun.current = null;
     initialSnapshotHydratedRef.current = false;
     runStore.reset();
     const requests = sceneModeRequests.current;
@@ -736,22 +753,23 @@ function AppContent() {
       initialSnapshotHydratedRef.current = false;
       return;
     }
-    if (!hasOpenedGuided || openingRunLink) return;
+    if (!hasOpenedGuided || !runReady) return;
     runStore.connect();
-    const reload = runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    const reload = activeRunLink ? null : pendingRun.current ?? runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    pendingRun.current = null;
     leftRunLinkRef.current = false;
-    if (reload) void runStore.selectRun(reload);
+    if (reload) void runStore.selectRun(reload, true);
     return () => runStore.disconnect();
-  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
+  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, runReady, activeRunLink]);
 
   // The desktop workbench loads the run its address names. The mobile page replaces it, so the same has to happen here.
   // The run stays pinned: a newer one starting elsewhere must not take the page over under the same address.
   const mobileRunId = isMobileViewport && !openingRunLink ? routedRunIdRef.current : null;
   useEffect(() => {
-    if (mode !== 'local' || authRequired || !mobileRunId) return;
+    if (mode !== 'local' || authRequired || !mobileRunId || !runReady) return;
     const { selectedRunId, followLatest } = runStore.getState();
     if (selectedRunId !== mobileRunId || followLatest) void runStore.selectRun(mobileRunId, true);
-  }, [mode, authRequired, runStore, mobileRunId]);
+  }, [mode, authRequired, runStore, mobileRunId, runReady]);
 
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
@@ -804,19 +822,20 @@ function AppContent() {
   }
   if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
     // Never show one run under another's address: its buttons would act on the wrong run.
-    const mobileSnapshot = openingRunLink || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
-    const mobileLoad = !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
+    const mobileSnapshot = !runReady || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
+    const mobileLoad = !runClient ? (runWorkspace === null ? 'failed' : 'loading')
+      : !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
     const isRemote = client.remoteAuthInfo?.is_remote === true;
     const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
     return (
       <>
         <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
           <MobileWorkbench
-            client={activeRunLink?.client ?? client}
+            client={runClient ?? client}
             locale={locale}
             snapshot={mobileSnapshot}
             load={openingRunLink ? 'loading' : mobileLoad}
-            onRetryLoad={() => { if (mobileRunId) void runStore.selectRun(mobileRunId, true); }}
+            onRetryLoad={() => { if (!runClient) setRunWorkspace(undefined); else if (mobileRunId) showRun(mobileRunId); }}
             recentRuns={recentRuns}
             inboxItems={inboxState.items}
             liveNowSec={liveNowSec}
@@ -826,7 +845,7 @@ function AppContent() {
             allowRemoteFinalize={allowRemoteFinalize}
             onChangeLocale={setLocale}
             onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build', workspaceKey: linkedRun?.workspaceKey }); }}
-            onChangeRun={runStore.changeRun}
+            onChangeRun={runReady ? runStore.changeRun : async () => false}
             onOpenSettings={() => openSettings('preferences')}
             onSignOut={signOutRemote}
             onToast={push}
@@ -856,7 +875,7 @@ function AppContent() {
                     onOpenRun: (nextRunId, stage) => navigate({ view: 'run', runId: nextRunId, stage }),
                     onMarkRead: markBriefingRead,
                   }}
-                  onArchive={archiveInboxItem}
+                  onArchive={inboxSnapshot ? archiveInboxItem : undefined}
                   onOpen={openInboxItem} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
@@ -871,22 +890,22 @@ function AppContent() {
             active={!inLab && route.view !== 'settings'}
             locale={locale}
             client={client}
-            runClient={activeRunLink?.client}
+            runClient={runClient}
             runWorkspace={activeRunLink?.workspace}
             apiMode={mode}
-            onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
-            liveSnapshot={openingRunLink ? null : liveSnapshot}
-            onFollowRun={(id) => { setSubscriptionOnly(undefined); if (!openingRunLink) void runStore.followRun(id); }}
+            onWorkspaceLoaded={noteRunWorkspace}
+            liveSnapshot={runReady ? liveSnapshot : null}
+            onFollowRun={(id) => { setSubscriptionOnly(undefined); showRun(id, true); }}
             onResetSession={() => { setSubscriptionOnly(undefined); dismissCurrentAttention(); }}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}
             liveNowSec={isSelectedRunActive ? liveNowSec : undefined}
             controlsBusy={controlsBusy}
-            onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
+            onSelectRun={showRun}
             onSelectedTaskChange={handleSelectedTaskChange}
-            onChangeRun={runStore.changeRun}
-            onRunArchivedChange={() => { refreshInbox(); void refreshBriefing(); void runStore.refresh(); }}
+            onChangeRun={runReady ? runStore.changeRun : undefined}
+            onRunArchivedChange={() => { void refreshInboxBriefing(); }}
             onToast={push}
             route={inLab || openingRunLink ? null : effectiveRoute}
             landingPending={landingRequested}
