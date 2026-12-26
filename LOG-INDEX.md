@@ -649,3 +649,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-093741-audit-viewport | 2026-12-26 | 窄屏保留整理预览与原稿，核实独立全量回执 | [LOG.md](LOG.md#20261226-093741-audit-viewport) | 3ea19518，已自测，待用户验收
 20261226-093800-audit-replay-queue | 2026-12-26 | 审批重放锁定原卡，追问校验完整结果与最新失败 | [LOG.md](LOG.md#20261226-093800-audit-replay-queue) | 7180d16c，已自测，待用户验收
 20261226-093922-audit-lessons | 2026-12-26 | 补充计量、审批重放和诊断排队的工程经验 | [LOG.md](LOG.md#20261226-093922-audit-lessons) | 已自测，待用户验收
+20261226-095121-audit-blueprint-revisit | 2026-12-26 | 查看历史时保留整理结果，只读蓝图拒绝助手写入 | [LOG.md](LOG.md#20261226-095121-audit-blueprint-revisit) | a844bb47，已自测，待用户验收
+20261226-095136-audit-diagnosis-refresh | 2026-12-26 | 自动诊断按轮次受理，重读结果只发一次请求，摘要显示建议任务 | [LOG.md](LOG.md#20261226-095136-audit-diagnosis-refresh) | 44139fa0，已自测，待用户验收
+20261226-095154-audit-implicit-approvals | 2026-12-26 | 无编号审批重放只处理原待办，保留并发最后一张卡的启动权 | [LOG.md](LOG.md#20261226-095154-audit-implicit-approvals) | 8e552ba4，已自测，待用户验收

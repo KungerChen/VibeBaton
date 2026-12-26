@@ -8426,3 +8426,24 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 
 - 2026-12-26 09:39 UTC。先检索 HTTP-008、ENG-005、ENG-011、DATA-005、UI-013，已有条目未覆盖已交付费用和异步中断的交错、原审批身份绑定或重试前后两次 FAILED。按对应复现记录新增 HTTP-009、ENG-012、ENG-013。
 - docs/ENGINEERING_LESSONS.md 为正文。依次执行 python scripts/search_lessons.py --build、--check，自动生成并核对 97 条，按 ID 回读三条，失败轮次检索首条命中 ENG-013。WSL2 test_search_lessons 9 项通过，5da74a1cb827-55529c049450。已自测，待用户验收。若撤销正文需重建索引。
+
+## 20261226-095121-audit-blueprint-revisit
+
+- 2026-12-26 09:51 UTC。ffdbac18 让临时查看其他运行与窄屏切换共用蓝图编辑器保留条件。Chrome 历史页往返修前丢失原稿，修后已采用、未采用和等待回复都可恢复原文。后两种额外切窄屏再回宽屏，历史选择与焦点不变。证据 browser/history-format-45-{red2,adopt,preview,during}。初次夹具误设空白会话，未出现入口开关，已换成含对话的场景。
+- 45-frontend-ffdbac18 仅 liveRunPanelInventory 的原变量名匹配失败。bd57a1e0 在同一断言内同步名称，保留启动栏、挂载和隐藏条件。相关 42 项通过，固定该提交重跑前端全量 251 文件 4,335 项通过，83.44 秒，见 45-frontend-bd57a1e0。
+- a844bb47 助手“带入蓝图”与编辑框共用输入条件。重置中、发车待恢复、工作区切换时不再写入并误报成功。助手按钮与蓝图联动先有 5 组误写，组件 17 组通过。父层切换成功和失败分别核对后续输入归属，见 drafts/assistantPanelClick*、switchPanel*。集成 45-target-integration-44139fa0 共 8 文件 255 项通过。
+- 已自测，待用户验收。均为隔离界面或组件验证，未影响在用 Studio。按需逆序撤销 a844bb47、bd57a1e0、ffdbac18。
+
+## 20261226-095136-audit-diagnosis-refresh
+
+- 2026-12-26 09:51 UTC。e3c44894 在自动诊断读取 RFC 语言前捕获失败轮次。413c8c5289f0-d268b1555c51 复现旧请求抢占重试后的自动诊断。修后无论仍在运行或已再次失败，旧请求不计入新轮次，新故障仍能单独诊断一次。WSL2 4 模块 202 项通过，89c671fca841-dcb924b99653。
+- 2c19331f 让“重新诊断”在已受理后的首次重读期间保持禁用。两种冲突各补一次 GET，读取失败可手动刷新，旧报告保留阅读。Chrome 模拟延迟，修前连点两次触发两次 POST，修后受理、读取失败、过期和进行中均只 POST 一次。见 browser/diag-start-45-red、diag-held-45-{accepted,offline,stale-settled,running}。初次脚本等待禁用控件变为可用才点击而超时，复测改用鼠标坐标并等展开按钮可见。
+- 44139fa0 依据可用建议的目标选择摘要任务。先复现建议 T1、摘要 T0，随后 Chrome 中文超时与英文扩展范围均在摘要和确认时显示 T1、2 次、34 分 47 秒及对应退出码。只取消确认，未调用重试。见 timeline/diagnosis-target-*、browser/diag-target-45-{red,timeout,scope}。无建议或无效时保留原先首个失败任务。45-start-tsc、45-start-build 和 45-target-build 通过，有既有大分包提示。8 文件 255 项集成通过。
+- 已自测，待用户验收。未调用真实服务商。逆序撤销 44139fa0、2c19331f、e3c44894。
+
+## 20261226-095154-audit-implicit-approvals
+
+- 2026-12-26 09:51 UTC。8e552ba4 为带幂等键的 CLI、MCP 无编号审批接入现有回执。新待办由原事务核对决策，旧库没有卡片时记录准确的作答事件。已答回放跳过新的探测，事务内再次核对，避免顺带答掉下一张卡。原有无键调用与手动暂停继续保持独立。
+- 子树 39fbb1b79cb0-276cefb1199b 首次五组跨入口失败。b9307fcc72f3-894218c6919e 又发现新旧同键交接缺事件字段，修后 e908a218b71c-b5dbeeeb3031 共 42 项通过。scheduler/implicit_cross_3aee4d47.log 有 8 个起点、66 次回放，另见 implicit_key_races_green.log、implicit_old_controls.log。
+- b8f9cef3e2eb-84c59f99f32f 曾在两张卡并发时失败。原测试固定让 A 启动，即使 B 才是最后一张，按 P10、P32 仅最后清空待办者能启动。555f7884 按 should_start_daemon 取实际最后一张，先验证另一张绝不启动，仍要求并发两份相同 PID 和仅一次启动。强制 A、B 两种顺序均通过，见 scheduler/scope_approval_order_{base,baseline_test_only,green}.log。
+- WSL2 宿主 9 模块 146 项通过，8e552ba44a97-19b69a395b70。仅用临时库和启动替身，已自测，待用户验收。若回退 018ecc20 前的语义，同步撤销 8e552ba4 和 555f7884。
