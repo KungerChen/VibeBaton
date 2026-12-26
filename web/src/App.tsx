@@ -868,6 +868,13 @@ function AppContent() {
             onChangeLocale={setLocale}
             onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build', workspaceKey: linkedRun?.workspaceKey }); }}
             onChangeRun={runReady ? runStore.changeRun : async () => false}
+            onRunUpdated={runReady ? async (id) => {
+              const { selectedRunId, followLatest } = runStore.getState();
+              if (selectedRunId !== id) return true;
+              await runStore.selectRun(id, !followLatest);
+              const state = runStore.getState();
+              return state.selectedRunId !== id || state.syncStatus !== 'error';
+            } : undefined}
             onOpenSettings={() => openSettings('preferences')}
             onSignOut={signOutRemote}
             onToast={push}

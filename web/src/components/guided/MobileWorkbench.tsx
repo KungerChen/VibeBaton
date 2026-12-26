@@ -50,6 +50,7 @@ export interface MobileWorkbenchProps {
   onChangeLocale: (locale: Locale) => void;
   onSelectRun: (runId: string) => void;
   onChangeRun: (runId: string, action: RunAction) => Promise<boolean>;
+  onRunUpdated?: (runId: string) => Promise<boolean>;
   onOpenSettings: () => void;
   onSignOut: () => void | Promise<void>;
   onToast: (message: string, kind?: 'ok' | 'err') => void;
@@ -253,6 +254,7 @@ export function MobileWorkbench({
   onChangeLocale,
   onSelectRun,
   onChangeRun,
+  onRunUpdated,
   onOpenSettings,
   onSignOut,
   onToast,
@@ -262,10 +264,13 @@ export function MobileWorkbench({
   const inspector = messages.inspector;
 
   const runId = typeof snapshot?.run?.id === 'string' ? snapshot.run.id : '';
-  // The picker can switch runs while a merge request is on its way; its result belongs to the run that asked.
-  const shownRunId = useRef(runId);
-  shownRunId.current = runId;
+  const shown = useRef({ runId, client, run: snapshot?.run });
+  shown.current = { runId, client, run: snapshot?.run };
+  const stillShown = () => shown.current.runId === runId && shown.current.client === client;
   const status = typeof snapshot?.run?.status === 'string' ? snapshot.run.status : '';
+  const [receipt, setReceipt] = useState<{ run: typeof shown.current.run; status: string; failed: boolean }>();
+  const update = receipt && receipt.run === snapshot?.run ? receipt : undefined;
+  const displayedStatus = update?.status ?? status;
   const isArchived = isRunArchived(snapshot?.run, recentRuns);
   const isActive = isRunStatusActive(status);
   const telemetry = snapshot?.telemetry ?? null;
@@ -303,6 +308,7 @@ export function MobileWorkbench({
     setDiffUnavailable(false);
     setEvidence(null);
     setApproval(null);
+    setReceipt(undefined);
     setMergeTarget(null);
     setMergeFailure(null);
     setConfirming(null);
@@ -311,7 +317,7 @@ export function MobileWorkbench({
     setRetryModel('');
     setRetryNote('');
     setReviseNote('');
-  }, [runId]);
+  }, [runId, client]);
 
   const diffGuard = useRef({ runId, seq: 0, headSha: '', baseSha: '', pathSeq: new Map<string, number>() });
   const signOffVisible = status === 'READY_FOR_FINAL_GATE' || status === 'COMPLETED';
@@ -360,14 +366,25 @@ export function MobileWorkbench({
     }
   }
 
-  // Approvals are numbered a1, a2…; an answer still on its way about an older one must not replace a newer one.
-  const newestApproval = useRef(0);
-  useEffect(() => { newestApproval.current = 0; }, [runId]);
+  // Keep the action's receipt until a fresh snapshot arrives. Only the read is safe to retry.
+  async function refreshResult(result: { run_id: string; status: string }) {
+    if (!onRunUpdated || !stillShown() || result.run_id !== runId || shown.current.run?.status !== status) return;
+    const pending = { run: shown.current.run, status: result.status, failed: false };
+    setReceipt(pending);
+    const loaded = await onRunUpdated(runId).catch(() => false);
+    setReceipt(previous => previous !== pending ? previous : loaded ? undefined : { ...pending, failed: true });
+  }
+
+  // Approvals are numbered a1, a2…; overlapping reads can also repeat the same completion.
+  const newestApproval = useRef<RunApproval | null>(null);
+  useEffect(() => { newestApproval.current = null; }, [runId, client]);
   function applyApproval(next: RunApproval | null) {
-    const number = Number(next?.approval_id.slice(1)) || 0;
-    if (number < newestApproval.current) return;
-    newestApproval.current = number;
+    const previous = newestApproval.current;
+    const number = (value: RunApproval | null) => Number(value?.approval_id.slice(1)) || 0;
+    if (number(next) < number(previous) || (previous && previous.state !== 'running' && previous.approval_id === next?.approval_id)) return;
+    newestApproval.current = next;
     setApproval(next);
+    if (next?.state === 'succeeded' && previous?.state === 'running') void refreshResult(next.result);
     if (next?.state === 'failed') reportMergeFailure(new ApiError(409, next.error, { ...next.details, code: next.code }));
   }
 
@@ -459,7 +476,7 @@ export function MobileWorkbench({
       })));
       setAnswered((ids) => [...ids, decision.decision_id]);
     } catch (err) {
-      if (shownRunId.current !== runId) return;
+      if (!stillShown()) return;
       const changed = err instanceof ApiError && err.code === 'RUN_STATE_CONFLICT';
       onToast(decisionErrorText(err, locale)
         ?? (changed ? messages.approvalPolicy.decisionChanged : localizeGuidedError(err, locale)), 'err');
@@ -472,13 +489,15 @@ export function MobileWorkbench({
     if (isRemoteSession || !runId || busyAction) return;
     setBusyAction(true);
     try {
-      await client.retryRun(runId, {
+      const result = await client.retryRun(runId, {
         ...(retryModel ? { retry_model: retryModel } : {}),
         ...(retryNote.trim() ? { note: retryNote.trim() } : {}),
       });
-      setRetryNote('');
+      if (!stillShown()) return;
+      setRetryNote(value => value === retryNote ? '' : value);
+      void refreshResult(result);
     } catch (err) {
-      if (shownRunId.current !== runId) return;
+      if (!stillShown()) return;
       onToast(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusyAction(false);
@@ -499,12 +518,13 @@ export function MobileWorkbench({
         note: reviseNote.trim(),
         ...(reviewedSha ? { background: true, reviewed_merge_sha: reviewedSha } : {}),
       });
-      if (shownRunId.current !== runId) return;
-      if (action === 'revise') setReviseNote('');
+      if (!stillShown()) return;
+      if (action === 'revise') setReviseNote(value => value === reviseNote ? '' : value);
       // Polling starts from this answer, so a connection lost right after it cannot hide how the merge ended.
-      else if (isFinalizeAccepted(result)) applyApproval(result.approval);
+      if (isFinalizeAccepted(result)) applyApproval(result.approval);
+      else void refreshResult(result);
     } catch (err) {
-      if (shownRunId.current !== runId) return;
+      if (!stillShown()) return;
       if (action === 'approve' && err instanceof ApiError && err.status === 409) {
         reportMergeFailure(err);
         return;
@@ -531,7 +551,7 @@ export function MobileWorkbench({
   const targetChanged = TARGET_CHANGED_CODES.includes(mergeFailure?.code);
   const progress = messages.guided.m3.signOff.background;
   const otherRunItems = inboxItems.filter((item) => item.run_id !== runId);
-  const canRetry = status === 'FAILED' && !isArchived;
+  const canRetry = status === 'FAILED' && !isArchived && !update;
   const needsAttention = openDecisions.length > 0 || canRetry;
 
   const progressCard = (
@@ -566,13 +586,20 @@ export function MobileWorkbench({
     <section className="mobile-workbench__card" data-mobile-card="status">
       <div className="mobile-workbench__card-head">
         <h2 className="mobile-workbench__card-title">{copy.mobileStatusTitle}</h2>
-        {status ? (
-          <span className="mobile-workbench__status-pill" data-status={status}>
-            {inspector.runStatuses[status] ?? status}
+        {displayedStatus ? (
+          <span className="mobile-workbench__status-pill" data-status={displayedStatus}>
+            {inspector.runStatuses[displayedStatus] ?? displayedStatus}
           </span>
         ) : null}
       </div>
       {isArchived ? <p className="mobile-workbench__notice" role="status">{messages.guided.workbench.archivedNotice}</p> : null}
+      {update?.failed ? (
+        <div className="mobile-workbench__notice" role="status">
+          {locale === 'zh' ? '操作已完成，详情未能刷新。' : 'Action completed. Details could not be refreshed.'}
+          <Button size="sm" variant="outline" data-mobile-refresh-status="true"
+            onClick={() => void refreshResult({ run_id: runId, status: update.status })}>{messages.guided.relay.failureRecovery.refresh}</Button>
+        </div>
+      ) : null}
       {!snapshot ? (
         <div className="mobile-workbench__notice" role={load === 'failed' ? 'alert' : 'status'} data-run-load={load}>
           {load === 'failed' ? copy.mobileRunLoadFailed : load ? copy.mobileRunLoading : copy.mobileNoActiveRun}{' '}
@@ -721,7 +748,7 @@ export function MobileWorkbench({
           >
             {runId ? null : <option value="">-</option>}
             {recentRuns.map((item) => {
-              const state = item.id === runId && status ? status : item.status;
+              const state = item.id === runId && displayedStatus ? displayedStatus : item.status;
               const archived = item.id === runId ? isArchived : item.archived_at != null;
               return <option key={item.id} value={item.id}>{`${item.id} (${inspector.runStatuses[state] ?? state})`}
                 {archived ? ` · ${messages.guided.inbox.archived}` : ''}</option>;
@@ -831,7 +858,7 @@ export function MobileWorkbench({
             </div>
           ) : null}
 
-          {isArchived ? null : status === 'READY_FOR_FINAL_GATE' ? (
+          {isArchived || update ? null : status === 'READY_FOR_FINAL_GATE' ? (
             <>
               <textarea
                 className="mobile-workbench__textarea"

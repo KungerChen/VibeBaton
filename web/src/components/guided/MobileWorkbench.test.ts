@@ -284,6 +284,37 @@ describe('MobileWorkbench merge', () => {
     return client;
   }
 
+  test.each(['revise', 'approve', 'background'])('refreshes the shown run after %s finishes', async mode => {
+    const client = mergeClient();
+    const run_id = 'run-mobile-01';
+    const action = mode === 'revise' ? 'revise' : 'approve';
+    const result = { ok: true, run_id, action, status: action === 'revise' ? 'PAUSED' : 'COMPLETED',
+      backup_tag: null, base_branch: 'main', base_head: sha, merged_commit: sha } as const;
+    const accepted = { ok: true, run_id, action: 'approve', status: 'READY_FOR_FINAL_GATE',
+      approval: { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' } } as const;
+    const approval = vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id, approval: null });
+    const finalize = vi.spyOn(client, 'finalizeRun').mockResolvedValue(mode === 'background' ? accepted : result);
+    const onRunUpdated = vi.fn().mockResolvedValue(true);
+    const timer = vi.spyOn(globalThis, 'setInterval');
+    const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), onRunUpdated });
+    if (mode === 'revise') {
+      const field = collectElements(container, el => el.tagName === 'TEXTAREA')[0];
+      await act(async () => { (propsOf(field).onChange as (event: unknown) => void)({ target: { value: 'Edit' } }); });
+      await press(query('data-mobile-revise')[0]);
+    } else {
+      await press(query('data-mobile-approve-merge')[0]);
+      await confirmMerge(container);
+    }
+    if (mode === 'background') {
+      expect(onRunUpdated).not.toHaveBeenCalled();
+      approval.mockResolvedValue({ run_id, approval: { approval_id: 'a1', state: 'succeeded', result } });
+      const tick = timer.mock.calls.find(call => call[1] === 2000)![0] as () => void;
+      await act(async () => { tick(); tick(); });
+    }
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(onRunUpdated).toHaveBeenCalledExactlyOnceWith(run_id);
+  });
+
   test('archiving while confirming a merge keeps the review visible and discards the pending confirmation', async () => {
     const client = mergeClient();
     vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
@@ -387,11 +418,56 @@ describe('MobileWorkbench merge', () => {
 });
 
 describe('MobileWorkbench', () => {
+  function retryClient() {
+    const client = localClient();
+    vi.spyOn(client, 'getRunHandoff').mockRejectedValue(new Error('none'));
+    return client;
+  }
+
+  test.each(['another run', 'another workspace', 'same run again'])('a late retry preserves a newer note on %s', async target => {
+    const client = retryClient();
+    let finish!: () => void;
+    const run_id = 'run-mobile-01';
+    vi.spyOn(client, 'retryRun').mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ run_id, status: 'RUNNING', retried_tasks: ['T2'] });
+    }));
+    const onRunUpdated = vi.fn().mockResolvedValue(true);
+    const snapshot = makeSnapshot('FAILED');
+    const { container, press, query, render } = await renderMobile(client, { snapshot, onRunUpdated });
+    const field = () => propsOf(collectElements(container, el => el.tagName === 'INPUT')[0]);
+    const edit = (value: string) => act(async () => { (field().onChange as (event: unknown) => void)({ target: { value } }); });
+    await edit('Old note');
+    await press(query('data-mobile-retry-btn')[0]);
+    if (target === 'another workspace') await render({ client: retryClient(), snapshot: makeSnapshot('FAILED') });
+    else await render({ snapshot: makeSnapshot('FAILED', 'other') });
+    if (target === 'same run again') await render({ snapshot });
+    await edit('New note');
+    await act(async () => finish());
+    expect(field().value).toBe('New note');
+    expect(client.retryRun).toHaveBeenCalledExactlyOnceWith(run_id, { note: 'Old note' });
+    expect(onRunUpdated).toHaveBeenCalledTimes(target === 'same run again' ? 1 : 0);
+  });
+
+  test('a failed refresh after retry offers a read without resubmitting the action', async () => {
+    const client = retryClient();
+    const run_id = 'run-mobile-01';
+    const retry = vi.spyOn(client, 'retryRun').mockResolvedValue({ run_id, status: 'RUNNING', retried_tasks: ['T2'] });
+    const onRunUpdated = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { container, press, query, onToast } = await renderMobile(client, { snapshot: makeSnapshot('FAILED'), onRunUpdated });
+    await press(query('data-mobile-retry-btn')[0]);
+    expect(container.textContent).toContain('$0.4200');
+    expect(query('data-mobile-retry-btn')).toHaveLength(0);
+    expect(onToast).not.toHaveBeenCalled();
+    await press(query('data-mobile-refresh-status')[0]);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(onRunUpdated).toHaveBeenCalledTimes(2);
+    expect(query('data-mobile-refresh-status')).toHaveLength(0);
+  });
+
   test.each([
     ['PAUSED', 'data-mobile-control'], ['WAITING_HUMAN', 'data-mobile-decision'], ['FAILED', 'data-mobile-retry-btn'],
   ])('an archived %s run stays read-only until explicitly restored', async (status, action) => {
-    const client = localClient();
-    vi.spyOn(client, 'getRunHandoff').mockRejectedValue(new Error('none'));
+    const client = retryClient();
     const snapshot = makeSnapshot(status);
     const row = { id: 'run-mobile-01', status, archived_at: 42, mode: 'interactive', created_at: 1, updated_at: 42,
       finished_at: null, elapsed_sec: 15, passed_tasks: 1, total_tasks: 2, passed_milestones: 0, total_milestones: 1 };
