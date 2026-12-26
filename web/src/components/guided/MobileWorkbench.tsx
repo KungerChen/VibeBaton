@@ -301,6 +301,7 @@ export function MobileWorkbench({
   const [handoff, setHandoff] = useState<RunHandoffResponse | null>(null);
   const [liveText, setLiveText] = useState('');
   const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
+  const [lastCheck, setLastCheck] = useState<typeof owner & { completed: boolean }>();
   const [approval, setApproval] = useState<RunApproval | null>(null);
   const [mergeTarget, setMergeTarget] = useState<{ runId: string; client: BatonApiClient; info: MergeTargetInfo | 'error' } | null>(null);
   const [mergeTargetAttempt, setMergeTargetAttempt] = useState(0);
@@ -317,6 +318,7 @@ export function MobileWorkbench({
     setDiff(null);
     setDiffUnavailable(false);
     setEvidence(null);
+    setLastCheck(undefined);
     setApproval(null);
     setReceipt(undefined);
     setMergeTarget(null);
@@ -385,6 +387,19 @@ export function MobileWorkbench({
     setReceipt(previous => previous !== pending ? previous : loaded ? undefined : { ...pending, failed: true });
   }
 
+  // The stream and the approval response can report the same completion in either order.
+  const check = lastCheck?.runId === runId && lastCheck.client === client ? lastCheck : undefined;
+  const evidenceKey = status === 'COMPLETED' || check?.completed ? 'completed' : check;
+  useEffect(() => { setEvidence(null); }, [signOffVisible, evidenceKey]);
+  useEffect(() => {
+    if (!runId || !signOffVisible || typeof client.getRunEvidence !== 'function') return;
+    let active = true;
+    void client.getRunEvidence(runId).then(res => {
+      if (active) setEvidence(res);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [runId, signOffVisible, client, reconnecting, evidenceKey]);
+
   // Approvals are numbered a1, a2…; overlapping reads can also repeat the same completion.
   const newestApproval = useRef<RunApproval | null>(null);
   useEffect(() => { newestApproval.current = null; }, [runId, client]);
@@ -394,16 +409,16 @@ export function MobileWorkbench({
     if (number(next) < number(previous) || (previous && previous.state !== 'running' && previous.approval_id === next?.approval_id)) return;
     newestApproval.current = next;
     setApproval(next);
-    if (next?.state === 'succeeded' && previous?.state === 'running') void refreshResult(next.result);
+    if (previous?.state === 'running' && next && next.state !== 'running') {
+      setLastCheck({ ...owner, completed: next.state === 'succeeded' });
+      if (next.state === 'succeeded') void refreshResult(next.result);
+    }
     if (next?.state === 'failed') reportMergeFailure(new ApiError(409, next.error, { ...next.details, code: next.code }));
   }
 
   useEffect(() => {
     if (!runId || !signOffVisible) return;
     let active = true;
-    if (typeof client.getRunEvidence === 'function') {
-      void client.getRunEvidence(runId).then((res) => { if (active) setEvidence(res); }).catch(() => {});
-    }
     if (typeof client.getRunApproval === 'function') {
       void client.getRunApproval(runId).then((res) => { if (active) applyApproval(res.approval); }).catch(() => {});
     }
@@ -536,10 +551,14 @@ export function MobileWorkbench({
       if (action === 'revise') setReviseNote(value => value === reviseNote ? '' : value);
       // Polling starts from this answer, so a connection lost right after it cannot hide how the merge ended.
       if (isFinalizeAccepted(result)) applyApproval(result.approval);
-      else void refreshResult(result);
+      else {
+        if (action === 'approve') setLastCheck({ ...owner, completed: result.status === 'COMPLETED' });
+        void refreshResult(result);
+      }
     } catch (err) {
       if (!stillShown()) return;
       if (action === 'approve' && err instanceof ApiError && err.status === 409) {
+        if (err.data?.gates?.length) setLastCheck({ ...owner, completed: false });
         reportMergeFailure(err);
         return;
       }

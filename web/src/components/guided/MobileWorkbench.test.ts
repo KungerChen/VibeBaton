@@ -295,6 +295,12 @@ describe('MobileWorkbench merge', () => {
 
   const run_id = 'run-mobile-01';
   const running = { approval_id: 'a1', state: 'running', started_at: 1, result_sha: sha, phase: 'integrating' } as const;
+  const proof = (command: string, passed = true) => ({
+    run_id, rfc_available: true, criteria: [],
+    run_level_receipts: [{ event_id: 10, scope: 'final' as const, target_id: run_id, command, exit_code: passed ? 0 : 1,
+      passed, duration_sec: 1, output_tail: '', created_at: 100 }],
+    summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1 },
+  });
 
   function mergeClient() {
     const client = localClient();
@@ -335,6 +341,7 @@ describe('MobileWorkbench merge', () => {
 
   test.each(['revise', 'approve', 'background'])('refreshes the shown run after %s finishes', async mode => {
     const client = mergeClient();
+    const evidence = vi.mocked(client.getRunEvidence).mockResolvedValueOnce(proof('old gate')).mockResolvedValue(proof('fresh gate'));
     const action = mode === 'revise' ? 'revise' : 'approve';
     const result = { ok: true, run_id, action, status: action === 'revise' ? 'PAUSED' : 'COMPLETED',
       backup_tag: null, base_branch: 'main', base_head: sha, merged_commit: sha } as const;
@@ -361,6 +368,34 @@ describe('MobileWorkbench merge', () => {
     }
     expect(finalize).toHaveBeenCalledOnce();
     expect(onRunUpdated).toHaveBeenCalledExactlyOnceWith(run_id);
+    expect(evidence).toHaveBeenCalledTimes(mode === 'revise' ? 1 : 2);
+    expect(container.textContent).toContain(mode === 'revise' ? 'old gate' : 'fresh gate');
+    expect(client.getRunDiff).toHaveBeenCalledOnce();
+  });
+
+  test.each(['conflict', 'completed', 'unavailable'])('refreshes only gate evidence after %s and ignores old replies', async mode => {
+    const client = mergeClient();
+    let late: (() => void) | undefined;
+    const evidence = vi.mocked(client.getRunEvidence);
+    if (mode === 'unavailable') evidence.mockResolvedValueOnce(proof('old gate'));
+    else evidence.mockReturnValueOnce(new Promise(resolve => { late = () => resolve(proof('old gate')); }))
+      .mockResolvedValue(proof('fresh gate', mode === 'completed'));
+    if (mode === 'completed') vi.mocked(client.getRunApproval).mockResolvedValue({ run_id, approval: running });
+    else vi.spyOn(client, 'finalizeRun').mockRejectedValue(new ApiError(409, 'failed', { code: 'GATE_FAILED', gates: [
+      { command: 'check', passed: false, exit_code: 1, duration_sec: 1 },
+    ] }));
+    const { container, render, press, query } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    if (mode === 'completed') await render({ snapshot: makeSnapshot('COMPLETED') });
+    else {
+      await press(query('data-mobile-approve-merge')[0]);
+      await confirmMerge(container);
+    }
+    await act(async () => late?.());
+    expect(evidence).toHaveBeenCalledTimes(2);
+    expect(client.getRunDiff).toHaveBeenCalledOnce();
+    expect(client.getRunApproval).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain('old gate');
+    if (mode !== 'unavailable') expect(container.textContent).toContain(mode === 'completed' ? 'fresh gate通过' : 'fresh gate未通过');
   });
 
   test('archiving while confirming a merge keeps the review visible and discards the pending confirmation', async () => {
@@ -392,6 +427,7 @@ describe('MobileWorkbench merge', () => {
     for (const text of shown) expect(container.textContent).toContain(text);
     expect(container.textContent).not.toContain(copy.mobileMergeDrifted);
     expect(client.getMergeTarget).toHaveBeenCalledOnce();
+    expect(client.getRunEvidence).toHaveBeenCalledOnce();
   });
 
   test('a refusal that arrives after another run was picked is not shown on that run', async () => {
@@ -418,13 +454,16 @@ describe('MobileWorkbench merge', () => {
     const tick = () => act(async () => { (poll.mock.calls.at(-1)![0] as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
     await tick();
     expect(propsOf(query('data-mobile-approve-merge')[0]).disabled).toBe(true);
+    expect(client.getRunEvidence).toHaveBeenCalledOnce();
     // A late answer about an older attempt changes nothing; the current one's failure is shown.
     approval.mockResolvedValueOnce({ run_id, approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'old' } });
     await tick();
     expect(container.textContent).not.toContain(copy.mobileMergeFailed);
+    expect(client.getRunEvidence).toHaveBeenCalledOnce();
     approval.mockResolvedValue({ run_id, approval: { approval_id: 'a2', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
     await tick();
     expect(container.textContent).toContain(copy.mobileMergeFailed);
+    expect(client.getRunEvidence).toHaveBeenCalledTimes(2);
   });
 
   test('cancelling the confirmation merges nothing', async () => {
