@@ -610,3 +610,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-060149-audit-resume-dialog | 2026-12-26 | 暂停恢复跨页面、跨服务去重和发车中断接续 | [LOG.md](LOG.md#20261226-060149-audit-resume-dialog) | 4a1d6a47，已自测，待用户验收
 20261226-061145-audit-quota-handoff | 2026-12-26 | 欠费和冷却并发、精确路径审批、过期阵容请求 | [LOG.md](LOG.md#20261226-061145-audit-quota-handoff) | a9d77019，已自测，待用户验收
 20261226-061238-audit-bound-control | 2026-12-26 | 同名运行绑定、跟随选择、战报校正及审批验证 | [LOG.md](LOG.md#20261226-061238-audit-bound-control) | 758e80c3，已自测，待用户验收
+20261226-062403-audit-recovery-meter | 2026-12-26 | 修复恢复框、阵容撤销、异常计费和计时，复核工作区回归 | [LOG.md](LOG.md#20261226-062403-audit-recovery-meter) | a982034d，已自测，待用户验收
