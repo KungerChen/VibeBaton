@@ -1,16 +1,18 @@
-"""CLI error boundary tests for `baton resolve` and `baton status`."""
+"""CLI error boundary tests for `baton resolve`, `baton status`, and `baton open`."""
 
 from __future__ import annotations
 
 import io
 import json
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from vibebaton import cli, mcp_server
+from vibebaton import cli, desktop_app, mcp_server, web_auth, web_server
 from vibebaton.db import ActiveRunError, StateStore
 from vibebaton.schemas import RunStatus
 
@@ -107,6 +109,112 @@ class TestCliErrorBoundaries(unittest.TestCase):
         self.assertEqual(payload["milestones"], [])
         self.assertEqual(payload["tasks"], [])
         self.assertIsInstance(payload["quotas"], list)
+
+    def _start_dummy_http_server(
+        self, status: int, content_type: str, body: bytes, *, headers: dict[str, str] | None = None,
+    ) -> tuple[ThreadingHTTPServer, int]:
+        extra_headers = headers or {}
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, server.server_address[1]
+
+    def test_open_rejects_non_studio_http_server_without_issuing_desktop_code(self) -> None:
+        cred_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cred_path = cred_dir / "credentials.json"
+        login_path = cred_dir / "desktop_login.json"
+        web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(cred_path)).update_config(enabled=True)
+
+        cases = (
+            ("200_html", 200, "text/html; charset=utf-8", b"<html><body>third-party app</body></html>", None),
+            ("404_plain", 404, "text/plain; charset=utf-8", b"Not Found", None),
+            ("200_other_json", 200, "application/json", b'{"status":"ok","service":"other"}', None),
+            ("302_redirect", 302, "text/plain; charset=utf-8", b"", {"Location": "http://127.0.0.1:7860/api/health"}),
+        )
+        for label, status, ctype, body, extra_headers in cases:
+            with self.subTest(case=label):
+                _, dummy_port = self._start_dummy_http_server(status, ctype, body, headers=extra_headers)
+                with (
+                    patch.object(cli, "default_credentials_path", return_value=cred_path),
+                    patch.object(desktop_app, "launch_studio_window") as launch,
+                ):
+                    code, out, err = self._run_cli("open", "--port", str(dummy_port))
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn(str(dummy_port), err)
+                launch.assert_not_called()
+                self.assertFalse(login_path.exists())
+
+    def test_open_rejects_out_of_range_ports_without_overflow_error(self) -> None:
+        cred_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cred_path = cred_dir / "credentials.json"
+        login_path = cred_dir / "desktop_login.json"
+        for bad_port in ("70000", "0", "-1"):
+            with (
+                self.subTest(port=bad_port),
+                patch.object(cli, "default_credentials_path", return_value=cred_path),
+                patch.object(desktop_app, "launch_studio_window") as launch,
+            ):
+                code, out, err = self._run_cli("open", "--port", bad_port)
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            self.assertIn("[error]", err)
+            launch.assert_not_called()
+            self.assertFalse(login_path.exists())
+
+    def test_open_real_studio_server_with_remote_auth_disabled_and_enabled(self) -> None:
+        for remote_enabled in (False, True):
+            with self.subTest(remote_auth_enabled=remote_enabled):
+                cred_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+                cred_path = cred_dir / "credentials.json"
+                login_path = cred_dir / "desktop_login.json"
+                if remote_enabled:
+                    web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(cred_path)).update_config(enabled=True)
+
+                server = web_server.VibeBatonWebServer(
+                    self.repo, host="127.0.0.1", port=0, credentials_path=cred_path,
+                )
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                self.addCleanup(server.shutdown)
+                port = server.server.server_address[1]
+
+                with (
+                    patch.object(cli, "default_credentials_path", return_value=cred_path),
+                    patch.object(desktop_app, "launch_studio_window", return_value="browser") as launch,
+                ):
+                    code, out, err = self._run_cli("open", "--port", str(port))
+                self.assertEqual(code, 0, msg=err)
+                self.assertEqual(out, "")
+                self.assertNotIn("Error:", err)
+                self.assertNotIn("[error]", err)
+                launch.assert_called_once()
+                opened_url = launch.call_args.args[0]
+                if remote_enabled:
+                    prefix = f"http://127.0.0.1:{port}/?desktop="
+                    self.assertTrue(opened_url.startswith(prefix), msg=opened_url)
+                    desktop_code = opened_url.removeprefix(prefix)
+                    saved = json.loads(login_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["code_sha256"], web_auth.hash_session_token(desktop_code))
+                else:
+                    self.assertEqual(opened_url, f"http://127.0.0.1:{port}/")
+                    self.assertFalse(login_path.exists())
 
 
 if __name__ == "__main__":

@@ -219,15 +219,13 @@ class TestBatonOpen(unittest.TestCase):
             self.assertEqual(cli.main(["ui", "--app"]), 0)
         self.assertIn(f"{cli._APP_FALLBACK_NOTICE}\n", output.getvalue())
 
-    def test_studio_probe_is_a_short_loopback_connect(self) -> None:
+    def test_studio_probe_rejects_raw_tcp_listener_and_invalid_ports(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as listener:
             port = listener.getsockname()[1]
-            with patch.object(socket, "create_connection", wraps=socket.create_connection) as connect:
-                self.assertTrue(self.probe(port))
-            address, = connect.call_args.args
-            self.assertEqual(address, ("127.0.0.1", port))
-            self.assertLessEqual(connect.call_args.kwargs["timeout"], 1)
+            self.assertFalse(self.probe(port))
         self.assertFalse(self.probe(port))
+        for bad_port in (0, -1, 70000):
+            self.assertFalse(self.probe(bad_port))
 
     def test_main_open_uses_requested_port(self) -> None:
         with patch.object(desktop_app, "launch_studio_window") as launch:

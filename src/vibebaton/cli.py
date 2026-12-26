@@ -8,16 +8,18 @@ import json
 import os
 import re
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import webbrowser
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
+from urllib.error import HTTPError, URLError
 from urllib.parse import SplitResult, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from vibebaton import RESOURCE_ROOT
 from . import (
@@ -917,13 +919,64 @@ _DEFAULT_STUDIO_PORT = 7860
 _APP_FALLBACK_NOTICE = "[info] No Edge/Chrome app-mode browser found; opened in default browser."
 
 
-def _studio_listening(port: int) -> bool:
-    # A sign-in code for a port where nothing listens would only expire unused.
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_STUDIO_HEALTH_OPENER = build_opener(ProxyHandler({}), _NoRedirectHandler())
+_STUDIO_HEALTH_MAX_BYTES = 65536
+
+
+def _is_valid_port(port: Any) -> bool:
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
+def _parse_studio_health(status: int, raw: bytes) -> str | bool:
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return False
+    if not isinstance(payload, dict):
+        return False
+    if status == 200:
+        if (
+            payload.get("status") == "ok"
+            and payload.get("mode") == "local"
+            and isinstance(payload.get("version"), str)
+            and isinstance(payload.get("repo"), str)
+            and isinstance(payload.get("quotas"), list)
+        ):
+            return "local"
+        return False
+    if status == 401:
+        if (
+            payload.get("status") == "auth_required"
+            and payload.get("auth_required") is True
+            and payload.get("authenticated") is False
+            and isinstance(payload.get("transport_allowed"), bool)
+        ):
+            return "auth_required"
+        return False
+    return False
+
+
+def _studio_listening(port: int) -> str | bool:
+    """Verify a local VibeBaton Studio is serving /api/health on loopback."""
+    if not _is_valid_port(port):
+        return False
+    url = f"http://127.0.0.1:{port}/api/health"
+    try:
+        with _STUDIO_HEALTH_OPENER.open(url, timeout=1.0) as resp:
+            status = getattr(resp, "status", 0)
+            raw = resp.read(_STUDIO_HEALTH_MAX_BYTES)
+    except HTTPError as exc:
+        with exc:
+            status = exc.code
+            raw = exc.read(_STUDIO_HEALTH_MAX_BYTES)
+    except (OSError, URLError, HTTPException, OverflowError, ValueError):
+        return False
+    return _parse_studio_health(status, raw)
 
 
 def _desktop_login_target(url: str) -> SplitResult | None:
@@ -1012,17 +1065,28 @@ def cmd_open(args: argparse.Namespace, *, launch: Callable[..., object] | None =
         from .desktop_app import launch_studio_window
 
         launch = launch_studio_window
-    if not _studio_listening(args.port):
+    if not _is_valid_port(args.port):
+        print(
+            f"[error] Invalid port {args.port}: expected an integer between 1 and 65535.",
+            file=sys.stderr,
+        )
+        return 1
+    studio_state = _studio_listening(args.port)
+    if not studio_state:
         start = "baton ui" if args.port == _DEFAULT_STUDIO_PORT else f"baton ui --port {args.port}"
         print(f"Error: no VibeBaton Studio is listening on port {args.port}. Start it with: {start}", file=sys.stderr)
         return 1
-    try:
-        code = web_auth.issue_desktop_code(default_credentials_path().resolve())
-    except OSError as exc:
-        print(f"Error: could not write the desktop sign-in code: {exc}", file=sys.stderr)
-        return 2
+    if studio_state == "local":
+        url = f"http://127.0.0.1:{args.port}/"
+    else:
+        try:
+            code = web_auth.issue_desktop_code(default_credentials_path().resolve())
+        except OSError as exc:
+            print(f"Error: could not write the desktop sign-in code: {exc}", file=sys.stderr)
+            return 2
+        url = f"http://127.0.0.1:{args.port}/?desktop={code}"
     mode = launch(
-        f"http://127.0.0.1:{args.port}/?desktop={code}",
+        url,
         app_mode=bool(args.app),
         open_browser=webbrowser.open,
     )
