@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -11,6 +14,25 @@ from . import studio_settings
 
 _POINTER = "data_location.json"
 _HOME_PREFIX = "~/.vibebaton/"
+_DATA_DIR_LOCK = threading.Lock()
+_DATA_DIR_CACHE: tuple[tuple[object, ...], Path | None] | None = None
+
+
+def _invalidate_data_dir_cache() -> None:
+    global _DATA_DIR_CACHE
+    with _DATA_DIR_LOCK:
+        _DATA_DIR_CACHE = None
+
+
+def _read_pointer(pointer: Path) -> Path | None:
+    try:
+        raw = json.loads(pointer.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        chosen = Path(raw["data_dir"])
+        return chosen if chosen.is_absolute() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def home_dir() -> Path:
@@ -20,20 +42,34 @@ def home_dir() -> Path:
 
 def data_dir() -> Path:
     """The chosen data folder, or the default one when none is set or the chosen one is gone."""
+    global _DATA_DIR_CACHE
+    home = home_dir()
+    pointer = home / _POINTER
     try:
-        chosen = Path(json.loads((home_dir() / _POINTER).read_text(encoding="utf-8"))["data_dir"])
-        if chosen.is_absolute() and chosen.is_dir():
-            return chosen
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return home_dir()
+        st = pointer.stat()
+    except OSError:
+        with _DATA_DIR_LOCK:
+            _DATA_DIR_CACHE = ((pointer, None), None)
+        return home
+    cache_key: tuple[object, ...] = (pointer, st.st_mtime_ns, st.st_size, st.st_ino)
+    with _DATA_DIR_LOCK:
+        if _DATA_DIR_CACHE is not None and _DATA_DIR_CACHE[0] == cache_key:
+            chosen = _DATA_DIR_CACHE[1]
+        else:
+            chosen = _read_pointer(pointer)
+            _DATA_DIR_CACHE = (cache_key, chosen)
+    if chosen is not None and chosen.is_dir():
+        return chosen
+    return home
 
 
 def expand(path: str | Path) -> Path:
     """Expand ``~``; paths written for the default data folder follow it when it moves."""
     text = Path(path).as_posix()
-    if text.startswith(_HOME_PREFIX) and data_dir() != home_dir():
-        return data_dir() / text[len(_HOME_PREFIX):]
+    if text.startswith(_HOME_PREFIX):
+        target = data_dir()
+        if target != home_dir():
+            return target / text[len(_HOME_PREFIX):]
     return Path(path).expanduser()
 
 
@@ -45,14 +81,18 @@ def load_default_workspace(credentials_path: Path) -> Path | None:
 
 
 def save_default_workspace(credentials_path: Path, value: object) -> None:
-    document = studio_settings._document(credentials_path)
     if value is None:
-        document.pop("default_workspace", None)
+        def _apply(document: dict[str, object]) -> None:
+            document.pop("default_workspace", None)
     else:
         if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
             raise ValueError("The default project must be an existing folder")
-        document["default_workspace"] = str(Path(value).resolve())
-    studio_settings._write(credentials_path, document)
+        resolved = str(Path(value).resolve())
+
+        def _apply(document: dict[str, object]) -> None:
+            document["default_workspace"] = resolved
+
+    studio_settings.update_settings_document(credentials_path, _apply)
 
 
 def describe(credentials_path: Path) -> dict[str, object]:
@@ -91,7 +131,7 @@ def move_data_dir(credentials_path: Path, value: object, workspace: Path) -> Non
         if entry.name == _POINTER or entry.name.startswith("backup-"):
             continue
         existing = target / entry.name
-        if existing.exists():
+        if os.path.lexists(existing):
             backup.mkdir(exist_ok=True)
             shutil.move(str(existing), str(backup / entry.name))
         if entry.is_dir():
@@ -101,8 +141,22 @@ def move_data_dir(credentials_path: Path, value: object, workspace: Path) -> Non
     pointer = home_dir() / _POINTER
     if value is None or target == home_dir().resolve():
         pointer.unlink(missing_ok=True)
+        _invalidate_data_dir_cache()
         return
     pointer.parent.mkdir(parents=True, exist_ok=True)
-    temporary = pointer.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"data_dir": str(target)}, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(pointer)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=pointer.parent, delete=False, suffix=".tmp"
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump({"data_dir": str(target)}, handle, ensure_ascii=False)
+        os.replace(temporary, pointer)
+    except BaseException:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    _invalidate_data_dir_cache()

@@ -74,6 +74,47 @@ class StudioStorageTests(unittest.TestCase):
         self.assertEqual(studio_settings.load(self.keys)["cli_scan_cache_minutes"], 30)
         self.assertEqual(studio_storage.describe(self.keys)["default_workspace"], str(self.project))
 
+    def test_data_dir_and_expand_cache_pointer_reads_until_changed(self) -> None:
+        target1 = self.root / "target1"
+        target2 = self.root / "target2"
+        target3 = self.root / "target3"
+        target3.mkdir()
+
+        self.move(target1)
+        studio_storage._invalidate_data_dir_cache()
+        real_read = studio_storage._read_pointer
+        with patch.object(studio_storage, "_read_pointer", wraps=real_read) as mocked_read:
+            for _ in range(3):
+                self.assertEqual(studio_storage.data_dir(), target1)
+                self.assertEqual(studio_storage.expand("~/.vibebaton/pricing_cache.json"), target1 / "pricing_cache.json")
+            self.assertEqual(mocked_read.call_count, 1)
+
+            self.move(target2)
+            self.assertEqual(studio_storage.data_dir(), target2)
+            self.assertEqual(studio_storage.expand("~/.vibebaton/pricing_cache.json"), target2 / "pricing_cache.json")
+            self.assertEqual(mocked_read.call_count, 2)
+
+            pointer = self.home / ".vibebaton" / "data_location.json"
+            replacement = self.home / ".vibebaton" / "data_location.new"
+            replacement.write_text(json.dumps({"data_dir": str(target3)}), encoding="utf-8")
+            replacement.replace(pointer)
+            self.assertEqual(studio_storage.data_dir(), target3)
+            self.assertEqual(studio_storage.data_dir(), target3)
+            self.assertEqual(mocked_read.call_count, 3)
+
+            target3.rmdir()
+            self.assertEqual(studio_storage.data_dir(), self.home / ".vibebaton")
+            self.assertEqual(mocked_read.call_count, 3)
+
+    def test_move_data_dir_failed_pointer_replace_cleans_up_temp_file(self) -> None:
+        target = self.root / "failed_move"
+        with (
+            patch.object(studio_storage.os, "replace", side_effect=OSError("replace failed")),
+            self.assertRaisesRegex(OSError, "replace failed"),
+        ):
+            self.move(target)
+        self.assertEqual(list((self.home / ".vibebaton").glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
