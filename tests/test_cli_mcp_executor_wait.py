@@ -345,17 +345,21 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self._allow_launch()
 
         def advance():
-            if pause_again:
+            if action == "pause":
                 self.store.pause_run(self.run_id, manual_request="Keep paused")
+            elif action in ("reject", "revise"):
+                self.store.resolve_decision(self.run_id, action, decision_id=self._open())
             else:
+                self.store.log_event(self.run_id, "run_paused", actor="engine")
                 self.store.log_event(self.run_id, "limit_warning")
 
         sources = (self._cli_resolve, self._mcp_resume)
         cases = [(self._during_executor_exit, source) for source in (*sources, self._web_resume)]
         cases.extend((self._during_schema_retry, source) for source in sources)
         for during, resume in cases:
-            for pause_again in (False, True):
-                with self.subTest(source=resume.__name__, during=during.__name__, pause_again=pause_again):
+            for action in ("receipt", "pause", "reject", "revise"):
+                pause_again = action != "receipt"
+                with self.subTest(source=resume.__name__, during=during.__name__, action=action):
                     self.store.pause_run(self.run_id)
                     before = len(self.seen)
                     with during(advance):
@@ -370,6 +374,9 @@ class TestCliMcpExecutorWait(unittest.TestCase):
                     self.assertEqual(self._status(), "PAUSED" if pause_again else "RUNNING")
                     self.assertEqual(len(self.seen), before if pause_again else before + 1)
                     self.assertEqual(self._event_count("run_resumed"), len(self.seen))
+                    if pause_again:
+                        self.assertEqual(self._cli_resolve(), 0)
+                        self.assertEqual(self.seen[before:], [False])
 
     def _check_manual_resume(self, resume) -> None:
         self._allow_launch()
