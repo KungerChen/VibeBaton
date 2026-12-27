@@ -352,23 +352,21 @@ def _repo_relative_posix(repo_resolved: Path, raw_path: str) -> str | None:
 def ensure_runtime_excluded(repo: Path, cfg: BatonConfig) -> bool:
     """Append VibeBaton runtime exclude patterns to the repository's ``info/exclude``.
 
-    Resolves the exclude file with ``rev-parse --git-path info/exclude`` (resolving relative paths
-    against ``repo``, not the process working directory), creates ``info/`` if absent, prefixes patterns
-    with ``rev-parse --show-prefix``, and excludes only VibeBaton runtime directories plus ``db_path*`` and
-    ``worktree_root/`` from ``cfg``. Never excludes ``.baton/baton.toml`` or ``.baton/00_RFC.md``.
+    One ``rev-parse`` confirms the worktree and names the exclude file (relative paths resolve against
+    ``repo``, not the process working directory) and the pattern prefix. Creates ``info/`` if absent and
+    excludes only VibeBaton runtime directories plus ``db_path*`` and ``worktree_root/`` from ``cfg``, never
+    ``.baton/baton.toml`` or ``.baton/00_RFC.md``.
     Skips patterns already present, precedes newly added lines with
     ``# VibeBaton runtime (added automatically)``, and swallows ``OSError`` / ``GitError`` (returning ``False``).
     """
-    if not is_git_repository(repo):
-        return False
     try:
-        exclude_raw = _run_git(repo, ["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
-        if not exclude_raw:
+        query = ["rev-parse", "--is-inside-work-tree", "--git-path", "info/exclude", "--show-prefix"]
+        # Split before stripping: the repository root's prefix is an empty line.
+        fields = [field.strip() for field in _run_git(repo, query).stdout.split("\n")]
+        if len(fields) != 4 or fields[0] != "true" or not fields[1] or fields[3]:
             return False
-        exclude_candidate = Path(exclude_raw)
-        exclude_path = exclude_candidate if exclude_candidate.is_absolute() else (repo / exclude_candidate)
-
-        prefix = _run_git(repo, ["rev-parse", "--show-prefix"]).stdout.strip().replace("\\", "/").lstrip("/")
+        exclude_path = repo / fields[1]
+        prefix = fields[2].replace("\\", "/").lstrip("/")
         if prefix and not prefix.endswith("/"):
             prefix += "/"
 
@@ -384,11 +382,7 @@ def ensure_runtime_excluded(repo: Path, cfg: BatonConfig) -> bool:
         exclude_path.parent.mkdir(parents=True, exist_ok=True)
         existing_text = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.exists() else ""
         existing_lines = {line.strip() for line in existing_text.splitlines()}
-        missing: list[str] = []
-        for pattern in patterns:
-            if pattern not in existing_lines and pattern not in missing:
-                missing.append(pattern)
-
+        missing = [pattern for pattern in dict.fromkeys(patterns) if pattern not in existing_lines]
         if not missing:
             return True
 

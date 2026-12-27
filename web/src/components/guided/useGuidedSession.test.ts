@@ -13,6 +13,11 @@ function initialSession(): GuidedSession {
   };
 }
 
+/** A client whose session loads as given; the writes answer as each test needs. */
+function sessionApi(loaded: unknown, saveGuidedSession = vi.fn(), resetGuidedSession = vi.fn()) {
+  return { getGuidedSession: vi.fn().mockResolvedValue(loaded), saveGuidedSession, resetGuidedSession };
+}
+
 describe('useGuidedSession', () => {
   let state: GuidedSessionState;
 
@@ -80,11 +85,7 @@ describe('useGuidedSession', () => {
   test('binds every draft write to the workspace that supplied the session', async () => {
     const workspace = { path: '/repo', generation: 7 };
     const loaded = initialSession();
-    const api = {
-      getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }),
-      saveGuidedSession: vi.fn().mockResolvedValue(loaded),
-      resetGuidedSession: vi.fn(),
-    };
+    const api = sessionApi({ ...loaded, workspace }, vi.fn().mockResolvedValue(loaded));
     await mountSession(api);
     const draft = { brainstorm: { latest_rfc_draft: '# Source draft' } };
     const stage = { active_stage: 'blueprint' } as const;
@@ -99,10 +100,8 @@ describe('useGuidedSession', () => {
     const beta = { path: '/beta', generation: 8 };
     const loaded = initialSession();
     const first = deferred<GuidedSession>();
-    const source = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace: alpha }),
-      saveGuidedSession: vi.fn().mockReturnValue(first.promise), resetGuidedSession: vi.fn() };
-    const target = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace: beta }),
-      saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
+    const source = sessionApi({ ...loaded, workspace: alpha }, vi.fn().mockReturnValue(first.promise));
+    const target = sessionApi({ ...loaded, workspace: beta });
     const preserveDraft = vi.fn();
     const hook = await mountSession(source, false, preserveDraft);
     const draft = { guided_entry: 'paste', guided_pasted_rfc: '# Unsaved RFC' };
@@ -123,7 +122,7 @@ describe('useGuidedSession', () => {
     const loaded = initialSession();
     const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(loaded);
     if (mode !== 'retry') save.mockRejectedValueOnce(new Error('offline'));
-    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const api = sessionApi({ ...loaded, workspace }, save);
     const preserve = vi.fn();
     const hook = await mountSession(api, false, preserve);
     const reply = { brainstorm: { guided_turn_snapshot: '{}', selected_l0_model: 'codex:old' } };
@@ -145,8 +144,7 @@ describe('useGuidedSession', () => {
 
   test.each(['reply', 'snapshot'])('preserves only manual RFC edits around an automatic %s', async source => {
     const workspace = { path: '/repo', generation: 7 };
-    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...initialSession(), workspace }),
-      saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
+    const api = sessionApi({ ...initialSession(), workspace });
     const preserve = vi.fn();
     const hook = await mountSession(api, false, preserve);
     const generated = { brainstorm: { guided_pasted_rfc: '# Generated', ...(source === 'reply'
@@ -254,11 +252,8 @@ describe('useGuidedSession', () => {
     const firstSaved = { ...loaded, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# draft' } };
     const finalSaved = { ...firstSaved, active_stage: 'blueprint' as const };
     const resetFailure = new Error('reset failed');
-    const api = {
-      getGuidedSession: vi.fn().mockResolvedValue(loaded),
-      saveGuidedSession: vi.fn().mockReturnValueOnce(write.promise).mockResolvedValueOnce(firstSaved).mockResolvedValueOnce(finalSaved),
-      resetGuidedSession: vi.fn().mockRejectedValue(resetFailure),
-    };
+    const api = sessionApi(loaded, vi.fn().mockReturnValueOnce(write.promise).mockResolvedValueOnce(firstSaved)
+      .mockResolvedValueOnce(finalSaved), vi.fn().mockRejectedValue(resetFailure));
     await mountSession(api);
     act(() => state.save({ brainstorm: { latest_rfc_draft: '# draft' } }));
     await act(async () => { vi.advanceTimersByTime(400); });
@@ -319,7 +314,7 @@ describe('useGuidedSession', () => {
     const rev3 = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, guided_pasted_rfc: '# v1' } };
     const rev6 = { ...rev3, revision: 6, active_stage: 'blueprint' as const };
     const save = vi.fn().mockResolvedValueOnce(rev3).mockResolvedValueOnce(rev6);
-    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const api = sessionApi({ ...loaded, workspace }, save);
     await mountSession(api);
 
     await act(async () => {
@@ -341,7 +336,7 @@ describe('useGuidedSession', () => {
     const loaded = { ...initialSession(), revision: 4 };
     const conflict = new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' });
     const save = vi.fn().mockRejectedValueOnce(conflict);
-    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const api = sessionApi({ ...loaded, workspace }, save);
     await mountSession(api);
 
     await act(async () => {
@@ -357,20 +352,23 @@ describe('useGuidedSession', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight',
+    lineup: initialSession().workflow.lineup });
+  const freeze = {
+    brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
+    workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
+  };
+
   test('maps 409 SESSION_CONFLICT during atomic launch freeze to PendingLaunchConflict without retrying', async () => {
     const workspace = { path: '/repo', generation: 1 };
     const loaded = { ...initialSession(), revision: 2 };
     const conflict = new ApiError(409, 'Another window prepared a launch', { code: 'SESSION_CONFLICT' });
     const save = vi.fn().mockRejectedValueOnce(conflict);
-    const api = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }), saveGuidedSession: save, resetGuidedSession: vi.fn() };
+    const api = sessionApi({ ...loaded, workspace }, save);
     await mountSession(api);
 
-    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
     await act(async () => {
-      state.save({
-        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
-        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
-      });
+      state.save(freeze);
       await expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict);
     });
     expect(state.sessionConflict).toBe(true);
@@ -383,26 +381,14 @@ describe('useGuidedSession', () => {
   test('rechecks uncertain atomic launch freeze via GET using revision without auto-launching', async () => {
     const workspace = { path: '/repo', generation: 1 };
     const loaded = { ...initialSession(), revision: 2 };
-    const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight', lineup: loaded.workflow.lineup });
-    const committed = {
-      ...loaded, revision: 3,
-      brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
-      workflow: { ...loaded.workflow, launch_request_id: 'key-a', guided_pending_launch: pending },
-    };
-    const api = {
-      getGuidedSession: vi.fn()
-        .mockResolvedValueOnce({ ...loaded, workspace })
-        .mockResolvedValueOnce({ ...committed, workspace }),
-      saveGuidedSession: vi.fn().mockRejectedValueOnce(new Error('network timeout')),
-      resetGuidedSession: vi.fn(),
-    };
+    const committed = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, ...freeze.brainstorm },
+      workflow: { ...loaded.workflow, ...freeze.workflow } };
+    const api = sessionApi({ ...committed, workspace }, vi.fn().mockRejectedValueOnce(new Error('network timeout')));
+    api.getGuidedSession.mockResolvedValueOnce({ ...loaded, workspace });
     await mountSession(api);
 
     await act(async () => {
-      state.save({
-        brainstorm: { latest_rfc_draft: '# Draft A', guided_pasted_rfc: '# Draft A' },
-        workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
-      });
+      state.save(freeze);
       await expect(state.flush()).rejects.toThrow('network timeout');
     });
     // Recheck read back our committed freeze at revision 3, without resending PUT or auto-launching.
