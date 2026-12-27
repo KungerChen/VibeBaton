@@ -8853,3 +8853,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`a105c354`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 254/254 文件 **4,441/4,441 passed**（**24.96s**）、`vite build` 8.62s 0 警告。
   - Python 双平台独立全量（`73e041c1`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,236 passed / 0 failed / 7 skipped**，总耗时降至 **212.5s**，累计较第 18 波提速 **139.3s / -39.6%**；Windows `test_conflict_resolver_engine` 降至 **59.5s**，累计提速 **60.0%**；回执 `73e041c12ba9-f450aebc0d14`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-172600-opt-wave26-cli-wake-handoff-assistant-clocks
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@379d75b2`，代码提交 `fcade670`..`9f32ad0d`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **CLI 子进程即时唤醒与评审调用提速（`bb0582a0`、`9f32ad0d`）**：`cli_runner.py:run_provider_cli` 将无条件 `asyncio.sleep(0.1)` 替换为 `asyncio.wait({finished}, timeout=wait_sec)`，消除每次 CLI 调用的 100ms 尾延迟，并同步更新 Windows 取消竞态用例 `test_gate_process_cleanup.py` 拦截点；`test_repair_review_calls.py` 改为内存伪进程管道与浮点冷却时长（保留真实 OS 进程用例），耗时从 33.7s 降至 **11.97s**（提速 2.8x）。
+  - **交接与评审事件热路径优化（`d0985d54`）**：`handoff.py` 消除 `inspect_handoff` 重复 `_branch_exists`、复用 `_linked_worktrees` 返回的 `HEAD` 并移除 `cleanup_takeover_worktrees` 冗余二次 `_assert_clean`；`engine_review.py:_review_history`（保持 1,499 行红线内）切换至 `get_events_by_kinds()` 走索引；`test_failure_diagnosis_web.py` 为 `_ServerCase` 启用 `poll_interval=0.01` 与 `open_loopback_request`。
+  - **后台门禁与引导会话测试提速（`9fd9a7f3`）**：`web_server.py:_hold_verified_ref`（净增 +1 行）支持可选 `lock_timeout_ms` 参数，使 `test_final_gate_background.py` 耗时由 24.9s 降至 **10.6s**（保留真实 SQLite/ref 锁竞态语义）；`test_guided_session_api.py:settle()` 改为单次 `git fast-import` 削减 236 次 Git 子进程。
+  - **前端助手流式渲染隔离、过期时钟停转与超时异常修复（`fcade670`、`192c6036`）**：`AssistantPanel.tsx` 将 30ms `useSteadyReveal` 与 1s 计时下沉至 `<ActiveAnswerItem>`/`<TailReply>`，并以单次 `setTimeout` 的 `useQuotaCoolingDown` 替代每秒轮询；修复 `AssistantToolbar.tsx` 缺失依赖数组导致的 `keydown` 监听抖动与 `AssistantRoot.tsx` `MutationObserver` 过滤；修复 `ProjectPricing.tsx` 与 `RemoteAccessSettings.tsx` 过期后 `useLiveClock` 仍持续空转；修复 `GraphEditor.tsx:probeDoctorRole` 超时后延迟拒绝触发未捕获 Promise 拒绝。
+- **验证**：
+  - 前端全量（`192c6036`，后续提交仅改 Python 测试）：`tsc --noEmit` 0 错误、`vitest run` 254/254 文件 **4,447/4,447 passed**（29.18s）、`vite build` 8.73s 0 警告。
+  - Python 双平台独立全量（`9f32ad0d`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,236 passed / 0 failed / 7 skipped**，总耗时降至 **204.2s**，累计较第 18 波提速 **147.6s / -42.0%**；回执 `9f32ad0d51c3-f6fa204bee57`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +1、`engine.py` +0、`engine_review.py` 1,499 行）。
