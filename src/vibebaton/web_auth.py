@@ -155,7 +155,7 @@ def _consume_desktop_code(path: Path, code: str, clock: Callable[[], float]) -> 
 def _consume_locked_desktop_code(path: Path, code: str, now: float) -> bool:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         data = None
 
     digest = data.get("code_sha256") if isinstance(data, dict) else None
@@ -361,7 +361,7 @@ class RemoteAuthManager:
             self._disk_state = stamp
             try:
                 raw = json.loads(data.decode("utf-8"))
-            except ValueError:
+            except (ValueError, RecursionError):
                 raw = None
             if not isinstance(raw, dict):
                 if reload:

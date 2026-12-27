@@ -67,6 +67,8 @@ class ReviewPartsTests(unittest.TestCase):
             packet.verify(json.dumps({"verdict": "PASS", "read_receipt": list(reversed(receipt))}))
         with self.assertRaises(SplitError):
             packet.verify(json.dumps({"verdict": "PASS", "read_receipt": receipt[:-1]}))
+        with self.assertRaises(SplitError):
+            packet.verify('{"a":' + "[" * 12000 + "]" * 12000 + "}")
         for path in (chunks[1], packet.manifest.parent / "full.json", packet.manifest):
             original = path.read_bytes()
             path.write_bytes(b"!" + original[1:])

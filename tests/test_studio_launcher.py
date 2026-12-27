@@ -477,6 +477,12 @@ class StudioLauncherHelperTests(unittest.TestCase):
             self.assertTrue(flags & fake_new_group)
             self.assertFalse(flags & fake_detached)
 
+    def test_urlopen_uses_no_redirect_handler(self) -> None:
+        handler = studio_launcher._NoRedirectHandler()
+        self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "http://127.0.0.1:9999/other"))
+        opener = studio_launcher.urlopen.__self__
+        self.assertTrue(any(isinstance(h, studio_launcher._NoRedirectHandler) for h in opener.handlers))
+
 
 if __name__ == "__main__":
     unittest.main()

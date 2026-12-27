@@ -883,5 +883,7 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
         handler = opencode_api._SafeRedirectHandler()
         req = opencode_api.urllib.request.Request("https://opencode.ai/console/models")
         for bad_target in ("file:///etc/passwd", "ftp://opencode.ai/x", "https:///no-host"):
+            fp = io.BytesIO(b"redirect")
             with self.subTest(target=bad_target), self.assertRaises(ValueError):
-                handler.redirect_request(req, None, 302, "Found", {}, bad_target)
+                handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+            self.assertTrue(fp.closed)

@@ -398,7 +398,7 @@ def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
             if raw is None:
                 continue
             scripts = json.loads(raw).get("scripts")
-        except (OSError, RuntimeError, ValueError, AttributeError):
+        except (OSError, RuntimeError, ValueError, AttributeError, RecursionError):
             continue
         prefix = "" if folder == repo else f"cd {shlex.quote(folder.name)} && "
         source = "package.json" if folder == repo else f"{folder.name}/package.json"
@@ -967,7 +967,7 @@ def _parse_guide(raw: str | None) -> BrainstormGuide | None:
         return None
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None

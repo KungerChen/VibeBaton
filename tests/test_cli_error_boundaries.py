@@ -229,6 +229,10 @@ class TestCliErrorBoundaries(unittest.TestCase):
                     self.assertEqual(opened_url, f"http://127.0.0.1:{port}/")
                     self.assertFalse(login_path.exists())
 
+    def test_parse_studio_health_deeply_nested_json_returns_false(self) -> None:
+        deep = ("[" * 12000 + "]" * 12000).encode("utf-8")
+        self.assertIs(cli._parse_studio_health(200, deep), False)
+
 
 if __name__ == "__main__":
     unittest.main()

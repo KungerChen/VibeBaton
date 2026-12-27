@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from . import studio_settings, studio_storage, web_auth
 from .studio_build import needs_web_build, record_web_build, web_inputs, web_packages_match
@@ -26,8 +26,13 @@ from .cli_runner import _which_without_curdir
 from .credentials import default_credentials_path
 from .desktop_app import launch_studio_window
 
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
 # The launch handshake must always go to this machine, even if a proxy is configured.
-urlopen = build_opener(ProxyHandler({})).open
+urlopen = build_opener(ProxyHandler({}), _NoRedirectHandler()).open
 
 _SPLASH_TEMPLATE = """<!doctype html>
 <html lang="en" data-motion="__MOTION__">

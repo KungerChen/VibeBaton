@@ -211,6 +211,13 @@ class RemoteAuthManagerTests(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertIsNone(mgr.verify_session_token(raw_token))
 
+    def test_consume_locked_desktop_code_deeply_nested_json_returns_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code_path = Path(tmp) / "desktop_login.json"
+            code_path.write_text("[" * 12000 + "]" * 12000, encoding="utf-8")
+            self.assertIs(web_auth._consume_locked_desktop_code(code_path, "secret-code", 100.0), False)
+            self.assertFalse(code_path.exists())
+
 
 class WebServerRemoteAuthTests(GuidedApiTestCase):
     """End-to-end HTTP and SSE enforcement for remote auth and desktop privilege boundaries."""

@@ -648,7 +648,7 @@ class RepairMixin:
                                                        for r in raw["repairs"]))
             if raw["baseline"] != asdict(baseline):
                 raise _engine.RepairStopped("changed_repair_baseline")
-        except (OSError, KeyError, TypeError, ValueError) as exc:
+        except (OSError, KeyError, TypeError, ValueError, RecursionError) as exc:
             raise _engine.RepairStopped("unreadable_repair_receipt") from exc
         return receipt, data
 

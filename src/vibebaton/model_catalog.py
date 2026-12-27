@@ -61,6 +61,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         parts = urllib.parse.urlsplit(newurl)
         if parts.scheme not in ("http", "https") or not parts.hostname:
+            if fp is not None and hasattr(fp, "close"):
+                fp.close()
             raise ValueError("Model catalog redirected to an unsupported URL scheme.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -968,7 +970,7 @@ def _fetch_json_request(
                 raw = response.read(_MAX_FEED_BYTES + 1)
         else:
             custom = urllib.request.build_opener(_SafeRedirectHandler()) if _STDLIB_URLOPEN is urllib.request.urlopen else None
-            open_fn = custom.open if custom is not None else _STDLIB_URLOPEN
+            open_fn = custom.open if custom is not None else urllib.request.urlopen
             with open_fn(request, timeout=timeout_sec) as response:
                 raw = response.read(_MAX_FEED_BYTES + 1)
     except urllib.error.HTTPError as exc:

@@ -247,7 +247,7 @@ def load_cli_registry(path: str | Path | None = None) -> CliRegistry:
     source = Path(path) if path is not None else REGISTRY_PATH
     try:
         data: Any = json.loads(source.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Invalid CLI registry JSON in {source}: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError("CLI registry root must be a JSON object")

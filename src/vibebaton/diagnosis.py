@@ -1384,7 +1384,7 @@ def parse_diagnosis_output(
         try:
             data = json.loads(block.group(1))
             parse_error = None if isinstance(data, dict) else "invalid_json"
-        except ValueError:
+        except (ValueError, RecursionError):
             parse_error = "invalid_json"
     result: dict[str, Any] = {
         "narrative": narrative, "category": "undetermined", "model_category": None, "category_overridden": None,
@@ -2291,7 +2291,7 @@ def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]
     for line in lines:
         try:
             turn = json.loads(line.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and isinstance(turn.get("content"), str):
             turns.append(turn)

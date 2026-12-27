@@ -517,7 +517,7 @@ def detect_editable_venv_warnings(repo: Path, extra_dirs: Sequence[str] = ()) ->
                     continue
                 try:
                     payload = json.loads(direct_url.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     continue
                 if not isinstance(payload, dict):
                     continue

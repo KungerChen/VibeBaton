@@ -53,7 +53,7 @@ def _motion_preference(value: object) -> str:
 def _document(credentials_path: Path) -> dict[str, object]:
     try:
         document = json.loads(settings_path(credentials_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         document = {}
     return document if isinstance(document, dict) else {}
 

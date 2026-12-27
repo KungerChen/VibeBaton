@@ -8996,3 +8996,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`9266df13`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,479/4,479 passed**（24.75s）、`vite build` 9.22s 0 警告。
   - Python 双平台独立全量（`696e21ce`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,299 passed / 0 failed / 7 skipped**，耗时再刷新低至 **107.4s**，累计较第 18 波提速 **244.4s / -69.5%**；回执 `696e21ce1ebf-ba1e52c53faa`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +10、无超 1,500 行新文件）。
+
+
+## 20261226-190400-opt-wave36-http-redirect-json-recursion-sweep
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@44ada61a`，代码提交 `a92d846d`..`38330837`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **全仓 HTTP 重定向与套接字清理收口（`a92d846d`）**：`studio_launcher.py` 为 `/api/health` 探针补齐 `_NoRedirectHandler`；`model_catalog.py`、`opencode_api.py`、`pricing.py` 在 `_SafeRedirectHandler.redirect_request` 拒绝非法重定向前显式关闭 `fp` 消除套接字泄漏，并修正 `model_catalog.py:971` 回退使用 `urllib.request.urlopen`。
+  - **全仓剩余 `json.loads` / `raw_decode` `RecursionError` 收口（`38330837`）**：在 `cli.py`、`schemas.py`、`web_auth.py`、`brainstorm.py`、`diagnosis.py`、`review_parts.py`、`engine_repair.py`、`studio_settings.py`、`studio_storage.py`、`translation.py`、`studio_build.py`、`gates.py`、`cli_registry.py` 共 13 个模块 19 处解析边界补齐 `RecursionError` 捕获（**生产代码净增 0 行**，`brainstorm.py` 保持 1,495 行），彻底收口深层嵌套 JSON 击穿风险；同步确认前端全仓 XSS / `innerHTML` / `window.open` / `target="_blank"` 100% 干净。
+- **验证**：
+  - Python 双平台独立全量（`38330837`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,305 passed / 0 failed / 7 skipped**，耗时 **106.3s**，回执 `38330837ee48-65d989ccbb79`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`brainstorm.py` 1,495 行）。

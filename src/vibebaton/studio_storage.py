@@ -32,7 +32,7 @@ def _read_pointer(pointer: Path) -> Path | None:
             return None
         chosen = Path(raw["data_dir"])
         return chosen if chosen.is_absolute() else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
