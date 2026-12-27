@@ -380,7 +380,7 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
 def parse_options(argv, *, parser=None):
     parser = parser or argparse.ArgumentParser()
     parser.description, parser.formatter_class = __doc__, argparse.RawDescriptionHelpFormatter
-    parser.add_argument("-j", type=int, default=DEFAULT_JOBS, help=f"modules to run at once (default {DEFAULT_JOBS})")
+    parser.add_argument("-j", type=int, default=None, help=f"modules to run at once (default {DEFAULT_JOBS})")
     parser.add_argument("--heavy-jobs", type=int, help="concurrent heavy modules (default 4 on Windows, otherwise -j)")
     parser.add_argument("--metrics-dir", type=Path, help="directory for one JSONL file per run")
     parser.add_argument("--keep-going", action="store_true", help="run every module even after a failure is confirmed")
@@ -388,6 +388,10 @@ def parse_options(argv, *, parser=None):
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help=argparse.SUPPRESS)
     parser.add_argument("modules", nargs="*", help="restrict to these modules, e.g. test_engine or tests/test_engine.py")
     args = parser.parse_args(argv)
+    args.explicit_jobs = args.j is not None
+    args.explicit_heavy_jobs = args.heavy_jobs is not None
+    if args.j is None:
+        args.j = DEFAULT_JOBS
     if args.heavy_jobs is None:
         args.heavy_jobs = 4 if sys.platform == "win32" else args.j
     if args.j < 1 or args.heavy_jobs < 1:

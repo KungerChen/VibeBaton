@@ -190,7 +190,7 @@ class RegressionSlotTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 proof._platforms(self.base, dict(plan, **change), report, modules, matrix, True)
         report["backend"] = "windows-fallback"
-        for reason in (None, "arbitrary", "WSL2 supports at most 20 workers."):
+        for reason in (None, "arbitrary", "WSL2 supports at most 24 workers."):
             report["fallback_reason"] = plan["fallback_reason"] = reason
             with self.assertRaisesRegex(ValueError, "unexplained"):
                 proof._target_plan(context, plan, report)

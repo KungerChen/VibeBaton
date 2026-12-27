@@ -13,6 +13,8 @@ from .git_ops import probe_git
 from .regression_commands import inspect_regression, targeted_modules
 from .regression_lock import _full_run_root, regression_state_dir, studio_runner
 
+MAX_WSL_JOBS = 24
+
 NATIVE = {
     "test_desktop_app.py": "Edge installation paths require Windows",
     "test_win32_no_window.py": "Win32 process and _winapi tests",
@@ -63,8 +65,8 @@ def _target_plan(context, plan, report):
     backend = report["backend"]
     windows_only = all(name in NATIVE for name in context["modules"])
     if backend == "windows-fallback":
-        if options["j"] > 20 and not windows_only:
-            _require(reason == "WSL2 supports at most 20 workers.", "wrong concurrency fallback")
+        if options["j"] > MAX_WSL_JOBS and not windows_only:
+            _require(reason == f"WSL2 supports at most {MAX_WSL_JOBS} workers.", "wrong concurrency fallback")
         else:
             _require(isinstance(reason, str) and re.fullmatch(r"WSL2 preflight unavailable \(.+\)\.", reason, re.S),
                      "unexplained Windows execution")
@@ -74,7 +76,7 @@ def _target_plan(context, plan, report):
         _require(reason == "Windows-only selection: " + ", ".join(NATIVE[n] for n in context["modules"]),
                  "wrong Windows-only reason")
     else:
-        _require(reason is None and (backend != "wsl2" or options["j"] <= 20), "unexpected backend or reason")
+        _require(reason is None and (backend != "wsl2" or options["j"] <= MAX_WSL_JOBS), "unexpected backend or reason")
     tree = probe_git(Path(context["root"]), "rev-parse", context["sha"] + "^{tree}")
     _require(tree and not tree.returncode and plan["tree"] == tree.stdout.strip()
              and plan["native_head"] == context["sha"], "wrong targeted tree")
