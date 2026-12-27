@@ -3405,14 +3405,30 @@ describe('entering Blueprint from a ready project', () => {
     const lockGuidedSessionRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
     const container = await mount(client, 'en', undefined, undefined, { draftRecovery: recovery, lockGuidedSessionRef });
     if (first) await click(container, firstUse[action]);
-    const toggle = () => act(async () => {
-      container.find('button', node => node.className === 'readiness-capsule__pill')!.dispatchEvent(new Event('click', { bubbles: true }));
+    const toggle = (control = 'pill') => act(async () => {
+      container.find('button', node => node.className === 'readiness-capsule__' + control)!.dispatchEvent(new Event('click', { bubbles: true }));
     });
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
     return { api, client, container, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, lockGuidedSessionRef };
   }
+
+  test.each(['GET', 'POST', 'empty', 'pending'])('a stage receipt waits for the latest check (%s)', async phase => {
+    const { api, workspace, container, receipt, toggle, step, writes } = await enter();
+    const info = { ...workspaceInfo, branch: 'main', ...workspace };
+    const pending = deferred<typeof info>();
+    if (phase === 'pending') api.getWorkspaceInfo.mockReturnValueOnce(pending.promise);
+    else if (phase === 'empty') api.getWorkspaceInfo.mockResolvedValueOnce({ ...info, has_commits: false });
+    else (phase === 'GET' ? api.getWorkspaceInfo : api.scanCliRegistry).mockRejectedValueOnce(new Error('offline'));
+    await toggle('refresh');
+    if (drawer(container).open) await toggle();
+    await act(async () => receipt.resolve());
+    expect([step(), writes()]).toEqual(['setup', [stage]]);
+    if (phase === 'pending') await act(async () => pending.resolve(info));
+    else await toggle('refresh');
+    expect([step(), writes()]).toEqual(['brainstorm', [stage]]);
+  });
 
   test.each(['first', 'configured', 'reset', 'failed reset'])('a previous check failed before %s', async target => {
     const { api, client, container, recovery, step } = await enter('pending');
@@ -3643,27 +3659,34 @@ describe('entering Blueprint from a ready project', () => {
     expect([step(), drawer(container).open, writes()]).toEqual(['brainstorm', false, fails ? [stage, stage] : [stage]]);
   });
 
-  test.each(['closed again', 'still open', 'another path typed'])('tools opened while the folder saves hold the automatic step (%s)', async tools => {
-    const { container, receipt, toggle, step, writes } = await enter('folder');
+  test.each(['closed again', 'still open', 'another path typed', 'stage path'])('tools opened during a save hold the automatic step (%s)', async tools => {
+    const savingStage = tools === 'stage path';
+    const { api, container, receipt, toggle, step, writes } = await enter(savingStage ? 'auto' : 'folder');
+    const held = savingStage ? [stage] : [folder];
     const path = () => propsOf(container.find('input', node => node.className === 'guided-setup__input')!);
     await toggle();
-    if (tools === 'another path typed') {
+    const typed = savingStage || tools === 'another path typed';
+    if (typed) {
       await act(async () => (path().onChange as (event: object) => void)({ target: { value: '/other' } }));
     }
-    if (tools === 'closed again') await toggle();
+    const closed = savingStage || tools === 'closed again';
+    if (closed) await toggle();
     await act(async () => receipt.resolve());
-    if (tools !== 'closed again') {
-      expect([step(), drawer(container).open, writes()]).toEqual(['setup', true, [folder]]);
+    if (!closed) {
+      expect([step(), drawer(container).open, writes()]).toEqual(['setup', true, held]);
       await toggle();
     }
-    if (tools === 'another path typed') {
-      expect([step(), path().value, writes()]).toEqual(['setup', '/other', [folder]]);
+    if (typed) {
+      expect([step(), path().value, writes()]).toEqual(['setup', '/other', held]);
+      await toggle('refresh');
+      expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true);
+      expect([step(), path().value, writes()]).toEqual(['setup', '/other', held]);
       await toggle();
       await click(container, MESSAGES.en.guided.setup.resetPath);
-      expect([step(), drawer(container).open, writes()]).toEqual(['setup', true, [folder]]);
+      expect([step(), drawer(container).open, writes()]).toEqual(['setup', true, held]);
       await toggle();
     }
-    expect([step(), drawer(container).open, writes()]).toEqual(['brainstorm', false, [folder, stage]]);
+    expect([step(), drawer(container).open, writes()]).toEqual(['brainstorm', false, savingStage ? [stage] : [folder, stage]]);
   });
 
   test.each([null, '/next'])('a failed stage stays with its project when opening another (saved path %s)', async path => {
