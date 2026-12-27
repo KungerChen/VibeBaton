@@ -59,6 +59,8 @@ def get_profile(server: _CanvasHTTPServer, locale: str = "en") -> tuple[int, dic
 
 def put_profile(server: _CanvasHTTPServer, body: dict[str, object]) -> tuple[int, dict[str, object]]:
     """Validate and atomically replace the local persona outside the workspace."""
+    from .assistant import _has_suspected_secret
+
     document = body.get("profile") if isinstance(body.get("profile"), dict) else body
 
     with server.config_lock:
@@ -74,6 +76,12 @@ def put_profile(server: _CanvasHTTPServer, body: dict[str, object]) -> tuple[int
             profile = assistant_profile.validate_profile({**kept, **document})
         except ValueError as exc:
             return 400, {"code": "VALIDATION", "error": str(exc)}
+        check_text = "\n".join(filter(None, (
+            assistant_profile.render_persona_section(profile),
+            profile.name, profile.personality, profile.call_me, profile.about_me, profile.instructions,
+        )))
+        if check_text and _has_suspected_secret(check_text, server.credentials_path, server.loader.current):
+            return 400, {"code": "SECRET_DETECTED", "error": "Remove the suspected secret before saving the assistant profile"}
         try:
             assistant_profile.save_profile(server.assistant_profile_path, profile)
         except (OSError, ValueError):

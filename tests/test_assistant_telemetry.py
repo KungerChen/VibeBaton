@@ -230,6 +230,17 @@ class TestUsageLedgerConcurrencyAndRotation(unittest.TestCase):
 
         self.assertEqual(errors, [])
 
+    def test_summarize_usage_skips_out_of_range_iso_timestamps(self) -> None:
+        rows = [
+            {"time": "0001-01-01T00:00:00", "provider": "example", "model": "old", "tokens": {"prompt_tokens": 10}},
+            {"time": "2026-12-07T08:00:00+00:00", "provider": "example", "model": "ok", "tokens": {"prompt_tokens": 5}},
+        ]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        summary = summarize_usage(self.path, since=1_700_000_000.0, until=2_000_000_000.0)
+        self.assertEqual(summary["calls"], 1)
+        self.assertEqual(summary["tokens"], 5)
+
     def test_total_cost_caches_until_append_rotate_replace_or_delete(self) -> None:
         self._append_row("m-0", reported_cost_usd=0.5)
         self._append_row("m-1", reported_cost_usd=0.75)

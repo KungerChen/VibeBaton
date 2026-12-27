@@ -15,7 +15,8 @@ from unittest.mock import patch
 from tests.assistant_fixtures import make_workspace_pair, snapshot_side_effects
 from vibebaton.approval_policy import validate_idempotency_key
 from vibebaton.assistant_actions import (
-    ACTIONS, ActionContext, ActionError, Card, CardRegistry, CardStatus, Preview, card_to_event, propose,
+    ACTIONS, ActionContext, ActionError, Card, CardRegistry, CardStatus, Preview, card_to_event, confirm_card,
+    dismiss_card, propose, refresh_card,
 )
 from vibebaton.assistant_boundaries import (
     BOUNDARY_CREDENTIALS, BOUNDARY_ENGINE_STATE, BOUNDARY_FINAL_MERGE, BOUNDARY_OUTSIDE_WORKSPACE,
@@ -310,3 +311,75 @@ class BudgetActionTests(unittest.TestCase):
         status, _ = self.request(server, "POST", "/api/workspace/select", {"path": "relative"})
         self.assertEqual(status, 400)
         self.assertEqual(workspace_request("GET", "info"), browsed["workspace"])
+
+    def test_refresh_card_rejects_terminal_cards_same_workspace_and_after_switch(self) -> None:
+        server = self.server(self.repo_a)
+        self.serve(server)
+        registry, sessions = server.card_registry, server.assistant_sessions
+        session = sessions.create(mode="project")
+        logged: list[Card] = []
+
+        def record_log(_srv: object, _ws: object, _src: object, card: Card) -> None:
+            logged.append(card)
+
+        with patch("vibebaton.assistant_actions._append_card_log", side_effect=record_log):
+            def make_terminal(target: CardStatus) -> Card:
+                ctx = ActionContext(server, session.session_id, "en", server.workspace_generation, "project")
+                card = propose(BUDGET_ACTION, {"profile": "eco"}, ctx, registry, after_repo_read=True)
+                if target == "executed":
+                    st, _ = confirm_card(server, registry, sessions, card.card_id, local_desktop=True)
+                    self.assertEqual(st, 200)
+                elif target == "failed":
+                    lock = registry.lock_for(card.card_id)
+                    assert lock is not None
+                    with lock:
+                        registry.mark(card.card_id, "executing")
+                        registry.mark(card.card_id, "failed", reason="save_failed")
+                elif target == "dismissed":
+                    st, _ = dismiss_card(registry, sessions, card.card_id, local_desktop=True)
+                    self.assertEqual(st, 200)
+                return card
+
+            terminal_cards = {
+                status: make_terminal(status)
+                for status in ("executed", "failed", "dismissed")
+            }
+            initial_card_ids = set(registry._cards)
+
+            # Same workspace: refresh must return 409 CARD_NOT_REFRESHABLE and mint nothing.
+            logged.clear()
+            for expected_status, card in terminal_cards.items():
+                with self.subTest(phase="same_workspace", status=expected_status):
+                    status_code, body = refresh_card(
+                        server, registry, sessions, card.card_id, local_desktop=True,
+                    )
+                    self.assertEqual(status_code, 409)
+                    self.assertEqual(body["code"], "CARD_NOT_REFRESHABLE")
+                    self.assertEqual(body["status"], expected_status)
+                    self.assertIsInstance(body["error"], str)
+                    self.assertTrue(body["error"])
+                    stored = registry.get(card.card_id)
+                    assert stored is not None
+                    self.assertEqual(stored.status, expected_status)
+            self.assertEqual(set(registry._cards), initial_card_ids)
+            self.assertEqual(logged, [])
+
+            # After workspace switch: refresh must still return 409 and write no spurious "stale" log.
+            switch_status, _ = self.request(server, "POST", "/api/workspace/select", {"path": str(self.repo_b)})
+            self.assertEqual(switch_status, 200)
+            for expected_status, card in terminal_cards.items():
+                with self.subTest(phase="workspace_switched", status=expected_status):
+                    status_code, raw = self.request(
+                        server, "POST", f"/api/assistant/cards/{card.card_id}/refresh",
+                    )
+                    body = json.loads(raw)
+                    self.assertEqual(status_code, 409)
+                    self.assertEqual(body["code"], "CARD_NOT_REFRESHABLE")
+                    self.assertEqual(body["status"], expected_status)
+                    self.assertIsInstance(body["error"], str)
+                    self.assertTrue(body["error"])
+                    stored = registry.get(card.card_id)
+                    assert stored is not None
+                    self.assertEqual(stored.status, expected_status)
+            self.assertEqual(set(registry._cards), initial_card_ids)
+            self.assertEqual(logged, [])

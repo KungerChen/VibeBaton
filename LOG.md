@@ -8925,3 +8925,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`fe7ec21d`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（351 模块，347 WSL2 + 18 Windows，**5,262 passed / 0 failed / 7 skipped**，总耗时骤降至 **132.2s（2 分 12 秒）**，累计较第 18 波 351.8s 提速 **219.6s / -62.4% / 2.66x**；Windows 关键路径由 148.6s 降至 **32.8s / -77.9%**；回执 `fe7ec21db6a3-246e88e72c81`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-181800-opt-wave31-assistant-security-termlens-deadcss
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@7c235842`，代码提交 `c48bd268`..`b295f5de`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **助手记忆/档案密钥拦截与纵深脱敏（`b295f5de`）**：`web_assistant_memory.py:patch_memory` 与 `web_assistant_profile.py:put_profile` 补齐 `_has_suspected_secret` 拦截（返回 `400 SECRET_DETECTED`），`assistant.py:answer` 对拼入系统提示词的 `memory_section`/`persona_section` 补充 `case_export._replace_secrets` 纵深脱敏；`assistant_profile.py:_single_avatar_grapheme` 限制长度 `<= 64`；`assistant_memory.py` 校验条目字段并捕获 `RecursionError`；`web_assistant.py:summarize_usage` 捕获 Windows 异常时间戳 `OSError`/`OverflowError`。
+  - **助手工具 `.baton` 符号链接逃逸与扫描预算修复（`4a5089a6`）**：`assistant_tools_run.py:_validated_task_worktree` 检查 `.baton` 符号链接/联接并校验 `worktrees_resolved` 留在仓库内；`assistant_tools_repo.py:_search_repo_code` 改为惰性遍历并增加 2,000 文件 / 32 MiB 扫描预算；`_get_git_diff` 空允许文件回退改用 `--no-patch` 避免泄漏排除路径名。
+  - **助手动作卡片终态状态机修复（`c48bd268`）**：`assistant_actions.py:refresh_card` 拒绝刷新 `executed`/`failed`/`dismissed` 终态卡片（返回 `409 CARD_NOT_REFRESHABLE`），阻断重铸 `pending` 与误写 `stale` 日志。
+  - **前端术语卡片焦点与零引用死代码/死 CSS 清理（`bd1fa76c`、`dc9c784b`、`90b4c491`）**：`TermLensRoot.tsx` 点击「知道了」后在 `overlay.ts` 清理微任务之后恢复回退焦点；清理零引用导出 `CardFooter` 与 12 处零引用死 CSS 选择器（净删 117 行，保留 `DiagnosisDefaults.css` 375px 契约规则）。
+- **验证**：
+  - 前端全量（`90b4c491`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,463/4,463 passed**、`vite build` 8.88s 0 警告。
+  - Python 双平台独立全量（`b295f5de`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（351 模块，347 WSL2 + 18 Windows，**5,273 passed / 0 failed / 7 skipped**，总耗时首次跌破 2 分钟至 **119.4s**，累计较第 18 波提速 **232.4s / -66.1% / 2.95x**；回执 `b295f5de2ff8-a22d3230ed39`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

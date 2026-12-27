@@ -70,10 +70,16 @@ function matchesCompoundSelector(el: TestElement, compound: string): boolean {
   const trimmed = compound.trim();
   if (!trimmed) return false;
 
+  const notSelectors: string[] = [];
+  const withoutNot = trimmed.replace(/:not\(([^)]+)\)/g, (_, inner: string) => {
+    notSelectors.push(inner.trim());
+    return '';
+  });
+
   // Split a simple/compound selector like `dialog[open][data-term-host="true"].foo`
   const attrPattern = /\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
   const attrs: { name: string; value?: string }[] = [];
-  const rest = trimmed.replace(attrPattern, (_, name: string, dq?: string, sq?: string, bare?: string) => {
+  const rest = withoutNot.replace(attrPattern, (_, name: string, dq?: string, sq?: string, bare?: string) => {
     attrs.push({ name: name.trim(), value: dq ?? sq ?? bare });
     return '';
   });
@@ -104,8 +110,15 @@ function matchesCompoundSelector(el: TestElement, compound: string): boolean {
       if (!el.open && !('open' in el.attributes)) return false;
       continue;
     }
+    if (name === 'disabled') {
+      if (!el.disabled && !('disabled' in el.attributes)) return false;
+      continue;
+    }
     if (!(name in el.attributes)) return false;
     if (value !== undefined && el.attributes[name] !== value) return false;
+  }
+  for (const neg of notSelectors) {
+    if (matchesCompoundSelector(el, neg)) return false;
   }
   return true;
 }
@@ -1105,6 +1118,90 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     expect(getKnownTermIds()).toContain('plan-dag');
     expect(doc.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  test('AC 11: clicking Got it on the original term keeps focus on fallback after overlay cleanup microtasks', async () => {
+    setupDom();
+
+    await renderTree(
+      createElement(
+        Fragment,
+        null,
+        createElement('button', { type: 'button', 'data-term-lens-toggle': 'true' }, 'Term Lens'),
+        createElement(
+          'section',
+          null,
+          createElement(TermHost, {
+            children: createElement('p', null, createElement(Term, { id: 'rfc' }, 'RFC')),
+          }),
+        ),
+        createElement(TermLensRoot),
+      ),
+    );
+
+    const region = doc.querySelector('section');
+    const fallback = doc.querySelector('[data-term-lens-toggle]');
+    const mark = findMarks()[0];
+    assert(region, 'region missing');
+    assert(fallback, 'fallback toggle missing');
+    assert(mark, 'term mark missing');
+
+    await fireEvent(mark, 'click', { pointerType: 'mouse' });
+    const card = doc.querySelector('[role="dialog"]');
+    assert(card, 'card should open');
+    const gotIt = card.querySelector('[data-term-got-it="true"]');
+    assert(gotIt, 'Got it button missing');
+
+    await clickInteractiveButton(gotIt);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getKnownTermIds()).toContain('rfc');
+    expect(mark.isConnected).toBe(false);
+    expect(doc.querySelector('[role="dialog"]')).toBeNull();
+    expect(doc.activeElement).toBe(fallback);
+    expect(doc.activeElement).not.toBe(region);
+
+    // Enclosing dialog case: focus lands on first enabled button inside dialog, not the dialog region itself.
+    await renderTree(
+      createElement(
+        Fragment,
+        null,
+        createElement(
+          'dialog',
+          { open: true, 'data-term-host': 'true' },
+          createElement('button', { type: 'button', disabled: true }, 'Disabled'),
+          createElement('button', { type: 'button', className: 'dialog-close' }, 'Close'),
+          createElement(TermHostProvider, {
+            children: createElement('p', null, createElement(Term, { id: 'commit' }, 'Commit')),
+          }),
+        ),
+        createElement(TermLensRoot),
+      ),
+    );
+
+    const dialog = doc.querySelector('dialog[data-term-host="true"]');
+    const dialogClose = dialog?.querySelector('.dialog-close');
+    const dialogMark = dialog ? findMarks(dialog)[0] : undefined;
+    assert(dialog, 'dialog missing');
+    assert(dialogClose, 'dialog fallback button missing');
+    assert(dialogMark, 'dialog term mark missing');
+
+    await fireEvent(dialogMark, 'click', { pointerType: 'mouse' });
+    const dialogCard = dialog.querySelector('[role="dialog"]');
+    assert(dialogCard, 'dialog card should open');
+    const dialogGotIt = dialogCard.querySelector('[data-term-got-it="true"]');
+    assert(dialogGotIt, 'dialog Got it button missing');
+
+    await clickInteractiveButton(dialogGotIt);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getKnownTermIds()).toContain('commit');
+    expect(dialogMark.isConnected).toBe(false);
+    expect(dialog.querySelector('[role="dialog"]')).toBeNull();
+    expect(doc.activeElement).toBe(dialogClose);
+    expect(doc.activeElement).not.toBe(dialog);
   });
 
   test('AC 11: touch tap opens the full card directly and Escape closes it, restores focus, and keeps enclosing dialog open', async () => {

@@ -47,13 +47,6 @@
   background: var(--panel-hover);
 }
 
-.guided-sign-off__hero {
-  display: grid;
-  min-width: 0;
-  gap: 0.75rem;
-  align-items: start;
-}
-
 .guided-sign-off__outcome {
   display: grid;
   min-width: 0;

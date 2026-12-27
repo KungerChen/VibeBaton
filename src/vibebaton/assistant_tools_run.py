@@ -719,13 +719,19 @@ def _validated_task_worktree(run: Mapping[str, Any], task: Mapping[str, Any]) ->
         repo_root = Path(run["repo_path"]).resolve(strict=True)
     except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError("Repository root is missing or unreadable.") from exc
-    worktrees_root = repo_root / ".baton" / "worktrees"
+    baton_root = repo_root / ".baton"
+    worktrees_root = baton_root / "worktrees"
     try:
-        if _is_link_or_reparse(worktrees_root):
+        if _is_link_or_reparse(baton_root) or _is_link_or_reparse(worktrees_root):
             raise ValueError("Task worktrees directory is redirected outside the repository.")
         worktrees_resolved = worktrees_root.resolve()
     except (OSError, RuntimeError) as exc:
         raise ValueError("Task worktrees directory is unreadable.") from exc
+    if (
+        os.path.normcase(str(worktrees_resolved)) != os.path.normcase(str(worktrees_root))
+        or not worktrees_resolved.is_relative_to(repo_root)
+    ):
+        raise ValueError("Task worktrees directory is redirected outside the repository.")
 
     wt = Path(worktree_raw)
     try:

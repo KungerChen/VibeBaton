@@ -40,6 +40,8 @@ _SEARCH_PAGE_SIZE = 100
 _DIFF_PAGE_LINES = 200
 _MAX_LINE_BYTES = 2000
 _MAX_REPO_TEXT_BYTES = 4 * 1024 * 1024
+_MAX_SEARCH_FILES = 2000
+_MAX_SEARCH_BYTES = 32 * 1024 * 1024
 _GIT_TIMEOUT_SEC = 10
 _GIT = ("git", "--no-optional-locks")
 _COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/~^@-]+$")
@@ -188,14 +190,25 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
     stop = start + _SEARCH_PAGE_SIZE
     total = 0
     hits: list[dict[str, object]] = []
-    if path.is_file():
-        sources = [path]
-    else:
-        sources = list(_walk_text_files(root, path, {path}))
+    scanned_files = 0
+    scanned_bytes = 0
+    truncated = False
+    truncated_reason: str | None = None
+    is_single_file = path.is_file()
+    sources: Iterator[Path] = iter((path,)) if is_single_file else _walk_text_files(root, path, {path})
     for source in sources:
+        if not is_single_file and scanned_files >= _MAX_SEARCH_FILES:
+            truncated = True
+            truncated_reason = (
+                f"Search stopped after scanning {_MAX_SEARCH_FILES} files; "
+                "narrow the `path` argument to search deeper."
+            )
+            break
+        scanned_files += 1
         try:
-            if source.stat().st_size > _MAX_REPO_TEXT_BYTES:
-                if path.is_file():
+            size = source.stat().st_size
+            if size > _MAX_REPO_TEXT_BYTES:
+                if is_single_file:
                     return ToolResult(ok=True, data={
                         "query": query,
                         "page": page,
@@ -209,13 +222,21 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
                         ),
                     })
                 continue
+            if not is_single_file and scanned_bytes + size > _MAX_SEARCH_BYTES:
+                truncated = True
+                truncated_reason = (
+                    f"Search stopped after scanning {_MAX_SEARCH_BYTES} bytes; "
+                    "narrow the `path` argument to search deeper."
+                )
+                break
             text = source.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        scanned_bytes += size
         # The shared sniff only covers the first 8 KiB; a later NUL still marks
         # a binary file and nothing from it may reach the caller.
         if "\x00" in text:
-            if path.is_file():
+            if is_single_file:
                 return ToolResult(ok=True, data={
                     "query": query,
                     "page": page,
@@ -237,7 +258,7 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
                 })
             total += 1
 
-    return ToolResult(ok=True, data={
+    data: dict[str, object] = {
         "query": query,
         "path": _display(root, path),
         "page": page,
@@ -245,7 +266,10 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
         "total": total,
         "next_page": page + 1 if stop < total else None,
         "hits": hits,
-    })
+    }
+    if truncated:
+        data["truncated"] = True
+    return ToolResult(ok=True, data=data, truncated=truncated_reason)
 
 
 def read_text_file_page(
@@ -547,15 +571,12 @@ def _get_git_diff(context: ToolContext, arguments: Mapping[str, object]) -> Tool
                 if diff_proc.returncode == 0:
                     raw_diff = diff_proc.stdout
             else:
-                # Return commit metadata header even when all changed files were excluded or absent.
+                # Return commit metadata header only; omit file stats so excluded paths are never leaked.
                 header_proc = _run_git(
-                    root, "-c", "core.quotepath=false", "show", "--format=medium", "--stat", "--summary", commit,
+                    root, "-c", "core.quotepath=false", "show", "--format=medium", "--no-patch", commit,
                 )
                 if header_proc.returncode == 0:
-                    raw_diff = "\n".join(
-                        line for line in header_proc.stdout.splitlines()
-                        if not any(part in line for part in (".env", "credentials.json", ".pem", ".key"))
-                    )
+                    raw_diff = header_proc.stdout
     except FileNotFoundError:
         return _git_unavailable("Git is not installed or not available on PATH.")
     except (OSError, subprocess.SubprocessError):

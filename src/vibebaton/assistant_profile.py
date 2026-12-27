@@ -165,6 +165,8 @@ def _validate_traits(value: object) -> dict[str, TraitLevel]:
 
 def _single_avatar_grapheme(value: str) -> bool:
     """Recognize single glyphs and the modifier, flag and joiner forms of emoji."""
+    if not value or len(value) > 64:
+        return False
     if _REGIONAL_INDICATORS.fullmatch(value) or _TAG_FLAG.fullmatch(value):
         return True
     segments = unicodedata.normalize("NFC", value).split("\u200d")
