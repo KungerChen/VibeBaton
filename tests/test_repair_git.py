@@ -318,3 +318,53 @@ class RepairGitTests(unittest.TestCase):
         with self.assertRaisesRegex(git.GitError, "Protected"):
             self.commit((FILE, "modify"))
         self.assertEqual(self.git("write-tree"), self.before.tree_sha)
+
+    def test_commit_repair_changes_eliminates_redundant_git_subprocesses(self):
+        # Warm the immutable baseline cache as a real repair round does prior to commit.
+        git._repair_tree(self.repo, self.before)
+        self.write(FILE, "optimized\n")
+        scope, receipt = self.inputs((FILE, "modify"))
+
+        calls: list[list[str]] = []
+        orig_subprocess_run = git.subprocess.run
+
+        def trace_subprocess_run(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]).lower().endswith(("git", "git.exe")):
+                calls.append(list(cmd))
+            return orig_subprocess_run(cmd, *args, **kwargs)
+
+        with patch.object(git.subprocess, "run", side_effect=trace_subprocess_run):
+            result = git.commit_repair_changes(self.repo, "fix", scope, receipt, candidate_id="C2")
+
+        # Verify exact delta, sources, and ancestry invariants.
+        self.assertEqual([(f.path, f.operation) for f in result.files], [(FILE, "modify")])
+        self.assertEqual(result.files[0].original, f"{FILE}\n")
+        self.assertEqual(result.files[0].revised, "optimized\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), result.candidate.candidate_sha)
+        self.assertEqual(self.git("rev-parse", "HEAD^"), self.before.candidate_sha)
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), result.candidate.tree_sha)
+        self.assertTrue(result.complete)
+
+        # Verify redundant subprocesses are eliminated while TOCTOU write-tree/dirty guards stay intact.
+        subcommands = []
+        for cmd in calls:
+            i = 1
+            while i < len(cmd) and cmd[i].startswith("-"):
+                i += 2 if cmd[i] in ("-C", "-c") else 1
+            subcommands.append(cmd[i] if i < len(cmd) else "")
+        self.assertEqual(subcommands.count("merge-base"), 0, calls)
+        self.assertEqual(subcommands.count("rev-list"), 0, calls)
+        self.assertEqual(subcommands.count("status"), 0, calls)
+        self.assertLessEqual(subcommands.count("ls-tree"), 1, calls)
+        self.assertLessEqual(subcommands.count("rev-parse"), 1, calls)
+        # Expect only 1 repair tree diff (before.tree_sha -> tree), not 3+.
+        tree_diffs = [cmd for cmd in calls if "diff" in cmd and "--raw" in cmd]
+        self.assertEqual(len(tree_diffs), 1, tree_diffs)
+        # TOCTOU write-tree guards across index, preview, pre-stage, post-stage, and post-commit remain.
+        self.assertGreaterEqual(subcommands.count("write-tree"), 5, calls)
+        self.assertLessEqual(len(calls), 18, f"Unexpectedly many git calls ({len(calls)}): {calls}")
+
+        # Standalone collect_repair_delta reproduces identical files and sources.
+        standalone = git.collect_repair_delta(self.repo, self.baseline, result.candidate)
+        self.assertEqual(standalone.files, result.files)
+        self.assertEqual(standalone.candidate, result.candidate)

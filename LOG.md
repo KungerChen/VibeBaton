@@ -9234,3 +9234,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`21982fd5`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时再刷新低至 **77.4s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **274.4s / -78.0% / 4.55x**；回执 `21982fd5ed94-613fabee9d7e`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +1、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-225300-opt-wave53-git-repair-commit-perf-75s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@f6d932b7`，代码提交 `a7aabaf1`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **生产 `git_ops` 修复提交热路径 8 项无损子进程削减（`a7aabaf1`）**：`src/vibebaton/git_ops.py` 在完整保留全部跨变更 TOCTOU `write-tree` / `_repair_dirty` 守卫的前提下，消除自反 `merge-base`/`rev-list`/`diff(T, T)`、合并提交后校验为单次 `rev-parse HEAD^{commit} HEAD^ HEAD^{tree}` 并记录已验证提交/祖先、复用不可变树 `_verified_files` 与 `_tree_paths`、`not names` 跳过 `ls-tree`，以及 `_repair_whitelist` 直接走 `_inspect_worktree_presets` + `_scan_worktree_link_escapes`；标准单文件未暂存修复提交 Git 子进程由约 **39 次降至 18 次（-54%）**，并新增 `test_commit_repair_changes_eliminates_redundant_git_subprocesses` 回归断言。
+  - **全仓文档核验（0 缺陷）**：8 份核心文档共 211 处本地链接/锚点以及全部 CLI 命令、脚本参数、API 与配置文件引用核验 0 失效。
+- **验证**：
+  - Python 双平台独立全量（`a7aabaf1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **75.0s（1 分 15 秒）**，累计较第 18 波 351.8s 提速 **276.8s / -78.7% / 4.69x**；回执 `a7aabaf17066-3e3998861be1`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
