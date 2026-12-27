@@ -1003,6 +1003,8 @@ function GuidedSetupBody({
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState(BUILTIN_MODEL_CATALOG);
+  const catalogRead = useRef(0);
+  const appliedCatalog = useRef(0);
   const cancelCatalogRefetch = useRef<(() => void) | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
@@ -1033,10 +1035,14 @@ function GuidedSetupBody({
   // An external switch can win before React unmounts the old workbench.
   const workspaceEpoch = useRef(0);
   const checkRead = useRef<AbortController | null>(null);
-  const retireStaleCatalog = useCallback((replacement?: ModelCatalogResponse) => {
+  // The initial read can finish well before the rest of setup. Compare successful reads by start order.
+  const retireStaleCatalog = useCallback((replacement?: ModelCatalogResponse, read = ++catalogRead.current) => {
+    if (read < appliedCatalog.current) return false;
+    appliedCatalog.current = read;
     cancelCatalogRefetch.current?.();
     cancelCatalogRefetch.current = null;
     if (replacement) setModelCatalog(replacement);
+    return true;
   }, []);
   const stopReads = useCallback(() => {
     scanGeneration.current += 1;
@@ -1112,11 +1118,13 @@ function GuidedSetupBody({
     }
   }, []);
 
-  /** Re-reads the model catalog while `current` still holds; a failed read keeps the list on screen. */
-  const rereadCatalog = useCallback((current: () => boolean) => {
+  const rereadCatalog = useCallback(() => {
+    const read = ++catalogRead.current;
+    let active = true;
     void api.getModelCatalog?.().then((catalog) => {
-      if (catalog && current()) retireStaleCatalog(catalog);
+      if (catalog && active) retireStaleCatalog(catalog, read);
     }).catch(() => {});
+    return () => { active = false; };
   }, [api, retireStaleCatalog]);
 
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
@@ -1131,7 +1139,7 @@ function GuidedSetupBody({
     setLineup(result.lineup);
     if (refreshCatalog) {
       invalidateProjectModelCatalog(api);
-      rereadCatalog(() => mounted.current);
+      rereadCatalog();
     }
   }, [api, rereadCatalog]);
 
@@ -1197,20 +1205,21 @@ function GuidedSetupBody({
     return () => window.removeEventListener('focus', onFocus);
   }, [rescanOrShowError]);
 
-  const syncModels = () => run('syncModels', async () => {
-    if (!api.syncModelCatalog) return;
+  const syncCatalog = api.syncModelCatalog;
+  const syncModels = syncCatalog && (() => run('syncModels', async () => {
     setModelsFeedback(null);
     try {
-      const res = await api.syncModelCatalog(true);
+      const read = ++catalogRead.current;
+      const res = await syncCatalog(true);
       if (!mounted.current) return;
-      if (res.catalog) retireStaleCatalog(res.catalog);
+      if (res.catalog) retireStaleCatalog(res.catalog, read);
       invalidateProjectModelCatalog(api);
       onCatalogSynced?.();
       setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
     } catch {
       if (mounted.current) setModelsFeedback(copy.modelsSyncFailed);
     }
-  });
+  }));
 
   useEffect(() => {
     if (deferInitialScan || !deferredScan) return;
@@ -1244,6 +1253,7 @@ function GuidedSetupBody({
     void profiles.then(store => {
       if (signal ? !signal.aborted : current()) latest.current.onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
     });
+    const read = ++catalogRead.current;
     const [info, registry, providers, remoteCatalog, lineupStore] = await Promise.all([
       readWorkspace(signal),
       api.getCliRegistry(signal),
@@ -1267,11 +1277,8 @@ function GuidedSetupBody({
         setCustomModelOverrides(lineupStore.last_used.model_overrides);
       }
     }
-    if (remoteCatalog) {
-      retireStaleCatalog(remoteCatalog);
-      const cancel = scheduleStaleCatalogRefetch(remoteCatalog, () =>
-        rereadCatalog(() => cancelCatalogRefetch.current === cancel));
-      cancelCatalogRefetch.current = cancel;
+    if (remoteCatalog && retireStaleCatalog(remoteCatalog, read)) {
+      cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(remoteCatalog, rereadCatalog);
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
   }, [api, providersOnly, readConfiguredProviders, readWorkspace, rereadCatalog, retireStaleCatalog]);
@@ -1292,9 +1299,7 @@ function GuidedSetupBody({
   useEffect(() => {
     if (catalogVersion === undefined || catalogVersion === initialCatalogVersion.current) return;
     initialCatalogVersion.current = catalogVersion;
-    let active = true;
-    rereadCatalog(() => active);
-    return () => { active = false; };
+    return rereadCatalog();
   }, [catalogVersion, rereadCatalog]);
 
   /** Resolves false once a keyed host has taken the target over: this form must not save or continue for it. */
@@ -1480,14 +1485,11 @@ function GuidedSetupBody({
     [configuredProviders, drivers, entries, httpApiKeysPresent, lineup],
   );
 
-  const pendingApiDrivers = useMemo(
-    () => driversNeedingApiKey(drivers, entries, httpApiKeysPresent ?? []),
-    [drivers, entries, httpApiKeysPresent],
-  );
-  const pendingApiKeyByDriver = useMemo(
-    () => Object.fromEntries(pendingApiDrivers.map(({ driver, envKey }) => [driver.id, envKey])),
-    [pendingApiDrivers],
-  );
+  const { pendingApiDrivers, pendingApiKeyByDriver } = useMemo(() => {
+    const pendingApiDrivers = driversNeedingApiKey(drivers, entries, httpApiKeysPresent ?? []);
+    const pendingApiKeyByDriver = Object.fromEntries(pendingApiDrivers.map(({ driver, envKey }) => [driver.id, envKey]));
+    return { pendingApiDrivers, pendingApiKeyByDriver };
+  }, [drivers, entries, httpApiKeysPresent]);
   const baselineLineup = useMemo<RecommendedLineup | null>(
     () => (lineup && lineup.ready ? buildTieredLineup(lineup, selectableProviders, modelCatalog) : lineup),
     [lineup, modelCatalog, selectableProviders],
@@ -1787,7 +1789,7 @@ function GuidedSetupBody({
       ) : null}
       <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
         isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}
-        onSyncModels={typeof api.syncModelCatalog === 'function' ? () => void syncModels() : undefined}
+        onSyncModels={syncModels}
         syncingModels={busy === 'syncModels'}
         onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} providersOnly={providersOnly}
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}

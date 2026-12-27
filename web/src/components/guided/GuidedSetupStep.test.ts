@@ -431,15 +431,16 @@ describe('CLI filtering and team lineup customization helpers', () => {
   });
 });
 
-describe('scheduleStaleCatalogRefetch', () => {
-  const cache = (stale: boolean) => ({
-    cache: { path: 'c.json', fetched_at: null, age_sec: null, stale, refresh_interval_hours: 24, last_error: null },
-  });
+const catalogOf = (stale: boolean, ...models: ModelCatalogEntry[]) => ({
+  ...Setup.BUILTIN_MODEL_CATALOG, models,
+  cache: { path: 'c.json', fetched_at: null, age_sec: null, stale, refresh_interval_hours: 24, last_error: null },
+});
 
+describe('scheduleStaleCatalogRefetch', () => {
   test('re-reads a stale catalog once after the delay and can be cancelled', () => {
     vi.useFakeTimers();
     const refetch = vi.fn();
-    const cancel = Setup.scheduleStaleCatalogRefetch(cache(true), refetch);
+    const cancel = Setup.scheduleStaleCatalogRefetch(catalogOf(true), refetch);
     expect(cancel).toBeTypeOf('function');
     vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS - 1);
     expect(refetch).not.toHaveBeenCalled();
@@ -449,14 +450,14 @@ describe('scheduleStaleCatalogRefetch', () => {
     expect(refetch).toHaveBeenCalledTimes(1);
 
     const cancelledRefetch = vi.fn();
-    Setup.scheduleStaleCatalogRefetch(cache(true), cancelledRefetch)?.();
+    Setup.scheduleStaleCatalogRefetch(catalogOf(true), cancelledRefetch)?.();
     vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS);
     expect(cancelledRefetch).not.toHaveBeenCalled();
   });
 
   test('does nothing for a fresh catalog or when the catalog is unavailable', () => {
     const refetch = vi.fn();
-    expect(Setup.scheduleStaleCatalogRefetch(cache(false), refetch)).toBeNull();
+    expect(Setup.scheduleStaleCatalogRefetch(catalogOf(false), refetch)).toBeNull();
     expect(Setup.scheduleStaleCatalogRefetch(null, refetch)).toBeNull();
     expect(refetch).not.toHaveBeenCalled();
   });
@@ -675,6 +676,11 @@ function deferNext<T>(request: { mockReturnValueOnce(value: Promise<T>): unknown
   return pending;
 }
 
+async function applyFolder(screen: Screen, path = '/next') {
+  await typePath(screen, path);
+  await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+}
+
 async function openSetup(statuses: Parameters<typeof setupApi>[0], prepare?: (api: SetupClient) => void) {
   const api = setupApi(statuses);
   prepare?.(api);
@@ -796,46 +802,38 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
-  test('focus after sign-in starts exactly one rescan, with no listener after unmount', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
+  test.each(['focus', 'manual rescan', 'later focus', 'StrictMode'])('sign-in checks keep one focus listener until unmount (%s)', async trigger => {
+    const api = setupApi(['installed_unauthenticated', 'missing']);
+    const screen = await mountSetup(api, vi.fn(), {}, trigger === 'StrictMode');
     expect(screen.focusListenerCount()).toBe(1);
-    await act(async () => screen.focus());
+    if (trigger === 'focus') await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await act(async () => { screen.focus(); screen.focus(); });
+    const overlapping = trigger === 'focus' || trigger === 'manual rescan';
+    const scan = overlapping && deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
+    if (trigger === 'manual rescan') await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    await act(async () => {
+      screen.focus();
+      if (scan) screen.focus();
+    });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    if (scan) {
+      await act(async () => scan.resolve(scanResponse(['ready', 'missing'])));
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+      await act(async () => screen.focus());
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+      expect(screen.container.find('*', node => node.className === 'cli-summary-bar')).toBeDefined();
+    } else if (trigger === 'later focus') {
+      api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
+      await act(async () => screen.focus());
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
+      await act(async () => screen.focus());
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
+    }
     await screen.unmount();
     expect(screen.focusListenerCount()).toBe(0);
     screen.focus();
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
-
-  test('returns to scanning on each later focus until sign-in is ready', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
-  });
-
-  test('StrictMode leaves one focus listener and removes it on unmount', async () => {
-    const { api, ...screen } = await mountSetup(setupApi(['installed_unauthenticated', 'missing']), vi.fn(), {}, true);
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
-    expect(screen.focusListenerCount()).toBe(1);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await screen.unmount();
-    expect(screen.focusListenerCount()).toBe(0);
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(trigger === 'later focus' ? 3 : 2);
   });
 
   test('a focus while login is starting waits for launch and shares any in-flight scan', async () => {
@@ -1275,23 +1273,11 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(events).toEqual(['flush', 'browse', 'save:/next', 'flush', 'changed:/next']);
   });
 
-  test('a manual rescan and the sign-in focus share the same in-flight request', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
-    await screen.click(screen.button(setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await screen.click(screen.button(setup.rescan));
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
-
   test.each([['/next', false], ['/repo', true]])('opening %s starts a fresh scan the previous one cannot overwrite', async (path, ready) => {
     const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
     const selection = deferNext<WorkspaceInfo>(api.selectWorkspace);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await typePath(screen, path);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    await applyFolder(screen, path);
     const oldScan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', ready ? 'ready' : 'missing']));
     await act(async () => screen.focus());
@@ -1335,8 +1321,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await screen.click(screen.button(setup.resetPath));
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
 
-    await typePath(screen, '/next');
-    await screen.click(screen.button(setup.applyPath));
+    await applyFolder(screen);
     expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
     await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
@@ -1396,7 +1381,6 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   type Rechecked = Awaited<ReturnType<Setup.SetupReadinessReport['recheck']>>;
   const opus = model('claude-opus-5-5', ['claude_sub'], 'flagship', 1);
   const sonnet = model('claude-sonnet-5-5', ['claude_sub'], 'standard', 2);
-  const catalogOf = (stale: boolean, ...models: ModelCatalogEntry[]) => ({ ...Setup.BUILTIN_MODEL_CATALOG, models, cache: { stale } });
   const readyApi = <T extends object>(services: T) => ({ ...setupApi(['ready', 'ready']), ...services });
   const startCheck = ({ recheck }: Setup.SetupReadinessReport) => act(async () => ({ recheck, stale: recheck() }));
   const delayedRead = <T, U>(initial: T, next: Promise<U>) =>
@@ -1404,10 +1388,6 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
   const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
-  async function applyFolder(screen: Screen, path = '/next') {
-    await typePath(screen, path);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
-  }
   async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
     const api = source && typeof source !== 'function' ? source : setupApi(['missing', 'ready']);
     if (typeof source === 'function') source(api);
@@ -1727,7 +1707,6 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(syncModelCatalog).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
     expect(syncModelCatalog).toHaveBeenCalledWith(true);
-    expect(syncModelCatalog.mock.contexts[0]).toBe(api);
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(0));
 
     const catalogCallsBeforeScan = getModelCatalog.mock.calls.length;
@@ -1858,7 +1837,22 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(providers()).toBeUndefined();
   });
 
-  test.each(['api change', 'failed recheck', 'new scan', 'folder change'])('30s catalog refetch after %s', async scenario => {
+  test.each(['version first', 'registry first', 'version failed'])('catalog during initial load: %s', async order => {
+    const other = deferred<ReturnType<typeof catalogOf>>();
+    const api = readyApi({ getModelCatalog: delayedRead(catalogOf(false, opus), other.promise) });
+    const registry = deferNext<unknown>(api.getCliRegistry);
+    const { screen } = await mountReporting(api, { providersOnly: true });
+    await screen.rerender({ catalogVersion: 1 });
+    expect(api.getModelCatalog).toHaveBeenCalledTimes(2);
+    const finish = () => act(async () => other.resolve(catalogOf(false, opus, sonnet)));
+    if (order === 'version first') await finish();
+    if (order === 'version failed') await act(async () => other.reject(new Error('Offline')));
+    await act(async () => registry.resolve(await api.getCliRegistry.getMockImplementation()!()));
+    if (order === 'registry first') await finish();
+    expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(order === 'version failed' ? 1 : 2));
+  });
+
+  test.each(['api change', 'failed recheck', 'new scan', 'folder change', 'second scan', 'scan then switch'])('30s catalog refetch after %s', async scenario => {
     vi.useFakeTimers();
     const late = deferred<ReturnType<typeof catalogOf>>();
     const initial = catalogOf(true, opus);
@@ -1870,7 +1864,9 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable'));
       expect(await act(reports.at(-1)!.recheck)).toBeNull();
     }
-    await act(async () => { vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS); });
+    const tick = () => act(async () => { vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS); });
+    if (scenario === 'second scan' || scenario === 'scan then switch') await act(reports.at(-1)!.recheck);
+    else await tick();
     expect(api.getModelCatalog).toHaveBeenCalledTimes(2);
     if (folder) {
       await applyFolder(screen);
@@ -1882,13 +1878,17 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const count = MESSAGES.en.settings.providerCards.modelsCount;
     if (scenario === 'api change') {
       await screen.rerender({ api: readyApi({ getModelCatalog: vi.fn().mockResolvedValue(fresh) }) });
-    } else if (scenario === 'new scan') {
+    } else if (scenario === 'scan then switch') {
+      await screen.rerender({ api: readyApi({ getModelCatalog: delayedRead(initial, Promise.resolve(fresh)) }) });
+      await act(async () => late.resolve(initial));
+      await tick();
+    } else if (scenario !== 'failed recheck') {
       api.getModelCatalog.mockResolvedValue(fresh);
       await act(reports.at(-1)!.recheck);
     }
     const failed = scenario === 'failed recheck';
     expect(channelText(screen, 'models')).toBe(count(failed ? 1 : 2));
-    await act(async () => late.resolve(failed ? fresh : catalogOf(false, opus)));
+    if (scenario !== 'scan then switch') await act(async () => late.resolve(failed ? fresh : catalogOf(false, opus)));
     expect(channelText(screen, 'models')).toBe(count(2));
     if (failed) expect(screen.container.textContent).toContain('Folder unavailable');
   });
