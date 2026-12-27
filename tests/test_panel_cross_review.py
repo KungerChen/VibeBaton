@@ -15,14 +15,22 @@ Self-tested, awaiting user acceptance. M3-T3 integrates launch and dispatch.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from vibebaton.config import PanelMemberConfig, PanelSettings, parse_config_dict
 from vibebaton.model_catalog import BUNDLED_MODELS
-from vibebaton.panel import _render, format_report_for_synthesizer, parse_specialist_report, repo_path_checker
+from vibebaton.panel import (
+    _is_recorded_file,
+    _render,
+    format_report_for_synthesizer,
+    parse_specialist_report,
+    repo_path_checker,
+)
 from vibebaton.panel_cross_review import (
     ProposalOwner,
     ReviewSources,
@@ -327,6 +335,29 @@ class EvidenceContractTests(unittest.TestCase):
                                                           owners.keys(), owners, None, sources)
                 self.assertEqual(reviews, [])
                 self.assertEqual([item["code"] for item in diagnostics], ["code_content_unverified"])
+
+
+class RecordedFilePathTests(unittest.TestCase):
+    def test_is_recorded_file_matches_differing_case_and_extended_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "PanelDir" / "expert.md"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text("# Report\n", encoding="utf-8")
+
+            self.assertTrue(_is_recorded_file(report, str(report)))
+            self.assertTrue(_is_recorded_file(report, "\\\\?\\" + str(report)))
+            if os.name == "nt":
+                self.assertTrue(_is_recorded_file(report, str(report).swapcase()))
+                self.assertTrue(_is_recorded_file(report, "\\\\?\\" + str(report).swapcase()))
+            with patch("vibebaton.panel.os.path.normcase", side_effect=str.lower):
+                self.assertTrue(_is_recorded_file(report, str(report).upper()))
+                self.assertTrue(_is_recorded_file(report, str(report).lower()))
+                self.assertTrue(_is_recorded_file(report, "\\\\?\\" + str(report).upper()))
+
+            self.assertFalse(_is_recorded_file(report, None))
+            self.assertFalse(_is_recorded_file(report, ""))
+            self.assertFalse(_is_recorded_file(report, 123))
+            self.assertFalse(_is_recorded_file(report, str(report.with_name("other.md"))))
 
 
 if __name__ == "__main__":

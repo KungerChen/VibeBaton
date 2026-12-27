@@ -416,6 +416,27 @@ def _probe_drivers(
     }
 
 
+def _strip_windows_extended_prefix(text: str) -> str:
+    if text[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
+def _normalize_credentials_path(path: Path | str | None) -> str:
+    if path is None:
+        return ""
+    text = _strip_windows_extended_prefix(str(path))
+    if not text:
+        return ""
+    try:
+        resolved = str(Path(text).resolve())
+    except OSError:
+        resolved = text
+    return os.path.normcase(_strip_windows_extended_prefix(resolved))
+
+
 def scan_host_clis(
     repo_path: Path,
     cfg: BatonConfig | None = None,
@@ -450,7 +471,7 @@ def scan_host_clis(
     # Reuse a recent scan only for the same credentials file, the same resolved binaries and the same
     # present keys: installing, removing or moving a CLI, or saving a key, changes the key.
     cache_key = (
-        str(credentials_path),
+        _normalize_credentials_path(credentials_path),
         tuple((driver["id"], resolve_cli_binary(driver["binary"])) for driver in drivers),
         frozenset(keys_present), frozenset(http_keys),
     )
@@ -490,13 +511,15 @@ def rescan_drivers(
     if not refreshed:
         return result
 
+    expected_path = _normalize_credentials_path(credentials_path)
     with _SCAN_CACHE_LOCK:
         current = next(iter(_SCAN_CACHE.items()), None)
         if current is None:
             return result
         key, (cached_at, cached) = current
         path, binaries, cached_keys, cached_http_keys = key
-        if path != str(credentials_path) or cached_keys != keys_present or cached_http_keys != http_keys:
+        cached_path = "" if path in ("", "None") else _normalize_credentials_path(path)
+        if cached_path != expected_path or cached_keys != keys_present or cached_http_keys != http_keys:
             return result
         updated: CliScanResult = {
             **cached,
@@ -508,7 +531,7 @@ def rescan_drivers(
         )
         new_entry = (cached_at, copy.deepcopy(updated))
         del _SCAN_CACHE[key]
-        _SCAN_CACHE[(path, updated_binaries, cached_keys, cached_http_keys)] = new_entry
+        _SCAN_CACHE[(expected_path, updated_binaries, cached_keys, cached_http_keys)] = new_entry
     return result
 
 
