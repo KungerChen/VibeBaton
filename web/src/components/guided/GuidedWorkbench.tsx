@@ -2,6 +2,7 @@ import { hasActiveOverlay } from '../../lib/overlay';
 import './GuidedWorkbench.css';
 import { openDecisionInbox } from './DecisionInbox';
 import { recoveryCopy } from './recoveryCopy';
+import { useMounted } from '../settings/SettingsLayout';
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
@@ -905,13 +906,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [approvalUpdate, setApprovalUpdate] = useState<{ runId: string; result: UpdateRunApprovalPolicyResult }>();
   const [lastSignOff, setLastSignOff] = useState<{ runId: string; action: FinalizeAction } | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
-  // The workbench is keyed by workspace: once unmounted, a pending request must not
-  // follow its old run in the App-level run store, which now serves another workspace.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  const mounted = useMounted();
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks' | 'billingKinds'>>({});
@@ -926,7 +921,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [carriedDraft, setCarriedDraft] = useState<ReturnType<typeof carryRfcDraft>>();
   const mode = apiMode === undefined ? client.mode : apiMode;
   const hints = useRfcCheckHints(client, workspacePath, active && mode !== null && mode !== 'demo' ? blueprintPanel : null);
-  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const [sessionAttempt, reloadSession] = useReducer(attempt => attempt + 1, 0);
   // The shared client starts in demo mode until App's health check finishes.
   // Recreate the session adapter when that mode changes so an early failed read is retried.
   const sessionApi = useMemo(() => ({
@@ -1017,6 +1012,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const restoredSession = useRef(false);
   const stopInFlight = useRef(false);
   const resetInFlight = useRef(false);
+  const setupEpoch = useRef(0);
+  const setupOwner = setupEpoch.current;
   const [confirmingStop, setConfirmingStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
   const [stopPending, setStopPending] = useState(false);
@@ -1074,6 +1071,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   function returnToSetup() {
     setWarm(undefined);
     recheckRound.current += 1;
+    setRecheckFailed(false);
     setSetupOpen(false);
     setCarriedDraft(undefined);
     setLineup(null);
@@ -1088,7 +1086,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   function handleWorkspaceChanged(path: string) {
     restoredSession.current = false;
     entryChecked.current = false;
-    setRecheckFailed(false);
     setWorkspacePath(path);
     setWorkspaceInfo(null);
     setWorkspaceGeneration((generation) => generation + 1);
@@ -1100,7 +1097,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     checkedVersion.current = providersVersion;
     void recheckSetup(setupReport);
   }, [providersVersion, recheckSetup, setupReport]);
-  useLayoutEffect(() => () => { recheckRound.current += 1; }, []);
+  useLayoutEffect(() => {
+    setFirstUse('loading');
+    setSetupReport(null);
+    setRecheckFailed(false);
+    setLineup(null);
+    return () => { setupEpoch.current += 1; };
+  }, [sessionApi, preserveDraft]);
+  useLayoutEffect(() => () => { recheckRound.current += 1; }, [sessionApi, preserveDraft]);
   const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(() => (
     apiMode !== 'demo' && typeof client?.cachedQuotas === 'function' ? client.cachedQuotas() : []
   ));
@@ -1353,7 +1357,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     setSetupOpen(false);
     setConfirmReset(false);
     if (!active) entryChecked.current = true;
-  }, [active, shownStep, workspaceGeneration]);
+  }, [active, shownStep, workspaceGeneration, sessionApi, preserveDraft]);
   useEffect(() => {
     if (entryChecked.current || (readiness === null && !checkFailed)) return;
     entryChecked.current = true;
@@ -2330,6 +2334,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
     recheckRound.current += 1;
     resetInFlight.current = true;
+    setupEpoch.current += 1;
     // Keep the desktop from this click, including the time spent waiting for an earlier save.
     onBlueprintPending?.(true);
     setResetBusy(true);
@@ -2700,10 +2705,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <div className="guided-workbench__notice" role="alert">
             <span className="guided-workbench__error">{setupConflict ? copy.m3.launch.sessionConflict
               : localizeGuidedError(guidedSession.error, locale)}</span>
-            <button type="button" className="guided-workbench__button" onClick={() => {
-              setSetupReport(null);  // the wizard mounts again with the session and checks from the start
-              setSessionAttempt((attempt) => attempt + 1);
-            }}>
+            <button type="button" className="guided-workbench__button" onClick={reloadSession}>
               {copy.m3.brainstorm.reload}
             </button>
           </div>
@@ -2748,7 +2750,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
-        {setupMounted ? (
+        {setupMounted && !resetBusy ? (
           <Sheet open={setupShown} title={copy.m3.readiness.panelTitle} onClose={() => setSetupOpen(false)}>
             <div className="guided-workbench__setup" hidden={!setupShown}>
               {shownStep !== 'setup' && <button type="button" className="guided-workbench__button"
@@ -2759,7 +2761,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 api={client}
                 apiMode={apiMode}
                 onToast={onToast}
-                guidedSession={session && !resetBusy ? guidedSession : undefined}
+                key={setupOwner}
+                guidedSession={session ? guidedSession : undefined}
+                handoffPaused={() => workspaceSwitchPending || switchingWorkspace.current
+                  || setupOwner !== setupEpoch.current || checkedVersion.current !== providersVersion}
                 workspaceHandoff={selectedWorkspace !== undefined}
                 onWorkspaceChanged={({ path, generation }, saveError) => {
                   if (saveError) onToast?.(saveError, 'err');
@@ -2769,12 +2774,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 blueprintCustomized={blueprintCustomized}
                 firstUse={firstUse}
                 onFirstUseRead={reportFirstUse}
-                onAcceptRecommendation={async (selected) => {
-                  await launchClient.saveLastUsedLineup({
-                    roles: selected.roles, model_overrides: selected.model_overrides ?? {},
-                    profile_id: null, profile_name: null,
-                  });
-                  setFirstUse('accepted');
+                onAcceptRecommendation={async ({ roles, model_overrides = {} }) => {
+                  await launchClient.saveLastUsedLineup({ roles, model_overrides, profile_id: null, profile_name: null });
+                  if (setupOwner === setupEpoch.current) setFirstUse('accepted');
                 }}
                 onConfigureManually={() => setEditorRequested(true)}
                 initialRoles={lineup?.roles ?? null}
@@ -2783,14 +2785,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
                 deferInitialScan={landingPending}
                 autoContinue={warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
-                  && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}
+                  && !enteringBlueprint && !setupOpen && !workspaceSwitchPending}
                 continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
                 onReady={(ready) => {
-                  if (switchingWorkspace.current) return;
+                  if (switchingWorkspace.current || setupOwner !== setupEpoch.current) return;
                   setSetupOpen(false);
                   setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
                   // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                  if (runId || resetBusy || resetInFlight.current || setupConflict || blueprintCustomized) return;
+                  if (runId || setupConflict || blueprintCustomized) return;
                   setLineup(ready);
                   // A serialized value replaces the previous selection instead of recursively merging role maps.
                   if (session && guidedSession.canSave !== false) {

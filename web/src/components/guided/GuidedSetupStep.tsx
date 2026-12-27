@@ -931,6 +931,7 @@ export interface GuidedSetupStepProps {
   api?: GuidedSetupApi;
   /** Share the parent session owner so every queued write is flushed before a workspace switch. */
   guidedSession?: GuidedSessionState;
+  handoffPaused?(): boolean;
   /** Reports the active workspace and any failure to save the selected path. */
   onWorkspaceChanged?(workspace: WorkspaceInfo, saveError?: string): void;
   /** The host remounts by path and generation, and the remounted session saves the path it was opened for. */
@@ -978,9 +979,12 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
   return <GuidedSetupBody {...props} guidedSession={guidedSession} />;
 }
 
+const matchesFolder = (owner: Pick<WorkspaceInfo, 'path' | 'generation'>, info: WorkspaceInfo | null) =>
+  info?.path === owner.path && (info.generation === undefined || owner.generation === undefined || info.generation === owner.generation);
+
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
-  api, guidedSession, onWorkspaceChanged, workspaceHandoff = false,
+  api, guidedSession, handoffPaused, onWorkspaceChanged, workspaceHandoff = false,
   onReadiness, retryCheck, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
@@ -1225,10 +1229,7 @@ function GuidedSetupBody({
   const readWorkspace = useCallback(async (shown?: WorkspaceInfo | null) => {
     const owner = latest.current.owner ?? shown;
     const info = await api.getWorkspaceInfo();
-    if (owner && (owner.path !== info.path || (owner.generation !== undefined
-      && info.generation !== undefined && owner.generation !== info.generation))) {
-      throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
-    }
+    if (owner && !matchesFolder(owner, info)) throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
     return info;
   }, [api]);
 
@@ -1368,9 +1369,6 @@ function GuidedSetupBody({
   const workspaceSettled = workspaceSaved && !pathPending;
   // Returning from Settings can start a check while the selected team is still being saved.
   const draftAllowed = workspaceSettled && (!entering || entering === 'auto') && (workspace !== null || !path);
-  // An automatic step checks this again after saving: the user may have opened the tools or typed another path.
-  const mayAutoContinue = useRef(false);
-  mayAutoContinue.current = autoContinue && workspaceSettled;
   const pathNote = pathPending ? copy.pathPending.replace('{path}', workspace.path) : null;
   const continueNote = pathNote ?? (historyAllowsBuild(workspace) ? null : copy.continueNeedsHistory);
   const canCreate = createSource && path !== createSource.path && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
@@ -1577,8 +1575,6 @@ function GuidedSetupBody({
     setRecommendationError(null);
     void run(action, async current => {
       if (!await rememberWorkspace(workspace) || !current()) return;
-      autoContinued.current = action !== 'auto' || mayAutoContinue.current;
-      if (!autoContinued.current) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
       if (current()) setHandoff({ action, team: lineupWithStatus, workspace, current });
@@ -1587,15 +1583,17 @@ function GuidedSetupBody({
 
   // Both the save and the latest check must finish before handing the original choice to the workbench.
   useEffect(() => {
-    if (!handoff || isBusy) return;
-    const owned = handoff.current() && workspace && sameFolder(handoff.workspace, workspace);
-    if (handoff.action !== 'auto' && owned && (!workspaceSettled || error || !canContinue)) return;
+    if (!handoff || isBusy || handoffPaused?.()) return;
+    const owner = latest.current.owner;
+    const owned = handoff.current() && workspace && (sameFolder(handoff.workspace, workspace)
+      || owner && matchesFolder(owner, handoff.workspace) && matchesFolder(owner, workspace));
+    if (owned && (cannotContinue || error) && handoff.action !== 'auto') return;
     setHandoff(undefined);
-    if (!owned || cannotContinue || error || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
+    if (!owned || cannotContinue || error || (handoff.action === 'auto' && !autoContinue)) return;
     autoContinued.current = true;
     if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
     confirmLineup(handoff.team, onReady);
-  }, [handoff, isBusy, canContinue, cannotContinue, workspace, workspaceSettled, error, onConfigureManually, onReady]);
+  }, [handoff, handoffPaused, autoContinue, isBusy, cannotContinue, workspace, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
@@ -1614,10 +1612,10 @@ function GuidedSetupBody({
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
     if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
-    if (handoff || autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
+    if (handoff || handoffPaused?.() || autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
     confirm('auto');
-  }, [autoContinue, firstUseActive, firstUse, handoff, readiness?.state, cannotContinue]);
+  }, [autoContinue, firstUseActive, firstUse, handoff, handoffPaused, readiness?.state, cannotContinue]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
