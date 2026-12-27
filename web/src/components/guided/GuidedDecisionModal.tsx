@@ -567,6 +567,7 @@ export function useGuidedDecisionContent({
   useEffect(() => {
     if (!open) return;
     setChoice(null);
+    setReviewers([]);
     setReviewerId('');
     setNote('');
     setError(undefined);
@@ -583,10 +584,11 @@ export function useGuidedDecisionContent({
   useEffect(() => {
     if (!choosesReviewer || !loadReviewModels) return;
     let active = true;
+    setReviewers([]);
     loadReviewModels().then((options) => { if (active) setReviewers(options); },
       (cause) => { if (active) setError(localizeGuidedError(cause, locale)); });
     return () => { active = false; };
-  }, [choosesReviewer]);
+  }, [choosesReviewer, runId]);
 
   if (!open) return null;
 

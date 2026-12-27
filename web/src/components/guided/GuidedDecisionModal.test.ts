@@ -310,6 +310,59 @@ describe('GuidedDecisionModal', () => {
     });
   });
 
+  test('switching runs clears previously loaded reviewers before loading the new run models', async () => {
+    const decisionFor = (id: string): OpenDecision => ({
+      ...OPEN_DECISION,
+      decision_id: id,
+      task_id: null,
+      decision_kind: 'general',
+      reason: 'review_separation_unsatisfiable',
+      purpose: 'review_retry',
+      options: ['reassign_reviewer', 'redo', 'abort'],
+      blocked_reviewers: [],
+    });
+    const offer = (provider: string, model: string) => ({
+      provider,
+      model,
+      label: model,
+      family: '',
+      efforts: ['high'],
+      default_effort: 'high',
+    });
+
+    const firstDecision = decisionFor('decision-run-1');
+    await mount(decisionProps({
+      runId: 'run-1',
+      taskId: '',
+      options: optionsFromEvent(firstDecision),
+      openDecisions: [firstDecision],
+      loadReviewModels: async () => [offer('codex_sub', 'run-1-reviewer')],
+    }));
+    await chooseOption('reassign_reviewer');
+    let picker = findNode((node) => node.type === ModelPicker).props as unknown as ModelPickerProps;
+    expect(picker.options.map((option) => option.id)).toEqual(['codex_sub:run-1-reviewer']);
+
+    let resolveRun2!: (options: ReturnType<typeof offer>[]) => void;
+    const secondDecision = decisionFor('decision-run-2');
+    await mount(decisionProps({
+      runId: 'run-2',
+      taskId: '',
+      options: optionsFromEvent(secondDecision),
+      openDecisions: [secondDecision],
+      loadReviewModels: () => new Promise((resolve) => { resolveRun2 = resolve; }),
+    }));
+    await chooseOption('reassign_reviewer');
+    picker = findNode((node) => node.type === ModelPicker).props as unknown as ModelPickerProps;
+    expect(picker.options).toEqual([]);
+
+    await act(async () => {
+      resolveRun2([offer('claude_sub', 'run-2-reviewer')]);
+      await Promise.resolve();
+    });
+    picker = findNode((node) => node.type === ModelPicker).props as unknown as ModelPickerProps;
+    expect(picker.options.map((option) => option.id)).toEqual(['claude_sub:run-2-reviewer']);
+  });
+
   test('a milestone that no model may fix names the way out', async () => {
     const decision: OpenDecision = {
       ...OPEN_DECISION, task_id: null, decision_kind: 'general', reason: 'review_separation_unsatisfiable',

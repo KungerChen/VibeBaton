@@ -109,6 +109,49 @@ describe('QuickStartModal', () => {
     expect(onStartTour).toHaveBeenCalledTimes(1);
   });
 
+  test('supports roving tabindex, ARIA panel wiring, and Arrow/Home/End keyboard navigation', async () => {
+    const { dialog, doc } = await mountQuickStart();
+    const tabs = dialog.querySelectorAll('[role=tab]');
+    expect(tabs).toHaveLength(3);
+
+    const expectActiveTab = (activeIndex: number) => {
+      tabs.forEach((tabEl, idx) => {
+        expect(tabEl.getAttribute('aria-selected')).toBe(idx === activeIndex ? 'true' : 'false');
+        expect(tabEl.getAttribute('tabindex')).toBe(idx === activeIndex ? '0' : '-1');
+        expect(tabEl.getAttribute('id')).toBeTruthy();
+        expect(tabEl.getAttribute('aria-controls')).toBeTruthy();
+      });
+      const activeTab = tabs[activeIndex]!;
+      const [panel] = dialog.querySelectorAll('[role=tabpanel]');
+      assert(panel);
+      expect(panel.getAttribute('id')).toBe(activeTab.getAttribute('aria-controls'));
+      expect(panel.getAttribute('aria-labelledby')).toBe(activeTab.getAttribute('id'));
+    };
+
+    expectActiveTab(0);
+    tabs[0]!.focus();
+
+    await fire(tabs[0]!, 'keydown', { key: 'ArrowRight' });
+    expectActiveTab(1);
+    expect(doc.activeElement).toBe(tabs[1]);
+
+    await fire(tabs[1]!, 'keydown', { key: 'End' });
+    expectActiveTab(2);
+    expect(doc.activeElement).toBe(tabs[2]);
+
+    await fire(tabs[2]!, 'keydown', { key: 'ArrowRight' });
+    expectActiveTab(0);
+    expect(doc.activeElement).toBe(tabs[0]);
+
+    await fire(tabs[0]!, 'keydown', { key: 'ArrowLeft' });
+    expectActiveTab(2);
+    expect(doc.activeElement).toBe(tabs[2]);
+
+    await fire(tabs[2]!, 'keydown', { key: 'Home' });
+    expectActiveTab(0);
+    expect(doc.activeElement).toBe(tabs[0]);
+  });
+
   test('stacks every tutorial card where sizes cannot be measured', async () => {
     const { dialog, shown } = await openTutorial();
     expect(shown()).toEqual([1, 2, 3]);

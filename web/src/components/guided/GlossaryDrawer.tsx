@@ -141,8 +141,13 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
       aria-labelledby={titleId}
       onKeyDown={(event) => {
         const target = event.target as HTMLInputElement;
-        if (event.key === 'Escape' && target.type === 'search' && target.value) event.stopPropagation();
-        else handleOverlayEscape(event.nativeEvent);
+        if (event.key === 'Escape' && target.type === 'search' && target.value) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery('');
+        } else {
+          handleOverlayEscape(event.nativeEvent);
+        }
       }}
       onClick={(event) => {
         if (clickedBackdrop(event)) onClose();
