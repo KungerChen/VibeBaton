@@ -178,7 +178,7 @@ subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.DEVNULL,
         self.write_background_service()
         drained = asyncio.Event()
         hold = asyncio.Event()
-        gather, sleep = asyncio.gather, asyncio.sleep
+        gather, sleep, wait = asyncio.gather, asyncio.sleep, asyncio.wait
 
         def observe(*args, **kwargs):
             finished = gather(*args, **kwargs)
@@ -186,13 +186,12 @@ subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.DEVNULL,
                 finished.add_done_callback(lambda _: drained.set())
             return finished
 
-        async def hold_poll(delay):
-            if asyncio.current_task() is task and delay == 0.1:
+        async def hold_wait(fs, *args, **kwargs):
+            if asyncio.current_task() is task:
                 await hold.wait()
-            else:
-                await sleep(delay)
+            return await wait(fs, *args, **kwargs)
 
-        with patch.object(asyncio, "gather", observe), patch.object(asyncio, "sleep", hold_poll):
+        with patch.object(asyncio, "gather", observe), patch.object(asyncio, "wait", hold_wait):
             task = asyncio.create_task(self.run_cli("launch.py"))
             try:
                 pid = await self.wait_until_ready(task)
