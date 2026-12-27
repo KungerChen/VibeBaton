@@ -17,7 +17,7 @@ import {
 describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
   const { mount, renderWorkbench, mountApp, open } = createPhase31Harness();
 
-  test('慢会话、设置和扫描逐轮替换，旧失败不覆盖新结果', async () => {
+  test.each([false, true])('慢会话、设置和扫描逐轮替换，旧失败不覆盖新结果（连续目录读取 %s）', async repeat => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => { vi.useRealTimers(); });
     const { api, client } = server();
@@ -27,7 +27,8 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     api.scanCliRegistry.mockReturnValueOnce(late.promise);
     const container = await mount(client, 'zh');
     const retry = (root = container) => root.find('*', el => el.hasAttribute('data-retry-wait'));
-    for (const stage of ['session', 'settings', 'tools']) {
+    const folder = vi.fn<(signal?: AbortSignal) => Promise<never>>(() => late.promise);
+    for (const stage of ['session', 'settings', 'tools', ...(repeat ? ['folder', 'folder'] : [])]) {
       await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
       expect(retry()).toBeUndefined();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -36,9 +37,17 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
         expect(api.scanCliRegistry).not.toHaveBeenCalled();
         expect(container.textContent).not.toContain(MESSAGES.zh.guided.setup.scanning);
       }
-      if (stage === 'tools') await clickNode(container.find('*', el => el.className === 'readiness-capsule__pill')!);
+      if (stage === 'tools') {
+        await clickNode(container.find('*', el => el.className === 'readiness-capsule__pill')!);
+        if (repeat) api.getWorkspaceInfo.mockImplementationOnce(folder).mockImplementationOnce(folder);
+      }
+      const signal = folder.mock.lastCall?.[0];
+      if (stage === 'folder') expect(signal?.aborted).toBe(false);
       await clickNode(retry(stage === 'tools' ? sheet(container) : container)!);
+      if (stage === 'folder') expect(signal?.aborted).toBe(true);
     }
+    expect(folder).toHaveBeenCalledTimes(repeat ? 2 : 0);
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(repeat ? 5 : 3);
     await act(async () => late.reject(Error('late')));
     expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);

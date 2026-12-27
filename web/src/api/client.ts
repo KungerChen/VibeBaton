@@ -3,7 +3,7 @@ import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
 import { registerProviderDisplayNames } from '../i18n/presets';
-import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import { isWorkspaceIdentity, type WorkspaceIdentity } from '../lib/workspaceEvents';
 import type { RecoveryPlan } from './recovery';
 import {
   derivePreset, gatesForPreset, normalizeGates,
@@ -2988,11 +2988,10 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  scanCliRegistry(repoPath?: string, force?: boolean, signal?: AbortSignal): Promise<CliRegistryScanResponse> {
-    return this.readProviderNames('/api/cli-registry/scan', {
-      method: 'POST',
-      body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
-    }, signal);
+  scanCliRegistry(repoPath?: string, force?: boolean, signal?: AbortSignal, expected?: WorkspaceIdentity): Promise<CliRegistryScanResponse> {
+    const expected_workspace = isWorkspaceIdentity(expected) ? { path: expected.path, generation: expected.generation } : undefined;
+    const body = { repo_path: repoPath, force: force || undefined, expected_workspace };
+    return this.readProviderNames('/api/cli-registry/scan', { method: 'POST', body }, signal);
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {

@@ -4,7 +4,7 @@ import { ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedS
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
-import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import type { ReviewSettings } from './reviewSeparation';
@@ -275,8 +275,8 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await show({ liveNowSec: LAUNCH_NOW_SEC + 60 });
   check('ready', 0);
   vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const { promise, resolve: finish } = deferred<WorkspaceInfo>();
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(promise);
   const scan = await vi.mocked(client.scanCliRegistry).mock.results[0].value;
   vi.mocked(client.scanCliRegistry).mockResolvedValueOnce({
     ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
@@ -300,8 +300,8 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   const start = vi.spyOn(client, 'startRun');
   const scans = vi.mocked(client.scanCliRegistry);
   scans.mockClear();
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const { promise, resolve: finish } = deferred<WorkspaceInfo>();
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(promise);
   await click(primary()[0]);
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
@@ -310,9 +310,9 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   await show({ active: false });
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
-  await act(async () => finish({ ...repo, has_commits: false }));
+  await act(async () => finish({ ...repo, generation: 7, has_commits: false }));
   expect(vi.mocked(client.getWorkspaceInfo).mock.lastCall).toEqual([]);
-  expect(scans.mock.calls).toEqual([[repo.path, true]]);
+  expect(scans.mock.calls).toEqual([[repo.path, true, undefined, { path: repo.path, generation: 7 }]]);
   expect(start).not.toHaveBeenCalled();
   expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
