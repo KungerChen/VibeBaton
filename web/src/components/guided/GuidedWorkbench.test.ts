@@ -3302,6 +3302,10 @@ describe('the workbench opened by a project switch owns its session', () => {
     await renderWorkbench(client, 'en');
     expect(recent()).toBeUndefined();
     client.health = { trusted_local: true };
+    Object.assign(window, { location: { hostname: 'localhost.example.com' } });
+    await renderWorkbench(client, 'en');
+    expect(recent()).toBeUndefined();
+    Object.assign(window, { location: { hostname: 'localhost.' } });
     await renderWorkbench(client, 'en');
     for (const next of [beta, { path: '/repo', generation: 5 }, { ...beta, generation: 6 }]) {
       select(next);

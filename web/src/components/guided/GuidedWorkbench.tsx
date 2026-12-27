@@ -30,7 +30,6 @@ import {
   carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
   needsCrossReviewConfirmation, useRfcCheckHints,
 } from '../inspector/launchWizard';
-import { isLoopbackHostname } from './RemoteLoginView';
 import { dispatchWorkspaceChanged, isWorkspaceIdentity, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { cn } from '../../lib/utils';
 import { TermHost } from '../term/TermHost';
@@ -3154,6 +3153,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   );
 }
 
+const recentFolderHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 type RecentFolders = { paths: string[]; update(paths: string[]): void };
 
 function WorkspaceWorkbench({ recent, draftRecovery, upgradeSession, selectedWorkspace, ...props }: GuidedWorkbenchProps & {
@@ -3170,7 +3170,7 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   const local = client.mode === 'local' && (apiMode === undefined || apiMode === 'local')
     && client.health?.trusted_local === true && !client.authRequired && !client.remoteAuthInfo?.is_remote
     && !client.health.auth_required && !client.health.is_remote && !client.health.remote_auth && !reconnecting && syncStatus !== 'error'
-    && typeof window !== 'undefined' && isLoopbackHostname(window.location?.hostname ?? '');
+    && typeof window !== 'undefined' && recentFolderHosts.has((window.location?.hostname ?? '').replace(/\.+$/, ''));
   const [source, setSource] = useState({ client, id: 0 });
   const [paths, update] = useState<string[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
