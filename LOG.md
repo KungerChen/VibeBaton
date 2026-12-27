@@ -8912,3 +8912,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`bdf4d1a6`，后续提交仅改前端）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（350 模块，346 WSL2 + 17 Windows，**5,255 passed / 0 failed / 7 skipped**，耗时 **197.1s**，回执 `bdf4d1a697f8-9fa9958a7cd9`）。
   - 前端全量（`ea95713c`）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,462/4,462 passed**（**23.42s**）、`vite build` 8.45s 0 警告。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`brainstorm.py` 1,495 行）。
+
+
+## 20261226-180700-opt-wave30-2min-regression-config-notifier
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@c55a7024`，代码提交 `a79ea5ec`..`fe7ec21d`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **WSL2 并发对齐与冷启动调度优化（`a79ea5ec`）**：`scripts/wsl_trial.py` 将 WSL2 默认并发对齐 Linux 上限 `DEFAULT_WSL_JOBS = min(14, os.cpu_count() or 14)`（保留显式 `-j`/`--heavy-jobs` 覆盖）；`scripts/run_tests_parallel.py` 扩展 `COLD_PRIORITY` 为独立优先层，确保 `test_unattended_dispatch`、`test_run_recovery` 等最慢模块在 `t=0` 启动。
+  - **Windows 长尾冲突测试均衡拆分与崩溃诊断加固（`fe7ec21d`）**：将 Windows 唯一 56.6s 长尾模块 `tests/test_conflict_resolver_engine.py` 按实测耗时均衡拆分为 `test_conflict_resolver_engine.py`（2 个重流水线用例，32.8s）与 `test_conflict_resolver_merge.py`（5 个用例，26.9s，共享 `tests/_conflict_resolver_support.py`，100% 保留全部 7 个用例与断言），并双双登记入 `scripts/run_wsl_regression.py` `supplemental` 与 `HEAVY`；同时加固 `run_native` 在缺少 JSONL 指标时输出 `run-0.log` 尾部诊断。
+  - **配置解析与通知重定向加固（`a76043f6`）**：`config.py` 对 `[providers]`/`[roles]` 非 mapping 项抛出清晰 `ValueError` 并拷贝 `OPENCODE_HTTP_PROVIDER` 避免共享全局单例；`notifier.py` 为 `_post_webhook` 增加仅允许 `http`/`https` 协议的 `_WebhookRedirectHandler`（保留 `urlopen` 测试桩兼容），并修正 Windows 缺少 PowerShell 时的跳过提示为 `"skipped: powershell unavailable"`。
+- **验证**：
+  - Python 双平台独立全量（`fe7ec21d`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（351 模块，347 WSL2 + 18 Windows，**5,262 passed / 0 failed / 7 skipped**，总耗时骤降至 **132.2s（2 分 12 秒）**，累计较第 18 波 351.8s 提速 **219.6s / -62.4% / 2.66x**；Windows 关键路径由 148.6s 降至 **32.8s / -77.9%**；回执 `fe7ec21db6a3-246e88e72c81`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
