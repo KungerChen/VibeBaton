@@ -8868,3 +8868,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`192c6036`，后续提交仅改 Python 测试）：`tsc --noEmit` 0 错误、`vitest run` 254/254 文件 **4,447/4,447 passed**（29.18s）、`vite build` 8.73s 0 警告。
   - Python 双平台独立全量（`9f32ad0d`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,236 passed / 0 failed / 7 skipped**，总耗时降至 **204.2s**，累计较第 18 波提速 **147.6s / -42.0%**；回执 `9f32ad0d51c3-f6fa204bee57`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +1、`engine.py` +0、`engine_review.py` 1,499 行）。
+
+
+## 20261226-173500-opt-wave27-git-speed5-engine-snapshot-test-lessons
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@9f20fdc7`，代码提交 `e0e7724e`..`2975bb9e`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Git 子进程第 5 轮削减（`2975bb9e`）**：`git_ops.py` 为 7 处 `worktree list --porcelain -z` 调用点新增纯 Python 实时快路径 `_list_worktree_records_fast`（遇裸仓、`reftable`、packed ref、可清理/损坏 `gitdir`、符号链接或环境覆盖自动回退），`writer_snapshot` 接入 `_read_head_live` 快速路径（冷回退亦合并为单次 `rev-parse`），并消除 `restore_candidate_checkout` 与空脏树 `commit_repair_changes` 的重复校验；补充 `tests/test_git_ops.py` 双向一致性测试。
+  - **引擎快照复用与评审工作区合并探针（`8dad22c4`）**：`engine.py`（净增 +4 行）消除任务执行前后重复 `writer_snapshot` 与冗余 `resolve_ref_sha`；`engine_review.py:_review_workspace`（总行数 1,500，守住红线）合并 `HEAD^{tree}` 与 `--symbolic-full-name HEAD` 为单次 `rev-parse` 并在树不匹配时提前快速失败。
+  - **慢测加速（`e0e7724e`）**：`test_unattended_meter.py` 在 POSIX 单线程下采用 `fork` 多进程上下文使该模块从 16.83s 降至 **4.91s（-70.8%）**；`test_web_server.py` 与 `test_benchmark_harness.py` 缩短空闲轮询与超时注入等待（140/140 用例断言 100% 保留，零生产改动）。
+  - **Waves 19–26 工程经验入库（`dc43ba6a`）**：新增 6 条不重复工程经验（`GIT-006`、`DATA-009`、`DATA-010`、`WIN-020`、`UI-021`、`ENG-015`），经验库增至 **113 条**，完成 `search_lessons.py --build` / `--check` 与 `test_search_lessons` 9/9 校验。
+- **验证**：
+  - Python 双平台独立全量（`2975bb9e`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,238 passed / 0 failed / 7 skipped**，总耗时降至 **200.8s**，累计较第 18 波提速 **151.0s / -42.9%**；回执 `2975bb9e21c9-adc99cce9313`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +4、`engine_review.py` 1,500 行）。
