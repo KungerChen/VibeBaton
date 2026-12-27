@@ -241,16 +241,22 @@ class CardRegistry:
         entry = self._entry_for(card_id)
         return entry.lock if entry is not None else None
 
-    def dismiss(self, card_id: str) -> Card | None:
+    def _dismiss_with_status(self, card_id: str) -> tuple[Card | None, bool]:
         entry = self._entry_for(card_id)
         if entry is None:
-            return None
+            return None, False
         with entry.lock:
             card = self.get(card_id)
             if card is None or card.status != "pending":
-                return card
+                return card, False
             card = self.mark(card_id, "dismissed")
+        if card is None:
+            return None, False
         entry.record(card)
+        return card, True
+
+    def dismiss(self, card_id: str) -> Card | None:
+        card, _ = self._dismiss_with_status(card_id)
         return card
 
     def mark(
@@ -515,10 +521,11 @@ def dismiss_card(
     refused = None if pending is None else _refused_for_remote(pending, local_desktop)
     if refused is not None:
         return refused
-    card = registry.dismiss(card_id)
+    card, transitioned = registry._dismiss_with_status(card_id)
     if card is None:
         return _card_not_found()
-    sessions.note_card_outcome(card.session_id, card.action, card.status, card.rows)
+    if transitioned:
+        sessions.note_card_outcome(card.session_id, card.action, card.status, card.rows)
     return 200, {"status": card.status}
 
 

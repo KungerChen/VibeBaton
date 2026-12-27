@@ -23,8 +23,8 @@ from tests.assistant_memory_fixtures import (
 from vibebaton import cli, web_assistant_memory, web_server
 from vibebaton.assistant_actions import ActionContext, propose, refresh_card
 from vibebaton.assistant_memory import (
-    InvalidId, InvalidMemory, LogRecord, MemoryChanged, MemoryFull, MemoryStore, count_skipped, select_for_injection,
-    used_chars,
+    InvalidId, InvalidMemory, LogRecord, MemoryChanged, MemoryFull, MemoryStore, _timestamp, count_skipped,
+    select_for_injection, used_chars,
 )
 from vibebaton.assistant_profile import (
     BUILTIN_AVATARS, DEFAULT_PROFILE, PERSONALITY_PRESETS, AssistantProfile, default_profile_path, load_profile,
@@ -109,6 +109,31 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(self.store.list_items(), [second])
         self.assertEqual(self.store.clear(), 1)
         self.assertEqual(json.loads(self.memory_path.read_bytes()), {"schema_version": 1, "items": []})
+
+    def test_timestamp_normalizes_naive_malformed_and_offset_values(self) -> None:
+        naive_past = _timestamp(after="2026-01-01T00:00:00")
+        self.assertTrue(naive_past.endswith("Z"))
+        self.assertEqual(_timestamp(after="2099-01-01T00:00:00"), "2099-01-01T00:00:00.000001Z")
+
+        malformed = _timestamp(after="not-a-date")
+        self.assertTrue(malformed.endswith("Z"))
+
+        offset = _timestamp(after="2099-01-01T00:00:00+02:00")
+        self.assertEqual(offset, "2098-12-31T22:00:00.000001Z")
+
+        for raw_ts in ("2026-01-01T00:00:00", "not-a-date", "2099-01-01T00:00:00+02:00"):
+            with self.subTest(raw_ts=raw_ts):
+                item = self.store.add_item("seed")
+                payload = json.loads(self.memory_path.read_bytes())
+                payload["items"][-1]["updated_at"] = raw_ts
+                self.memory_path.write_text(json.dumps(payload), encoding="utf-8")
+                updated = self.store.update_item(item["id"], content="updated", expected_updated_at=raw_ts)
+                self.assertIsNotNone(updated)
+                assert updated is not None
+                self.assertTrue(updated["updated_at"].endswith("Z"))
+                self.assertNotEqual(updated["updated_at"], raw_ts)
+                if raw_ts == "2099-01-01T00:00:00+02:00":
+                    self.assertEqual(updated["updated_at"], "2098-12-31T22:00:00.000001Z")
 
     def test_content_and_tag_bounds_are_measured_in_code_points(self) -> None:
         tags = ["字" * 32] * 8

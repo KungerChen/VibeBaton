@@ -383,3 +383,32 @@ class BudgetActionTests(unittest.TestCase):
                     self.assertEqual(stored.status, expected_status)
             self.assertEqual(set(registry._cards), initial_card_ids)
             self.assertEqual(logged, [])
+
+    def test_dismiss_card_notes_outcome_only_on_pending_to_dismissed_transition(self) -> None:
+        server = self.server(self.repo_a)
+        registry, sessions = server.card_registry, server.assistant_sessions
+        session = sessions.create(mode="project")
+        ctx = ActionContext(server, session.session_id, "en", server.workspace_generation, "project")
+
+        first = propose(BUDGET_ACTION, {"profile": "eco"}, ctx, registry, after_repo_read=True)
+        with patch.object(sessions, "note_card_outcome", wraps=sessions.note_card_outcome) as note:
+            self.assertEqual(dismiss_card(registry, sessions, first.card_id, local_desktop=True), (200, {"status": "dismissed"}))
+            self.assertEqual(note.call_count, 1)
+            history_after_first = list(session._prompt_history)
+            self.assertEqual(len(history_after_first), 1)
+
+            # Replaying dismiss_card must not record a duplicate outcome.
+            self.assertEqual(dismiss_card(registry, sessions, first.card_id, local_desktop=True), (200, {"status": "dismissed"}))
+            self.assertEqual(note.call_count, 1)
+            self.assertEqual(session._prompt_history, history_after_first)
+
+            # Dismissing an already-executed card (e.g. race with confirm_card) must not note a second outcome.
+            second = propose(BUDGET_ACTION, {"profile": "eco"}, ctx, registry, after_repo_read=True)
+            status, _ = confirm_card(server, registry, sessions, second.card_id, local_desktop=True)
+            self.assertEqual(status, 200)
+            self.assertEqual(note.call_count, 2)
+            history_after_confirm = list(session._prompt_history)
+
+            self.assertEqual(dismiss_card(registry, sessions, second.card_id, local_desktop=True), (200, {"status": "executed"}))
+            self.assertEqual(note.call_count, 2)
+            self.assertEqual(session._prompt_history, history_after_confirm)
