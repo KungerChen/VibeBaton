@@ -91,6 +91,11 @@
 - 受理前绑定失败轮次，在登记开始事件的事务内复核并分配诊断号。追问拿到最新事实后再比对状态和轮次，旧报告不能与新故障一起发给模型。
 - 用排队时重试、重试又失败及未改变运行三种顺序，核对派发、提示词、结算和对话轮数。见[诊断受理](../LOG.md#20261226-092913-audit-diagnosis-turn)和[追问复测](../LOG.md#20261226-093800-audit-replay-queue)。
 
+<!-- lesson: ENG-015 | 子进程监控循环用 asyncio.wait 即时唤醒并同步更新取消竞态桩 | asyncio.wait asyncio.sleep 轮询 唤醒 子进程 监控 取消 竞态 cli_runner | src/vibebaton/cli_runner.py, tests/test_gate_process_cleanup.py | WIN-002 TEST-009 -->
+- 子进程监控循环若用无条件的 `await asyncio.sleep(0.1)` 轮询 `finished.done()`，即使子进程在几毫秒内退出，也会白等完整的 100ms 周期，拉长高频 CLI 调用与回归测试耗时。
+- 改用 `await asyncio.wait({finished}, timeout=wait_sec)`（`wait_sec` 取 `0.1` 与剩余硬超时/停滞超时的最小值），子进程结束即刻唤醒，同时保留超时与停滞检查语义（`bb0582a0`）。
+- 同步核对依赖轮询点的取消竞态测试：例如 Windows 清理测试 `test_gate_process_cleanup.py` 原先打桩 `asyncio.sleep` 卡住监控循环，切到 `asyncio.wait` 后须同步改为打桩 `asyncio.wait`，否则取消窗口不再被拦截（`9f32ad0d`）。
+
 ### 3. 计划期体检（Plan Lint）与任务白名单护栏
 <!-- lesson: ENG-007 | 任务白名单与门禁范围 | PlanLint allowed_paths 叶子任务 | src/vibebaton/plan_lint.py -->
 - **白名单与门禁匹配（`20261204-214500-p10-run-allowed-paths-retry`、`20261206-043000-test-speedup`）**：任务白名单必须覆盖对应门禁要跑的回归测试文件；规划规则禁止叶子任务验收直接跑耗时全量回归（全量留给里程碑/终审门禁）。
@@ -125,6 +130,10 @@
 - 停止运行并清理接管目录后，再次收到停止请求时，原路径可能已有新的未提交文件。即使路径和分支同名，也可能是后来建立的工作树。
 - 预检全组接管目录的运行标记和当前分支，在 Git 卸载前再次核实分支。不再属于原运行的目录应保留并记警告。
 - Windows 临时仓库覆盖切分支、分离 HEAD 和新工作树复用旧路径，另测原属接管目录的清理。见[接管回归](../LOG.md#20261226-053447-audit-handoff-session)。
+
+<!-- lesson: GIT-006 | 40 位十六进制本地分支名在 resolve_ref_sha 中优先于裸提交 SHA | resolve_ref_sha 40位 十六进制 SHA 分支 refs/heads 歧义 fast-path | src/vibebaton/git_ops.py, tests/test_git_ops.py, tests/test_git_ops_batch.py | GIT-005 -->
+- 为 `resolve_ref_sha` 加快速路径时，若遇到匹配 40 位十六进制正则的 `ref` 就直接跳过 `refs/heads/<ref>^{commit}` 检查、按裸提交 SHA 解析，会破坏“本地分支优先于同名标签或裸提交”的既定解析顺序。
+- 即使 `ref` 形如 40 位十六进制字符串，只要 `ref != "HEAD"` 且不以 `refs/` 开头，仍须优先校验 `refs/heads/{ref}^{commit}`（或结合已核验的 live-ref 映射确认无同名本地分支后再走裸提交快路径），并保留同名分支覆盖测试（`d2333e6f`、`73e041c1`）。
 
 ### 6. 命令行调外部模型做只读评审
 <!-- lesson: CLI-001 | 旧版 Codex 过滤可用模型 | model_not_in_accessible_catalog 缓存 升级 tar -->
@@ -214,6 +223,10 @@
 - **Windows NTFS 默认大小写不敏感且打开文件会阻塞 `os.replace()`**：
   - `git_ops` 处理工作树预设的 `copy_files` / `shared_dirs` 匹配时，在 Windows 下必须按 `casefold()` 归一化路径，并在覆盖前清理 Git 索引中的大小写变体，避免同路径不同大小写并存或漏匹配；
   - 账本/日志轮转（如 `UsageLedger`）执行 `replace()` 时必须与读路径共用同一把进程内锁，并对 Windows `PermissionError`（`winerror` 5 / 32，常见于杀软或并发句柄瞬时占用）做短退避重试，避免轮转失败打断写入或读出半截文件。
+
+<!-- lesson: WIN-020 | 合并 Windows 原子替换重试助手时须保留既有 mock 契约 | atomic_replace os.replace Path.replace PermissionError 共享冲突 重试 mock patch web_auth web_server | src/vibebaton/_atomic_fs.py, src/vibebaton/web_auth.py, src/vibebaton/web_server.py, tests/test_atomic_fs.py | WIN-018 TEST-009 -->
+- 将各模块应对 Windows 瞬时共享冲突（`PermissionError`、`WinError 5/32`）的替换重试逻辑抽成公共助手 `_atomic_fs.atomic_replace` 时，若调用方既有单测通过 `patch.object(web_auth.os, "replace")` 或 `patch.object(Path, "replace")` 注入故障来验证重试与回滚，直接改调公共模块内部的 `os.replace` 会导致原有打桩失效。
+- 收敛跨模块文件替换重试时须先核查调用方的 `os.replace` / `Path.replace` 测试契约：在需要保留原打桩面的位置继续经由原符号调用（如 `web_auth._write_private_json` 保留 `os.replace`、`web_server._replace_file_with_retry` 保留 `Path(src).replace(dst)`），避免重构静默绕过既有隔离测试（`5c17725d`、`8f3b1457`、`2ae75e0f`）。
 
 ---
 
@@ -371,6 +384,10 @@
 <!-- lesson: UI-018 | 靠样式实现的行为要在真实浏览器里验证 | CSS 优先级 animation 简写 animation-play-state 悬停 暂停 不生效 | web/src/components/QuickStartModal.css -->
 - **`animation` 简写会把播放状态设回 `running`**：暂停规则写在后面但优先级更低时，从来不会生效。教程的「鼠标放上去就停住」就是这样，单元测试直接调用回调，照样全过。靠样式实现的行为要在真实浏览器里量一次，再留一条比较两条规则优先级的用例。
 
+<!-- lesson: UI-021 | 将高频实时计时器下沉到叶子组件并对过期截止时间停表 | useLiveClock 定时器 重渲染 级联 叶子组件 倒计时 截止时间 性能 | web/src/components/guided/BottomDock.tsx, web/src/components/guided/GuidedSignOffPanel.tsx, web/src/components/guided/GuidedBrainstormStep.tsx, web/src/components/assistant/AssistantPanel.tsx, web/src/components/settings/ProjectPricing.tsx, web/src/components/settings/RemoteAccessSettings.tsx | UI-005 UI-020 -->
+- 在工作台、签收面板、共创面板、助手面板或设置页容器顶层直接订阅 1s/30ms 实时计时器（如 `useLiveClock` 或流式逐字揭示定时器），每次 tick 都会触发整棵子树重渲染级联，放大布局与渲染开销。
+- **规则**：把实时耗时、倒计时与流式揭示定时器隔离到仅渲染该局部文本的叶子组件中，并记忆化父级派生状态与回调 props；同时将 `useLiveClock` 的 `active` 条件严格门控在“存在活跃且尚未过期的截止时间”上（如配对码或价格倒计时到期即停表），避免无意义常驻轮询（`bc611d16`、`b7ee717b`、`fcade670`、`192c6036`）。
+
 ### 4. 助手面板的打开速度、重放与会话记忆
 <!-- lesson: UI-011 | 助手重开时重复扫描模型 | CLI 探测 缓存 首屏 性能 | src/vibebaton/cli_registry.py, web/src/components/settings/AssistantSettings.tsx -->
 - **每次打开等 4 秒多（`20261207-191500-settings-scan-cache-and-copy`，`44cd26f`）**：前端每次打开都清空模型发现结果重新请求，后端 `cli_registry.scan_host_clis` 串行探测 7 个 CLI，实测 4.4 秒。解法：探测改并行，扫描结果缓存（默认 10 分钟，可设置，重新扫描或切换工作区时清掉）；前端重开时沿用上次成功的结果并在后台刷新，实测从 1.1–2.2 秒降到约 15 毫秒。
@@ -430,6 +447,14 @@
 <!-- lesson: DATA-008 | SQLite 复合索引升序配合逆向扫描消除 TEMP B-TREE 与可选条件拆分 | SQLite 复合索引 ASC DESC rowid USE TEMP B-TREE ORDER BY repo_path created_at IS NULL 索引失效 | src/vibebaton/db.py, tests/test_db_indexes.py | DATA-006 -->
 - **SQLite 会向索引键隐式追加 `rowid ASC`**：为 `WHERE repo_path = ? ORDER BY created_at DESC, rowid DESC` 建索引时，若写成 `(repo_path, created_at DESC)`，键序为 `(created_at DESC, rowid ASC)`，与 `rowid DESC` 反向，仍会触发 `USE TEMP B-TREE`；改为升序 `(repo_path, created_at)` 后，SQLite 可直接逆向扫描索引，零临时 B 树满足 `(created_at DESC, rowid DESC)`。
 - **可选过滤条件在 Python 侧拆分支**：避免在 SQL 中写 `(? IS NULL OR repo_path = ?)`，该模式会阻止 SQLite 选定复合索引；应按参数是否为空在 Python 层拼接对应查询分支，并用 `EXPLAIN QUERY PLAN` 回归测试锁定执行计划。
+
+<!-- lesson: DATA-009 | SQLite schema 快路径须仅在无 _RunRequest 时启用且 PRAGMA 失败须关连接 | PRAGMA user_version _init_schema _RunRequest _connect 连接泄漏 WAL synchronous | src/vibebaton/db.py, tests/test_db_indexes.py | DATA-003 DATA-008 -->
+- `StateStore._init_schema` 用 `PRAGMA user_version` 命中全表与索引已就绪的快路径时，若未限定 `request is None`，会在带 `_RunRequest` 参数的初始化调用上跳过重试与事件水位同步路径；快路径必须门控为 `user_version == _SCHEMA_USER_VERSION and request is None`。
+- 同时 `StateStore._connect()` 里的 `PRAGMA busy_timeout`、`PRAGMA synchronous = NORMAL`、`PRAGMA foreign_keys = ON` 等初始化语句必须置于 `try ... finally: conn.close()` 块内，避免任一 PRAGMA 抛错时泄漏未关闭的 SQLite 连接句柄（`7a1023be`、`d2333e6f`）。
+
+<!-- lesson: DATA-010 | 超长失败日志诊断须读文件尾部且定长文本读取须防截断多字节 UTF-8 误判 | diagnosis tail _read_bounded strict UTF-8 截断 多字节 上限 _MAX_REPO_TEXT_BYTES | src/vibebaton/diagnosis.py, src/vibebaton/evidence.py, src/vibebaton/assistant_tools_repo.py, tests/test_failure_diagnosis.py, tests/test_evidence.py, tests/test_assistant_tools_repo.py | WIN-019 ENG-008 -->
+- 失败任务输出日志超过字节上限时，诊断提取（`diagnosis._last_outputs`）若默认从文件头截断再切末尾字符，读到的仍是头部日志而非真正包含报错与回溯栈的尾部，必须显式传入 `tail=True` 读取文件尾部（`90a56efc`）。
+- 定长文本读取在字节边界可能切在多字节 UTF-8 字符中间：`evidence._read_bounded(..., strict=True)` 须在严格 UTF-8 解码前先判定 `strict and truncated`（或在严格解码前剥离不完整的多字节 UTF-8 尾字节），避免被截断的合法大文件因 `UnicodeError` 误返 `None`；同时仓库文本搜索与分页读取（`assistant_tools_repo.py`）须先按 `_MAX_REPO_TEXT_BYTES` 拦截超大文件，防止无界内存加载（`9aa4b796`）。
 
 ---
 
