@@ -281,8 +281,9 @@ class ValidateCandidateDedupTests(unittest.IsolatedAsyncioTestCase):
         root_resolved = str(case.root.resolve())
         repo_resolved = str(case.repo.resolve())
         self.assertEqual(repair_checkout_dirs, [repo_resolved])
-        # On workdir: entry (1) + record_gate_started source (1) + post-suite check (1) + index_gate_suite (1) = 4.
-        self.assertEqual(checked_dirs.count(root_resolved), 4)
+        # On workdir: entry (1) + record_gate_started source (1) + post-suite check (1) = 3
+        # (index_gate_suite reuses the verified source digest after post-suite check).
+        self.assertEqual(checked_dirs.count(root_resolved), 3)
         # On isolated gate worktree: record_gate_started (1) + post-suite check (1) = 2
         # (record_gate_receipts reuses the verified checkout digest without re-checking isolated).
         isolated_checks = [d for d in checked_dirs if d != root_resolved]

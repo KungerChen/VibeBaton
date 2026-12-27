@@ -418,15 +418,21 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
 
 def index_gate_suite(validation: ValidationRound, events: Iterable[dict[str, Any]], *,
                      workdir: Path, require_receipts: bool = False,
-                     expected_attachment: str | None = None) -> GateEvidence:
+                     expected_attachment: str | None = None,
+                     _verified_source: str | None = None) -> GateEvidence:
     """Index or reuse a completed round against the current candidate and plan, never a partial batch."""
     if require_receipts and not validation.commands:
         raise SchemaValidationError("Real gate receipts required")
     index = _index_gate_events(validation, events, workdir)
-    source = (
-        check_gate_candidate(validation.candidate, workdir, expected_attachment=expected_attachment)
-        if expected_attachment is not None else check_gate_candidate(validation.candidate, workdir)
-    )
+    if _verified_source is not None:
+        if not isinstance(_verified_source, str) or not re.fullmatch(r"[0-9a-f]{64}", _verified_source):
+            raise SchemaValidationError("Invalid gate source")
+        source = _verified_source
+    else:
+        source = (
+            check_gate_candidate(validation.candidate, workdir, expected_attachment=expected_attachment)
+            if expected_attachment is not None else check_gate_candidate(validation.candidate, workdir)
+        )
     if index.source and index.source != source:
         raise SchemaValidationError("Changed gate source")
     return index

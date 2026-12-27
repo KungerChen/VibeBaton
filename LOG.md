@@ -9246,3 +9246,14 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`a7aabaf1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **75.0s（1 分 15 秒）**，累计较第 18 波 351.8s 提速 **276.8s / -78.7% / 4.69x**；回执 `a7aabaf17066-3e3998861be1`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
+
+
+## 20261226-230900-opt-wave54-sealed-candidate-review-perf-74s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@0df81682`，代码提交 `e6b61825`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **封存候选与评审工作区 5 处冗余 Git 子进程消除（`e6b61825`）**：`git_ops.py` 在 `restore_candidate_checkout` 已存在目录上免除重复 `check_sealed_candidate`、`_candidate_checkout_owned` 支持 `tree_by_sha` 跳过冗余 `rev-parse`、新增 `_read_verified_head_tree_fast` 为 `_review_workspace` 提供纯 Python 快速路径；`engine_review.py`（严守 **1,500 行**，0 净增）消除 `_review_milestone_candidate` 首轮重复核验、`_resume_v1_task` 与 `_run_v1_review` 紧邻重复核验，以及 `_retired_gate_checkout` 双重检查；`evidence.py` / `repair_material.py` / `engine_repair.py`（+2 净增）通过 `_verified_source` 复用已核验签出摘要（空命令路径完整保留 `switch_before_index` TOCTOU 守卫）。
+- **验证**：
+  - Python 双平台独立全量（`e6b61825`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **74.4s（1 分 14 秒）**，累计较第 18 波 351.8s 提速 **277.4s / -78.9% / 4.73x**；回执 `e6b618257b30-023081c6bfd8`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_review.py` 1,500 行、`test_stdlib_only` 通过）。
