@@ -9086,3 +9086,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`d7480249`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,495/4,495 passed**（零 `DEPRECATED` 警告）、`vite build` 0 警告。
   - Python 双平台独立全量（`d7480249`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,331 passed / 0 failed / 7 skipped**，回执 `d7480249b797-a6fbc8d922d0`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-200300-opt-wave43-repair-path-reviewparts-asst-drag
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@12620143`，代码提交 `a4265bd8`..`c6b0a4e7`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Windows 修复授权路径归一与分片审核截断守卫（`a4265bd8`，0 净增生产行）**：`engine_repair.py:399`（`_launch_repair_authorization`）将裸字符串比较改为 `_engine.rr._same_workspace_path(...)`，修复 Windows 盘符大小写、斜杠方向或 `\\?\` 扩展前缀差异导致静默撤销全部修复授权与升档权限；`review_parts.py:60`（`_sections`）将 `text[cursor]` 改为切片 `text[cursor:cursor + 1]`，截断/不匹配 `artifacts` 统一抛 `SplitError` 而非未捕获 `IndexError`。
+  - **助手浮窗拖拽清理（`c6b0a4e7`）**：`web/src/components/assistant/AssistantRoot.tsx` 对齐 `finishResize` 补齐 `finishMove`、`window.blur` 监听及 `useLayoutEffect([open, outlet, finishMove])` 清理，修复拖拽中途按 `Escape`/`Ctrl+/` 关闭或窗口失焦后 `moving` 引用残留导致触控永久无法拖动、桌面首次拖动失效并误写旧位置。
+- **验证**：
+  - 前端全量（`c6b0a4e7`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,497/4,497 passed**、`vite build` 0 警告。
+  - Python 双平台独立全量（`c6b0a4e7`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,333 passed / 0 failed / 7 skipped**，耗时 **95.4s**，回执 `c6b0a4e78368-0e05ebaac189`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
