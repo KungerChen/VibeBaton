@@ -156,7 +156,10 @@ test('阻塞、冷却、忙碌下真实开始施工回调零调用，就绪时�
   expect(launch).not.toHaveBeenCalled();
   const enter = keydown('Enter');
   await act(async () => { ui.primary().dispatchEvent(enter); });
+  expect(ui.panels()).toHaveLength(0);
   expect(launch).not.toHaveBeenCalled();
+  await click(ui.primary());
+  expect(ui.panels()).toHaveLength(1);
   await click(ui.primary());
   expect(ui.panels()).toHaveLength(0);
   expect(launch).not.toHaveBeenCalled();
@@ -215,4 +218,27 @@ test('点击外部区域时关闭原因弹层以保持浮层互斥', async () =>
   });
   expect(ui.panels()).toHaveLength(0);
   expect(ui.primary().getAttribute('aria-expanded')).toBe('false');
+});
+
+test('阻塞主按钮的 Enter 与 Space 对称切换原因弹层开闭', async () => {
+  const ui = createDock();
+  await ui.render({ primary: { label: '开始施工', reason: '缺少 Git 仓库' } });
+
+  for (const key of ['Enter', ' ']) {
+    const openEvent = keydown(key);
+    await act(async () => { ui.primary().dispatchEvent(openEvent); });
+    expect(openEvent.defaultPrevented).toBe(true);
+    expect(ui.panels()).toHaveLength(1);
+    expect(ui.primary().getAttribute('aria-expanded')).toBe('true');
+    expect(hasActiveOverlay()).toBe(true);
+
+    const closeEvent = keydown(key);
+    await act(async () => { ui.primary().dispatchEvent(closeEvent); });
+    expect(closeEvent.defaultPrevented).toBe(true);
+    expect(ui.panels()).toHaveLength(0);
+    expect(ui.primary().getAttribute('aria-expanded')).toBe('false');
+    expect(ui.primary().getAttribute('aria-controls')).toBeNull();
+    expect(ui.primary().getAttribute('aria-describedby')).toBeNull();
+    expect(hasActiveOverlay()).toBe(false);
+  }
 });

@@ -25,7 +25,7 @@ export function ActionDock({ summary, secondaryActions, primary, primaryClassNam
           if (!showReason || event.defaultPrevented || event.nativeEvent?.isComposing) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            setExpanded(true);
+            setExpanded(value => !value);
           }
         }}
         onClick={() => {
