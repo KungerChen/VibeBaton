@@ -1363,7 +1363,7 @@ describe('GuidedWorkbench live interactions', () => {
   };
 
   /** The wizard reports what it read; `recheck` stands in for reading the folder and scanning again. */
-  async function report(input: SetupReadinessInput, recheck = vi.fn(async (): Promise<SetupReadinessInput | null> => input)) {
+  async function report(input: SetupReadinessInput, recheck = vi.fn<SetupReadinessReport['recheck']>(async () => input)) {
     await act(async () => {
       (wizard().props.onReadiness as (value: SetupReadinessReport) => void)({ input, checking: false, recheck });
     });
@@ -1404,6 +1404,16 @@ describe('GuidedWorkbench live interactions', () => {
     expect(wizard().props.autoContinue).toBe(false);
     expect(sheet().props.open).toBe(false);
     expect(wizard()).toBeTruthy();
+  });
+
+  test('a retried first load that cannot read the profiles keeps waiting for the first-use consent', async () => {
+    atStage('setup');
+    await mount();
+    const read = (state: string) => act(async () => { (wizard().props.onFirstUseRead as (value: string) => void)(state); });
+    for (const [state, shown] of [['failed', 'failed'], ['first', 'first'], ['failed', 'first'], ['configured', 'configured']]) {
+      await read(state);
+      expect(wizard().props.firstUse).toBe(shown);
+    }
   });
 
   test.each(['saving the stage', 'restoring a draft'])('a session conflict while %s stops the wizard until the session is reloaded', async (writing) => {
@@ -1514,7 +1524,7 @@ describe('GuidedWorkbench live interactions', () => {
     atStage('blueprint');
     await mount();
     // Like the real wizard, a successful recheck applies the fresh scan and reports it before resolving.
-    const recheck = vi.fn(async (): Promise<SetupReadinessInput | null> => null);
+    const recheck = vi.fn<SetupReadinessReport['recheck']>(async () => null);
     const scanned = (input: SetupReadinessInput) => async () => {
       (wizard().props.onReadiness as (value: SetupReadinessReport) => void)({ input, checking: false, recheck });
       return input;
@@ -1550,6 +1560,36 @@ describe('GuidedWorkbench live interactions', () => {
     expect(recheck).toHaveBeenCalledTimes(5);
     expect(capsule().props.failed).toBe(false);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+  });
+
+  test.each([
+    ['a retry inside the wizard', undefined, 1],
+    ['a newer check of the workbench', null, 2],
+  ] as const)('a check overtaken by %s neither reports a failure nor reloads the tools', async (_newer, answer, checks) => {
+    atStage('blueprint');
+    Object.assign(extra, { defaultsVersion: 0, providersVersion: 0 });
+    const rerender = await mount();
+    const late = deferred<SetupReadinessInput | null | undefined>();
+    const newest = deferred<SetupReadinessInput>();
+    const recheck = vi.fn<SetupReadinessReport['recheck']>().mockReturnValueOnce(late.promise).mockReturnValueOnce(newest.promise);
+    await report({ ...readinessInput(), workspace: null, scan: null, recommended: null }, recheck);
+    expect(capsule().props.failed).toBe(true);
+    await act(async () => { (capsule().props.onRefresh as () => void)(); });
+    extra.providersVersion = checks - 1;
+    await rerender();
+    // Whichever retry is newest fills in the first load and reports it.
+    await report(readinessInput(), recheck);
+    await act(async () => { newest.resolve(readinessInput()); });
+    await act(async () => { late.resolve(answer); });
+    expect(recheck).toHaveBeenCalledTimes(checks);
+    expect(capsule().props.failed).toBe(false);
+    expect([brainstorm().props.launchBlock, brainstorm().props.defaultsVersion]).toEqual([null, 0]);
+
+    // A launch still needs an answer of its own.
+    recheck.mockReset().mockResolvedValueOnce(undefined);
+    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
+    await act(async () => { expect(await check({ roles: readyTeam.roles, model_overrides: {} })).toBe(false); });
+    expect(capsule().props.failed).toBe(false);
   });
 
   test('a changed team is checked against the tools the last scan found', async () => {
@@ -1638,6 +1678,11 @@ describe('GuidedWorkbench live interactions', () => {
   const relay = () => find(isLiveCanvas);
   async function select(selection: RelaySelection | null) {
     await act(async () => { (relay().props.onSelect as (value: RelaySelection | null) => void)(selection); });
+  }
+  async function mountAt(id: string) {
+    const rerender = await mount();
+    await select({ kind: 'node', id });
+    return rerender;
   }
 
   test('selecting a node or an edge only changes the drawer and never leaves the live view', async () => {
@@ -1991,9 +2036,9 @@ describe('GuidedWorkbench live interactions', () => {
   const plannedSnapshot = (t2 = 'PENDING', run: Record<string, unknown> = { id: 'r1', status: 'RUNNING' }) => relaySnapshot({
     tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', title: 'Check', status: t2 }],
   }, run);
-  function setupNodeModels() {
-    setup(plannedSnapshot());
-    const read = vi.fn(async (_runId: string) => nodeModelsOf());
+  function setupNodeModels(run: LiveRunSnapshot = plannedSnapshot(), overrides: Partial<NodeModelsResponse> = {}) {
+    setup(run);
+    const read = vi.fn(async (_runId: string) => nodeModelsOf(overrides));
     api.getNodeModels = read;
     return read;
   }
@@ -2001,15 +2046,13 @@ describe('GuidedWorkbench live interactions', () => {
     ReactElement<NodeModelEditorProps> | undefined;
 
   test('节点预检绑定当前运行的工作区并把结果传回编辑器', async () => {
-    setup(plannedSnapshot());
+    setupNodeModels();
     mode = 'local';
     const workspace = { path: '/repo', generation: 7 };
     extra.runWorkspace = workspace;
-    api.getNodeModels = vi.fn(async () => nodeModelsOf());
     const preview = { policy: 'strict' as const, active: true, conflicts: [], alternatives: {}, disabled_reasons: {} };
     api.previewNodeModels = vi.fn(async () => preview);
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    await mountAt('live-task-T2');
     const changes = modelEditor()!.props.current;
     await act(async () => { await modelEditor()!.props.onRequestPreview!(changes); });
     expect(api.previewNodeModels).toHaveBeenCalledWith('r1', changes, workspace);
@@ -2040,24 +2083,18 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the live status also decides: a task the server still calls editable is read-only once it runs', async () => {
-    setup(plannedSnapshot('RUNNING'));
-    api.getNodeModels = vi.fn(async () => nodeModelsOf());
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    setupNodeModels(plannedSnapshot('RUNNING'));
+    await mountAt('live-task-T2');
     expect(modelEditor()?.props.editable).toBe(false);
     for (const status of ['PASSED', 'FAILED', 'SKIPPED']) {
       unmountAll();
-      setup(relaySnapshot({ milestones: [{ id: 'M1', title: 'Core', status }] }));
-      api.getNodeModels = vi.fn(async () => nodeModelsOf());
-      await mount();
-      await select({ kind: 'node', id: 'live-ms-M1' });
+      setupNodeModels(relaySnapshot({ milestones: [{ id: 'M1', title: 'Core', status }] }));
+      await mountAt('live-ms-M1');
       expect(modelEditor()?.props.editable, status).toBe(false);
     }
     unmountAll();
-    setup(plannedSnapshot());
-    api.getNodeModels = vi.fn(async () => nodeModelsOf({ editable: false }));
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    setupNodeModels(plannedSnapshot(), { editable: false });
+    await mountAt('live-task-T2');
     expect(modelEditor()?.props.editable).toBe(false);
   });
 
@@ -2067,8 +2104,7 @@ describe('GuidedWorkbench live interactions', () => {
       { ...nodeModelsOf().tasks[1], execute_model: 'claude_sub:claude-opus-5-5@high' }] });
     const put = vi.fn<BatonApiClient['putNodeModel']>().mockResolvedValueOnce(saved);
     api.putNodeModel = put;
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    await mountAt('live-task-T2');
     const body = { node_kind: 'task', target_id: 'T2', execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null } as const;
     read.mockReturnValueOnce(new Promise(() => {}));
     await act(async () => { await modelEditor()!.props.onSave(body); });
@@ -2134,11 +2170,8 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each(['live-task-T2', 'live-ms-M1'])('archive immediately locks %s models and restore reloads them', async id => {
     const paused = (archived_at: number | null) => plannedSnapshot('PENDING', { id: 'r1', status: 'PAUSED', archived_at });
-    setup(paused(null));
-    const read = vi.fn(async () => nodeModelsOf());
-    api.getNodeModels = read;
-    const rerender = await mount();
-    await select({ kind: 'node', id });
+    const read = setupNodeModels(paused(null));
+    const rerender = await mountAt(id);
     expect(modelEditor()?.props.editable).toBe(true);
     const archived = deferred<NodeModelsResponse>();
     read.mockReturnValueOnce(archived.promise);
@@ -2167,8 +2200,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('without the call, or when it fails, there is no editor and no mark, and the canvas works as before', async () => {
     setup(plannedSnapshot());
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    await mountAt('live-task-T2');
     expect(drawer().props.owner).toBe('task');
     expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T2');
     expect(modelEditor()).toBeUndefined();
@@ -2177,8 +2209,7 @@ describe('GuidedWorkbench live interactions', () => {
     unmountAll();
     setup(plannedSnapshot());
     api.getNodeModels = vi.fn(async () => { throw new ApiError(500, 'boom'); });
-    await mount();
-    await select({ kind: 'node', id: 'live-ms-M1' });
+    await mountAt('live-ms-M1');
     expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
     expect(modelEditor()).toBeUndefined();
     expect(relay().props.manualModels).toBeUndefined();
@@ -2187,9 +2218,8 @@ describe('GuidedWorkbench live interactions', () => {
   function setupPlanSignoff() {
     const plan: OpenDecision = { decision_id: 'plan-1', decision_kind: 'plan_signoff', milestone_id: null, task_id: null,
       candidate_sha: null };
-    setup({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN',
+    setupNodeModels({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN',
       human_prompt: 'The plan is ready: 1 milestones, 2 tasks.' }), open_decisions: [plan] } as RunSnapshot);
-    api.getNodeModels = vi.fn(async () => nodeModelsOf());
   }
 
   /** A drawer panel the owner puts in front; DrawerPanel hides every panel that is not the owner. */
@@ -2254,17 +2284,14 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('while plan_signoff waits, the task panel back button names the decision card; otherwise it keeps its label', async () => {
     setupPlanSignoff();
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    await mountAt('live-task-T2');
     expect(drawer().props.owner).toBe('task');
     expect(find((node) => node.type === NodeDetailDrawer).props.backLabel)
       .toBe(MESSAGES.en.guided.decision.planSignoff.back);
 
     unmountAll();
-    setup(plannedSnapshot());
-    api.getNodeModels = vi.fn(async () => nodeModelsOf());
-    await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    setupNodeModels();
+    await mountAt('live-task-T2');
     expect(drawer().props.owner).toBe('task');
     expect(find((node) => node.type === NodeDetailDrawer).props.backLabel).toBeUndefined();
   });
@@ -2272,9 +2299,8 @@ describe('GuidedWorkbench live interactions', () => {
   test('any other run decision keeps the drawer while a node is selected', async () => {
     const amendment: OpenDecision = { decision_id: 'amend-1', decision_kind: 'milestone_amendment', milestone_id: 'M1',
       task_id: null, candidate_sha: null };
-    setup({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Change the plan?' }),
+    setupNodeModels({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Change the plan?' }),
       open_decisions: [amendment] } as RunSnapshot);
-    api.getNodeModels = vi.fn(async () => nodeModelsOf());
     await mount();
     for (const id of ['live-task-T2', 'live-ms-M1']) {
       await select({ kind: 'node', id });
@@ -2311,6 +2337,11 @@ describe('GuidedWorkbench live interactions', () => {
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
     return store;
   }
+  async function mountRuns(run = relaySnapshot(), more: Partial<GuidedWorkbenchProps> = {}) {
+    setup(run);
+    const store = useStore(more);
+    return { store, rerender: await mount() };
+  }
 
   test('乱序返回的节点预览以最后一次请求为准，切换节点或运行后丢弃迟到结果', async () => {
     setup(plannedSnapshot());
@@ -2329,9 +2360,7 @@ describe('GuidedWorkbench live interactions', () => {
     const request = () => { void modelEditor()!.props.onRequestPreview!(modelEditor()!.props.current); };
     const answer = (index: number) => act(async () => { answers[index].resolve(preview(String(index))); });
     const shown = () => modelEditor()!.props.reviewSeparationPreview;
-    const rerender = await mount();
-
-    await select({ kind: 'node', id: 'live-task-T2' });
+    const rerender = await mountAt('live-task-T2');
     request();
     request();
     await answer(1);
@@ -2371,8 +2400,7 @@ describe('GuidedWorkbench live interactions', () => {
     api.getNodeModels = vi.fn(async (runId: string) => runId === OLD ? older : nodeModelsOf());
     const answer = deferred<NodeModelsResponse>();
     api.putNodeModel = vi.fn(() => answer.promise);
-    const rerender = await mount();
-    await select({ kind: 'node', id: 'live-task-T2' });
+    const rerender = await mountAt('live-task-T2');
     const chosen = 'claude_sub:claude-opus-5-5@high';
     const saving = modelEditor()!.props.onSave({ node_kind: 'task', target_id: 'T2', execute_model: chosen, review_model: null });
     await viewOldTask(rerender);
@@ -2392,9 +2420,7 @@ describe('GuidedWorkbench live interactions', () => {
   test('outside Build the run history sits in the top row: a run can be opened from Sign-Off and from Blueprint', async () => {
     const topHistory = () => elements(view).find((node) => node.type === RunHistorySelect);
     // Build: the run overview holds the history, so the top row does not repeat it.
-    setup(relaySnapshot());
-    const building = useStore();
-    await mount();
+    const { store: building } = await mountRuns();
     expect(overview().props.history).toBeTruthy();
     expect(topHistory()).toBeUndefined();
     expect(building.onSelectRun).not.toHaveBeenCalled();
@@ -2468,9 +2494,7 @@ describe('GuidedWorkbench live interactions', () => {
     });
 
     test('names sign-off but keeps it unavailable while the run is under way', async () => {
-      setup(relaySnapshot());
-      const store = useStore();
-      await mount();
+      const { store } = await mountRuns();
       expect(action()).toMatchObject({ label: dockCopy.enterSignOff, disabledReason: dockCopy.signOffNotReady, primary: false });
       vi.mocked(api.saveGuidedSession).mockClear();
       await press();
@@ -2532,17 +2556,13 @@ describe('GuidedWorkbench live interactions', () => {
     });
 
     test('is absent on Sign-Off', async () => {
-      setup(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
-      useStore();
-      await mount();
+      await mountRuns(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
       expect(action()).toBeNull();
       expect(primaries()).toHaveLength(1);
     });
 
     test('is absent for archived and stopping runs, and when nothing can retry', async () => {
-      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 5 }));
-      useStore();
-      const rerender = await mount();
+      const { rerender } = await mountRuns(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 5 }));
       expect(action()).toBeNull();
       current = relaySnapshot({}, { id: 'r1', status: 'FAILED' });
       extra = { ...extra, onChangeRun: undefined };
@@ -2561,9 +2581,7 @@ describe('GuidedWorkbench live interactions', () => {
     });
 
     test('is absent for an older run', async () => {
-      setup(relaySnapshot());
-      useStore();
-      const rerender = await mount();
+      const { rerender } = await mountRuns();
       await viewOld();
       await rerender(relaySnapshot({}, { id: OLD, status: 'PAUSED' }));
       expect(find((node) => node.type === BottomDock).props.runId).toBe(OLD);
@@ -2620,9 +2638,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the main button goes to what the run needs: nothing while it works, the repair once it failed, even on another run', async () => {
-    setup(relaySnapshot());
-    useStore({ onSelectRun: vi.fn() });
-    const rerender = await mount();
+    const { rerender } = await mountRuns(relaySnapshot(), { onSelectRun: vi.fn() });
     const primaries = () => elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true
       || (node.props.action as { primary?: boolean } | undefined)?.primary === true);
     expect(primaries()).toEqual([]);
@@ -2639,9 +2655,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('viewing an older run says so and shows the way back, writes nothing and is not moved by another run', async () => {
-    setup(relaySnapshot());
-    const store = useStore();
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns();
     await act(async () => { vi.advanceTimersByTime(400); });
     const saves = vi.mocked(api.saveGuidedSession).mock.calls.length;
     const followed = follow.mock.calls.length;
@@ -2693,9 +2707,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a task decision on a viewed run reaches that run and task, also after another run sent a snapshot', async () => {
-    setup(relaySnapshot());
-    const store = useStore();
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns();
     await viewOld();
     const older = relaySnapshot({ tasks: [{ id: 'T4', milestone_id: 'M1', title: 'Old task', status: 'WAITING_HUMAN' }] },
       { id: OLD, status: 'WAITING_HUMAN', human_prompt: 'Keep it?' });
@@ -2724,9 +2736,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a run-level decision names the viewed run on both buttons and sends that run with the note', async () => {
-    setup(relaySnapshot());
-    const store = useStore();
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns();
     await viewOld();
     await rerender(relaySnapshot({ events: [{ id: 8, kind: 'human_attention_required', milestone_id: 'M1', message: 'Plan needs a change',
       payload_json: JSON.stringify({ category: 'waiting_human' }) }] }, { id: OLD, status: 'WAITING_HUMAN', human_prompt: 'Change the plan?' }));
@@ -2750,9 +2760,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('run controls in the overview name the shown run; stop goes through the existing confirmation', async () => {
-    setup(relaySnapshot());
-    const store = useStore({ controlsBusy: true });
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns(relaySnapshot(), { controlsBusy: true });
     const controls = overview().props.controls as { busy: boolean; synced: boolean; changeRun(runId: string, action: 'pause'): void };
     expect(controls).toMatchObject({ busy: true, synced: true });
     controls.changeRun('r1', 'pause');
@@ -2775,9 +2783,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a failed run opens a decision in the drawer: retry, stop and replan, or decide later', async () => {
-    setup(relaySnapshot());
-    const store = useStore();
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns();
     // A passed task's error from an earlier attempt is not part of the failure.
     await rerender(relaySnapshot({ tasks: [
       { id: 'T1', milestone_id: 'M1', title: 'Recovered', status: 'PASSED', last_error: 'Old timeout' },
@@ -2810,10 +2816,8 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a latest run launched elsewhere asks too when it fails, without the session stop', async () => {
-    setup(relaySnapshot());
     // A run started over MCP is the newest run but not the session's run.
-    const store = useStore({ recentRuns: [...recentRuns].reverse() });
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns(relaySnapshot(), { recentRuns: [...recentRuns].reverse() });
     await viewOld();
     await rerender(relaySnapshot({}, { id: OLD, status: 'FAILED', summary: 'Milestone M3 failed.' }));
     expect(drawer().props.owner).toBe('decision');
@@ -2828,9 +2832,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the failed-run panel reads the shown run\'s diagnosis with each new event and reads the run again after a confirmed retry', async () => {
-    setup(relaySnapshot());
-    const store = useStore({ recentRuns: [...recentRuns].reverse() });
-    const rerender = await mount();
+    const { store, rerender } = await mountRuns(relaySnapshot(), { recentRuns: [...recentRuns].reverse() });
     await viewOld();
     await rerender(relaySnapshot({ events: [{ id: 41, kind: 'failure_diagnosis_completed' }] },
       { id: OLD, status: 'FAILED', summary: 'Milestone M3 failed.' }));
@@ -2844,9 +2846,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('diagnosis events of the same failure keep the failed-run panel mounted and a decision left for later', async () => {
-    setup(relaySnapshot());
-    useStore();
-    const rerender = await mount();
+    const { rerender } = await mountRuns();
     const failed = (updated_at: number, finished_at: number, events: Record<string, unknown>[] = []) =>
       relaySnapshot({ events }, { id: 'r1', status: 'FAILED', summary: 'Milestone M1 failed.', updated_at, finished_at });
     await rerender(failed(50, 50));
@@ -2866,9 +2866,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {
-    setup(relaySnapshot());
-    useStore();
-    const rerender = await mount();
+    const { rerender } = await mountRuns();
     await viewOld();
     await rerender(relaySnapshot({}, { id: OLD, status: 'FAILED', summary: 'Old failure' }));
     expect(overview().props.onStop).toBeUndefined();
@@ -2880,9 +2878,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('an unexpectedly exited executor shows a dedicated recovery banner with the Resume action in EN and ZH', async () => {
-    setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', summary: 'Recovered after unexpected executor exit' }));
-    useStore();
-    const rerender = await mount();
+    const { rerender } = await mountRuns(relaySnapshot({}, { id: 'r1', status: 'PAUSED', summary: 'Recovered after unexpected executor exit' }));
     const enBanner = find((node) => node.props.className === 'guided-workbench__paused');
     expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.executorRecoveredBanner);
     expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.resumeRun);
@@ -3154,8 +3150,7 @@ describe('GuidedWorkbench live interactions', () => {
     test.each(['PENDING', 'PASSED', 'GATE_CHECKING', 'FAILED'])('the drawer of a task that is %s has no live output', async (status) => {
       setup(plannedSnapshot(status));
       withLiveOutput();
-      await mount();
-      await select({ kind: 'node', id: 'live-task-T2' });
+      await mountAt('live-task-T2');
       expect(drawer().props.owner).toBe('task');
       expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T2');
       expect(liveOutputs()).toEqual([]);
@@ -3164,8 +3159,7 @@ describe('GuidedWorkbench live interactions', () => {
     test('the live output leaves the drawer when the task stops running and returns for its review', async () => {
       setup(plannedSnapshot('RUNNING'));
       withLiveOutput();
-      const rerender = await mount();
-      await select({ kind: 'node', id: 'live-task-T2' });
+      const rerender = await mountAt('live-task-T2');
       const first = liveOutputIn('task');
       assert(first, 'Expected the live output while the task runs');
 
@@ -3189,8 +3183,7 @@ describe('GuidedWorkbench live interactions', () => {
         open_decisions: [decision],
       } as RunSnapshot);
       const getRunLiveOutput = withLiveOutput();
-      await mount();
-      await select({ kind: 'node', id: 'live-task-T2' });
+      await mountAt('live-task-T2');
       // The decision stays in front; the task panel behind it is hidden, so its output is not read.
       expect(drawer().props.owner).toBe('decision');
       expect(shownPanel('task')).toBeUndefined();
@@ -3209,8 +3202,7 @@ describe('GuidedWorkbench live interactions', () => {
     test('the drawer of a running milestone follows its current call; a milestone that is not running has none', async () => {
       setup(plannedSnapshot('PASSED'));
       const getRunLiveOutput = withLiveOutput();
-      const rerender = await mount();
-      await select({ kind: 'node', id: 'live-ms-M1' });
+      const rerender = await mountAt('live-ms-M1');
       expect(drawer().props.owner).toBe('node');
       const output = liveOutputIn('node');
       assert(output, 'Expected the live output in the milestone drawer');
@@ -3229,8 +3221,7 @@ describe('GuidedWorkbench live interactions', () => {
     test('a client without live output leaves both drawers and the dock as they were', async () => {
       setup(plannedSnapshot('RUNNING'));
       expect(api.getRunLiveOutput).toBeUndefined();
-      await mount();
-      await select({ kind: 'node', id: 'live-task-T2' });
+      await mountAt('live-task-T2');
       expect(drawer().props.owner).toBe('task');
       expect(liveOutputs()).toEqual([]);
       await select({ kind: 'node', id: 'live-ms-M1' });
@@ -3354,9 +3345,9 @@ describe('GuidedWorkbench live interactions', () => {
 
     test.each([[null, false], [undefined, true]] as const)(
       'an archive timestamp of %s overrides history only when explicitly provided', async (archived_at, expected) => {
-        setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at }));
-        useStore({ recentRuns: [{ ...recentRuns[0], status: 'PAUSED', archived_at: 123 }] });
-        await mount();
+        await mountRuns(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at }), {
+          recentRuns: [{ ...recentRuns[0], status: 'PAUSED', archived_at: 123 }],
+        });
         expect(has(node => node.props['data-archived-banner'] === 'true')).toBe(expected);
         expect(has(node => node.props.className === 'guided-workbench__paused')).toBe(!expected);
       },

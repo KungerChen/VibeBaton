@@ -495,16 +495,10 @@ export function assignAllRoles(
   providerId: string,
   catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
-  const roles: Record<string, string> = {};
-  const model_overrides: Record<string, string> = {};
-  for (const role of Object.keys(lineup.roles)) {
-    roles[role] = providerId;
-    const rec = recommendRoleSpec(role, [providerId], catalog, providerId);
-    if (rec.model) {
-      model_overrides[role] = formatRoleSpec(providerId, rec.model, rec.effort);
-    }
-  }
-  return { ...lineup, roles, model_overrides };
+  return Object.keys(lineup.roles).reduce<RecommendedLineup>(
+    (next, role) => assignRoleProvider(next, role, providerId, catalog),
+    { ...lineup, model_overrides: {} },
+  );
 }
 
 /** Build a new lineup overriding one role's provider (plus auto-picking its best tier model under that provider). */
@@ -515,13 +509,7 @@ export function assignRoleProvider(
   catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
   const rec = recommendRoleSpec(role, [providerId], catalog, providerId);
-  const model_overrides = { ...(lineup.model_overrides ?? {}) };
-  if (rec.model) {
-    model_overrides[role] = formatRoleSpec(providerId, rec.model, rec.effort);
-  } else {
-    delete model_overrides[role];
-  }
-  return { ...lineup, roles: { ...lineup.roles, [role]: providerId }, model_overrides };
+  return assignRoleModelSpec(lineup, role, providerId, rec.model, rec.effort);
 }
 
 /** Build a new lineup updating one role's explicit model or thinking effort without changing provider. */
@@ -765,8 +753,8 @@ export interface SetupReadinessReport {
   input: SetupReadinessInput;
   /** Loading, scanning, or another action of this step is still running. */
   checking: boolean;
-  /** Reads the folder and scans the tools again; null when that check failed (the step shows why). */
-  recheck(): Promise<SetupReadinessInput | null>;
+  /** Reads the folder and scans the tools again; null when that check failed (the step shows why), undefined when it was replaced. */
+  recheck(): Promise<SetupReadinessInput | null | undefined>;
 }
 
 /** Hands the lineup to the next step only when it is ready; returns whether `onReady` fired. */
@@ -997,6 +985,7 @@ function GuidedSetupBody({
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
+  const teamCopy = MESSAGES[locale].guided.m3.lineup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
   useEffect(() => subscribeWorkspaceReadinessChanged(() => {
@@ -1049,8 +1038,11 @@ function GuidedSetupBody({
   const mounted = useRef(true);
   // An external switch can win before React unmounts the old workbench.
   const workspaceEpoch = useRef(0);
-  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current += 1; }), []);
+  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current += 1; scanGeneration.current += 1; }), []);
   const workspacePath = useRef<string | undefined>(undefined);
+  // The folder and the tool list were both read; until then an explicit retry repeats the whole first load.
+  const loaded = useRef(false);
+  const loadRound = useRef(0);
   const signInRefresh = useRef<{ driverId: string; state: 'starting' | 'waiting' | 'requested' } | null>(null);
   const installInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
@@ -1058,7 +1050,7 @@ function GuidedSetupBody({
   const [createError, setCreateError] = useState<string | null>(null);
   const [worktreePresets, setWorktreePresets] = useState<WorktreePresetsResponse | null>(null);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>('load');  // The first load is due from the start.
   const busyGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [acceptingRecommendation, setAcceptingRecommendation] = useState(false);
@@ -1092,9 +1084,11 @@ function GuidedSetupBody({
     }
   }, []);
 
-  const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
-    setModelCatalog(catalog);
-  }, []);
+  const rereadCatalog = useCallback((current = () => mounted.current) => {
+    void api.getModelCatalog?.().then((catalog) => {
+      if (current() && catalog) setModelCatalog(catalog);
+    }).catch(() => {});
+  }, [api]);
 
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
   const applyScan = useCallback((result: CliRegistryScanResponse, refreshCatalog: boolean) => {
@@ -1110,14 +1104,9 @@ function GuidedSetupBody({
     setLineup(result.lineup);
     if (refreshCatalog) {
       invalidateProjectModelCatalog(api);
-      const catalogPromise = api.getModelCatalog?.();
-      if (catalogPromise) {
-        void catalogPromise.then((catalog) => {
-          if (mounted.current && catalog) applyRemoteCatalog(catalog);
-        }).catch(() => {});
-      }
+      rereadCatalog();
     }
-  }, [api, applyRemoteCatalog]);
+  }, [api, rereadCatalog]);
 
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
@@ -1133,6 +1122,9 @@ function GuidedSetupBody({
       if (!mounted.current || generation !== scanGeneration.current) return undefined;
       applyScan(result, refreshCatalog);
       return result;
+    }, (failure: unknown) => {
+      if (!mounted.current || generation !== scanGeneration.current) return undefined;
+      throw failure;
     }).finally(() => {
       if (scanInFlight.current?.promise === promise) {
         scanInFlight.current = null;
@@ -1152,6 +1144,14 @@ function GuidedSetupBody({
     workspacePath.current = workspace?.path;
   }, [workspace?.path]);
 
+  /** One fresh scan; a failure shows as the step's error. */
+  const rescanOrShowError = useCallback((refreshCatalog: boolean) => (
+    scanRegistry(workspacePath.current, true, refreshCatalog).catch((failure: unknown) => {
+      if (mounted.current) setError(errorText(failure, localeRef.current));
+      return undefined;
+    })
+  ), [scanRegistry]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onFocus = () => {
@@ -1159,14 +1159,12 @@ function GuidedSetupBody({
       if (pending?.state === 'starting') {
         pending.state = 'requested';
       } else if (pending?.state === 'waiting') {
-        void scanRegistry(workspacePath.current, true).catch((failure: unknown) => {
-          if (mounted.current) setError(errorText(failure, locale));
-        });
+        void rescanOrShowError(true);
       }
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [locale, scanRegistry]);
+  }, [rescanOrShowError]);
 
   const syncModels = useCallback(() => {
     if (typeof api.syncModelCatalog !== 'function') return Promise.resolve();
@@ -1176,7 +1174,7 @@ function GuidedSetupBody({
       try {
         const res = await syncCatalog(true);
         if (!mounted.current) return;
-        if (res.catalog) applyRemoteCatalog(res.catalog);
+        if (res.catalog) setModelCatalog(res.catalog);
         invalidateProjectModelCatalog(api);
         onCatalogSynced?.();
         setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
@@ -1185,9 +1183,7 @@ function GuidedSetupBody({
         setModelsFeedback(copy.modelsSyncFailed);
       }
     });
-  }, [api, applyRemoteCatalog, copy, locale, onCatalogSynced, run]);
-
-  const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
+  }, [api, copy, locale, onCatalogSynced, run]);
 
   const scanAfterLoad = useEffectEvent((path: string) => {
     if (!deferInitialScan) return scanRegistry(path);
@@ -1201,88 +1197,86 @@ function GuidedSetupBody({
     }
   }, [api, deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
 
+  /** The project's own providers and worktree presets; either may be missing without failing the step. */
+  const readProjectConfig = useCallback(async () => {
+    const [roles, presets] = await Promise.all([
+      api.getRoles?.().catch(() => null),
+      providersOnly ? null : api.getWorktreePresets?.().catch(() => null),
+    ]);
+    return { providers: roles ? Object.keys(roles.providers) : undefined, presets: presets ?? null };
+  }, [api, providersOnly]);
+
+  /** Reads everything but the scan; null when a newer load, a workspace switch or an unmount replaced it. */
+  const loadSetup = useCallback(async () => {
+    const round = ++loadRound.current;
+    const epoch = workspaceEpoch.current;
+    const current = () => round === loadRound.current && epoch === workspaceEpoch.current;
+    const profiles = readProfiles();
+    void profiles.then(store => {
+      if (current()) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+    });
+    const read = await Promise.all([
+      api.getWorkspaceInfo(),
+      api.getCliRegistry(),
+      readProjectConfig(),
+      api.getModelCatalog?.().catch(() => null),
+      profiles,
+    ]).catch((failure: unknown) => {
+      if (current()) throw failure;
+      return null;
+    });
+    if (!read || !current()) return null;
+    const [info, registry, { providers, presets }, remoteCatalog, lineupStore] = read;
+    const previousPath = workspacePath.current;
+    loaded.current = true;
+    setWorkspace(info);
+    // A path typed meanwhile stays for the user to open or reset.
+    setPathInput((typed) => typed.trim() === '' || typed === previousPath ? info.path : typed);
+    setDrivers(registry.drivers);
+    setRegistryPrereqs(registry.prereqs ?? []);
+    setConfiguredProviders(providers);
+    setWorktreePresets(presets);
+    if (lineupStore) {
+      setSavedProfiles(lineupStore.profiles);
+      setSavedCorrections(lineupStore.corrections ?? []);
+      if (
+        initialRolesRef.current === null
+        && initialModelOverridesRef.current === null
+        && lineupStore.last_used
+        && Object.keys(lineupStore.last_used.roles).length > 0
+      ) {
+        setCustomRoles(lineupStore.last_used.roles);
+        setCustomModelOverrides(lineupStore.last_used.model_overrides);
+      }
+    }
+    if (remoteCatalog) {
+      setModelCatalog(remoteCatalog);
+      cancelCatalogRefetch.current?.();
+      cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(
+        remoteCatalog, () => rereadCatalog(() => round === loadRound.current),
+      );
+    }
+    return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
+  }, [api, readProfiles, readProjectConfig, rereadCatalog]);
+
   useEffect(() => {
     if (apiMode === null) return;
-    let active = true;
+    loaded.current = false;
     void run('load', async () => {
-      const profiles = readProfiles();
-      void profiles.then(store => {
-        if (active) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
-      });
-      const [info, registry, rolesCfg, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
-        api.getWorkspaceInfo(),
-        api.getCliRegistry(),
-        api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
-        api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
-        profiles,
-        !providersOnly && typeof api.getWorktreePresets === 'function'
-          ? api.getWorktreePresets().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (!active) return;
-      setWorkspace(info);
-      setPathInput(info.path);
-      setDrivers(registry.drivers);
-      setRegistryPrereqs(registry.prereqs ?? []);
-      setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
-      setWorktreePresets(presetsInfo);
-      if (lineupStore) {
-        setSavedProfiles(lineupStore.profiles);
-        setSavedCorrections(lineupStore.corrections ?? []);
-        if (
-          initialRolesRef.current === null
-          && initialModelOverridesRef.current === null
-          && lineupStore.last_used
-          && Object.keys(lineupStore.last_used.roles).length > 0
-        ) {
-          setCustomRoles(lineupStore.last_used.roles);
-          setCustomModelOverrides(lineupStore.last_used.model_overrides);
-        }
-      }
-      if (remoteCatalog) {
-        applyRemoteCatalog(remoteCatalog);
-        cancelCatalogRefetch.current?.();
-        cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(remoteCatalog, () => {
-          void api.getModelCatalog?.().then((catalog) => {
-            if (active && catalog) applyRemoteCatalog(catalog);
-          }).catch(() => {});
-        });
-      }
-      await scanAfterLoad(info.path);
+      const first = await loadSetup();
+      if (first) await scanAfterLoad(first.workspace.path);
     });
-    return () => { active = false; cancelCatalogRefetch.current?.(); };
-  }, [api, apiMode, providersOnly, applyRemoteCatalog, readProfiles, run]);
-
-  useEffect(() => () => cancelCatalogRefetch.current?.(), []);
+    return () => { loadRound.current += 1; cancelCatalogRefetch.current?.(); };
+  }, [apiMode, loadSetup, run]);
 
   const initialCatalogVersion = useRef(catalogVersion);
   useEffect(() => {
     if (catalogVersion === undefined || catalogVersion === initialCatalogVersion.current) return;
     initialCatalogVersion.current = catalogVersion;
-    if (typeof api.getModelCatalog !== 'function') return;
     let active = true;
-    void api.getModelCatalog().then((catalog) => {
-      if (active && catalog) applyRemoteCatalog(catalog);
-    }).catch(() => {});
+    rereadCatalog(() => active);
     return () => { active = false; };
-  }, [api, applyRemoteCatalog, catalogVersion]);
-
-  const refreshRolesConfig = useCallback(async (epoch = workspaceEpoch.current) => {
-    if (!api.getRoles) return;
-    const rolesCfg = await api.getRoles().catch(() => null);
-    if (!mounted.current || epoch !== workspaceEpoch.current) return;
-    setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
-  }, [api]);
-
-  const refreshWorktreePresets = useCallback(async (epoch = workspaceEpoch.current) => {
-    if (providersOnly || typeof api.getWorktreePresets !== 'function') {
-      setWorktreePresets(null);
-      return;
-    }
-    const info = await api.getWorktreePresets().catch(() => null);
-    if (!mounted.current || epoch !== workspaceEpoch.current) return;
-    setWorktreePresets(info);
-  }, [api, providersOnly]);
+  }, [catalogVersion, rereadCatalog]);
 
   const rememberWorkspace = async (target: WorkspaceInfo | null) => {
     if (!guidedSession || !target?.path) return;
@@ -1305,6 +1299,8 @@ function GuidedSetupBody({
     if (workspacePath.current !== info.path) clearProjectCache(api);
     setWorkspaceSaved(false);
     scanGeneration.current += 1;
+    // A retried first load still in flight read the folder this one replaces.
+    if (!loaded.current) loadRound.current += 1;
     workspacePath.current = info.path;
     setWorkspace(info);
     setPathInput(info.path);
@@ -1335,7 +1331,11 @@ function GuidedSetupBody({
     onWorkspaceChanged?.(info);
     // The keyed workbench reloads the destination itself after dispatch.
     if (!currentSwitch()) return;
-    await Promise.all([scanRegistry(info.path), refreshRolesConfig(epoch), refreshWorktreePresets(epoch)]);
+    await Promise.all([scanRegistry(info.path), readProjectConfig().then(({ providers, presets }) => {
+      if (!currentSwitch()) return;
+      setConfiguredProviders(providers);
+      setWorktreePresets(presets);
+    })]);
     if (!currentSwitch()) return;
     setWorkspaceFeedback(copy.folderSelected);
   };
@@ -1390,73 +1390,61 @@ function GuidedSetupBody({
     setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
-  const install = (driver: CliDriver) => {
-    if (installOpen !== driver.id || installInFlight.current || busy !== null || scanning) return;
-    const currentEntry = entries[driver.id];
-    if (!canInstall(currentEntry, true)) return;
-    installInFlight.current = true;
-    setInstallError(null);
-    setBusy(`install:${driver.id}`);
-    void (async () => {
-      try {
-        await installWithConsent(api, currentEntry, true);
-        if (!mounted.current) return;
-        setInstallOpen(null);
-        // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
-        // nothing from it is used and the row waits for sign-in as before, until the next scan.
-        const generation = scanGeneration.current;
-        const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
-        if (!mounted.current) return;
-        if (fresh && generation === scanGeneration.current
-          && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
-          applyScan(fresh, false);
-          return;
-        }
-        const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
-        setEntries((current) => ({ ...current, [driver.id]: installed }));
-        setScanResult((current) => current ? {
-          ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
-        } : current);
-        setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
-      }
-    })();
-  };
-
-  /** One fresh scan after an install, without re-reading the model catalog; a failure shows as the step's error. */
-  const rescanAfterInstall = () => scanRegistry(workspacePath.current, true, false).catch((failure: unknown) => {
-    if (mounted.current) setError(errorText(failure, locale));
-    return undefined;
-  });
-
-  const installPrereq = (driverId: string, prereqId: string) => {
-    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+  /** One install at a time; a failure stays in the open confirmation. */
+  const runInstallTask = async (key: string, task: () => Promise<void>) => {
     if (installInFlight.current || busy !== null || scanning) return;
     installInFlight.current = true;
     setInstallError(null);
-    setBusy(`prereq:${prereqId}`);
-    void (async () => {
-      try {
-        await runInstall(api, { prereq: prereqId, confirmed: true });
-        if (!mounted.current) return;
-        setPrereqOpen(null);
-        const result = await rescanAfterInstall();
-        if (!mounted.current) return;
-        // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
-        if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
-          setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
-        }
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
+    setBusy(key);
+    try {
+      await task();
+    } catch (failure) {
+      if (mounted.current) setInstallError(errorText(failure, locale));
+    } finally {
+      installInFlight.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const install = (driver: CliDriver) => {
+    const currentEntry = entries[driver.id];
+    if (installOpen !== driver.id || !canInstall(currentEntry, true)) return;
+    void runInstallTask(`install:${driver.id}`, async () => {
+      await installWithConsent(api, currentEntry, true);
+      if (!mounted.current) return;
+      setInstallOpen(null);
+      // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
+      // nothing from it is used and the row waits for sign-in as before, until the next scan.
+      const generation = scanGeneration.current;
+      const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      if (!mounted.current) return;
+      if (fresh && generation === scanGeneration.current
+        && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
+        applyScan(fresh, false);
+        return;
       }
-    })();
+      const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
+      setEntries((current) => ({ ...current, [driver.id]: installed }));
+      setScanResult((current) => current ? {
+        ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
+      } : current);
+      setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
+    });
+  };
+
+  const installPrereq = (driverId: string, prereqId: string) => {
+    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+    void runInstallTask(`prereq:${prereqId}`, async () => {
+      await runInstall(api, { prereq: prereqId, confirmed: true });
+      if (!mounted.current) return;
+      setPrereqOpen(null);
+      const result = await rescanOrShowError(false);  // An install does not change the model catalog.
+      if (!mounted.current) return;
+      // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
+      if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
+        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
+      }
+    });
   };
 
   const login = (driver: CliDriver) => run(`login:${driver.id}`, async () => {
@@ -1511,16 +1499,11 @@ function GuidedSetupBody({
       nextRoles[role] = chosenProvider;
       const spec = customModelOverrides?.[role];
       const baseSpec = baselineLineup.model_overrides?.[role];
-      if (spec) {
-        const parsed = parseRoleSpec(spec, chosenProvider);
-        if (parsed.provider === chosenProvider) {
-          const effort = normalizeRoleEffort(chosenProvider, parsed.model, parsed.effort, modelCatalog.models);
-          nextOverrides[role] = formatRoleSpec(chosenProvider, parsed.model, effort, parsed.speed);
-        } else {
-          const rec = recommendRoleSpec(role, selectableProviders, modelCatalog, chosenProvider);
-          if (rec.model) nextOverrides[role] = formatRoleSpec(chosenProvider, rec.model, rec.effort);
-        }
-      } else if (chosenProvider !== defaultProvider) {
+      const parsed = spec ? parseRoleSpec(spec, chosenProvider) : null;
+      if (parsed?.provider === chosenProvider) {
+        const effort = normalizeRoleEffort(chosenProvider, parsed.model, parsed.effort, modelCatalog.models);
+        nextOverrides[role] = formatRoleSpec(chosenProvider, parsed.model, effort, parsed.speed);
+      } else if (parsed || chosenProvider !== defaultProvider) {
         const rec = recommendRoleSpec(role, selectableProviders, modelCatalog, chosenProvider);
         if (rec.model) nextOverrides[role] = formatRoleSpec(chosenProvider, rec.model, rec.effort);
       } else if (baseSpec) {
@@ -1550,17 +1533,27 @@ function GuidedSetupBody({
   const readiness = workspaceReadiness(readinessInput, effectiveLineup?.roles);
   const canContinue = readiness !== null && readiness.state !== 'blocked';
 
-  const recheck = useCallback(async (): Promise<SetupReadinessInput | null> => {
-    let fresh: SetupReadinessInput | null = null;
+  const readinessInputRef = useRef(readinessInput);
+  readinessInputRef.current = readinessInput;
+
+  const recheck = useCallback(async (): Promise<SetupReadinessInput | null | undefined> => {
+    let fresh: SetupReadinessInput | null | undefined = null;  // Stays null when the task throws.
+    const replaced = () => { fresh = undefined; };
+    const epoch = workspaceEpoch.current;
     await run('scan', async () => {
-      const info = await api.getWorkspaceInfo();
+      const reloaded: Partial<SetupReadinessInput> | null = loaded.current ? {} : await loadSetup();
+      if (!reloaded) return replaced();
+      const info = reloaded.workspace ?? await api.getWorkspaceInfo();
+      if (epoch !== workspaceEpoch.current) return replaced();
       const scanned = await scanRegistry(info.path, true);
-      if (!scanned) return;
+      if (!scanned) return replaced();
       setWorkspace(info);
-      fresh = { workspace: info, drivers, scan: scanned.scan, recommended: scanned.lineup, configuredProviders };
+      fresh = { ...readinessInputRef.current, ...reloaded, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
     });
-    return fresh;
-  }, [api, configuredProviders, drivers, run, scanRegistry]);
+    return mounted.current && epoch === workspaceEpoch.current ? fresh : undefined;
+  }, [api, loadSetup, run, scanRegistry]);
+  const scan = (repoPath?: string) => loaded.current
+    ? run('scan', async () => { await scanRegistry(repoPath, true); }) : recheck();
 
   const saveLastUsed = async (selected: RecommendedLineup) => {
     await api.saveLastUsedLineup?.({
@@ -1601,7 +1594,7 @@ function GuidedSetupBody({
         confirmLineup(chosen, onReady);
       } catch (failure) {
         if (!mounted.current) return;
-        if (accept) setRecommendationError(MESSAGES[locale].guided.m3.lineup.firstUse.failed);
+        if (accept) setRecommendationError(teamCopy.firstUse.failed);
         else setError(errorText(failure, locale));
       } finally {
         firstUseInFlight.current = false;
@@ -1618,8 +1611,7 @@ function GuidedSetupBody({
   }, [readyCount]);
   const visibleDrivers = filterDrivers(drivers, entries, driverFilter);
 
-  // Until the first load has read the folder (or failed), the check is still running.
-  const checking = isBusy || deferredScan !== null || (workspace === null && error === null);
+  const checking = isBusy || deferredScan !== null;
   useEffect(() => {
     onReadiness?.({ input: readinessInput, checking, recheck });
   }, [checking, onReadiness, readinessInput, recheck]);
@@ -1846,29 +1838,27 @@ function GuidedSetupBody({
               ) : null}
               {firstUseActive ? (
                 <div className="guided-setup__first-use" data-guided-first-use="true">
-                  <h4 className="guided-setup__title">{MESSAGES[locale].guided.m3.lineup.firstUse.title}</h4>
+                  <h4 className="guided-setup__title">{teamCopy.firstUse.title}</h4>
                   <div className="guided-setup__role-grid-wrap">
                     <table className="guided-setup__role-grid">
                       <thead>
                         <tr>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.role}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.provider}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.model}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.effort}</th>
+                          {[teamCopy.role, teamCopy.provider, teamCopy.model, teamCopy.effort].map((label) => (
+                            <th key={label} scope="col">{label}</th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         {Object.entries(effectiveLineup.roles).map(([role, provider]) => {
                           const spec = effectiveLineup.model_overrides?.[role];
                           const parsed = spec ? parseRoleSpec(spec, provider) : null;
-                          const modelId = parsed?.model ?? '';
-                          const modelLabel = modelId
-                            ? modelCatalog.models.find((entry) => entry.id === modelId)?.label ?? modelId
-                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
-                          const effortId = parsed?.effort ?? '';
-                          const effortLabel = effortId
-                            ? effortDisplayName(effortId, EFFORT_LABELS[effortId] ?? effortId, locale)
-                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
+                          const { model = '', effort = '' } = parsed ?? {};
+                          const modelLabel = model
+                            ? modelCatalog.models.find((entry) => entry.id === model)?.label ?? model
+                            : teamCopy.defaultModel;
+                          const effortLabel = effort
+                            ? effortDisplayName(effort, EFFORT_LABELS[effort] ?? effort, locale)
+                            : teamCopy.defaultModel;
                           return (
                             <tr key={role} data-role={role}>
                               <th scope="row">{translateRole(role, locale)}</th>
@@ -1887,14 +1877,12 @@ function GuidedSetupBody({
                       data-primary={primaryTarget === 'continue' ? 'true' : undefined}
                       disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
                       onClick={() => finishFirstUse(true)}>
-                      {acceptingRecommendation
-                        ? MESSAGES[locale].guided.m3.lineup.firstUse.saving
-                        : MESSAGES[locale].guided.m3.lineup.firstUse.accept}
+                      {acceptingRecommendation ? teamCopy.firstUse.saving : teamCopy.firstUse.accept}
                     </button>
                     <button type="button" className="guided-setup__button"
                       disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
                       onClick={() => finishFirstUse(false)}>
-                      {MESSAGES[locale].guided.m3.lineup.firstUse.manual}
+                      {teamCopy.firstUse.manual}
                     </button>
                     {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
                   </div>
