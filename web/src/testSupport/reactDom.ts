@@ -135,15 +135,44 @@ export class TestElement extends TestNode {
     for (let node = other; node; node = node.parentNode) if (node === this) return true;
     return false;
   }
+  get tabIndex(): number {
+    if ('tabindex' in this.attributes) {
+      const parsed = Number.parseInt(this.attributes.tabindex, 10);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    if (this.tagName === 'A') return this.hasAttribute('href') ? 0 : -1;
+    return ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(this.tagName) ? 0 : -1;
+  }
+  set tabIndex(value: number) {
+    this.setAttribute('tabindex', String(Math.trunc(value)));
+  }
+  private isDisabled(): boolean {
+    const canDisable = ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET'].includes(this.tagName);
+    if (!canDisable) return false;
+    if (this.disabled || this.hasAttribute('disabled')) return true;
+    for (let parent = this.parentNode; parent instanceof TestElement; parent = parent.parentNode) {
+      if (parent.tagName === 'FIELDSET' && (parent.disabled || parent.hasAttribute('disabled'))) {
+        const firstLegend = parent.childNodes.find((child): child is TestElement =>
+          child instanceof TestElement && child.tagName === 'LEGEND',
+        );
+        if (!firstLegend || !firstLegend.contains(this)) return true;
+      }
+    }
+    return false;
+  }
   private matchesCompound(selector: string): boolean {
-    const tokens = selector.match(/^[\w-]+|\.[\w-]+|\[[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\]]+))?\]/g);
+    const tokens = selector.match(/^[\w-]+|\.[\w-]+|:[\w-]+|\[[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\]]+))?\]/g);
     if (!tokens || tokens.join('') !== selector) return false;
     return tokens.every((token) => {
       if (token.startsWith('.')) return this.className.split(/\s+/).includes(token.slice(1));
+      if (token.startsWith(':')) return token === ':disabled' && this.isDisabled();
       if (!token.startsWith('[')) return token.toUpperCase() === this.tagName;
       const [name, value] = token.slice(1, -1).split('=');
       return name in this.attributes && (value === undefined || this.attributes[name] === value.replace(/^['"]|['"]$/g, ''));
     });
+  }
+  matches(selector: string): boolean {
+    return selector.split(',').some((part) => this.matchesCompound(part.trim()));
   }
   closest(selector: string): TestElement | null {
     const selectors = selector.split(',').map((part) => part.trim());
