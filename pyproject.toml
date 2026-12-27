@@ -35,7 +35,7 @@ package-dir = { vibebaton = "src/vibebaton", "vibebaton._assets" = "." }
 include-package-data = false
 
 [tool.setuptools.cmdclass]
-build_py = "vibebaton._build.BuildPy"
+build_py = "scripts._build.BuildPy"
 
 [tool.setuptools.package-data]
 "vibebaton" = ["prompts/repair_v1_worker.md"]
