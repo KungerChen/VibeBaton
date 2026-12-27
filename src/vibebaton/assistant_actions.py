@@ -484,6 +484,12 @@ def refresh_card(
         refused = _refused_for_remote(card, local_desktop)
         if refused is not None:
             return refused
+        if card.status not in ("pending", "stale"):
+            return 409, {
+                "code": "CARD_NOT_REFRESHABLE",
+                "status": card.status,
+                "error": f"Assistant card in status '{card.status}' cannot be refreshed",
+            }
         with server.config_lock:
             if Path(display_workspace_path(server.repo_path)) != Path(card.workspace_path):
                 response, outcome = _stale_card(registry, card, "workspace_changed")
