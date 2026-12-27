@@ -681,10 +681,11 @@ export function prereqOffers(
 export async function initGitAndRefresh(
   api: Pick<GuidedSetupApi, 'initGitWorkspace' | 'getWorkspaceInfo'>,
   shown?: WorkspaceInfo | null,
+  refresh = () => api.getWorkspaceInfo(),
 ): Promise<WorkspaceInfo> {
   // The folder the page shows: the server refuses if another tab switched the workspace since.
   await api.initGitWorkspace(shown?.generation ? { path: shown.path, generation: shown.generation } : undefined);
-  return api.getWorkspaceInfo();
+  return refresh();
 }
 
 /**
@@ -989,16 +990,17 @@ function GuidedSetupBody({
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const sameFolder = (a: WorkspaceInfo | null, b: WorkspaceInfo) => a?.path === b.path && a.generation === b.generation;
   const gitRead = useRef<{ info?: WorkspaceInfo }>({});
-  useEffect(() => subscribeWorkspaceReadinessChanged(() => {
-    const epoch = workspaceEpoch.current;
+  const refreshGit = useCallback(async (epoch = workspaceEpoch.current) => {
     const read = { info: gitRead.current.info };
-    gitRead.current = read;
-    void api.getWorkspaceInfo().then(info => {
-      if (read !== gitRead.current || epoch !== workspaceEpoch.current || !mounted.current) return;
+    if (epoch === workspaceEpoch.current) gitRead.current = read;
+    const info = await api.getWorkspaceInfo();
+    if (read === gitRead.current && epoch === workspaceEpoch.current && mounted.current) {
       read.info = info;
       setWorkspace(current => sameFolder(current, info) ? info : current);
-    }).catch(() => {});
-  }), [api]);
+    }
+    return info;
+  }, [api]);
+  useEffect(() => subscribeWorkspaceReadinessChanged(() => void refreshGit().catch(() => {})), [refreshGit]);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
@@ -1050,7 +1052,7 @@ function GuidedSetupBody({
   const loaded = useRef(false);
   const loadRound = useRef(0);
   const signInRefresh = useRef<{ driverId: string; state: 'starting' | 'waiting' | 'requested' } | null>(null);
-  const writeInFlight = useRef(false);
+  const writeInFlight = useRef<{ key: string; probing: boolean } | null>(null);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1061,7 +1063,7 @@ function GuidedSetupBody({
   const [busy, setActivity] = useState<string | null>('load');  // The first load is due from the start.
   const [pendingWrite, setPendingWrite] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
-  const activeRun = useRef<{ key: string } | null>(null);
+  const activeRun: typeof writeInFlight = useRef(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const autoContinued = useRef(false);
@@ -1076,13 +1078,13 @@ function GuidedSetupBody({
     // Refreshes can replace other checks, but not a confirmed install or an entry write.
     const writing = install || key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
     if (writing && writeInFlight.current) return;
-    const operation = { key };
-    if (writing) writeInFlight.current = true;
-    else activeRun.current = operation;
+    const slot = writing ? writeInFlight : activeRun;
+    const operation = { key, probing: false };
+    slot.current = operation;
     if (install) setInstallError(null);
     const setBusy = writing ? setPendingWrite : setActivity;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && (writing || operation === activeRun.current);
+    const current = () => mounted.current && epoch === workspaceEpoch.current && ((writing && !install) || slot.current === operation);
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
@@ -1096,11 +1098,8 @@ function GuidedSetupBody({
       else showError(localizeGuidedError(failure, latest.current.locale));
       return null;
     } finally {
-      if (writing) writeInFlight.current = false;
-      if (current()) {
-        if (!writing) activeRun.current = null;
-        setBusy(null);
-      }
+      if (current()) setBusy(null);
+      if (slot.current === operation) slot.current = null;
     }
   }, []);
 
@@ -1127,13 +1126,23 @@ function GuidedSetupBody({
     }
   }, [api, rereadCatalog]);
 
+  // A newer scan can retire an install's follow-up probe, never the install itself.
+  const replaceScan = useCallback((scanning: boolean) => {
+    if (writeInFlight.current?.probing) {
+      writeInFlight.current = null;
+      setPendingWrite(null);
+    }
+    scanInFlight.current = null;
+    setScanning(scanning);
+    return ++scanGeneration.current;
+  }, []);
+
   /** Only equivalent scans share a request. Installs skip the catalog refresh. Superseded scans resolve undefined. */
   const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
     if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current
       && (inFlight.force || !force)) return inFlight.promise;
-    const generation = ++scanGeneration.current;
-    setScanning(true);
+    const generation = replaceScan(true);
     const current = () => mounted.current && generation === scanGeneration.current;
     const probe = async (): Promise<CliRegistryScanResponse | undefined> => {
       const version = toolVersion.current;
@@ -1155,7 +1164,7 @@ function GuidedSetupBody({
     });
     scanInFlight.current = { path: repoPath, generation, force, promise };
     return promise;
-  }, [api, applyScan]);
+  }, [api, applyScan, replaceScan]);
 
   useEffect(() => {
     mounted.current = true;
@@ -1397,9 +1406,8 @@ function GuidedSetupBody({
     const epoch = workspaceEpoch.current;
     const repairing = workspaceHistoryState(workspace) === 'no-commits';
     setWorkspaceFeedback(null);
-    const next = await initGitAndRefresh(api, workspace);
-    if (!mounted.current || epoch !== workspaceEpoch.current) return;
-    setWorkspace(next);
+    const next = await initGitAndRefresh(api, workspace, () => refreshGit(epoch));
+    if (!mounted.current || epoch !== workspaceEpoch.current || gitRead.current.info !== next) return;
     setWorkspaceFeedback(repairing ? copy.firstCommitDone : copy.gitEnabledDone);
   });
 
@@ -1407,46 +1415,41 @@ function GuidedSetupBody({
     if (await savePresets(true)) setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
-  const install = (driver: CliDriver) => {
+  const install = (driver: CliDriver, prereq?: string) => {
     const currentEntry = entries[driver.id];
-    if (isBusy || installOpen !== driver.id || !canInstall(currentEntry, true)) return;
-    void run(`install:${driver.id}`, async current => {
-      await installWithConsent(api, currentEntry, true);
+    const confirmed = prereq ? prereqOpen?.driverId === driver.id && prereqOpen.prereqId === prereq
+      : installOpen === driver.id && canInstall(currentEntry, true);
+    if (isBusy || !confirmed) return;
+    void run(prereq ? `prereq:${prereq}` : `install:${driver.id}`, async current => {
+      if (prereq) await runInstall(api, { prereq, confirmed: true });
+      else await installWithConsent(api, currentEntry, true);
       if (!current()) return;
-      setInstallOpen(null);
-      // A concurrent check repeats its probe after the install. A standalone probe only detects missing keys.
+      toolVersion.current += 1;
+      if (prereq) setPrereqOpen(null);
+      else setInstallOpen(null);
+      // Join or start the install's own scan before allowing the next one to supersede it.
+      const probe = prereq ? rescanOrShowError(false) : scanInFlight.current?.promise.catch(() => undefined);
+      writeInFlight.current!.probing = true;
       const generation = scanGeneration.current;
       const applicable = () => current() && generation === scanGeneration.current;
-      toolVersion.current += 1;
-      const shared = await scanInFlight.current?.promise.catch(() => undefined);
-      if (!applicable() || shared?.scan.drivers.some(item => item.id === driver.id && item.status === 'ready')) return;
-      const fresh = shared ?? await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      const shared = await probe;
       if (!applicable()) return;
-      if (fresh?.scan.drivers.find(item => item.id === driver.id)?.keys_needed?.length) {
-        applyScan(fresh, false);
+      if (prereq) {
+        if (shared?.scan.drivers.some(entry => entry.prereq_missing.includes(prereq))) {
+          setInstalledPrereqs(ids => ids.includes(prereq) ? ids : [...ids, prereq]);
+        }
         return;
       }
+      // A concurrent check repeats its probe after the install. A standalone probe only detects missing keys.
+      if (shared?.scan.drivers.some(item => item.id === driver.id && item.status === 'ready')) return;
+      const fresh = shared ?? await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      if (!applicable()) return;
+      if (fresh?.scan.drivers.find(item => item.id === driver.id)?.keys_needed?.length) return applyScan(fresh, false);
       const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
       setScanResult((current) => current ? {
         ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
       } : current);
       setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-    }, true);
-  };
-
-  const installPrereq = (driverId: string, prereqId: string) => {
-    if (isBusy || prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
-    void run(`prereq:${prereqId}`, async current => {
-      await runInstall(api, { prereq: prereqId, confirmed: true });
-      if (!current()) return;
-      setPrereqOpen(null);
-      toolVersion.current += 1;
-      const result = await rescanOrShowError(false);  // An install does not change the model catalog.
-      if (!current()) return;
-      // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
-      if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
-        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
-      }
     }, true);
   };
 
@@ -1538,9 +1541,7 @@ function GuidedSetupBody({
   const recheck = useCallback(() => run('check', async current => {
     gitRead.current = {};
     // A new full check supersedes even a forced scan from before its workspace read.
-    scanGeneration.current += 1;
-    scanInFlight.current = null;
-    setScanning(false);
+    replaceScan(false);
     setDeferredScan(null);
     const data = loaded.current
       ? { ...readinessInputRef.current, workspace: await readWorkspace(readinessInputRef.current.workspace) }
@@ -1552,7 +1553,7 @@ function GuidedSetupBody({
     const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
     setWorkspace(info);
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
-  }), [loadSetup, readWorkspace, run, scanRegistry]);
+  }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry]);
   const credentialsSaved = () => {
     toolVersion.current += 1;
     void scan(workspacePath.current);
@@ -1812,7 +1813,7 @@ function GuidedSetupBody({
                 onOpenPrereqInstall={(prereqId) => {
                   setInstallError(null); setInstallOpen(null); setPrereqOpen({ driverId: driver.id, prereqId });
                 }}
-                onInstallPrereq={(prereqId) => installPrereq(driver.id, prereqId)} />
+                onInstallPrereq={(prereqId) => install(driver, prereqId)} />
             ))}
       </ProviderTools>
       {modelsFeedback ? <p className="guided-setup__done-note" role="status">{modelsFeedback}</p> : null}
