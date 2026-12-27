@@ -409,7 +409,7 @@ def create_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:
     tag = backup_tag_name(run_id)
     exists = _run_git(repo, ["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], check=False)
     if exists.returncode != 0:
-        _run_git(repo, ["tag", tag, resolve_ref_sha(repo, base_branch)])
+        _run_git(repo, ["-c", "tag.gpgSign=false", "tag", "--", tag, resolve_ref_sha(repo, base_branch)])
     return tag
 
 
@@ -498,8 +498,20 @@ def _restore_exact_bytes(repo: Path, stash_sha: str) -> None:
         except OSError:
             continue
         if current != original and current.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
-            target.write_bytes(original)
-    shutil.rmtree(root, onexc=_rmtree_ignore_readonly)
+            try:
+                target.write_bytes(original)
+            except PermissionError:
+                try:
+                    os.chmod(target, target.stat().st_mode | stat.S_IWRITE)
+                    target.write_bytes(original)
+                except OSError:
+                    continue
+            except OSError:
+                continue
+    try:
+        shutil.rmtree(root, onexc=_rmtree_ignore_readonly)
+    except OSError:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _stash_entries(repo: Path) -> list[tuple[str, str]]:
@@ -537,7 +549,7 @@ def _drop_stash_entry(repo: Path, stash_sha: str) -> bool:
 def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
     """Restore a previously created stash by commit SHA: apply that object, then drop its own entry."""
     sha = stash_sha.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+    if not re.fullmatch(r"[0-9a-f]{7,64}", sha):
         raise GitError("Invalid stash identifier")
     full_sha = next((entry for entry, _ in _stash_entries(repo) if entry.startswith(sha)), None)
     if full_sha is None:
@@ -717,7 +729,11 @@ def _integrate_commits(repo: Path, base_ref: str, result_sha: str, worktree_root
                 detail = merge.stderr.strip() or merge.stdout.strip()
                 raise GitError(f"git merge failed ({merge.returncode}): {detail}")
             if squash_message is not None and _git_paths(worktree, ["diff", "--cached", "--name-only", "-z"]):
-                _run_git(worktree, ["commit", "-m", squash_message])
+                _run_git(
+                    worktree,
+                    ["-c", "user.name=VibeBaton", "-c", "user.email=vibebaton@localhost",
+                     "-c", "commit.gpgsign=false", "commit", "-m", squash_message],
+                )
             return {"integrated_sha": resolve_ref_sha(worktree, "HEAD"), "conflicts": []}
         finally:
             removed = _run_git(repo, ["worktree", "remove", "--force", "--", str(worktree)], check=False)
@@ -2003,7 +2019,10 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
     meta = _load_preset_meta(worktree_dir)
     mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta, include_copy_files=False)
     shared = worktree_dir / "web" / "node_modules"
-    legacy_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
+    try:
+        legacy_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
+    except OSError:
+        legacy_mount = False
     shared_mount = bool(mounted_dirs) or legacy_mount
     if (force or shared_mount) and worktree_dir.is_dir():
         _detach_shared_dirs(worktree_dir, meta["shared_dirs"], worktree_settings)
