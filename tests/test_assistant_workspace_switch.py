@@ -148,14 +148,14 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
         status, full = self.get(info)
         self.assertEqual(status, 200)
         self.assertIn("is_git_repo", full)
-        for query in ("identity=full", "identity=1&identity=key", "identity=key&identity=key"):
-            with self.subTest(query=query):
-                self.assertEqual(self.get(f"{info}?{query}"), (200, full))
+        for mode in ("full", "1&identity=key", "key&identity=key", "key&identity=", "&identity=key"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.get(f"{info}?identity={mode}"), (200, full))
         identity = {"path": full["path"], "generation": full["generation"]}
         keyed = {**identity, "workspace_key": full["workspace_key"]}
         with patch.object(web_server, "_git", side_effect=AssertionError("git ran")), \
                 patch.object(web_server, "is_git_repository", side_effect=AssertionError("git ran")):
-            for mode, expected in (("1", identity), ("key", keyed)):
+            for mode, expected in (("1", identity), ("1&identity=", identity), ("key", keyed)):
                 with self.subTest(identity=mode):
                     self.assertEqual(self.get(f"{info}?identity={mode}"), (200, expected))
 

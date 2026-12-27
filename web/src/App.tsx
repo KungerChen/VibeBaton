@@ -149,7 +149,7 @@ function AppContent() {
   const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
   const [blueprintPending, setBlueprintPending] = useState(false);
   const isMobileViewport = useMobileViewport();
-  const { route, navigate } = useHashRoute();
+  const { route, navigate, origins } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
   const [baseRoute, setBaseRoute] = useState<BaseRoute>(() => {
     if (route.view !== 'settings') return route;
@@ -160,6 +160,8 @@ function AppContent() {
   const baseRouteRef = useRef(baseRoute);
   const requestedView = route.view === 'settings' ? baseRoute : route;
   const linkedRun = requestedView.view === 'run' && (requestedView.workspacePath || requestedView.workspaceKey) ? requestedView : null;
+  // Only the identity check follows internal replacements. Landing still tracks each displayed route.
+  const lookup = linkedRun && (origins.get(linkedRun) ?? linkedRun);
   const [openedRun, setOpenedRun] = useState<OpenedRunLink | null>(null);
   const activeRunLink = linkedRun && openedRun && openedRun.runId === linkedRun.runId
     && (linkedRun.workspaceKey ? openedRun.workspace.workspace_key === linkedRun.workspaceKey : openedRun.workspace.path === linkedRun.workspacePath) ? openedRun : null;
@@ -239,8 +241,9 @@ function AppContent() {
       .replace('{parent}', () => parent), 'err');
   });
 
+  const cleanLanding = useEffectEvent<typeof navigate>((next, opts) => navigate(next, { ...opts, from: linkedRun ?? undefined }));
   useEffect(() => {
-    setLandingNavigator(navigate);
+    setLandingNavigator((next, opts) => cleanLanding(next, opts));
     setLandingNotifier((note) => showLandingNote(note));
     return () => {
       setLandingNotifier();
@@ -262,6 +265,7 @@ function AppContent() {
     push(message, 'err');
   });
 
+  const isCurrentRoute = useEffectEvent((source: RunRoute) => route === source);
   useEffect(() => {
     const sourceId = linkedRun?.workspacePath ?? linkedRun?.workspaceKey;
     if (!linkedRun || !sourceId) {
@@ -286,8 +290,8 @@ function AppContent() {
           rejectRunLink(sourceHint);
           return;
         }
-        if (linkedRun?.workspacePath && workspace.workspace_key && route === linkedRun) {
-          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state });
+        if (linkedRun?.workspacePath && workspace.workspace_key && isCurrentRoute(linkedRun)) {
+          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state, from: linkedRun });
         }
         setOpenedRun((previous) => previous?.runId === runId && sameWorkspace(previous.workspace, workspace)
           ? previous : { runId, workspace, client: scopedClient, snapshot });
@@ -300,7 +304,7 @@ function AppContent() {
     }
     void openRunLink();
     return () => { active = false; };
-  }, [client, linkedRun, locale, mode, authRequired]);
+  }, [client, lookup, locale, mode, authRequired]);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -1007,14 +1011,17 @@ function AppContent() {
             onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
               if (openingRunLink) return;
+              const correction = opts.replace && linkedRun?.workspaceKey && next.view === 'run'
+                && next.runId === linkedRun.runId && next.workspaceKey === linkedRun.workspaceKey && next.stage !== linkedRun.stage;
               if (route.view === 'settings') {
+                if (correction && lookup) origins.set(next, lookup);
                 baseRouteRef.current = next;
                 setBaseRoute(next);
               } else {
                 // A stage correction carries the same landing deadline to the new address.
                 const deadline = runLandingDeadline.current;
                 if (deadline?.hash === window.location.hash && hasLandingParams(next)) deadline.hash = formatRoute(next);
-                navigate(next, opts);
+                navigate(next, correction ? { ...opts, from: linkedRun } : opts);
               }
             }}
             labLineup={labLineup}

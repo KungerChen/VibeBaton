@@ -3728,7 +3728,7 @@ def _current_workspace_info(server: _CanvasHTTPServer, identity: list[str] | Non
     with server.config_lock:
         repo, generation, config_path = server.repo_path, server.workspace_generation, server.loader.path
     # The assistant only checks which workspace is open; the git facts below cost three processes.
-    if identity == ["1"]:
+    if [value for value in identity or () if value] == ["1"]:
         return {"path": str(repo), "generation": generation}
     if identity == ["key"]:
         return {"path": str(repo), "generation": generation, "workspace_key": workspace_key(repo)}
@@ -5772,7 +5772,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
     def _get_workspace_info(self) -> None:
-        identity = parse_qs(urlsplit(self.path).query).get("identity")
+        identity = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("identity")
         self._send_json(200, _current_workspace_info(self.server, identity))
 
     def _get_workspace_launch_base(self) -> None:

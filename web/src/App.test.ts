@@ -1,4 +1,4 @@
-import { act, createElement, Fragment, StrictMode, useCallback, useState, type ReactElement } from 'react';
+import { act, createElement, Fragment, StrictMode, type ReactElement } from 'react';
 import { afterEach, beforeEach, assert, expect, test, vi } from 'vitest';
 import App, { REMOTE_AUTH_LOCK_STORAGE_KEY } from './App';
 import { assistantStore } from './components/assistant/assistantStore';
@@ -187,17 +187,7 @@ test('opening a glossary address strips React route state and replaces the curre
     get hash() { return entries.at(-1)!; },
     set hash(hash: string) { entries.push(hash); },
   };
-  type Navigate = ReturnType<typeof hashRoute.useHashRoute>['navigate'];
-  const hook = vi.spyOn(hashRoute, 'useHashRoute').mockImplementation(function useTestHashRoute() {
-    const [route, setRoute] = useState(() => hashRoute.parseHash(location.hash));
-    const navigate = useCallback<Navigate>((next, opts) => {
-      const hash = hashRoute.formatRoute(next);
-      if (opts?.replace) history.replaceState(opts.state, '', hash);
-      else history.pushState(opts?.state, '', hash);
-      setRoute(hashRoute.parseHash(hash));
-    }, []);
-    return { route, navigate };
-  });
+  const hook = vi.spyOn(hashRoute, 'useHashRoute');
   const actual = await vi.importActual<typeof import('./components/guided/GlossaryDrawer')>('./components/guided/GlossaryDrawer');
   vi.mocked(GlossaryDrawer).mockImplementation(actual.GlossaryDrawer);
 
@@ -311,6 +301,7 @@ test('assistant run links follow the latest workspace check and never use the un
     const expected = url.searchParams.get('expected_workspace');
     switch (url.pathname) {
       case '/api/workspace/info':
+        if (!url.search) return Response.json(workspace);
         return new Promise<Response>((resolve) => { workspaceReads.push(resolve); });
       case '/api/assistant/config':
       case '/api/assistant/models': return Response.json({}, { status: 503 });
@@ -355,7 +346,10 @@ test('assistant run links follow the latest workspace check and never use the un
       assert(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })));
       // The test DOM has no default anchor navigation.
       location.hash = link.attributes.href;
-      browser.dispatchEvent(new Event('hashchange'));
+      browser.dispatchEvent(new Event('popstate'));
+    });
+    await act(async () => {
+      browser.dispatchEvent(Object.defineProperty(new Event('hashchange'), 'isTrusted', { value: true }));
     });
   }
 
@@ -411,6 +405,31 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(readRun('second')).toEqual([]);
     await openLegacy(target.path, 4);
     expect(location.hash).toBe('#/run/second/signoff?ws=beta');
+    const run = workbench().route;
+    assert(run?.view === 'run');
+    await act(async () => { workbench().onRouteChange!({ ...run, stage: 'build' }, { replace: true }); });
+    const canonical = location.hash;
+    expect(canonical).toBe('#/run/second/build?ws=beta');
+    const visit = (hash: string, type = 'popstate') => act(async () => {
+      location.hash = hash;
+      browser.dispatchEvent(new Event(type));
+    });
+    await visit('#/settings/preferences');
+    expect(workbench().route).toMatchObject({ runId: 'second', stage: 'build' });
+    expect(workspaceReads).toHaveLength(5);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(6);
+    await visit(canonical, 'hashchange');
+    expect(workspaceReads).toHaveLength(7);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(8);
+    await visit(canonical + '&unknown=1', 'hashchange');
+    expect(workspaceReads).toHaveLength(9);
+    expect(location.hash).toBe(canonical);
+    await act(async () => { workspaceReads[8](Response.json({ ...target, workspace_key: 'beta' })); });
+    await act(async () => { workspaceReads[5](Response.json(source)); });
+    expect(location.hash).toBe(canonical);
+    expect(readRun('second')).toHaveLength(2);
     expect(readRun('second')[0].searchParams.get('expected_workspace')).toBe(JSON.stringify(target));
   } finally {
     await act(async () => { assistantStore.setOpen(false); });
