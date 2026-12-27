@@ -81,6 +81,9 @@ const m3 = MESSAGES.en.guided.m3;
 const launchCopy = m3.launch;
 const copy = launchCopy.upgrades;
 const [sol, astra, opus] = upgrades().upgrades;
+const appliedProjectRole = (): ProjectResult => ({
+  changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+});
 const workspace = { path: '/repo', generation: 3 };
 const catalog = (refreshing: boolean): ModelCatalogResponse => ({
   ...BUILTIN_MODEL_CATALOG,
@@ -160,8 +163,12 @@ function card() {
     expect(input, `checkbox ${value}`).toBeDefined();
     (propsOf(input).onChange as (event: unknown) => void)({ currentTarget: { checked: true } });
   });
+  async function applyProjectRole() {
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+  }
   const slot = (id: string) => collectElements(container, el => el.getAttribute('data-upgrade-slot') === id)[0];
-  return { container, api, request, render, button, click, checkbox, choose, slot, applied, confirm, dispatch, onSkip };
+  return { container, api, request, render, button, click, checkbox, choose, applyProjectRole, slot, applied, confirm, dispatch, onSkip };
 }
 
 describe('model upgrades on the launch card', () => {
@@ -365,11 +372,10 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('checking only project_role does not overwrite the run_only lineup override', async () => {
-    const { render, click, choose, api, applied, slot } = card();
+    const { render, applyProjectRole, api, applied, slot } = card();
     await render();
     expect(slot(SLOTS.projectRole.slot_id!)?.textContent).toContain(SLOTS.projectRole.id);
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
       expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
@@ -501,11 +507,10 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('HTTP 409 conflict surfaces a refresh message without overwriting or applying', async () => {
-    const { render, click, choose, api, applied, container, request, button } = card();
+    const { render, click, applyProjectRole, api, applied, container, request, button } = card();
     api.applyRoleModelUpgrades.mockRejectedValueOnce(new ApiError(409, 'Upgrade preview changed', { changed: [] }));
     await render();
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(container.textContent).toContain(copy.conflict);
     expect(container.textContent).toContain(copy.refresh);
     expect(api.updateSceneMode).not.toHaveBeenCalled();
@@ -553,11 +558,10 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('a skipped project write stops before the custom table or session changes', async () => {
-    const { render, click, choose, api, applied, container } = card();
+    const { render, applyProjectRole, api, applied, container } = card();
     api.applyRoleModelUpgrades.mockResolvedValueOnce({ changed: [], skipped: 'example' });
     await render();
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(container.textContent).toContain(copy.projectSkipped);
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
@@ -641,7 +645,7 @@ describe('model upgrades on the launch card', () => {
 
   test('late catalog and project responses cannot continue after closing', async () => {
     vi.useFakeTimers();
-    const { api, render, click, choose, applied } = card();
+    const { api, render, applyProjectRole, applied } = card();
     const project = deferred<ProjectResult>();
     const read = deferred<ModelCatalogResponse>();
     api.queryModelUpgrades.mockResolvedValueOnce({ ...upgrades(), refreshing: true });
@@ -650,8 +654,7 @@ describe('model upgrades on the launch card', () => {
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(api.getModelCatalog).toHaveBeenCalledTimes(1);
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     await render({ confirmation: null });
     await act(async () => { read.resolve(catalog(false)); project.resolve({ changed: [sol.fingerprint] }); });
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(1);
@@ -715,12 +718,11 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('async replacement merges onto latest request and skips slots changed while waiting', async () => {
-    const { api, render, click, choose, applied, request } = card();
+    const { api, render, applyProjectRole, applied, request } = card();
     const project = deferred<ProjectResult>();
     api.applyRoleModelUpgrades.mockReturnValueOnce(project.promise);
     await render({}, request, false);
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     const updatedScenes = structuredClone(request.scenes!);
     updatedScenes.frontend_core.execute.push('codex_sub:refreshed');
     const updated = {
@@ -730,9 +732,7 @@ describe('model upgrades on the launch card', () => {
       }, panelists: [request.panelists![0], { ...request.panelists![1], model: 'opus-4.7' }], scenes: updatedScenes,
     };
     await render({}, updated, false);
-    await act(async () => project.resolve({
-      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
-    }));
+    await act(async () => project.resolve(appliedProjectRole()));
     expect(applied).toHaveBeenCalledExactlyOnceWith({
       lineup: {
         ...updated.lineup, model_overrides: {
@@ -746,69 +746,57 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('older settled runReplace cannot clear applying state of a newer in-flight runReplace', async () => {
-    const { api, render, button, click, choose, applied } = card();
+    const { api, render, button, applyProjectRole, applied } = card();
     const first = deferred<ProjectResult>();
     const second = deferred<ProjectResult>();
     api.applyRoleModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     await render();
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
 
     // Close and reopen confirmation while the first replacement is still in flight, then start a second one.
     await render({ confirmation: null });
     await render();
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
     expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
 
     // Settling the stale first request must not unlock the newer in-flight replacement.
-    await act(async () => first.resolve({
-      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
-    }));
+    await act(async () => first.resolve(appliedProjectRole()));
     expect(applied).not.toHaveBeenCalled();
     expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
     await act(async () => { (propsOf(button(copy.apply)).onClick as () => void)(); });
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
 
     // Resolving the newer request applies and unlocks cleanly.
-    await act(async () => second.resolve({
-      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
-    }));
+    await act(async () => second.resolve(appliedProjectRole()));
     expect(applied).toHaveBeenCalledTimes(1);
     expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
   });
 
   test('switching workspace invalidates an in-flight replacement and unlocks the new workspace', async () => {
-    const { api, render, button, click, choose, applied, request } = card();
+    const { api, render, button, applyProjectRole, applied, request } = card();
     const nextWorkspace = { path: '/other-repo', generation: 4 };
     const first = deferred<ProjectResult>();
     const second = deferred<ProjectResult>();
     api.applyRoleModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     await render({}, request, true, { workspace });
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
 
     await render({}, request, true, { workspace: nextWorkspace });
     expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
-    await choose(SLOTS.projectRole.slot_id!);
-    await click(copy.apply);
+    await applyProjectRole();
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
       expected_workspace: nextWorkspace, selected_slot_ids: [SLOTS.projectRole.slot_id!],
     });
 
-    await act(async () => first.resolve({
-      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
-    }));
+    await act(async () => first.resolve(appliedProjectRole()));
     expect(applied).not.toHaveBeenCalled();
     expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
 
-    await act(async () => second.resolve({
-      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
-    }));
+    await act(async () => second.resolve(appliedProjectRole()));
     expect(applied).toHaveBeenCalledTimes(1);
     expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
   });
