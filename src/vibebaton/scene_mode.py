@@ -229,19 +229,18 @@ def _ranked_target(
 def recommend_scene_table(
     snapshot: ReadinessSnapshot, ranking: Mapping[str, Any] | None = None,
 ) -> SceneRecommendation:
-    """Recommend the six scenes from the supplied readiness and ranking data.
-
-    Prefer the RFC defaults when usable, then fill from the domain's board.
-    An empty slot falls back to the lineup.
-    """
+    """Prefer usable defaults, then board picks, leaving empty slots to the lineup."""
     catalog = _catalog(snapshot)
     ready = _ready_providers(snapshot)
     provider_order = {provider: index for index, provider in enumerate(ready)}
-    ready_cli = {
-        record.provider_id for record in snapshot.providers
-        if record.kind == "cli" and record.provider_id in provider_order
-    }
+    ready_cli = {r.provider_id for r in snapshot.providers if r.kind == "cli"} & provider_order.keys()
     entries_by_id = {entry["id"]: entry for entry in catalog}
+    by_line: dict[tuple[str, tuple[str, str]], list[ModelCatalogEntry]] = {}
+    for entry in catalog:
+        listed = provider_order.keys() & entry.get("provider_listed", ())
+        if listed and (line := model_catalog.model_line(entry["id"])) is not None:
+            for provider in listed:
+                by_line.setdefault((provider, line), []).append(entry)
     candidates = _usable_targets(ready, catalog)
     table: SceneTable = {}
     sources: dict[str, dict[str, SceneSource]] = {}
@@ -253,6 +252,7 @@ def recommend_scene_table(
         review_model = None
         for slot in _SCENE_SLOTS:
             model, effort = SCENE_DEFAULTS[scene][slot]
+            line = model_catalog.model_line(model)
             entry = entries_by_id.get(model)
             # Keep the representative's provider order, then consider successor-only providers.
             original = entry["providers"] if entry else []
@@ -260,13 +260,10 @@ def recommend_scene_table(
             for provider in dict.fromkeys([*original, *ready]):
                 if provider not in provider_order or (defaults and provider not in ready_cli):
                     continue
-                resolved = model_catalog.latest_in_line(provider, model, catalog)
+                matches = by_line.get((provider, line), ()) if line is not None else ()
+                resolved = model_catalog.latest_in_line(provider, model, matches)
                 target_entry = entries_by_id.get(resolved)
-                if (
-                    (provider in original or resolved != model)
-                    and target_entry is not None
-                    and model_catalog.is_auto_adoptable(provider, target_entry)
-                ):
+                if target_entry is not None and model_catalog.is_auto_adoptable(provider, target_entry):
                     defaults[provider] = resolved
             source: SceneSource
             if defaults:

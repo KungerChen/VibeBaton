@@ -5,10 +5,10 @@ from __future__ import annotations
 import unittest
 from copy import deepcopy
 from dataclasses import fields
+from unittest.mock import patch
 
 from tests.test_effort_invariants import fixture_catalog, no_data_catalog
-from vibebaton import model_catalog, panel_ranking
-from vibebaton import scene_mode
+from vibebaton import model_catalog, panel_ranking, scene_mode
 from vibebaton.schemas import TaskSpec
 from vibebaton.workflow_recommend import ProviderReadiness, ReadinessSnapshot
 
@@ -210,11 +210,33 @@ def _scene_snapshot(
     )
 
 
+def _copy_ranking(label: str) -> dict:
+    ranks = {panel_ranking.normalize_model_name(label): 2}
+    return {"as_of": "2026-12-10", "boards": {"UX & Copy": {"ranks": ranks}}}
+
+
 class SceneRecommendationTests(unittest.TestCase):
+    def test_line_lookup_tracks_listed_providers_per_call(self) -> None:
+        catalog = fixture_catalog()
+        opus = next(entry for entry in catalog if entry["id"] == "claude-opus-5-5")
+        successor = {**opus, "id": "claude-opus-5-6", "status": "synced", "provider_listed": []}
+        snapshot = _scene_snapshot([successor, *catalog])
+        resolve = model_catalog.latest_in_line
+        for listed in ([], ["agy_sub", "claude_sub", "agy_sub"]):
+            successor["provider_listed"] = listed
+            with patch.object(model_catalog, "latest_in_line", wraps=resolve) as lookup:
+                result = scene_mode.recommend_scene_table(snapshot)
+            self.assertTrue(lookup.called)
+            for (provider, model, candidates), _ in lookup.call_args_list:
+                expected = [entry for entry in snapshot.catalog if provider in entry.get("provider_listed", ())
+                            and model_catalog.model_line(entry["id"]) == model_catalog.model_line(model)]
+                self.assertEqual(list(candidates), expected)
+                self.assertEqual(resolve(provider, model, candidates), resolve(provider, model, snapshot.catalog))
+            chosen = successor if listed else opus
+            self.assertEqual(result["table"]["frontend_core"]["execute"][0], f"claude_sub:{chosen['id']}@high")
+
     def test_defaults_keep_all_twelve_preferred_targets(self) -> None:
-        ranking = {"as_of": "2026-12-10", "boards": {"UX & Copy": {
-            "ranks": {panel_ranking.normalize_model_name("Claude Opus 5.5"): 2},
-        }}}
+        ranking = _copy_ranking("Claude Opus 5.5")
         result = scene_mode.recommend_scene_table(_scene_snapshot(fixture_catalog()), ranking)
         table = result["table"]
         preferred = {scene: [slots["review"][0], slots["execute"][0]] for scene, slots in table.items()}
@@ -317,9 +339,7 @@ class SceneRecommendationTests(unittest.TestCase):
             providers=tuple(ProviderReadiness(provider, "cli", True, True) for provider in ready_order),
             catalog=(opus,),
         )
-        ranking = {"as_of": "2026-12-10", "boards": {"UX & Copy": {
-            "ranks": {panel_ranking.normalize_model_name(opus["label"]): 2},
-        }}}
+        ranking = _copy_ranking(opus["label"])
 
         result = scene_mode.recommend_scene_table(snapshot, ranking)
         for scene, slot, source, expected in (
@@ -359,9 +379,7 @@ class SceneRecommendationTests(unittest.TestCase):
         entry = next(entry for entry in catalog if entry["id"] == "claude-opus-5-5")
         entry["provider_efforts"]["claude_sub"] = []
         snapshot = _scene_snapshot(catalog, agy_ready=False)
-        ranking = {"as_of": "2026-12-10", "boards": {"UX & Copy": {
-            "ranks": {panel_ranking.normalize_model_name(entry["label"]): 2},
-        }}}
+        ranking = _copy_ranking(entry["label"])
 
         result = scene_mode.recommend_scene_table(snapshot, ranking)
 
@@ -438,19 +456,8 @@ class SceneOptionsAndNormalizationTests(unittest.TestCase):
 
     def test_synced_current_generation_models_are_usable_while_legacy_synced_are_excluded(self) -> None:
         catalog = list(fixture_catalog())
-        new_flagship = {
-            "id": "gpt-6.3-astra",
-            "label": "GPT-6.3 Astra",
-            "family": "openai",
-            "providers": ["codex_sub", "openai_http"],
-            "status": "synced",
-            "cost_tier": "flagship",
-            "rank": 1,
-            "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
-            "default_effort": "medium",
-            "provider_efforts": {"codex_sub": ["low", "medium", "high", "xhigh", "max", "ultra"]},
-            "provider_defaults": {"codex_sub": "medium"},
-        }
+        astra = next(entry for entry in catalog if entry["id"] == "gpt-6.2-astra")
+        new_flagship = {**astra, "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "status": "synced"}
         old_synced = {
             **new_flagship,
             "id": "gpt-3.5-turbo",
@@ -473,48 +480,43 @@ class SceneOptionsAndNormalizationTests(unittest.TestCase):
         fallback_ids = [o["model"] for o in scene_mode.target_options(fallback_snapshot) if o["provider"] == "opencode_cli"]
         self.assertEqual(fallback_ids, ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4-pro"])
 
+        channel = {
+            "providers": ["opencode_cli"],
+            "provider_listed": [],
+            "status": "synced",
+            "rank": 50,
+            "effort_sources": {"opencode_cli": "opencode_api"},
+        }
         qualified_entries = [
             {
+                **channel,
                 "id": "opencode-go/deepseek-v4.1-flash",
                 "label": "OpenCode Go · DeepSeek V4.1 Flash",
                 "family": "deepseek",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
                 "cost_tier": "eco",
-                "rank": 50,
                 "efforts": ["low", "high", "max"],
                 "default_effort": "high",
                 "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
             },
             {
+                **channel,
                 "id": "opencode/gpt-5.6-luna",
                 "label": "OpenCode API · GPT-5.6 Luna",
                 "family": "openai",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
                 "cost_tier": "standard",
-                "rank": 50,
                 "efforts": ["low", "medium", "high"],
                 "default_effort": "high",
                 "provider_efforts": {"opencode_cli": ["low", "medium", "high"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
             },
             {
+                **channel,
                 "id": "opencode/big-pickle",
                 "label": "OpenCode Free · Big Pickle",
                 "family": "opencode",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
                 "cost_tier": "eco",
-                "rank": 50,
                 "efforts": [],
                 "default_effort": "",
                 "provider_efforts": {"opencode_cli": []},
-                "effort_sources": {"opencode_cli": "opencode_api"},
             },
         ]
         qualified_snapshot = ReadinessSnapshot(providers=providers, catalog=tuple([*bare_catalog, *qualified_entries]))
