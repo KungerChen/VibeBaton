@@ -6,6 +6,9 @@ import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
 import { SETTINGS_COPY } from './components/settings/copy';
+// These lazy pages load here, before any test's time limit runs: a test that times out loading them fails the rest too.
+import './components/settings/SettingsCentre';
+import './components/settings/ProjectPricing';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
