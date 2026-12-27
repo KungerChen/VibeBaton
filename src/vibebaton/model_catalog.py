@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
@@ -764,49 +764,42 @@ def _infer_cli_feed_provider(provider: str, model_id: str) -> str:
     return _CLI_FEED_PROVIDER.get(provider, "")
 
 
-def parse_codex_models_cache(payload: Any) -> dict[str, list[str]]:
-    """``{slug: efforts}`` for models Codex lists in its own picker (``visibility: list``)."""
+def _codex_rows(payload: Any, key: str) -> Iterator[tuple[str, list[Any]]]:
     models = payload.get("models") if isinstance(payload, Mapping) else None
-    found: dict[str, list[str]] = {}
     for item in models if isinstance(models, list) else []:
-        if not isinstance(item, Mapping) or item.get("visibility", "list") != "list":
-            continue
-        slug = item.get("slug")
-        if not isinstance(slug, str) or not slug:
-            continue
-        levels = item.get("supported_reasoning_levels")
-        found[slug] = [
-            level["effort"] for level in (levels if isinstance(levels, list) else [])
-            if isinstance(level, Mapping) and isinstance(level.get("effort"), str)
-        ]
-    return found
+        if isinstance(item, Mapping) and item.get("visibility", "list") == "list":
+            slug, values = item.get("slug"), item.get(key)
+            if isinstance(slug, str) and slug:
+                yield slug, values if isinstance(values, list) else []
+
+
+def parse_codex_models_cache(payload: Any) -> dict[str, list[str]]:
+    return {
+        slug: [v["effort"] for v in levels if isinstance(v, Mapping) and isinstance(v.get("effort"), str)]
+        for slug, levels in _codex_rows(payload, "supported_reasoning_levels")
+    }
 
 
 def parse_codex_speed_tiers(payload: Any) -> dict[str, list[str]]:
-    """``{slug: speed tiers}`` (``additional_speed_tiers``) for models Codex lists in its own picker."""
-    models = payload.get("models") if isinstance(payload, Mapping) else None
-    found: dict[str, list[str]] = {}
-    for item in models if isinstance(models, list) else []:
-        if not isinstance(item, Mapping) or item.get("visibility", "list") != "list":
-            continue
-        slug, tiers = item.get("slug"), item.get("additional_speed_tiers")
-        if isinstance(slug, str) and slug:
-            found[slug] = [t for t in (tiers if isinstance(tiers, list) else [])
-                           if isinstance(t, str) and _SPEED_TOKEN.fullmatch(t)]
-    return found
+    return {
+        slug: [t for t in tiers if isinstance(t, str) and _SPEED_TOKEN.fullmatch(t)]
+        for slug, tiers in _codex_rows(payload, "additional_speed_tiers")
+    }
 
 
 _SPEED_TOKEN = re.compile(r"[a-z][a-z0-9_-]*")
 
 
-def probe_cli_speed_tiers(*, codex_cache_path: Path | None = None) -> CliModels:
-    """``{provider: {model: speed tiers}}`` the subscription CLIs advertise; only Codex declares any today."""
+def _codex_probe(path: Path | None, parse: Callable[[Any], dict[str, list[str]]]) -> CliModels:
     try:
-        path = codex_cache_path or _default_codex_cache_path()
-        speeds = parse_codex_speed_tiers(json.loads(path.read_text(encoding="utf-8")))
+        rows = parse(json.loads((path or _default_codex_cache_path()).read_text(encoding="utf-8")))
     except (OSError, ValueError, RecursionError):
         return {}
-    return {"codex_sub": speeds} if speeds else {}
+    return {"codex_sub": rows} if rows else {}
+
+
+def probe_cli_speed_tiers(*, codex_cache_path: Path | None = None) -> CliModels:
+    return _codex_probe(codex_cache_path, parse_codex_speed_tiers)
 
 
 def _default_codex_cache_path() -> Path:
@@ -828,6 +821,28 @@ def _resolve_agy_for_probe(which: Callable[[str], str | None]) -> str | None:
     return resolve_cli_binary("agy")
 
 
+def _probe_tool(name: str, run: Callable[..., subprocess.CompletedProcess[str]],
+                which: Callable[[str], str | None], timeout: float) -> dict[str, list[str]]:
+    binary = _resolve_agy_for_probe(which) if name == "agy" else _default_which(which)(name)
+    if not binary:
+        return {}
+    arg = {"agy": "models", "gemini": "--list-models", "claude": "--help"}[name]
+    try:
+        proc = run([binary, arg], capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=timeout, **_NO_WINDOW)
+        if proc.returncode:
+            return {}
+        text = proc.stdout or ""
+        if name == "agy":
+            return parse_agy_models(text)
+        if name == "gemini":
+            return {model: [] for model in parse_gemini_model_list(text)}
+        efforts = parse_claude_effort_help(text)
+        return {"claude_sub": efforts} if efforts else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
 def probe_cli_models(
     *,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
@@ -836,40 +851,12 @@ def probe_cli_models(
     timeout_sec: float = CLI_PROBE_TIMEOUT_SEC,
 ) -> CliModels:
     """Ask each subscription CLI what it offers; a missing, slow, or unreadable CLI is simply left out."""
-    found: CliModels = {}
-    which_fn = _default_which(which)
-    agy = _resolve_agy_for_probe(which)
-    if agy:
-        try:
-            proc = run(
-                [agy, "models"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW,
-            )
-            agy_models = parse_agy_models(proc.stdout or "") if proc.returncode == 0 else {}
-            if agy_models:
-                found["agy_sub"] = agy_models
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-    gemini = which_fn("gemini")
-    if gemini:
-        try:
-            proc = run(
-                [gemini, "--list-models"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW,
-            )
-            gemini_models = parse_gemini_model_list(proc.stdout or "") if proc.returncode == 0 else []
-            if gemini_models:
-                found["gemini_sub"] = {model_id: [] for model_id in gemini_models}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-    try:
-        path = codex_cache_path or _default_codex_cache_path()
-        codex_models = parse_codex_models_cache(json.loads(path.read_text(encoding="utf-8")))
-        if codex_models:
-            found["codex_sub"] = codex_models
-    except (OSError, ValueError, RecursionError):
-        pass
-    return found
+    return _assemble_models(lambda name: _probe_tool(name, run, which, timeout_sec), codex_cache_path)
+
+
+def _assemble_models(read: Callable[[str], dict[str, list[str]]], path: Path | None = None) -> CliModels:
+    found = {name + "_sub": rows for name in ("agy", "gemini") if (rows := read(name))}
+    return {**found, **_codex_probe(path, parse_codex_models_cache)}
 
 
 DEFAULT_VENDOR_PROBE_TIMEOUT_SEC = 10.0
@@ -1067,14 +1054,11 @@ class _CatalogCache(TypedDict):
 
 
 def _read_cli_models(raw: Any) -> CliModels:
-    result: CliModels = {}
-    for provider, listed in (raw.items() if isinstance(raw, dict) else []):
-        if isinstance(provider, str) and isinstance(listed, dict):
-            result[provider] = {
-                str(model_id): [str(e) for e in efforts if isinstance(e, str)]
-                for model_id, efforts in listed.items() if isinstance(efforts, list)
-            }
-    return result
+    return {
+        provider: _read_effort_map(listed)
+        for provider, listed in (raw.items() if isinstance(raw, dict) else [])
+        if isinstance(provider, str) and isinstance(listed, dict)
+    }
 
 
 # Keys a current sync writes; a cache missing any of them predates that data and is refreshed right away.
@@ -1145,13 +1129,10 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
     if not isinstance(payload, dict):
         return empty
     try:
-        fetched_at = payload.get("fetched_at")
-        fetched = (
-            float(fetched_at)
-            if type(fetched_at) in (int, float) and math.isfinite(fetched_at)
-            else None
-        )
-        local = payload.get("local_refreshed_at")
+        def timestamp(value: Any) -> float | None:
+            return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+        fetched = timestamp(payload.get("fetched_at"))
         raw_retired = payload.get("retired_ids")
         if not isinstance(raw_retired, list) or any(key not in payload for key in _CACHE_REQUIRED_KEYS):
             # Written by an older sync (unfiltered, without CLI lists, or without effort sources): keep its
@@ -1163,7 +1144,7 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
         last_error = payload.get("last_error")
         return {
             "fetched_at": fetched,
-            "local_refreshed_at": float(local) if type(local) in (int, float) and math.isfinite(local) else None,
+            "local_refreshed_at": timestamp(payload.get("local_refreshed_at")),
             "models": _read_catalog_entries(payload.get("models")),
             "retired_ids": retired,
             "cli_models": _read_cli_models(payload.get("cli_models")),
@@ -1229,31 +1210,48 @@ def _collect_local_and_vendor_probes(
     speed_probe: Callable[[], CliModels] | None = None,
     vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
 ) -> tuple[CliModels, dict[str, list[str]], CliModels, list[ModelCatalogEntry]]:
-    cli_models = previous["cli_models"]
-    cli_declared = previous.get("cli_declared", {})
-    cli_speeds = previous.get("cli_speeds", {})
-    vendor_models = list(previous.get("vendor_models", []))
-    if speed_probe is not None:
+    def attempt(probe: Callable[[], Any] | None, fallback: Any) -> Any:
         try:
-            cli_speeds = speed_probe()
+            return probe() if probe is not None else fallback
         except Exception:
-            pass
-    if cli_probe is not None:
+            return fallback
+
+    speeds = attempt(speed_probe, previous.get("cli_speeds", {}))
+    old_declared = previous.get("cli_declared", {})
+    if cli_probe is _NATIVE_MODELS and declared_probe is _NATIVE_DECLARED:
+        results: CliModels = {}
+
+        def collect(name: str) -> None:
+            try:
+                results[name] = _probe_tool(name, subprocess.run, shutil.which, CLI_PROBE_TIMEOUT_SEC)
+            except Exception:
+                pass  # Missing keys restore the previous group. Empty results are valid.
+
+        workers = []
+        pending = ["agy", "gemini", "claude"]
         try:
-            cli_models = cli_probe()
-        except Exception:
-            pass
-    if declared_probe is not None:
-        try:
-            cli_declared = declared_probe()
-        except Exception:
-            pass
+            while len(pending) > 1:
+                thread = threading.Thread(target=collect, args=(pending[0],))
+                thread.start()
+                workers.append(thread)
+                pending.pop(0)
+            collect(pending.pop())
+        except (RuntimeError, OSError):
+            pass  # Thread creation failed. Finish the remaining tools serially after joining.
+        finally:
+            for thread in workers:
+                thread.join()
+        for name in pending:
+            collect(name)
+        declared = results.get("claude", old_declared)
+        models = attempt(lambda: _assemble_models(results.__getitem__), previous["cli_models"])
+    else:
+        models = attempt(cli_probe, previous["cli_models"])
+        declared = attempt(declared_probe, old_declared)
+    vendors = list(previous.get("vendor_models", []))
     if vendor_probe is not None:
-        try:
-            vendor_models = list(vendor_probe())
-        except Exception:
-            pass
-    return cli_models, cli_declared, cli_speeds, vendor_models
+        vendors = attempt(lambda: list(vendor_probe()), vendors)
+    return models, declared, speeds, vendors
 
 
 def is_catalog_refreshing() -> bool:
@@ -1365,37 +1363,31 @@ def _sync_model_catalog(
     stale = _refresh_due(previous_cache["fetched_at"], now, DAILY_SYNC_INTERVAL_SEC)
     has_probes = any(probe is not None for probe in (cli_probe, declared_probe, speed_probe, vendor_probe))
 
-    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
+    def snapshot() -> dict[str, Any]:
+        return get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+
+    def result(fetched: bool, before: set[str] | None = None, error: str | None = None) -> dict[str, Any]:
+        catalog = snapshot()
+        added = {m["id"] for m in catalog["models"]} - before if before is not None else set()
         return {
-            "ok": True,
-            "fetched": False,
-            "skipped_fresh": True,
-            "added_count": 0,
-            "error": None,
-            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path),
+            "ok": error is None,
+            "fetched": fetched,
+            "skipped_fresh": not fetched and error is None,
+            "added_count": len(added),
+            "error": error,
+            "catalog": catalog,
         }
 
-    before_ids = {
-        m["id"]
-        for m in get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)["models"]
-    }
-
+    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
+        return result(False)
+    before_ids = {m["id"] for m in snapshot()["models"]}
     if not force and not stale:
         if has_probes:
             _refresh_local_catalog(
                 resolved_cache, now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
                 speed_probe=speed_probe, vendor_probe=vendor_probe,
             )
-        catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
-        after_ids = {m["id"] for m in catalog["models"]}
-        return {
-            "ok": True,
-            "fetched": False,
-            "skipped_fresh": True,
-            "added_count": len(after_ids - before_ids),
-            "error": None,
-            "catalog": catalog,
-        }
+        return result(False, before_ids)
 
     fn = fetcher or _default_fetcher
     cli_models, cli_declared, cli_speeds, vendor_models = _collect_local_and_vendor_probes(
@@ -1441,16 +1433,7 @@ def _sync_model_catalog(
                  "cli_declared": cli_declared, "feed_efforts": feed_efforts,
                  "cli_speeds": cli_speeds, "vendor_models": vendor_models},
             )
-        catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
-        after_ids = {m["id"] for m in catalog["models"]}
-        return {
-            "ok": True,
-            "fetched": True,
-            "skipped_fresh": False,
-            "added_count": len(after_ids - before_ids),
-            "error": None,
-            "catalog": catalog,
-        }
+        return result(True, before_ids)
     except Exception as exc:
         # Keep the previous catalog and fetched_at (so the hourly check retries), but surface the failure.
         try:
@@ -1465,14 +1448,7 @@ def _sync_model_catalog(
                 )
         except OSError:
             pass
-        return {
-            "ok": False,
-            "fetched": False,
-            "skipped_fresh": False,
-            "added_count": 0,
-            "error": str(exc),
-            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path),
-        }
+        return result(False, error=str(exc))
 
 
 def _effective_codex_cache_path(resolved_cache: Path, codex_cache_path: Any) -> Path | None:
@@ -2145,18 +2121,11 @@ def probe_cli_declared_efforts(
     timeout_sec: float = CLI_PROBE_TIMEOUT_SEC,
 ) -> dict[str, list[str]]:
     """Tool-wide effort lists a CLI declares; a missing or unparsable CLI is left out."""
-    found: dict[str, list[str]] = {}
-    claude = _default_which(which)("claude")
-    if claude:
-        try:
-            proc = run([claude, "--help"], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW)
-            efforts = parse_claude_effort_help(proc.stdout or "") if proc.returncode == 0 else None
-            if efforts:
-                found["claude_sub"] = efforts
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-    return found
+    return _probe_tool("claude", run, which, timeout_sec)
+
+
+_NATIVE_MODELS = probe_cli_models
+_NATIVE_DECLARED = probe_cli_declared_efforts
 
 
 def feed_reasoning_efforts(row: Mapping[str, Any]) -> list[str] | None:
