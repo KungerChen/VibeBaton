@@ -71,6 +71,13 @@ export function Notifications({ client, permission, requestPermission, local, on
 
   useEffect(() => { setReadOnlyRemote(!local); }, [local]);
   useEffect(() => {
+    setResult(null);
+    setFailed(false);
+    setBusy(false);
+    setSaving(false);
+    setSaveNote('');
+  }, [client]);
+  useEffect(() => {
     if (typeof client.getNotificationSettings !== 'function') { setLoadState('error'); return; }
     const seq = ++loadSeq.current;
     setLoadState('loading');
@@ -91,10 +98,18 @@ export function Notifications({ client, permission, requestPermission, local, on
   useEffect(() => { notifyLandingData(); }, [loadState]);
 
   async function testChannels() {
+    const seq = loadSeq.current;
     setBusy(true); setFailed(false); setResult(null);
-    try { setResult(await client.testNotifications()); }
-    catch { setFailed(true); }
-    finally { setBusy(false); }
+    try {
+      const next = await client.testNotifications();
+      if (seq !== loadSeq.current || !mounted.current) return;
+      setResult(next);
+    } catch {
+      if (seq !== loadSeq.current || !mounted.current) return;
+      setFailed(true);
+    } finally {
+      if (seq === loadSeq.current && mounted.current) setBusy(false);
+    }
   }
   const [enabled, setEnabled] = useState(readBrowserNotificationsEnabled);
   const settings = messages.settings;
@@ -117,6 +132,7 @@ export function Notifications({ client, permission, requestPermission, local, on
   }
   async function save(patch: Partial<NotificationSettings>, name: string): Promise<boolean> {
     if (!loaded || !editable) return false;
+    const seq = loadSeq.current;
     setSaving(true); setSaveNote('');
     // Each setting has its own toast, so switches flipped in a row stack up. Behind the toast of another one its text
     // would change unseen; there it starts over in front.
@@ -130,32 +146,37 @@ export function Notifications({ client, permission, requestPermission, local, on
     onToast?.(locale === 'zh' ? '正在保存通知设置' : 'Saving notification settings', 'busy', toast);
     try {
       const saved = await client.putNotificationSettings(patch, loaded.workspace);
-      setLoaded(saved);
-      // Keep only what is still being typed; an untouched field takes the server's value, which may be newer.
-      setDraft((prev) => {
-        const next = pickForm(saved);
-        if (prev) for (const key of FORM_KEYS) if (!(key in patch) && prev[key] !== loaded[key]) next[key] = prev[key];
-        return next;
-      });
+      if (seq === loadSeq.current && mounted.current) {
+        setLoaded(saved);
+        // Keep only what is still being typed; an untouched field takes the server's value, which may be newer.
+        setDraft((prev) => {
+          const next = pickForm(saved);
+          if (prev) for (const key of FORM_KEYS) if (!(key in patch) && prev[key] !== loaded[key]) next[key] = prev[key];
+          return next;
+        });
+      }
       onToast?.(settings.quietHoursSaved, 'ok', toast);
       onSaved?.();
       return true;
     } catch (err) {
       let message: string = settings.quietHoursSaveFailed;
+      const current = seq === loadSeq.current && mounted.current;
       if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_CHANGED') {
         message = settings.quietHoursConflict;
         void assistantStore.refreshWorkspaceInfo();
       } else if (err instanceof ApiError && err.status === 403 && err.code === 'LOCAL_DESKTOP_ONLY') {
-        setReadOnlyRemote(true);
+        if (current) setReadOnlyRemote(true);
         message = settings.quietHoursLocalOnly;
       }
       // The note sits below the form; a switch may be flipped far above it, where only a toast is in view.
-      const inForm = mounted.current && FORM_KEYS.some((key) => key in patch);
+      const inForm = current && FORM_KEYS.some((key) => key in patch);
       if (inForm) setSaveNote(message);
       // Empty text takes the saving toast away.
       onToast?.(inForm ? '' : message, 'err', toast);
       return false;
-    } finally { setSaving(false); }
+    } finally {
+      if (seq === loadSeq.current && mounted.current) setSaving(false);
+    }
   }
   async function saveForm(): Promise<boolean> {
     if (!loaded || !draft || !dirty) return true;

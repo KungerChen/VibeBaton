@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   SCENE_IDS,
   type BatonApiClient,
@@ -47,36 +47,45 @@ export function SceneModeSettings({ client, onSaved, onToast, describedBy }: Sce
   const [failed, setFailed] = useState(false);
   const mounted = useMounted();
   const [attempt, setAttempt] = useState(0);
+  const seqRef = useRef(0);
+  const prevClient = useRef(client);
 
   useEffect(() => {
-    let active = true;
+    const seq = ++seqRef.current;
+    if (prevClient.current !== client) {
+      prevClient.current = client;
+      setSceneMode(null);
+      setSaving(false);
+    }
     setFailed(false);
     void client.getSceneMode().then(
       (res) => {
-        if (active) setSceneMode(res);
+        if (seq === seqRef.current) setSceneMode(res);
       },
       () => {
-        if (active) setFailed(true);
+        if (seq === seqRef.current) setFailed(true);
       },
     );
     return () => {
-      active = false;
+      seqRef.current += 1;
     };
   }, [client, attempt]);
 
   async function saveUpdate(body: { state: 'on' | 'off'; table?: SceneTable | null }) {
+    const seq = seqRef.current;
     setSaving(true);
     setFailed(false);
     try {
       const updated = await client.updateSceneMode(body);
+      if (seq !== seqRef.current || !mounted.current) return;
       setSceneMode(updated);
       onSaved?.();
       onToast?.(messages.settings.layout.saved, 'ok');
     } catch {
-      setFailed(true);
+      if (seq === seqRef.current && mounted.current) setFailed(true);
       if (!mounted.current) onToast?.(messages.settings.failed, 'err');
     } finally {
-      setSaving(false);
+      if (seq === seqRef.current && mounted.current) setSaving(false);
     }
   }
 

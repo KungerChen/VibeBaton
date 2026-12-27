@@ -108,12 +108,13 @@ export function useSettingsDrafts(section: SettingsSection) {
 export function SettingsSaveBar({ state }: { state: ReturnType<typeof useSettingsDrafts> }) {
   const copy = useI18n().messages.settings.saveBar;
   const first = useRef<HTMLButtonElement>(null);
+  const stayRef = useRef<HTMLButtonElement>(null);
   const { shown, leaving, blocked, saving } = state;
   const before = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!leaving) return;
     before.current = document.activeElement as HTMLElement | null;
-    first.current?.focus?.();
+    (blocked || saving ? stayRef.current : first.current)?.focus?.();
     // Staying puts the user back in the field they were typing in.
     return () => { before.current?.focus?.({ preventScroll: true }); };
   }, [leaving]);
@@ -128,7 +129,7 @@ export function SettingsSaveBar({ state }: { state: ReturnType<typeof useSetting
         state.stay();
       }}>
       <p role="status">{leaving ? copy.leaving : copy.dirty}{blocked && ` ${copy.blocked}`}</p>
-      {leaving && <Button size="sm" variant="ghost" disabled={saving} onClick={state.stay}>{copy.stay}</Button>}
+      {leaving && <Button ref={stayRef} size="sm" variant="ghost" disabled={saving} onClick={state.stay}>{copy.stay}</Button>}
       <Button size="sm" variant="outline" disabled={saving} data-settings-discard="true" onClick={state.discard}>
         {leaving ? copy.discardAndLeave : copy.discard}
       </Button>

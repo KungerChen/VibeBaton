@@ -315,4 +315,11 @@ describe('ProviderTools provider cards', () => {
     expect(popover.getAttribute('role')).toBe('dialog');
     expect(popover.getAttribute('aria-label')).toBe(MESSAGES.en.settings.providerCards.modelsPopoverTitle('Claude Code'));
   });
+
+  test('counts a ready custom provider in the Connected heading even when 0 built-in providers are connected', () => {
+    const html = render('en', [], {
+      custom: { ready: true, card: createElement('div', { 'data-custom-card': 'true' }, 'Custom') },
+    });
+    expect(html).toContain(`<h3>${SETTINGS_COPY.en.providers.connected} (1)</h3>`);
+  });
 });

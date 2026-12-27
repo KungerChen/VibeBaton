@@ -114,3 +114,21 @@ test('a field with its own Save only asks when leaving; a wrong value cannot be 
   expect(wrong.button(copy.save).hasAttribute('disabled')).toBe(true);
   expect(wrong.container.textContent).toContain(copy.blocked);
 });
+
+test('when leaving with a blocked form, focus lands on Stay so Escape dismisses the leave prompt', async () => {
+  const wrong = await open({ save: async () => true, blocked: true });
+  await wrong.type('99999999');
+  const { held } = await wrong.leave({ view: 'blueprint' });
+  expect(held).toBe(true);
+  expect(wrong.bar()).toBe('leaving');
+
+  const stayBtn = wrong.button(copy.stay);
+  expect(wrong.container.ownerDocument.activeElement).toBe(stayBtn);
+
+  const esc = new Event('keydown', { bubbles: true, cancelable: true });
+  Object.defineProperty(esc, 'key', { value: 'Escape' });
+  await act(async () => {
+    wrong.container.ownerDocument.activeElement?.dispatchEvent(esc);
+  });
+  expect(wrong.bar()).toBe('dirty');
+});

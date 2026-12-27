@@ -4,9 +4,10 @@ import type { BatonApiClient, WorktreePresetsResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { notifyLandingData } from '../../lib/locationLanding';
+import { sameWorkspace } from '../../lib/workspaceEvents';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, useMounted } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
@@ -72,9 +73,25 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const seeded = useRef(Boolean(initialData));
+  const mounted = useMounted();
+  const seqRef = useRef(0);
+  const prevClient = useRef(client);
+  const workspaceRef = useRef(initialData?.workspace ?? null);
 
   useEffect(() => {
     let active = true;
+    if (prevClient.current !== client) {
+      prevClient.current = client;
+      seqRef.current += 1;
+      inFlight.current = false;
+      setSaving(false);
+      const cached = normalizePresetsResponse(readProjectCache(client).worktreePresets);
+      workspaceRef.current = cached?.workspace ?? null;
+      setData(cached);
+      setSharedDraft((cached?.shared_dirs ?? []).join('\n'));
+      setCopyDraft((cached?.copy_files ?? []).join('\n'));
+      seeded.current = Boolean(cached);
+    }
     setFailed(false);
     void refreshProjectCache(client, 'worktreePresets', () => client.getWorktreePresets()).then(
       () => {
@@ -83,6 +100,11 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
         if (!fresh) {
           if (!seeded.current) setFailed(true);
           return;
+        }
+        const workspaceChanged = !sameWorkspace(workspaceRef.current, fresh.workspace ?? null);
+        workspaceRef.current = fresh.workspace ?? null;
+        if (workspaceChanged) {
+          seeded.current = false;
         }
         setData(fresh);
         if (!seeded.current) {
@@ -116,26 +138,38 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
 
   async function savePresets(sharedDirs: string[], copyFiles: string[], successMessage: string): Promise<boolean> {
     if (inFlight.current) return false;
+    const seq = seqRef.current;
+    const targetClient = client;
+    const snapshot = project;
     inFlight.current = true;
     setSaving(true);
     try {
-      const updated = await client.updateWorktreePresets(
+      const updated = await targetClient.updateWorktreePresets(
         { shared_dirs: sharedDirs, copy_files: copyFiles },
         data?.workspace,
       );
-      writeProjectCache(client, project, 'worktreePresets', updated);
-      setData(updated);
-      setSharedDraft(updated.shared_dirs.join('\n'));
-      setCopyDraft(updated.copy_files.join('\n'));
+      const written = writeProjectCache(targetClient, snapshot, 'worktreePresets', updated);
+      if (!written || seq !== seqRef.current || !mounted.current) {
+        return false;
+      }
+      const normalized = normalizePresetsResponse(updated) ?? updated;
+      workspaceRef.current = normalized.workspace ?? null;
+      setData(normalized);
+      setSharedDraft(normalized.shared_dirs.join('\n'));
+      setCopyDraft(normalized.copy_files.join('\n'));
       seeded.current = true;
       onToast(successMessage, 'ok');
       return true;
     } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), 'err');
+      if (seq === seqRef.current && mounted.current) {
+        onToast(error instanceof Error ? error.message : String(error), 'err');
+      }
       return false;
     } finally {
-      inFlight.current = false;
-      setSaving(false);
+      if (seq === seqRef.current) {
+        inFlight.current = false;
+        if (mounted.current) setSaving(false);
+      }
     }
   }
 
