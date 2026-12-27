@@ -1,7 +1,10 @@
 """Golden path for M4 collectors and M5 candidate validation, entirely offline."""
+import atexit
 import json
+import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -274,23 +277,56 @@ class GitRepairExample(unittest.TestCase):
         self.assertEqual((self.root / "prior").read_text(), "already accepted")
 
 
+_SCOPED_TEMPLATE_LOCK = threading.Lock()
+_SCOPED_TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
+_SCOPED_TEMPLATE_REPO: Path | None = None
+_SCOPED_TEMPLATE_SHA: str = ""
+
+
+def _get_scoped_template_repo() -> tuple[Path, str]:
+    global _SCOPED_TEMPLATE_DIR, _SCOPED_TEMPLATE_REPO, _SCOPED_TEMPLATE_SHA
+    with _SCOPED_TEMPLATE_LOCK:
+        if _SCOPED_TEMPLATE_REPO is not None and _SCOPED_TEMPLATE_REPO.exists():
+            return _SCOPED_TEMPLATE_REPO, _SCOPED_TEMPLATE_SHA
+        tmp = tempfile.TemporaryDirectory(prefix="baton-scoped-tpl-")
+        atexit.register(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=repo, check=True, capture_output=True, encoding="utf8",
+            ).stdout.rstrip("\n")
+
+        run_git("init", "-q")
+        run_git("config", "user.name", "test")
+        run_git("config", "user.email", "test@example.invalid")
+        (repo / "ui").mkdir()
+        (repo / FILE).write_text("broken\n")
+        run_git("add", "ui")
+        run_git("commit", "-qm", "base")
+        sha = run_git("rev-parse", "HEAD")
+        _SCOPED_TEMPLATE_DIR = tmp
+        _SCOPED_TEMPLATE_REPO = repo
+        _SCOPED_TEMPLATE_SHA = sha
+        return repo, sha
+
+
 class ScopedEngineTests(EngineHarness):
     """Real linked worktrees, store, dispatch and gates. Only the provider is scripted."""
     git_command = GitRepairExample.git
 
-    def setUp(self):
+    def setUp(self, *, create_candidate_worktree: bool = True, init_git: bool = True):
         super().setUp()
         self.root = self.repo
-        self.git_command("init", "-q")
-        self.git_command("config", "user.name", "test")
-        self.git_command("config", "user.email", "test@example.invalid")
-        (self.root / "ui").mkdir()
-        (self.root / FILE).write_text("broken\n")
-        self.git_command("add", "ui")
-        self.git_command("commit", "-qm", "base")
-        self.start = self.git_command("rev-parse", "HEAD")
-        self.root = self.repo / ".baton" / "candidate"
-        git_ops.create_worktree(self.repo, self.root, "source", self.start)
+        if init_git:
+            tpl_repo, self.start = _get_scoped_template_repo()
+            shutil.copytree(tpl_repo, self.repo, dirs_exist_ok=True)
+            if create_candidate_worktree:
+                self.root = self.repo / ".baton" / "candidate"
+                git_ops.create_worktree(self.repo, self.root, "source", self.start)
         self.enterContext(patch("vibebaton.engine.run_gate_suite", gates.run_gate_suite))
         cfg = self.engine.cfg
         cfg.providers.clear()

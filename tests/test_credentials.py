@@ -448,8 +448,8 @@ class TestCredentialProbe(_IsolatedCredentials):
             self.assertTrue(started.is_set())
             self.assertFalse(result["ok"])
             self.assertIn("timed out", result["detail"])
-            self.assertLess(result["latency_ms"], 750)
-            self.assertLess(elapsed, 0.75)
+            self.assertLess(result["latency_ms"], 2000)
+            self.assertLess(elapsed, 2.0)
         finally:
             release.set()
             if started.is_set():

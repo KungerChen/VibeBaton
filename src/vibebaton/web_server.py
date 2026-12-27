@@ -4016,6 +4016,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # Same-origin checks cannot stop clickjacking, so no other site may frame Studio.
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         # Polling and SSE would print an access line every few seconds; keep failures unless VIBEBATON_ACCESS_LOG=1.
@@ -8854,7 +8855,7 @@ class VibeBatonWebServer:
             url_host = unbracketed
         self.url = f"http://{url_host}:{self.server.server_address[1]}"
 
-    def serve_forever(self) -> None:
+    def serve_forever(self, poll_interval: float | None = None) -> None:
         cache = _model_catalog_cache_path(self.server.credentials_path)
         model_catalog.start_daily_sync(
             cache_path=cache,
@@ -8878,7 +8879,7 @@ class VibeBatonWebServer:
 
             watcher = threading.Thread(target=_watch_disconnect, name="studio-disconnect-watcher", daemon=True)
             watcher.start()
-        self.server.serve_forever()
+        self.server.serve_forever() if poll_interval is None else self.server.serve_forever(poll_interval=poll_interval)
 
     def shutdown(self) -> None:
         try:

@@ -42,7 +42,7 @@ class TestInboxBriefingApi(unittest.TestCase):
             port = server.server_address[1]
             import threading
 
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 def get(path: str) -> dict:
@@ -197,7 +197,7 @@ class TestInboxBriefingApi(unittest.TestCase):
             creds = Path(tmp) / "credentials.json"
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             fixed_now = 3123.4
             try:
@@ -235,7 +235,7 @@ class TestInboxBriefingApi(unittest.TestCase):
             creds = Path(tmp) / "credentials.json"
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 with urlopen(f"http://127.0.0.1:{port}/api/runs", timeout=5) as resp:
@@ -271,7 +271,7 @@ class TestInboxBriefingApi(unittest.TestCase):
 
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 inbox_calls = 0
@@ -415,7 +415,7 @@ class TestInboxBriefingApi(unittest.TestCase):
 
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 with patch.object(StateStore, "get_events", wraps=StateStore.get_events, autospec=True) as mock_get_events:
@@ -461,7 +461,7 @@ class TestInboxBriefingApi(unittest.TestCase):
             creds = Path(tmp) / "credentials.json"
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 with (
@@ -530,7 +530,7 @@ class TestInboxBriefingApi(unittest.TestCase):
             creds = Path(tmp) / "credentials.json"
             server = create_server(repo, port=0, credentials_path=creds)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t.start()
             try:
                 with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
