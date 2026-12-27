@@ -206,7 +206,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
   const generation = useRef(0);
 
   useEffect(() => {
-    let current = true;
+    const read = new AbortController();
     const currentGeneration = ++generation.current;
     mounted.current = true;
     setSession(null);
@@ -217,20 +217,20 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     setNeedsLaunchCheck(false);
     setSessionConflict(false);
     setError(null);
-    void api.getGuidedSession().then(({ workspace, ...loaded }) => {
-      if (!current) return;
+    void api.getGuidedSession(read.signal).then(({ workspace, ...loaded }) => {
+      if (read.signal.aborted) return;
       workspaceRef.current = workspace;
       sessionRef.current = loaded;
       revisionRef.current = typeof loaded.revision === 'number' ? loaded.revision : undefined;
       setWorkspace(workspace);
       setSession(loaded);
     }).catch((reason: unknown) => {
-      if (current) setError(reason);
+      if (!read.signal.aborted) setError(reason);
     }).finally(() => {
-      if (current) setLoading(false);
+      if (!read.signal.aborted) setLoading(false);
     });
     return () => {
-      current = false;
+      read.abort();
       mounted.current = false;
       if (generation.current === currentGeneration) generation.current += 1;
       clearTimeout(timer.current);

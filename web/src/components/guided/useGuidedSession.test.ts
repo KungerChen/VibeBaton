@@ -36,11 +36,7 @@ describe('useGuidedSession', () => {
     function Probe({ client }: { client: GuidedSessionApi }) { state = useGuidedSession(client, 400, preserveDraft); return null; }
     const element = createElement(Probe, { client: api });
     const { render } = await mount(strict ? createElement(StrictMode, null, element) : element);
-    return {
-      async rerender(client: GuidedSessionApi) {
-        await render(createElement(Probe, { client }));
-      },
-    };
+    return { rerender: (client: GuidedSessionApi) => render(createElement(Probe, { client })) };
   }
 
   test('loads on mount and coalesces edits into a debounced partial save', async () => {
@@ -297,6 +293,7 @@ describe('useGuidedSession', () => {
     const currentLoad = deferred<GuidedSession>();
     const api = { getGuidedSession: vi.fn().mockReturnValueOnce(oldLoad.promise).mockReturnValueOnce(currentLoad.promise), saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
     await mountSession(api, true);
+    expect(api.getGuidedSession.mock.calls.map(([signal]) => signal.aborted)).toEqual([true, false]);
     const current = { ...initialSession(), workspace_path: '/current' };
     await act(async () => { currentLoad.resolve(current); });
     await act(async () => { oldLoad.resolve({ ...initialSession(), workspace_path: '/stale' }); });

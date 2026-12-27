@@ -2409,20 +2409,20 @@ export class BatonApiClient {
     return this.requestJson('/api/graph/simulate', { method: 'POST', body: { graph, scenario } });
   }
 
-  async getRoles(): Promise<RolesConfigResponse | null> {
-    return this.mode === 'demo' ? null : this.getRolesConfig();
+  async getRoles(signal?: AbortSignal): Promise<RolesConfigResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig(undefined, signal);
   }
 
   /** Only the configured provider names, without the checks behind the full roles config. */
-  async getConfiguredProviders(): Promise<ConfiguredProvidersResponse | null> {
-    return this.mode === 'demo' ? null : this.getRolesConfig('providers');
+  async getConfiguredProviders(signal?: AbortSignal): Promise<ConfiguredProvidersResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig('providers', signal);
   }
 
   /** Registers the provider display names a response carries, on its own field or on each provider. */
   private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
-    path: string, write?: { method: 'POST'; body: object },
+    path: string, write?: { method: 'POST'; body: object }, signal?: AbortSignal,
   ): Promise<T> {
-    const result = await this.requestJson<T>(path, write);
+    const result = await this.requestJson<T>(path, write, signal);
     registerProviderDisplayNames(result.provider_display_names);
     registerProviderDisplayNames(Object.fromEntries(
       Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
@@ -2430,9 +2430,10 @@ export class BatonApiClient {
     return result;
   }
 
-  getRolesConfig(only: 'providers'): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(only: 'providers', signal?: AbortSignal): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(only: undefined, signal?: AbortSignal): Promise<RolesConfigResponse>;
   getRolesConfig(): Promise<RolesConfigResponse>;
-  async getRolesConfig(only?: 'providers'): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
+  async getRolesConfig(only?: 'providers', signal?: AbortSignal): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
     if (this.mode === 'demo') {
       return {
         ...structuredClone(DEMO_ROLES_CONFIG),
@@ -2441,8 +2442,8 @@ export class BatonApiClient {
         policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
-    if (only) return this.readProviderNames<ConfiguredProvidersResponse>('/api/config/roles?providers=1');
-    const config = await this.readProviderNames<WireRolesConfigResponse>('/api/config/roles');
+    if (only) return this.readProviderNames<ConfiguredProvidersResponse>('/api/config/roles?providers=1', undefined, signal);
+    const config = await this.readProviderNames<WireRolesConfigResponse>('/api/config/roles', undefined, signal);
     if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
     return {
       ...config,
@@ -2895,8 +2896,8 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval-policy`, { method: 'POST', body });
   }
 
-  getCliRegistry(): Promise<CliRegistry> {
-    return this.requestJson('/api/cli-registry');
+  getCliRegistry(signal?: AbortSignal): Promise<CliRegistry> {
+    return this.requestJson('/api/cli-registry', undefined, signal);
   }
 
   /** The workspace this device sends with an organization-scoped Anthropic key; empty when unset. */
@@ -2987,11 +2988,11 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
+  scanCliRegistry(repoPath?: string, force?: boolean, signal?: AbortSignal): Promise<CliRegistryScanResponse> {
     return this.readProviderNames('/api/cli-registry/scan', {
       method: 'POST',
       body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
-    });
+    }, signal);
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {
@@ -3004,8 +3005,8 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry/login', { method: 'POST', body: { id: cliId } });
   }
 
-  getWorkspaceInfo(): Promise<WorkspaceInfo> {
-    return this.requestJson('/api/workspace/info');
+  getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {
+    return this.requestJson('/api/workspace/info', undefined, signal);
   }
 
   getLaunchBase(): Promise<LaunchBase> {
@@ -3098,9 +3099,9 @@ export class BatonApiClient {
     });
   }
 
-  getLineupProfiles(): Promise<LineupProfilesResponse> {
+  getLineupProfiles(signal?: AbortSignal): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson('/api/lineup-profiles');
+    return this.requestJson('/api/lineup-profiles', undefined, signal);
   }
 
   saveLineupProfile(payload: {
@@ -3151,9 +3152,9 @@ export class BatonApiClient {
     return this.requestJson('/api/brainstorm/chat', { method: 'POST', body: payload });
   }
 
-  async getGuidedSession(): Promise<GuidedSessionSnapshot> {
+  async getGuidedSession(signal?: AbortSignal): Promise<GuidedSessionSnapshot> {
     const { session, workspace } = await this.requestJson<{ session: GuidedSession; workspace?: WorkspaceIdentity }>(
-      '/api/guided/session',
+      '/api/guided/session', undefined, signal,
     );
     return workspace ? { ...session, workspace } : session;
   }
@@ -3214,8 +3215,8 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  getModelCatalog(): Promise<ModelCatalogResponse> {
-    return this.readProviderNames('/api/models/catalog');
+  getModelCatalog(signal?: AbortSignal): Promise<ModelCatalogResponse> {
+    return this.readProviderNames('/api/models/catalog', undefined, signal);
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
