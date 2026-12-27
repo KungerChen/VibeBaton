@@ -284,7 +284,7 @@ function AppContent() {
       if ((linkedRun?.workspaceKey ? workspace.workspace_key : workspace.path) !== sourceId) { rejectRunLink(sourceHint); return; }
       const scopedClient = client.withRunWorkspace(workspace);
       try {
-        const snapshot = await scopedClient.getRun(runId);
+        const snapshot = await (scopedClient.withRecentRunEvents?.() ?? scopedClient).getRun(runId);
         if (!active) return;
         if (!sameWorkspace(workspace, assistantStore.getSnapshot().currentWorkspace)) {
           rejectRunLink(sourceHint);

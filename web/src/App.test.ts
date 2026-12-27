@@ -320,7 +320,7 @@ test('assistant run links follow the latest workspace check and never use the un
     }
   });
   const readRun = (id: string) => fetchImpl.mock.calls.map(([input]) => new URL(String(input), 'http://studio.test'))
-    .filter((url) => url.pathname === `/api/runs/${id}`);
+    .filter(url => url.pathname === `/api/runs/${id}`).map(url => Object.fromEntries(url.searchParams));
 
   let stream: EventTarget;
   function publish(id: string) {
@@ -360,7 +360,7 @@ test('assistant run links follow the latest workspace check and never use the un
       workbench().onWorkspaceLoaded!(source);
       workbench().onFollowRun('current');
     });
-    expect(readRun('current').map(url => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('current')).toMatchObject([{ expected_workspace: JSON.stringify(source) }]);
     for (const action of ['pause', 'resume', 'retry', 'approve'] as const) {
       await act(async () => { expect(await workbench().onChangeRun!('current', action)).toBe(true); });
     }
@@ -380,7 +380,7 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(workspaceReads).toHaveLength(2);
     expect(readRun('first')).toEqual([]);
     await act(async () => { workspaceReads[1](Response.json({ ...source, workspace_key: 'alpha' })); });
-    expect(readRun('first').map((url) => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('first')).toMatchObject([{ events: 'recent', expected_workspace: JSON.stringify(source) }]);
     await act(async () => { workspaceReads[0](Response.json({ ...source, workspace_key: 'alpha' })); });
     expect(location.hash).toContain('/first/');
     expect(readRun('first')).toHaveLength(1);
@@ -404,6 +404,7 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(location.hash).toBe('#/blueprint');
     expect(readRun('second')).toEqual([]);
     await openLegacy(target.path, 4);
+    expect(readRun('second')).toHaveLength(1);
     expect(location.hash).toBe('#/run/second/signoff?ws=beta');
     const run = workbench().route;
     assert(run?.view === 'run');
@@ -429,8 +430,7 @@ test('assistant run links follow the latest workspace check and never use the un
     await act(async () => { workspaceReads[8](Response.json({ ...target, workspace_key: 'beta' })); });
     await act(async () => { workspaceReads[5](Response.json(source)); });
     expect(location.hash).toBe(canonical);
-    expect(readRun('second')).toHaveLength(2);
-    expect(readRun('second')[0].searchParams.get('expected_workspace')).toBe(JSON.stringify(target));
+    expect(readRun('second')).toMatchObject(Array(2).fill({ events: 'recent', expected_workspace: JSON.stringify(target) }));
   } finally {
     await act(async () => { assistantStore.setOpen(false); });
   }
