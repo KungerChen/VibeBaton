@@ -764,10 +764,6 @@ export function confirmLineup(lineup: RecommendedLineup | null, onReady: (lineup
   return true;
 }
 
-function errorText(error: unknown, locale: Locale): string {
-  return localizeGuidedError(error, locale);
-}
-
 export interface GuidedDriverRowProps {
   locale: Locale;
   driver: CliDriver;
@@ -1015,7 +1011,8 @@ function GuidedSetupBody({
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
-  const [savedCorrections, setSavedCorrections] = useState<EffortCorrection[]>([]);
+  const [profiles, setProfiles] = useState<Awaited<ReturnType<BatonApiClient['getLineupProfiles']>>>();
+  const savedCorrections = profiles?.corrections ?? [];
   // Restoring the session can supply initialRoles while the first profile read is still pending.
   const readProfiles = useMemo(() => {
     let pending: ReturnType<BatonApiClient['getLineupProfiles']> | undefined;
@@ -1025,7 +1022,6 @@ function GuidedSetupBody({
       return pending.catch(() => null);
     };
   }, [api, apiMode, providersOnly]);
-  const [savedProfiles, setSavedProfiles] = useState<SavedLineupProfile[]>([]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
   const [deferredScan, setDeferredScan] = useState<{ api: GuidedSetupApi; path: string } | null>(null);
@@ -1043,6 +1039,7 @@ function GuidedSetupBody({
     path: string | undefined; generation: number; force: boolean; promise: Promise<CliRegistryScanResponse | undefined>;
   } | null>(null);
   const scanGeneration = useRef(0);
+  const credentialVersion = useRef(0);
   const mounted = useRef(true);
   // An external switch can win before React unmounts the old workbench.
   const workspaceEpoch = useRef(0);
@@ -1060,22 +1057,29 @@ function GuidedSetupBody({
   const presetTarget = providersOnly || apiMode === null || !workspaceSaved ? null : workspace;
   const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>('load');  // The first load is due from the start.
+  const [busy, setActivity] = useState<string | null>('load');  // The first load is due from the start.
+  const [entering, setEntering] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; current(): boolean }>();
   const activeRun = useRef<{ key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const entryInFlight = useRef(false);
   const autoContinued = useRef(false);
 
-  const loadProps = { locale, initialRoles, initialModelOverrides, onFirstUseRead, owner: guidedSession?.workspace };
+  const loadProps = {
+    locale, onFirstUseRead, owner: guidedSession?.workspace, hasTeam: initialRoles !== null || initialModelOverrides !== null,
+  };
   const latest = useRef(loadProps);
   latest.current = loadProps;
 
   const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
     const operation = { key };
-    activeRun.current = operation;
+    // A refresh can replace another check, never a pending entry write.
+    const entry = key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
+    const setBusy = entry ? setEntering : setActivity;
+    if (!entry) activeRun.current = operation;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && operation === activeRun.current;
+    const current = () => mounted.current && epoch === workspaceEpoch.current && (entry || operation === activeRun.current);
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
@@ -1086,11 +1090,11 @@ function GuidedSetupBody({
     } catch (failure) {
       if (!current()) return;
       if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
-      else showError(errorText(failure, latest.current.locale));
+      else showError(localizeGuidedError(failure, latest.current.locale));
       return null;
     } finally {
       if (current()) {
-        activeRun.current = null;
+        if (!entry) activeRun.current = null;
         setBusy(null);
       }
     }
@@ -1128,13 +1132,19 @@ function GuidedSetupBody({
       && (inFlight.force || !force)) return inFlight.promise;
     const generation = ++scanGeneration.current;
     setScanning(true);
-    const promise = (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath)).then((result) => {
-      if (!mounted.current || generation !== scanGeneration.current) return undefined;
+    const current = () => mounted.current && generation === scanGeneration.current;
+    const probe = async (): Promise<CliRegistryScanResponse | undefined> => {
+      const version = credentialVersion.current;
+      const result = await (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath));
+      if (!current()) return;
+      // Changes made during the POST require a newer snapshot, shared by all callers of this check.
+      if (version !== credentialVersion.current) return probe();
       applyScan(result, refreshCatalog);
       return result;
-    }, (failure: unknown) => {
-      if (!mounted.current || generation !== scanGeneration.current) return undefined;
-      throw failure;
+    };
+    const promise = probe().catch(failure => {
+      if (current()) throw failure;
+      return undefined;
     }).finally(() => {
       if (scanInFlight.current?.promise === promise) {
         scanInFlight.current = null;
@@ -1157,7 +1167,7 @@ function GuidedSetupBody({
   /** One fresh scan; a failure shows as the step's error. */
   const rescanOrShowError = useCallback((refreshCatalog: boolean) => (
     scanRegistry(workspacePath.current, true, refreshCatalog).catch((failure: unknown) => {
-      if (mounted.current) setError(errorText(failure, latest.current.locale));
+      if (mounted.current) setError(localizeGuidedError(failure, latest.current.locale));
       return undefined;
     })
   ), [scanRegistry]);
@@ -1251,14 +1261,8 @@ function GuidedSetupBody({
     setRegistryPrereqs(registry.prereqs ?? []);
     setConfiguredProviders(providers);
     if (lineupStore) {
-      setSavedProfiles(lineupStore.profiles);
-      setSavedCorrections(lineupStore.corrections ?? []);
-      if (
-        latest.current.initialRoles === null
-        && latest.current.initialModelOverrides === null
-        && lineupStore.last_used
-        && Object.keys(lineupStore.last_used.roles).length > 0
-      ) {
+      setProfiles(lineupStore);
+      if (!latest.current.hasTeam && lineupStore.last_used && Object.keys(lineupStore.last_used.roles).length) {
         setCustomRoles(lineupStore.last_used.roles);
         setCustomModelOverrides(lineupStore.last_used.model_overrides);
       }
@@ -1342,7 +1346,7 @@ function GuidedSetupBody({
       workspacePath.current = current.path;
       setWorkspace(current);
       setPathInput(current.path);
-      onWorkspaceChanged?.(current, errorText(failure, locale));
+      onWorkspaceChanged?.(current, localizeGuidedError(failure, locale));
       throw failure;
     }
     if (!currentSwitch()) return;
@@ -1404,7 +1408,7 @@ function GuidedSetupBody({
 
   /** Runs one confirmed install at a time; a failure stays in its open confirmation. */
   const runConfirmedInstall = async (key: string, task: () => Promise<void>) => {
-    if (installInFlight.current || busy !== null || scanning) return;
+    if (installInFlight.current || isBusy) return;
     installInFlight.current = true;
     setInstallError(null);
     await run(key, task, true);
@@ -1521,13 +1525,10 @@ function GuidedSetupBody({
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
-  const isBusy = busy !== null || scanning;
+  const isBusy = entering !== null || busy !== null || scanning;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
 
-  const matchedProfile = useMemo(
-    () => matchSavedProfile(savedProfiles, effectiveLineup),
-    [effectiveLineup, savedProfiles],
-  );
+  const matchedProfile = useMemo(() => matchSavedProfile(profiles?.profiles ?? [], effectiveLineup), [effectiveLineup, profiles]);
 
   const readinessInput = useMemo<SetupReadinessInput>(
     () => ({ workspace, drivers, scan: scanResult, recommended: lineup, configuredProviders }),
@@ -1558,6 +1559,10 @@ function GuidedSetupBody({
     setWorkspace(info);
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
   }), [loadSetup, readWorkspace, run, scanRegistry]);
+  const credentialsSaved = () => {
+    credentialVersion.current += 1;
+    void scan(workspacePath.current);
+  };
   const scan = (repoPath?: string) => {
     if (loaded.current && activeRun.current?.key === 'check') return;
     if (retryCheck) return retryCheck();
@@ -1578,11 +1583,19 @@ function GuidedSetupBody({
       autoContinued.current = action !== 'auto' || mayAutoContinue.current;
       if (!autoContinued.current) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
-      else if (action === 'manual') onConfigureManually?.(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
-      if (current()) confirmLineup(lineupWithStatus, onReady);
+      if (current()) setHandoff({ action, team: lineupWithStatus, current });
     }).finally(() => { entryInFlight.current = false; });
   };
+
+  // Both the save and the latest check must finish before handing the original choice to the workbench.
+  useEffect(() => {
+    if (!handoff || isBusy) return;
+    setHandoff(undefined);
+    if (cannotContinue || error || !handoff.current() || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
+    if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
+    confirmLineup(handoff.team, onReady);
+  }, [handoff, isBusy, cannotContinue, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
@@ -1625,7 +1638,7 @@ function GuidedSetupBody({
         data-primary={primaryTarget === 'continue' ? 'true' : undefined}
         disabled={cannotContinue || firstUse === 'loading'}
         onClick={() => confirm(firstUseActive ? 'accept' : 'continue')}>
-        {firstUseActive ? (busy === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+        {firstUseActive ? (entering === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
           : continueLabel ?? copy.useLineup}
       </button>
       {firstUseActive && <button type="button" className="guided-setup__button"
@@ -1785,7 +1798,7 @@ function GuidedSetupBody({
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}
         envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
         credentials={onToast && hasCredentialApi(api)
-          ? { client: api, onToast, onSaved: () => void scan(workspacePath.current) } : undefined}
+          ? { client: api, onToast, onSaved: credentialsSaved } : undefined}
         catalogModels={modelCatalog.models}
         configuredProviders={configuredProviders}
         doctorProviders={providersOnly ? configuredProviders?.filter((provider) => !provider.endsWith('_http')) : undefined}
@@ -1871,7 +1884,7 @@ function GuidedSetupBody({
           ) : null}
         </section>
       ) : null}
-      {guidedSession?.error ? <p className="guided-setup__error" role="alert">{errorText(guidedSession.error, locale)}</p> : null}
+      {guidedSession?.error ? <p className="guided-setup__error" role="alert">{localizeGuidedError(guidedSession.error, locale)}</p> : null}
 
       {error ? <p className="guided-setup__error" role="alert">{error}</p> : null}
     </BlueprintSetupLanding>
