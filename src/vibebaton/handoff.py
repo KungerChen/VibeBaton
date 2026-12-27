@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from . import diagnosis, git_ops, review_repair as rr
+from ._atomic_fs import atomic_replace
 from .config import BatonConfig
 from .db import StateStore
 from .evidence import _payload
@@ -464,7 +465,7 @@ def release_takeover(repo: Path, wt_path: Path) -> None:
     git_ops.require_repair_worktree(repo, wt_path)
     git_ops._run_git(wt_path, ["update-ref", "--no-deref", "HEAD", "HEAD"])  # detach without a checkout
     git_dir = _worktree_git_dir(wt_path)
-    (git_dir / _OWNER_MARKER).replace(git_dir / _RELEASED_MARKER)
+    atomic_replace(git_dir / _OWNER_MARKER, git_dir / _RELEASED_MARKER)
 
 
 def cleanup_takeover_worktrees(

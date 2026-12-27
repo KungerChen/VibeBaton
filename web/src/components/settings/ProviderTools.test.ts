@@ -298,4 +298,21 @@ describe('ProviderTools provider cards', () => {
     expect(client.listCredentials).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain(SETTINGS_COPY.en.providers.keysFailed);
   });
+
+  test('channel models popover exposes an accessible dialog label', async () => {
+    const { doc, container } = await mountProviderTools({
+      readyCount: 1, total: 1,
+      catalogModels: [catalogModel('claude-sonnet', ['claude_sub'], 1, { context_window: 200_000 })],
+      children: createElement(GuidedDriverRow, {
+        locale: 'en', driver: driver('claude', 'Claude Code', ['claude_sub']), entry: entry('claude', 'ready', true),
+        busy: false, login: null, onInstall: () => {}, onLogin: () => {},
+      }),
+    });
+    await act(async () => {
+      (propsOf(byAttr(container, 'data-channel-models-trigger', 'claude_sub')).onClick as () => void)();
+    });
+    const popover = byAttr(doc.body, 'data-channel-models-popover', 'claude_sub');
+    expect(popover.getAttribute('role')).toBe('dialog');
+    expect(popover.getAttribute('aria-label')).toBe(MESSAGES.en.settings.providerCards.modelsPopoverTitle('Claude Code'));
+  });
 });

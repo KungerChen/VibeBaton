@@ -365,6 +365,118 @@ class StudioLauncherHelperTests(unittest.TestCase):
         with patch.dict(os.environ, PYTHONPATH=os.pathsep.join(["old", src])):
             self.assertEqual(studio_launcher._build_env(root)["PYTHONPATH"].split(os.pathsep), [src, "old"])
 
+    def test_dead_splash_html_constant_removed(self) -> None:
+        self.assertFalse(hasattr(studio_launcher, "_SPLASH_HTML"))
+
+    def test_is_pid_alive_sets_win64_ctypes_signatures_and_treats_access_denied_as_alive(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        class _FakeFn:
+            def __init__(self, impl) -> None:
+                self._impl = impl
+                self.argtypes = None
+                self.restype = None
+                self.calls: list[tuple[object, ...]] = []
+
+            def __call__(self, *args: object) -> object:
+                self.calls.append(args)
+                return self._impl(*args)
+
+        handle_val = 0x1_0000_0123
+        open_result = [handle_val]
+        exit_code_val = [259]
+        last_err = [0]
+
+        def fake_open(_access: int, _inherit: bool, _pid: int) -> int:
+            return open_result[0]
+
+        def fake_get_exit(_handle: int, code_ptr: object) -> int:
+            # ctypes.byref(wintypes.DWORD()) wraps the DWORD in _obj
+            code_ptr._obj.value = exit_code_val[0]
+            return 1
+
+        def fake_close(_handle: int) -> int:
+            return 1
+
+        fake_kernel32 = Mock()
+        fake_kernel32.OpenProcess = _FakeFn(fake_open)
+        fake_kernel32.GetExitCodeProcess = _FakeFn(fake_get_exit)
+        fake_kernel32.CloseHandle = _FakeFn(fake_close)
+
+        with (
+            patch.object(studio_launcher.sys, "platform", "win32"),
+            patch.object(ctypes, "WinDLL", return_value=fake_kernel32, create=True),
+            patch.object(ctypes, "get_last_error", side_effect=lambda: last_err[0], create=True),
+        ):
+            self.assertTrue(studio_launcher._is_pid_alive(4242))
+            self.assertEqual(fake_kernel32.OpenProcess.argtypes, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD])
+            self.assertEqual(fake_kernel32.OpenProcess.restype, wintypes.HANDLE)
+            self.assertEqual(
+                fake_kernel32.GetExitCodeProcess.argtypes,
+                [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)],
+            )
+            self.assertEqual(fake_kernel32.GetExitCodeProcess.restype, wintypes.BOOL)
+            self.assertEqual(fake_kernel32.CloseHandle.argtypes, [wintypes.HANDLE])
+            self.assertEqual(fake_kernel32.CloseHandle.restype, wintypes.BOOL)
+            self.assertEqual(fake_kernel32.CloseHandle.calls[-1], (handle_val,))
+
+            # ERROR_ACCESS_DENIED (5) means the process exists even though we cannot open it.
+            open_result[0] = 0
+            last_err[0] = 5
+            self.assertTrue(studio_launcher._is_pid_alive(4242))
+
+            # Other errors (e.g. ERROR_INVALID_PARAMETER = 87) mean the process does not exist.
+            last_err[0] = 87
+            self.assertFalse(studio_launcher._is_pid_alive(4242))
+
+    def test_win32_spawn_helpers_omit_detached_process_with_create_no_window(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        repo.mkdir()
+        creds = root / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        log_file = root / "home" / "studio.log"
+
+        fake_no_window = 0x08000000
+        fake_new_group = 0x00000200
+        fake_detached = 0x00000008
+        captured_flags: list[int] = []
+
+        def fake_popen(_cmd: list[str], **kwargs: object) -> Mock:
+            captured_flags.append(int(kwargs.get("creationflags", 0)))
+            return Mock()
+
+        with (
+            patch.object(studio_launcher.sys, "platform", "win32"),
+            patch.object(studio_launcher.subprocess, "CREATE_NO_WINDOW", fake_no_window, create=True),
+            patch.object(studio_launcher.subprocess, "CREATE_NEW_PROCESS_GROUP", fake_new_group, create=True),
+            patch.object(studio_launcher.subprocess, "DETACHED_PROCESS", fake_detached, create=True),
+            patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen),
+        ):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+            studio_launcher.spawn_restart_launcher(
+                repo_path=repo,
+                port=7860,
+                wait_pid=99999,
+                credentials_path=creds,
+                install_root=root,
+            )
+
+        self.assertEqual(len(captured_flags), 2)
+        for flags in captured_flags:
+            self.assertTrue(flags & fake_no_window)
+            self.assertTrue(flags & fake_new_group)
+            self.assertFalse(flags & fake_detached)
+
 
 if __name__ == "__main__":
     unittest.main()

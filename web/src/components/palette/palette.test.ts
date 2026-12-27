@@ -1027,12 +1027,17 @@ describe('App navigation palette', () => {
     // The shortcut lives in the button's tooltip.
     const tooltips = () => collectElements(doc.body, (el) => el.getAttribute('role') === 'tooltip').map((el) => el.textContent);
     const anchor = propsOf(trigger.parentNode as TestElement) as Record<'onFocus' | 'onBlur', () => void>;
-    await act(async () => { anchor.onFocus(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
-    expect(tooltips()).toEqual([`${MESSAGES.en.palette.open} (${paletteShortcutLabel()})`]);
-    await act(async () => { anchor.onBlur(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-    expect(tooltips()).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { anchor.onFocus(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(tooltips()).toEqual([`${MESSAGES.en.palette.open} (${paletteShortcutLabel()})`]);
+      await act(async () => { anchor.onBlur(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(tooltips()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     await clickPanelControl(trigger);
     expect(palette()[0]?.open).toBe(true);
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');

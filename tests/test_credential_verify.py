@@ -1,14 +1,16 @@
+import io
 import json
 import os
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from vibebaton.config import ProviderConfig
-from vibebaton.credential_verify import verify_credential
+from vibebaton.credential_verify import _open, verify_credential
 
 SECRET = "sk-test-verify-0123456789abcdef"
 
@@ -100,6 +102,19 @@ class CredentialVerifyTests(unittest.TestCase):
             raise urllib.error.URLError("offline")
         result = verify_credential("OPENAI_API_KEY", cfg=None, credentials_path=self.creds, opener=offline)
         self.assertEqual((result["status"], result["reason"]), ("unknown", "network"))
+
+    def test_open_closes_http_error_response(self) -> None:
+        fp = io.BytesIO(b'{"error":"unauthorized"}')
+        exc = urllib.error.HTTPError("https://api.openai.com/v1/models", 401, "Unauthorized", None, fp)
+        request = urllib.request.Request("https://api.openai.com/v1/models")
+        with (
+            mock.patch.object(exc, "close", wraps=exc.close) as close_spy,
+            mock.patch("vibebaton.credential_verify.urllib.request.urlopen", side_effect=exc),
+        ):
+            code, body = _open(request, 5.0)
+        self.assertEqual((code, body), (401, '{"error":"unauthorized"}'))
+        close_spy.assert_called_once()
+        self.assertTrue(fp.closed)
 
 
 if __name__ == "__main__":

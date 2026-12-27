@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import studio_settings
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .config import ProviderConfig
 from .credentials import _read_local_credentials, default_credentials_path
 
@@ -350,10 +351,9 @@ def _write_disk_cache(path: Path, doc: Mapping[str, object]) -> None:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
             tmp = Path(handle.name)
             json.dump(doc, handle, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        atomic_replace(tmp, path)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+        suppress_unlink(tmp)
         raise
 
 

@@ -214,7 +214,10 @@ def kill_process_tree(pid: int) -> None:
     if pid <= 0:
         return
     if sys.platform == "win32":
-        _taskkill(pid)
+        try:
+            _taskkill(pid, timeout=_TASKKILL_TIMEOUT_SEC)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     else:
         try:
             os.killpg(pid, getattr(signal, "SIGKILL", 9))

@@ -9,9 +9,11 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import webbrowser
 from dataclasses import replace
 from http.client import HTTPException
@@ -40,6 +42,38 @@ from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
 from .scene_mode import target_options
 from .schemas import RunStatus, TaskStatus, is_worktree_id
+
+
+def _rmtree_readonly_retry(path: Path) -> None:
+    """Remove a directory tree, clearing read-only attributes and retrying transient Windows locks."""
+    def _handle_exc(func: Callable[..., Any], target: str, exc: BaseException) -> None:
+        if not isinstance(exc, OSError):
+            raise exc
+        winerror = getattr(exc, "winerror", None)
+        if not (isinstance(exc, PermissionError) or winerror in (5, 32)):
+            raise exc
+        chmod_mode = stat.S_IWRITE if sys.platform == "win32" else (stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        for delay in (0.0, 0.05, 0.15):
+            if delay:
+                time.sleep(delay)
+            try:
+                os.chmod(target, chmod_mode)
+            except OSError:
+                pass
+            try:
+                func(target)
+                return
+            except OSError as retry_exc:
+                retry_winerror = getattr(retry_exc, "winerror", None)
+                if not (isinstance(retry_exc, PermissionError) or retry_winerror in (5, 32)):
+                    raise retry_exc
+                exc = retry_exc
+        raise exc
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handle_exc)
+    else:
+        shutil.rmtree(path, onerror=lambda func, target, exc_info: _handle_exc(func, target, exc_info[1]))
 
 
 def _package_root() -> Path:
@@ -742,7 +776,7 @@ def cmd_promote_seed(args: argparse.Namespace) -> int:
         )
         for old_backup in backups[2:]:
             if old_backup.resolve() == old_backup and not _is_link_or_reparse(old_backup):
-                shutil.rmtree(old_backup)
+                _rmtree_readonly_retry(old_backup)
     except OSError as exc:
         print(f"[warning] Bootstrap runner promoted but older backups could not be pruned: {exc}", file=sys.stderr)
 

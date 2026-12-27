@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Final, Literal
 
+from ._atomic_fs import atomic_unlink, suppress_unlink
 from .qr_svg import encode_qr_svg
 
 COOKIE_NAME: Final[str] = "vb_remote_session"
@@ -32,8 +33,7 @@ _TAILSCALE_IPV6_NET: Final[ipaddress.IPv6Network] = ipaddress.ip_network("fd7a:1
 _SESSION_TOUCH_INTERVAL_SEC: Final[float] = 60.0
 # Pauses between startup reads of remote_auth.json while, for example, a virus scanner holds it.
 _STARTUP_READ_RETRY_SEC: Final[tuple[float, ...]] = (0.05, 0.1, 0.2)
-# Pauses between attempts to replace a private file that another handle holds open.
-_REPLACE_RETRY_SEC: Final[tuple[float, ...]] = (0.02, 0.05, 0.1)
+_REPLACE_RETRY_SEC: Final[tuple[float, ...]] = (0.01, 0.02, 0.04, 0.08, 0.16)
 
 
 class InvalidPairingCodeError(ValueError):
@@ -100,20 +100,17 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
         except OSError:
             pass  # File systems without POSIX modes refuse chmod; refusing to save would lock the user out.
         # On Windows another open handle (a scanner, the launcher reading it) refuses the replace for a moment.
-        for delay in _REPLACE_RETRY_SEC:
+        for delay in (*_REPLACE_RETRY_SEC, None):
             try:
                 os.replace(tmp_path, path)
                 break
             except PermissionError:
+                if delay is None:
+                    raise
                 time.sleep(delay)
-        else:
-            os.replace(tmp_path, path)
     except BaseException:
         # Only a temp file that never replaced the target is cleaned up, and failing to remove it changes nothing.
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        suppress_unlink(tmp_path)
         raise
 
 
@@ -170,17 +167,15 @@ def _consume_locked_desktop_code(path: Path, code: str, now: float) -> bool:
         or (isinstance(expires_at, float) and not math.isfinite(expires_at))
         or expires_at <= now
     ):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass  # Cleanup only: the file is rejected whether or not it could be removed.
+        # Cleanup only: the file is rejected whether or not it could be removed.
+        suppress_unlink(path)
         return False
     # Codes are URL-safe ASCII; anything else, even a lone surrogate that cannot be hashed, is wrong.
     if not code or not code.isascii() or not hmac.compare_digest(_hash_secret(code), digest):
         return False
 
     # Spend the code before any session exists; if it cannot be deleted, nothing is issued.
-    path.unlink()
+    atomic_unlink(path)
     return True
 
 

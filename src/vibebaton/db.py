@@ -300,6 +300,32 @@ CREATE TABLE IF NOT EXISTS run_resolve_idempotency (
 );
 """
 
+_SCHEMA_USER_VERSION = 1
+_REQUIRED_SCHEMA_OBJECTS = frozenset({
+    ("table", "runs"),
+    ("table", "milestones"),
+    ("table", "run_review_separation"),
+    ("table", "review_waivers"),
+    ("table", "tasks"),
+    ("table", "review_repair_state"),
+    ("table", "review_repair_operations"),
+    ("table", "provider_quotas"),
+    ("table", "events"),
+    ("table", "run_execution_locks"),
+    ("table", "phase_receipts"),
+    ("table", "diagnosis_dispatch_locks"),
+    ("table", "run_background_approvals"),
+    ("table", "run_stop_requests"),
+    ("table", "run_decisions"),
+    ("table", "run_resolve_idempotency"),
+    ("index", "idx_events_run"),
+    ("index", "idx_events_run_kind"),
+    ("index", "idx_tasks_run_status"),
+    ("index", "idx_runs_repo_created"),
+    ("index", "idx_run_decisions_open"),
+    ("index", "idx_runs_launch_request_id"),
+})
+
 _LINEAGE_COLUMNS = ("parent_run_id", "base_ref", "start_sha", "result_sha", "launch_request_id")
 _ACTIVE_RUN_STATUSES = (
     RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING, RunStatus.PAUSED,
@@ -732,10 +758,11 @@ class StateStore:
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 10000")
-        conn.execute("PRAGMA foreign_keys = ON")
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 10000")
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA foreign_keys = ON")
             yield conn
             conn.commit()
         except Exception:
@@ -755,6 +782,30 @@ class StateStore:
 
     def _init_schema(self, request: _RunRequest | None = None) -> None:
         with self._connect() as conn:
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if user_version == _SCHEMA_USER_VERSION and request is None:
+                existing = {
+                    (row[0], row[1])
+                    for row in conn.execute(
+                        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')"
+                    ).fetchall()
+                }
+                if _REQUIRED_SCHEMA_OBJECTS.issubset(existing):
+                    if request is not None and request.event_id is None:
+                        request.event_id = _latest_event_id(conn, request.run_id)
+                    needs_reconcile = (
+                        conn.execute("SELECT 1 FROM phase_receipts LIMIT 1").fetchone() is not None
+                        or conn.execute(
+                            "SELECT 1 FROM milestones WHERE status='RUNNING' "
+                            "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') LIMIT 1"
+                        ).fetchone() is not None
+                    )
+                    if needs_reconcile:
+                        conn.execute("BEGIN IMMEDIATE")
+                        self._fail_running_milestones(conn)
+                        self._publish_receipts(conn)
+                    return
+
             # Switching a legacy database to WAL can return SQLITE_BUSY without
             # honoring busy_timeout when another opener is switching it too.
             deadline = time.monotonic() + 10.0
@@ -793,6 +844,7 @@ class StateStore:
             ):
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_USER_VERSION}")
 
             self._fail_running_milestones(conn)
             self._publish_receipts(conn)

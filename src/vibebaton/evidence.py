@@ -155,12 +155,15 @@ def gate_receipt_passed(payload: Mapping[str, Any]) -> bool:
     return _successful(payload)
 
 
-def check_gate_candidate(candidate: Candidate, workdir: Path) -> str:
+def check_gate_candidate(candidate: Candidate, workdir: Path, *,
+                         expected_attachment: str | None = None) -> str:
     """Bind the source branch and root without exposing absolute paths in events."""
     try:
         attachment, common, _ = _check_sealed_candidate_checkout(workdir, candidate)
     except (GitError, OSError) as exc:
         raise SchemaValidationError("Changed gate candidate or dirty checkout") from exc
+    if expected_attachment is not None and attachment != expected_attachment:
+        raise GitError("Gate checkout or source branch changed")
     return hashlib.sha256(json.dumps([str(common), str(workdir.resolve()), attachment]).encode()).hexdigest()
 
 
@@ -179,7 +182,9 @@ def _gate_metadata(validation: ValidationRound, index: int) -> dict[str, Any]:
 def record_gate_started(store: Any, validation: ValidationRound, index: int, total: int,
                         command: str, *, workdir: Path, timeout_sec: float,
                         milestone_id: str | None = None, source: Path | None = None,
-                        owner: str | None = None) -> str:
+                        owner: str | None = None,
+                        expected_attachment: str | None = None,
+                        expected_source_attachment: str | None = None) -> str:
     """Use from run_gate_suite's one-based start callback. Return the live log key."""
     payload = _gate_metadata(validation, index)
     if owner:
@@ -188,8 +193,17 @@ def record_gate_started(store: Any, validation: ValidationRound, index: int, tot
     if (type(total) is not int or total != payload["total"] or command != payload["command"]
             or node.node_kind == "milestone" and milestone_id not in (None, node.target_id)):
         raise SchemaValidationError("Gate dispatch does not match validation round")
-    payload["checkout"] = check_gate_candidate(validation.candidate, workdir)
-    payload["source"] = check_gate_candidate(validation.candidate, source) if source else payload["checkout"]
+    payload["checkout"] = (
+        check_gate_candidate(validation.candidate, workdir, expected_attachment=expected_attachment)
+        if expected_attachment is not None else check_gate_candidate(validation.candidate, workdir)
+    )
+    if source:
+        payload["source"] = (
+            check_gate_candidate(validation.candidate, source, expected_attachment=expected_source_attachment)
+            if expected_source_attachment is not None else check_gate_candidate(validation.candidate, source)
+        )
+    else:
+        payload["source"] = payload["checkout"]
     if has_regression_runner(workdir):
         if targeted_modules(command, workdir):
             payload["targeted"] = register_targeted(payload["log_key"])
@@ -393,12 +407,16 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
 
 
 def index_gate_suite(validation: ValidationRound, events: Iterable[dict[str, Any]], *,
-                     workdir: Path, require_receipts: bool = False) -> GateEvidence:
+                     workdir: Path, require_receipts: bool = False,
+                     expected_attachment: str | None = None) -> GateEvidence:
     """Index or reuse a completed round against the current candidate and plan, never a partial batch."""
     if require_receipts and not validation.commands:
         raise SchemaValidationError("Real gate receipts required")
     index = _index_gate_events(validation, events, workdir)
-    source = check_gate_candidate(validation.candidate, workdir)
+    source = (
+        check_gate_candidate(validation.candidate, workdir, expected_attachment=expected_attachment)
+        if expected_attachment is not None else check_gate_candidate(validation.candidate, workdir)
+    )
     if index.source and index.source != source:
         raise SchemaValidationError("Changed gate source")
     return index

@@ -323,10 +323,18 @@ subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.DEVNULL,
         proc._transport.close.assert_called_once_with()
         self.assertTrue(pending.cancelled())
 
-    def test_standalone_tree_cleanup_keeps_original_wait(self) -> None:
+    def test_kill_process_tree_passes_timeout_and_swallows_taskkill_errors(self) -> None:
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess("taskkill", 0)) as run:
             cli_runner.kill_process_tree(1234)
-        self.assertIsNone(run.call_args.kwargs.get("timeout"))
+        self.assertEqual(run.call_args.kwargs.get("timeout"), cli_runner._TASKKILL_TIMEOUT_SEC)
+
+        for err in (
+            subprocess.TimeoutExpired("taskkill", cli_runner._TASKKILL_TIMEOUT_SEC),
+            FileNotFoundError("taskkill"),
+            OSError("access denied"),
+        ):
+            with self.subTest(err=type(err).__name__), patch.object(subprocess, "run", side_effect=err):
+                cli_runner.kill_process_tree(1234)
 
     async def test_missing_taskkill_keeps_cancellation_and_reaps_direct_child(self) -> None:
         children = self.track_children(direct=True)

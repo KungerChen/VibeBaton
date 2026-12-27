@@ -29,6 +29,13 @@ export function cachedGlossary(category?: GlossaryCategory) {
   return category ? loaded.get(category) ?? null : entries;
 }
 
+export function resetGlossaryCacheForTest(): void {
+  requests.clear();
+  loaded.clear();
+  all = undefined;
+  entries = null;
+}
+
 export function loadGlossaryCategory(category: GlossaryCategory): Promise<Entries> {
   const existing = requests.get(category);
   if (existing) return existing;

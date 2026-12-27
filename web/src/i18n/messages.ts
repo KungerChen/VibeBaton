@@ -1634,10 +1634,6 @@ function signOffSummaryMessages(locale: Locale) {
       technical: text('Technical details and revision history', '技术细节与修订历史'),
       undo: text('Undo in revision history', '到修订历史中撤销'),
     },
-    rollbackConfirm: text(
-      'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
-      '确定回滚本次合并？主分支将恢复至批准前状态。再次点击「回滚」确认，按 Esc 取消。',
-    ),
     done: text(
       'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
       '已合并到主分支。在主分支有新提交前可随时回滚，初始备份标签也将保留。',
@@ -2234,8 +2230,6 @@ function messages(locale: Locale) {
       roleMustBeString: (index: number) =>
         locale === 'en' ? `nodes[${index}].role must be a string` : `第 ${index} 个节点的角色字段必须为字符串`,
       liveRunTitle: text('Live run workflow', '实时运行工作流'),
-      liveRunTasks: (passed: number, total: number) =>
-        locale === 'en' ? `${passed}/${total} tasks` : `${passed}/${total} 个任务`,
     },
     transfer: {
       sectionTitle: text('Save, import & share', '工作流配方与案例分享'),
@@ -2502,7 +2496,6 @@ function messages(locale: Locale) {
         title: text('Title', '标题'),
         tier: text('Tier', '层级'),
         status: text('Status', '状态'),
-        assignee: text('Assignee', '执行角色'),
       },
       noTasks: text('No tasks yet.', '暂无任务。'),
       runStatuses: {
@@ -2556,9 +2549,6 @@ function messages(locale: Locale) {
       },
       cancel: text('Cancel', '取消'),
       startRun: text('Start run', '立即启动'),
-      errors: {
-        enterRelativePath: text('Enter a path relative to the repository.', '请输入相对于仓库根目录的路径。'),
-      },
       modalCloseAria: text('Close dialog', '关闭弹窗'),
       panelCloseAria: text('Close panel', '关闭面板'),
     },
@@ -2571,8 +2561,6 @@ function messages(locale: Locale) {
       invalidShared: (reason: string) =>
         locale === 'en' ? `Invalid shared recipe link: ${reason}` : `无效的分享链接：${reason}`,
       replayLoaded: text('Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded', '已加载一期真实自举回放（v0.2.0 · 107 分钟 @ 60×）'),
-      unknownPreset: (id: string) =>
-        locale === 'en' ? `Unknown preset '${id}'` : `未知预置工作流 '${id}'`,
       reportCopied: text('Battle report copied to clipboard', '已复制战报 Markdown 到剪贴板'),
     },
     quickStart: {
@@ -2881,27 +2869,17 @@ function messages(locale: Locale) {
         prereqRestartNeeded: text('Installed, restart Studio to use it', '已安装，重启 Studio 后生效'),
         tiers: { official: text('Official', '官方'), community: text('Community', '社区') },
         lineupReady: text('Your lineup is ready.', '阵容已就绪。'),
-        presetAllProvider: (provider: string) =>
-          locale === 'en' ? `All ${provider}` : `全部使用 ${provider}`,
         customizeRoles: text('Customize roles', '自定义角色分工'),
         useLineup: text('Continue to Blueprint', '进入下一步：共创蓝图'),
         savedProfilesTitle: text('Saved lineups', '已保存的阵容'),
         saveProfilePlaceholder: text('Name this lineup (e.g. Ultra + Codex)', '给当前阵容命名（如 Ultra 主力 + Codex 攻坚）'),
-        profileSaved: (name: string) =>
-          locale === 'en' ? `Saved lineup "${name}".` : `已保存阵容「${name}」。`,
-        profileApplied: (name: string) =>
-          locale === 'en' ? `Applied saved lineup "${name}".` : `已切换为「${name}」阵容。`,
         deleteProfileAria: (name: string) =>
           locale === 'en' ? `Delete saved lineup ${name}` : `删除已保存的阵容 ${name}`,
-        lastUsedNamedBadge: (name: string) =>
-          locale === 'en' ? `Last Used: ${name}` : `上次使用：${name}`,
         ...locale === 'en' ? WORKSPACE_EN.feedback : WORKSPACE_ZH.feedback,
         effortUnverified: text('Unverified', '未经核实'),
         effortUnverifiedTitle: text('No tool or provider data confirms these levels; they are a safe default.', '未能获取工具或服务方规格，当前档位为保守默认值。'),
         savedTeamCorrected: (changes: string) =>
           locale === 'en' ? `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.` : `已保存阵容中存在不支持的思考强度配置，已自动调整：${changes}。`,
-        apiKeysSummary: (configured: number, total: number) =>
-          locale === 'en' ? `${configured}/${total} configured` : `已配置 ${configured}/${total}`,
         needsApiKeyForTeam: (envKey: string) =>
           locale === 'en' ? `Installed, but ${envKey} is missing: add it in Settings > Providers to use it in your team.` : `已安装，缺少 ${envKey}：在「设置 → 配置」配置后即可加入阵容。`,
         teamNeedsApiKeyNote: (names: string, keys: string) =>
@@ -3611,8 +3589,6 @@ function messages(locale: Locale) {
           locale === 'en' ? `${provider}: credit exhausted` : `${provider} 额度耗尽`,
         drawerWaitingReset: (provider: string, remaining: string, clock: string) =>
           locale === 'en' ? `${provider} waiting for quota reset in ${remaining} (at ${clock}); auto-resumes then, or switch model above.` : `${provider} 冷却中，剩余 ${remaining}（预计 ${clock} 重置，也可在上方换模型继续）`,
-        drawerCooldown: (provider: string, remaining: string) =>
-          locale === 'en' ? `${provider} rate-limited; retrying in ${remaining}.` : `${provider} 限流冷却中，剩余 ${remaining} 后自动重试。`,
         drawerBilling: (provider: string) =>
           locale === 'en' ? `${provider} credit or monthly cap exhausted; top up or switch provider.` : `${provider} 余额或月度硬上限已耗尽，请充值或改派其他服务商。`,
       },

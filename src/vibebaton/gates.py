@@ -18,6 +18,8 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .cli_runner import (
@@ -523,10 +525,13 @@ def detect_editable_venv_warnings(repo: Path, extra_dirs: Sequence[str] = ()) ->
                 url = payload.get("url")
                 if not (isinstance(dir_info, dict) and dir_info.get("editable") is True and isinstance(url, str)):
                     continue
-                raw_path = url.removeprefix("file://")
-                if sys.platform == "win32" and len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
-                    raw_path = raw_path[1:]
+                parsed = urlsplit(url)
+                if parsed.scheme != "file" or parsed.netloc.lower() not in ("", "localhost"):
+                    continue
                 try:
+                    raw_path = url2pathname(parsed.path)
+                    if not raw_path:
+                        continue
                     target = Path(raw_path).resolve()
                 except OSError:
                     continue

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast, get_arg
 from uuid import uuid4
 
 from . import case_export
+from ._atomic_fs import atomic_unlink
 from .assistant_config import _write_atomic_text
 from .assistant_export import _sanitize_json
 
@@ -354,7 +355,7 @@ class MemoryStore:
         with self._lock:
             path = self._storage_path("logs", f"{session_id}.jsonl")
             try:
-                path.unlink()
+                atomic_unlink(path)
             except FileNotFoundError:
                 return False
             return True
@@ -372,7 +373,7 @@ class MemoryStore:
             if kept:
                 self._write_records(path, kept)
             else:
-                path.unlink()
+                atomic_unlink(path)
             return True
 
 

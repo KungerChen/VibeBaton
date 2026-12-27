@@ -701,5 +701,60 @@ class ProbeDecodingTests(unittest.TestCase):
         self.assertIn("�", output)
 
 
+class ScanCachePathNormalizationTests(unittest.TestCase):
+    def test_rescan_drivers_updates_cache_across_path_casing_and_extended_prefix(self) -> None:
+        cfg = HotReloadConfig(EXAMPLE_CONFIG).current
+        registry = load_cli_registry()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli_registry, "_SCAN_CACHE", {}):
+            repo = Path(tmp)
+            creds = repo / "CredsDir" / "credentials.json"
+            creds.parent.mkdir(parents=True, exist_ok=True)
+            other_creds = repo / "OtherDir" / "credentials.json"
+
+            with fake_cli_env(installed={"node", "claude"}):
+                initial = scan_host_clis(repo, cfg, credentials_path=creds, registry=registry)
+            claude_initial = next(e for e in initial["drivers"] if e["id"] == "claude")
+            self.assertEqual(claude_initial["status"], "installed_unauthenticated")
+
+            # A different credentials path must not update the cached entry.
+            with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}):
+                cli_registry.rescan_drivers(["claude"], credentials_path=other_creds, registry=registry)
+            with fake_cli_env(installed={"node", "claude"}):
+                still_cached = scan_host_clis(repo, cfg, credentials_path=creds, registry=registry, max_age_sec=60.0)
+            self.assertEqual(
+                next(e for e in still_cached["drivers"] if e["id"] == "claude")["status"],
+                "installed_unauthenticated",
+            )
+
+            # Differing casing and Windows \\?\ extended prefix must match and update the cache.
+            variants: list[tuple[Path, bool]] = [(Path("\\\\?\\" + str(creds)), False)]
+            if os.name == "nt":
+                variants.append((Path(str(creds).swapcase()), False))
+            variants.append((Path(str(creds).upper()), True))
+
+            for alt_creds, simulate_normcase in variants:
+                with self.subTest(alt_creds=str(alt_creds), simulate_normcase=simulate_normcase):
+                    cli_registry._SCAN_CACHE.clear()
+                    norm_ctx = (
+                        patch("vibebaton.cli_registry.os.path.normcase", side_effect=str.lower)
+                        if simulate_normcase
+                        else contextmanager(lambda: (yield))()
+                    )
+                    with norm_ctx:
+                        with fake_cli_env(installed={"node", "claude"}):
+                            scan_host_clis(repo, cfg, credentials_path=creds, registry=registry)
+                        with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}):
+                            cli_registry.rescan_drivers(["claude"], credentials_path=alt_creds, registry=registry)
+                        with fake_cli_env(installed={"node", "claude"}) as fakes:
+                            refreshed = scan_host_clis(
+                                repo, cfg, credentials_path=alt_creds, registry=registry, max_age_sec=60.0
+                            )
+                        self.assertEqual(fake_calls(fakes["run"]), [])
+                        self.assertEqual(
+                            next(e for e in refreshed["drivers"] if e["id"] == "claude")["status"],
+                            "ready",
+                        )
+
+
 if __name__ == "__main__":
     unittest.main()

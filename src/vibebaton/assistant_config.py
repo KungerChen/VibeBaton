@@ -8,10 +8,10 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from time import monotonic, sleep
 from typing import Literal, Self, cast
 from urllib.parse import urlsplit
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .case_export import _replace_secrets
 from .credentials import authentication_header_values
 from .studio_storage import data_dir
@@ -255,15 +255,6 @@ def _write_atomic_text(destination: Path, text: str) -> None:
             temporary.write(text)
             temporary.flush()
             os.fsync(temporary.fileno())
-        deadline = monotonic() + 0.25
-        while True:
-            try:
-                os.replace(temporary_path, destination)
-                break
-            except PermissionError as exc:
-                # A Windows reader can briefly deny deletion of the old file.
-                if getattr(exc, "winerror", None) not in (5, 32) or monotonic() >= deadline:
-                    raise
-                sleep(0.01)
+        atomic_replace(temporary_path, destination)
     finally:
-        temporary_path.unlink(missing_ok=True)
+        suppress_unlink(temporary_path)

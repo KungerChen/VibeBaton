@@ -622,8 +622,34 @@ def _failure_reason(res: CLIResult) -> str:
     return _preview(f"{res.status} (exit {res.exit_code}): {res.failure_excerpt(300) or res.text}", 300)
 
 
+def _strip_windows_extended_prefix(text: str) -> str:
+    if text[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
+def _normalize_path(path: str | Path) -> str:
+    text = _strip_windows_extended_prefix(str(path))
+    if not text:
+        return ""
+    try:
+        resolved = str(Path(text).resolve())
+    except OSError:
+        resolved = text
+    return os.path.normcase(_strip_windows_extended_prefix(resolved))
+
+
 def _is_recorded_file(path: Path, recorded_path: object) -> bool:
-    return recorded_path == str(path) and path.resolve() == path.absolute() and path.is_file()
+    if not isinstance(recorded_path, str) or not recorded_path:
+        return False
+    return (
+        _normalize_path(recorded_path) == _normalize_path(path)
+        and os.path.normcase(_strip_windows_extended_prefix(str(path.resolve())))
+        == os.path.normcase(_strip_windows_extended_prefix(str(path.absolute())))
+        and path.is_file()
+    )
 
 
 def _report_digest(member: PanelMemberConfig, prompt: str, report: bytes) -> str:

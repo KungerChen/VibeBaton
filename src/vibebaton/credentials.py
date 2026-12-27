@@ -15,6 +15,7 @@ from typing import Literal, TypedDict
 from urllib.parse import urlparse
 
 from .allocation import parse_model_spec
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .cli_runner import resolve_cli_binary
 from .config import BatonConfig, ProviderConfig
 
@@ -252,9 +253,9 @@ def _replace_credentials(path: Path, local: dict[str, object]) -> None:
             temp_file.write("\n")
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        os.replace(temp_path, path)
+        atomic_replace(temp_path, path)
     finally:
-        temp_path.unlink(missing_ok=True)
+        suppress_unlink(temp_path)
 
 
 def save_credentials(

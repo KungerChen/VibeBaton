@@ -227,3 +227,220 @@ class DiffArtifacts(RunDiffTestCase):
             (self.out_dir() / (name + ".json")).write_text(json.dumps({"blocking_issues": [{"file": f"src/{i}.py"}]}))
         for entry in self.diff()["files"]:
             self.assertEqual(entry["priority"], 1)
+
+
+class ValidateCandidateDedupTests(unittest.IsolatedAsyncioTestCase):
+    def _case(self):
+        from tests import test_repair_scope as scoped
+
+        case = scoped.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    async def test_validate_candidate_deduplicates_sealed_checks(self):
+        from vibebaton import engine as engine_mod, git_ops
+
+        case = self._case()
+        case.start_run('python -c "print(\'ok\')"')
+        orig_check = git_ops._check_sealed_candidate_checkout
+        orig_repair_checkout = git_ops.repair_checkout
+        orig_run_git = engine_mod._run_git
+        checked_dirs: list[str] = []
+        repair_checkout_dirs: list[str] = []
+        symbolic_head_calls: list[list[str]] = []
+
+        def spy_check(repo, candidate):
+            checked_dirs.append(str(repo.resolve()))
+            return orig_check(repo, candidate)
+
+        def spy_repair_checkout(repo):
+            repair_checkout_dirs.append(str(repo.resolve()))
+            return orig_repair_checkout(repo)
+
+        def spy_run_git(cwd, args, **kwargs):
+            if list(args) == ["rev-parse", "--symbolic-full-name", "HEAD"]:
+                symbolic_head_calls.append(list(args))
+            return orig_run_git(cwd, args, **kwargs)
+
+        with (
+            patch.object(git_ops, "_check_sealed_candidate_checkout", side_effect=spy_check),
+            patch.object(evidence, "_check_sealed_candidate_checkout", side_effect=spy_check),
+            patch.object(git_ops, "repair_checkout", side_effect=spy_repair_checkout),
+            patch.object(engine_mod, "_run_git", side_effect=spy_run_git),
+        ):
+            gates = await case.engine.validate_candidate(case.before, case.root)
+
+        self.assertTrue(gates.suite.passed)
+        self.assertEqual(gates.suite.receipt_ids, ("G1",))
+        # No redundant rev-parse --symbolic-full-name HEAD calls directly from validate_candidate.
+        self.assertEqual(symbolic_head_calls, [])
+        # repair_checkout is called once for self.repo_path, never redundantly for workdir.
+        root_resolved = str(case.root.resolve())
+        repo_resolved = str(case.repo.resolve())
+        self.assertEqual(repair_checkout_dirs, [repo_resolved])
+        # On workdir: entry (1) + record_gate_started source (1) + post-suite check (1) + index_gate_suite (1) = 4.
+        self.assertEqual(checked_dirs.count(root_resolved), 4)
+
+    async def test_validate_candidate_no_commands_deduplicates_final_check(self):
+        from vibebaton import git_ops
+
+        case = self._case()
+        case.start_run("")
+        orig_check = git_ops._check_sealed_candidate_checkout
+        checked_dirs: list[str] = []
+
+        def spy_check(repo, candidate):
+            checked_dirs.append(str(repo.resolve()))
+            return orig_check(repo, candidate)
+
+        with (
+            patch.object(git_ops, "_check_sealed_candidate_checkout", side_effect=spy_check),
+            patch.object(evidence, "_check_sealed_candidate_checkout", side_effect=spy_check),
+        ):
+            gates = await case.engine.validate_candidate(case.before, case.root)
+
+        self.assertIsNone(gates.suite)
+        # Entry check (1) + index_gate_suite check (1) = 2 (no duplicate check_sealed_candidate before index_gate_suite).
+        self.assertEqual(checked_dirs.count(str(case.root.resolve())), 2)
+
+    async def test_validate_candidate_rejects_attachment_change_in_start_and_index(self):
+        from vibebaton import git_ops
+        from vibebaton.schemas import SchemaValidationError
+
+        # 1. Switching source branch at the same commit SHA before start callback fails the gate
+        #    with the attachment mismatch error and does not log gate_started.
+        case = self._case()
+        case.start_run('python -c "print(\'ok\')"')
+        orig_record = evidence.record_gate_started
+
+        def switch_before_start(*args, **kwargs):
+            case.git_command("-C", str(case.root), "checkout", "-qb", "switched-start", "HEAD")
+            return orig_record(*args, **kwargs)
+
+        with patch.object(evidence, "record_gate_started", side_effect=switch_before_start):
+            with self.assertRaisesRegex(Exception, "Gate checkout or source branch changed"):
+                await case.engine.validate_candidate(case.before, case.root)
+        self.assertFalse(case.events("gate_started"))
+
+        # 2. Switching source branch at the same commit SHA right before index_gate_suite raises GitError.
+        case2 = self._case()
+        case2.start_run("")
+        orig_index = evidence.index_gate_suite
+
+        def switch_before_index(*args, **kwargs):
+            case2.git_command("-C", str(case2.root), "checkout", "-qb", "switched-index", "HEAD")
+            return orig_index(*args, **kwargs)
+
+        with patch.object(evidence, "index_gate_suite", side_effect=switch_before_index):
+            with self.assertRaisesRegex(git_ops.GitError, "Gate checkout or source branch changed"):
+                await case2.engine.validate_candidate(case2.before, case2.root)
+
+        # 3. Tampered source hash in gate_started is still rejected by index_gate_suite.
+        case3 = self._case()
+        case3.start_run('python -c "print(\'ok\')"')
+        orig_index3 = evidence.index_gate_suite
+
+        def tamper_source_before_index(validation, events, **kwargs):
+            tampered = []
+            for ev in events:
+                if ev["kind"] == "gate_started":
+                    payload = json.loads(ev["payload_json"])
+                    payload["source"] = "0" * 64
+                    ev = dict(ev, payload_json=json.dumps(payload))
+                tampered.append(ev)
+            return orig_index3(validation, tampered, **kwargs)
+
+        with patch.object(evidence, "index_gate_suite", side_effect=tamper_source_before_index):
+            with self.assertRaisesRegex(SchemaValidationError, "Changed gate source"):
+                await case3.engine.validate_candidate(case3.before, case3.root)
+
+
+class WorkspacePathCasingTests(unittest.TestCase):
+    def test_same_workspace_path_handles_windows_casing_and_extended_prefix(self):
+        from vibebaton import review_repair as rr
+
+        with patch("os.path.normcase", side_effect=str.lower):
+            self.assertTrue(rr._same_workspace_path(r"D:\Projects\VibeBaton", r"d:\projects\vibebaton"))
+            self.assertTrue(rr._same_workspace_path(r"\\?\D:\Projects\VibeBaton", r"d:\projects\vibebaton"))
+            self.assertTrue(rr._same_workspace_path(r"\\?\UNC\Server\Share\Repo", r"\\server\share\repo"))
+            self.assertFalse(rr._same_workspace_path(r"D:\Projects\VibeBaton", r"D:\Projects\Other"))
+            self.assertFalse(rr._same_workspace_path("", r"D:\Projects\VibeBaton"))
+            self.assertTrue(rr._same_workspace_path("", ""))
+
+    def test_choose_repair_accepts_case_variant_workspace_and_rejects_other(self):
+        from vibebaton import review_repair as rr
+
+        waiting = fx.awaiting_review(1)
+        state = rr.apply_review(waiting, fx.initial_review(waiting))
+        seat = rr.RepairSeat(rr.RepairTarget("coder", "codex", "gpt-5", "medium"), "default")
+        auth = rr.RepairAuthorization(
+            workspace=r"D:\Projects\VibeBaton",
+            seats=(seat,),
+            escalate_role="critical_executor",
+        )
+        routing = rr.RepairRouting(
+            authorization=auth,
+            catalog=(),
+            availability={seat.target: "ready"},
+        )
+        confirmed = rr.preview_repair(routing, milestone=False)
+        cased_auth = replace(auth, workspace=r"d:\projects\vibebaton")
+        other_auth = replace(auth, workspace=r"D:\Projects\OtherRepo")
+
+        with patch("os.path.normcase", side_effect=str.lower):
+            ok = rr.choose_repair(state, replace(routing, authorization=cased_auth, confirmed=confirmed))
+            self.assertEqual(ok.action, "dispatch")
+            bad = rr.choose_repair(state, replace(routing, authorization=other_auth, confirmed=confirmed))
+            self.assertEqual(bad, rr.RepairDecision("stop", "authorization_changed"))
+
+    def test_engine_task_and_milestone_workspace_checks_accept_case_variant(self):
+        from tests import test_repair_scope as scoped
+        from vibebaton import engine_repair, review_repair as rr
+
+        case = scoped.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.start_run('python -c "print(\'ok\')"')
+
+        repo_str = str(case.repo)
+        swapped = repo_str.swapcase()
+        self.assertNotEqual(swapped, repo_str)
+        other = str(case.repo.parent / "other_unrelated_workspace")
+
+        raw_snapshots = case.engine._repair_snapshots("run")
+        task_snapshot = rr.decode_repair_snapshot(raw_snapshots["task:T1"])
+        seat = rr._execution_seats(task_snapshot.authorization)[0]
+        provider = case.engine.cfg.providers[seat.target.provider]
+        ms_node = rr.NodeKey("run", "milestone", "M1")
+        ms_state = rr.NodeState(ms_node, 0, 2, replace(case.before, node=ms_node))
+
+        def patch_snapshots(new_workspace: str) -> dict[str, dict]:
+            patched = {}
+            for key in ("task:T1", "milestone:"):
+                raw = dict(raw_snapshots[key])
+                raw["authorization"] = dict(raw["authorization"], workspace=new_workspace)
+                patched[key] = raw
+            return patched
+
+        with (
+            patch("os.path.normcase", side_effect=str.lower),
+            patch.object(case.engine, "_repair_snapshots", return_value=patch_snapshots(swapped)),
+        ):
+            self.assertTrue(case.engine._task_target_allowed(
+                "run", "T1", seat.target.role, provider, seat.target.spec, case.engine.cfg,
+            ))
+            targets = case.engine._milestone_targets(ms_state, case.store.get_events("run", limit=-1))
+            self.assertTrue(targets)
+
+        with (
+            patch("os.path.normcase", side_effect=str.lower),
+            patch.object(case.engine, "_repair_snapshots", return_value=patch_snapshots(other)),
+        ):
+            self.assertFalse(case.engine._task_target_allowed(
+                "run", "T1", seat.target.role, provider, seat.target.spec, case.engine.cfg,
+            ))
+            with self.assertRaisesRegex(engine_repair.RepairStopped, "wrong_milestone_workspace"):
+                case.engine._milestone_targets(ms_state, case.store.get_events("run", limit=-1))

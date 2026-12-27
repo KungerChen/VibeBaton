@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -27,6 +30,40 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 GIT_TIMEOUT_SEC = 30.0
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_VERIFIED_ANCESTRY_MAX = 8192
+_VERIFIED_ANCESTRY_LOCK = threading.Lock()
+_VERIFIED_ANCESTRY: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
+
+
+def _ancestry_cache_key(common_dir: Path, base_sha: str, candidate_sha: str, tree_sha: str) -> tuple[str, str, str, str]:
+    return (os.path.normcase(str(common_dir)), base_sha, candidate_sha, tree_sha)
+
+
+def _is_verified_ancestry(common_dir: Path, base_sha: str, candidate_sha: str, tree_sha: str) -> bool:
+    key = _ancestry_cache_key(common_dir, base_sha, candidate_sha, tree_sha)
+    with _VERIFIED_ANCESTRY_LOCK:
+        if key in _VERIFIED_ANCESTRY:
+            _VERIFIED_ANCESTRY.move_to_end(key)
+            return True
+    return False
+
+
+def _record_verified_ancestry(common_dir: Path, base_sha: str, candidate_sha: str, tree_sha: str) -> None:
+    key = _ancestry_cache_key(common_dir, base_sha, candidate_sha, tree_sha)
+    with _VERIFIED_ANCESTRY_LOCK:
+        _VERIFIED_ANCESTRY[key] = None
+        _VERIFIED_ANCESTRY.move_to_end(key)
+        while len(_VERIFIED_ANCESTRY) > _VERIFIED_ANCESTRY_MAX:
+            _VERIFIED_ANCESTRY.popitem(last=False)
+
+
+def _rmtree_ignore_readonly(func: Callable[[str], Any], path: str, _exc: BaseException) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
 
 
 class GitError(RuntimeError):
@@ -429,7 +466,7 @@ def _restore_exact_bytes(repo: Path, stash_sha: str) -> None:
             continue
         if current != original and current.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
             target.write_bytes(original)
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(root, onexc=_rmtree_ignore_readonly)
 
 
 def _stash_entries(repo: Path) -> list[tuple[str, str]]:
@@ -717,6 +754,27 @@ def _resolve_dot_git_fast(worktree_dir: Path) -> Path | None:
         except OSError:
             return None
     return None
+
+
+def _resolve_common_dir_fast(repo: Path) -> Path | None:
+    fast_git_dir = _resolve_dot_git_fast(repo)
+    if fast_git_dir is None:
+        return None
+    commondir_file = fast_git_dir / "commondir"
+    if commondir_file.is_file() and not _is_link_or_reparse(commondir_file):
+        try:
+            raw = commondir_file.read_text(encoding="utf-8").strip()
+            if not raw:
+                return None
+            target = Path(raw)
+            if not target.is_absolute():
+                target = fast_git_dir / target
+            if target.is_dir():
+                return target.resolve()
+        except (OSError, UnicodeError):
+            return None
+        return None
+    return fast_git_dir
 
 
 def _preset_meta_path(worktree_dir: Path) -> Path | None:
@@ -1343,10 +1401,6 @@ def _git_symlink_escapes_batch(
     return escaped
 
 
-def _git_symlink_entry_escapes(worktree_dir: Path, wt_resolved: Path, rel_posix: str) -> bool:
-    return bool(_git_symlink_escapes_batch(worktree_dir, wt_resolved, (rel_posix,)))
-
-
 def _fs_has_symlink_or_reparse_escape(wt_resolved: Path, norm: Path) -> bool:
     cur = wt_resolved
     for part in norm.parts:
@@ -1407,6 +1461,41 @@ def _has_symlink_or_reparse_escape(worktree_dir: Path, rel_path: str) -> bool:
     return bool(_paths_with_symlink_or_reparse_escape(worktree_dir, (rel_path,)))
 
 
+def _remove_with_retry(op: Callable[[], None], path: Path) -> None:
+    try:
+        op()
+        return
+    except PermissionError as exc:
+        try:
+            os.chmod(path, stat.S_IWRITE)
+        except OSError:
+            pass
+        delays = (0.02, 0.05, 0.1, 0.2) if (
+            sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)
+        ) else ()
+        try:
+            op()
+            return
+        except PermissionError as retry_exc:
+            if not delays or getattr(retry_exc, "winerror", None) not in (5, 32):
+                raise
+            last_exc: PermissionError = retry_exc
+        for delay in delays:
+            time.sleep(delay)
+            try:
+                os.chmod(path, stat.S_IWRITE)
+            except OSError:
+                pass
+            try:
+                op()
+                return
+            except PermissionError as retry_exc:
+                if getattr(retry_exc, "winerror", None) not in (5, 32):
+                    raise
+                last_exc = retry_exc
+        raise last_exc
+
+
 def _safe_remove_entry(path: Path) -> None:
     try:
         st = os.lstat(path)
@@ -1429,17 +1518,9 @@ def _safe_remove_entry(path: Path) -> None:
             entries = list(it)
         for entry in entries:
             _safe_remove_entry(Path(entry.path))
-        try:
-            os.rmdir(path)
-        except PermissionError:
-            os.chmod(path, stat.S_IWRITE)
-            os.rmdir(path)
+        _remove_with_retry(lambda: os.rmdir(path), path)
         return
-    try:
-        path.unlink(missing_ok=True)
-    except PermissionError:
-        os.chmod(path, stat.S_IWRITE)
-        path.unlink(missing_ok=True)
+    _remove_with_retry(lambda: path.unlink(missing_ok=True), path)
 
 
 def create_worktree(
@@ -1876,11 +1957,33 @@ def _check_merge_source(repo: Path, candidate: Candidate, source: str) -> None:
         raise GitError("Source branch changed after verification")
 
 
-def _check_merge_refs(repo: Path, source: str, target: str) -> None:
+@functools.lru_cache(maxsize=4096)
+def _check_ref_format(ref: str) -> bool:
+    """Validate ``ref`` via ``git check-ref-format`` (pure syntax check, repo-independent)."""
+    proc = subprocess.run(
+        ["git", "check-ref-format", ref],
+        env=_sanitized_git_env(),
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        **_no_window_options(),
+    )
+    return proc.returncode == 0
+
+
+def _validate_merge_ref_names(source: str, target: str) -> None:
     if not source.startswith("refs/heads/") or not target.startswith("refs/heads/") or source == target:
         raise GitError("Expected distinct local merge branches")
     for ref in (source, target):
-        _run_git(repo, ["check-ref-format", ref])
+        if not _check_ref_format(ref):
+            raise GitError(f"git check-ref-format {ref} failed")
+
+
+def _check_merge_refs(repo: Path, source: str, target: str) -> None:
+    _validate_merge_ref_names(source, target)
     seen: set[str] = set()
     res = _run_git(
         repo,
@@ -1958,24 +2061,60 @@ def release_milestone_branch(repo: Path, branch: str) -> None:
 
 def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool = False) -> MergeFacts | None:
     """None means still at the original target without a receipt. Ambiguity stops recovery."""
-    _check_merge_refs(repo, intent.source_ref, intent.target_ref)
-    target = resolve_ref_sha(repo, intent.target_ref)
-    if merge_pending(repo, intent) and target == intent.target_before:
-        return None
-    lines = _run_git(
+    source, target_ref = intent.source_ref, intent.target_ref
+    _validate_merge_ref_names(source, target_ref)
+    receipt = _merge_receipt(intent)
+    wanted = (source, target_ref, receipt)
+    refs: dict[str, tuple[str, str, str, str, str]] = {}
+    res = _run_git(
         repo,
-        ["show", "-s", "--format=%H%n%T%n%P", _merge_receipt(intent) + "^{commit}"],
-    ).stdout.splitlines()
-    if len(lines) < 2:
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)%00%(tree)%00%(parent)",
+            source,
+            target_ref,
+            receipt,
+        ],
+        check=False,
+    )
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            parts = line.split("\0")
+            if len(parts) == 6 and parts[0] in wanted:
+                refs[parts[0]] = (parts[1], parts[2], parts[3], parts[4], parts[5])
+    for ref in (source, target_ref):
+        info = refs.get(ref)
+        if info is not None:
+            if info[0]:
+                raise GitError("Indirect merge branch")
+        elif _run_git(repo, ["symbolic-ref", "-q", ref], check=False).returncode == 0:
+            raise GitError("Indirect merge branch")
+    target_info = refs.get(target_ref)
+    if target_info is not None and target_info[1] == "commit":
+        target = target_info[2]
+    else:
+        target = resolve_ref_sha(repo, target_ref)
+    receipt_info = refs.get(receipt)
+    if receipt_info is None:
+        if target == intent.target_before:
+            return None
         raise GitError("Merge receipt and current target disagree")
-    result, tree = lines[0].strip(), lines[1].strip()
-    parents = lines[2].strip() if len(lines) > 2 else ""
+    if receipt_info[1] == "commit":
+        result, tree, parents = receipt_info[2], receipt_info[3], receipt_info[4]
+    else:
+        lines = _run_git(
+            repo,
+            ["show", "-s", "--format=%H%n%T%n%P", receipt + "^{commit}"],
+        ).stdout.splitlines()
+        if len(lines) < 2:
+            raise GitError("Merge receipt and current target disagree")
+        result, tree = lines[0].strip(), lines[1].strip()
+        parents = lines[2].strip() if len(lines) > 2 else ""
     if allow_descendant and result != target:
         # Subsequent children and milestone repairs may advance this same target.
         _run_git(repo, ["merge-base", "--is-ancestor", result, target])
     if ((not allow_descendant and target != result) or tree != intent.expected_tree
-            or (result != intent.target_before and parents != intent.target_before)
-            or resolve_ref_sha(repo, intent.target_ref) != target):
+            or (result != intent.target_before and parents != intent.target_before)):
         raise GitError("Merge receipt and current target disagree")
     return MergeFacts(intent, result, target, tree)
 
@@ -2369,11 +2508,25 @@ def merge_branch_with_resolver(
     return {"merged": True, "conflicts": conflicted, "resolved_by_ai": bool(conflicted)}
 
 
-def _repair_tree(repo: Path, candidate: Candidate, *, verified_tree: str | None = None) -> str:
+def _repair_tree(
+    repo: Path,
+    candidate: Candidate,
+    *,
+    verified_tree: str | None = None,
+    common_dir: Path | None = None,
+) -> str:
     """Only immutable full object names may enter a repair comparison."""
     for sha in (candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
         if not _FULL_SHA_RE.fullmatch(sha):
             raise GitError("Invalid repair object name")
+    common = common_dir if common_dir is not None else _resolve_common_dir_fast(repo)
+    cached = common is not None and _is_verified_ancestry(
+        common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha,
+    )
+    if cached:
+        if verified_tree is not None and verified_tree != candidate.tree_sha:
+            raise GitError("Repair candidate tree mismatch")
+        return candidate.tree_sha
     tree = (
         verified_tree
         if verified_tree is not None
@@ -2382,6 +2535,8 @@ def _repair_tree(repo: Path, candidate: Candidate, *, verified_tree: str | None 
     if tree != candidate.tree_sha:
         raise GitError("Repair candidate tree mismatch")
     _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
+    if common is not None:
+        _record_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
     return tree
 
 
@@ -2447,9 +2602,6 @@ def require_repair_worktree(repo: Path, workdir: Path) -> None:
         raise GitError("Expected independent linked repair worktree")
 
 
-_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-
-
 def _check_sealed_candidate_checkout(repo: Path, candidate: Candidate) -> tuple[str, Path, Path]:
     """Return ``(attachment, common_dir, git_dir)`` for a verified sealed candidate."""
     valid_shas = all(_FULL_SHA_RE.fullmatch(sha) for sha in (
@@ -2458,36 +2610,45 @@ def _check_sealed_candidate_checkout(repo: Path, candidate: Candidate) -> tuple[
     common: Path
     git_dir: Path
     tree: str
+    head_sha: str | None = None
+    attachment: str | None = None
     if valid_shas:
         res = _run_git(repo, [
             "rev-parse", "--path-format=absolute",
             "--show-toplevel", "--git-common-dir", "--git-dir",
             candidate.candidate_sha + "^{commit}^{tree}",
+            "HEAD^{commit}", "--symbolic-full-name", "HEAD",
         ], check=False)
         lines = res.stdout.splitlines() if res.returncode == 0 else []
-        if len(lines) == 4:
-            top, common_raw, git_dir_raw, tree = lines
+        if len(lines) == 6:
+            top, common_raw, git_dir_raw, tree, head_sha, attachment = lines
             if Path(top).resolve() != repo.resolve():
                 raise GitError("Expected repair worktree root")
             if tree != candidate.tree_sha:
                 raise GitError("Repair candidate tree mismatch")
-            _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
             common, git_dir = Path(common_raw).resolve(), Path(git_dir_raw).resolve()
+            if not _is_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
+                _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
+                _record_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
         else:
             common, git_dir = repair_checkout(repo)
-            tree = _repair_tree(repo, candidate)
+            tree = _repair_tree(repo, candidate, common_dir=common)
     else:
         common, git_dir = repair_checkout(repo)
-        tree = _repair_tree(repo, candidate)
+        tree = _repair_tree(repo, candidate, common_dir=common)
     dirty = _repair_dirty(repo)
     if dirty or _run_git(repo, ["write-tree"]).stdout.strip() != tree:
         raise GitError("Candidate changed in HEAD, index or worktree" + (
             f": {', '.join(dirty[:5])}. Files that a build or a check writes belong in .gitignore." if dirty else ""))
-    head_res = _run_git(repo, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"])
-    head_lines = head_res.stdout.splitlines()
-    if len(head_lines) != 2 or head_lines[0].strip() != candidate.candidate_sha:
+    if head_sha is None or attachment is None:
+        head_res = _run_git(repo, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"])
+        head_lines = head_res.stdout.splitlines()
+        if len(head_lines) != 2 or head_lines[0].strip() != candidate.candidate_sha:
+            raise GitError("Candidate changed in HEAD, index or worktree")
+        return head_lines[1].strip(), common, git_dir
+    if head_sha.strip() != candidate.candidate_sha:
         raise GitError("Candidate changed in HEAD, index or worktree")
-    return head_lines[1].strip(), common, git_dir
+    return attachment.strip(), common, git_dir
 
 
 def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
@@ -2708,15 +2869,21 @@ def _has_baton_root_entry(repo: Path) -> bool:
 def _repair_dirty(repo: Path) -> list[str]:
     """No eligibility filter. Exempt only verified, untouched preset mounts/copies."""
     other_paths: list[str] = []
-    for entry in _git_paths(repo, ["ls-files", "-v", "--cached", "--others", "--exclude-standard", "-z"]):
+    stat_dirty = False
+    for entry in _git_paths(
+        repo,
+        ["ls-files", "-v", "--cached", "--others", "--modified", "--deleted", "--exclude-standard", "-z"],
+    ):
         if entry.startswith("? "):
             other_paths.append(entry[2:])
+        elif entry.startswith(("C ", "R ", "M ", "K ")):
+            stat_dirty = True
         elif entry[0].islower() or entry.startswith("S "):
             raise GitError(f"Cannot verify hidden repair index entry: {entry[2:]}")
     mounted, copies, modified = _inspect_worktree_presets(repo)
     if modified:
         raise GitError(f"Modified repair presets: {sorted(modified)}")
-    dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
+    dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"])) if stat_dirty else set()
     # Builds and tests leave caches and ignored files behind. They are no part of a commit, unlike VibeBaton's own data.
     copy_keys = _preset_keys(copies)
     if _has_baton_root_entry(repo):

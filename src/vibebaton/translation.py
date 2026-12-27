@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .schemas import SchemaValidationError, extract_json_object
 
 MAX_TEXTS = 400
@@ -55,9 +56,9 @@ def _write_cache(path: Path, cache: dict[str, dict[str, str]]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(cache, handle, ensure_ascii=False, indent=1, sort_keys=True)
-        os.replace(tmp, path)
+        atomic_replace(tmp, path)
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        suppress_unlink(tmp)
         raise
 
 

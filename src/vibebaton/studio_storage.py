@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import studio_settings
+from ._atomic_fs import atomic_replace, atomic_unlink, suppress_unlink
 
 _POINTER = "data_location.json"
 _HOME_PREFIX = "~/.vibebaton/"
@@ -140,7 +141,7 @@ def move_data_dir(credentials_path: Path, value: object, workspace: Path) -> Non
             shutil.copy2(entry, existing)
     pointer = home_dir() / _POINTER
     if value is None or target == home_dir().resolve():
-        pointer.unlink(missing_ok=True)
+        atomic_unlink(pointer, missing_ok=True)
         _invalidate_data_dir_cache()
         return
     pointer.parent.mkdir(parents=True, exist_ok=True)
@@ -151,12 +152,8 @@ def move_data_dir(credentials_path: Path, value: object, workspace: Path) -> Non
         ) as handle:
             temporary = Path(handle.name)
             json.dump({"data_dir": str(target)}, handle, ensure_ascii=False)
-        os.replace(temporary, pointer)
+        atomic_replace(temporary, pointer)
     except BaseException:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        suppress_unlink(temporary)
         raise
     _invalidate_data_dir_cache()
