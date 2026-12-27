@@ -12,6 +12,15 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    poolOptions: {
+      threads: {
+        maxThreads: 10,
+      },
+      forks: {
+        minForks: 1,
+        maxForks: FORKS_TESTS.length,
+      },
+    },
     projects: [
       {
         plugins: [glossaryIndexPlugin()],

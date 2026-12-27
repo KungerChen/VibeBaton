@@ -479,6 +479,8 @@ class PlatformPlanTests(unittest.TestCase):
             "test_conflict_resolver_gate.py",
             "test_conflict_resolver_merge.py",
             "test_conflict_resolver_merge_direct.py",
+            "test_gates.py",
+            "test_sandbox.py",
         }
         manifest = dict(mode="standalone", gate=None, candidate=SHA, source_ref="HEAD",
                         diagnostic=False, backend="wsl2", enabled=True, expected=sorted(expected), executor={})
@@ -610,7 +612,7 @@ class NoWindowFlagTests(unittest.TestCase):
         import wsl_trial
 
         self.assertEqual(wsl_trial.MAX_WSL_JOBS, 24)
-        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(24, os.cpu_count() or 14))
+        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(20, os.cpu_count() or 14))
 
     def test_explicit_worker_flags_do_not_leak_windows_defaults_to_wsl(self):
         with patch.object(parallel, "sys", platform="win32"):
@@ -769,7 +771,7 @@ class NoWindowFlagTests(unittest.TestCase):
                                     lambda: None, lambda: fake_linux(run_dir))
             self.assertEqual(rc, 0)
             self.assertEqual(seen_calls, [
-                ({"test_desktop_app.py", NAME}, 4, 2),
+                ({"test_desktop_app.py", NAME}, 5, 2),
                 ({"test_dynamic_skip.py"}, None, None),
             ])
             report = runner.load(run_dir / "report.json")
@@ -793,6 +795,6 @@ class NoWindowFlagTests(unittest.TestCase):
         self.assertEqual((capped.j, capped.heavy_jobs, capped.no_retry), (2, 1, True))
         large = parallel.parse_options(["-j16", "--heavy-jobs", "8"])
         capped_large = runner._overlap_windows_options(large)
-        self.assertEqual((capped_large.j, capped_large.heavy_jobs, capped_large.no_retry), (4, 2, False))
+        self.assertEqual((capped_large.j, capped_large.heavy_jobs, capped_large.no_retry), (5, 2, False))
 
 

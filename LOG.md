@@ -9163,3 +9163,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`e3252060`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**、`vite build` 9.29s 0 警告。
   - Python 双平台独立全量（`49cf68a6`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,354 passed / 0 failed / 7 skipped**，回执 `49cf68a6936e-bef73d7e3145`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +12、无超 1,500 行新文件）。
+
+
+## 20261226-214800-opt-wave48-studio-hotpath-perf-vitest-overlap
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@4875b044`，代码提交 `24ca3c33`..`6d50c57f`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Studio 后端热接口批查与解析优化（`6d50c57f`）**：
+    - `interventions.py`：`count_human_interventions` 先按 `actor in _HUMAN_ACTORS` 过滤再排序和解析 JSON，实测 **17.90ms → 0.25ms（71.6x）**。
+    - `db.py` & `report.py`：新增 `get_briefing_batch_data` 与 `get_battle_report_data` 单 SQLite 连接批查，`derive_inbox`（**135.8ms → 29.6ms / 4.6x**）、`derive_briefing`（**196.5ms → 63.5ms / 3.1x**，并跳过非荷载事件的 `json.loads`）与 `generate_battle_report`（单连接，保留 `_get_run_report` 调用签名）全面消除 N+1 建连。
+    - `presets.py` & `web_server.py`：`_load_graph` 新增线程安全 `(path, mtime_ns, size)` 缓存（深拷贝防污染，保留符号链接/重解析点校验），`_get_presets` 单次加载消除双重读盘（**18.6ms → 5.6ms / 3.3x**）；`_get_runs` 合并为单连接 `get_runs_list_data`（**8.3ms → 2.6ms / 3.2x**，并消除每个等待运行额外建连）。
+  - **Vitest 线程池收敛与双平台单批并发重叠（`24ca3c33`）**：`web/vitest.config.cts` 在顶层添加 `poolOptions: { threads: { maxThreads: 10 }, forks: { minForks: 1, maxForks: FORKS_TESTS.length } }`，消除 25 个空转 Node 子进程及全部 `MaxListenersExceededWarning`；`scripts/run_wsl_regression.py` 将 14 个 WSL2 必跳过模块连同 4 个冲突解析模块纳入 `STATIC_OVERLAP_MODULES` 与 WSL2（`DEFAULT_WSL_JOBS = 20`）单批并发执行，消除串行 `batch-1`。
+- **验证**：
+  - 前端全量（`24ca3c33`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**（零 `MaxListenersExceededWarning` 与零 `DEPRECATED` 警告）、`vite build` 8.93s 0 警告。
+  - Python 双平台独立全量（`6d50c57f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,357 passed / 0 failed / 7 skipped**，回执 `6d50c57fef78-7324e04da6bf`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +19、`engine.py` +0、`test_stdlib_only` 通过）。

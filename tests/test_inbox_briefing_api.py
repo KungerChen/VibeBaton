@@ -292,7 +292,7 @@ class TestInboxBriefingApi(unittest.TestCase):
 
                 self.assertEqual(inbox_calls, 1)
                 paused_event_calls = [c for c in mock_get_events.call_args_list if c.args[1] == run_id]
-                self.assertEqual(len(paused_event_calls), 1)
+                self.assertEqual(len(paused_event_calls), 0)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -423,7 +423,7 @@ class TestInboxBriefingApi(unittest.TestCase):
                         merged = json.loads(resp.read().decode("utf-8"))
 
                 run_event_calls = [c for c in mock_get_events.call_args_list if c.args[1] == run_id]
-                self.assertEqual(len(run_event_calls), 1)
+                self.assertEqual(len(run_event_calls), 0)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -487,6 +487,66 @@ class TestInboxBriefingApi(unittest.TestCase):
                  by_id[r2]["passed_milestones"], by_id[r2]["total_milestones"]),
                 (0, 0, 0, 0),
             )
+
+    def test_single_connection_for_inbox_briefing_runs_and_battle_report(self) -> None:
+        from vibebaton.report import generate_battle_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / ".baton").mkdir(parents=True)
+            rfc = repo / ".baton" / "00_RFC.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+            store = StateStore(repo / ".baton" / "state.sqlite")
+
+            r1 = store.create_run(repo, rfc, run_id="run-conn-1")
+            store.register_plan(
+                r1,
+                PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                    MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+                ]),
+            )
+            store.update_run_status(r1, RunStatus.PAUSED, summary="Paused")
+            store.log_event(r1, "run_paused", actor="human", message="Paused")
+
+            r2 = store.create_run(repo, rfc, run_id="run-conn-2")
+            store.update_run_status(r2, RunStatus.COMPLETED, summary="Done")
+
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                inbox = derive_inbox(store)
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertEqual(len(inbox["items"]), 1)
+
+            cursor = {"event_id": 0, "at": 0.0}
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                briefing = derive_briefing(store, cursor)
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertEqual(len(briefing["runs"]), 2)
+
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                report = generate_battle_report(store, r1, lang="en")
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertIn(r1, report)
+
+            creds = Path(tmp) / "credentials.json"
+            server = create_server(repo, port=0, credentials_path=creds)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                    with urlopen(f"http://127.0.0.1:{port}/api/runs", timeout=5) as resp:
+                        runs_payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(mock_conn.call_count, 1)
+                self.assertEqual(len(runs_payload["runs"]), 2)
+
+                with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                    with urlopen(f"http://127.0.0.1:{port}/api/runs/{r1}/report", timeout=5) as resp:
+                        report_payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(mock_conn.call_count, 1)
+                self.assertEqual(report_payload["battle_report_markdown"], report)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

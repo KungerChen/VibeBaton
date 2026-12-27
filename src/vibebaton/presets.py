@@ -17,8 +17,11 @@ as UTF-8; non-matching files such as ``.patch.yml`` are ignored.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
+import stat
+import threading
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -32,6 +35,9 @@ from vibebaton.model_catalog import (
 
 PRESET_SUFFIX = ".baton.json"
 _MAX_PRESET_BYTES = 2 * 1024 * 1024
+_PRESET_CACHE_LOCK = threading.Lock()
+_PRESET_RAW_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_PRESET_CACHE_MAX = 64
 
 
 @dataclass
@@ -94,6 +100,11 @@ def summarize_preset(graph: WorkflowGraph, path: Path) -> PresetSummary:
     )
 
 
+def list_preset_paths(directory: str | Path | None = None) -> list[Path]:
+    """Return every safe ``*.baton.json`` preset path, sorted by filename."""
+    return _preset_paths(directory)
+
+
 def list_presets(directory: str | Path | None = None) -> list[PresetSummary]:
     """Summarize every ``*.baton.json`` preset, sorted by filename."""
     return [summarize_preset(_load_graph(path), path) for path in _preset_paths(directory)]
@@ -101,13 +112,11 @@ def list_presets(directory: str | Path | None = None) -> list[PresetSummary]:
 
 def _is_reparse_or_symlink(path: Path) -> bool:
     """Return True when ``path`` itself is a symlink, junction, or Windows reparse point."""
-    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-        return True
     try:
         st = os.lstat(path)
     except OSError:
         return False
-    return bool(getattr(st, "st_reparse_tag", 0))
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0))
 
 
 def _relative_parts_under_directory(
@@ -184,7 +193,11 @@ def load_preset(
     path = _resolve_preset_path(id_or_path, directory)
     graph = _load_graph(path)
     if models is not None:
-        shipped = path.resolve().parent == (RESOURCE_ROOT / "presets").resolve()
+        shipped_dir = RESOURCE_ROOT / "presets"
+        if path.parent == shipped_dir and not _is_reparse_or_symlink(path):
+            shipped = True
+        else:
+            shipped = path.resolve().parent == shipped_dir.resolve()
         _resolve_preset_models(graph, models, shipped=shipped)
     return graph
 
@@ -256,15 +269,25 @@ def _providers_from_nodes(graph: WorkflowGraph) -> list[str]:
 
 def _preset_paths(directory: str | Path | None = None) -> list[Path]:
     target = Path(directory) if directory is not None else presets_dir()
-    resolved_target = target.resolve()
-    return sorted(
-        (
-            path
-            for path in target.glob(f"*{PRESET_SUFFIX}")
-            if not _is_reparse_or_symlink(path) and path.resolve().is_relative_to(resolved_target) and path.is_file()
-        ),
-        key=lambda path: path.name,
-    )
+    paths: list[Path] = []
+    try:
+        with os.scandir(target) as entries:
+            for entry in entries:
+                if not entry.name.endswith(PRESET_SUFFIX):
+                    continue
+                path = Path(entry.path)
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0):
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    paths.append(path)
+    except OSError:
+        return []
+    paths.sort(key=lambda path: path.name)
+    return paths
 
 
 def _is_explicit_path(source: Path) -> bool:
@@ -286,8 +309,24 @@ def _raise_preset_not_found(
 
 
 def _load_graph(path: Path) -> WorkflowGraph:
+    path_key = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        st = None
+    if st is not None:
+        if st.st_size > _MAX_PRESET_BYTES:
+            raise ValueError(
+                f"Preset file {path} exceeds maximum size of {_MAX_PRESET_BYTES} bytes ({st.st_size} bytes)"
+            )
+        cache_key = (path_key, st.st_mtime_ns, st.st_size)
+        with _PRESET_CACHE_LOCK:
+            cached = _PRESET_RAW_CACHE.get(cache_key)
+        if cached is not None:
+            return WorkflowGraph.from_dict(copy.deepcopy(cached))
     with path.open("rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
+        fst = os.fstat(handle.fileno())
+        size = fst.st_size
         if size > _MAX_PRESET_BYTES:
             raise ValueError(
                 f"Preset file {path} exceeds maximum size of {_MAX_PRESET_BYTES} bytes ({size} bytes)"
@@ -297,7 +336,14 @@ def _load_graph(path: Path) -> WorkflowGraph:
         raise ValueError(
             f"Preset file {path} exceeds maximum size of {_MAX_PRESET_BYTES} bytes"
         )
-    return WorkflowGraph.from_dict(json.loads(raw.decode("utf-8")))
+    parsed = json.loads(raw.decode("utf-8"))
+    if isinstance(parsed, dict):
+        with _PRESET_CACHE_LOCK:
+            if len(_PRESET_RAW_CACHE) >= _PRESET_CACHE_MAX:
+                _PRESET_RAW_CACHE.pop(next(iter(_PRESET_RAW_CACHE)))
+            _PRESET_RAW_CACHE[(path_key, fst.st_mtime_ns, size)] = parsed
+        return WorkflowGraph.from_dict(copy.deepcopy(parsed))
+    return WorkflowGraph.from_dict(parsed)
 
 
 def _resolve_preset_models(graph: WorkflowGraph, models: Sequence[ModelCatalogEntry], *, shipped: bool) -> None:

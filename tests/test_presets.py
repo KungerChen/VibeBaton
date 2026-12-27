@@ -348,6 +348,29 @@ class TestPresetsModule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "maximum size"):
                 load_preset(oversized)
 
+    def test_preset_cache_invalidates_on_file_change_and_isolates_mutations(self) -> None:
+        from unittest.mock import patch
+
+        data = load_preset("starter_2tier").to_dict()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cached.baton.json"
+            data["id"] = "cached_v1"
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+            first = load_preset(path, directory=directory)
+            self.assertEqual(first.id, "cached_v1")
+            first.nodes[0].config["model"] = "mutated-model"
+
+            with patch("vibebaton.presets.json.loads", wraps=json.loads) as mock_loads:
+                second = load_preset(path, directory=directory)
+            self.assertEqual(mock_loads.call_count, 0)
+            self.assertNotEqual(second.nodes[0].config.get("model"), "mutated-model")
+
+            data["id"] = "cached_v2_longer"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            third = load_preset(path, directory=directory)
+            self.assertEqual(third.id, "cached_v2_longer")
+
 
 if __name__ == "__main__":
     unittest.main()

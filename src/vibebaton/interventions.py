@@ -136,9 +136,10 @@ def count_human_interventions(
     ``human_decision``). When ``since_event_id`` is given, only primary events
     with ``id > since_event_id`` are counted.
     """
-    ordered = sorted(events, key=lambda event: event["id"])
+    human_candidates = [event for event in events if event.get("actor") in _HUMAN_ACTORS]
+    human_candidates.sort(key=lambda event: event["id"])
     human_entries: list[tuple[Mapping[str, Any], dict[str, Any]]] = []
-    for event in ordered:
+    for event in human_candidates:
         payload = _extract_payload(event)
         if _is_human_event(event, payload):
             human_entries.append((event, payload))

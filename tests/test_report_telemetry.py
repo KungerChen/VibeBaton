@@ -414,10 +414,13 @@ class TestReportTelemetry(unittest.TestCase):
     def test_battle_report_uses_the_same_tasks_for_summary_and_stage_progress(self) -> None:
         self._start_sample_milestone()
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.GATE_CHECKING, duration_sec=10)
-        before = self.store.get_tasks(self.run_id)
+        snapshot = self.store.get_battle_report_data(self.run_id)
         self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=20)
-        # A second read during rendering would see the task pass.
-        with patch.object(self.store, "get_tasks", side_effect=[before, self.store.get_tasks(self.run_id)]) as reads:
+        # A second read during rendering would see the task pass; battle report reads one atomic snapshot.
+        with (
+            patch.object(self.store, "get_battle_report_data", return_value=snapshot) as reads,
+            patch.object(self.store, "get_tasks", side_effect=AssertionError("unexpected per-table task query")),
+        ):
             report = generate_battle_report(self.store, self.run_id)
         self.assertIn("**Tasks**: `0/2` passed", report)
         self.assertIn("| `M1` | Core Backend | `RUNNING` | 0/2 |", report)
