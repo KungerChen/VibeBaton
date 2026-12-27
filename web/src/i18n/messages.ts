@@ -3388,6 +3388,21 @@ function messages(locale: Locale) {
         actionBusy: text('The run is updating. Try again in a moment.', '运行状态正在更新，请稍后再试。'),
         newestEvent: (count: number) =>
           locale === 'en' ? `Go to the latest event, ${count} new` : `回到最新事件，新增 ${count} 条`,
+        find: text('Find a task, event or note', '查找任务、事件或原文'),
+        findPrevious: text('Previous match', '上一条匹配'),
+        findNext: text('Next match', '下一条匹配'),
+        /** `at` is the place of the current match, 0 before the first landing. */
+        findStatus: (at: number, total: number) => {
+          if (!total) return text('No matches', '没有匹配的事件');
+          if (!at) return locale === 'en' ? `${total} found` : `找到 ${total} 条`;
+          return locale === 'en' ? `${at} of ${total}` : `第 ${at}/${total} 条`;
+        },
+        running: text('Running', '运行中'),
+        runningBadge: (count: number) => locale === 'en' ? `${count} running` : `${count} 条运行中`,
+        backToList: text('Back to list', '返回列表'),
+        noOutput: text('No output recorded.', '暂无输出内容'),
+        resizeLabel: text('Resize bottom panel', '调整底部面板高度'),
+        resizeHint: text('Drag to resize, double-click to reset', '拖拽调整高度，双击恢复默认'),
       },
       signOff: {
         ...signOffSummaryMessages(locale),
