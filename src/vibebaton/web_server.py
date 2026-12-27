@@ -2035,10 +2035,16 @@ def _record_background_approval_failure(
 
 
 def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
-    is_git = is_git_repository(repo)
+    # Loose abbreviation names the branch exactly as ``symbolic-ref --short`` does.
+    probe = _git(repo, "rev-parse", "--is-inside-work-tree", "--abbrev-ref=loose", "--quiet", "--verify", "HEAD")
+    lines = probe.stdout.split("\n") if probe is not None else []
+    is_git = lines[0] == "true" if lines else is_git_repository(repo)
     branch = None
     has_commits = False
-    if is_git:
+    if (is_git and len(lines) == 3 and lines[1] not in ("", "HEAD") and not lines[2]
+            and probe.returncode == 0 and not probe.stderr):
+        branch, has_commits = lines[1].strip() or None, True
+    elif is_git:  # unborn, detached or ambiguous HEAD, or an unreliable combined answer
         head = _git(repo, "symbolic-ref", "--short", "-q", "HEAD")  # also names an unborn branch
         if head is not None and head.returncode == 0:
             branch = head.stdout.strip() or None
