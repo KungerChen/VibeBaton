@@ -43,12 +43,13 @@ from .assistant_tools_repo import (
     validate_relative_filter_path,
 )
 from .case_export import redact_secrets
+from .cli_runner import _which_without_curdir
 from .config import RoleConfig
 from .db import StateStore, run_directory
 from .evidence import OUTPUT_TAIL_CHARS, gate_receipts
 from .gate_log_io import open_gate_log
 from .gates import read_gate_live_log
-from .git_ops import _is_link_or_reparse
+from .git_ops import _is_link_or_reparse, resolve_git_executable
 from .report import compute_run_limit_state
 from .schemas import RunStatus, is_worktree_id
 from .studio_locations import LOCATIONS, example_route, format_route
@@ -58,7 +59,7 @@ GATE_LOG_PAGE_BYTES = 32 * 1024
 LIVE_OUTPUT_PAGE_BYTES = 32 * 1024
 _EVENT_PAGE_MAX = 100
 _GIT_TIMEOUT_SEC = 10
-_GIT = ("git", "--no-optional-locks", "-c", "core.quotepath=false")
+_GIT_ARGS = ("--no-optional-locks", "-c", "core.quotepath=false")
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 _LOG_KEY = re.compile(r"[A-Za-z0-9._-]+")
 _LOG_REFERENCE = re.compile(r"event:[1-9][0-9]*")
@@ -693,7 +694,7 @@ def run_overview(store: StateStore, limit: int = LIST_RUNS_LIMIT) -> list[dict[s
 
 def _run_git(cwd: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [*_GIT, *arguments],
+        [resolve_git_executable(), *_GIT_ARGS, *arguments],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -955,7 +956,7 @@ def _get_task_diff(context: ToolContext, arguments: Mapping[str, object]) -> Too
     except ValueError as exc:
         return reject(name, str(exc))
 
-    if shutil.which("git") is None:
+    if _which_without_curdir("git") is None:
         return ToolResult(ok=True, data={
             "run_id": run_id,
             "task_id": task_id,

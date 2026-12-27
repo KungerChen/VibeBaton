@@ -122,6 +122,10 @@ type WireRoleConfig = Omit<RoleConfig, 'fallback'> & {
   fallback: (string | { provider: string; model: string })[];
 };
 
+/** The configured providers, ready or not; older servers answer with the full roles config instead. */
+export type ConfiguredProvidersResponse = Pick<RolesConfigResponse, 'workspace' | 'provider_display_names'>
+  & { providers: Record<string, { display_name?: string }> };
+
 type WireRolesConfigResponse = Omit<RolesConfigResponse, 'roles'> & {
   roles: Record<string, WireRoleConfig>;
 };
@@ -344,6 +348,7 @@ export interface RestartStudioResult {
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  providers: Record<string, BaseRolesConfigResponse['providers'][string] & { display_name?: string }>;
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
@@ -2408,7 +2413,26 @@ export class BatonApiClient {
     return this.mode === 'demo' ? null : this.getRolesConfig();
   }
 
-  async getRolesConfig(): Promise<RolesConfigResponse> {
+  /** Only the configured provider names, without the checks behind the full roles config. */
+  async getConfiguredProviders(): Promise<ConfiguredProvidersResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig('providers');
+  }
+
+  /** Registers the provider display names a response carries, on its own field or on each provider. */
+  private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
+    path: string, write?: { method: 'POST'; body: object },
+  ): Promise<T> {
+    const result = await this.requestJson<T>(path, write);
+    registerProviderDisplayNames(result.provider_display_names);
+    registerProviderDisplayNames(Object.fromEntries(
+      Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
+    ));
+    return result;
+  }
+
+  getRolesConfig(only: 'providers'): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(): Promise<RolesConfigResponse>;
+  async getRolesConfig(only?: 'providers'): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
     if (this.mode === 'demo') {
       return {
         ...structuredClone(DEMO_ROLES_CONFIG),
@@ -2417,16 +2441,9 @@ export class BatonApiClient {
         policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
-    const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    if (only) return this.readProviderNames<ConfiguredProvidersResponse>('/api/config/roles?providers=1');
+    const config = await this.readProviderNames<WireRolesConfigResponse>('/api/config/roles');
     if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
-    const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
-    for (const [name, entry] of Object.entries(config.providers ?? {})) {
-      const displayName = (entry as { display_name?: unknown }).display_name;
-      if (typeof displayName === 'string' && displayName.trim()) {
-        providerDisplayNames[name] = displayName;
-      }
-    }
-    registerProviderDisplayNames(providerDisplayNames);
     return {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
@@ -2970,13 +2987,11 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  async scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
-    const res = await this.requestJson<CliRegistryScanResponse>('/api/cli-registry/scan', {
+  scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
+    return this.readProviderNames('/api/cli-registry/scan', {
       method: 'POST',
       body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
     });
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {
@@ -3199,10 +3214,8 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  async getModelCatalog(): Promise<ModelCatalogResponse> {
-    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
+  getModelCatalog(): Promise<ModelCatalogResponse> {
+    return this.readProviderNames('/api/models/catalog');
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {

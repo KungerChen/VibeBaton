@@ -203,7 +203,7 @@ class TestUpgradeRefreshSemantics(unittest.TestCase):
             server = create_server(root, port=0, static_dir=dist)
             import threading
 
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
             try:
                 port = server.server_address[1]

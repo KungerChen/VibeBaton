@@ -251,7 +251,7 @@ class StudioLauncherHelperTests(unittest.TestCase):
             with self.subTest(pref=pref):
                 state = studio_launcher._SplashState(log_path, motion_preference=pref)
                 srv = studio_launcher._SplashHTTPServer(state)
-                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 t.start()
                 try:
                     with open_loopback_request(Request(srv.url), timeout=3) as resp:
@@ -482,6 +482,120 @@ class StudioLauncherHelperTests(unittest.TestCase):
         self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "http://127.0.0.1:9999/other"))
         opener = studio_launcher.urlopen.__self__
         self.assertTrue(any(isinstance(h, studio_launcher._NoRedirectHandler) for h in opener.handlers))
+
+    def test_run_web_build_no_cwd_fallback_uses_cwd_devnull_and_timeouts(self) -> None:
+        import subprocess
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        web_dir = root / "web"
+        web_dir.mkdir()
+        log_file = root / "build.log"
+
+        # Missing npm from _which_without_curdir must fail even if shutil.which would find it in CWD.
+        with (
+            patch.object(studio_launcher, "_which_without_curdir", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "npm is unavailable"),
+        ):
+            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
+
+        # Normal run passes cwd=str(web_dir), stdin=DEVNULL, and explicit timeouts (600 / 300), no --prefix.
+        done = Mock(stdout="ok\n", returncode=0)
+        with (
+            patch.object(studio_launcher, "_which_without_curdir", return_value=r"C:\node\npm.cmd"),
+            patch.object(studio_launcher.subprocess, "run", return_value=done) as run_mock,
+        ):
+            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
+
+        self.assertEqual(len(run_mock.call_args_list), 2)
+        ci_call, build_call = run_mock.call_args_list
+        self.assertEqual(ci_call.args[0], [r"C:\node\npm.cmd", "ci"])
+        self.assertEqual(ci_call.kwargs["cwd"], str(web_dir))
+        self.assertEqual(ci_call.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(ci_call.kwargs["timeout"], 600)
+        self.assertEqual(build_call.args[0], [r"C:\node\npm.cmd", "run", "build"])
+        self.assertEqual(build_call.kwargs["cwd"], str(web_dir))
+        self.assertEqual(build_call.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(build_call.kwargs["timeout"], 300)
+
+        # TimeoutExpired on npm ci and npm run build raises clean RuntimeError and logs partial output.
+        with (
+            patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
+            patch.object(
+                studio_launcher.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(["npm", "ci"], 600, output=b"ci partial\n"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "timed out after 600s"),
+        ):
+            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
+        self.assertIn("ci partial", log_file.read_text(encoding="utf-8"))
+
+        (web_dir / "node_modules").mkdir()
+        with (
+            patch.object(studio_launcher, "web_packages_match", return_value=True),
+            patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
+            patch.object(
+                studio_launcher.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(["npm", "run", "build"], 300, output=b"build partial\n"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "timed out after 300s"),
+        ):
+            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
+        self.assertIn("build partial", log_file.read_text(encoding="utf-8"))
+
+    def test_stop_existing_studio_on_port_resolves_system32_powershell(self) -> None:
+        fake_sysroot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ps_exe = fake_sysroot / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        ps_exe.parent.mkdir(parents=True)
+        ps_exe.write_bytes(b"")
+
+        with (
+            patch.object(studio_launcher.sys, "platform", "win32"),
+            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
+            patch.object(studio_launcher, "_is_port_listening", side_effect=[True, False]),
+            patch.object(studio_launcher.subprocess, "run") as run_mock,
+        ):
+            studio_launcher._stop_existing_studio_on_port(7860, timeout_sec=0.1)
+        self.assertEqual(run_mock.call_args.args[0][0], str(ps_exe))
+
+        ps_exe.unlink()
+        with (
+            patch.object(studio_launcher.sys, "platform", "win32"),
+            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
+            patch.object(studio_launcher, "_is_port_listening", side_effect=[True, False]),
+            patch.object(studio_launcher.subprocess, "run") as run_mock,
+        ):
+            studio_launcher._stop_existing_studio_on_port(7860, timeout_sec=0.1)
+        self.assertEqual(run_mock.call_args.args[0][0], "powershell")
+
+    def test_launch_studio_terminates_and_kills_on_base_exception(self) -> None:
+        import subprocess
+
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cred = tmp / "credentials.json"
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired(["python"], 5), 0]
+
+        with (
+            patch.object(studio_launcher, "runtime_snapshot", return_value={}),
+            patch.object(studio_launcher, "needs_web_build", return_value=False),
+            patch.object(studio_launcher, "_is_port_listening", return_value=False),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            studio_launcher.launch_studio(
+                repo_path=tmp,
+                credentials_path=cred,
+                no_open=True,
+                stop_existing=Mock(),
+                server_spawner=Mock(return_value=child),
+                health_waiter=Mock(side_effect=KeyboardInterrupt()),
+            )
+        child.terminate.assert_called_once_with()
+        child.kill.assert_called_once_with()
+        self.assertEqual(child.wait.call_args_list[0].kwargs, {"timeout": 5})
+        self.assertEqual(child.wait.call_args_list[1].kwargs, {"timeout": 2})
 
 
 if __name__ == "__main__":
