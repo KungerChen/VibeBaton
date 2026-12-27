@@ -656,11 +656,16 @@ class CliInstallLoginContractTests(unittest.TestCase):
                 run_cli_install(evil, confirmed=True)  # type: ignore[arg-type]
         self.assertEqual(fakes["run"].call_args_list, [])
 
-    def test_install_maps_unresolved_npm_to_npm_cmd_on_windows(self) -> None:
-        with fake_cli_env(installed={"node"}) as fakes, patch.object(cli_registry.sys, "platform", "win32"):
+    def test_install_refuses_unresolved_bare_installer_on_windows(self) -> None:
+        with (
+            fake_cli_env(installed={"node"}) as fakes,
+            patch.object(cli_registry.sys, "platform", "win32"),
+            patch.object(cli_registry.os, "name", "nt"),
+        ):
             result = run_cli_install("claude", confirmed=True)
-        self.assertEqual(fakes["run"].call_args.args[0], ["npm.cmd", *self.claude["install_cmd"][1:]])
+        fakes["run"].assert_not_called()
         self.assertEqual((result["ok"], result["returncode"]), (False, -1))
+        self.assertIn("not found on PATH", result["output"])
         self.assertEqual(result["command"], self.claude["install_cmd"])
 
     def test_login_is_detached_and_never_waits(self) -> None:

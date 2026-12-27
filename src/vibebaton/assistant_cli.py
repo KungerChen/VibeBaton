@@ -17,7 +17,9 @@ from typing import NotRequired, Protocol, TypedDict
 from . import quota_parser
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_output import _text_from_parts
-from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
+from .cli_runner import (
+    CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree, windows_system_binary,
+)
 from .config import ProviderConfig
 from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown, _read_only_cli_args
 
@@ -200,7 +202,7 @@ def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -
             if child.get_returncode() is None:
                 with suppress(OSError, subprocess.TimeoutExpired):
                     subprocess.run(
-                        ["taskkill", "/T", "/F", "/PID", str(child.get_pid())],
+                        [windows_system_binary("taskkill"), "/T", "/F", "/PID", str(child.get_pid())],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         check=False, timeout=_TASKKILL_TIMEOUT_SEC,
                         creationflags=subprocess.CREATE_NO_WINDOW,

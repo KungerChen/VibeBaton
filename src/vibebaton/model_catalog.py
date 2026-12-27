@@ -813,8 +813,15 @@ def _default_codex_cache_path() -> Path:
     return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "models_cache.json"
 
 
+def _default_which(which: Callable[[str], str | None]) -> Callable[[str], str | None]:
+    if which is shutil.which and os.name == "nt":
+        from .cli_runner import _which_without_curdir
+        return _which_without_curdir
+    return which
+
+
 def _resolve_agy_for_probe(which: Callable[[str], str | None]) -> str | None:
-    found = which("agy")
+    found = _default_which(which)("agy")
     if found or which is not shutil.which:
         return found
     from .cli_runner import resolve_cli_binary
@@ -830,6 +837,7 @@ def probe_cli_models(
 ) -> CliModels:
     """Ask each subscription CLI what it offers; a missing, slow, or unreadable CLI is simply left out."""
     found: CliModels = {}
+    which_fn = _default_which(which)
     agy = _resolve_agy_for_probe(which)
     if agy:
         try:
@@ -842,7 +850,7 @@ def probe_cli_models(
                 found["agy_sub"] = agy_models
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-    gemini = which("gemini")
+    gemini = which_fn("gemini")
     if gemini:
         try:
             proc = run(
@@ -2138,7 +2146,7 @@ def probe_cli_declared_efforts(
 ) -> dict[str, list[str]]:
     """Tool-wide effort lists a CLI declares; a missing or unparsable CLI is left out."""
     found: dict[str, list[str]] = {}
-    claude = which("claude")
+    claude = _default_which(which)("claude")
     if claude:
         try:
             proc = run([claude, "--help"], capture_output=True, text=True,

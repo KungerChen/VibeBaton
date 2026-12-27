@@ -26,7 +26,7 @@ INJECTED_SPAWNERS = {("model_catalog.py", "run"), ("desktop_app.py", "popen")}
 # Calls that open a window on purpose or never run on Windows: (file, function, first argument).
 EXEMPT = {
     ("desktop_app.py", "launch_studio_window", "*"): "starts the browser window Studio is shown in",
-    ("web_server.py", "_open_local_path", "['explorer', f'/select,{target}']"): "opens the file manager",
+    ("web_server.py", "_open_local_path", "[windows_system_binary('explorer'), f'/select,{target}']"): "opens the file manager",
     ("web_server.py", "_open_local_path", "argv"): "macOS: opens Finder",
     ("web_server.py", "_open_local_path", "['xdg-open', str(open_target)]"): "Linux: opens the file manager",
     ("web_server.py", "_pick_workspace_directory", "['osascript', '-e', script, start]"): "macOS folder dialog",
