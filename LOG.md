@@ -9145,3 +9145,21 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`536ee636`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,348 passed / 0 failed / 7 skipped**，耗时再刷新低至 **90.8s**，累计较第 18 波 351.8s 提速 **261.0s / -74.2% / 3.88x**；回执 `536ee636e752-e6783c977856`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-205100-opt-wave47-cross-module-lifecycle-api-contracts
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@b5ada7b3`，代码提交 `e3252060`..`49cf68a6`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **跨模块状态机与恢复链 3 项修复（`49cf68a6`）**：
+    - `web_recovery.py`：`_plan()` 将 `milestone_recovery.STARTED` 守卫前置至 `info["can_return"]` 之前，防止 `milestone_recovery._repair` 验后失败的 AI 提交被误判为可交还的就绪人工交接。
+    - `milestone_recovery.py` & `db.py`：新增 `DEFERRED = "milestone_recovery_deferred"` 事件并在 `_RepairersLimited` 与 `_ProviderAuthExpired` 退出接管后发射，消除驳回 `unfinished_write` 或批准 `auth_expired` 恢复时触发 `milestone_recovery_conflict`；`_fail_running_milestones()` 同步将无待决事项、无 `merge_intent`、无 `review_wait` 的孤立 `WAITING_HUMAN` 里程碑收口为 `FAILED`。
+    - `engine.py`（+12 行）：`return_handoff_run` 后 `cleanup_takeover_worktrees` 失败时，若最新 `failure_retried` 为 `mode == "handoff"`，改暂停运行并发提醒（保留已提交交接成果）而非把运行标成 `FAILED` 留下 `PENDING` 里程碑。
+  - **前后端 API 契约 2 项修复（`e3252060`）**：
+    - `web/src/components/guided/MobileWorkbench.tsx`：`submitFinalize` 对 `'revise'` 同步绑定 `targetInfo.workspace`，且无人值守运行先请求 `previewUnattended({ parent_run_id, expected_workspace })` 并附带 `unattended: { confirmation }`，修复手机端无人值守修订必报 `409 UNATTENDED_PREVIEW_CHANGED`。
+    - `web_server.py`（净增 0 行）& `web_assistant.py`：`GET /api/assistant/chat/:session_id/telemetry` 透传并校验 `expected_workspace`，失配返回 `409 WORKSPACE_CHANGED`、非法 JSON 返回 `400`。
+- **验证**：
+  - 前端全量（`e3252060`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**、`vite build` 9.29s 0 警告。
+  - Python 双平台独立全量（`49cf68a6`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,354 passed / 0 failed / 7 skipped**，回执 `49cf68a6936e-bef73d7e3145`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +12、无超 1,500 行新文件）。
