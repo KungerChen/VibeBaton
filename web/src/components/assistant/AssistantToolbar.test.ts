@@ -502,3 +502,32 @@ test('a non-current provider cooldown restores the original order when it expire
     unmount();
   }
 });
+
+test('does not re-bind the document keydown listener across re-renders while keeping the latest handler', async () => {
+  const { doc, unmount, store, select } = await mountToolbar();
+  try {
+    const addSpy = vi.spyOn(doc, 'addEventListener');
+    const removeSpy = vi.spyOn(doc, 'removeEventListener');
+
+    await act(async () => { store.setDraft('first'); });
+    await act(async () => { store.setDraft('second'); });
+    await act(async () => { store.setDraft('third'); });
+
+    const keydownAdds = addSpy.mock.calls.filter(([type]) => type === 'keydown');
+    const keydownRemoves = removeSpy.mock.calls.filter(([type]) => type === 'keydown');
+    expect(keydownAdds).toHaveLength(0);
+    expect(keydownRemoves).toHaveLength(0);
+
+    const shortcut = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), {
+      ctrlKey: true, shiftKey: true, code: 'Period', repeat: false, isComposing: false,
+    });
+    await act(async () => {
+      doc.dispatchEvent(shortcut);
+      await Promise.resolve();
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select.mock.calls[0]?.[1]).toBe('high');
+  } finally {
+    unmount();
+  }
+});

@@ -1,5 +1,5 @@
 import './AssistantPanel.css';
-import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useI18n } from '../../i18n';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
@@ -15,7 +15,8 @@ import { Chevron } from '../ui/Chevron';
 import { MarkdownView } from '../ui/MarkdownView';
 import { detectSecret } from './api';
 import {
-  assistantStore, latestPendingCard, useAssistantStore, useQuotaCooldown, type AssistantMessage, type AssistantStore, type DividerEntry,
+  assistantStore, latestPendingCard, useAssistantStore, useQuotaCoolingDown,
+  type ActiveAnswer, type AssistantMessage, type AssistantStore, type DividerEntry,
 } from './assistantStore';
 import { AssistantToolbar, type AssistantControls } from './AssistantToolbar';
 import { BoundaryCard } from './BoundaryCard';
@@ -29,7 +30,7 @@ import { NavigateLink } from './NavigateLink';
 import { PANEL_COPY } from './panelCopy';
 import { PersonaAvatar } from './PersonaAvatar';
 import { QuestionCard } from './QuestionCard';
-import { revealedText, useSteadyReveal } from './steadyReveal';
+import { createRevealPace, revealedText, useSteadyReveal, type RevealPace } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 import { useAssistantScroll } from './useAssistantScroll';
@@ -220,6 +221,118 @@ function ThinkingDots() {
   );
 }
 
+function hasForeignOrigin(origin: WorkspaceIdentity | null, workspace: WorkspaceIdentity | null): origin is WorkspaceIdentity {
+  return Boolean(origin && workspace && !sameWorkspace(origin, workspace));
+}
+
+function OriginTag({ origin, workspace, fromProject }: {
+  origin: WorkspaceIdentity | null;
+  workspace: WorkspaceIdentity | null;
+  fromProject: string;
+}) {
+  if (!hasForeignOrigin(origin, workspace)) return null;
+  return (
+    <p className="assistant-panel__from-project" data-assistant-from-project="true" title={origin.path}>
+      {fromProject.replace('{project}', () => workspaceName(origin.path))}
+    </p>
+  );
+}
+
+interface TailReplyProps {
+  text: string;
+  turn: number;
+  paceStream: boolean;
+  revealRef: RefObject<RevealPace>;
+  animate: boolean;
+  replyKey: object;
+  locale: Locale;
+  reducedMotion: boolean;
+  carryInWorkspace: WorkspaceIdentity | null;
+  carryInCopy: typeof PANEL_COPY[Locale]['carryIn'];
+}
+
+/** Isolates 30ms steady reveal for the settled tail reply so AssistantPanel does not re-render per tick. */
+function TailReply({
+  text, turn, paceStream, revealRef, animate, replyKey, locale, reducedMotion, carryInWorkspace, carryInCopy,
+}: TailReplyProps) {
+  const shown = useSteadyReveal(text, turn, paceStream, false, revealRef);
+  if (shown < text.length) {
+    return <MarkdownView markdown={revealedText(text, shown)} locale={locale} copyStyle="icon" breaks streaming />;
+  }
+  return (
+    <>
+      <AssistantReply text={text} animate={animate} replyKey={replyKey} locale={locale} reducedMotion={reducedMotion} />
+      {carryInWorkspace && <CarryIn text={text} workspace={carryInWorkspace} copy={carryInCopy} />}
+    </>
+  );
+}
+
+interface ActiveAnswerItemProps {
+  answer: ActiveAnswer;
+  turn: number;
+  startedAt: number;
+  firstTextAt: number | null;
+  paceStream: boolean;
+  paceThinking: boolean;
+  typewriterReply: boolean;
+  reducedMotion: boolean;
+  language: Locale;
+  workspace: WorkspaceIdentity | null;
+  revealRef: RefObject<RevealPace>;
+  onKeepReading(): void;
+}
+
+/** Isolates 30ms reveal ticks and 1s elapsed timer for the active streaming answer from AssistantPanel. */
+const ActiveAnswerItem = memo(function ActiveAnswerItem({
+  answer, turn, startedAt, firstTextAt, paceStream, paceThinking, typewriterReply,
+  reducedMotion, language, workspace, revealRef, onKeepReading,
+}: ActiveAnswerItemProps) {
+  const copy = ASSISTANT_STRINGS[language];
+  const design = PANEL_COPY[language];
+  const shown = useSteadyReveal(answer.text, turn, paceStream, true, revealRef);
+  const shownThinking = useSteadyReveal(answer.thinking, turn, paceThinking, true);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
+    return () => globalThis.clearInterval(timer);
+  }, []);
+  const elapsedSec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const thoughtSec = firstTextAt === null ? elapsedSec
+    : Math.max(0, Math.floor((firstTextAt - startedAt) / 1000));
+  // Each phase names what is really happening: plain thinking unless a tool is running.
+  const phaseText = answer.status === 'tool' && answer.toolName
+    ? copy.toolStatus[answer.toolName] ?? copy.status.tool : copy.status[answer.status];
+  const statusText = elapsedSec >= 10 ? `${phaseText} · ${language === 'zh' ? `${elapsedSec} 秒` : `${elapsedSec}s`}` : phaseText;
+
+  return (
+    <li className="assistant-panel__message assistant-panel__message--assistant" data-role="assistant" data-active-answer="true" data-streaming-text={Boolean(answer.text && !typewriterReply) || undefined}>
+      <OriginTag origin={answer.workspace} workspace={workspace} fromProject={copy.fromProject} />
+      {answer.thinking && (
+        <ThinkingBox
+          text={revealedText(answer.thinking, shownThinking)}
+          defaultOpen
+          thinking={!answer.text}
+          streaming={!answer.text || shownThinking < answer.thinking.length}
+          label={answer.text ? (thoughtSec ? design.thoughtFor(thoughtSec) : copy.thinking.done)
+            : (elapsedSec ? design.thinkingFor(elapsedSec) : copy.thinking.active)}
+          locale={language}
+          onToggle={onKeepReading}
+        />
+      )}
+      {answer.text && !typewriterReply ? (
+        <MarkdownView markdown={revealedText(answer.text, shown)} locale={language} copyStyle="icon" breaks streaming />
+      ) : (!answer.thinking || answer.status === 'tool') ? (
+        <div className="assistant-panel__thinking" role="status" data-thinking="true"
+          data-reduced-motion={reducedMotion ? 'true' : undefined}>
+          <span className="assistant-panel__status">{statusText}</span>
+          <ThinkingDots />
+          {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
+        </div>
+      ) : null}
+    </li>
+  );
+});
+
 /**
  * The assistant conversation: header, messages, thinking state and composer. The panel itself
  * owns no transport state; the store keeps the conversation across panel remounts.
@@ -295,7 +408,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const compacting = state.compactPhase === 'compacting';
   const locked = compacting || state.busyCardId !== null;
   const composerDisabled = generating || locked || !canSend;
-  const cooldown = useQuotaCooldown(state.quotas[state.connection?.provider ?? '']?.quota);
+  const coolingDown = useQuotaCoolingDown(state.quotas[state.connection?.provider ?? '']?.quota);
   const tierDecision = answer?.tierDecision ?? state.connection?.tierDecision;
   const streamingTier = tierDecision ? isStreamingTier(tierDecision) : false;
   // A non-stream reply arrives as one full-text delta and then its done event. With the typewriter
@@ -306,6 +419,8 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   // A streaming tier shows text as it arrives. A fast model sends a whole reply in a few chunks, so the
   // panel releases it at typing speed, and the finished message carries on from where the stream was.
   const paceStream = typewriterEnabled && !reducedMotion && streamingTier;
+  const paceThinking = typewriterEnabled && !reducedMotion;
+  const revealRef = useRef<RevealPace>(createRevealPace());
   const stream = useRef({
     turn: 0, generating: false, repliesBefore: -1, tail: null as AssistantMessage | null,
     startedAt: 0, firstTextAt: null as number | null,
@@ -327,32 +442,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   }
   if (answer?.text && stream.current.firstTextAt === null) stream.current.firstTextAt = Date.now();
   const tail = stream.current.tail !== null && stream.current.tail === state.messages[latestAssistant] ? stream.current.tail : null;
-  const shown = useSteadyReveal(
-    answer ? answer.text : tail?.role === 'assistant' ? tail.content : '', stream.current.turn, paceStream, generating,
-  );
-  const paceThinking = typewriterEnabled && !reducedMotion;
-  const shownThinking = useSteadyReveal(
-    answer?.thinking ?? '', stream.current.turn, paceThinking, generating,
-  );
   const primaryCardId = latestPendingCard(state)?.cardId;
   const workspace = state.currentWorkspace;
   const profile = state.profile;
   const personaName = profile?.name ?? copy.persona.names.default;
   const temporary = state.mode === 'temporary';
   const secretWarning = secretBlocked || state.error?.code === 'SECRET_DETECTED';
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!generating) return;
-    const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
-    return () => globalThis.clearInterval(timer);
-  }, [generating]);
-  const elapsedSec = generating ? Math.max(0, Math.floor((now - stream.current.startedAt) / 1000)) : 0;
-  const thoughtSec = stream.current.firstTextAt === null ? elapsedSec
-    : Math.max(0, Math.floor((stream.current.firstTextAt - stream.current.startedAt) / 1000));
-  // Each phase names what is really happening: plain thinking unless a tool is running.
-  const phaseText = !answer ? '' : answer.status === 'tool' && answer.toolName
-    ? copy.toolStatus[answer.toolName] ?? copy.status.tool : copy.status[answer.status];
-  const statusText = answer && elapsedSec >= 10 ? `${phaseText} · ${language === 'zh' ? `${elapsedSec} 秒` : `${elapsedSec}s`}` : phaseText;
 
   function setDraft(text: string) {
     panelStore.setDraft(text);
@@ -367,7 +462,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
 
   function submit() {
     const message = input.trim();
-    if (!message || composerDisabled || cooldown > 0) return;
+    if (!message || composerDisabled || coolingDown) return;
     if (detectSecret(message)) {
       setSecretBlocked(true);
       return;
@@ -416,34 +511,42 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
     }
   }
 
-  function renderOrigin(origin: WorkspaceIdentity | null) {
-    if (!origin || !workspace || sameWorkspace(origin, workspace)) return null;
-    return <p className="assistant-panel__from-project" data-assistant-from-project="true" title={origin.path}>
-      {copy.fromProject.replace('{project}', () => workspaceName(origin.path))}
-    </p>;
-  }
-
   function renderMessage(message: AssistantMessage, index: number) {
     switch (message.role) {
       case 'user':
         return <p className="assistant-panel__user-text">{message.content}</p>;
       case 'assistant': {
-        const origin = renderOrigin(message.workspace);
-        if (!origin && !message.content && !message.thinking && !message.stopped) return null;
+        const foreignOrigin = hasForeignOrigin(message.workspace, workspace);
+        if (!foreignOrigin && !message.content && !message.thinking && !message.stopped) return null;
         const duration = thinkingTimes.get(message);
         const thinkingLabel = duration ? design.thoughtFor(duration) : copy.thinking.done;
+        const carryInWorkspace = workspace && message.workspace && !foreignOrigin ? message.workspace : null;
         return <>
-          {origin}
+          <OriginTag origin={message.workspace} workspace={workspace} fromProject={copy.fromProject} />
           {message.thinking ? (
             <ThinkingBox text={message.thinking} defaultOpen={false} label={thinkingLabel} locale={language}
               onToggle={scroll.keepReading} />
           ) : null}
-          {!message.content ? null : message === tail && shown < message.content.length
-            ? <MarkdownView markdown={revealedText(message.content, shown)} locale={language} copyStyle="icon" breaks streaming />
-            : <><AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
-              reducedMotion={reducedMotion} />
-              {workspace && message.workspace && !origin
-                && <CarryIn text={message.content} workspace={message.workspace} copy={design.carryIn} />}</>}
+          {!message.content ? null : message === tail ? (
+            <TailReply
+              text={message.content}
+              turn={stream.current.turn}
+              paceStream={paceStream}
+              revealRef={revealRef}
+              animate={animateReplies && index === latestAssistant}
+              replyKey={message}
+              locale={language}
+              reducedMotion={reducedMotion}
+              carryInWorkspace={carryInWorkspace}
+              carryInCopy={design.carryIn}
+            />
+          ) : (
+            <>
+              <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
+                reducedMotion={reducedMotion} />
+              {carryInWorkspace && <CarryIn text={message.content} workspace={carryInWorkspace} copy={design.carryIn} />}
+            </>
+          )}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -473,7 +576,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         const { groupId } = message.question;
         return <QuestionCard question={message.question} locale={language}
           currentWorkspace={verifiedWorkspace === undefined ? workspace : verifiedWorkspace}
-          disabled={composerDisabled || cooldown > 0}
+          disabled={composerDisabled || coolingDown}
           edit={message.edit} onEdit={(edit) => panelStore.editQuestion(groupId, edit)}
           onSubmit={(answers) => {
             setSecretBlocked(false);
@@ -601,31 +704,20 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
               .filter((divider) => divider.beforeMessageIndex >= state.messages.length)
               .map((divider, index) => renderDivider(divider, `divider-end-${index}`))}
             {answer && (
-              <li className="assistant-panel__message assistant-panel__message--assistant" data-role="assistant" data-active-answer="true" data-streaming-text={Boolean(answer.text && !typewriterReply) || undefined}>
-                {renderOrigin(answer.workspace)}
-                {answer.thinking && (
-                  <ThinkingBox
-                    text={revealedText(answer.thinking, shownThinking)}
-                    defaultOpen
-                    thinking={!answer.text}
-                    streaming={generating && (!answer.text || shownThinking < answer.thinking.length)}
-                    label={answer.text ? (thoughtSec ? design.thoughtFor(thoughtSec) : copy.thinking.done)
-                      : (elapsedSec ? design.thinkingFor(elapsedSec) : copy.thinking.active)}
-                    locale={language}
-                    onToggle={scroll.keepReading}
-                  />
-                )}
-                {answer.text && !typewriterReply ? (
-                  <MarkdownView markdown={revealedText(answer.text, shown)} locale={language} copyStyle="icon" breaks streaming />
-                ) : (!answer.thinking || answer.status === 'tool') ? (
-                  <div className="assistant-panel__thinking" role="status" data-thinking="true"
-                    data-reduced-motion={reducedMotion ? 'true' : undefined}>
-                    <span className="assistant-panel__status">{statusText}</span>
-                    <ThinkingDots />
-                    {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
-                  </div>
-                ) : null}
-              </li>
+              <ActiveAnswerItem
+                answer={answer}
+                turn={stream.current.turn}
+                startedAt={stream.current.startedAt}
+                firstTextAt={stream.current.firstTextAt}
+                paceStream={paceStream}
+                paceThinking={paceThinking}
+                typewriterReply={typewriterReply}
+                reducedMotion={reducedMotion}
+                language={language}
+                workspace={workspace}
+                revealRef={revealRef}
+                onKeepReading={scroll.keepReading}
+              />
             )}
             {showSuggestions && (
               <li className="assistant-panel__followups">
@@ -706,10 +798,10 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
               <button type="button" className="assistant-panel__send"
                 data-primary={generating || !locked && !primaryCardId ? 'true' : undefined}
                 aria-label={generating ? copy.stop : copy.send}
-                title={generating ? copy.stop : cooldown > 0 ? design.cooldown : copy.send}
+                title={generating ? copy.stop : coolingDown ? design.cooldown : copy.send}
                 data-mode={generating ? 'stop' : 'send'}
                 onClick={generating ? () => { void panelStore.stop(); } : submit}
-                disabled={locked || (generating ? answer.stopping : !canSend || cooldown > 0 || !input.trim())}
+                disabled={locked || (generating ? answer.stopping : !canSend || coolingDown || !input.trim())}
               >
                 <svg className="assistant-panel__send-arrow" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M8 12.5V3.5M4.25 7.25L8 3.5l3.75 3.75" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />

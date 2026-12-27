@@ -214,7 +214,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     const button = root.current?.querySelector?.<HTMLButtonElement>('.assistant-tools__model') ?? null;
     modelTriggerRef.current = button;
     return () => { if (modelTriggerRef.current === button) modelTriggerRef.current = null; };
-  });
+  }, [modelTriggerRef, pickerKey]);
   function openModelPicker() {
     setPopup(null);
     setError(false);
@@ -243,18 +243,21 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
       badge: !warn && forecast != null ? pct : undefined,
     };
   });
+  const cycleHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  cycleHandlerRef.current = (event: KeyboardEvent) => {
+    if (!selected || locked || !hasEffortChoice || event.isComposing || event.repeat || event.defaultPrevented
+        || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== 'Period') return;
+    event.preventDefault();
+    const next = effortRows[(effortRows.indexOf(currentEffort) + 1) % effortRows.length];
+    void choose(selected, next || null);
+  };
   useEffect(() => {
     const doc = root.current?.ownerDocument;
-    function cycle(event: KeyboardEvent) {
-      if (!selected || locked || !hasEffortChoice || event.isComposing || event.repeat || event.defaultPrevented
-          || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== 'Period') return;
-      event.preventDefault();
-      const next = effortRows[(effortRows.indexOf(currentEffort) + 1) % effortRows.length];
-      void choose(selected, next || null);
-    }
-    doc?.addEventListener('keydown', cycle);
-    return () => doc?.removeEventListener('keydown', cycle);
-  });
+    if (!doc) return;
+    const onKeyDown = (event: KeyboardEvent) => cycleHandlerRef.current(event);
+    doc.addEventListener('keydown', onKeyDown);
+    return () => doc.removeEventListener('keydown', onKeyDown);
+  }, []);
   const contextTitle = copy.context + ' · ' + usageLabel + ' · ' + formatTokenCount(used, locale, true)
     + ' / ' + formatTokenCount(windowTokens, locale);
   return <div ref={root} className="assistant-tools"
