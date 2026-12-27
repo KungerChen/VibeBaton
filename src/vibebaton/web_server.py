@@ -1044,13 +1044,15 @@ def _load_guided_session(repo: Path) -> dict[str, Any]:
         raise _SessionIOError(f"Guided session could not be read: {exc}") from exc
 
 
-def _save_guided_session(repo: Path, session: dict[str, Any]) -> int:
+def _save_guided_session(repo: Path, session: dict[str, Any], *, derived: bool = False) -> int:
+    """Save under the session lock. A ``derived`` record is no edit, so it keeps the revision that windows compare."""
     try:
-        return guided_session.commit_session(repo, session)
+        (guided_session.save_session if derived else guided_session.commit_session)(repo, session)
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
     except OSError as exc:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
+    return session["revision"]
 
 
 def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "",
@@ -1086,10 +1088,14 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         _save_guided_session(repo, session)
 
 
-def _brainstorm_content_changed(current: dict[str, Any], previous: dict[str, Any]) -> bool:
-    return any(current[field] != previous[field] for field in (
+def _check_brainstorm_unchanged(repo: Path, epoch: int, current: Mapping[str, Any] = {},
+                                previous: Mapping[str, Any] = {}) -> None:
+    """Refuse a late result after a reset or, given both drafts, a newer conversation. The caller holds the session lock."""
+    if _SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != epoch or any(current.get(field) != previous.get(field) for field in (
         "messages", "checklist", "latest_rfc_draft", "has_online_draft",
-    ))
+    )):
+        raise _LineageError("BRAINSTORM_SESSION_CHANGED",
+                            "The brainstorm session changed during this turn; reload it before retrying")
 
 
 def _merge_session_update(current: dict[str, Any], update: dict[str, Any],
@@ -6014,26 +6020,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         requested = payload.get("requested_l0_model")
         if requested is not None and (not isinstance(requested, str) or not requested.strip()):
             raise _BadRequest("requested_l0_model must be a non-empty provider:model string or null")
-        expected = _expected_workspace(payload)
-        with self.server.config_lock:
-            repo = self.server.repo_path
-            if expected is not None and expected != (str(repo), self.server.workspace_generation):
-                raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the brainstorm could start")
-            config = self.server.loader.current
+        repo, config, started = self._recommendation_start(payload)
+        _, reset_epoch, original_session = started
         overrides = self._lineup_overrides(payload, config)
-        with _session_lock(repo):
-            original_session = _load_guided_session(repo)
-            draft = original_session["brainstorm"]
-            reset_epoch = _SESSION_RESET_EPOCHS.get(repo.resolve(), 0)
-            if "latest_rfc_draft" in payload:
-                latest = payload["latest_rfc_draft"]
-                if not isinstance(latest, str) or (draft["has_online_draft"] and not latest.strip()):
-                    raise _BadRequest("latest_rfc_draft must preserve the existing online draft")
-            else:
-                latest = draft["latest_rfc_draft"]
-            l0_role = "brainstorm_and_final_gate"
-            selected = (requested if "requested_l0_model" in payload else
-                        None if l0_role in overrides else draft["selected_l0_model"])
+        draft = original_session["brainstorm"]
+        latest = payload.get("latest_rfc_draft", draft["latest_rfc_draft"])
+        if "latest_rfc_draft" in payload and (
+                not isinstance(latest, str) or (draft["has_online_draft"] and not latest.strip())):
+            raise _BadRequest("latest_rfc_draft must preserve the existing online draft")
+        l0_role = "brainstorm_and_final_gate"
+        selected = (requested if "requested_l0_model" in payload else
+                    None if l0_role in overrides else draft["selected_l0_model"])
         if selected:
             provider, separator, model = selected.partition(":")
             if not separator or provider not in config.providers or not model.strip():
@@ -6051,12 +6048,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with _session_lock(repo):
             session = _load_guided_session(repo)
             current_draft = session["brainstorm"]
-            if (_SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != reset_epoch or
-                    _brainstorm_content_changed(current_draft, draft)):
-                raise _LineageError(
-                    "BRAINSTORM_SESSION_CHANGED",
-                    "The brainstorm session changed during this turn; reload it before retrying",
-                )
+            _check_brainstorm_unchanged(repo, reset_epoch, current_draft, draft)
             if current_draft["has_online_draft"] and (
                 not isinstance(result.get("rfc_markdown"), str)
                 or not result["rfc_markdown"].strip() or result.get("offline")
@@ -6087,22 +6079,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             readiness = self._readiness(repo, config)
             with _session_lock(repo):
                 session = _load_guided_session(repo)
-                if (_SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != reset_epoch or
-                        _brainstorm_content_changed(session["brainstorm"], completed_draft)):
-                    raise _LineageError(
-                        "BRAINSTORM_SESSION_CHANGED",
-                        "The brainstorm session changed during this turn; reload it before retrying",
-                    )
+                _check_brainstorm_unchanged(repo, reset_epoch, session["brainstorm"], completed_draft)
                 if previous is None:
                     previous = _recommendation_base_lineup(session)
             result["recommendation"] = self._blueprint_recommendation(
                 repo, readiness, result.get("rfc_markdown", ""), result.get("guide", {}).get("size"),
-                previous, session,
+                previous, session, started,
             )
         self._send_json(200, result)
 
+    def _recommendation_start(self, payload: Mapping[str, Any]) -> tuple[Path, BatonConfig, tuple[int, int, dict[str, Any]]]:
+        """The workspace, with its generation, reset epoch and session as they are before any slow work."""
+        with self.server.config_lock:
+            self._check_config_workspace_locked(payload)
+            repo = self.server.repo_path
+            with _session_lock(repo):
+                return repo, self.server.loader.current, (
+                    self.server.workspace_generation, _SESSION_RESET_EPOCHS.get(repo.resolve(), 0), _load_guided_session(repo))
+
     def _blueprint_recommendation(self, repo: Path, readiness: ReadinessSnapshot, rfc_markdown: str, size: object,
-                                  previous: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
+                                  previous: dict[str, Any] | None, session: dict[str, Any],
+                                  started: tuple[int, int, dict[str, Any]]) -> dict[str, Any]:
         """The recommendation for a ready blueprint; the chat and the pasted-RFC lane share it."""
         if session["active_run_id"] in _json_object(session["brainstorm"].get("replan_contexts")):
             readiness = replace(readiness, chosen_roles={})  # A revision keeps its parent's team.
@@ -6118,14 +6115,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
             laid = {role: {spec: own[role]} for role, spec in lineup["model_overrides"].items()
                     if role in (*readiness.chosen_roles, "milestone_reviewer") and spec != own.get(role, spec)}
-            with _session_lock(repo):
-                _save_guided_session(repo, _merge_session_update(
-                    _load_guided_session(repo), {"workflow": {"guided_settings_roles": laid}}))
+            self._record_settings_roles(repo, laid, started)
         # The flow the engine picks for this RFC when launched as recommended with the lean switch on.
         recommendation["flow"], recommendation["flow_reason"] = plan_flow(
             recommendation["size"], recommendation["mode"], rfc_markdown,
         )
         return recommendation
+
+    def _record_settings_roles(self, repo: Path, laid: dict[str, dict[str, str]],
+                               started: tuple[int, int, dict[str, Any]]) -> None:
+        """Merge what the settings replaced, except where another request has recorded a newer source since the start."""
+        generation, epoch, before = started
+        with self.server.config_lock, _session_lock(repo):
+            self._check_run_workspace((str(repo), generation))
+            _check_brainstorm_unchanged(repo, epoch)
+            session = _load_guided_session(repo)
+            held, known = (_json_object(item["workflow"].get("guided_settings_roles")) for item in (session, before))
+            fresh = {role: {spec: own} for role, specs in laid.items() for spec, own in specs.items()
+                     if own != _json_object(held.get(role)).get(spec) == _json_object(known.get(role)).get(spec)}
+            if fresh:
+                _save_guided_session(repo, _merge_session_update(
+                    session, {"workflow": {"guided_settings_roles": fresh}}), derived=True)
 
     def _post_guided_recommend(self) -> None:
         payload = self._read_json_body()
@@ -6133,14 +6143,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         size = payload.get("size")
         if size is not None and size not in ("small", "medium", "large"):
             raise _BadRequest("size must be small, medium, large, or null")
-        repo, config = self._blueprint_workspace(payload)
+        repo, config, started = self._recommendation_start(payload)
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
         base, keep = _recommendation_base_lineup(session), payload.get("keep_team") is True
         standing = _standing_lineup(session, readiness) if keep else None
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, size, standing or base, session,
+            repo, readiness, markdown, size, standing or base, session, started,
         )
         if standing:  # A new size alone does not change it.
             recommendation["lineup"] = {**standing, "size": recommendation["size"]}
