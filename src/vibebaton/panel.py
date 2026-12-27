@@ -852,7 +852,9 @@ async def run_panel_phase(
     gathered = await asyncio.gather(*(consult(m) for m in members), return_exceptions=True)
     results: list[PanelMemberResult] = []
     for member, item in zip(members, gathered):
-        if isinstance(item, (RunLimitPause, PanelPhaseError)):
+        if isinstance(item, (RunLimitPause, PanelPhaseError)) or (
+            isinstance(item, BaseException) and not isinstance(item, Exception)
+        ):
             raise item
         if isinstance(item, BaseException):  # consult() records Exceptions itself; this covers the rest
             item = PanelMemberResult(
