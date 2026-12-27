@@ -218,13 +218,14 @@ def _iter_json_objects(text: str) -> Iterable[dict[str, object]]:
 
 
 def _walk_dicts(root: object) -> Iterable[dict[str, object]]:
-    if isinstance(root, dict):
-        yield root
-        for value in root.values():
-            yield from _walk_dicts(value)
-    elif isinstance(root, list):
-        for item in root:
-            yield from _walk_dicts(item)
+    stack: list[object] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            yield node
+            stack.extend(reversed(node.values()))
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
 
 
 def _finite_number(value: object) -> float | None:
@@ -348,22 +349,27 @@ def _billing_reason_from_events(events: list[dict[str, object]]) -> str | None:
     return None
 
 
+_MAX_DIAG_DEPTH = 64
+
+
 def service_diagnostics(value: object) -> list[str]:
     """Keep provider error structure for quota_parser, with raw strings for configured patterns."""
     parts: list[str] = []
 
-    def transport(item: object) -> object:
+    def transport(item: object, depth: int = 0) -> object:
+        if depth >= _MAX_DIAG_DEPTH:
+            return None
         if isinstance(item, dict):
             if "role" in item or "content" in item:
                 return None
             # Keep the exact hierarchy, including nested reset timestamps. A false
             # boolean must not become a billing signal via its serialized key.
-            return {k: transport(v) for k, v in item.items()
+            return {k: transport(v, depth + 1) for k, v in item.items()
                     if k not in ("choices", "output", "output_text", "response", "usage", "prompt", "messages",
                                  "request_id", "requestId", "trace_id", "traceId", "id")
                     and (k != "spend_control_reached" or v is True)}
         if isinstance(item, list):
-            return [transport(v) for v in item]
+            return [transport(v, depth + 1) for v in item]
         if isinstance(item, str) and item:
             parts.append(item)
         return item
