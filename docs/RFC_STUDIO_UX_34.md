@@ -6,7 +6,7 @@ Windows 本地静默启动在关闭旧实例前和启动新服务前各确认一
 
 ## 约束
 
-仅限 src/vibebaton/studio_launcher.py 和 tests/test_studio_launcher.py 的检查及相关测试。沿用 WIN-014、WIN-020、WIN-023。保持现有进程选择、回收、运行证明、构建依赖和资源校验、就绪握手、主机参数、原超时和错误语义。不借此改变旧版本、鉴权、启动器界面、入口及脚本。相对 16ff69d0 生产和合计净增各 <=0，消除本职责重复构造，不得挤行、删断言或放宽测试。
+仅限 src/vibebaton/studio_launcher.py 和 tests/test_studio_launcher.py 的检查及相关测试。沿用 WIN-014、WIN-020、WIN-023。保持现有进程选择、回收、运行证明、构建依赖和资源校验、就绪握手、主机参数、原超时和错误语义。不借此改变旧版本、鉴权、启动器界面、入口及脚本。相对 7b3d3716 生产和合计净增各 <=0，消除本职责重复构造，不得挤行、删断言或放宽测试。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base 16ff69d0 --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 7b3d3716 --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
