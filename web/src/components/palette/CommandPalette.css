@@ -104,7 +104,7 @@
   font-size: var(--fs-meta);
 }
 
-.command-palette__meta { flex-basis: 100%; }
+.command-palette__meta { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 
 .command-palette__meta,
 .command-palette__value,

@@ -5,7 +5,7 @@ import { MESSAGES } from '../../i18n/messages';
 import { clickedBackdrop, useOverlay } from '../../lib/overlay';
 import type { CommandPaletteProps } from './CommandPalette';
 import { matchPaletteCommands } from './matcher';
-import { buildTermCommands, type PaletteCommand, type PaletteGroup } from './registry';
+import { buildTaskCommands, buildTermCommands, type PaletteCommand, type PaletteGroup } from './registry';
 import { PALETTE_OVERLAY_ID } from './shortcut';
 
 const CommandPalette = lazy(() => import('./CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
@@ -13,13 +13,11 @@ type Props = Omit<CommandPaletteProps, 'open' | 'initialQuery' | 'initialSelecti
 const start = { offset: 0, confirmedId: undefined as string | undefined };
 
 export function paletteMatches(
-  { commands, onOpenTerm, locale, glossaryEntries }: Pick<Props, 'commands' | 'onOpenTerm' | 'locale'> & { glossaryEntries?: readonly GlossaryEntry[] | null },
+  { commands, tasks, onOpenTerm, locale, glossaryEntries }: Pick<Props, 'commands' | 'tasks' | 'onOpenTerm' | 'locale'> & { glossaryEntries?: readonly GlossaryEntry[] | null },
   query: string,
 ) {
-  const all = onOpenTerm && query.trim()
-    ? [...commands, ...buildTermCommands(query, onOpenTerm, locale, glossaryEntries)]
-    : commands;
-  return matchPaletteCommands(all, query);
+  const terms = onOpenTerm ? buildTermCommands(query, onOpenTerm, locale, glossaryEntries) : [];
+  return matchPaletteCommands([...commands, ...buildTaskCommands(query, tasks), ...terms], query);
 }
 
 export function selectionIndex(offset: number, count: number) {
@@ -177,80 +175,39 @@ export function PaletteResults({ id, locale, matches, active, query, choose, poi
   );
 }
 
-function isInsideClosedDialog(node: Node | null | undefined): boolean {
-  let cur: Node | null | undefined = node;
-  while (cur) {
+function isInsideClosedDialog(node: Node | null): boolean {
+  for (let cur = node; cur; cur = cur.parentNode) {
     if (cur.nodeType === 1 && (cur as Element).tagName === 'DIALOG' && !(cur as HTMLDialogElement).open) return true;
-    cur = cur.parentNode;
   }
   return false;
 }
 
-function findOpenDialog(node: Node | null | undefined, except: HTMLDialogElement): HTMLDialogElement | null {
-  if (!node) return null;
+/** First element in document order that matches, skipping hidden subtrees and `except`. */
+function findElement(node: Node, matches: (el: HTMLElement) => boolean, except?: HTMLElement): HTMLElement | null {
   if (node.nodeType === 1) {
     const el = node as HTMLElement;
     if (el === except || el.hasAttribute('hidden')) return null;
-    if (el.tagName === 'DIALOG' && (el as HTMLDialogElement).open) return el as HTMLDialogElement;
+    if (matches(el)) return el;
   }
   for (const child of node.childNodes) {
-    if (child.nodeType === 1) {
-      const found = findOpenDialog(child, except);
-      if (found) return found;
-    }
+    const found = child.nodeType === 1 ? findElement(child, matches, except) : null;
+    if (found) return found;
   }
   return null;
 }
 
 function findDialogFocusable(root: Node, currentPageOnly: boolean): HTMLElement | null {
-  if (root.nodeType === 1) {
-    const el = root as HTMLElement;
-    if (el.hasAttribute('hidden')) return null;
-    const disabled = (el as HTMLButtonElement).disabled === true || el.hasAttribute('disabled');
-    if (!disabled) {
-      if (currentPageOnly && el.tagName === 'BUTTON' && el.getAttribute('aria-current') === 'page') return el;
-      if (!currentPageOnly && (el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) return el;
-    }
-  }
-  for (const child of root.childNodes) {
-    if (child.nodeType === 1) {
-      const found = findDialogFocusable(child, currentPageOnly);
-      if (found) return found;
-    }
-  }
-  return null;
+  return findElement(root, (el) => (el as HTMLButtonElement).disabled !== true && !el.hasAttribute('disabled')
+    && (currentPageOnly ? el.tagName === 'BUTTON' && el.getAttribute('aria-current') === 'page'
+      : ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)));
 }
 
-function findVisibleTrigger(node: Node | null | undefined): HTMLElement | null {
-  if (!node) return null;
-  if (node.nodeType === 1) {
-    const el = node as HTMLElement;
-    if (el.hasAttribute('hidden')) return null;
-    if (el.getAttribute('data-palette-trigger') === 'true') return el;
-  }
-  for (const child of node.childNodes) {
-    if (child.nodeType === 1) {
-      const found = findVisibleTrigger(child);
-      if (found) return found;
-    }
-  }
-  return null;
+function findVisibleTrigger(root: Node): HTMLElement | null {
+  return findElement(root, (el) => el.getAttribute('data-palette-trigger') === 'true');
 }
 
-function findDockTab(node: Node | null | undefined, tab: string): HTMLElement | null {
-  if (!node) return null;
-  if (node.nodeType === 1) {
-    const el = node as HTMLElement;
-    if (el.hasAttribute('hidden')) return null;
-    if (el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === tab) return el;
-  }
-  for (const child of node.childNodes) {
-    if (child.nodeType === 1) {
-      const found = findDockTab(child, tab);
-      if (found) return found;
-    }
-  }
-  return null;
+function findDockTab(root: Node, tab: string): HTMLElement | null {
+  return findElement(root, (el) => el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === tab);
 }
 
 // Both the loading and loaded panels hand focus to the destination after React commits navigation.
@@ -277,15 +234,16 @@ export function usePaletteDialog(open: boolean, exclusive: boolean, onClose: () 
       const chose = choseCommandRef.current;
       choseCommandRef.current = null;
       if (dialog.open) dialog.close();
-      const openDialog = findOpenDialog(doc.body, dialog);
-      const canRestore = Boolean(
-        prevActive
-        && prevActive.isConnected
-        && prevActive.closest?.('[hidden]') === null
-        && !isInsideClosedDialog(prevActive)
-        && (!openDialog || openDialog.contains(prevActive))
-        && typeof prevActive.focus === 'function',
+      const openDialog = findElement(doc.body, (el) => el.tagName === 'DIALOG' && (el as HTMLDialogElement).open, dialog);
+      const canHoldFocus = (el: HTMLElement | null) => Boolean(
+        el
+        && el !== doc.body
+        && el.isConnected
+        && el.closest?.('[hidden]') === null
+        && !isInsideClosedDialog(el)
+        && (!openDialog || openDialog.contains(el)),
       );
+      const canRestore = canHoldFocus(prevActive);
       if (chose?.id.startsWith('dock.')) {
         findDockTab(doc.body, chose.id.slice('dock.'.length))?.focus?.();
       } else if (chose && (chose.id === 'nav.glossary' || chose.group === 'terms' || chose.id.startsWith('settings.'))) {
@@ -298,16 +256,7 @@ export function usePaletteDialog(open: boolean, exclusive: boolean, onClose: () 
       } else if (canRestore && prevActive) {
         prevActive.focus();
       }
-      const afterActive = doc.activeElement as HTMLElement | null;
-      const validAfter = Boolean(
-        afterActive
-        && afterActive !== doc.body
-        && afterActive.isConnected
-        && afterActive.closest?.('[hidden]') === null
-        && !isInsideClosedDialog(afterActive)
-        && (!openDialog || openDialog.contains(afterActive)),
-      );
-      if (!validAfter) {
+      if (!canHoldFocus(doc.activeElement as HTMLElement | null)) {
         if (openDialog) {
           (findDialogFocusable(openDialog, true) ?? findDialogFocusable(openDialog, false))?.focus?.();
         } else {
