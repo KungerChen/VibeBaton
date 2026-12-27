@@ -7,14 +7,14 @@ import {
   ApiError, BatonApiClient, RepairPlanChangedError, type ApiMode, type RepairSnapshot, type CliDriver, type GuidedSession, type GuidedSessionPatch,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunHandoffsResponse,
   type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
-  type BlockedScope, type LiveOutputChunk, type NodeModelsResponse, type ReviewSeparationPreview, type WorkspaceInfo,
+  type BlockedScope, type CliScanEntry, type LiveOutputChunk, type NodeModelsResponse, type ReviewSeparationPreview, type WorkspaceInfo,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
+import { clickNode, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { dispatchWorkspaceChanged, sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -337,22 +337,18 @@ describe('GuidedWorkbench', () => {
   });
 
   test('lists only ready tools whose sign-in was not verified', () => {
-    const verified = readinessInput();
-    verified.scan!.drivers[0].auth_verified = true;
+    const verified = readinessInput({ driver: { auth_verified: true } });
     expect(unverifiedProviderIds(verified)).toEqual([]);
-    const unverified = readinessInput();
-    unverified.scan!.drivers[0].auth_verified = false;
+    const unverified = readinessInput({ driver: { auth_verified: false } });
     expect(unverifiedProviderIds(unverified)).toEqual(['codex']);
     // Older scans omit the field; it reads as false.
     expect(unverifiedProviderIds(readinessInput())).toEqual(['codex']);
     expect(unverifiedProviderIds(readinessInput({ ready: false }))).toEqual([]);
     expect(unverifiedProviderIds(null)).toEqual([]);
     // A tool that still needs a key is not ready, so it is not an unverified sign-in; an empty list changes nothing.
-    const keysMissing = readinessInput();
-    keysMissing.scan!.drivers[0].keys_needed = ['DEEPSEEK_API_KEY'];
+    const keysMissing = readinessInput({ driver: { keys_needed: ['DEEPSEEK_API_KEY'] } });
     expect(unverifiedProviderIds(keysMissing)).toEqual([]);
-    const noKeysNeeded = readinessInput();
-    noKeysNeeded.scan!.drivers[0].keys_needed = [];
+    const noKeysNeeded = readinessInput({ driver: { keys_needed: [] } });
     expect(unverifiedProviderIds(noKeysNeeded)).toEqual(['codex']);
   });
 
@@ -405,12 +401,13 @@ const stopped = (run_summary = ''): StopAndReplanResult => ({
 });
 
 /** What the wizard reports: the folder, one Codex tool and the team the scan recommends. */
-function readinessInput(options: { ready?: boolean; workspace?: Partial<WorkspaceInfo> } = {}): SetupReadinessInput {
-  const ready = options.ready ?? true;
+function readinessInput({ ready = true, workspace, driver }: {
+  ready?: boolean; workspace?: Partial<WorkspaceInfo>; driver?: Pick<CliScanEntry, 'auth_verified' | 'keys_needed'>;
+} = {}): SetupReadinessInput {
   return {
-    workspace: { ...workspaceInfo, ...options.workspace }, drivers: [codexDriver], scan: {
+    workspace: { ...workspaceInfo, ...workspace }, drivers: [codexDriver], scan: {
       drivers: [{ id: 'codex', status: ready ? 'ready' : 'missing', binary_path: null, version: null, prereq_missing: [],
-        reason_en: '', reason_zh: '' }],
+        reason_en: '', reason_zh: '', ...driver }],
       http_api_keys_present: [], scanned_at: 1,
     }, recommended: ready ? readyTeam : { ready: false, roles: {}, source: 'cli', notes_en: '', notes_zh: '' },
   };
@@ -1496,12 +1493,43 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { allowed = await check()(team); });
     expect(allowed).toBe(false);
     expect(capsule().props.failed).toBe(true);
+    await report(readinessInput(), recheck);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.checkFailed);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     await act(async () => { (capsule().props.onRefresh as () => void)(); });
     expect(recheck).toHaveBeenCalledTimes(5);
     expect(capsule().props.failed).toBe(false);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+    const late = deferred<SetupReadinessInput>();
+    recheck.mockReturnValueOnce(late.promise).mockResolvedValueOnce(null);
+    await act(async () => {
+      const stale = check()(team);
+      await check()(team);
+      late.resolve(readinessInput());
+      expect(await stale).toBe(false);
+    });
+    await act(async () => { await (wizard().props.retryCheck as () => Promise<unknown>)(); });
+    expect(capsule().props.failed).toBe(false);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+  });
+
+  test.each(['held', 'released', 'changed'])('a full recheck while the workspace lock is %s', async phase => {
+    const lockGuidedSessionRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
+    atStage('blueprint');
+    await mount(undefined, { lockGuidedSessionRef });
+    const late = deferred<null>();
+    await report(readinessInput(), vi.fn(() => late.promise));
+    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
+    const result = check({ roles: readyTeam.roles, model_overrides: {} });
+    const lock = await act(async () => lockGuidedSessionRef.current!());
+    if (phase === 'changed') await act(async () => {
+      (wizard().props.onWorkspaceChanged as (w: WorkspaceInfo) => void)({ ...workspaceInfo, path: '/beta' });
+    });
+    if (phase === 'released') await act(async () => lock.release());
+    await act(async () => { late.resolve(null); expect(await result).toBe(false); });
+    if (phase !== 'released') await act(async () => lock.release());
+    expect(capsule().props.failed).toBe(phase !== 'changed');
+    expect(Boolean(wizard().props.retryCheck)).toBe(phase !== 'changed');
   });
 
   test.each([
@@ -3283,8 +3311,8 @@ describe('the workbench opened by a project switch owns its session', () => {
       return structuredClone(saved);
     });
     const container = await mount(client, 'en');
-    const field = (name: string) => propsOf(collectElements(container, (el) => propsOf(el)['aria-label'] === name
-      || el.className.split(' ').includes(name))[0]) as { value: string; onChange(event: object): void };
+    const field = (name: string) => propsOf(container.find('*', (el) => propsOf(el)['aria-label'] === name
+      || el.className.split(' ').includes(name))!) as { value: string; onChange(event: object): void };
     const type = (name: string, value: string) => act(async () => field(name).onChange({ target: { value }, currentTarget: { value } }));
     const write = async (text: string) => {
       await type(input, text);
@@ -3360,8 +3388,7 @@ describe('the workbench opened by a project switch owns its session', () => {
     expect(save.mock.calls).toEqual([path]);
     expect(container.textContent).toContain(reason === 'offline' ? 'Disk is offline' : copy.m3.launch.sessionConflict);
     if (reason === 'conflict') return;
-    const retry = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === copy.m3.session.retrySave)[0];
-    await act(async () => (propsOf(retry).onClick as () => void)());
+    await clickNode(container.find('button', el => el.textContent === copy.m3.session.retrySave)!);
     expect(save.mock.calls).toEqual([path, path]);
     expect(container.textContent).not.toContain('Disk is offline');
   });
