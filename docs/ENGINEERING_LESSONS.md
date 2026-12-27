@@ -53,6 +53,10 @@
 - 对已启用整期计量的运行，沿用协议解析器读取已到达的响应。区分明确的零值和未知费用，保留原取消或超时结果，不等待迟到响应，也不补发请求。
 - 用本地传输替身控制交付与唤醒顺序，分别核对费用、调用次数和终态。见[计量复测](../LOG.md#20261226-092929-audit-http-delivery)。
 
+<!-- lesson: HTTP-010 | urllib 重定向剥离敏感头、拒绝时关闭连接并尊重单测 urlopen 打桩 | urllib 重定向 redirect add_unredirected_header _SafeRedirectHandler _NoRedirectHandler fp.close urlopen monkeypatch 健康检查 | src/vibebaton/credential_verify.py, src/vibebaton/http_provider.py, src/vibebaton/model_catalog.py, src/vibebaton/opencode_api.py, src/vibebaton/pricing.py, src/vibebaton/studio_launcher.py | HTTP-001 SAFE-001 -->
+- `urllib.request.Request(..., headers=...)` 默认把请求头放进 `headers`，遇到 3xx 重定向时 `HTTPRedirectHandler` 会把 `Authorization` / `x-api-key` 等敏感头原样转发到跳转目标；默认处理器也未拦截非 `http`/`https` 跳转，拒绝跳转时若不关闭响应句柄 `fp` 会泄漏套接字，而本机健康检查（`studio_launcher`）若跟随重定向可能被诱导跳离回环端点。
+- 认证与敏感头须通过 `request.add_unredirected_header(name, value)` 写入；外部请求统一挂载 `_SafeRedirectHandler` 校验目标协议为 `http`/`https` 且具合法主机名，拒绝跳转前若 `fp` 存在须先 `fp.close()`；本机启动器健康检查使用 `build_opener(ProxyHandler({}), _NoRedirectHandler())` 显式禁用重定向；各模块切换自定义 opener 时须对比模块加载时捕获的默认 `urlopen` 与当前 `urllib.request.urlopen`，检测到已被单测 monkeypatch 时仍调用当前 `urllib.request.urlopen`，避免绕过既有单测打桩（`e1297612`、`8643597a`、`a92d846d`）。
+
 ---
 
 ## 二、多模型编排引擎与自举施工
@@ -138,6 +142,10 @@
 <!-- lesson: GIT-006 | 40 位十六进制本地分支名在 resolve_ref_sha 中优先于裸提交 SHA | resolve_ref_sha 40位 十六进制 SHA 分支 refs/heads 歧义 fast-path | src/vibebaton/git_ops.py, tests/test_git_ops.py, tests/test_git_ops_batch.py | GIT-005 -->
 - 为 `resolve_ref_sha` 加快速路径时，若遇到匹配 40 位十六进制正则的 `ref` 就直接跳过 `refs/heads/<ref>^{commit}` 检查、按裸提交 SHA 解析，会破坏“本地分支优先于同名标签或裸提交”的既定解析顺序。
 - 即使 `ref` 形如 40 位十六进制字符串，只要 `ref != "HEAD"` 且不以 `refs/` 开头，仍须优先校验 `refs/heads/{ref}^{commit}`（或结合已核验的 live-ref 映射确认无同名本地分支后再走裸提交快路径），并保留同名分支覆盖测试（`d2333e6f`、`73e041c1`）。
+
+<!-- lesson: GIT-007 | 无人值守 git commit 与 git tag 须显式禁用 GPG 签名并固定提交身份 | git_ops gpgsign commit.gpgsign tag.gpgSign GPG pinentry user.name user.email 无人值守 挂起 | src/vibebaton/git_ops.py, tests/test_git_ops.py | GIT-001 RFC-002 -->
+- 宿主机器若在全局 `~/.gitconfig` 开启了 `commit.gpgsign=true` 或 `tag.gpgSign=true`，无人值守的压缩合入（`_integrate_commits`）或备份标签创建（`create_backup_tag`）会触发 GPG 签名或弹出 `pinentry` 密码框，在无头环境中直接失败或无限挂起；未配置 `user.name`/`user.email` 的仓库也会让 `git commit` 报错。
+- 凡无人值守执行的 `git commit` 与 `git tag`，均须显式传入 `-c commit.gpgsign=false`（并固定 `-c user.name=VibeBaton -c user.email=vibebaton@localhost`）或 `-c tag.gpgSign=false`（标签名前加 `--` 分隔），确保完全不依赖宿主全局签名与身份配置（`c65a6bd5`）。
 
 ### 6. 命令行调外部模型做只读评审
 <!-- lesson: CLI-001 | 旧版 Codex 过滤可用模型 | model_not_in_accessible_catalog 缓存 升级 tar -->
@@ -231,6 +239,10 @@
 <!-- lesson: WIN-020 | 合并 Windows 原子替换重试助手时须保留既有 mock 契约 | atomic_replace os.replace Path.replace PermissionError 共享冲突 重试 mock patch web_auth web_server | src/vibebaton/_atomic_fs.py, src/vibebaton/web_auth.py, src/vibebaton/web_server.py, tests/test_atomic_fs.py | WIN-018 TEST-009 -->
 - 将各模块应对 Windows 瞬时共享冲突（`PermissionError`、`WinError 5/32`）的替换重试逻辑抽成公共助手 `_atomic_fs.atomic_replace` 时，若调用方既有单测通过 `patch.object(web_auth.os, "replace")` 或 `patch.object(Path, "replace")` 注入故障来验证重试与回滚，直接改调公共模块内部的 `os.replace` 会导致原有打桩失效。
 - 收敛跨模块文件替换重试时须先核查调用方的 `os.replace` / `Path.replace` 测试契约：在需要保留原打桩面的位置继续经由原符号调用（如 `web_auth._write_private_json` 保留 `os.replace`、`web_server._replace_file_with_retry` 保留 `Path(src).replace(dst)`），避免重构静默绕过既有隔离测试（`5c17725d`、`8f3b1457`、`2ae75e0f`）。
+
+<!-- lesson: WIN-021 | Windows 路径探测禁改 os.environ 且 ConPTY 销毁须先关管道再 ClosePseudoConsole | _which_without_curdir NoDefaultCurrentDirectoryInExePath os.environ PATHEXT ConPTY ClosePseudoConsole CloseHandle 死锁 竞态 | src/vibebaton/cli_runner.py, src/vibebaton/pty_quota_probe.py, tests/test_cli_runner_stream_json.py, tests/test_pty_quota_probe.py | WIN-003 WIN-004 -->
+- Windows 上为防止 `shutil.which` 隐式搜索当前工作目录，若临时向全局 `os.environ` 写入并恢复 `NoDefaultCurrentDirectoryInExePath`，即便加锁也会与其他线程读取环境或派发子进程发生全局状态竞态；`_which_without_curdir` 在 Windows 上须保持纯只读，直接扫描 `env`/`os.environ` 中的绝对 `PATH` 目录与 `PATHEXT` 后缀，绝不修改 `os.environ`（`7f65d057`）。
+- 销毁 Windows ConPTY 会话（`_ConPtySession.close` 及 `_open_windows_conpty` 的失败清理 `close_handles`）时，若在关闭管道句柄之前调用 `ClosePseudoConsole`，ConPTY 可能因等待输出管道排空而永久死锁；必须先 `CloseHandle` 关闭读写管道句柄，再调用 `ClosePseudoConsole`，最后关闭进程与线程句柄（`aa63f17c`）。
 
 ---
 
@@ -434,6 +446,10 @@
 <!-- lesson: SAFE-006 | 助手记忆与画像全写入口密文拦截对齐及提示词注入纵深防御 | SECRET_DETECTED patch_memory put_profile _has_suspected_secret 提示词 脱敏 纵深防御 | src/vibebaton/web_assistant_memory.py, src/vibebaton/web_assistant_profile.py, src/vibebaton/assistant.py, tests/test_assistant_memory_api.py, tests/test_assistant_memory_injection.py, tests/test_assistant_profile_api.py | SAFE-001 DATA-004 -->
 - 仅在创建入口拦截疑似密钥而遗漏编辑或画像更新入口，会导致调用方通过 `PATCH` / `PUT` 绕过密文检查把密钥写入本地记忆或助手画像；即使所有写入口都拦截，磁盘上的 `memory.json` 或画像文件仍可能被外部手工改写后直接拼入系统提示词发往上游模型。
 - 必须对齐全量写入口并在拼装提示词前叠加二次脱敏形成纵深防御：`web_assistant_memory.patch_memory` 与 `web_assistant_profile.put_profile` 统一调用 `_has_suspected_secret` 拒绝含疑似密钥的内容（返回 `400 SECRET_DETECTED`）；`assistant.answer` 在将 `memory_section` 与 `persona_section` 注入系统提示词前，再经 `case_export._literal_secret_patterns` 与 `case_export._replace_secrets` 做最后一道脱敏防线（`b295f5de`）。
+
+<!-- lesson: SAFE-007 | 生成 !!js YAML 叠加配置须用 json.dumps 编码字面量、原子写入并深度剥离认证头 | dsh_profiles !!js YAML overlay json.dumps 注入 原子写入 atomic_replace api_key authorization x-api-key x-goog-api-key | src/vibebaton/dsh_profiles.py, tests/test_dsh_profiles.py | SAFE-001 SAFE-006 -->
+- `dsh_profiles.ensure_dsh_overlay_patch` 生成含 `!!js` 表达式的 YAML 叠加补丁时，仅做 `replace("'", "\\'")` 无法阻断反斜杠、换行符或控制字符引发的 JS/YAML 注入，直接 `write_text` 覆写也会在并发读取或中断时留下半截配置；同时仅在顶层剥离 `apiKey` 会漏掉嵌套缩进处的 `apiKey`/`api_key` 及 `headers` 下的认证头。
+- 嵌入 `!!js` 表达式的字符串字面量必须使用 `json.dumps(...)` 编码；补丁落盘须经同目录临时文件与 `atomic_replace` 原子替换并在 `finally` 中 `suppress_unlink` 清理残留；提取上游 provider 字段时须在任意缩进层级剥离 `apiKey`/`api_key`，并在 `headers:` 块内深度剥离 `authorization`、`x-api-key`、`x-goog-api-key`，守住零密钥红线（`b692263d`）。
 
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
