@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import urlparse
 
+from . import dsh_profiles
 from .allocation import parse_model_spec
 from ._atomic_fs import atomic_replace, suppress_unlink
 from .cli_runner import _is_bare_executable_name, resolve_cli_binary
@@ -170,75 +171,51 @@ def list_present_provider_keys(keys: tuple[str, ...], credentials_path: Path | N
 
 
 def read_dsh_credential_refs(path: Path | None = None) -> frozenset[str]:
-    """Key names listed under ``refs`` in DSH's credential file; never reads their values.
+    """Key names listed under ``refs`` in DSH's credential file (``dsh_profiles.read_credential_block``).
 
     The path is ``path``, else ``VIBEBATON_DSH_CREDENTIALS``, else ``~/.dsh/.credentials.yaml``.
-    Lines are matched without a YAML parser: only a top-level (column 0) ``refs:`` block counts, and the
-    flow form ``refs: {...}`` is not read. An unreadable or missing file counts as empty.
     """
-    try:
-        if path is None:
-            override = os.environ.get("VIBEBATON_DSH_CREDENTIALS")
+    if path is None:
+        override = os.environ.get("VIBEBATON_DSH_CREDENTIALS")
+        try:
             path = Path(override) if override else Path.home() / ".dsh" / ".credentials.yaml"
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-    except (OSError, RuntimeError):  # RuntimeError: no home directory can be determined
-        return frozenset()
-    names: set[str] = set()
-    refs_indent: int | None = None
-    child_indent: int | None = None
-    for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        line = raw.strip()
-        if refs_indent is not None and indent <= refs_indent:
-            refs_indent = child_indent = None
-        if refs_indent is None:
-            if indent == 0 and re.match(r"^refs\s*:\s*(#.*)?$", line):
-                refs_indent = indent
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent == child_indent and (match := re.match(r"^['\"]?([A-Za-z_][\w.\-]*)['\"]?\s*:", line)):
-            names.add(match.group(1))
-    return frozenset(names)
+        except RuntimeError:  # no home directory can be determined
+            return frozenset()
+    return dsh_profiles.read_credential_block(path, "refs", r"[A-Za-z_][\w.\-]*")
 
 
-def provider_required_keys(provider: str) -> tuple[str, ...] | None:
-    """Return required env key names for ``provider``, or ``None`` if none are required."""
+def provider_required_keys(
+    provider: str, discovered: dsh_profiles.DshProviders | None = None,
+) -> tuple[str, ...] | None:
+    """Return required env key names for ``provider``, or ``None`` if none are required.
+    ``discovered`` is the caller's snapshot of the local DSH providers; None looks them up."""
     if provider in PROVIDER_KEY_MAP:
         return PROVIDER_KEY_MAP[provider]
-    from . import dsh_profiles
-
-    discovered = dsh_profiles.get_discovered_dsh_provider(provider)
-    if discovered is not None and discovered.api_key_env:
-        return (discovered.api_key_env,)
-    return None
+    found = dsh_profiles.get_discovered_dsh_provider(provider, discovered=discovered)
+    return (found.api_key_env,) if found is not None and found.api_key_env else None
 
 
-def is_dsh_credential_provider(provider: str) -> bool:
+def is_dsh_credential_provider(provider: str, discovered: dsh_profiles.DshProviders | None = None) -> bool:
     """Whether ``provider`` loads keys from DSH's own ``~/.dsh/.credentials.yaml`` store."""
-    if provider in DSH_CREDENTIAL_PROVIDERS:
-        return True
-    from . import dsh_profiles
-
-    return dsh_profiles.get_discovered_dsh_provider(provider) is not None
+    return provider in DSH_CREDENTIAL_PROVIDERS or (
+        dsh_profiles.get_discovered_dsh_provider(provider, discovered=discovered) is not None
+    )
 
 
 def provider_keys_ready(
     provider: str, present_keys: Collection[str], dsh_refs: Collection[str] = (),
-    provider_env: Mapping[str, str] | None = None,
+    provider_env: Mapping[str, str] | None = None, discovered: dsh_profiles.DshProviders | None = None,
 ) -> bool:
     """Whether ``provider``'s required keys are in place: each in ``present_keys`` or set (non-empty) in the
     provider's configured ``provider_env``, or, for a provider that uses DSH's credential store, all in
     ``dsh_refs``. Providers without required keys are ready."""
-    required = provider_required_keys(provider)
+    required = provider_required_keys(provider, discovered)
     if required is None:
         return True
     provider_env = provider_env or {}
     if all(key in present_keys or provider_env.get(key) for key in required):
         return True
-    return is_dsh_credential_provider(provider) and all(key in dsh_refs for key in required)
+    return is_dsh_credential_provider(provider, discovered) and all(key in dsh_refs for key in required)
 
 
 def _replace_credentials(path: Path, local: dict[str, object]) -> None:

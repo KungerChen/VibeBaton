@@ -10,7 +10,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 from ._atomic_fs import atomic_replace, suppress_unlink
 
@@ -81,6 +81,9 @@ class DshLocalProvider:
     is_builtin_dsh: bool = False
 
 
+DshProviders = Mapping[str, DshLocalProvider]
+
+
 def resolve_dsh_home(dsh_home: Path | None = None) -> Path | None:
     """Resolve the DSH home directory, respecting test isolation env vars."""
     if dsh_home is not None:
@@ -112,34 +115,37 @@ def _credentials_file_path(dsh_home: Path | None = None) -> Path | None:
     return (home / ".credentials.yaml") if home is not None else None
 
 
-def read_dsh_credential_records(dsh_home: Path | None = None) -> frozenset[str]:
-    """Key names listed under ``records`` in DSH's credential file; never reads their values."""
-    path = _credentials_file_path(dsh_home)
-    if path is None:
-        return frozenset()
+def read_credential_block(path: Path, block: str, name: str) -> frozenset[str]:
+    """Key names matching ``name`` directly under ``block`` in DSH's credential file; never reads their values.
+
+    Lines are matched without a YAML parser: only a top-level (column 0) ``block:`` counts, and the
+    flow form ``block: {...}`` is not read. An unreadable or missing file counts as empty.
+    """
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
     except (OSError, RuntimeError):
         return frozenset()
     names: set[str] = set()
-    records_indent: int | None = None
+    inside = False
     child_indent: int | None = None
     for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        if _is_ignored_line(raw):
             continue
-        indent = len(raw) - len(raw.lstrip(" "))
+        indent = _indent_of(raw)
         line = raw.strip()
-        if records_indent is not None and indent <= records_indent:
-            records_indent = child_indent = None
-        if records_indent is None:
-            if indent == 0 and re.match(r"^records\s*:\s*(#.*)?$", line):
-                records_indent = indent
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent == child_indent and (match := re.match(r"^['\"]?([A-Za-z0-9_./\-]+)['\"]?\s*:", line)):
-            names.add(match.group(1))
+        if indent == 0:
+            inside, child_indent = re.match(rf"^{block}\s*:\s*(#.*)?$", line) is not None, None
+        elif inside:
+            child_indent = indent if child_indent is None else child_indent
+            if indent == child_indent and (match := re.match(rf"^['\"]?({name})['\"]?\s*:", line)):
+                names.add(match.group(1))
     return frozenset(names)
+
+
+def read_dsh_credential_records(dsh_home: Path | None = None) -> frozenset[str]:
+    """Key names listed under ``records`` in DSH's credential file."""
+    path = _credentials_file_path(dsh_home)
+    return frozenset() if path is None else read_credential_block(path, "records", r"[A-Za-z0-9_./\-]+")
 
 
 def dsh_profiles_revision(dsh_home: Path | None = None) -> tuple[tuple[str, int, int], ...]:
@@ -397,7 +403,6 @@ def parse_dsh_cordis_patch(text: str, *, source_profile: str = "") -> list[DshLo
     """Parse ``llm-pi-ai`` provider blocks from a ``cordis.patch.yml`` string without PyYAML or JS eval."""
     lines = text.splitlines()
     results_by_id: dict[str, DshLocalProvider] = {}
-    order: list[str] = []
     used_ids: set[str] = set()
 
     n = len(lines)
@@ -468,49 +473,40 @@ def parse_dsh_cordis_patch(text: str, *, source_profile: str = "") -> list[DshLo
                         if _indent_of(bline) <= provider_indent:
                             break
                         j += 1
-                    parsed = _extract_provider_fields(
+                    results_by_id[prov_id] = _extract_provider_fields(
                         prov_id, lines[body_start:j], source_profile=source_profile, used_ids=used_ids,
                     )
-                    if prov_id not in results_by_id:
-                        order.append(prov_id)
-                    results_by_id[prov_id] = parsed
                     i = j
                     continue
             i += 1
 
-    return [results_by_id[pid] for pid in order]
+    return list(results_by_id.values())
+
+
+def _builtin_provider(
+    dsh_id: str, vibe_id: str, display_name: str, api_key_env: str | None,
+    models: tuple[tuple[str, str, tuple[str, ...]], ...],
+) -> DshLocalProvider:
+    return DshLocalProvider(
+        dsh_provider_id=dsh_id,
+        vibe_provider_id=vibe_id,
+        display_name=display_name,
+        api_key_env=api_key_env,
+        models=tuple(DshLocalModel(id=mid, name=label, efforts=efforts) for mid, label, efforts in models),
+        source_profile="builtin",
+        raw_provider_yaml="",
+        is_builtin_dsh=True,
+    )
 
 
 def _builtin_account_provider() -> DshLocalProvider:
-    return DshLocalProvider(
-        dsh_provider_id="deepseek-account",
-        vibe_provider_id="dsh_account",
-        display_name="DeepSeek Account",
-        api_key_env=None,
-        models=tuple(
-            DshLocalModel(id=mid, name=label, efforts=efforts)
-            for mid, label, efforts in _BUILTIN_DSH_ACCOUNT_MODELS
-        ),
-        source_profile="builtin",
-        raw_provider_yaml="",
-        is_builtin_dsh=True,
-    )
+    return _builtin_provider(
+        "deepseek-account", "dsh_account", "DeepSeek Account", None, _BUILTIN_DSH_ACCOUNT_MODELS)
 
 
 def _builtin_deepseek_provider() -> DshLocalProvider:
-    return DshLocalProvider(
-        dsh_provider_id="deepseek-official",
-        vibe_provider_id="dsh_deepseek",
-        display_name="DeepSeek Official API",
-        api_key_env="DEEPSEEK_API_KEY",
-        models=tuple(
-            DshLocalModel(id=mid, name=label, efforts=efforts)
-            for mid, label, efforts in _BUILTIN_DSH_DEEPSEEK_MODELS
-        ),
-        source_profile="builtin",
-        raw_provider_yaml="",
-        is_builtin_dsh=True,
-    )
+    return _builtin_provider(
+        "deepseek-official", "dsh_deepseek", "DeepSeek Official API", "DEEPSEEK_API_KEY", _BUILTIN_DSH_DEEPSEEK_MODELS)
 
 
 def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvider]:
@@ -535,16 +531,11 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
             return list(cached)
 
     records = read_dsh_credential_records(dsh_home)
-    has_account = "deepseek-account-platform/default" in records
-
-    available_profiles = {name for name, _, _ in rev if name != "__credentials__"}
-    ordered_profiles = [name for name in _PROFILE_PRIORITY if name in available_profiles]
-    ordered_profiles.extend(
-        name for name, _, _ in rev if name != "__credentials__" and name not in _PROFILE_PRIORITY
-    )
+    profiles = [name for name, _, _ in rev if name != "__credentials__"]
+    ordered_profiles = [name for name in _PROFILE_PRIORITY if name in profiles]
+    ordered_profiles.extend(name for name in profiles if name not in _PROFILE_PRIORITY)
 
     merged: dict[str, DshLocalProvider] = {}
-    order: list[str] = []
     for profile_name in ordered_profiles:
         patch_path = profiles_dir / profile_name / "cordis.patch.yml"
         try:
@@ -553,23 +544,17 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
             continue
         for prov in parse_dsh_cordis_patch(text, source_profile=profile_name):
             existing = merged.get(prov.dsh_provider_id)
-            if existing is None:
-                order.append(prov.dsh_provider_id)
-                merged[prov.dsh_provider_id] = prov
-            elif not existing.models and prov.models:
+            if existing is None or (not existing.models and prov.models):
                 merged[prov.dsh_provider_id] = prov
 
     final: list[DshLocalProvider] = []
-    used_ids: set[str] = set()
-    if has_account:
-        used_ids.add("dsh_account")
+    if "deepseek-account-platform/default" in records:
         final.append(_builtin_account_provider())
     if has_profiles_dir and "deepseek-official" not in merged:
-        used_ids.add("dsh_deepseek")
         final.append(_builtin_deepseek_provider())
 
-    for pid in order:
-        prov = merged[pid]
+    used_ids = {prov.vibe_provider_id for prov in final}
+    for prov in merged.values():
         if not prov.models:
             continue
         vibe_id = vibe_provider_id_for(prov.dsh_provider_id, used_ids)
@@ -584,17 +569,18 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
 
 
 def get_discovered_dsh_provider(
-    vibe_provider_id: str, dsh_home: Path | None = None,
+    vibe_provider_id: str, dsh_home: Path | None = None, *, discovered: DshProviders | None = None,
 ) -> DshLocalProvider | None:
-    for prov in discover_dsh_providers(dsh_home):
-        if prov.vibe_provider_id == vibe_provider_id:
-            return prov
-    return None
+    if discovered is not None:
+        return discovered.get(vibe_provider_id)
+    return next((p for p in discover_dsh_providers(dsh_home) if p.vibe_provider_id == vibe_provider_id), None)
 
 
-def discovered_dsh_display_names(dsh_home: Path | None = None) -> dict[str, str]:
+def discovered_dsh_display_names(
+    dsh_home: Path | None = None, *, discovered: DshProviders | None = None,
+) -> dict[str, str]:
     names = dict(_BUILTIN_DISPLAY_NAMES)
-    for prov in discover_dsh_providers(dsh_home):
+    for prov in discover_dsh_providers(dsh_home) if discovered is None else discovered.values():
         names[prov.vibe_provider_id] = format_dsh_provider_display_name(prov)
     return names
 
