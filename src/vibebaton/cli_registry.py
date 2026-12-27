@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
 from vibebaton import RESOURCE_ROOT
-from . import credentials
+from . import credentials, dsh_profiles
 from .cli_runner import _is_bare_executable_name, resolve_cli_binary  # contract: binary discovery (tests patch it here)
 from .config import BatonConfig, ProviderConfig
 
@@ -733,32 +733,38 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
     }
 
 
-def _driver_provider_ids(driver: CliDriver) -> list[str]:
+def drivers_by_id(registry: CliRegistry | None = None) -> dict[str, CliDriver]:
+    source = load_cli_registry() if registry is None else registry
+    return {driver["id"]: driver for driver in source["drivers"]}
+
+
+def _driver_provider_ids(driver: CliDriver, discovered: dsh_profiles.DshProviders | None = None) -> list[str]:
     ids = list(driver["provider_ids"])
     if driver["id"] == "dsh":
-        from . import dsh_profiles
-
-        for prov in dsh_profiles.discover_dsh_providers():
-            if prov.vibe_provider_id not in ids:
-                ids.append(prov.vibe_provider_id)
+        extra = (p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers()) if discovered is None else discovered
+        ids.extend(pid for pid in extra if pid not in ids)
     return ids
 
 
 def lineup_ready_providers(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
 ) -> list[str]:
     """Providers a lineup may use: ready CLIs that really run (registry/scan order), then HTTP providers
-    whose key is present. ``dsh_refs`` defaults to the key names in DSH's credential file."""
+    whose key is present. ``dsh_refs`` defaults to the key names in DSH's credential file.
+
+    Only None triggers a lookup. Empty driver and DSH mappings are valid snapshots."""
+    snapshot = () if discovered is None else (discovered,)
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     keys = set(scan_result["http_api_keys_present"])
     ready: list[str] = []
     for entry in scan_result["drivers"]:
         if entry["id"] in drivers and entry["status"] == "ready":
             driver = drivers[entry["id"]]
             ready += [
-                pid for pid in _driver_provider_ids(driver)
-                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs)
+                pid for pid in _driver_provider_ids(driver, *snapshot)
+                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs, discovered)
             ]
     ready += [
         name for name, provider in cfg.providers.items()
@@ -768,7 +774,8 @@ def lineup_ready_providers(
 
 
 def driver_keys_needed(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
 ) -> dict[str, list[str]]:
     """``{driver id: key names}`` for each ready tool whose configured providers all lack their keys.
 
@@ -776,26 +783,29 @@ def driver_keys_needed(
     ``provider_ids`` order and any one of them is enough. Every other tool maps to ``[]``.
     """
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     keys = set(scan_result["http_api_keys_present"])
+    snapshot = () if discovered is None else (discovered,)
     needed: dict[str, list[str]] = {entry["id"]: [] for entry in scan_result["drivers"]}
     for entry in scan_result["drivers"]:
         driver = drivers.get(entry["id"])
         matched = [
-            pid for pid in (_driver_provider_ids(driver) if driver else ())
+            pid for pid in (_driver_provider_ids(driver, *snapshot) if driver else ())
             if pid in cfg.providers and _matches_driver(cfg.providers[pid], driver)
         ] if entry["status"] == "ready" else []
         if matched and not any(
-            credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env) for pid in matched
+            credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env, discovered) for pid in matched
         ):
             needed[entry["id"]] = list(dict.fromkeys(
-                key for pid in matched for key in (credentials.provider_required_keys(pid) or ())
+                key for pid in matched for key in (credentials.provider_required_keys(pid, discovered) or ())
             ))
     return needed
 
 
 def build_recommended_lineup(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
+    ready: list[str] | None = None, keys_needed: Mapping[str, list[str]] | None = None,
 ) -> RecommendedLineup:
     """Synthesize a runnable role->provider_id lineup from what is ready on this host.
 
@@ -810,18 +820,21 @@ def build_recommended_lineup(
     - ``source`` is ``"cli"`` / ``"http"`` / ``"mixed"`` depending on the chosen providers.
     - Nothing ready: ``ready=False``, ``roles={}``, ``source="cli"`` and notes explaining the
       next step (install or log in to one CLI, or add one API key).
+    - Supply ready and keys_needed to reuse the results from the same scan.
     """
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     entries = [entry for entry in scan_result["drivers"] if entry["id"] in drivers]
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
 
     # Ready providers in preference order: ready CLIs (registry/scan order) first, then HTTP keys.
-    ready = lineup_ready_providers(scan_result, cfg, refs)
+    if ready is None:
+        ready = lineup_ready_providers(scan_result, cfg, refs, drivers=drivers, discovered=discovered)
 
     if not ready:
+        if keys_needed is None:
+            keys_needed = driver_keys_needed(scan_result, cfg, refs, drivers=drivers, discovered=discovered)
         notes_en, notes_zh = _next_step_notes(
-            entries, drivers, cfg, keys_needed=driver_keys_needed(scan_result, cfg, refs),
-            keys_present=scan_result["http_api_keys_present"],
+            entries, drivers, cfg, keys_needed, scan_result["http_api_keys_present"], discovered,
         )
         return {"ready": False, "roles": {}, "source": "cli", "notes_en": notes_en, "notes_zh": notes_zh}
 
@@ -878,13 +891,14 @@ def lineup_model_overrides(role_providers: Mapping[str, str], cfg: BatonConfig) 
 
 def _provider_runnable(
     provider: ProviderConfig, driver: CliDriver, keys: set[str], dsh_refs: Iterable[str] = (),
+    discovered: dsh_profiles.DshProviders | None = None,
 ) -> bool:
     """A ready driver backs a provider only if that provider really runs: HTTP needs its key, CLI needs this
     binary and its required keys in place (``credentials.provider_keys_ready``)."""
     if provider.type == "http":
         return provider.api_key_env in keys
     return _matches_driver(provider, driver) and credentials.provider_keys_ready(
-        provider.name, keys, frozenset(dsh_refs), provider.env,
+        provider.name, keys, frozenset(dsh_refs), provider.env, discovered,
     )
 
 
@@ -898,8 +912,9 @@ def _matches_driver(provider: ProviderConfig, driver: CliDriver) -> bool:
 
 
 def _next_step_notes(
-    entries: list[CliScanEntry], drivers: dict[str, CliDriver], cfg: BatonConfig,
+    entries: list[CliScanEntry], drivers: Mapping[str, CliDriver], cfg: BatonConfig,
     keys_needed: Mapping[str, list[str]] | None = None, keys_present: Iterable[str] = (),
+    discovered: dsh_profiles.DshProviders | None = None,
 ) -> tuple[str, str]:
     """Name the single cheapest next step when nothing is ready: log in > add a tool's missing key >
     install > add a key > prereq. Among tools not installed, one whose provider key is already in place
@@ -914,12 +929,13 @@ def _next_step_notes(
     if needed := next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None):
         return f"Nothing is ready yet. Add {' or '.join(needed)}", f"尚无可用的服务商，需填写 {' 或 '.join(needed)}"
     present = set(keys_present)
+    snapshot = () if discovered is None else (discovered,)
     keyed = next((
         entry for status in ("missing", "prereq_missing") for entry in entries
         if entry["status"] == status and any(
             key in present
-            for pid in _driver_provider_ids(drivers[entry["id"]])
-            for key in (credentials.provider_required_keys(pid) or ())
+            for pid in _driver_provider_ids(drivers[entry["id"]], *snapshot)
+            for key in (credentials.provider_required_keys(pid, discovered) or ())
         )
     ), None)
     if keyed is not None and keyed["status"] == "missing":

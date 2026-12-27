@@ -3802,21 +3802,26 @@ def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
         # A runtime installed by hand from its download page only shows up once PATH is reread.
         cli_registry.refresh_windows_path()
         cli_registry.invalidate_scan_cache()
+    registry = cli_registry.load_cli_registry()
     scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path,
-                                       max_age_sec=max_age)
+                                       registry=registry, max_age_sec=max_age)
     # Computed after reading the scan cache and never stored in it: key readiness and prerequisites can
-    # change without a rescan (a saved key, a refreshed PATH).
-    refs = credentials.read_dsh_credential_refs()
-    keys_needed = cli_registry.driver_keys_needed(scan, prepared.config, refs)
-    lineup = cli_registry.build_recommended_lineup(scan, prepared.config, refs)
+    # change without a rescan (a saved key, a refreshed PATH). Everything below shares one reading.
     from . import dsh_profiles
 
+    facts = (scan, prepared.config, credentials.read_dsh_credential_refs())
+    drivers = cli_registry.drivers_by_id(registry)
+    discovered = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+    keys_needed = cli_registry.driver_keys_needed(*facts, drivers=drivers, discovered=discovered)
+    ready = cli_registry.lineup_ready_providers(*facts, drivers=drivers, discovered=discovered)
+    lineup = cli_registry.build_recommended_lineup(
+        *facts, drivers=drivers, discovered=discovered, ready=ready, keys_needed=keys_needed)
     return 200, {
         "scan": {**scan, "drivers": [{**entry, "keys_needed": keys_needed.get(entry["id"], [])}
                                      for entry in scan["drivers"]]},
-        "lineup": {**lineup, "providers_ready": cli_registry.lineup_ready_providers(scan, prepared.config, refs)},
-        "prereqs": cli_registry.prereq_status(),
-        "provider_display_names": dsh_profiles.discovered_dsh_display_names(),
+        "lineup": {**lineup, "providers_ready": ready},
+        "prereqs": cli_registry.prereq_status(registry),
+        "provider_display_names": dsh_profiles.discovered_dsh_display_names(discovered=discovered),
     }
 
 
