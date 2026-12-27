@@ -1098,7 +1098,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     void recheckSetup(setupReport);
   }, [providersVersion, recheckSetup, setupReport]);
   useLayoutEffect(() => {
-    setFirstUse('loading');
+    setFirstUse(previous => previous === 'first' ? previous : 'loading');
     setSetupReport(null);
     setRecheckFailed(false);
     setLineup(null);

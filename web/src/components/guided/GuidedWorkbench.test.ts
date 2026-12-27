@@ -419,7 +419,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   async function mount(run?: LiveRunSnapshot | GuidedSession['active_stage'], props?: Partial<GuidedWorkbenchProps>,
     findTarget?: (selector: string) => Element | null) {
-    if (run) atStage(run);
+    if (run) setup(run);
     if (props) extra = { ...extra, ...props };
     function Probe() {
       const workbench = useGuidedWorkbenchView({
@@ -443,7 +443,8 @@ describe('GuidedWorkbench live interactions', () => {
     };
   }
 
-  function setup(run: LiveRunSnapshot, stage: GuidedSession['active_stage'] = 'build') {
+  function setup(run: LiveRunSnapshot | GuidedSession['active_stage'], stage: GuidedSession['active_stage'] = 'build'): void {
+    if (typeof run === 'string') return setup(snapshot(run === 'signoff' ? { id: 'r1', status: 'READY_FOR_FINAL_GATE' } : null), run);
     vi.useFakeTimers();
     stored = buildSession(stage, run.run === null ? null : undefined);
     current = run;
@@ -487,7 +488,6 @@ describe('GuidedWorkbench live interactions', () => {
     return context;
   }
 
-  const setupSignOff = () => atStage('signoff');
 
   async function askReset() {
     await pressButton(MESSAGES.en.guided.m3.session.reset);
@@ -912,7 +912,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each([['', false], [' with a preference save warning', true]] as const)(
     'a saved launch sends the reviewed limits and approval together through the scoped client%s', async (_, warn) => {
-    atStage('blueprint');
+    setup('blueprint');
     const toast = vi.fn();
     const payload: LaunchPayload = { launch_request_id: 'k', rfc_markdown: '# RFC', mode: 'overnight',
       preset: null, lineup: { roles: readyTeam.roles, model_overrides: {} } };
@@ -932,7 +932,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a new launch previews its repair path in the loaded workspace and passes a 409 change back unchanged', async () => {
-    atStage('blueprint');
+    setup('blueprint');
     const source = { path: '/repo', generation: 3 };
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: source }));
     const lineup: WorkflowLineup = { roles: { critical_executor: 'codex' }, model_overrides: { critical_executor: 'gpt-x@medium' } };
@@ -1266,6 +1266,12 @@ describe('GuidedWorkbench live interactions', () => {
   const sheet = () => find((node) => node.type === Sheet);
   const brainstorm = () => find((node) => node.type === GuidedBrainstormStep);
   const shownStep = () => body().props['data-step'];
+  function expectClosedWizard(step: string) {
+    expect(shownStep()).toBe(step);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
+    expect(wizard().props.autoContinue).toBe(false);
+  }
   const team: WorkflowLineup = { roles: readyTeam.roles, model_overrides: {} };
   const check = (lineup = team) => (brainstorm().props.checkReadiness as (team: WorkflowLineup) => Promise<boolean>)(lineup);
   const sharedLaunchResult = () => {
@@ -1281,11 +1287,6 @@ describe('GuidedWorkbench live interactions', () => {
   };
   const report = async (...args: Parameters<typeof scanned>) => await act(scanned(...args));
 
-  function atStage(entry: LiveRunSnapshot | GuidedSession['active_stage']) {
-    if (typeof entry !== 'string') return setup(entry);
-    setup(snapshot(entry === 'signoff' ? { id: 'r1', status: 'READY_FOR_FINAL_GATE' } : null), entry);
-  }
-
   test('the rail marks the stage of the restored run among its three numbered steps', async () => {
     await mount(snapshot({ id: 'r1', status: 'RUNNING' }));
     const rail = find((node) => node.type === 'ol');
@@ -1297,10 +1298,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('a new session that is ready goes straight to Blueprint through the saved stage, without showing the wizard', async () => {
     await mount('setup');
-    expect(body().props['data-step']).toBe('setup');
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
-    expect(wizard().props.autoContinue).toBe(false);
+    expectClosedWizard('setup');
     expect(find((node) => node.props.role === 'status' && node.props.children === readinessCopy.checkingHint)).toBeTruthy();
     await report(readinessInput());
     expect(wizard().props.autoContinue).toBe(true);
@@ -1308,10 +1306,7 @@ describe('GuidedWorkbench live interactions', () => {
     // autoContinue runs the wizard's own Continue, which hands its team to onReady.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
     expect(stored.active_stage).toBe('blueprint');
-    expect(body().props['data-step']).toBe('brainstorm');
-    expect(wizard().props.autoContinue).toBe(false);
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectClosedWizard('brainstorm');
   });
 
   test('a retried first load that cannot read the profiles keeps waiting for the first-use consent', async () => {
@@ -1323,7 +1318,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each(['saving the stage', 'restoring a draft'])('a session conflict while %s stops the wizard until the session is reloaded', async (writing) => {
-    atStage('setup');
+    setup('setup');
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), revision: 3, workspace }));
     vi.mocked(api.saveGuidedSession).mockRejectedValueOnce(new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' }));
     await mount(undefined, { draftRecovery: new Map([['/repo', { guided_input: 'Unsent notes' }]]) });
@@ -1383,35 +1378,28 @@ describe('GuidedWorkbench live interactions', () => {
     await mount(snapshot({ id: 'r1', status: 'RUNNING' }));
     await report(readinessInput({ workspace: { has_commits: false } }));
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
-    expect(body().props['data-step']).toBe('live');
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectClosedWizard('live');
     await act(async () => { (capsule().props.onToggle as () => void)(); });
     expect(sheet().props.open).toBe(true);
     expect(body().props['data-step']).toBe('live');
     // Continue inside the wizard during a run only closes it.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); vi.advanceTimersByTime(500); });
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
-    expect(body().props['data-step']).toBe('live');
+    expectClosedWizard('live');
     expect(stored.active_stage).toBe('build');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
   });
 
   test('Blueprint with something missing opens the wizard on entry and blocks the launch with a linked reason', async () => {
     await mount('blueprint');
-    expect(body().props['data-step']).toBe('brainstorm');
+    expectClosedWizard('brainstorm');
     expect(brainstorm().props.launchBlock).toBeNull();
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
     await report(readinessInput({ workspace: { is_git_repo: false, branch: null, has_commits: false } }));
     expect(sheet().props.open).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.noGit);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(body().props['data-step']).toBe('brainstorm');
     await pressButton(readinessCopy.hide);
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectClosedWizard('brainstorm');
     await act(async () => { (brainstorm().props.onOpenSetup as () => void)(); });
     expect(sheet().props.open).toBe(true);
     await report(readinessInput());
@@ -2212,7 +2200,7 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'node', id: 'live-task-T2' });
   }
   function useStore(run?: LiveRunSnapshot | GuidedSession['active_stage'], more: Partial<GuidedWorkbenchProps> = {}) {
-    if (run) atStage(run);
+    if (run) setup(run);
     const store = { onSelectRun: vi.fn(), onChangeRun: vi.fn(async () => true) };
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
     return store;
@@ -2342,7 +2330,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(find((node) => node.type === BottomDock).props).toMatchObject({ runId: 'r1', receipts: [receipt] });
     unmountAll();
 
-    setupSignOff();
+    setup('signoff');
     // An older server lists no receipts at all: the dock shows none rather than waiting for them.
     api.getRunHandoffs = vi.fn(async () => ({ run_id: 'r1', handoffs: [] }));
     await mount();
@@ -2752,7 +2740,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each([true, false, undefined])('forwards config_is_default=%s to the brainstorm step as configIsDefault', async (config) => {
-    atStage('blueprint');
+    setup('blueprint');
     api.getWorkspaceInfo = vi.fn(async () => ({ ...workspaceInfo, ...(config !== undefined && { config_is_default: config }) }));
     await mount();
     await act(async () => {});
@@ -2762,7 +2750,7 @@ describe('GuidedWorkbench live interactions', () => {
   test.each([
     ['/beta', 7, false], ['/repo', 8, false], ['/repo', 7, true], ['/repo', undefined, true],
   ] as const)('a late answer about %s at generation %s reaches the editor of /repo at 7: %s', async (path, generation, accepted) => {
-    atStage('blueprint');
+    setup('blueprint');
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: { ...workspace } }));
     const own: WorkspaceInfo = { ...workspaceInfo, generation: 7, config_is_default: true };
     const late = deferred<WorkspaceInfo>();
@@ -2776,7 +2764,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each([false, true])('Sign-Off reloads the candidate and binds its reviewed SHA to the workspace (linked %s)', async linked => {
-    setupSignOff();
+    setup('signoff');
     const sha = 'b'.repeat(40);
     const limit = { warn: 2, stop: 4 };
     const usage = { invocations: 1, model_minutes: 1, rework: 0, reported_cost_usd: 1 };
@@ -2816,13 +2804,13 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('Sign-Off reads code changes and evidence only through a client that can read them', async () => {
-    setupSignOff();
+    setup('signoff');
     await mount();
     expect(find(isSignOffPanel).props.diffLoader).toBeUndefined();
     expect(find(isSignOffPanel).props.evidenceLoader).toBeUndefined();
     unmountAll();
 
-    setupSignOff();
+    setup('signoff');
     const diff = { run_id: 'r1', base_sha: 'a', head_sha: 'b', totals: { files: 0, additions: 0, deletions: 0 },
       files: [], milestones: [] };
     api.getRunDiff = vi.fn(async () => diff);
@@ -2844,7 +2832,7 @@ describe('GuidedWorkbench live interactions', () => {
     ['with line notes', LINE_NOTES],
     ['without line notes', undefined],
   ])('a revision requested %s keeps the overall note apart and gives Blueprint both', async (_name, notes) => {
-    setupSignOff();
+    setup('signoff');
     const context = stopped();
     api.stopAndReplan = vi.fn(async () => context);
     await mount();
@@ -2874,7 +2862,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the page goes on with the run that a request in words has started', async () => {
-    setupSignOff();
+    setup('signoff');
     api.getRun = vi.fn(async (id: string) => snapshot({ id, status: 'RUNNING' })) as never;
     await mount();
     stored.active_run_id = 'r2';
@@ -2895,7 +2883,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
   test('a revision that fails before the stop is sent brings Sign-Off back with its line notes', async () => {
-    setupSignOff();
+    setup('signoff');
     const head = 'b'.repeat(40);
     const diff: RunDiffResponse = { run_id: 'r1', base_sha: 'a'.repeat(40), head_sha: head, milestones: [],
       totals: { files: 1, additions: 2, deletions: 0 },
@@ -3415,6 +3403,18 @@ describe('entering Blueprint from a ready project', () => {
       { providersVersion, lockGuidedSessionRef, draftRecovery: recovery });
     return { api, client, container, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, lockGuidedSessionRef, refresh, accepted };
   }
+
+  test('a conflict reload with unreadable profiles still requires first consent', async () => {
+    const { api, container, recovery, refresh, step, writes } = await enter('pending');
+    recovery.set('/repo', { guided_input: 'Unsent notes' });
+    await refresh(0);
+    api.saveGuidedSession.mockRejectedValueOnce(new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' }));
+    await click(container, session.restoreDraft);
+    api.getLineupProfiles.mockRejectedValueOnce(new Error('offline'));
+    await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
+    expect([step(), writes()]).toEqual(['setup', [{ brainstorm: { guided_input: 'Unsent notes' } }]]);
+    expect(container.textContent).toContain(firstUse.title);
+  });
 
   test.each(['first', 'configured', 'reset', 'failed reset'])('a previous check failed before %s', async target => {
     const { api, client, container, refresh, step } = await enter('pending');
