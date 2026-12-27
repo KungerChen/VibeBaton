@@ -1772,11 +1772,16 @@ class TestRunApi(WebServerTestCase):
     def test_idle_stream_skips_history_and_wakes_for_a_commit(self) -> None:
         run_id = self._start_run()
         store = self.server.store
-        with patch.object(store, "get_run_snapshot_data", wraps=store.get_run_snapshot_data) as reads:
+        real_wait = self.server.shutdown_event.wait
+        fast_wait = lambda timeout=None: real_wait(min(timeout, 0.05) if timeout is not None else 0.05)
+        with (
+            patch.object(store, "get_run_snapshot_data", wraps=store.get_run_snapshot_data) as reads,
+            patch.object(self.server.shutdown_event, "wait", side_effect=fast_wait),
+        ):
             with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
                 self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
                 self.assertEqual(reads.call_count, 1)
-                time.sleep(1.3)
+                time.sleep(0.2)
                 self.assertEqual(reads.call_count, 1)
                 store.log_event(run_id, "wake_stream")
                 event, snapshot = self._read_sse_frame(stream)

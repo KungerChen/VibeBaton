@@ -1110,15 +1110,16 @@ class ReviewMixin:
 
     @staticmethod
     def _review_workspace(workdir: Path, tree_sha: str) -> str:
-        tree = _engine._run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        tree, _, branch = _engine._run_git(workdir, ["rev-parse", "HEAD^{tree}", "--symbolic-full-name", "HEAD"]).stdout.partition("\n")
         try:
-            _engine.git_ops.repair_checkout(workdir)
-            dirty = _engine.git_ops._repair_dirty(workdir)
+            if tree.strip() == tree_sha:
+                _engine.git_ops.repair_checkout(workdir)
+                dirty = _engine.git_ops._repair_dirty(workdir)
         except _engine.GitError as exc:
             raise _engine.SchemaValidationError("Review candidate changed in index or working tree") from exc
-        if tree != tree_sha or dirty or _engine._run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha:
+        if tree.strip() != tree_sha or dirty or _engine._run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha:
             raise _engine.SchemaValidationError("Review candidate changed in index or working tree")
-        return _engine._run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+        return branch.strip()
 
     def _review_template(
         self, node: _engine.NodeKey, cfg: _engine.BatonConfig, reviewer_role: str, instructions: str | None = None,

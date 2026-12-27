@@ -1,8 +1,10 @@
 """使用真实创建、预占和回执事务验证第 5 节的整期计量。"""
 import json
 import multiprocessing
+import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +20,12 @@ from vibebaton.report import compute_run_limit_state
 from vibebaton.review_repair import NodeKey
 from vibebaton.schemas import RunLimitPause, RunStatus
 from vibebaton.unattended import NO_LIMITS, REFERENCE, PhaseLimits
+
+
+def _mp_context():
+    if os.name != "nt" and threading.active_count() == 1:
+        return multiprocessing.get_context("fork")
+    return multiprocessing.get_context("spawn")
 
 
 def reserve(path, run, barrier, results, payload):
@@ -173,7 +181,7 @@ class MeterTests(unittest.TestCase):
         return run
 
     def race(self, run, payloads):
-        context = multiprocessing.get_context("spawn")
+        context = _mp_context()
         barrier, results = context.Barrier(2), context.Queue()
         workers = [context.Process(target=reserve, args=(self.store.db_path, run, barrier, results, p))
                    for p in payloads]
@@ -439,7 +447,7 @@ class MeterTests(unittest.TestCase):
         self.store.update_run_status(run, RunStatus.FAILED, summary="gate failed")
         live = _reserve(self.store, run, "p", "m", "manual", "diagnosis")
         for purpose in ("diagnosis", "diagnosis_chat"):
-            worker = multiprocessing.get_context("spawn").Process(
+            worker = _mp_context().Process(
                 target=exit_during_diagnosis, args=(self.store.db_path, run, purpose))
             worker.start()
             worker.join(20)
@@ -494,7 +502,7 @@ class MeterTests(unittest.TestCase):
 
     def test_saved_result_survives_exit_before_limit_commit(self):
         run = self.limited(PhaseLimits(0, 0, 1, 0))
-        worker = multiprocessing.get_context("spawn").Process(target=exit_after_receipt_save, args=(self.store.db_path, run))
+        worker = _mp_context().Process(target=exit_after_receipt_save, args=(self.store.db_path, run))
         worker.start()
         worker.join(20)
         self.assertEqual(worker.exitcode, 0)
@@ -515,7 +523,7 @@ class MeterTests(unittest.TestCase):
             with self.subTest(release=release):
                 self.store = StateStore(self.root / f"overlap-{release}.sqlite")
                 run = self.limited(PhaseLimits(2, 0, 0, 0))
-                worker = multiprocessing.get_context("spawn").Process(
+                worker = _mp_context().Process(
                     target=exit_with_overlapping_diagnoses, args=(self.store.db_path, run, release))
                 worker.start()
                 worker.join(20)
@@ -537,7 +545,7 @@ class MeterTests(unittest.TestCase):
         run = self.limited(PhaseLimits(2, 0, 0, 0))
         diagnostic = dict(purpose="diagnosis", call_id="external", role="diagnostic", provider="p",
                           model="m", artifact_key="diagnosis")
-        worker = multiprocessing.get_context("spawn").Process(
+        worker = _mp_context().Process(
             target=exit_with_reservation, args=(self.store.db_path, run))
         worker.start()
         worker.join(20)

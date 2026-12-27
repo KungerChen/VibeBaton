@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -138,6 +139,109 @@ class TestGitOpsFastPaths(unittest.TestCase):
             # When base_ref differs from HEAD, fall back to git merge-base.
             self.assertEqual(git_ops._audit_base(self.repo, self.c1), self.c1)
             self.assertEqual(len(merge_base_calls), 1)
+
+    def test_list_worktree_records_fast_matches_git_porcelain(self) -> None:
+        wt_branch = self.tmp / "wt_branch"
+        wt_detached = self.tmp / "wt_detached"
+        wt_locked_reason = self.tmp / "wt_locked_reason"
+        wt_locked_empty = self.tmp / "wt_locked_empty"
+        _git(self.repo, "worktree", "add", "-q", "-b", "feat", str(wt_branch), self.c1)
+        _git(self.repo, "worktree", "add", "-q", "--detach", str(wt_detached), self.c1)
+        _git(self.repo, "worktree", "add", "-q", "-b", "locked-r", str(wt_locked_reason), self.c2)
+        _git(self.repo, "worktree", "lock", "--reason", "busy", str(wt_locked_reason))
+        _git(self.repo, "worktree", "add", "-q", "-b", "locked-e", str(wt_locked_empty), self.c2)
+        _git(self.repo, "worktree", "lock", str(wt_locked_empty))
+
+        def git_porcelain(target: Path) -> list[list[str]]:
+            out = git_ops._run_git(target, ["worktree", "list", "--porcelain", "-z"]).stdout
+            return [rec.split("\0") for rec in out.split("\0\0") if rec]
+
+        expected = git_porcelain(self.repo)
+        for query_root in (self.repo, wt_branch):
+            with self.subTest(query_root=query_root.name):
+                fast = git_ops._list_worktree_records_fast(query_root)
+                self.assertIsNotNone(fast)
+                assert fast is not None
+                self.assertEqual(fast[0], expected[0])
+                self.assertEqual(sorted(fast[1:]), sorted(expected[1:]))
+
+        calls: list[list[str]] = []
+        original = git_ops._run_git
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            records = git_ops._list_worktree_records(self.repo)
+            self.assertEqual(calls, [])
+            self.assertEqual(records[0], expected[0])
+            self.assertEqual(sorted(records[1:]), sorted(expected[1:]))
+
+        # Env var override -> fast path bails out.
+        for key in ("GIT_DIR", "GIT_WORK_TREE"):
+            with patch.dict(os.environ, {key: str(self.repo / ".git")}, clear=False):
+                self.assertIsNone(git_ops._list_worktree_records_fast(self.repo))
+
+        # Bare repo -> fast path bails out.
+        bare = self.tmp / "bare.git"
+        bare.mkdir()
+        _git(bare, "init", "--bare", "-q")
+        self.assertIsNone(git_ops._list_worktree_records_fast(bare))
+
+        # Remove a linked worktree directory -> prunable triggers fallback and matches git output.
+        shutil.rmtree(wt_detached)
+        self.assertIsNone(git_ops._list_worktree_records_fast(self.repo))
+        prunable_records = git_ops._list_worktree_records(self.repo)
+        self.assertEqual(prunable_records, git_porcelain(self.repo))
+        self.assertTrue(
+            any(any(f.startswith("prunable ") for f in rec) for rec in prunable_records[1:])
+        )
+        _git(self.repo, "worktree", "prune")
+        self.assertIsNotNone(git_ops._list_worktree_records_fast(self.repo))
+
+        # Packed-only ref -> fast path bails out, fallback matches git output.
+        _git(self.repo, "pack-refs", "--all")
+        self.assertIsNone(git_ops._list_worktree_records_fast(self.repo))
+        packed_expected = git_porcelain(self.repo)
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            calls.clear()
+            packed_records = git_ops._list_worktree_records(self.repo)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(packed_records, packed_expected)
+
+    def test_writer_snapshot_live_head_fast_path_and_fallback(self) -> None:
+        original = git_ops._run_git
+        rev_parse_calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            if "rev-parse" in args:
+                rev_parse_calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            # Cold cache: 1 combined rev-parse call, which populates _VERIFIED_COMMITS.
+            snap1 = git_ops.writer_snapshot(self.repo)
+            self.assertEqual(snap1[0], self.c2)
+            self.assertEqual(snap1[1], "refs/heads/main")
+            self.assertEqual(len(rev_parse_calls), 1)
+
+            # Warm cache: 0 rev-parse calls, identical snapshot.
+            snap2 = git_ops.writer_snapshot(self.repo)
+            self.assertEqual(snap2, snap1)
+            self.assertEqual(len(rev_parse_calls), 1)
+
+            # Detached HEAD: cold -> 1 rev-parse, warm -> 0 rev-parse, branch == "HEAD".
+            _git(self.repo, "checkout", "-q", "--detach", self.c1)
+            rev_parse_calls.clear()
+            snap_det1 = git_ops.writer_snapshot(self.repo)
+            self.assertEqual(snap_det1[0], self.c1)
+            self.assertEqual(snap_det1[1], "HEAD")
+            self.assertEqual(len(rev_parse_calls), 1)
+
+            snap_det2 = git_ops.writer_snapshot(self.repo)
+            self.assertEqual(snap_det2, snap_det1)
+            self.assertEqual(len(rev_parse_calls), 1)
 
 
 if __name__ == "__main__":

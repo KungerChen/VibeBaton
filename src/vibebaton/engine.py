@@ -1732,7 +1732,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                          failure_kind="template_error")
                     cycle = rr.node_cycle(self.store.get_events(run_id, limit=-1), NodeKey(run_id, "task", task_id))
                     try:
-                        writer_base = git_ops.writer_snapshot(workdir)
+                        writer_base = before if isinstance(before, tuple) else git_ops.writer_snapshot(workdir)
                     except (OSError, GitError) as exc:
                         raise _WriterChanged("unverifiable_worker_input") from exc
                     metadata = dict(call_id=uuid.uuid4().hex, purpose="task_execute", artifact_key=artifact_key,
@@ -1756,14 +1756,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
-            def _record_writer() -> None:
-                if not writes or checkout() == before:
+            def _record_writer(after: object = None) -> None:
+                if not writes:
+                    return
+                snap = checkout() if after is None else after
+                if snap == before:
                     return
                 key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                 source = "fallback" if fallback_writer else guard.source
                 if reserve_repair and source == "repair":
                     source = self.store.repair_writer_source(run_id, metadata["call_id"])
-                sha = resolve_ref_sha(workdir, "HEAD")
+                sha = snap[0] if isinstance(snap, tuple) else resolve_ref_sha(workdir, "HEAD")
                 self._record_candidate_writer(run_id, guard.scope, guard.target_id, key, source, False,
                                               candidate_sha=sha)
                 if task_id and milestone_id:
@@ -1870,8 +1873,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     await self._phase_attention(run_id)
             if writer_base and res.status != "ok":
                 try:
-                    if res.status in ("timeout", "stalled") or git_ops.writer_snapshot(workdir) != writer_base:
-                        _record_writer()
+                    after = None if res.status in ("timeout", "stalled") else git_ops.writer_snapshot(workdir)
+                    if after is None or after != writer_base:
+                        _record_writer(after)
                         raise _WriterChanged("failed_worker_may_have_written")
                 except (OSError, GitError) as exc:
                     raise _WriterChanged("unverifiable_worker_output") from exc
