@@ -9021,3 +9021,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`8c706e4f`，后续提交仅改 `web/vitest.config.cts`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,305 passed / 0 failed / 7 skipped**，总耗时骤降至 **92.1s（1 分 32 秒）**，累计较第 18 波 351.8s 提速 **259.7s / -73.8% / 3.82x**；Windows 关键路径降至 **22.3s / -85.0% / 6.66x**；回执 `8c706e4f7278-a3b138bf5794`）。
   - 前端全量（`dd7ed2e9`）：连续 2 轮 `vitest run` 零抖动通过（257/257 文件 **4,479/4,479 passed**，**20.02s / 21.62s**）、`tsc --noEmit` 0 错误、`vite build` 0 警告。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-191900-opt-wave38-pkg-scripts-lessons4
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@9d36ce61`，代码提交 `247d14af`..`c45f9549`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Wheel 打包修复与 SPDX 许可证迁移（`247d14af`、`c45f9549`）**：新增 `scripts/_build.py`（`BuildPy` 保持 `src/vibebaton/` 零第三方静态导入红线）并通过 `pyproject.toml` `[tool.setuptools.cmdclass]` 排除 `vibebaton._assets` 中的根目录 `conftest.py`（37 个数据文件完整保留）；迁移 `license = "MIT"` + `license-files = ["LICENSE"]` 消除 2027-02 废弃 `SetuptoolsDeprecationWarning`；`scripts/clean_worktrees.py` 补齐 `state_json` `TypeError`/`AttributeError`/`RecursionError` 容错；`scripts/launch-studio.ps1` 修复盘符根目录末尾反斜杠引号转义。
+  - **Waves 33–36 工程经验入库（`d62a9870`）**：新增 4 条不重复工程经验（`HTTP-010`、`WIN-021`、`GIT-007`、`SAFE-007`，经验库增至 **122 条**），通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+- **验证**：
+  - Python 双平台独立全量（`c45f9549`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,306 passed / 0 failed / 7 skipped**，耗时 **92.7s**，回执 `c45f95498092-61407548626f`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
