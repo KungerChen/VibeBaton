@@ -17,6 +17,7 @@ COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
 BASELINE = "2ee37453"
+DEFAULT_WSL_JOBS = min(14, os.cpu_count() or 14)
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
@@ -140,11 +141,13 @@ def main():
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--selection", type=Path)
     parser.add_argument("--modules", nargs="+", default=[])
-    parser.add_argument("-j", type=int, default=8)
-    parser.add_argument("--heavy-jobs", type=int, default=4)
+    parser.add_argument("-j", type=int, default=DEFAULT_WSL_JOBS)
+    parser.add_argument("--heavy-jobs", type=int, default=None)
     parser.add_argument("--no-retry", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
     args = parser.parse_args()
+    if args.heavy_jobs is None:
+        args.heavy_jobs = args.j
     if args.fail_fast and args.mode != "modules":
         parser.error("Only named modules support fail-fast")
     if (args.stage is None) != (args.mode == "standalone"):

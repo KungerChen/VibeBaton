@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import email.message
 import io
 import json
 import os
@@ -10,6 +11,8 @@ import tempfile
 import tomllib
 import unittest
 import urllib.error
+import urllib.request
+import urllib.response
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,7 @@ from vibebaton.notifier import (
     AttentionEvent,
     AttentionNotifier,
     NotificationResult,
+    _WebhookRedirectHandler,
     _post_webhook,
     build_toast_script,
     detect_webhook_format,
@@ -276,8 +280,43 @@ class TestAttentionNotifier(unittest.TestCase):
             result = notifier.notify(_EVENT, NotificationSettings(terminal_bell=False))
         popen.assert_called_once()
         self.assertEqual(result, NotificationResult(False, "no_channels", [
-            {"channel": "desktop_toast", "ok": True, "detail": "skipped: not windows"},
+            {"channel": "desktop_toast", "ok": True, "detail": "skipped: powershell unavailable"},
         ]))
+
+    def test_webhook_redirect_handler_rejects_non_http_schemes_before_following(self) -> None:
+        handler = _WebhookRedirectHandler()
+        req = urllib.request.Request(_WEBHOOK_URL, method="POST")
+        for bad_target in ("ftp://alerts.example.invalid/hook", "file:///etc/passwd"):
+            fp = io.BytesIO(b"redirect")
+            with self.subTest(target=bad_target):
+                with self.assertRaisesRegex(ValueError, "unsupported URL"):
+                    handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+                self.assertTrue(fp.closed)
+
+        allowed = handler.redirect_request(
+            req, io.BytesIO(b""), 302, "Found", {}, "https://alerts.example.invalid/next"
+        )
+        self.assertIsNotNone(allowed)
+        assert allowed is not None
+        self.assertEqual(allowed.full_url, "https://alerts.example.invalid/next")
+
+        class _RedirectingHttpsHandler(urllib.request.HTTPSHandler):
+            def https_open(self, request: urllib.request.Request) -> Any:
+                headers = email.message.Message()
+                headers["Location"] = "ftp://alerts.example.invalid/hook"
+                resp = urllib.response.addinfourl(
+                    io.BytesIO(b""), headers, request.full_url, code=302
+                )
+                resp.msg = "Found"
+                return resp
+
+        opener = urllib.request.build_opener(_RedirectingHttpsHandler(), _WebhookRedirectHandler())
+        with (
+            patch.object(urllib.request.FTPHandler, "ftp_open", side_effect=AssertionError("ftp followed")),
+            patch("vibebaton.notifier.urllib.request.build_opener", return_value=opener),
+        ):
+            with self.assertRaisesRegex(ValueError, "unsupported URL"):
+                _post_webhook(_WEBHOOK_URL, {"text": "hello"}, 5.0)
 
     def test_default_http_sender_posts_json_with_timeout(self) -> None:
         settings = NotificationSettings(webhook_url=_WEBHOOK_URL, desktop_toast=False, terminal_bell=False)
