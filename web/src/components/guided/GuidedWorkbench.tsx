@@ -1077,7 +1077,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     return fresh;
   }, []);
   const entryChecked = useRef(false);
-  function returnToSetup() {
+  const returnToSetup = useCallback(() => {
     setWarm(undefined);
     recheckRound.current += 1;
     setRecheckFailed(false);
@@ -1091,16 +1091,18 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     setLaunchWarnings(null);
     setViewedRunId(null);
     setStep('setup');
-  }
-  // Older hosts may still return a workspace without a generation.
-  function handleWorkspaceChanged(path: string) {
+  }, []);
+  const workspaceChanged = useCallback(({ path, generation }: WorkspaceInfo, saveError?: string) => {
+    if (saveError) onToast?.(saveError, 'err');
+    if (generation !== undefined) return dispatchWorkspaceChanged({ path, generation });
+    // Older hosts may still return a workspace without a generation.
     entryChecked.current = false;
     setWorkspacePath(path);
     setWorkspaceInfo(null);
     setSetupReport(null);
     setWorkspaceGeneration((generation) => generation + 1);
     returnToSetup();
-  }
+  }, [onToast, returnToSetup]);
   const checkedVersion = useRef(providersVersion);
   useEffect(() => {
     if (!setupReport || checkedVersion.current === providersVersion) return;
@@ -1977,6 +1979,47 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   const launchClient = useMemo(() => loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client,
     [client, loadedWorkspace]);
+  const { canSave } = guidedSession;
+  const savedPath = session?.workspace_path;
+  const setupSession = useMemo(() => hasSession ? {
+    session: { workspace_path: savedPath ?? null }, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession, error,
+  } : undefined, [hasSession, savedPath, loadedWorkspace, rawSaveSession, flushSession, error]);
+  const handoffPaused = useCallback(() => workspaceSwitchPending || switchingWorkspace.current
+    || setupOwner !== setupEpoch.current || checkedVersion.current !== providersVersion,
+  [workspaceSwitchPending, setupOwner, providersVersion]);
+  const retryCheck = useMemo(() => checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined,
+    [checkFailed, setupReport, recheckSetup]);
+  const acceptRecommendation = useCallback(async ({ roles, model_overrides = {} }: RecommendedLineup) => {
+    await launchClient.saveLastUsedLineup({ roles, model_overrides, profile_id: null, profile_name: null });
+    if (setupOwner === setupEpoch.current) setFirstUse('accepted');
+  }, [launchClient, setupOwner]);
+  const configureManually = useCallback(() => setEditorRequested(true), []);
+  const selectedLineup = session?.workflow.guided_selected_lineup;
+  const activeRun = session?.active_run_id;
+  const warmInput = useRef<{ guided_input: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    warmInput.current = engaged && typeof text?.guided_input === 'string' ? { guided_input: goal } : undefined;
+  }, [engaged, text?.guided_input, goal]);
+  const setupComplete = useCallback((ready: RecommendedLineup) => {
+    if (switchingWorkspace.current || setupOwner !== setupEpoch.current) return;
+    setSetupOpen(false);
+    setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
+    // During a run the wizard only fixes the folder and tools; the stage stays with the run.
+    if (runId || setupConflict || blueprintCustomized) return;
+    setLineup(ready);
+    // A serialized value replaces the previous selection instead of recursively merging role maps.
+    if (hasSession && canSave !== false) {
+      const selected = JSON.stringify(ready);
+      // Continuing again with the same team waits for the write already under way.
+      if (!enteringBlueprint || selectedLineup !== selected) {
+        saveSession({ active_stage: 'blueprint', workflow: {
+          guided_selected_lineup: selected, guided_selected_run_id: activeRun,
+        } }, warmInput.current);
+      }
+      void flushSession().catch(() => {});
+    } else setStep(nextStep('setup'));
+  }, [setupOwner, runId, setupConflict, blueprintCustomized, hasSession, canSave, enteringBlueprint,
+    selectedLineup, activeRun, saveSession, flushSession]);
   const brainstormApi = useMemo<GuidedBrainstormApi>(() => ({
     brainstormChat: async (payload) => {
       const request = loadedWorkspace ? { ...payload, expected_workspace: loadedWorkspace } : payload;
@@ -2787,50 +2830,24 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 apiMode={apiMode}
                 onToast={onToast}
                 key={setupOwner}
-                guidedSession={session ? guidedSession : undefined}
-                handoffPaused={() => workspaceSwitchPending || switchingWorkspace.current
-                  || setupOwner !== setupEpoch.current || checkedVersion.current !== providersVersion}
+                guidedSession={setupSession}
+                handoffPaused={handoffPaused}
                 workspaceHandoff={selectedWorkspace !== undefined}
-                onWorkspaceChanged={({ path, generation }, saveError) => {
-                  if (saveError) onToast?.(saveError, 'err');
-                  if (generation === undefined) handleWorkspaceChanged(path);
-                  else dispatchWorkspaceChanged({ path, generation });
-                }}
+                onWorkspaceChanged={workspaceChanged}
                 blueprintCustomized={blueprintCustomized}
                 firstUse={firstUse}
                 onFirstUseRead={reportFirstUse}
-                onAcceptRecommendation={async ({ roles, model_overrides = {} }) => {
-                  await launchClient.saveLastUsedLineup({ roles, model_overrides, profile_id: null, profile_name: null });
-                  if (setupOwner === setupEpoch.current) setFirstUse('accepted');
-                }}
-                onConfigureManually={() => setEditorRequested(true)}
+                onAcceptRecommendation={acceptRecommendation}
+                onConfigureManually={configureManually}
                 initialRoles={lineup?.roles ?? null}
                 initialModelOverrides={lineup?.model_overrides ?? null}
                 onReadiness={reportSetup}
-                retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
+                retryCheck={retryCheck}
                 deferInitialScan={landingPending}
                 autoContinue={warm !== 'restoring' && warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
                   && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}
                 continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
-                onReady={(ready) => {
-                  if (switchingWorkspace.current || setupOwner !== setupEpoch.current) return;
-                  setSetupOpen(false);
-                  setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
-                  // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                  if (runId || setupConflict || blueprintCustomized) return;
-                  setLineup(ready);
-                  // A serialized value replaces the previous selection instead of recursively merging role maps.
-                  if (session && guidedSession.canSave !== false) {
-                    const selected = JSON.stringify(ready);
-                    // Continuing again with the same team waits for the write already under way.
-                    if (!enteringBlueprint || session.workflow.guided_selected_lineup !== selected) {
-                      saveSession({ active_stage: 'blueprint', workflow: {
-                        guided_selected_lineup: selected, guided_selected_run_id: session.active_run_id,
-                      } }, engaged && typeof text?.guided_input === 'string' ? { guided_input: goal } : undefined);
-                    }
-                    void flushSession().catch(() => {});
-                  } else setStep(nextStep('setup'));
-                }}
+                onReady={setupComplete}
               />
             </div>
           </Sheet>

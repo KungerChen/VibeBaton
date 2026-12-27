@@ -1,6 +1,6 @@
 import { clearProjectCache, hasPresetSuggestions, invalidateProjectModelCatalog, useWorktreePresets } from '../settings/projectCache';
 import './GuidedSetupStep.css';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -911,6 +911,10 @@ export function GuidedDriverRow({
   );
 }
 
+type SetupSession = Pick<GuidedSessionState, 'workspace' | 'save' | 'flush' | 'error'> & {
+  session: Pick<NonNullable<GuidedSessionState['session']>, 'workspace_path'> | null;
+};
+
 export interface GuidedSetupStepProps {
   blueprintCustomized?: boolean;
   firstUse?: import('./GuidedWorkbench').FirstUseState;
@@ -932,7 +936,7 @@ export interface GuidedSetupStepProps {
   /** Defaults to a `BatonApiClient`; tests pass a fake. */
   api?: GuidedSetupApi;
   /** Share the parent session owner so every queued write is flushed before a workspace switch. */
-  guidedSession?: GuidedSessionState;
+  guidedSession?: GuidedSessionState | SetupSession;
   handoffPaused?(): boolean;
   /** Reports the active workspace and any failure to save the selected path. */
   onWorkspaceChanged?(workspace: WorkspaceInfo, saveError?: string): void;
@@ -968,13 +972,13 @@ function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessi
 }
 
 /** Guided step 1: choose a workspace, prepare Git and inspect the available coding tools. */
-export function GuidedSetupStep(props: GuidedSetupStepProps) {
+export const GuidedSetupStep = memo(function GuidedSetupStep(props: GuidedSetupStepProps) {
   const api = props.api ?? getDefaultApi();
   if (!props.providersOnly && !props.guidedSession && props.apiMode !== null && hasSessionApi(api)) {
     return <GuidedSetupWithSession {...props} api={api} />;
   }
   return <GuidedSetupBody {...props} api={api} guidedSession={props.providersOnly ? null : props.guidedSession ?? null} />;
-}
+});
 
 function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetupApi & GuidedSessionApi }) {
   const guidedSession = useGuidedSession(props.api);
@@ -989,7 +993,7 @@ function GuidedSetupBody({
   api, guidedSession, handoffPaused, onWorkspaceChanged, workspaceHandoff = false,
   onReadiness, retryCheck, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
-}: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
+}: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: SetupSession | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const lineupCopy = MESSAGES[locale].guided.m3.lineup;
   const [workspace, displayWorkspace] = useState<WorkspaceInfo | null>(null);

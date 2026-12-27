@@ -17,6 +17,7 @@ import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifi
 import { clickNode, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { dispatchWorkspaceChanged, sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
+import * as tools from '../settings/ProviderTools';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
 import {
@@ -3448,6 +3449,7 @@ describe('entering Blueprint from a ready project', () => {
   const { readiness, session, lineup: { firstUse } } = MESSAGES.en.guided.m3;
   const stage = expect.objectContaining({ active_stage: 'blueprint' });
   const folder = { workspace_path: '/repo' };
+  const remount = (workspace: WorkspaceIdentity) => act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
 
   async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' | 'pending' = 'auto', focusOnly = false, order = '', remote = false) {
     const { api, client, profiles, workspace } = server({ draft: order.startsWith('manual') });
@@ -3576,7 +3578,7 @@ describe('entering Blueprint from a ready project', () => {
       } else await act(async () => receipt.resolve());
       if (!combined && order !== 'early') {
         expect(writes()).toEqual(saved);
-        if (order === 'generation') await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
+        if (order === 'generation') await remount(workspace);
         await act(async () => lock.release());
       }
       expect(api.saveLastUsedLineup).toHaveBeenCalledTimes(manual ? 0 : 1);
@@ -3596,6 +3598,7 @@ describe('entering Blueprint from a ready project', () => {
   });
 
   test.each(['auto-conflict', 'away-input', 'away-stage', 'remount-input', 'switch-stage', 'switch-input', 'remote', 'reset', 'reset409', 'resetFail', 'manual-save', 'remount', 'untouched', 'focus', 'retry', 'conflict', 'accept', 'offline', 'history', 'restore', 'restore-retry', 'accept-check', 'accept-git', 'accept-blocked', 'card-blocked', 'card-git'])('slow checks with a warm draft: %s', async action => {
+    const renders = vi.spyOn(tools, 'ProviderTools');
     vi.useFakeTimers();
     try {
       const accept = action.startsWith('accept');
@@ -3616,9 +3619,30 @@ describe('entering Blueprint from a ready project', () => {
         (draft!.onChange as (e: object) => void)({ target: { value } });
         expect.soft(onBlueprintPending).toHaveBeenLastCalledWith(true);
       });
+      const edit = async (text: string) => {
+        const before = renders.mock.calls.length;
+        await act(async () => (propsOf(field()!).onChange as (e: object) => void)({ target: { value: text } }));
+        expect(propsOf(field()!).value).toBe(text);
+        expect(renders).toHaveBeenCalledTimes(before);
+        return before;
+      };
+      const scanning = action === 'retry' ? await edit('One') : 0;
       expect.soft(canLeave()).toBe(untouched || action === 'focus');
       await act(async () => receipt.resolve());
       if (action === 'manual-save') field()!.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      if (action === 'retry') {
+        const result = await scan('/repo');
+        api.scanCliRegistry.mockResolvedValueOnce({ ...result, scan: { ...result.scan, drivers: [] }, lineup: { ...result.lineup, ready: true } });
+        expect(renders.mock.calls.length).toBeGreaterThan(scanning);
+        for (let i = 0; i < 2; i++) await toggle();
+        expect(drawer(container).open).toBe(false);
+        const ready = await edit('One more');
+        expect(renders.mock.lastCall?.[0].readyCount).toBe(1);
+        await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, providersVersion: 1 });
+        expect(renders.mock.calls.length).toBeGreaterThan(ready);
+        expect(renders.mock.lastCall?.[0].readyCount).toBe(0);
+        await edit(value);
+      }
       if (!untouched) {
         expect([step(), drawer(container).open, writes()]).toEqual(['setup', false, []]);
         if (action === 'focus') {
@@ -3737,7 +3761,7 @@ describe('entering Blueprint from a ready project', () => {
             api.getGuidedSession.mockReturnValueOnce(reload.promise);
             api.scanCliRegistry.mockImplementationOnce(() => checked.promise.then(() => scan('/repo')));
           }
-          if (action === 'remount') await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
+          if (action === 'remount') await remount(workspace);
           else await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
           if (again) {
             expect.soft(canLeave()).toBe(false);
@@ -3779,8 +3803,11 @@ describe('entering Blueprint from a ready project', () => {
         expect(propsOf(container.find('textarea', el => el.className.includes('guided-brainstorm__input'))!).value).toBe(value);
       } else expect(writes()).toEqual([stage]);
       expect([step(), field()]).toStrictEqual(['brainstorm', undefined]);
-      expect(api.scanCliRegistry).toHaveBeenCalledTimes(['restore-retry', 'auto-conflict'].includes(action) ? 3 : ['conflict', 'restore', 'remount'].includes(action) ? 2 : 1);
-    } finally { vi.useRealTimers(); }
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(['restore-retry', 'auto-conflict'].includes(action) ? 3 : ['conflict', 'restore', 'remount', 'retry'].includes(action) ? 2 : 1);
+    } finally {
+      renders.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   test.each(['auto', 'folder'] as const)('a failed %s save is retried in place without a duplicate write', async action => {
