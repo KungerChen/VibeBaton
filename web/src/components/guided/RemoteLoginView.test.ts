@@ -233,4 +233,46 @@ describe('RemoteLoginView pairing code', () => {
     }
     expect(view.setSelectionRange.mock.calls).toEqual([[2, 3]]);
   });
+
+  test('IME composition does not premature-submit and commits a 12-char code once', async () => {
+    let resolveLogin!: (value: { authenticated: boolean }) => void;
+    const loginRemote = vi.fn().mockImplementation(() => new Promise<{ authenticated: boolean }>((resolve) => {
+      resolveLogin = resolve;
+    }));
+    const view = await open(loginRemote);
+
+    await view.fire('onCompositionStart', { currentTarget: view.input });
+    await view.type("k'7'q'2'm'9'x'd'4'r't'e");
+    expect(loginRemote).not.toHaveBeenCalled();
+
+    await view.fire('onCompositionEnd', { currentTarget: { value: 'k7q2m9xd4rte' } });
+    // Even if a browser fires a trailing onChange right after compositionEnd, loginRemote is called only once.
+    await view.type('k7q2m9xd4rte');
+    expect(loginRemote).toHaveBeenCalledExactlyOnceWith('k7q2m9xd4rte', expect.any(String));
+
+    await act(async () => { resolveLogin({ authenticated: true }); });
+  });
+
+  test('concurrent rapid submits invoke loginRemote only once while in flight', async () => {
+    let rejectFirst!: (err: unknown) => void;
+    const loginRemote = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce({ authenticated: true });
+    const view = await open(loginRemote);
+    const form = view.input.closest('form')!;
+    const submitForm = () => (propsOf(form).onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} });
+
+    await view.type('k7q2m9xd4rt');
+    // Fire 12th char auto-submit and a synchronous form submit in the same act before React re-renders busy=true.
+    await act(async () => {
+      (propsOf(view.input).onChange as (event: object) => void)({ currentTarget: { value: 'k7q2m9xd4rte' }, preventDefault() {} });
+      submitForm();
+    });
+    expect(loginRemote).toHaveBeenCalledTimes(1);
+
+    // After the first request finishes, a retry submit is allowed again.
+    await act(async () => { rejectFirst(invalid); });
+    await act(async () => { submitForm(); });
+    expect(loginRemote).toHaveBeenCalledTimes(2);
+  });
 });
