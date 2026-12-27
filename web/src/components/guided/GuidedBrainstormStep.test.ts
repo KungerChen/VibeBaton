@@ -672,13 +672,16 @@ test.each(['first load', 'refresh', 'failed refresh'])('wait for the effort cata
   expect(lane.state.session.brainstorm.selected_l0_model).toBeFalsy();
 });
 
-test('typing a draft leaves the model picker alone until a cooldown ends, and its choice still saves', async () => {
+test.each([16, 1200, 3000])('typing a draft leaves the model picker alone until a cooldown ends, and its choice still saves (%i)', async size => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
   let reads = 0;
   const option = { provider: 'codex_sub', model: 'gpt-6.2-astra', effort: 'high', spec: 'codex_sub:gpt-6.2-astra@high',
     get label() { reads += 1; return 'Astra'; } };
+  const others = Array.from({ length: size - 1 }, (_, i) => ({
+    provider: 'gemini_sub', model: `other-${i}`, spec: `gemini_sub:other-${i}@high`, effort: 'high', label: `Other ${i}`,
+  }));
   const lane = await mount(blankSession(), { quotas: [{ provider: 'codex_sub', cooldown_until: 1010 }] }, 'balanced',
-    { models: [option], auto_selected: null });
+    { models: [option, ...others], auto_selected: null });
   await lane.call('l0-model-switcher__select', 'onClick');
   const row = () => findNode(lane.doc.body, (_node, props) => props['data-model-picker-option'] === option.spec)!;
   const readsAfterTyping = async (value: string, ms: number) => {

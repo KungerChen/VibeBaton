@@ -111,6 +111,8 @@ export function appendTurn(
   return [...messages, { role, content }];
 }
 
+const MemoModelSwitcher = memo(L0ModelSwitcher);
+
 /** One chat turn in the brainstorm transcript; assistant replies render as Markdown. */
 export const BrainstormTurn = memo(function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
   message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string; streaming?: boolean;
@@ -1898,7 +1900,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           <>
             <div className="guided-brainstorm__toolbar">
               <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
-                <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
+                <MemoModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
                   nowSec={quotaNowSec} onChange={changeModel} onRetry={retryModels} />
               </fieldset>

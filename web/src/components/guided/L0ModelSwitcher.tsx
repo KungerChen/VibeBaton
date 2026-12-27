@@ -1,4 +1,4 @@
-import { memo, useId, type ChangeEvent } from 'react';
+import { useId, type ChangeEvent } from 'react';
 import type { L0ModelOption, ModelCatalogResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { cooldownProviderSet } from '../../lib/providerQuota';
@@ -31,7 +31,6 @@ export interface L0ModelSwitcherProps {
   onRetry(): void;
   /** Provider quota rows used only to label cooling channels in the model picker. */
   quotas?: readonly QuotaRowInput[] | null;
-  /** This component is memoized, so a caller with `quotas` must pass a time that moves when a cooldown ends. */
   nowSec?: number;
 }
 
@@ -41,7 +40,7 @@ function splitL0Spec(spec: string): { provider: string; model: string; effort: s
 }
 
 /** A presentational leaf: its parent loads the models and persists the selection. */
-export const L0ModelSwitcher = memo(function L0ModelSwitcher({
+export function L0ModelSwitcher({
   models,
   selected: selectedSpec,
   autoSelected,
@@ -205,4 +204,4 @@ export const L0ModelSwitcher = memo(function L0ModelSwitcher({
       ) : null}
     </section>
   );
-});
+}
