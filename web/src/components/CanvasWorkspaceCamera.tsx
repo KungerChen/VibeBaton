@@ -56,17 +56,18 @@ export function CanvasCamera({ focus, held }: { focus: CanvasFocus; held: RefObj
   const nodeKey = nodeIds.join('|');
   const selectedKey = selectedIds.join('|');
 
+  const measuredBoxes = useCallback((ids: readonly string[]) => ids.flatMap((id) => {
+    const node = flow.getInternalNode(id);
+    return node?.measured.width && node.measured.height
+      ? [{ ...node.internals.positionAbsolute, width: node.measured.width, height: node.measured.height }] : [];
+  }), [flow]);
   const show = useCallback((ids: readonly string[], animate: boolean) => {
-    const boxes = ids.flatMap((id) => {
-      const node = flow.getInternalNode(id);
-      return node?.measured.width && node.measured.height
-        ? [{ ...node.internals.positionAbsolute, width: node.measured.width, height: node.measured.height }] : [];
-    });
+    const boxes = measuredBoxes(ids);
     if (!boxes.length || !width || !height) return;
     shown.current = ids;
     void flow.setViewport(focusViewport(boxes, width, height),
       animate && !deviceReducesMotion() ? { duration: 300 } : undefined);
-  }, [flow, width, height]);
+  }, [flow, measuredBoxes, width, height]);
 
   useLayoutEffect(() => {
     if (!ready || held.current) return;
@@ -87,11 +88,9 @@ export function CanvasCamera({ focus, held }: { focus: CanvasFocus; held: RefObj
     checked.current = selectedKey;
     if (resizedOnly && held.current) return;
     const view = flow.getViewport();
-    const visible = selectedIds.some((id) => {
-      const node = flow.getInternalNode(id);
-      if (!node?.measured.width || !node.measured.height) return false;
-      const x = (node.internals.positionAbsolute.x + node.measured.width / 2) * view.zoom + view.x;
-      const y = (node.internals.positionAbsolute.y + node.measured.height / 2) * view.zoom + view.y;
+    const visible = measuredBoxes(selectedIds).some((box) => {
+      const x = (box.x + box.width / 2) * view.zoom + view.x;
+      const y = (box.y + box.height / 2) * view.zoom + view.y;
       return x >= 0 && y >= 0 && x <= width && y <= height;
     });
     if (!visible) show(selectedIds, true);

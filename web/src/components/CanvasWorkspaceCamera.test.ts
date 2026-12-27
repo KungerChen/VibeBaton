@@ -28,11 +28,6 @@ vi.mock('@xyflow/react', async (load) => ({
 }));
 vi.mock('../lib/motion', () => ({ deviceReducesMotion: () => false }));
 
-const place = (box: Rect, view: Viewport) => ({
-  left: box.x * view.zoom + view.x, right: (box.x + box.width) * view.zoom + view.x,
-  top: box.y * view.zoom + view.y, bottom: (box.y + box.height) * view.zoom + view.y,
-});
-
 describe('focusViewport', () => {
   test('centres the nodes at full size when they fit', () => {
     expect(focusViewport([boxes.a], 840, 770)).toEqual({ x: 284, y: 285, zoom: 1 });
@@ -48,7 +43,8 @@ describe('focusViewport', () => {
   test.each([[840, 770], [784, 352], [660, 352], [660, 300]])('keeps the first node clear of the minimap on a %i×%i canvas', (width, height) => {
     const view = focusViewport([boxes.a, boxes.b], width, height);
     const map = minimapSize(width);
-    const { right, bottom } = place(boxes.a, view);
+    const right = (boxes.a.x + boxes.a.width) * view.zoom + view.x;
+    const bottom = (boxes.a.y + boxes.a.height) * view.zoom + view.y;
     expect(right <= width - map.width || bottom <= height - map.height).toBe(true);
   });
 });
@@ -59,9 +55,7 @@ describe('CanvasCamera', () => {
   const held = { current: false };
 
   beforeEach(() => {
-    const mounted = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-    container = mounted.container;
-    root = mounted.root as unknown as Root;
+    ({ container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal }) as unknown as { container: TestElement; root: Root });
     Object.assign(size, { width: 840, height: 770 });
     ready = true;
     held.current = false;
