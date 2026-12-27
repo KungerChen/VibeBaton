@@ -1332,7 +1332,8 @@ function GuidedSetupBody({
   // A typed path changes nothing until it is opened, so nothing may act on the current project meanwhile.
   const pathPending = !providersOnly && workspace !== null && path !== workspace.path;
   const workspaceSettled = workspaceSaved && !pathPending;
-  const confirming = busy === 'accept' || busy === 'continue' || busy === 'manual';
+  // Returning from Settings can start a check while the selected team is still being saved.
+  const [confirming, setConfirming] = useState<'accept' | 'manual' | 'continue'>();
   const draftAllowed = workspaceSettled && !confirming && (workspace !== null || !path);
   // An automatic step checks this again after saving: the user may have opened the tools or typed another path.
   const mayAutoContinue = useRef(false);
@@ -1487,7 +1488,7 @@ function GuidedSetupBody({
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
-  const isBusy = busy !== null || scanning;
+  const isBusy = busy !== null || scanning || !!confirming;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
 
   const matchedProfile = useMemo(() => matchSavedProfile(profiles?.profiles ?? [], effectiveLineup), [effectiveLineup, profiles]);
@@ -1529,6 +1530,7 @@ function GuidedSetupBody({
     const epoch = workspaceEpoch.current;
     const current = () => mounted.current && epoch === workspaceEpoch.current;
     entryInFlight.current = true;
+    if (action !== 'auto') setConfirming(action);
     setRecommendationError(null);
     void run(action, async () => {
       if (!await rememberWorkspace(workspace) || !current()) return;
@@ -1538,7 +1540,10 @@ function GuidedSetupBody({
       else if (action === 'manual') onConfigureManually?.(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
       if (current()) confirmLineup(lineupWithStatus, onReady);
-    }).finally(() => { entryInFlight.current = false; });
+    }).finally(() => {
+      entryInFlight.current = false;
+      setConfirming(undefined);
+    });
   };
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
@@ -1582,7 +1587,7 @@ function GuidedSetupBody({
         data-primary={primaryTarget === 'continue' ? 'true' : undefined}
         disabled={cannotContinue || firstUse === 'loading'}
         onClick={() => confirm(firstUseActive ? 'accept' : 'continue')}>
-        {firstUseActive ? (busy === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+        {firstUseActive ? (confirming === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
           : continueLabel ?? copy.useLineup}
       </button>
       {firstUseActive && <button type="button" className="guided-setup__button"

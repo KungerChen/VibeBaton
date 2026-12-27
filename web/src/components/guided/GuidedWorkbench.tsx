@@ -1263,11 +1263,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const editable = ownsFolder && setupReport?.draftAllowed;
   const toolsNeeded = needsSetup || !editable;
   useLayoutEffect(() => {
-    if (!engaged) return;
-    // Workspace switches can remount this view before the user clicks Reload.
-    if (setupConflict && loadedWorkspace) preserveDraft(loadedWorkspace, { guided_input: goal });
-  }, [engaged, goal, loadedWorkspace, preserveDraft, setupConflict]);
-  const protectInput = engaged && (guidedSession.pendingInput || setupConflict || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error)));
+    // The receipt can arrive while history is covering the setup screen.
+    if (engaged && guidedSession.sessionConflict && loadedWorkspace) preserveDraft(loadedWorkspace, { guided_input: goal });
+  }, [engaged, goal, guidedSession.sessionConflict, loadedWorkspace, preserveDraft]);
+  const protectInput = guidedSession.pendingInput || (engaged && (guidedSession.sessionConflict
+    || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error))));
   useLayoutEffect(() => {
     if (!protectInput) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -2716,11 +2716,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown && (!setupConflict || engaged) ? (
           engaged || (warm && waiting) ? (
-            <section className="guided-workbench__start grid-cols-1 wrap-anywhere">
-              <label htmlFor={goalId} title={path} className="col-span-full grid w-full min-w-0 grid-cols-[minmax(0,max-content)_fit-content(70%)] gap-1">
-                <strong className="truncate">{path?.split(/[\\/]/).filter(Boolean).at(-1) || path}</strong> · {locale === 'zh' ? '先写下你想做的事' : 'What do you want to build?'}
+            <section className="guided-workbench__start">
+              <label htmlFor={goalId} title={path}>
+                <strong>{path?.split(/[\\/]/).filter(Boolean).at(-1) || path}</strong> · {locale === 'zh' ? '先写下你想做的事' : 'What do you want to build?'}
               </label>
-              <textarea id={goalId} data-warm-draft="true" className="guided-setup__input col-span-full w-full resize-y overflow-auto" rows={4} value={goal}
+              <textarea id={goalId} data-warm-draft="true" className="guided-setup__input" rows={4} value={goal}
                 readOnly={locked || !editable}
                 onFocus={() => { if (!locked) setWarm('editing'); }}
                 onChange={event => {
@@ -2730,7 +2730,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 }} />
               <small>{locale === 'zh' ? '这里只保存草稿。进入蓝图后，由你发送。' : 'Draft only. You can send it later in Blueprint.'}</small>
               {checking && !locked ? <span role="status">{copy.m3.readiness.checkingHint}</span> : null}
-              {!locked && !checking && <button type="button" className="guided-workbench__button justify-self-end" data-warm-continue="true"
+              {!locked && !checking && <button type="button" className="guided-workbench__button" data-warm-continue="true"
                 data-primary={active ? 'true' : undefined} disabled={!toolsNeeded && (!setupReady || !!guidedSession.error || firstUse === 'loading')}
                 onClick={() => toolsNeeded ? setSetupOpen(true) : setWarm('entering')}>
                 {toolsNeeded ? copy.m3.readiness.openSetup : locale === 'zh' ? '进入蓝图' : 'Open Blueprint'}
