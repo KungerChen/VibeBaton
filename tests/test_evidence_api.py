@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase
+from vibebaton import evidence
+from vibebaton.db import StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
 CHECK = "python -m unittest discover -s tests"
@@ -81,6 +84,35 @@ class EvidenceApiTests(GuidedApiTestCase):
         self.assertEqual([(r["scope"], r["target_id"], r["command"], r["exit_code"]) for r in body["receipts"]],
                          [("milestone", "M1", CHECK, 0)])
 
+    def test_handoffs_follow_every_recorded_step_without_reading_progress(self) -> None:
+        run_id = self.launch()
+        milestone = {"milestone_id": "M1"}
+        task = {"task_id": "T1", **milestone}
+        call = {"actor": "critical_executor:gpt", **task}
+        receipt = {"scope": "merge", "target_id": "task_T1", "command": CHECK, "exit_code": 1, "passed": False}
+        direct = {**receipt, "scope": "task", "target_id": "T1", "exit_code": 0, "passed": True}
+        previous = None
+        for kind, fields in (
+            ("role_invoked", call), ("role_completed", {**call, "payload": {"status": "ok", "duration_sec": 2.0}}),
+            ("task_changes", {**task, "payload": {"changed_files": ["greeting.txt"]}}), ("task_passed", task),
+            ("gate_receipt", {**task, "payload": receipt}), ("gate_receipt", {**task, "payload": direct}),
+            ("task_review_rejected", {**task, "message": "Fix it"}), ("task_review_passed", task),
+            ("task_passed", task), ("role_invoked", call),  # a retry revokes the pass
+            ("milestone_rejected", {**milestone, "message": "Not yet"}), ("milestone_passed", milestone),
+            ("ready_for_final_gate", {}), ("final_gate_approved", {}),
+        ):
+            self.store.log_event(run_id, "gate_progress", message="Still running", **task)
+            self.store.log_event(run_id, kind, **fields)
+            events = self.store.get_events(run_id, limit=-1)
+            receipts = evidence.gate_receipts(events)
+            handoffs = evidence.derive_handoffs(
+                events, self.store.get_milestones(run_id), self.store.get_tasks(run_id), receipts=receipts)
+            self.assertNotEqual(handoffs, previous)  # so a kind left out of the query is noticed
+            previous = handoffs
+            with self.subTest(kind=kind), patch.object(StateStore, "get_events", side_effect=AssertionError("full history")):
+                self.assertEqual(self._get(f"/api/runs/{run_id}/handoffs"),
+                                 (200, {"run_id": run_id, "handoffs": handoffs, "receipts": receipts}))
+
     def test_artifact_returns_the_prompt_and_output_of_a_recorded_key_only(self) -> None:
         run_id = self.launch()
         self.record(run_id)
@@ -115,10 +147,10 @@ class EvidenceApiTests(GuidedApiTestCase):
         log(run_id, "role_invoked", actor="critical_executor:gpt", task_id="T1", milestone_id="M1")
         log(run_id, "task_passed", task_id="T1", milestone_id="M1")
         log(run_id, "milestone_passed", milestone_id="M1")
-        status, evidence = self._get(f"/api/runs/{run_id}/evidence")
-        self.assertEqual(status, 200, evidence)
-        self.assertEqual(evidence["summary"]["passed"], 0)
-        self.assertEqual({row["state"] for row in evidence["criteria"]}, {"not_linked"})
+        status, table = self._get(f"/api/runs/{run_id}/evidence")
+        self.assertEqual(status, 200, table)
+        self.assertEqual(table["summary"]["passed"], 0)
+        self.assertEqual({row["state"] for row in table["criteria"]}, {"not_linked"})
         status, body = self._get(f"/api/runs/{run_id}/handoffs")
         self.assertEqual(status, 200, body)
         self.assertTrue(all(handoff["receipts"] == [] for handoff in body["handoffs"]))

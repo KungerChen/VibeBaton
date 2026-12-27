@@ -455,8 +455,8 @@ def decision_choices(
 def _subscription_only(store: "StateStore", run_id: str, cfg: "BatonConfig") -> bool:
     from .run_queries import event_payload
 
-    launch = next((event_payload(event) for event in reversed(store.get_events(run_id, limit=-1))
-                   if event["kind"] == "guided_launch_selection"), {})
+    launches = store.get_events_by_kinds(run_id, ("guided_launch_selection",))
+    launch = event_payload(launches[-1]) if launches else {}
     return bool(launch.get("subscription_only", cfg.policies.subscription_only))
 
 

@@ -109,8 +109,16 @@ type HarnessProps = Omit<SignoffDiffViewerProps, 'annotations'>;
 let controller: SignoffAnnotationsController;
 /** How often the viewer read the notes, which it does once per render. */
 let viewerReads = 0;
+/** Every scroll to an element, which the test DOM does not have by itself. */
+let scrolled: [TestElement, ScrollIntoViewOptions][] = [];
+
+beforeEach(() => {
+  scrolled = [];
+  Object.assign(TestElement.prototype, { scrollIntoView(this: TestElement, options: ScrollIntoViewOptions) { scrolled.push([this, options]); } });
+});
 
 afterEach(() => {
+  delete (TestElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -165,15 +173,22 @@ async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: 
     assert(el, 'Missing element to click');
     await act(async () => { (propsOf(el).onClick as (event: object) => void)({ shiftKey: false, currentTarget: el, ...event }); });
   };
-  const keyDown = async (el: TestElement | undefined, key: string, event: object = {}) => {
-    assert(el, 'Missing element for the key');
+  const input = () => all((el) => el.tagName === 'INPUT')[0];
+  const find = (value: string) => act(async () => { (propsOf(input()).onChange as (event: object) => void)({ currentTarget: { value } }); });
+  /** Runs the nearest key handler, on the element or around it, and tells whether it took the key. */
+  const keyDown = async (el: TestElement | undefined, key: string, { isComposing = false, ...event }: { isComposing?: boolean; keyCode?: number; shiftKey?: boolean } = {}) => {
+    const handles = (node: TestElement) => 'onKeyDown' in propsOf(node);
+    const owner = el && (handles(el) ? el : findAncestor(el, handles));
+    assert(owner, 'Missing element for the key');
+    const preventDefault = vi.fn();
     await act(async () => {
-      (propsOf(el).onKeyDown as (event: object) => void)({
-        key, keyCode: key === 'Escape' ? 27 : 0, nativeEvent: { isComposing: false }, currentTarget: el,
-        preventDefault: () => undefined, stopPropagation: () => undefined, ...event,
+      (propsOf(owner).onKeyDown as (event: object) => void)({
+        key, keyCode: 0, shiftKey: false, nativeEvent: { isComposing }, target: el, currentTarget: owner, preventDefault, stopPropagation: () => undefined, ...event,
       });
     });
+    return preventDefault.mock.calls.length > 0;
   };
+  const press = (key: string, event?: Parameters<typeof keyDown>[2]) => keyDown(input(), key, event);
   const textarea = () => all((el) => el.tagName === 'TEXTAREA')[0];
   const type = async (value: string) => {
     const field = textarea();
@@ -203,7 +218,7 @@ async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: 
   const radio = (name: 'priority' | 'task') => all((el) => el.attributes.role === 'radio')[name === 'priority' ? 0 : 1];
   const rows = (path: string) => inside(section(path), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
   const badges = (path: string) => inside(section(path), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-  return { container, props, write, typeAndSave, writeAndSave, radio, rows, badges, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
+  return { container, props, input, find, press, write, typeAndSave, writeAndSave, radio, rows, badges, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
     hasField: () => textarea() !== undefined, button, editorTitle, isOpen, open, text: () => container.textContent };
 }
 
@@ -345,16 +360,13 @@ describe('files', () => {
   test('starts with all files collapsed and toggles each file on click', async () => {
     const view = await mountDiffViewer();
     expect(FILES.filter(({ path }) => view.isOpen(path))).toEqual([]);
-    const toggle = view.action(view.section('src/core.py'), 'toggle');
-    expect(toggle.attributes['aria-expanded']).toBe('false');
-    await view.click(toggle);
-    expect(view.isOpen('src/core.py')).toBe(true);
-    await view.click(view.action(view.section('src/core.py'), 'toggle'));
-    expect(view.isOpen('src/core.py')).toBe(false);
-    const otherToggle = view.action(view.section('src/p2_c.py'), 'toggle');
-    expect(otherToggle.attributes['aria-expanded']).toBe('false');
-    await view.click(otherToggle);
-    expect(view.isOpen('src/p2_c.py')).toBe(true);
+    for (const path of ['src/core.py', 'src/p2_c.py']) {
+      for (const open of [true, false]) {
+        expect(view.action(view.section(path), 'toggle').attributes['aria-expanded']).toBe(String(!open));
+        await view.click(view.action(view.section(path), 'toggle'));
+        expect(view.isOpen(path)).toBe(open);
+      }
+    }
   });
 
   test('shows the lines with both numbers, a sign and a type for each line', async () => {
@@ -413,10 +425,9 @@ describe('files', () => {
     expect(view.section('assets/logo.png').textContent).toContain(EN.binary);
     expect(view.section('scripts/run.sh').textContent).toContain(EN.noHunks);
     expect(view.section('docs/guide.md').textContent).toContain(EN.truncated);
-    expect(view.action(view.section('docs/guide.md'), 'load') === undefined).toBe(true);
-    expect(view.action(view.section('docs/guide.md'), 'retry') === undefined).toBe(true);
-    expect(view.action(view.section('src/old.py'), 'open')).toBeUndefined();
-    expect(view.action(view.section('src/old.py'), 'reveal')).toBeUndefined();
+    for (const [path, name] of [['docs/guide.md', 'load'], ['docs/guide.md', 'retry'], ['src/old.py', 'open'], ['src/old.py', 'reveal']]) {
+      expect(view.action(view.section(path), name) === undefined).toBe(true);
+    }
     await view.click(view.action(view.section('src/retry.py'), 'open'));
     await view.click(view.action(view.section('src/retry.py'), 'reveal'));
     expect(onOpenPath.mock.calls).toEqual([[{ path: 'src/retry.py', reveal: false }], [{ path: 'src/retry.py', reveal: true }]]);
@@ -432,24 +443,11 @@ describe('files', () => {
 
 describe('going to a file or a note', () => {
   const ODD = ['src/签收 "页".tsx', "docs/it's [x].md", 'win\\Dir\\a.ts'];
-  let scrolled: [TestElement, ScrollIntoViewOptions][] = [];
-  beforeEach(() => {
-    scrolled = [];
-    Object.assign(TestElement.prototype, { scrollIntoView(this: TestElement, options: ScrollIntoViewOptions) { scrolled.push([this, options]); } });
-  });
-  afterEach(() => { delete (TestElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
 
   async function mountLocator(overrides: Partial<HarnessProps> = {}, storage?: object) {
     const view = await mountDiffViewer({ diff: diffOf([...FILES, ...ODD.map((path) => file(path))]), ...overrides }, storage);
-    const input = () => view.all((el) => el.tagName === 'INPUT')[0];
-    const find = (value: string) => act(async () => { (propsOf(input()).onChange as (event: object) => void)({ currentTarget: { value } }); });
-    const press = async (key: string, native: object = {}) => {
-      const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key, keyCode: 0, isComposing: false, ...native });
-      await act(async () => { input().dispatchEvent(event); });
-      return event.defaultPrevented;
-    };
     const hits = () => view.all((el) => el.attributes['data-action'] === 'locate-file');
-    return { ...view, input, find, press, hits, status: () => view.all((el) => el.attributes.role === 'status')[0].textContent };
+    return { ...view, hits, status: () => view.all((el) => el.attributes.role === 'status')[0].textContent };
   }
 
   test('part of a path in any case and with either separator finds the file; Enter and a click open it and focus its header', async () => {
@@ -571,14 +569,17 @@ describe('a long file', () => {
   }
 
   /** Frames run only when asked for, so each batch can be looked at. */
-  async function openLong(hunks: RunDiffFile['hunks'], storage?: object) {
+  async function openLong(hunks: RunDiffFile['hunks'], storage?: object, canAnnotate = true) {
     const frames = new Map<number, () => void>();
     vi.stubGlobal('requestAnimationFrame', (run: () => void) => { frames.set(frames.size + 1, run); return frames.size; });
     vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
-    const view = await openDiff(LONG, { diff: diffOf([file(LONG, { hunks }), file('src/retry.py')]) }, storage);
+    const view = await openDiff(LONG, { diff: diffOf([file(LONG, { hunks }), file('src/retry.py')]), canAnnotate }, storage);
     const frame = () => act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach((run) => run()); });
     const finish = async () => { for (let left = 100; frames.size > 0 && left > 0; left -= 1) await frame(); };
-    return { ...view, frames, frame, finish };
+    /** The result line of the search, the marked rows and how often the page scrolled. */
+    const found = () => [view.all((el) => el.attributes.role === 'status').at(-1)!.textContent,
+      view.rows(LONG).filter((row) => row.attributes['aria-current'] === 'true').map((row) => row.textContent), scrolled.length];
+    return { ...view, frames, frame, finish, found };
   }
 
   test('up to 800 lines show at once; more follow in order, a few blocks per frame, until every line is there', async () => {
@@ -677,6 +678,76 @@ describe('a long file', () => {
     await view.finish();
     expect([hasFocus(elsewhere), view.rows(LONG).length]).toEqual([true, 2000]);
   });
+
+  test.each([
+    ['while it loads', false, true], ['once it is all there', true, true], ['without revision rights', false, false],
+  ])('its code is found %s: typing stays put, Enter and the buttons go round the matching lines', async (_name, loaded, canAnnotate) => {
+    const view = await openLong(long(1000), memoryStorage(), canAnnotate);
+    if (loaded) await view.finish();
+    view.input().focus();
+    await view.find('(AFTER, 99');
+    expect(view.found()).toEqual([EN.findCount(0, 11), [], 0]);
+    const steps = [() => view.press('Enter', { shiftKey: true }), () => view.press('Enter'), () => view.click(view.button('find-next')),
+      () => view.click(view.button('find-previous')), () => view.click(view.button('find-previous'))];
+    for (const [index, [position, line]] of [[11, 999], [1, 99], [2, 990], [1, 99], [11, 999]].entries()) {
+      await steps[index]();
+      expect(view.found()).toEqual([EN.findCount(position, 11), [`${line + 1}+call(after, ${line})`], index + 1]);
+      expect([scrolled[index][0].attributes['aria-current'], scrolled[index][1].block, hasFocus(view.input())]).toEqual(['true', 'center', true]);
+    }
+    // Only the first block and the two gone to were drawn early.
+    expect(view.rows(LONG).length).toBe(loaded ? 2000 : 128 + 128 + 80);
+    await view.finish();
+    expect([view.rows(LONG).length, scrolled.length]).toEqual([2000, 5]);
+  });
+
+  test('a search reads the code as written, on every kind of line and in this file alone; :number is a line after the change', async () => {
+    const odd: RunDiffLine[] = [{ type: 'context', old: 5000, new: 5000, text: '  a.*(b)[c] \\d "签收"' }, { type: 'del', old: 5001, new: null, text: 'port:5001' }];
+    const view = await openLong([...long(1000), hunk('@@ odd @@', odd)], seeded([note({ path: LONG, text: 'Only in a note' })]));
+    for (const [query, count] of [['  a.*(B)[c] \\D', 1], ['签收', 1], ['   a.', 0], ['PORT:5001', 1], ['before, 7', 111], [':5000', 1], [':5001', 0],
+      [':12x', 0], ['@@', 0], ['Only in a note', 0], [EN.findNext, 0], ['src/retry.py', 0]] as const) {
+      await view.find(query);
+      expect([query, view.found()]).toEqual([query, [EN.findCount(0, count), [], 0]]);
+      expect(view.button('find-next').hasAttribute('disabled')).toBe(count === 0);
+    }
+    expect(await view.press('Enter')).toBe(false);
+    await view.find(':600');
+    // The same line again, after the page was scrolled by hand.
+    for (const times of [1, 2]) {
+      await view.press('Enter');
+      expect(view.found()).toEqual([EN.findCount(1, 1), ['600+call(after, 599)'], times]);
+    }
+    unmountAll();
+    expect((await openLong(long(400))).input()).toBeUndefined();
+  });
+
+  test('a search leaves composed words, notes and the focus alone, renders no line while typing, and Esc ends it', async () => {
+    let reads = 0;
+    const hunks = long(1000);
+    Object.defineProperty(hunks[0].lines[0], 'clipped', { get: () => { reads += 1; return false; } });
+    const view = await openLong(hunks, memoryStorage());
+    const before = [reads, viewerReads];
+    await view.find('after, 700');
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ['Enter', 'Escape']) expect(await view.press(key, composing)).toBe(false);
+    }
+    await view.press('Enter');
+    expect([[reads, viewerReads], view.found()]).toEqual([before, [EN.findCount(1, 1), ['701+call(after, 700)'], 1]]);
+    // A note from the line found to one in another block, while the rest still loads.
+    await view.write(LONG, 'new', 701, 'From here');
+    await view.find('after, 899');
+    await view.press('Enter');
+    await view.click(view.lineButton(LONG, 'new', 900), { shiftKey: true });
+    await view.finish();
+    await view.rerender({ locale: 'zh' });
+    expect([view.editorTitle(), propsOf(view.textarea()).value, hasFocus(view.textarea())]).toEqual([ZH.range('new', 701, 900), 'From here', true]);
+    expect([view.found()[0], view.rows(LONG).filter((row) => row.attributes['aria-current']).length, scrolled.length]).toEqual([ZH.findCount(1, 1), 1, 2]);
+    expect(await view.press('Escape')).toBe(true);
+    expect([propsOf(view.input()).value, view.found(), hasFocus(view.input()), view.hasField()]).toEqual(['', ['', [], 2], true, true]);
+    expect(await view.press('Escape')).toBe(false);
+    await view.click(view.action(view.section(LONG), 'toggle'));
+    await view.open(LONG);
+    expect([propsOf(view.input()).value, scrolled.length]).toEqual(['', 2]);
+  });
 });
 
 describe('line notes', () => {
@@ -750,26 +821,6 @@ describe('line notes', () => {
     await view.click(view.button('cancel'));
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
     expect(view.editorTitle()).toBe(EN.range('old', 13, 13));
-  });
-
-  test('cancel closes the field without a note; Esc does the same; both hand focus back to the line', async () => {
-    const view = await mountDiffViewer();
-    await view.write('src/core.py', 'old', 11, 'Never mind.');
-    await view.click(view.button('cancel'));
-    expect(view.hasField()).toBe(false);
-    expect(controller.annotations).toEqual([]);
-    expect(hasFocus(view.lineButton('src/core.py', 'old', 11))).toBe(true);
-
-    await view.write('src/core.py', 'new', 10, 'Dropped.');
-    await view.keyDown(view.textarea(), 'Escape', { nativeEvent: { isComposing: true }, keyCode: 229 });
-    expect(view.hasField()).toBe(true);
-    await view.keyDown(view.textarea(), 'Escape');
-    expect(view.hasField()).toBe(false);
-    expect(controller.annotations).toEqual([]);
-    expect(hasFocus(view.lineButton('src/core.py', 'new', 10))).toBe(true);
-
-    await view.click(view.lineButton('src/core.py', 'new', 10));
-    expect(propsOf(view.textarea()).value).toBe('');
   });
 
   test('saving hands focus back to the line that opened the field, or to the end of an edited note', async () => {
@@ -858,25 +909,17 @@ describe('line notes', () => {
     expect(controller.annotations.map(({ id }) => id)).toEqual(['n1']);
   });
 
-  test('a deferred file with a note loads by itself so the note sits on its line', async () => {
+  test.each([['loads by itself', false], ['can be loaded by hand when that fails', true]])('a deferred file with a note %s, so the note sits on its line', async (_name, fails) => {
     const loadFile = bigLoader();
+    if (fails) loadFile.mockRejectedValueOnce(new ApiError(500, 'boom'));
     const view = await mountDiffViewer({ loadFile }, seeded([note({ path: 'src/big.py', start: 2, end: 2, quote: '+second big line' })]));
     expect(loadFile).toHaveBeenCalledExactlyOnceWith('src/big.py');
     await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    expect(view.section('src/big.py').textContent.includes(EN.loadFailed)).toBe(fails);
+    if (fails) await view.click(view.action(view.section('src/big.py'), 'retry'));
+    expect(loadFile).toHaveBeenCalledTimes(fails ? 2 : 1);
     const row = view.inside(view.section('src/big.py'), (el) => el.tagName === 'TR' && el.attributes['data-annotated'] === 'true');
     expect(row.map((el) => el.textContent)).toEqual([`${EN.lineAnnotated}2+second big line`]);
-  });
-
-  test('when loading a deferred file with a note fails by itself, it can be tried again by hand', async () => {
-    const loadFile = bigLoader().mockRejectedValueOnce(new ApiError(500, 'boom'));
-    const view = await mountDiffViewer({ loadFile }, seeded([note({ path: 'src/big.py', start: 2, end: 2, quote: '+second big line' })]));
-    expect(loadFile).toHaveBeenCalledOnce();
-    await view.click(view.action(view.section('src/big.py'), 'toggle'));
-    expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
-    expect(loadFile).toHaveBeenCalledOnce();
-    await view.click(view.action(view.section('src/big.py'), 'retry'));
-    expect(loadFile).toHaveBeenCalledTimes(2);
-    expect(view.inside(view.section('src/big.py'), (el) => el.attributes['data-annotated'] === 'true')).toHaveLength(1);
   });
 
   test('at 100 notes no line takes another and the reason is shown', async () => {
@@ -904,19 +947,11 @@ describe('line notes', () => {
     expect(view.text()).not.toContain(EN.limitText(MAX_ANNOTATION_CHARS));
   });
 
-  test('notes that compile to more than 40,000 characters say they cannot be sent', async () => {
-    const long = Array.from({ length: 25 }, (_, index) => note({ id: `n${index}`, text: 'y'.repeat(1900) }));
-    const view = await mountDiffViewer({}, seeded(long));
-    expect(view.text()).toContain(EN.limitCompiled(40000));
-    const fine = await mountDiffViewer({}, seeded(long.slice(0, 3)));
-    expect(fine.text()).not.toContain(EN.limitCompiled(40000));
-  });
-
-  test('the compiled limit is the shared one: exactly 40,000 characters pass, one more does not', async () => {
+  test('notes that compile to more than 40,000 characters say they cannot be sent; exactly 40,000 pass', async () => {
     const notes = Array.from({ length: 37 }, (_, index) => note({ id: `n${index}`, start: 12, end: 12, text: 'y'.repeat(1000) }));
     const fileOrder = FILES.map(({ path }) => path);
     const missing = MAX_COMPILED_CHARS - compileLineAnnotations(notes, fileOrder).length;
-    expect(1001 + missing).toBeLessThanOrEqual(MAX_ANNOTATION_CHARS);
+    expect([MAX_COMPILED_CHARS, 1001 + missing <= MAX_ANNOTATION_CHARS]).toEqual([40000, true]);
     const withLast = (length: number) => [...notes.slice(0, -1), { ...notes[notes.length - 1], text: 'y'.repeat(length) }];
     expect(compileLineAnnotations(withLast(1000 + missing), fileOrder).length).toBe(MAX_COMPILED_CHARS);
     const exact = await mountDiffViewer({}, seeded(withLast(1000 + missing)));
@@ -1049,19 +1084,18 @@ describe('unsaved edits', () => {
     expect(controller.latestEdit()?.path).toBe('src/retry.py');
   });
 
-  test('saving, cancelling, Esc and deleting the note each forget the text', async () => {
+  test('cancel, Esc and saving close the field, hand the focus back to the line and, like deleting the note, forget the text', async () => {
     const storage = seeded([note()]);
     const view = await openDiff('src/core.py', {}, storage);
     const line = () => view.lineButton('src/core.py', 'new', 10);
-    for (const finish of [
-      () => view.click(view.button('cancel')), () => view.keyDown(view.textarea(), 'Escape'), () => view.click(view.button('save')),
-    ]) {
+    for (const [notes, finish] of [
+      [1, () => view.click(view.button('cancel'))], [1, () => view.keyDown(view.textarea(), 'Escape')], [2, () => view.click(view.button('save'))],
+    ] as const) {
       await view.write('src/core.py', 'new', 10, 'Going');
-      await view.keyDown(view.textarea(), 'Escape', { nativeEvent: { isComposing: true } });
-      expect(controller.latestEdit()?.text).toBe('Going');
-      expect(storage.data.has(EDITS_KEY)).toBe(true);
+      for (const composing of [{ isComposing: true }, { keyCode: 229 }]) await view.keyDown(view.textarea(), 'Escape', composing);
+      expect([typed(view), controller.latestEdit()?.text, storage.data.has(EDITS_KEY)]).toEqual(['Going', 'Going', true]);
       await finish();
-      expect(storage.data.has(EDITS_KEY)).toBe(false);
+      expect([view.hasField(), hasFocus(line()), controller.annotations.length, storage.data.has(EDITS_KEY)]).toEqual([false, true, notes, false]);
       await view.click(line());
       expect(typed(view)).toBe('');
     }
@@ -1147,17 +1181,11 @@ describe('unsaved edits', () => {
   test('incrementing discardEpoch closes the open NoteEditor and clears its selection', async () => {
     const view = await mountDiffViewer({ discardEpoch: 0 }, memoryStorage());
     await view.write('src/core.py', 'new', 12, 'Unsaved note');
-    expect(view.hasField()).toBe(true);
-    expect(controller.latestEdit()?.text).toBe('Unsaved note');
-
+    expect([typed(view), controller.latestEdit()?.text]).toEqual(['Unsaved note', 'Unsaved note']);
     controller.clearEdits();
     await view.rerender({ discardEpoch: 1 });
-    expect(view.hasField()).toBe(false);
-    expect(controller.latestEdit()).toBeNull();
-    expect(view.all((el) => el.attributes['data-selected'] === 'true')).toHaveLength(0);
-
+    expect([view.hasField(), controller.latestEdit(), view.all((el) => el.attributes['data-selected'] === 'true')]).toEqual([false, null, []]);
     await view.click(view.lineButton('src/core.py', 'new', 12));
-    expect(view.hasField()).toBe(true);
     expect(typed(view)).toBe('');
   });
 });
@@ -1188,10 +1216,13 @@ describe('copy', () => {
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain('3');
     });
 
-  test('the search says how many files match and when it lists only some of them', () => {
+  test('the searches say how many files or lines match, which are listed or shown, and that code is searched as far as loaded', () => {
     expect([EN.locateCount(1, 20), EN.locateCount(31, 20)]).toEqual([
       '1 file matches. Press Enter to go to the first.', '31 files match, first 20 listed. Press Enter to go to the first.']);
     expect([ZH.locateCount(0, 20), ZH.locateCount(31, 20)]).toEqual(['没有匹配的文件。', '匹配 31 个文件，列出前 20 个。按回车跳到第一个。']);
+    expect([0, 1, 12].map((count) => EN.findCount(0, count))).toEqual(['No match in the code loaded for this file.',
+      '1 line matches in the code loaded for this file. Press Enter to go to the first.', '12 lines match in the code loaded for this file. Press Enter to go to the first.']);
+    expect([EN.findCount(3, 12), ZH.findCount(0, 0), ZH.findCount(3, 12)]).toEqual(['Match 3 of 12', '本文件已载入的代码中没有匹配的行。', '第 3 处，共 12 处']);
   });
 
   test('the English line counts say line for one and lines otherwise', () => {

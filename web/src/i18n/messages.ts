@@ -3388,6 +3388,21 @@ function messages(locale: Locale) {
         actionBusy: text('The run is updating. Try again in a moment.', '运行状态正在更新，请稍后再试。'),
         newestEvent: (count: number) =>
           locale === 'en' ? `Go to the latest event, ${count} new` : `回到最新事件，新增 ${count} 条`,
+        find: text('Find a task, event or note', '查找任务、事件或原文'),
+        findPrevious: text('Previous match', '上一条匹配'),
+        findNext: text('Next match', '下一条匹配'),
+        /** `at` is the place of the current match, 0 before the first landing. */
+        findStatus: (at: number, total: number) => {
+          if (!total) return text('No matches', '没有匹配的事件');
+          if (!at) return locale === 'en' ? `${total} found` : `找到 ${total} 条`;
+          return locale === 'en' ? `${at} of ${total}` : `第 ${at}/${total} 条`;
+        },
+        running: text('Running', '运行中'),
+        runningBadge: (count: number) => locale === 'en' ? `${count} running` : `${count} 条运行中`,
+        backToList: text('Back to list', '返回列表'),
+        noOutput: text('No output recorded.', '暂无输出内容'),
+        resizeLabel: text('Resize bottom panel', '调整底部面板高度'),
+        resizeHint: text('Drag to resize, double-click to reset', '拖拽调整高度，双击恢复默认'),
       },
       signOff: {
         ...signOffSummaryMessages(locale),
@@ -3436,6 +3451,12 @@ function messages(locale: Locale) {
           truncated: text('This file is too long. Only the first part is shown.', '该文件较长，仅展示前段内容。'),
           linesLoading: (count: number) => text(`${count} lines, still loading the rest...`, `共 ${count} 行，正在加载其余内容…`),
           linesShown: (count: number) => text(`${count} lines shown.`, `已显示 ${count} 行。`),
+          find: text('Find code in this file, or type :line', '查找本文件代码，或输入 :行号'),
+          findPrevious: text('Previous', '上一处'),
+          findNext: text('Next', '下一处'),
+          findCount: (position: number, count: number) => position > 0 ? text(`Match ${position} of ${count}`, `第 ${position} 处，共 ${count} 处`)
+            : count === 0 ? text('No match in the code loaded for this file.', '本文件已载入的代码中没有匹配的行。')
+              : text(`${count} ${count === 1 ? 'line matches' : 'lines match'} in the code loaded for this file. Press Enter to go to the first.`, `本文件已载入的代码中有 ${count} 行匹配。按回车跳到第一处。`),
           lineClipped: text('line too long, clipped', '此行过长，已截断'),
           annotateLine: (side: 'new' | 'old', line: number) => text(`Add a note on line ${line} (${side === 'new' ? 'after' : 'before'} the change)`, `为${side === 'new' ? '改后' : '改前'}第 ${line} 行添加批注`),
           /** Read out on a line that a note covers. */

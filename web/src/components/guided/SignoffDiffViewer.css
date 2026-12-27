@@ -4,8 +4,7 @@
 .signoff-diff__files,
 .signoff-diff__group,
 .signoff-diff__file-body,
-.signoff-diff__notes,
-.signoff-diff__locator {
+.signoff-diff__notes {
   display: grid;
   gap: 0.5rem;
   min-width: 0;
@@ -14,8 +13,6 @@
 .signoff-diff__totals,
 .signoff-diff__subgroup-title,
 .signoff-diff__notice,
-.signoff-diff__editor-count,
-.signoff-diff__annotation-range,
 .signoff-diff__editor-title {
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
@@ -60,23 +57,6 @@
   font-weight: var(--fw-medium);
 }
 
-.signoff-diff__file {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--card);
-}
-
-.signoff-diff__toggle {
-  display: inline-flex;
-  flex: 1 1 12rem;
-  align-items: center;
-  gap: 0.25rem;
-  min-width: 0;
-  color: var(--text-strong);
-  text-align: left;
-}
-
 .signoff-diff__path {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -84,21 +64,10 @@
   font-size: var(--fs-meta);
 }
 
-.signoff-diff__badges,
 .signoff-diff__file-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-}
-
-.signoff-diff__badge {
-  padding: 0 0.375rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-subtle);
-  color: var(--muted-foreground);
-  font-size: var(--fs-badge);
-  line-height: 1.6;
 }
 
 .signoff-diff__badge[data-reason='review_flagged'],
@@ -148,17 +117,9 @@
   line-height: 1.5;
 }
 
-.signoff-diff__hunk td,
 .signoff-diff__num,
 .signoff-diff__code {
   font-family: var(--font-mono);
-}
-
-.signoff-diff__hunk td {
-  padding: 0.25rem 0.5rem;
-  background: var(--panel-subtle);
-  color: var(--muted-foreground);
-  white-space: pre;
 }
 
 .signoff-diff__num {
@@ -217,16 +178,14 @@
   box-shadow: inset 3px 0 0 var(--ring);
 }
 
-.signoff-diff__line[data-selected='true'] > .signoff-diff__code {
-  box-shadow: inset 2px 0 0 var(--ring);
+/* The line a search went to. */
+.signoff-diff__line[aria-current] {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
-.signoff-diff__clipped {
-  margin-left: 0.5rem;
-  padding: 0 0.25rem;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--muted-foreground);
+.signoff-diff__line[data-selected='true'] > .signoff-diff__code {
+  box-shadow: inset 2px 0 0 var(--ring);
 }
 
 .signoff-diff__note-row > td {
@@ -244,14 +203,6 @@
   max-width: 40rem;
 }
 
-.signoff-diff__annotation {
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--ring);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-}
-
 .signoff-diff__annotation-text,
 .signoff-diff__note-text {
   color: var(--text-strong);
@@ -259,29 +210,4 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.signoff-diff__editor-count {
-  margin-right: auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.signoff-diff__note-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 0.25rem 0.5rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.signoff-diff__note-link {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.5rem;
-  min-width: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-meta);
-  text-align: left;
 }

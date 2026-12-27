@@ -1253,12 +1253,15 @@ def derive_inbox(
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
-        milestones = store.get_milestones(run_id)
+        run_status = str(run.get("status") or "PENDING")
         tasks = store.get_tasks(run_id)
+        # An active run can only need attention for a cooling task.
+        if run_status in ("RUNNING", "PLANNING") and all(task["status"] != "COOLDOWN" for task in tasks):
+            continue
+        milestones = store.get_milestones(run_id)
         events = store.get_events(run_id, limit=-1)
         if events_out is not None:
             events_out[run_id] = events
-        run_status = str(run.get("status") or "PENDING")
         task_map = {str(task["id"]): task for task in tasks}
         attention = _compute_run_attention(run, run_status, milestones, task_map, events, now_ts)
         if not attention:
