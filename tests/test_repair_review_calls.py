@@ -20,6 +20,40 @@ def result(status="ok", text="raw response", **kw):
     return CLIResult(status, int(status != "ok"), text, "", 60, [], **kw)
 
 
+class _FakeCLIProcess:
+    def __init__(self, stdout: bytes, rc: int = 0, stderr: bytes = b"") -> None:
+        self.pid = 0
+        self.stdin = None
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(stdout)
+        self.stdout.feed_eof()
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_data(stderr)
+        self.stderr.feed_eof()
+        self.returncode: int | None = None
+        self._rc = rc
+
+    async def wait(self) -> int:
+        self.returncode = self._rc
+        return self._rc
+
+    def terminate(self) -> None:
+        pass
+
+    def kill(self) -> None:
+        pass
+
+
+async def _run_fake_cli(provider: ProviderConfig, stdout: str, rc: int, workdir) -> CLIResult:
+    async def start(cmd, cwd, env, use_stdin, managed_job=None):
+        return _FakeCLIProcess((stdout + "\n").encode("utf-8"), rc), None
+
+    with patch("vibebaton.cli_runner._start_cli_process", start):
+        return await run_provider_cli(provider, model="model", prompt="review", workdir=workdir,
+                                      prompt_file=workdir / "request", output_file=workdir / "response",
+                                      review_startup=True)
+
+
 class ReviewCalls(EngineHarness):
     def setUp(self):
         super().setUp()
@@ -154,7 +188,7 @@ class ReviewCalls(EngineHarness):
         self.assertEqual(self.cli.await_count, 3)
 
     async def test_over_limit_primary_uses_cooling_backup(self):
-        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 2)):
+        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 0.05)):
             self.store.trigger_provider_cooldown(name, [delay], "busy", explicit_wait_sec=delay)
         self.cli.return_value = result()
         await self.call()
@@ -163,7 +197,7 @@ class ReviewCalls(EngineHarness):
     async def test_ready_fallback_failure_preserves_short_wait_target(self):
         self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
         self.role.fallback.append(FallbackTarget("ready", "third"))
-        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 2)):
+        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 0.05)):
             self.store.trigger_provider_cooldown(name, [delay], "busy", explicit_wait_sec=delay)
         self.cli.side_effect = [result("error"), result()]
         await self.call()
@@ -425,9 +459,9 @@ class ReviewCalls(EngineHarness):
     async def test_cooldown_extension_cannot_renew_review_wait(self):
         self.cfg.policies.max_quota_sleep_sec = 1
         self.role.fallback.clear()
-        self.store.trigger_provider_cooldown("main", [1], "short", explicit_wait_sec=0.6)
+        self.store.trigger_provider_cooldown("main", [1], "short", explicit_wait_sec=0.15)
         async def extend():
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.03)
             self.store.trigger_provider_cooldown("main", [10], "extended", explicit_wait_sec=10)
         extension = asyncio.create_task(extend())
         try:
@@ -868,10 +902,8 @@ class ReviewCalls(EngineHarness):
         now = 1797650000.0
 
         async def reply(provider, message):
-            command = [sys.executable, "-c", f"print({message!r});raise SystemExit(1)", "exec", "--json", "{model}"]
-            return await run_provider_cli(ProviderConfig(provider, command=command), model="model",
-                                          prompt="review", workdir=self.repo, prompt_file=self.repo / "request",
-                                          output_file=self.repo / "response", review_startup=True)
+            command = [sys.executable, "-c", "pass", "exec", "--json", "{model}"]
+            return await _run_fake_cli(ProviderConfig(provider, command=command), message, 1, self.repo)
 
         with patch("vibebaton.quota_parser.time.time", return_value=now):
             for tag, delay in (("retry after 10m", 600), ("retry after 6.514s", 6.514),
@@ -1227,11 +1259,9 @@ class ReviewCalls(EngineHarness):
             self.next_request()
 
     async def raw_reply(self, doc, rc=0, *flags):
-        cmd = [sys.executable, "-c", f"print({doc!r});raise SystemExit({rc})", "{model}", *flags]
+        cmd = [sys.executable, "-c", "pass", "{model}", *flags]
         provider = ProviderConfig("raw", command=cmd, auth_error_regex="401 unauthorized")
-        return await run_provider_cli(provider, model="model", prompt="review", workdir=self.repo,
-                                      prompt_file=self.repo / "request", output_file=self.repo / "response",
-                                      review_startup=True)
+        return await _run_fake_cli(provider, doc, rc, self.repo)
 
     async def test_structured_failure_retains_usage(self):
         failure = dict(type="turn.failed", error={"message": "401 unauthorized"},
