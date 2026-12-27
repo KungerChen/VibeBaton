@@ -1,7 +1,7 @@
 import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError } from '../../api/client';
+import { ApiError, type BatonApiClient } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -766,6 +766,13 @@ function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
   };
 }
 
+/** Opens the DeepSeek Harness row's install confirmation. */
+async function openInstall(screen: Screen, label = 'Install') {
+  const card = dshCard(screen);
+  await screen.click(screen.button(label, card));
+  return { card, dialog: card.find('*', (node) => node.getAttribute('role') === 'dialog')! };
+}
+
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
   const listeners = new Map<string, Set<EventListener>>();
   const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => {
@@ -848,7 +855,7 @@ describe('GuidedSetupStep interactions', () => {
     const install = deferred<CliInstallResult>();
     api.installCli.mockReturnValue(install.promise);
     const screen = await mountSetup(api);
-    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
+    const card = dshCard(screen);
     await screen.click(screen.button('Install', card));
     let dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
@@ -875,9 +882,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
-    await screen.click(screen.button('Install', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen);
     await screen.click(screen.button('Install', dialog));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     expect(api.loginCli).not.toHaveBeenCalled();
@@ -887,9 +892,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.loginCli.mockResolvedValue({ id: 'dsh', launched: false, command: [], message_en: 'Unavailable', message_zh: '' });
     const screen = await mountSetup(api);
-    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
-    await screen.click(screen.button('Install', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen);
     await screen.click(screen.button('Install', dialog));
     await screen.click(screen.button(MESSAGES.en.guided.setup.login, card));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -902,9 +905,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.installCli.mockResolvedValue({ id: 'dsh', ok: false, command: dsh.install_cmd, returncode: 1, output: 'Install failed' });
     const screen = await mountSetup(api);
-    const card = screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
-    await screen.click(screen.button('Install', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen);
     await screen.click(screen.button('Install', dialog));
     expect(dialog.textContent).toContain('Install failed');
     expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
@@ -983,7 +984,7 @@ function sessionFor(path: string, draft: string): GuidedSession {
   };
 }
 
-function sessionBackedApi() {
+function sessionBackedApi(generation?: number) {
   const api = setupApi(['missing', 'ready']);
   let currentPath = '/repo';
   const sessions = new Map<string, GuidedSession>([
@@ -1000,10 +1001,10 @@ function sessionBackedApi() {
       return structuredClone(saved);
     }),
     resetGuidedSession: vi.fn(async () => structuredClone(sessions.get(currentPath)!)),
-    browseWorkspace: vi.fn(async () => {
+    browseWorkspace: vi.fn(async (): ReturnType<BatonApiClient['browseWorkspace']> => {
       calls.push('browse');
       currentPath = '/next';
-      return { cancelled: false, path: currentPath, workspace: { ...repo, path: currentPath } };
+      return { cancelled: false, path: currentPath, workspace: { ...repo, path: currentPath, generation } };
     }),
   });
   client.selectWorkspace.mockImplementation(async (path) => {
@@ -1040,9 +1041,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = { ...setupApi(['missing', 'missing']), getModelCatalog };
     const screen = await mountSetup(api);
     const catalogReads = getModelCatalog.mock.calls.length;
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.title);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.description);
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
@@ -1060,9 +1059,8 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     after.scan.drivers[0] = { ...after.scan.drivers[0], keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] };
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(after);
     const screen = await mountSetup(api);
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    const { card, dialog } = await openInstall(screen);
+    await screen.click(screen.button('Install', dialog));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain('Key missing');
     expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
@@ -1076,9 +1074,8 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(scanResponse(['ready', 'ready']));
     const onReady = vi.fn();
     const screen = await mountSetup(api, onReady, { autoContinue: true });
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    const { card, dialog } = await openInstall(screen);
+    await screen.click(screen.button('Install', dialog));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -1093,9 +1090,8 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = setupApi(['missing', 'missing']);
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockRejectedValueOnce(new Error('Scan unavailable'));
     const screen = await mountSetup(api);
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install', card));
-    await screen.click(screen.button('Install', card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    const { card, dialog } = await openInstall(screen);
+    await screen.click(screen.button('Install', dialog));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -1129,9 +1125,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = prereqApi();
     api.installCli.mockResolvedValue({ id: 'node', ok: false, command: NODE_INSTALL, returncode: 1, output: 'winget failed' });
     const screen = await mountSetup(api);
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install Node.js', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen, 'Install Node.js');
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
     expect(dialog.textContent).toContain('winget failed');
@@ -1354,12 +1348,10 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
     const { create, createHint } = MESSAGES.en.unattended;
     expect(screen.container.textContent).toContain(createHint);
-    const input = screen.container.find('*', (node) => node.tagName === 'INPUT'
-      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    const change = propsOf(input).onChange as (event: { target: { value: string } }) => void;
-    await act(async () => change({ target: { value: 'relative' } }));
+    const input = pathField(screen);
+    await typePath(screen, 'relative');
     expect(propsOf(screen.button(create)).disabled).toBe(true);
-    await act(async () => change({ target: { value: 'D:\\Projects\\New Project' } }));
+    await typePath(screen, 'D:\\Projects\\New Project');
     await screen.click(screen.button(create));
     expect(screen.container.find('*', (node) => node.getAttribute('role') === 'alert')?.textContent).toContain('Folder contains hidden files');
     expect(propsOf(input).value).toBe('D:\\Projects\\New Project');
@@ -1383,12 +1375,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('persists the selected path under the destination workspace identity', async () => {
-    const { client, sessions } = sessionBackedApi();
-    const browse = client.browseWorkspace.getMockImplementation()!;
-    client.browseWorkspace.mockImplementation(async () => {
-      const picked = await browse();
-      return { ...picked, workspace: { ...picked.workspace, generation: 2 } };
-    });
+    const { client, sessions } = sessionBackedApi(2);
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
 
@@ -1416,14 +1403,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test.each([false, true])('notifies the actual workspace after the selected path fails to persist (conflict: %s)', async (conflict) => {
-    const { client, sessions } = sessionBackedApi();
-    const browse = client.browseWorkspace.getMockImplementation()!;
+    const { client, sessions } = sessionBackedApi(2);
     const actual = { ...repo, path: conflict ? '/third' : '/next', generation: conflict ? 3 : 2 };
-    client.browseWorkspace.mockImplementation(async () => {
-      const picked = await browse();
-      client.getWorkspaceInfo.mockResolvedValue(actual);
-      return { ...picked, workspace: { ...picked.workspace, generation: 2 } };
-    });
+    client.getWorkspaceInfo.mockResolvedValueOnce(repo).mockResolvedValue(actual);
     const message = conflict ? 'Workspace changed before the path was saved' : 'Cannot save workspace';
     client.saveGuidedSession.mockRejectedValueOnce(conflict
       ? new ApiError(409, message, { code: 'WORKSPACE_CHANGED' }) : new Error(message));
@@ -1434,12 +1416,41 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
     expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
-    const folderInput = screen.container.find('*', (node) => node.tagName === 'INPUT'
-      && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
-    expect(propsOf(folderInput).value).toBe(actual.path);
+    expect(propsOf(pathField(screen)).value).toBe(actual.path);
     expect(screen.container.textContent).toContain(message);
     expect(screen.onReady).not.toHaveBeenCalled();
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
+  });
+
+  test.each([
+    ['auto', '/repo', 1], ['auto', null, 1], ['continue', '/old', 1], ['accept', null, 1], ['manual', '/repo', 1], ['continue', '/repo', 2],
+  ] as const)('%s with saved path %s writes through the session that owns the folder (generation %i)', async (action, saved, generation) => {
+    const { client } = sessionBackedApi();
+    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation });
+    const loaded = { ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2, workspace: { path: '/repo', generation: 1 } };
+    client.getGuidedSession.mockResolvedValue(loaded);
+    const { accept, manual } = MESSAGES.en.guided.m3.lineup.firstUse;
+    const screen = await mountSetup(client, vi.fn(), {
+      autoContinue: action === 'auto', firstUse: action === 'accept' || action === 'manual' ? 'first' : 'configured',
+    });
+    const label = { auto: null, continue: MESSAGES.en.guided.setup.useLineup, accept, manual }[action];
+    if (label) await screen.click(screen.button(label));
+    expect(screen.onReady).toHaveBeenCalledOnce();
+    const target = [{ workspace_path: '/repo' }, { path: '/repo', generation }];
+    // An owned write carries the loaded revision; another generation is written directly, never from this session.
+    expect(client.saveGuidedSession.mock.calls).toEqual(generation === 2 ? [target] : saved === '/repo' ? [] : [[...target, 2]]);
+  });
+
+  test('a conflict while saving the owned path keeps the wizard where it is and is not retried', async () => {
+    const { client } = sessionBackedApi();
+    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
+    const loaded = { ...sessionFor('/old', ''), revision: 2, workspace: { path: '/repo', generation: 1 } };
+    client.getGuidedSession.mockResolvedValue(loaded);
+    client.saveGuidedSession.mockRejectedValueOnce(new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' }));
+    const screen = await mountSetup(client, vi.fn(), { autoContinue: true });
+    expect(screen.container.textContent).toContain('Session updated elsewhere');
+    expect(client.saveGuidedSession).toHaveBeenCalledOnce();
+    expect(screen.onReady).not.toHaveBeenCalled();
   });
 
   test('a supplied parent session flushes queued writes before switching and reports the persisted workspace', async () => {
