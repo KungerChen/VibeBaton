@@ -780,6 +780,7 @@ export function useGuidedSignOffView({
     setStashed(null);
     setShowAllDirty(false);
     setStashRestoreState(null);
+    setUnsavedEditsBlock(false);
   }, [runId]);
 
   useEffect(() => () => {
@@ -890,25 +891,29 @@ export function useGuidedSignOffView({
     if (!trackedKey) return undefined;
     const operationRunId = runId;
     let stopped = false;
+    let reqSeq = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => { clearTimeout(timer); timer = setTimeout(tick, approvalPollMs); };
     function tick() {
       const load = approvalLoaderRef.current;
-      if (!load) return;
+      if (!load || stopped) return;
+      const seq = ++reqSeq;
       clearTimeout(timer);
       load(operationRunId).then((response) => {
-        if (stopped) return;
+        if (stopped || seq !== reqSeq) return;
         if (response.run_id !== operationRunId) {
           setPollTrouble(operationRunId);
           schedule();
           return;
         }
         setPollTrouble(null);
+        if (response.approval?.state !== 'running') stopped = true;
         handleApprovalRef.current(operationRunId, response.approval, false);
-        if (response.approval?.state === 'running') schedule();
+        if (!stopped) schedule();
       }, (failure: unknown) => {
-        if (stopped) return;
+        if (stopped || seq !== reqSeq) return;
         if (failure instanceof ApiError && (failure.status === 404 || failure.status === 409)) {
+          stopped = true;
           setTracked((current) => current?.runId === operationRunId ? null : current);
           setPollTrouble(null);
           showFailureRef.current(failure);
@@ -1347,6 +1352,7 @@ export function useGuidedSignOffView({
             setNote((previous) => previous.trim() ? `${previous}\n\n${addition}` : addition);
             setConfirmation(null);
             setError(null);
+            setUnsavedEditsBlock(false);
             setReviseOpen(true);
           }} /> : null}
 

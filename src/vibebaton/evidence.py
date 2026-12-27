@@ -53,7 +53,7 @@ def summarize_output_text(text: str, *, max_chars: int = SUMMARY_MAX_CHARS) -> s
     if cleaned.startswith("{"):
         try:
             parsed = json.loads(cleaned)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             parsed = None
         if isinstance(parsed, dict):
             for key in ("summary", "result", "message", "text"):
@@ -113,7 +113,7 @@ def task_deliverable_summaries(run_dir: Path | None, events: list[dict[str, Any]
 def _payload(event: dict[str, Any]) -> dict[str, Any]:
     try:
         value = json.loads(event.get("payload_json") or "{}")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -781,7 +781,7 @@ def _task_dependencies(task: dict[str, Any]) -> list[str]:
     if deps is None and isinstance(task.get("spec_json"), str):
         try:
             deps = json.loads(task["spec_json"]).get("depends_on")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             deps = None
     return [str(dep) for dep in deps if isinstance(dep, str)] if isinstance(deps, list) else []
 

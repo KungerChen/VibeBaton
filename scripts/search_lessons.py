@@ -104,7 +104,7 @@ def load_index(path: Path, source: str, lines: list[str]) -> list[dict]:
         if (isinstance(saved, dict) and saved.get("version") == VERSION
                 and saved.get("sha256") == checksum(source, saved.get("entries"))):
             return saved["entries"]
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     print("索引缺失、损坏或过期，按最新正文临时检索。请用 --build 更新。", file=sys.stderr)
     return parse(lines)

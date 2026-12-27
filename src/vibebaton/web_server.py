@@ -417,7 +417,7 @@ def _setup_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
     setup = session["workflow"].get("guided_selected_lineup")
     try:
         setup = json.loads(setup) if isinstance(setup, str) else setup
-    except ValueError:
+    except (ValueError, RecursionError):
         setup = None
     if not isinstance(setup, dict) or not isinstance(setup.get("roles"), dict) or not setup["roles"]:
         return None
@@ -2170,7 +2170,7 @@ def _json_object(raw: object) -> dict[str, Any]:
         return raw
     try:
         value = json.loads(raw) if isinstance(raw, str) and raw else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 

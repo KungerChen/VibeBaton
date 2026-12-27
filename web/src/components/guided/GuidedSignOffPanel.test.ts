@@ -2451,6 +2451,38 @@ describe('code changes and line notes', () => {
     expect(transition).toHaveBeenCalledOnce();
   });
 
+  test('clears unsavedEditsBlock when switching runId or opening revise from EvidenceMatrix', async () => {
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    const criterion: EvidenceCriterion = {
+      index: 1, text: 'Check output', state: 'not_linked', result: null, receipts: [], files: [],
+    };
+    const rerender = await mountWith(
+      { diffLoader: vi.fn(async () => runDiff()), evidenceLoader: vi.fn(), onRequestRevision: transition },
+      draftStorage(TWO_NOTES),
+    );
+    viewer()!.props.annotations.writeEdit({
+      id: 'a', path: 'src/example.ts', side: 'old', start: 1, end: 1, quote: '-old', text: 'unsaved edit',
+    });
+    await click(en.signOff.revise);
+    await click(en.signOff.reviseSubmit);
+    expect(actionsHtml()).toContain('Unsaved line-note edits exist');
+
+    await click(en.m3.rollback.cancel);
+    await act(async () => {
+      (matrix().props.onRequestChanges as (rows: EvidenceCriterion[]) => void)([criterion]);
+    });
+    expect(actionsHtml()).not.toContain('Unsaved line-note edits exist');
+
+    await click(en.signOff.reviseSubmit);
+    expect(actionsHtml()).toContain('Unsaved line-note edits exist');
+
+    await rerender({ runId: 'run-other' });
+    await act(async () => {
+      (matrix().props.onRequestChanges as (rows: EvidenceCriterion[]) => void)([criterion]);
+    });
+    expect(actionsHtml()).not.toContain('Unsaved line-note edits exist');
+  });
+
   test('revise box ignores Escape during IME composition and closes on plain Escape', async () => {
     await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage());
     await click(en.signOff.revise);

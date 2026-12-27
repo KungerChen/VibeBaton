@@ -1403,6 +1403,11 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             )
             self.assertEqual(status, 400)
 
+    def test_deeply_nested_json_strings_do_not_crash_json_helpers(self) -> None:
+        with patch.object(web_server.json, "loads", side_effect=RecursionError("too deep")):
+            self.assertEqual(web_server._json_object('{"a":1}'), {})
+            self.assertIsNone(web_server._setup_lineup({"workflow": {"guided_selected_lineup": '{"roles":{}}'}}))
+
 
 if __name__ == "__main__":
     import unittest

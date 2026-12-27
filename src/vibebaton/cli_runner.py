@@ -11,9 +11,9 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
-import threading
 import time
 import uuid
 from collections import deque
@@ -228,7 +228,6 @@ def kill_process_tree(pid: int) -> None:
 _SAFE_MODEL_NAME_RE = re.compile(r"[A-Za-z0-9._:/+][A-Za-z0-9._:/+-]*")
 _SAFE_EFFORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 _UNSAFE_WIN_BATCH_CHARS = frozenset("\r\n\x00&|<>^%;!")
-_WHICH_LOCK = threading.RLock()
 MAX_CAPTURE_BYTES = 16 * 1024 * 1024
 POST_KILL_WAIT_SEC = 2.0
 
@@ -259,29 +258,103 @@ def _windows_batch_arg_error(cmd: list[str]) -> str | None:
 
 def _which_without_curdir(binary: str, env: Mapping[str, str] | None = None) -> str | None:
     """Search absolute PATH directories for ``binary`` without checking the current working directory."""
+    if not binary:
+        return None
     env_map = env if env is not None else os.environ
     raw_path = env_map.get("PATH", "")
-    if not raw_path:
-        return None
     clean_dirs = [
-        entry
+        cleaned
         for entry in raw_path.split(os.pathsep)
-        if entry and os.path.isabs(entry.strip('"'))
-    ]
-    if not clean_dirs:
-        return None
-    joined_path = os.pathsep.join(clean_dirs)
+        if (cleaned := entry.strip('"')) and os.path.isabs(cleaned)
+    ] if raw_path else []
     if sys.platform != "win32":
-        return shutil.which(binary, path=joined_path)
-    with _WHICH_LOCK:
-        had_guard = "NoDefaultCurrentDirectoryInExePath" in os.environ
-        if not had_guard:
-            os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+        if not clean_dirs:
+            return None
+        return shutil.which(binary, path=os.pathsep.join(clean_dirs))
+
+    dirname, cmd = os.path.split(binary)
+    if dirname:
+        search_dirs = [dirname]
+    else:
+        if not clean_dirs:
+            return None
+        search_dirs = clean_dirs
+
+    pathext_source = env_map.get("PATHEXT") or os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+    pathext = [ext.rstrip(".") for ext in pathext_source.split(os.pathsep) if ext]
+    files = [cmd + ext for ext in pathext]
+    normcmd = cmd.upper()
+    if any(normcmd.endswith(ext.upper()) for ext in pathext):
+        files.insert(0, cmd)
+    elif dirname:
+        files.append(cmd)
+
+    seen: set[str] = set()
+    for directory in search_dirs:
+        normdir = os.path.normcase(directory)
+        if normdir in seen:
+            continue
+        seen.add(normdir)
+        for name in files:
+            candidate = os.path.join(directory, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
+def _read_output_file(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+    errors: str = "replace",
+) -> tuple[str | None, bool]:
+    """Read a regular, non-symlink output file with a bounded byte cap."""
+    limit = MAX_CAPTURE_BYTES if max_bytes is None else max(0, max_bytes)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, False
+    if (
+        stat.S_ISLNK(st.st_mode)
+        or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+        or not stat.S_ISREG(st.st_mode)
+    ):
+        err_no = getattr(errno, "ELOOP", errno.EACCES)
+        raise OSError(err_no, "Refusing to read symlink or non-regular output file", str(path))
+
+    if sys.platform != "win32" and hasattr(os, "O_NOFOLLOW"):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
-            return shutil.which(binary, path=joined_path)
-        finally:
-            if not had_guard:
-                os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+            fh = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+    else:
+        fh = open(path, "rb")
+
+    with fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(errno.EACCES, "Refusing to read non-regular output file", str(path))
+        raw = fh.read(limit + 1)
+
+    truncated = len(raw) > limit
+    if truncated:
+        raw = raw[:limit]
+        if raw:
+            i = len(raw) - 1
+            while i >= max(0, len(raw) - 4) and 0x80 <= raw[i] <= 0xBF:
+                i -= 1
+            if i >= max(0, len(raw) - 4):
+                lead = raw[i]
+                expected = (
+                    1 if lead < 0x80 else
+                    2 if lead < 0xE0 else
+                    3 if lead < 0xF0 else
+                    4 if lead < 0xF8 else 1
+                )
+                if len(raw) - i < expected:
+                    raw = raw[:i]
+    return raw.decode("utf-8", errors=errors), truncated
 
 
 async def terminate_and_reap_process(
@@ -987,9 +1060,14 @@ async def run_provider_cli(
         if owns_job:
             job.release()
 
+    out_file_truncated = False
+
     def read_output(errors: str) -> str | None:
+        nonlocal out_file_truncated
         try:
-            return output_file.read_text(encoding="utf-8", errors=errors) if output_file.exists() else None
+            text, truncated = _read_output_file(output_file, errors=errors)
+            out_file_truncated = truncated
+            return text
         except OSError as exc:
             preserve_usage(exc)
             raise
@@ -1009,7 +1087,8 @@ async def run_provider_cli(
     exit_code = proc.returncode if proc.returncode is not None else -1
 
     parsed = parse_cli_output_and_usage(
-        stdout_text, stderr_text, out_file_text, truncated=review_startup and stdout_chunks.truncated,
+        stdout_text, stderr_text, out_file_text,
+        truncated=review_startup and (stdout_chunks.truncated or out_file_truncated),
         provider_type=provider.type, command=cmd, provider_name=provider.name, review=review_startup,
     )
     status: CLIStatus = "ok" if exit_code == 0 else "error"
@@ -1087,7 +1166,7 @@ async def run_provider_cli(
         **_usage_fields(parsed, provider, model, pricing_settings),
         parsed_text=parsed.text if parsed.structured else None,
         invalid_utf8=invalid_utf8,
-        output_truncated=review_startup and stdout_chunks.truncated,
+        output_truncated=(review_startup and stdout_chunks.truncated) or out_file_truncated,
         quota_kind=quota_kind,
         reset_at=reset_at,
         quota_summary=quota_summary,

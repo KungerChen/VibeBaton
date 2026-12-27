@@ -816,4 +816,43 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).toContain('newer_line()');
     expect(container.textContent).not.toContain('older_line()');
   });
+
+  test('switching between FAILED runs auto-selects the new run first retry model and exposes retry input label', async () => {
+    const client = localClient();
+    const handoff = vi.spyOn(client, 'getRunHandoff').mockImplementation(async (runId) => ({
+      run_id: runId,
+      handoff: null,
+      failed_models: [],
+      retry_models: runId === 'run-fail-a'
+        ? [{ provider: 'claude_sub', model: 'claude-opus-4', label: 'Opus 4', family: 'claude', efforts: [], default_effort: '' }]
+        : [{ provider: 'codex_sub', model: 'gpt-5-codex', label: 'GPT-5 Codex', family: 'codex', efforts: [], default_effort: '' }],
+    }));
+    const { container, render } = await renderMobile(client, { snapshot: makeSnapshot('FAILED', 'run-fail-a'), locale: 'en' });
+    const select = () => collectElements(container, (el) => el.tagName === 'SELECT')[0];
+    const retryInput = () => collectElements(container, (el) => el.tagName === 'INPUT')[0];
+
+    expect(propsOf(select()).value).toBe('claude_sub:claude-opus-4');
+    expect(retryInput().getAttribute('aria-label')).toBe(MESSAGES.en.guided.remoteAccess.mobileRetryNote);
+
+    await render({ snapshot: makeSnapshot('FAILED', 'run-fail-b'), locale: 'en' });
+    expect(handoff).toHaveBeenCalledWith('run-fail-b');
+    expect(propsOf(select()).value).toBe('codex_sub:gpt-5-codex');
+  });
+
+  test('sign-off exposes revise textarea label and per-file diff aria-expanded state', async () => {
+    const { container, requests } = await renderWithDeferredDiffs();
+    const reviseTextarea = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
+    expect(reviseTextarea.getAttribute('aria-label')).toBe(MESSAGES.en.guided.remoteAccess.mobileRevisePlaceholder);
+
+    const rowBtn = () => collectElements(container, (el) => el.getAttribute('data-diff-path') === 'src/a.py')[0].find('button')!;
+    expect(rowBtn().getAttribute('aria-expanded')).toBe('false');
+
+    await toggleFile(container, 'src/a.py');
+    expect(rowBtn().getAttribute('aria-expanded')).toBe('true');
+    await requests[0].succeed('added_line()');
+    expect(rowBtn().getAttribute('aria-expanded')).toBe('true');
+
+    await toggleFile(container, 'src/a.py');
+    expect(rowBtn().getAttribute('aria-expanded')).toBe('false');
+  });
 });

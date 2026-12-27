@@ -68,6 +68,7 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
     : limited || !retryAfterSec(failure) ? mapLoginError(failure, copy)
     : (failure as ApiError).data?.code_rejected ? copy.invalidCode : null;
   const autoPairedRef = useRef(false);
+  const busyRef = useRef(false);
   const composing = useRef(false);
   // Where a character was deleted. The library then selects its neighbour, and typing would overwrite that one.
   const gap = useRef<number | null>(null);
@@ -75,7 +76,8 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
 
   async function submitCode(rawCode: string) {
     const trimmed = rawCode.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busyRef.current) return;
+    busyRef.current = true;
     gap.current = null;
     setBusy(true);
     setFailure(null);
@@ -87,6 +89,7 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
       setFailure(err);
       setWait(retryAfterSec(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -120,12 +123,14 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
 
   // The value keeps the case it was typed in, and only the slots show capitals:
   // rewriting it under a keyboard that is still composing repeats letters.
-  function change(next: string) {
+  function change(next: string, fromComposition = false) {
     // Pinyin keyboards put separators between the letters until they are done.
     const chars = clean(next).slice(0, CODE_LENGTH);
     setCode(composing.current ? next : chars);
     setFailure(null);
-    if (chars.length === CODE_LENGTH && typed.length < CODE_LENGTH) void submitCode(chars);
+    if (!composing.current && chars.length === CODE_LENGTH && (fromComposition || typed.length < CODE_LENGTH)) {
+      void submitCode(chars);
+    }
   }
 
   /** Runs before the library moves the caret, which the browser left where a character was deleted or filled in. */
@@ -243,7 +248,7 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
             }}
             onCompositionEnd={(event) => {
               composing.current = false;
-              change(event.currentTarget.value);
+              change(event.currentTarget.value, true);
             }}
             onKeyDown={({ key }) => { if (/^(Arrow|Home$|End$)/.test(key)) gap.current = null; }}
             // The library has just sent the caret to the end, as it does whenever the focus comes back. A failed code is

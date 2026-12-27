@@ -354,9 +354,9 @@ export function MobileWorkbench({
     void client.getRunHandoff(runId).then((res) => {
       if (!active) return;
       setHandoff(res);
-      if (res.retry_models.length > 0 && !retryModel) {
+      if (res.retry_models.length > 0) {
         const first = res.retry_models[0];
-        setRetryModel(`${first.provider}:${first.model}`);
+        setRetryModel((current) => current || `${first.provider}:${first.model}`);
       }
     }).catch(() => {});
     return () => { active = false; };
@@ -730,6 +730,7 @@ export function MobileWorkbench({
           <input
             type="text"
             className="mobile-workbench__input"
+            aria-label={copy.mobileRetryNote}
             placeholder={copy.mobileRetryNote}
             value={retryNote}
             onChange={(e) => setRetryNote(e.target.value)}
@@ -873,7 +874,7 @@ export function MobileWorkbench({
                       </div>
                       <div className="mobile-workbench__diff-head">
                         <span className="mobile-workbench__metric-label">{reasons}</span>
-                        <Button size="sm" variant="ghost" onClick={() => void toggleFileDiff(file)}>
+                        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => void toggleFileDiff(file)}>
                           {open ? copy.mobileHideDiff : copy.mobileShowDiff}
                         </Button>
                       </div>
@@ -909,6 +910,7 @@ export function MobileWorkbench({
               <textarea
                 className="mobile-workbench__textarea"
                 rows={2}
+                aria-label={copy.mobileRevisePlaceholder}
                 placeholder={copy.mobileRevisePlaceholder}
                 value={reviseNote}
                 onChange={(e) => setReviseNote(e.target.value)}

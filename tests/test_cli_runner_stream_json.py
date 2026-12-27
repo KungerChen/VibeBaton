@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from vibebaton import cli_runner
@@ -304,6 +308,128 @@ class FailureExcerptTests(unittest.TestCase):
 
         plain_stdout = CLIResult("error", 1, "Plain compiler error\nLine 2", "", 0.1, [])
         self.assertEqual(plain_stdout.failure_excerpt(200), "Plain compiler error\nLine 2")
+
+
+class WhichWithoutCurdirTests(unittest.TestCase):
+    def test_windows_which_skips_curdir_resolves_pathext_and_never_mutates_environ(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows PATHEXT and curdir semantics")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cwd_dir = root / "cwd"
+        bin_dir = root / "bin"
+        cwd_dir.mkdir()
+        bin_dir.mkdir()
+        (cwd_dir / "tool.exe").write_text("cwd", encoding="utf-8")
+        (bin_dir / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+        tool_cmd = bin_dir / "tool.cmd"
+        tool_cmd.write_text("@echo off\n", encoding="utf-8")
+        explicit_exe = bin_dir / "explicit.exe"
+        explicit_exe.write_text("exe", encoding="utf-8")
+
+        orig_cwd = os.getcwd()
+        os.chdir(cwd_dir)
+        self.addCleanup(os.chdir, orig_cwd)
+
+        env = {"PATH": f".{os.pathsep}{os.pathsep}rel{os.pathsep}{bin_dir}", "PATHEXT": ".EXE;.CMD"}
+        before_guard = "NoDefaultCurrentDirectoryInExePath" in os.environ
+
+        found = cli_runner._which_without_curdir("tool", env)
+        self.assertIsNotNone(found)
+        self.assertEqual(os.path.normcase(found or ""), os.path.normcase(str(tool_cmd)))
+
+        found_explicit = cli_runner._which_without_curdir("explicit.exe", env)
+        self.assertIsNotNone(found_explicit)
+        self.assertEqual(os.path.normcase(found_explicit or ""), os.path.normcase(str(explicit_exe)))
+
+        found_with_dir = cli_runner._which_without_curdir(str(bin_dir / "tool"), {"PATH": "", "PATHEXT": ".EXE;.CMD"})
+        self.assertIsNotNone(found_with_dir)
+        self.assertEqual(os.path.normcase(found_with_dir or ""), os.path.normcase(str(tool_cmd)))
+
+        self.assertEqual("NoDefaultCurrentDirectoryInExePath" in os.environ, before_guard)
+
+        errors: list[BaseException] = []
+        stop = threading.Event()
+
+        def unpack_env() -> None:
+            try:
+                while not stop.is_set():
+                    _ = {**os.environ, "PROBE": "1"}
+            except BaseException as exc:
+                errors.append(exc)
+
+        reader = threading.Thread(target=unpack_env)
+        reader.start()
+        try:
+            for _ in range(300):
+                self.assertIsNotNone(cli_runner._which_without_curdir("tool", env))
+        finally:
+            stop.set()
+            reader.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertEqual("NoDefaultCurrentDirectoryInExePath" in os.environ, before_guard)
+
+
+class OutputFileBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    def test_read_output_file_rejects_symlink_and_reparse_point(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        target = root / "target.txt"
+        target.write_text("secret", encoding="utf-8")
+        link = root / "out.txt"
+
+        try:
+            os.symlink(target, link)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(OSError):
+                cli_runner._read_output_file(link)
+
+        fake_symlink = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_file_attributes=0)
+        with patch.object(os, "lstat", return_value=fake_symlink):
+            with self.assertRaises(OSError):
+                cli_runner._read_output_file(target)
+
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        fake_reparse = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_file_attributes=reparse_flag)
+        with (
+            patch.object(stat, "FILE_ATTRIBUTE_REPARSE_POINT", reparse_flag, create=True),
+            patch.object(os, "lstat", return_value=fake_reparse),
+        ):
+            with self.assertRaises(OSError):
+                cli_runner._read_output_file(target)
+
+    async def test_run_provider_cli_caps_oversized_output_file(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cap = 64
+        # Place a 3-byte UTF-8 character across the cap boundary to verify clean slicing.
+        payload = "a" * (cap - 1) + "中" + "z" * 100
+        script = (
+            "import os\n"
+            "from pathlib import Path\n"
+            f"Path(os.environ['VIBEBATON_OUTPUT_FILE']).write_text({payload!r}, encoding='utf-8')\n"
+        )
+        provider = ProviderConfig(
+            name="codex_sub",
+            type="cli",
+            command=[sys.executable, "-c", script],
+            prompt_via="arg",
+        )
+        with patch.object(cli_runner, "MAX_CAPTURE_BYTES", cap):
+            res = await run_provider_cli(
+                provider,
+                model="gpt-5",
+                prompt="hi",
+                workdir=root,
+                prompt_file=root / "prompt.md",
+                output_file=root / "out.txt",
+                review_startup=True,
+            )
+        self.assertEqual(res.status, "ok")
+        self.assertTrue(res.output_truncated)
+        self.assertFalse(res.invalid_utf8)
+        self.assertIsNotNone(res.output_file_text)
+        self.assertEqual(res.output_file_text, "a" * (cap - 1))
+        self.assertLessEqual(len((res.output_file_text or "").encode("utf-8")), cap)
 
 
 if __name__ == "__main__":

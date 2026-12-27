@@ -344,6 +344,35 @@ describe('background approval on the sign-off page', () => {
     expect(inProgress()).toBe(false);
   });
 
+  test('an overlapping status-triggered poll resolving succeeded is not resurrected by an older running poll', async () => {
+    const firstPoll = deferred<RunApprovalResponse>();
+    const secondPoll = deferred<RunApprovalResponse>();
+    const approvalLoader = vi.fn<(runId: string) => Promise<RunApprovalResponse>>()
+      .mockResolvedValueOnce(response(running()))
+      .mockReturnValueOnce(firstPoll.promise)
+      .mockReturnValueOnce(secondPoll.promise);
+    const rerender = await mountPanel({ approvalLoader, approvalPollMs: 60_000 });
+    expect(inProgress()).toBe(true);
+    expect(approvalLoader).toHaveBeenCalledTimes(2);
+
+    await rerender({ runStatus: 'COMPLETED' });
+    expect(approvalLoader).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      secondPoll.resolve(response({ approval_id: 'a1', state: 'succeeded', result: succeededResult() }));
+    });
+    expect(harness.props.onFinalized).toHaveBeenCalledTimes(1);
+    expect(inProgress()).toBe(false);
+
+    await act(async () => {
+      firstPoll.resolve(response(running()));
+    });
+    await settle();
+    expect(inProgress()).toBe(false);
+    expect(harness.props.onFinalized).toHaveBeenCalledTimes(1);
+    expect(approvalLoader).toHaveBeenCalledTimes(3);
+  });
+
   test('a synchronous GATE_EXECUTION_FAILED with gates shows the checks and why one could not run', async () => {
     const gates: GateCommandResult[] = [{ command: 'npm test', passed: false, exit_code: 127, duration_sec: 0,
       environment_error: 'npm was not found' }];

@@ -8968,3 +8968,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`f9a41d00`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 19 Windows，**5,286 passed / 0 failed / 7 skipped**，耗时 **108.2s**，回执 `f9a41d00a8c1-ec870499e31a`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-184500-opt-wave34-win-which-race-recursion-signoff-mobile
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@e01d2006`，代码提交 `74a98c85`..`5394262f`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Windows `_which_without_curdir` 并发 `os.environ` 竞态与 `output_file` 边界修复（`7f65d057`）**：`cli_runner.py` 移除 Windows 下临时改写 `os.environ["NoDefaultCurrentDirectoryInExePath"]` 引发并发 `KeyError` 500 的写法，改为纯只读遍历清洗后的 `PATH` 与 `PATHEXT`；`read_output` 拒绝符号链接/重解析点并按 `MAX_CAPTURE_BYTES` 截断安全处理多字节 UTF-8 尾部。
+  - **JSON 深层嵌套 `RecursionError` 与价格 URL 空白清洗（`5394262f`）**：`web_server.py`（`_setup_lineup`/`_json_object`，净增 0 行）、`evidence.py`（`summarize_output_text`/`_payload`/`_task_dependencies`）与 `scripts/search_lessons.py`（`load_index`）补齐 `RecursionError` 捕获，阻断深层嵌套 JSON 字符串触发 500 或污染引导会话；`pricing.py:_fetch_pricing` 在打开前规范化 `url.strip()`。
+  - **前端签收轮询竞态、移动端模型选择与远程登录 IME 修复（`74a98c85`、`80817dc0`）**：`GuidedSignOffPanel.tsx` 为后台审批轮询增加单调 `reqSeq` 序号守卫并在终态立即置 `stopped = true`，同时在切换 `runId` 与打开修订时重置 `unsavedEditsBlock`；`MobileWorkbench.tsx` 改用函数式更新修复切换失败运行时旧 `retryModel` 闭包阻断自动选默认模型并补齐无障碍标签与 `aria-expanded`；`RemoteLoginView.tsx` 补齐 `busyRef` 同步防重入与 IME 组合态抑制提前提交。
+- **验证**：
+  - 前端全量（`80817dc0`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,469/4,469 passed**（25.17s）、`vite build` 8.80s 0 警告。
+  - Python 双平台独立全量（`5394262f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,291 passed / 0 failed / 7 skipped**，耗时 **108.7s**，回执 `5394262fd2d2-541f81ac14f5`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。

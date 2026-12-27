@@ -490,3 +490,29 @@ class TestPricing(unittest.TestCase):
         self.assertIs(raised.exception, exc)
         close_spy.assert_called_once()
         self.assertTrue(fp.closed)
+
+    def test_fetch_pricing_strips_whitespace_before_opening_url(self) -> None:
+        url = "https://example.invalid/pricing.json"
+        seen: list[str] = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def geturl(self) -> str:
+                return url
+
+            def read(self, _n: int = -1) -> bytes:
+                return b"{}"
+
+        def fake_urlopen(target: str, timeout: float = 0.0):
+            seen.append(target)
+            return FakeResponse()
+
+        with patch("vibebaton.pricing.urllib.request.urlopen", side_effect=fake_urlopen):
+            raw = pricing._fetch_pricing(f"  {url} \n", 5.0)
+        self.assertEqual(raw, b"{}")
+        self.assertEqual(seen, [url])
