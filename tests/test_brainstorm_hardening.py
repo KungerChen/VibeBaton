@@ -388,6 +388,55 @@ class BrainstormHardeningTests(unittest.TestCase):
         self.assertIn("## Goals", rfc_a)
         self.assertIn("```bash", rfc_a)
 
+    def test_project_context_excludes_symlinked_or_escaping_readme(self) -> None:
+        with tempfile.TemporaryDirectory() as outer_tmp:
+            outer = Path(outer_tmp)
+            secret = outer / "secret.txt"
+            secret.write_text("TOP_SECRET_LEAK\n", encoding="utf-8")
+
+            # Always test containment + symlink + Windows reparse-tag rejection without requiring symlink privileges.
+            readme = self.repo / "README.md"
+            readme.write_text("TOP_SECRET_LEAK\n", encoding="utf-8")
+            real_resolve = Path.resolve
+
+            def escape_resolve(path: Path) -> Path:
+                return secret if path == readme else real_resolve(path)
+
+            with patch.object(Path, "resolve", escape_resolve):
+                self.assertNotIn("TOP_SECRET_LEAK", brainstorm.project_context(self.repo))
+
+            with patch.object(Path, "is_symlink", lambda p: p == readme):
+                self.assertNotIn("TOP_SECRET_LEAK", brainstorm.project_context(self.repo))
+
+            fake_stat = type("FakeStat", (), {"st_mode": 0o100644, "st_reparse_tag": 0xA000000C})()
+            real_lstat = Path.lstat
+            with patch.object(Path, "lstat", lambda p: fake_stat if p == readme else real_lstat(p)):
+                self.assertNotIn("TOP_SECRET_LEAK", brainstorm.project_context(self.repo))
+
+            # Also verify real OS symlink when privileges allow.
+            readme.unlink()
+            try:
+                os.symlink(secret, readme)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                self.assertNotIn("TOP_SECRET_LEAK", brainstorm.project_context(self.repo))
+
+    def test_read_head_and_detected_commands_bound_oversized_files(self) -> None:
+        readme = self.repo / "README.md"
+        readme.write_bytes(b"A" * (brainstorm._README_READ_MAX_BYTES + 4096))
+        head = brainstorm._read_head(readme, brainstorm._README_HEAD_LINES)
+        self.assertEqual(head, ["A" * 200])
+
+        with patch.object(brainstorm, "_MAX_MANIFEST_BYTES", 64):
+            (self.repo / "package.json").write_text(
+                json.dumps({"scripts": {"test": "pytest"}, "pad": "x" * 128}), encoding="utf-8",
+            )
+            (self.repo / "pyproject.toml").write_text(
+                "[tool.pytest.ini_options]\n" + ("# " + "y" * 100 + "\n"), encoding="utf-8",
+            )
+            self.assertEqual(brainstorm.detect_repo_check_commands(self.repo), [])
+
 
 if __name__ == "__main__":
     unittest.main()

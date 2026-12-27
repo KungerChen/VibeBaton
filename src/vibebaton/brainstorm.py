@@ -271,6 +271,7 @@ _SENSITIVE_NAME = re.compile(
 )
 _README_NAMES = ("README.md", "README.rst", "README.txt", "README")
 _README_HEAD_LINES = 20
+_README_READ_MAX_BYTES, _MAX_MANIFEST_BYTES = 65536, 2 * 1024 * 1024
 # README layout markup and badge rows say little about the project; the head keeps prose lines.
 _README_MARKUP_LINE = re.compile(r"^\s*(?:<|\[!\[|!\[)")
 _TOP_LEVEL_LIMIT = 40
@@ -342,18 +343,36 @@ _OFFLINE_QUESTIONS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
 }
 
 
+def _is_safe_repo_file(candidate: Path, repo_root: Path) -> bool:
+    try:
+        st = candidate.lstat()
+        return (not candidate.is_symlink() and not getattr(st, "st_reparse_tag", 0)
+                and candidate.resolve().is_relative_to(repo_root) and candidate.is_file())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _read_bounded_text(path: Path, max_bytes: int) -> str | None:
+    if path.stat().st_size > max_bytes:
+        return None
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    return None if len(raw) > max_bytes else raw.decode("utf-8")
+
+
 def _read_head(path: Path, max_lines: int) -> list[str]:
     lines: list[str] = []
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                if len(lines) >= max_lines:
-                    break
-                if _README_MARKUP_LINE.match(line) or (not line.strip() and (not lines or not lines[-1])):
-                    continue
-                lines.append(line.rstrip()[:200])
+        with path.open("rb") as handle:
+            raw = handle.read(_README_READ_MAX_BYTES)
     except OSError:
         return []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if len(lines) >= max_lines:
+            break
+        if _README_MARKUP_LINE.match(line) or (not line.strip() and (not lines or not lines[-1])):
+            continue
+        lines.append(line.rstrip()[:200])
     while lines and not lines[-1].strip():
         lines.pop()
     return lines
@@ -375,9 +394,10 @@ def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
     for folder in [repo, *folders]:
         try:
             manifest = (folder / "package.json").resolve()
-            if not manifest.is_relative_to(repo_root):
+            raw = _read_bounded_text(manifest, _MAX_MANIFEST_BYTES) if manifest.is_relative_to(repo_root) else None
+            if raw is None:
                 continue
-            scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts")
+            scripts = json.loads(raw).get("scripts")
         except (OSError, RuntimeError, ValueError, AttributeError):
             continue
         prefix = "" if folder == repo else f"cd {shlex.quote(folder.name)} && "
@@ -390,8 +410,8 @@ def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
                 })
     try:
         manifest = (repo / "pyproject.toml").resolve()
-        if manifest.is_relative_to(repo_root):
-            pyproject = manifest.read_text(encoding="utf-8")
+        pyproject = _read_bounded_text(manifest, _MAX_MANIFEST_BYTES) if manifest.is_relative_to(repo_root) else None
+        if pyproject is not None:
             if has_regression_runner(repo):
                 commands.insert(0, {"command": FULL_COMMAND, "source": "scripts/run_tests_parallel.py"})
             elif "pytest" in pyproject:
@@ -427,7 +447,11 @@ def project_context(repo_path: Path, *, max_chars: int = PROJECT_CONTEXT_MAX_CHA
     detected test/build commands. Skips dependency/tool folders and never lists or reads secret-like files.
     """
     repo = Path(repo_path)
-    lines = [f"Project name: {repo.resolve().name or repo}"]
+    try:
+        repo_root: Path | None = repo.resolve()
+    except (OSError, RuntimeError, ValueError):
+        repo_root = None
+    lines = [f"Project name: {(repo_root.name if repo_root is not None else '') or repo}"]
     try:
         visible = _visible_project_entries(repo)
     except OSError:
@@ -435,7 +459,7 @@ def project_context(repo_path: Path, *, max_chars: int = PROJECT_CONTEXT_MAX_CHA
     if visible:
         shown = [e.name + ("/" if e.is_dir() else "") for e in visible[:_TOP_LEVEL_LIMIT]]
         lines.append("Top-level entries: " + ", ".join(shown))
-    readme = next((repo / name for name in _README_NAMES if (repo / name).is_file()), None)
+    readme = next((repo / n for n in _README_NAMES if _is_safe_repo_file(repo / n, repo_root)), None) if repo_root else None
     head = _read_head(readme, _README_HEAD_LINES) if readme is not None else []
     if head:
         lines += ["", f"{readme.name} (first lines):", *head]
