@@ -62,8 +62,7 @@ class RoleReadinessTests(unittest.TestCase):
         cfg = replace(self.cfg, providers={name: provider for name, provider in self.cfg.providers.items()
                                            if name != "custom"})
         claude = next(entry for entry in self.scan["drivers"] if entry["id"] == "claude")
-        claude["status"] = "installed_unauthenticated"
-        claude["auth_verified"] = False
+        claude.update(status="installed_unauthenticated", auth_verified=False)
         snapshot = workflow_recommend.build_readiness_snapshot(Path("."), cfg, scan_result=self.scan)
         hints = provider_hints(snapshot, self.scan, cfg)
         result = evaluate_role_readiness(cfg, snapshot, hints, model_overrides={})
@@ -81,9 +80,7 @@ class RoleReadinessTests(unittest.TestCase):
         for role, provider in (("api_worker", "api"), ("custom_worker", "custom"), ("reviewer", "codex_sub")):
             self.cfg.roles[role] = RoleConfig(role, provider, "model")
         codex = next(entry for entry in self.scan["drivers"] if entry["id"] == "codex")
-        codex["status"] = "missing"
-        codex["binary_path"] = None
-        codex["auth_verified"] = False
+        codex.update(status="missing", binary_path=None, auth_verified=False)
         snapshot = make_readiness_snapshot(self.cfg, not_ready=self.cfg.providers)
         result = evaluate_role_readiness(self.cfg, snapshot, provider_hints(snapshot, self.scan, self.cfg))
         self.assertEqual(result.warnings, [])
@@ -179,21 +176,17 @@ class RoleReadinessTests(unittest.TestCase):
         with all_ready_host():
             scan = cli_registry.scan_host_clis(Path("."), self.cfg, registry=registry)
         alternate = scan["drivers"][0]
-        alternate["status"] = "installed_unauthenticated"
-        alternate["auth_verified"] = False
+        alternate.update(status="installed_unauthenticated", auth_verified=False)
         hint = provider_hints(snapshot, scan, self.cfg, registry=registry)["claude_sub"]
         self.assertEqual(hint, ProviderHint(True, True, "claude login", None))
-        alternate["status"] = "missing"
-        alternate["binary_path"] = None
+        alternate.update(status="missing", binary_path=None)
         hint = provider_hints(snapshot, scan, self.cfg, registry=registry)["claude_sub"]
         self.assertEqual(hint, ProviderHint(True, True, "claude auth login", None))
 
     def test_driver_for_the_same_provider_must_match_the_configured_executable(self) -> None:
         cfg = parse_config_dict({"providers": {"dsh_opencode": {"command": ["dsh"]}}})
         dsh = next(entry for entry in self.scan["drivers"] if entry["id"] == "dsh")
-        dsh["status"] = "missing"
-        dsh["binary_path"] = None
-        dsh["auth_verified"] = False
+        dsh.update(status="missing", binary_path=None, auth_verified=False)
         snapshot = workflow_recommend.build_readiness_snapshot(Path("."), cfg, scan_result=self.scan)
         self.assertEqual(provider_hints(snapshot, self.scan, cfg)["dsh_opencode"], ProviderHint(login_cmd="dsh"))
 
@@ -415,6 +408,11 @@ class LaunchEntryPointTests(unittest.TestCase):
     def studio_start(self, **options: Any) -> tuple[int, dict[str, Any]]:
         return self.post("/api/runs/start", {"mode": "interactive", "rfc_path": self.rfc.name, **options})
 
+    def studio_started(self, **options: Any) -> dict[str, Any]:
+        status, body = self.studio_start(**options)
+        self.assertEqual(status, 201, body)
+        return body
+
     def request_changes(self, parent: str) -> tuple[int, dict[str, Any]]:
         return self.post(f"/api/runs/{parent}/request-changes", {"note": "Adjust the result."})
 
@@ -457,15 +455,13 @@ class LaunchEntryPointTests(unittest.TestCase):
     def test_studio_start_warns_on_fallback_and_reuses_the_host_scan(self) -> None:
         self.start_studio()
         self.authenticated.add("codex")
-        status, first = self.studio_start()
-        self.assertEqual(status, 201, first)
+        first = self.studio_started()
         self.assertEqual(first["warnings"], [{**_CLAUDE_NOT_READY, **_FALLBACK}])
         self.scan.assert_called_once()
         self.assertEqual(self.scan.call_args.kwargs["max_age_sec"], 600)
 
         # A distinct launch uses the same host scan, even though it resolves different roles.
-        status, second = self.studio_start(role_providers={"tactical_planner": "codex_sub"})
-        self.assertEqual(status, 201, second)
+        second = self.studio_started(role_providers={"tactical_planner": "codex_sub"})
         self.assertNotEqual(second["run_id"], first["run_id"])
         self.assertEqual(set(second), {"run_id", "daemon_pid", "status", "session_revision"})
         self.assertEqual(self.studio_spawn.call_count, 2)
@@ -474,11 +470,10 @@ class LaunchEntryPointTests(unittest.TestCase):
     def test_studio_checks_the_explicit_model_override_before_the_converted_role_provider(self) -> None:
         self.start_studio()
         self.authenticated.add("codex")
-        status, body = self.studio_start(
+        body = self.studio_started(
             role_providers={"tactical_planner": "codex_sub"},
             model_overrides={"tactical_planner": "fixture_api:planner"},
         )
-        self.assertEqual(status, 201, body)
         self.assertEqual(body["warnings"], [{**_HTTP_NOT_READY, **_FALLBACK}])
 
     def test_managed_lineup_rejection_describes_its_unavailable_provider(self) -> None:
@@ -512,8 +507,7 @@ class LaunchEntryPointTests(unittest.TestCase):
         server = self.start_studio()
         overrides = {"tactical_planner": "fixture_api:revision"}
         os.environ["FIXTURE_LAUNCH_API_KEY"] = "fixture-key"
-        status, started = self.studio_start(model_overrides=overrides)
-        self.assertEqual(status, 201, started)
+        started = self.studio_started(model_overrides=overrides)
         self.assertNotIn("warnings", started)
         parent = started["run_id"]
         server.store.set_run_result_sha(parent, server.store.get_run(parent)["start_sha"])

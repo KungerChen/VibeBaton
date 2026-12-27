@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
@@ -1055,17 +1056,19 @@ def build_readiness_snapshot(
     panel_ranking: Mapping[str, Any] | None = None,
     scan_max_age_sec: float = 0.0,
     dsh_refs: Iterable[str] | None = None,
+    l0_only: bool = False,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
     Passing an existing scan avoids running another registry scan. Unregistered
-    CLI providers use the existing bounded provider probe. These checks do not
+    CLI providers use the existing bounded provider probe, at most four at a time. These checks do not
     install or log in. Snapshot contents never include credential values.
     ``models`` is the model catalog the setup step shows; the bundled one by default.
     ``panel_ranking`` is the cached Arena ranking (``panel_ranking.read_panel_ranking``); None picks the
     panel in catalog order. ``scan_max_age_sec`` lets the registry scan reuse a recent result.
     A registered CLI provider is ready only with its required keys in place
     (``credentials.provider_keys_ready``); ``dsh_refs`` defaults to the key names in DSH's credential file.
+    ``l0_only`` stops at ``providers``, ``catalog`` and ``chosen_roles``: no panel or lineup is worked out.
     """
     registry = cli_registry.load_cli_registry()
     driver_provider_ids = {driver["id"]: cli_registry._driver_provider_ids(driver) for driver in registry["drivers"]}
@@ -1075,11 +1078,24 @@ def build_readiness_snapshot(
     entries = {entry["id"]: entry for entry in scan["drivers"]}
     keys = set(scan["http_api_keys_present"])
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
+    # Custom CLI providers have no registry driver. Use the normal provider check; never use this
+    # fallback to bypass a known driver's authentication or configured binary mismatch.
+    registered = {name for names in driver_provider_ids.values() for name in names}
+    custom = [name for name, provider in cfg.providers.items() if provider.type == "cli" and name not in registered]
+    probes: dict[str, credentials.ProbeResult] = {}
+    if custom:
+        with ThreadPoolExecutor(max_workers=min(4, len(custom))) as pool:
+            probes = dict(zip(custom, pool.map(
+                lambda name: credentials.probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path), custom,
+            ), strict=True))
     providers: list[ProviderReadiness] = []
     for name, provider in cfg.providers.items():
         if provider.type == "http":
             providers.append(ProviderReadiness(name, "http", _http_configured(provider),
                                                bool(provider.api_key_env and provider.api_key_env in keys)))
+        elif name in probes:
+            ok = bool(probes[name]["ok"])
+            providers.append(ProviderReadiness(name, "cli", ok, ok))
         elif provider.type == "cli":
             matched = [entries[driver["id"]] for driver in registry["drivers"]
                        if name in driver_provider_ids[driver["id"]] and _matches_driver(provider, driver)
@@ -1087,18 +1103,14 @@ def build_readiness_snapshot(
             installed = any(_installed_cli(entry) for entry in matched)
             authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched) \
                 and credentials.provider_keys_ready(name, keys, refs, provider.env)
-            if not any(name in driver_provider_ids[driver["id"]] for driver in registry["drivers"]):
-                # Custom CLI providers have no registry driver. Use the normal
-                # provider check; never use this fallback to bypass a known
-                # driver's authentication or configured binary mismatch.
-                probe = credentials.probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)
-                installed = authenticated = bool(probe["ok"])
             providers.append(ProviderReadiness(name, "cli", installed, authenticated))
     provider_tuple = tuple(providers)
     catalog = model_catalog.ensure_resolved(list(models) if models is not None else list(model_catalog.BUNDLED_MODELS))
-    settings, panel_error, plan = resolve_panel(
-        cfg, [p.provider_id for p in provider_tuple if p.provider_ready and p.credential_ready], catalog, panel_ranking,
-    )
+    ready = _ready_providers(ReadinessSnapshot(provider_tuple))
+    facts = ReadinessSnapshot(provider_tuple, catalog=tuple(catalog), chosen_roles=chosen_role_specs(cfg, ready, catalog))
+    if l0_only:
+        return facts
+    settings, panel_error, plan = resolve_panel(cfg, ready, catalog, panel_ranking)
     panelists = tuple(dict.fromkeys(
         member.provider for member in settings.members if member.provider and member.model.strip()
     ))
@@ -1114,8 +1126,8 @@ def build_readiness_snapshot(
         for role in cfg.roles for provider in cfg.providers
         if (spec := _configured_override(cfg, role, provider)) is not None
     )
-    return ReadinessSnapshot(
-        providers=provider_tuple,
+    return replace(
+        facts,
         default_lineup=default_lineup,
         panelist_providers=panelists,
         panel_members=() if panel_error else tuple(
@@ -1128,9 +1140,7 @@ def build_readiness_snapshot(
         eco_lineup=_tiered_lineup(cfg, provider_tuple, catalog, lean=True),
         preferred_lineup=preferred,
         required_roles=tuple(cfg.roles),
-        catalog=tuple(catalog),
         budget_profile=budget,
         implicit_model_targets=tuple((role, provider) for role, provider, _ in implicit_models),
         implicit_model_specs=implicit_models,
-        chosen_roles=chosen_role_specs(cfg, _ready_providers(ReadinessSnapshot(provider_tuple)), catalog),
     )

@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from vibebaton import cli_registry, model_catalog
+from vibebaton import cli_registry, model_catalog, workflow_recommend
 from vibebaton.config import parse_config_dict
 from vibebaton.panel import build_default_panel_settings
 from vibebaton.workflow_recommend import (
@@ -87,6 +89,12 @@ def example_scan(ready: tuple[str, ...], *, http_key: bool = False, keys: tuple[
         })
     present = ["GEMINI_API_KEY"] if http_key else []
     return {"drivers": entries, "http_api_keys_present": [*present, *keys], "scanned_at": 123.0}
+
+
+def rejection_codes(mode: str, snapshot: ReadinessSnapshot, **options) -> tuple[str, ...]:
+    with unittest.TestCase().assertRaises(LaunchSelectionError) as caught:
+        validate_launch_selection(mode, snapshot, **options)
+    return caught.exception.codes
 
 
 class WorkflowRecommendationTests(unittest.TestCase):
@@ -152,9 +160,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
         self.assertEqual(result.mode, "overnight")
         self.assertIn("synthesizer_credentials_missing", result.explanation_codes)
         self.assertIn("panelist_unavailable", result.explanation_codes)
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("panel", snapshot)
-        self.assertEqual(caught.exception.codes, ("synthesizer_credentials_missing", "panelist_unavailable"))
+        self.assertEqual(rejection_codes("panel", snapshot), ("synthesizer_credentials_missing", "panelist_unavailable"))
 
     def test_unknown_or_missing_size_uses_medium_policy(self) -> None:
         for size in (None, "", "huge", "MEDIUM"):
@@ -244,9 +250,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
         # A previous team without a resolvable model is not reused; the catalog team replaces it.
         self.assertEqual(recommend_workflow("medium", snapshot, previous_lineup=previous).lineup["model_overrides"],
                          {"bulk_worker": "gemini_http:gemini-4-hydrogen@high"})  # no feed flags: low/medium/high
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("overnight", snapshot, lineup=previous)
-        self.assertEqual(caught.exception.codes, ("lineup_unavailable",))
+        self.assertEqual(rejection_codes("overnight", snapshot, lineup=previous), ("lineup_unavailable",))
         # An explicit model for that ready provider remains a valid user choice.
         previous["model_overrides"]["bulk_worker"] = "gemini_http:gemini-explicit"
         self.assertEqual(recommend_workflow("medium", snapshot, previous_lineup=previous).lineup,
@@ -380,9 +384,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         # make an unready primary panelist a reliable preflight success.
         self.assertNotIn("dsh_opencode", snapshot.panelist_providers)
         self.assertIn("panelist_unavailable", recommend_workflow("large", snapshot).explanation_codes)
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("panel", snapshot)
-        self.assertEqual(caught.exception.codes, ("panelist_unavailable",))
+        self.assertEqual(rejection_codes("panel", snapshot), ("panelist_unavailable",))
 
     def test_launch_rejects_stale_unready_lineup_and_bad_mode(self) -> None:
         snapshot = ReadinessSnapshot(
@@ -390,16 +392,10 @@ class SnapshotAndLaunchTests(unittest.TestCase):
             panelist_providers=("claude_sub",), synthesizer_provider="claude_sub",
         )
         bad = {"roles": {"bulk_worker": "claude_sub"}, "model_overrides": {"bulk_worker": "codex_sub:model"}}
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("panel", snapshot, lineup=bad)
-        self.assertEqual(caught.exception.codes, ("lineup_unavailable",))
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("other", snapshot)
-        self.assertEqual(caught.exception.codes, ("invalid_mode",))
+        self.assertEqual(rejection_codes("panel", snapshot, lineup=bad), ("lineup_unavailable",))
+        self.assertEqual(rejection_codes("other", snapshot), ("invalid_mode",))
         malformed = {"roles": {"bulk_worker": []}, "model_overrides": {}}
-        with self.assertRaises(LaunchSelectionError) as caught:
-            validate_launch_selection("panel", snapshot, lineup=malformed)
-        self.assertEqual(caught.exception.codes, ("lineup_unavailable",))
+        self.assertEqual(rejection_codes("panel", snapshot, lineup=malformed), ("lineup_unavailable",))
 
     def test_rescan_auth_decision_checks_required_api_keys_for_cli_without_auth_cmd(self) -> None:
         cfg = parse_config_dict({
@@ -468,6 +464,48 @@ class SnapshotAndLaunchTests(unittest.TestCase):
             self.assertEqual(issue["provider"], discovered)
             self.assertEqual(issue["reason"], "not_installed")
             probe.assert_not_called()
+
+    def test_l0_only_facts_match_the_full_snapshot_without_team_work(self) -> None:
+        cfg = example_config()
+        cfg.roles["brainstorm_and_final_gate"].model = "gemini-custom@high"
+        bundled = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
+        for ready, models in ((("agy", "claude"), None), (("agy", "dsh"), bundled[:3]), (("agy",), []), ((), bundled)):
+            with self.subTest(ready=ready, models=models and len(models)):
+                options = {"scan_result": example_scan(ready), "models": models}
+                full = build_readiness_snapshot(Path("."), cfg, **options)
+                with patch.multiple(workflow_recommend, **dict.fromkeys(
+                    ("resolve_panel", "_tiered_lineup", "_host_lineup", "_configured_override"),
+                    Mock(side_effect=AssertionError("team work")),
+                )):
+                    facts = build_readiness_snapshot(Path("."), cfg, l0_only=True, **options)
+                self.assertEqual(facts, ReadinessSnapshot(full.providers, catalog=full.catalog, chosen_roles=full.chosen_roles))
+                self.assertEqual("brainstorm_and_final_gate" in facts.chosen_roles, bool(ready))
+                self.assertEqual(facts.catalog == (), models == [])
+
+    def test_custom_cli_probes_are_bounded_ordered_and_never_cover_registered_tools(self) -> None:
+        cfg = example_config()  # claude_sub is signed out and codex_sub runs another command
+        cfg.providers["codex_sub"].command = ["other"]
+        scan = example_scan(("codex",))
+        next(entry for entry in scan["drivers"] if entry["id"] == "claude").update(
+            status="installed_unauthenticated", binary_path="C:/fake/claude.cmd")
+        with patch.object(workflow_recommend, "ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
+            build_readiness_snapshot(Path("."), cfg, scan_result=scan)
+            pool.assert_not_called()
+            names = [f"custom_{number}" for number in range(8)]
+            custom = parse_config_dict({"providers": {name: {"command": [name]} for name in names}}).providers
+            cfg.providers = {**dict(list(custom.items())[:5]), **cfg.providers, **custom}
+            four_running = threading.Barrier(4)  # each probe waits for three others, so serial probes fail here
+
+            def probe(_cfg, *, provider, credentials_path):
+                four_running.wait(timeout=10)
+                return {"ok": provider != "custom_2"}
+
+            with patch("vibebaton.credentials.probe_role_or_provider", side_effect=probe) as probed:
+                snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=scan)
+            pool.assert_called_once_with(max_workers=4)
+        self.assertEqual(sorted(call.kwargs["provider"] for call in probed.call_args_list), names)
+        self.assertEqual([facts.provider_id for facts in snapshot.providers], list(cfg.providers))
+        self.assertEqual(set(workflow_recommend._ready_providers(snapshot)), set(names) - {"custom_2"})
 
     def test_chosen_role_specs_accepts_single_pass_ready_iterable(self) -> None:
         cfg = parse_config_dict({
