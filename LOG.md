@@ -9321,3 +9321,28 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 子代理依据 8594283a 复现从已有 A 选、浏览或新建 B，A 旧面板在 B 已加载后直接写目标路径，没有版本号。若 B 会话版本 0 的回包被暂扣，B 首写 409。若 B 已推进到版本 2，初次输入 409。已有蓝图也会遇到同值路径推进。path-entry-red3.json 的 19 组有 11 组冲突。path-entry-flight1.json 让按路径与代次重挂的 B 工作台自己确认路径，19 组零冲突，各一次扫描。首次推荐与工具未就绪继续操作的旧版异常见 path-entry-red5.json、red6.json。初版 503 重试按钮被面板挡住，后续 path-entry-check6.json 共 12 组，含 7 组保存失败再点重试。保留旧宿主和独立表单能力。正式修复已登记在独立规范 32 的 aa0c8736，待施工。
 - 宿主 early-goal.mjs 将项目资料或扫描响应暂扣。初版焦点判断混淆主动点击重试与被动失焦，切换脚本也误把检查中禁用的 Enter 当成已成功选中。复测时保留检查中的禁用断言，待操作可用后明确确认。试验版还发现手填未确认目录显示可进入、进入阶段失败被面板遮挡、点进入后晚到冲突丢失本地恢复入口，分别见 early-goal-p2、dc1ext 报告。draftfinal.py 组合路径归属、检查失败可恢复、待确认路径提示与慢检查先写草稿的隔离样例。early-goal-df1.json 36 组通过，含 33 组慢检查可编辑，测到可输入中位 1161 ms，覆盖中英、640 宽、中文输入事件、草稿立即与提交冲突、明确恢复、首次同意、旧方案保护、回包暂扣、离开再返回同名项目和拒绝自动发送。df1-types.log 和 df1-build.log 通过。强制重载时临时服务器记录客户端已断开连接，页面没有脚本异常。试验版增加代码，不能按现行体量直接交付。后续要对正式自举结果复测。
 - 模型目录 33 号规范 9093a8a4、Windows 本地端口 34 号 95a24281、工具扫描单请求资料 36 号 c74bdfab 已分别登记。launch-options-ports-v50old.json 与 v50new 同机临时端口，双次空端口中位从约 809 ms 减到 0.60 ms，健康检查不采用绑定探测。scan-snapshot-t3.json 与 scan-snapshot-proof22.json 证明共用一次读取可让 32 份模拟 DSH 配置的文件状态查询由 2208 降到 32，且中途配置或注册表改变时能保持同一响应一致。没有更改跨请求缓存或时间戳识别。19 和 25 由引擎等待额度恢复，21 和 24 保持待复核。独立试验、已备规范和已整合交付三者分开记录。
+
+## 20261226-223700-opt-wave52-nosniff-flakes-git-template-77s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@2582b077`，代码提交 `21982fd5`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **补齐 `X-Content-Type-Options: nosniff` 安全头与 `serve_forever` 透传（`21982fd5`）**：`src/vibebaton/web_server.py`（净增 +1 行）在 `_CanvasRequestHandler.send_response()` 统一发送 `X-Content-Type-Options: nosniff` 覆盖所有静态资源、API 与 `OPTIONS` 响应，并为 `VibeBatonWebServer.serve_forever()` 支持可选 `poll_interval`。
+  - **消除 3 处实测历史抖动**：`test_assistant_telemetry.py` 轮转等待从 `0.15s` 放宽至 `2.0s`（消除 48 轮中 8 次 / 16.7% 抖动）；`test_cli_error_boundaries.py` 补齐 `poll_interval=0.01` 与 `thread.join(timeout=5)`；`test_credentials.py` 放宽并发负载下的上限至 `2.0s`。
+  - **100% 覆盖无损测试提速**：移除 `_unattended_dispatch_support.py:bulk_worker` 冗余 `sleep(0.1)`；补齐其余 4 个 HTTP 测试模块 `poll_interval=0.01`；在 `lineage_fixtures.py`、`test_repair_scope.py`、`test_repair_milestones.py`、`test_milestone_recovery.py` 引入进程内模板 `.git` 缓存（15 个定向模块减少 **7,189 次** Git 子进程调用 / -17.7%，累计节省 31.4s CPU）。
+  - **实机验证**：完成 Wheel 打包 + 干净 venv 无依赖 6 项 CLI 冒烟（100% 通过），以及隔离实例 7,500 事件 HTTP 安全与延迟实测（`GET /api/briefing` 1.57ms、`presets` 5.46ms、`runs/<id>` 6.61ms、`runs` 6.73ms、`report` 6.89ms）。
+- **验证**：
+  - Python 双平台独立全量（`21982fd5`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时再刷新低至 **77.4s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **274.4s / -78.0% / 4.55x**；回执 `21982fd5ed94-613fabee9d7e`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +1、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-225300-opt-wave53-git-repair-commit-perf-75s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@f6d932b7`，代码提交 `a7aabaf1`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **生产 `git_ops` 修复提交热路径 8 项无损子进程削减（`a7aabaf1`）**：`src/vibebaton/git_ops.py` 在完整保留全部跨变更 TOCTOU `write-tree` / `_repair_dirty` 守卫的前提下，消除自反 `merge-base`/`rev-list`/`diff(T, T)`、合并提交后校验为单次 `rev-parse HEAD^{commit} HEAD^ HEAD^{tree}` 并记录已验证提交/祖先、复用不可变树 `_verified_files` 与 `_tree_paths`、`not names` 跳过 `ls-tree`，以及 `_repair_whitelist` 直接走 `_inspect_worktree_presets` + `_scan_worktree_link_escapes`；标准单文件未暂存修复提交 Git 子进程由约 **39 次降至 18 次（-54%）**，并新增 `test_commit_repair_changes_eliminates_redundant_git_subprocesses` 回归断言。
+  - **全仓文档核验（0 缺陷）**：8 份核心文档共 211 处本地链接/锚点以及全部 CLI 命令、脚本参数、API 与配置文件引用核验 0 失效。
+- **验证**：
+  - Python 双平台独立全量（`a7aabaf1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **75.0s（1 分 15 秒）**，累计较第 18 波 351.8s 提速 **276.8s / -78.7% / 4.69x**；回执 `a7aabaf17066-3e3998861be1`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
