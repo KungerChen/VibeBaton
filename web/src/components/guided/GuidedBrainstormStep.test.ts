@@ -1,4 +1,5 @@
 import { act, createElement } from 'react';
+import { flushSync } from 'react-dom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
@@ -189,6 +190,11 @@ describe('pure helpers', () => {
       expect(total).toBeLessThanOrEqual(TYPEWRITER_MAX_MS + 60);
     }
     expect(typewriterFrames('Hi')).toEqual({ frames: ['Hi'], intervalMs: 0 });
+    expect(typewriterFrames('a  b\n\n中文 \u{1F469}\u200D\u{1F4BB}e\u0301!').frames).toEqual([
+      'a  ', 'a  b\n\n', 'a  b\n\n中', 'a  b\n\n中文', 'a  b\n\n中文 ', 'a  b\n\n中文 \u{1F469}\u200D\u{1F4BB}e\u0301!',
+    ]);
+    expect(typewriterFrames('word '.repeat(400)).frames.map((frame) => frame.length / 5))
+      .toEqual(Array.from({ length: 60 }, (_, index) => Math.round(((index + 1) * 400) / 60)));
   });
 });
 
@@ -660,6 +666,26 @@ test.each(['retry', 'option'])('%s sends only its own text and keeps the latest 
   expect(input()).toBe(latest);
   await lane.remount();
   expect(input()).toBe(latest);
+});
+
+test.each(['full motion', 'reduced motion', 'typing effect off'])('a new reply prepares typing frames only to play them: %s', async (setting) => {
+  const reply = 'A reply long enough to type out over several frames.';
+  const lane = await mount(blankSession(), { api: fakeApi([turnResult(reply, false)]) });
+  lane.doc.documentElement.dataset.motion = setting === 'reduced motion' ? 'reduced' : 'full';
+  if (setting === 'typing effect off') saveTypewriterPref(window.localStorage, false);
+  const match = vi.spyOn(String.prototype, 'match');
+  await lane.say('Build it');
+  // Splitting the whole reply into characters and words is the first step of preparing frames.
+  const splits = match.mock.calls.filter(([pattern], call) => String(match.mock.contexts[call]) === reply
+    && pattern instanceof RegExp && pattern.global).length;
+  match.mockRestore();
+  const transcript = () => lane.byClass('guided-brainstorm__transcript').textContent;
+  expect(splits).toBe(setting === 'full motion' ? 1 : 0);
+  if (setting === 'full motion') {
+    expect(transcript()).not.toContain(reply);
+    await lane.settle(10);
+  }
+  expect(transcript()).toContain(reply);
 });
 
 test('pressing Enter with IME keyCode 229 does not submit even when isComposing is false', async () => {
@@ -1289,6 +1315,28 @@ describe('paste RFC fast lane', () => {
     await lane.call('guided-launch-bar__confirm-start', 'onClick');
     await lane.settle();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ rfc_markdown: RFC, lean_flow: false }));
+  });
+
+  test('the editor shows each edit at once while the preview catches up, and an emptied preview never returns', async () => {
+    const lane = await mount(pasteSession('# Old plan'));
+    const preview = () => lane.find('guided-brainstorm__rfc');
+    const editNow = (value: string, check: () => void) => act(async () => {
+      const { onChange } = reactProps(lane.byClass('rfc-step__markdown'));
+      flushSync(() => (onChange as (event: unknown) => void)({ currentTarget: { value } }));
+      expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe(value);
+      check();
+    });
+    await editNow('# New plan', () => {
+      expect(preview()?.textContent).toBe('Old plan');
+      expect(reactProps(preview()!)['aria-busy']).toBe(true);
+    });
+    expect(preview()?.textContent).toBe('New plan');
+    expect(reactProps(preview()!)['aria-busy']).toBe(false);
+    await lane.settle();
+    expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe('# New plan');
+    expect(lane.services.checkRfc).toHaveBeenLastCalledWith('# New plan');
+    await editNow('', () => expect(preview()).toBeUndefined());
+    await editNow('# Next plan', () => expect(preview()?.textContent).toBe('Next plan'));
   });
 
   test('an RFC with missing sections still launches once the confirmation lists them; an empty one cannot', async () => {

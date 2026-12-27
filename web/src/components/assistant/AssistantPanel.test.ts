@@ -1,5 +1,6 @@
 import { act, createElement, type ReactElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import * as brainstormModule from '../guided/GuidedBrainstormStep';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
 import type { Locale } from '../../i18n/messages';
 import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
@@ -8,14 +9,15 @@ import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../
 import { registerOverlayLandings } from '../../lib/overlayLanding';
 import { collectElements, mount, propsOf, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { assistantApi, type AssistantApiClient, type AssistantChat } from './api';
-import { AssistantPanel, openAssistantMemory } from './AssistantPanel';
+import { AssistantPanel, AssistantReply, openAssistantMemory } from './AssistantPanel';
 import { AssistantRoot } from './AssistantRoot';
 import { createAssistantStore, type AssistantStore } from './assistantStore';
+import './MemoryDrawer'; // The panel loads it on demand; loading it here keeps a busy machine's compile time out of the test timeout.
 import { PANEL_COPY } from './panelCopy';
 import { ASSISTANT_STRINGS } from './strings';
 import type {
   AssistantProfileResponse, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ConversationMode, DismissCardResult,
-  RefreshCardResult,
+  RefreshCardResult, TierDecision,
 } from './types';
 
 const STREAM_CONNECTION = {
@@ -101,16 +103,27 @@ async function startTurn(store: AssistantStore, text: string): Promise<{ sending
   return { sending };
 }
 
+function answering(tier: Exclude<TierDecision, 'offline'> = 'query_on_demand_stream'): ChatEvent {
+  return { type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api', tier, provider: 'custom', model: 'fixture-model' };
+}
+
+function finishReply(turn: ReturnType<typeof scriptedChats>['turns'][number], sending: Promise<void>, text: string,
+  extra: Partial<Extract<ChatEvent, { type: 'done' }>> = {}) {
+  return act(async () => {
+    turn.emit({ type: 'done', session_id: 'session-1', text, stopped: false, tier: 'query_on_demand_stream',
+      references: [], usage: null, reported_cost_usd: null, ...extra });
+    turn.finish();
+    await sending;
+  });
+}
+
 async function showReply(fixture: ReturnType<typeof scriptedChats>, text: string, ...events: ChatEvent[]) {
   const { sending } = await startTurn(fixture.store, 'Show me the options');
   const turn = fixture.turns.at(-1)!;
   await act(async () => {
     for (const event of events) turn.emit(event);
-    turn.emit({ type: 'done', session_id: 'session-1', text, stopped: false, tier: 'query_on_demand_stream',
-      references: [], usage: null, reported_cost_usd: null, workspace: WORKSPACE });
-    turn.finish();
-    await sending;
   });
+  await finishReply(turn, sending, text, { workspace: WORKSPACE });
 }
 
 function clickButton(container: TestElement, label: string) {
@@ -151,10 +164,7 @@ describe('AssistantPanel', () => {
 
     const turn = turns[0];
     await act(async () => {
-      turn.emit({
-        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
-        tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
-      });
+      turn.emit(answering());
     });
     expect(container.textContent).toContain('Thinking');
     expect(thinking()).toHaveLength(1);
@@ -176,18 +186,12 @@ describe('AssistantPanel', () => {
     });
     expect(container.textContent).toContain('Exit code 0');
 
-    await act(async () => {
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: 'Exit code 0', stopped: false,
-        tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
-      });
-      turn.finish();
-      await sending;
-    });
+    await finishReply(turn, sending, 'Exit code 0');
     expect(collectElements(container, (element) => element.attributes['data-role'] === 'assistant')).toHaveLength(1);
   });
 
   test('shows the full non-stream reply at once when the typewriter preference is off', async () => {
+    const frames = vi.spyOn(brainstormModule, 'typewriterFrames');
     const { store, turns } = scriptedChats();
     store.setConnection({ ...STREAM_CONNECTION, tierDecision: 'query_on_demand_typewriter' });
     const { container } = await mountPanel(store, { typewriter: false });
@@ -195,24 +199,15 @@ describe('AssistantPanel', () => {
 
     const turn = turns[0];
     await act(async () => {
-      turn.emit({
-        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
-        tier: 'query_on_demand_typewriter', provider: 'custom', model: 'fixture-model',
-      });
+      turn.emit(answering('query_on_demand_typewriter'));
       turn.emit({ type: 'delta', session_id: 'session-1', text: 'A complete reply.' });
     });
     expect(container.textContent).toContain('A complete reply.');
 
-    await act(async () => {
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: 'A complete reply.', stopped: false,
-        tier: 'query_on_demand_typewriter', references: [], usage: null, reported_cost_usd: null,
-      });
-      turn.finish();
-      await sending;
-    });
+    await finishReply(turn, sending, 'A complete reply.', { tier: 'query_on_demand_typewriter' });
 
     expect(container.textContent).toContain('A complete reply.');
+    expect(frames).not.toHaveBeenCalled();
     expect(collectElements(container, (element) => element.attributes['data-role'] === 'assistant')).toHaveLength(1);
   });
 
@@ -225,10 +220,7 @@ describe('AssistantPanel', () => {
 
     const turn = turns[0];
     await act(async () => {
-      turn.emit({
-        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
-        tier: 'query_on_demand_typewriter', provider: 'custom', model: 'fixture-model',
-      });
+      turn.emit(answering('query_on_demand_typewriter'));
     });
     await act(async () => {
       turn.emit({ type: 'delta', session_id: 'session-1', text: 'A complete reply.' });
@@ -237,14 +229,7 @@ describe('AssistantPanel', () => {
     expect(container.textContent).not.toContain('A complete reply.');
     expect(collectElements(container, (element) => element.attributes['data-thinking'] === 'true')).toHaveLength(1);
 
-    await act(async () => {
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: 'A complete reply.', stopped: false,
-        tier: 'query_on_demand_typewriter', references: [], usage: null, reported_cost_usd: null,
-      });
-      turn.finish();
-      await sending;
-    });
+    await finishReply(turn, sending, 'A complete reply.', { tier: 'query_on_demand_typewriter' });
 
     expect(collectElements(container, (element) => element.attributes['data-role'] === 'assistant')).toHaveLength(1);
     // The first typewriter frame is showing; the full text arrives only as later frames play.
@@ -265,10 +250,7 @@ describe('AssistantPanel', () => {
 
     const turn = turns[0];
     await act(async () => {
-      turn.emit({
-        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
-        tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
-      });
+      turn.emit(answering());
       turn.emit({ type: 'delta', session_id: 'session-1', text: reply });
     });
     // The first words show at once, so a reply never waits behind the pacing.
@@ -280,14 +262,7 @@ describe('AssistantPanel', () => {
     expect(container.textContent).toContain('Each runner carries the baton for one leg. Each');
     expect(container.textContent).not.toContain(ending);
 
-    await act(async () => {
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: reply, stopped: false,
-        tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
-      });
-      turn.finish();
-      await sending;
-    });
+    await finishReply(turn, sending, reply);
     // The finished message continues from where the stream was, without jumping to the end or starting over.
     expect(collectElements(container, (element) => element.attributes['data-role'] === 'assistant')).toHaveLength(1);
     expect(container.textContent).toContain('Each runner carries the baton for one leg. Each');
@@ -621,14 +596,7 @@ describe('AssistantPanel', () => {
     const { sending } = await startTurn(store, 'Hello there');
 
     const turn = turns[0];
-    await act(async () => {
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: 'Hello back', stopped: false,
-        tier: 'query_on_demand_typewriter', references: [], usage: null, reported_cost_usd: null,
-      });
-      turn.finish();
-      await sending;
-    });
+    await finishReply(turn, sending, 'Hello back', { tier: 'query_on_demand_typewriter' });
     expect(container.textContent).toContain('Hello back');
 
     const newConversation = findButton(container, 'New conversation');
@@ -856,14 +824,8 @@ describe('AssistantPanel', () => {
     const fixture = scriptedChats();
     const { container } = await mountPanel(fixture.store, { typewriter: false });
     const { sending } = await startTurn(fixture.store, 'What changed?');
-    await act(async () => {
-      fixture.turns[0].emit({
-        type: 'done', session_id: 'session-1', text: 'The gate was updated.', stopped: false,
-        tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
-        suggestions: ['Explain the gate', 'Show the diff', 'Check tests', 'Ignore fourth item'],
-      });
-      fixture.turns[0].finish();
-      await sending;
+    await finishReply(fixture.turns[0], sending, 'The gate was updated.', {
+      suggestions: ['Explain the gate', 'Show the diff', 'Check tests', 'Ignore fourth item'],
     });
     const chips = collectElements(container, (el) => el.className === 'assistant-suggestion');
     expect(chips.map((el) => el.textContent)).toEqual(['↳ Explain the gate', '↳ Show the diff', '↳ Check tests']);
@@ -905,15 +867,8 @@ describe('AssistantPanel', () => {
     const fixture = scriptedChats();
     const { container } = await mountPanel(fixture.store, { typewriter: false });
     const { sending } = await startTurn(fixture.store, 'Read this');
-    await act(async () => {
-      const turn = fixture.turns[0];
-      turn.emit({ type: 'done', session_id: 'session-1', text: 'Read.',
-        stopped: false, tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
-        suggestions: ['Read the tests'] });
-      turn.finish();
-      await sending;
-      fixture.store.setDraft('Read');
-    });
+    await finishReply(fixture.turns[0], sending, 'Read.', { suggestions: ['Read the tests'] });
+    await act(async () => { fixture.store.setDraft('Read'); });
     const input = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
     const visible = () => input.getAttribute('data-assistant-ghost') === 'true';
     const run = (eventName: string, extras = {}) =>
@@ -1082,10 +1037,7 @@ describe('AssistantPanel', () => {
 
     const turn = turns[0];
     await act(async () => {
-      turn.emit({
-        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
-        tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
-      });
+      turn.emit(answering());
       turn.emit({ type: 'thinking_delta', session_id: 'session-1', text: 'First step. ' });
       turn.emit({ type: 'thinking_delta', session_id: 'session-1', text: 'Second step.' });
     });
@@ -1097,14 +1049,8 @@ describe('AssistantPanel', () => {
 
     await act(async () => {
       turn.emit({ type: 'delta', session_id: 'session-1', text: 'Final answer.' });
-      turn.emit({
-        type: 'done', session_id: 'session-1', text: 'Final answer.', thinking: 'First step. Second step.',
-        stopped: false, tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
-        workspace: WORKSPACE,
-      });
-      turn.finish();
-      await sending;
     });
+    await finishReply(turn, sending, 'Final answer.', { thinking: 'First step. Second step.', workspace: WORKSPACE });
 
     const doneBox = collectElements(container, (el) => el.attributes['data-assistant-thinking-box'] === 'true')[0];
     assert(doneBox, 'Expected thinking box to remain attached to finished reply');
@@ -1124,15 +1070,36 @@ describe('AssistantPanel', () => {
 });
 
 describe('AssistantReply', () => {
+  test.each(['older reply', 'reduced motion'])('shows a reply in full without preparing frames: %s', async (reason) => {
+    const frames = vi.spyOn(brainstormModule, 'typewriterFrames');
+    const text = 'An answer that is not going to type out.';
+    const { container } = await mount(createElement(AssistantReply, {
+      text, animate: reason !== 'older reply', reducedMotion: reason === 'reduced motion', replyKey: {},
+    }));
+    expect(container.textContent).toBe(text);
+    expect(frames).not.toHaveBeenCalled();
+  });
+
   test('types a reply out once; remounting it, as reopening the panel does, shows it in full', async () => {
-    const { renderToStaticMarkup } = await import('react-dom/server');
-    const { AssistantReply } = await import('./AssistantPanel');
-    const text = 'First line of a long enough reply.\n\nSecond paragraph that the typewriter would reveal later.';
-    const reply = { role: 'assistant', content: text };
-    const first = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
-    expect(first).not.toContain('Second paragraph');
-    const again = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
-    expect(again).toContain('Second paragraph');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const frames = vi.spyOn(brainstormModule, 'typewriterFrames');
+    const text = 'First line of a long enough reply. Second sentence that the typewriter would reveal later.';
+    const reply = createElement(AssistantReply, { text, animate: true, replyKey: {} });
+    const first = await mount(reply);
+    const { frames: expected, intervalMs } = frames.mock.results[0].value as ReturnType<typeof brainstormModule.typewriterFrames>;
+    for (const frame of expected) {
+      expect(first.container.textContent).toBe(frame);
+      await act(async () => { await vi.advanceTimersByTimeAsync(intervalMs); });
+    }
+    expect(first.container.textContent).toBe(text);
+    expect(vi.getTimerCount()).toBe(0);
+    first.unmount();
+    expect((await mount(reply)).container.textContent).toBe(text);
+    expect(frames).toHaveBeenCalledOnce();
+    const interrupted = createElement(AssistantReply, { text, animate: true, replyKey: {} });
+    (await mount(interrupted)).unmount();
+    expect((await mount(interrupted)).container.textContent).toBe(text);
+    expect(frames).toHaveBeenCalledTimes(2);
   });
 
   test('offers one group of three prompts that follows the run status', async () => {

@@ -116,35 +116,33 @@ const thinkingTimes = new WeakMap<AssistantMessage, number>();
 export function AssistantReply({ text, animate, replyKey, locale, reducedMotion = false }: {
   text: string; animate: boolean; replyKey: object; locale?: Locale; reducedMotion?: boolean;
 }) {
-  const { frames, intervalMs } = useMemo(() => typewriterFrames(text), [text]);
   // Decide once, when the reply appears. Starting the next turn hides the animation briefly;
   // it must not restart this reply if that turn ends before producing any text of its own.
-  const play = useRef(animate && frames.length > 1 && !typedReplies.has(replyKey));
-  if (reducedMotion) play.current = false;
-  if (play.current) typedReplies.add(replyKey);
-  const animating = play.current;
-  const [step, setStep] = useState(animating ? 0 : frames.length - 1);
+  const [playing, setPlaying] = useState(() => animate && !typedReplies.has(replyKey));
+  const animating = playing && !reducedMotion;
+  if (animating) typedReplies.add(replyKey);
+  // Only a reply that is typing out holds frames; they are released when it ends.
+  const { frames, intervalMs } = useMemo(
+    () => animating ? typewriterFrames(text) : { frames: [text], intervalMs: 0 }, [animating, text]);
+  const [step, setStep] = useState(0);
 
   useEffect(() => {
-    if (!animating) {
-      setStep(frames.length - 1);
+    if (frames.length === 1) {
+      setPlaying(false);
       return;
     }
-    setStep(0);
+    let next = 0;
+    setStep(next);
     const timer = globalThis.setInterval(() => {
-      setStep((current) => {
-        if (current + 1 >= frames.length) {
-          globalThis.clearInterval(timer);
-          return frames.length - 1;
-        }
-        return current + 1;
-      });
+      next += 1;
+      setStep(next);
+      if (next === frames.length - 1) setPlaying(false);
     }, intervalMs);
     return () => globalThis.clearInterval(timer);
-  }, [animating, frames, intervalMs]);
+  }, [frames, intervalMs]);
 
-  const isStreaming = animating && step < frames.length - 1;
-  return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} locale={locale} copyStyle="icon" breaks streaming={isStreaming} />;
+  const isStreaming = step < frames.length - 1;
+  return <MarkdownView markdown={frames[Math.min(step, frames.length - 1)]} locale={locale} copyStyle="icon" breaks streaming={isStreaming} />;
 }
 
 /** The button directly follows the reply's Markdown: a selection wholly inside it is carried instead of the whole reply. */
@@ -243,28 +241,20 @@ interface TailReplyProps {
   turn: number;
   paceStream: boolean;
   revealRef: RefObject<RevealPace>;
-  animate: boolean;
-  replyKey: object;
   locale: Locale;
-  reducedMotion: boolean;
-  carryInWorkspace: WorkspaceIdentity | null;
-  carryInCopy: typeof PANEL_COPY[Locale]['carryIn'];
+  children: ReactNode;
 }
 
-/** Isolates 30ms steady reveal for the settled tail reply so AssistantPanel does not re-render per tick. */
-function TailReply({
-  text, turn, paceStream, revealRef, animate, replyKey, locale, reducedMotion, carryInWorkspace, carryInCopy,
-}: TailReplyProps) {
+/**
+ * Isolates 30ms steady reveal for the settled tail reply so AssistantPanel does not re-render per tick.
+ * `children` is the finished reply; it mounts once the text is fully revealed.
+ */
+function TailReply({ text, turn, paceStream, revealRef, locale, children }: TailReplyProps) {
   const shown = useSteadyReveal(text, turn, paceStream, false, revealRef);
   if (shown < text.length) {
     return <MarkdownView markdown={revealedText(text, shown)} locale={locale} copyStyle="icon" breaks streaming />;
   }
-  return (
-    <>
-      <AssistantReply text={text} animate={animate} replyKey={replyKey} locale={locale} reducedMotion={reducedMotion} />
-      {carryInWorkspace && <CarryIn text={text} workspace={carryInWorkspace} copy={carryInCopy} />}
-    </>
-  );
+  return children;
 }
 
 interface ActiveAnswerItemProps {
@@ -521,6 +511,13 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         const duration = thinkingTimes.get(message);
         const thinkingLabel = duration ? design.thoughtFor(duration) : copy.thinking.done;
         const carryInWorkspace = workspace && message.workspace && !foreignOrigin ? message.workspace : null;
+        const reply = (
+          <>
+            <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
+              reducedMotion={reducedMotion} />
+            {carryInWorkspace && <CarryIn text={message.content} workspace={carryInWorkspace} copy={design.carryIn} />}
+          </>
+        );
         return <>
           <OriginTag origin={message.workspace} workspace={workspace} fromProject={copy.fromProject} />
           {message.thinking ? (
@@ -528,25 +525,10 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
               onToggle={scroll.keepReading} />
           ) : null}
           {!message.content ? null : message === tail ? (
-            <TailReply
-              text={message.content}
-              turn={stream.current.turn}
-              paceStream={paceStream}
-              revealRef={revealRef}
-              animate={animateReplies && index === latestAssistant}
-              replyKey={message}
-              locale={language}
-              reducedMotion={reducedMotion}
-              carryInWorkspace={carryInWorkspace}
-              carryInCopy={design.carryIn}
-            />
-          ) : (
-            <>
-              <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
-                reducedMotion={reducedMotion} />
-              {carryInWorkspace && <CarryIn text={message.content} workspace={carryInWorkspace} copy={design.carryIn} />}
-            </>
-          )}
+            <TailReply text={message.content} turn={stream.current.turn} paceStream={paceStream} revealRef={revealRef} locale={language}>
+              {reply}
+            </TailReply>
+          ) : reply}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }

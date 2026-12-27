@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
-import { memo, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -123,6 +123,12 @@ export const BrainstormTurn = memo(function BrainstormTurn({ message, responding
     </li>
   );
 });
+
+/** Display only: a long preview may trail the editor, so each key shows without waiting for it. */
+function RfcPreview({ markdown }: { markdown: string }) {
+  const shown = useDeferredValue(markdown);
+  return <div className="guided-brainstorm__rfc" aria-busy={shown !== markdown}><MarkdownView markdown={shown} /></div>;
+}
 
 /** Protect the visible online draft when a later live turn returns a retryable failure. */
 export function selectBrainstormResult(previous: BrainstormTurnResult | null, incoming: BrainstormTurnResult) {
@@ -273,13 +279,12 @@ const TYPEWRITER_TOKEN = /[　-鿿＀-￯]|\s+|[^\s　-鿿＀-￯]+\s*/g;
  * reply of any length plays in about 2-4 seconds.
  */
 export function typewriterFrames(text: string): { frames: string[]; intervalMs: number } {
-  const tokens = text.match(TYPEWRITER_TOKEN) ?? [];
-  if (tokens.length <= 1) return { frames: [text], intervalMs: 0 };
-  const count = Math.min(tokens.length, TYPEWRITER_MAX_FRAMES);
-  const frames: string[] = [];
-  for (let frame = 1; frame <= count; frame += 1) {
-    frames.push(tokens.slice(0, Math.round((frame * tokens.length) / count)).join(''));
-  }
+  let end = 0;
+  const ends = (text.match(TYPEWRITER_TOKEN) ?? []).map((token) => (end += token.length));
+  if (ends.length <= 1) return { frames: [text], intervalMs: 0 };
+  const count = Math.min(ends.length, TYPEWRITER_MAX_FRAMES);
+  const frames = Array.from({ length: count }, (_, index) =>
+    text.slice(0, ends[Math.round(((index + 1) * ends.length) / count) - 1]));
   const duration = Math.min(TYPEWRITER_MAX_MS, Math.max(TYPEWRITER_MIN_MS, text.length * 20));
   return { frames, intervalMs: Math.round(duration / count) };
 }
@@ -1369,11 +1374,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         adoptRecommendation(result.turn.recommendation);
       }
     }
-    if (selected.retryError) { setTyping(null); return; }
+    if (selected.retryError || !isTypewriterOn() || deviceReducesMotion()) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(isTypewriterOn() && !deviceReducesMotion() && frames.length > 1
-      ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
-      : null);
+    setTyping(frames.length > 1 ? { index: result.messages.length - 1, frames, intervalMs, step: 0 } : null);
   }
 
   /** The first recommendation sets the team and mode; defaults refreshes update automatic teams. */
@@ -2154,7 +2157,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         <aside className="guided-brainstorm__card" aria-label={paste.previewTitle}>
           <h3 className="guided-brainstorm__heading">{paste.previewTitle}</h3>
           {rfc.markdown.trim() ? (
-            <div className="guided-brainstorm__rfc"><MarkdownView markdown={rfc.markdown} /></div>
+            <RfcPreview key={`${session?.workspace_path ?? ''}:${editorVersion}`} markdown={rfc.markdown} />
           ) : (
             <p className="guided-brainstorm__empty">{paste.previewEmpty}</p>
           )}
