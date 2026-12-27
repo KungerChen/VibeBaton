@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal, Mapping
 
 from .schemas import CriterionBinding, DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, is_reserved_filename
@@ -1208,6 +1210,31 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
         return ReviewInvalid(error, "wait" if request.correction else "correct")
 
 
+def _strip_windows_extended_prefix(text: str) -> str:
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
+def _normalize_workspace_path(path: str | Path) -> str:
+    text = _strip_windows_extended_prefix(str(path))
+    if not text:
+        return ""
+    try:
+        resolved = str(Path(text).resolve())
+    except OSError:
+        resolved = text
+    return os.path.normcase(_strip_windows_extended_prefix(resolved))
+
+
+def _same_workspace_path(a: str | Path, b: str | Path) -> bool:
+    if not str(a) or not str(b):
+        return str(a) == str(b)
+    return _normalize_workspace_path(a) == _normalize_workspace_path(b)
+
+
 def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool = False) -> RepairDecision:
     """Plan one dispatch. Re-run with fresh control and availability after any wait.
 
@@ -1232,7 +1259,7 @@ def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool =
         return RepairDecision("stop", "no_executor")
     live = preview_repair(routing, milestone=milestone)
     frozen = routing.confirmed or live
-    if frozen.version != live.version or frozen.authorization.workspace != auth.workspace:
+    if frozen.version != live.version or not _same_workspace_path(frozen.authorization.workspace, auth.workspace):
         return RepairDecision("stop", "authorization_changed")
     original = _primary_seat(frozen.authorization, milestone)
     if (original and original.target != start

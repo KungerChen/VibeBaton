@@ -178,7 +178,7 @@ class RepairMixin:
         target = _engine.rr.RepairTarget.from_spec(role, provider.name, model)
         snapshot = _engine.rr.decode_repair_snapshot(self._repair_snapshots(rid)["task:" + task_id])
         auth = snapshot.authorization
-        if auth.workspace != str(self.repo_path):
+        if not _engine.rr._same_workspace_path(auth.workspace, self.repo_path):
             return False
         events = self.store.get_events(rid, limit=-1)
         node = _engine.diagnosis.node_models(events, "task", task_id)
@@ -568,9 +568,9 @@ class RepairMixin:
         task_id = None if milestone else node.target_id
         mid = node.target_id if milestone else self.store.get_task(node.run_id, node.target_id)["milestone_id"]
         validation = _engine.rr.ValidationRound(candidate, uuid.uuid4().hex, tuple(commands))
-        if _engine.git_ops.repair_checkout(workdir)[0] != _engine.git_ops.repair_checkout(self.repo_path)[0]:
+        attachment, common, _ = _engine.git_ops._check_sealed_candidate_checkout(workdir, candidate)
+        if common != _engine.git_ops.repair_checkout(self.repo_path)[0]:
             raise _engine.GitError("Wrong candidate repository")
-        attachment = _engine.git_ops.check_sealed_candidate(workdir, candidate)
         if candidate.cycle and self.store.unattended_snapshot(node.run_id):
             self._audit_retry_candidate(candidate, spec, task_id, mid)
         if commands:
@@ -589,13 +589,13 @@ class RepairMixin:
                         raise _engine.GitError("Gate checkout or source branch changed")
 
                 def start(index: int, total: int, command: str) -> Path:
-                    # record_gate_started checks both sealed trees before writing the start event.
-                    if (_engine._run_git(isolated, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip() != "HEAD"
-                            or _engine._run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip() != attachment):
-                        raise _engine.GitError("Gate checkout or source branch changed")
-                    key = _engine.evidence.record_gate_started(self.store, validation, index, total, command,
-                                                       workdir=isolated, timeout_sec=timeout, milestone_id=mid,
-                                                       source=workdir, owner=owner)
+                    # record_gate_started checks both sealed trees and HEAD attachments before writing the start event.
+                    key = _engine.evidence.record_gate_started(
+                        self.store, validation, index, total, command,
+                        workdir=isolated, timeout_sec=timeout, milestone_id=mid,
+                        source=workdir, owner=owner,
+                        expected_attachment="HEAD", expected_source_attachment=attachment,
+                    )
                     # A start notice precedes dispatch. After this claim, require the
                     # process completion record before recovering an abandoned checkout.
                     self.store.log_event(node.run_id, "gate_command_claimed", task_id=task_id, milestone_id=mid,
@@ -620,10 +620,11 @@ class RepairMixin:
             finally:
                 _engine.git_ops.remove_worktree(self.repo_path, isolated, allow_detached=True, force=True,
                                         worktree_settings=self.cfg.worktree)
-        if _engine.git_ops.check_sealed_candidate(workdir, candidate) != attachment:
-            raise _engine.GitError("Source branch changed")
-        return _engine.evidence.index_gate_suite(validation, self.store.get_events(node.run_id, limit=-1),
-                                         workdir=workdir, require_receipts=require_receipts)
+        return _engine.evidence.index_gate_suite(
+            validation, self.store.get_events(node.run_id, limit=-1),
+            workdir=workdir, require_receipts=require_receipts,
+            expected_attachment=attachment,
+        )
 
     def _read_repair_receipt(self, row: dict, baseline: _engine.rr.RepairBaseline) -> tuple[_engine.rr.RepairReceipt, bytes]:
         key = row.get("evidence_key", "")
@@ -697,7 +698,7 @@ class RepairMixin:
     ) -> tuple[_engine.rr.RepairTarget, ...]:
         """Ordinary fixes and round zero use the same authority as scoped milestone writers."""
         snapshot = _engine.rr.decode_repair_snapshot(self._repair_snapshots(state.node.run_id)["milestone:"])
-        if snapshot.authorization.workspace != str(self.repo_path):
+        if not _engine.rr._same_workspace_path(snapshot.authorization.workspace, self.repo_path):
             raise _engine.RepairStopped("wrong_milestone_workspace")
         call = _engine._RepairCall(state, snapshot, "", _engine.TaskTier.CRITICAL, (), None, None,
                                    active=state if offset else None, offset=offset, quota_resume=bool(offset))
