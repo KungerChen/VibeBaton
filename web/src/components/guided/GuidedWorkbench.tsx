@@ -1294,17 +1294,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [session, loadedWorkspace, onFollowRun, workspaceGeneration]);
 
   useEffect(() => {
-    // The session's workspace identity carries the path only, and the launch bar also needs to know
-    // whether the project still runs on the default config, so this read also serves modern hosts.
+    // The session's workspace identity cannot tell the launch bar whether the project runs on the default config.
     if ((shownStep !== 'signoff' && shownStep !== 'brainstorm') || typeof client.getWorkspaceInfo !== 'function') return;
     let active = true;
-    client.getWorkspaceInfo()
-      .then((info) => {
-        if (!active || !info?.path) return;
-        setWorkspaceInfo(info);
-        setWorkspacePath(info.path);
-      })
-      .catch(() => {});
+    client.getWorkspaceInfo().then((info) => {
+      if (!active || !info?.path) return;
+      // Another window may have moved the server on. Older hosts omit the generation; then the path decides.
+      if (loadedWorkspace && !sameWorkspace(loadedWorkspace,
+        { path: info.path, generation: info.generation ?? loadedWorkspace.generation })) return;
+      setWorkspaceInfo(info);
+      setWorkspacePath(info.path);
+    }).catch(() => {});
     return () => { active = false; };
   }, [client, loadedWorkspace, shownStep, defaultsVersion]);
 
