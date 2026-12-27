@@ -32,8 +32,8 @@ from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import (
-    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore,
-    _RunRequest, _validate_policy_version, resolve_plan_file,
+    ActiveRunError, DecisionConflictError, RunTerminalError, StateStore, _RunRequest, _validate_policy_version,
+    resolve_plan_file,
 )
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
@@ -89,6 +89,22 @@ def _resolve_store(
     return loader, StateStore(db_path, workspace=repo, _request=request)
 
 
+def _load_store_or_report(
+    repo_arg: str,
+    config_arg: str | None,
+    *,
+    request: _RunRequest | None = None,
+) -> tuple[Path, Path, HotReloadConfig, StateStore] | None:
+    try:
+        repo = Path(repo_arg).resolve()
+        cfg_path = find_config_path(repo, explicit=Path(config_arg) if config_arg else None)
+        loader, store = _resolve_store(repo, cfg_path, request=request)
+        return repo, cfg_path, loader, store
+    except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return None
+
+
 def _print_model_upgrades(cfg: BatonConfig) -> None:
     """List every configured role primary and fallback whose model has a successor in the cache."""
     uses = []
@@ -113,28 +129,32 @@ def _print_model_upgrades(cfg: BatonConfig) -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    baton_dir = repo / ".baton"
-    baton_dir.mkdir(parents=True, exist_ok=True)
-    target_cfg = baton_dir / "baton.toml"
-    example_cfg = RESOURCE_ROOT / "baton.example.toml"
+    try:
+        repo = Path(args.repo).resolve()
+        baton_dir = repo / ".baton"
+        baton_dir.mkdir(parents=True, exist_ok=True)
+        target_cfg = baton_dir / "baton.toml"
+        example_cfg = RESOURCE_ROOT / "baton.example.toml"
 
-    if target_cfg.exists() and not args.force:
-        print(f"[skip] Config already exists: {target_cfg} (use --force to overwrite)")
-    else:
-        shutil.copy2(example_cfg, target_cfg)
-        print(f"[ok] Created config: {target_cfg}")
+        if target_cfg.exists() and not args.force:
+            print(f"[skip] Config already exists: {target_cfg} (use --force to overwrite)")
+        else:
+            shutil.copy2(example_cfg, target_cfg)
+            print(f"[ok] Created config: {target_cfg}")
 
-    rfc_template = baton_dir / "00_RFC.md"
-    if not rfc_template.exists():
-        rfc_template.write_text(
-            "# Master RFC (00_RFC.md)\n\n"
-            "## 1. Goal\nDescribe what you want VibeBaton to build.\n\n"
-            "## 2. Constraints & Non-Goals\n- Tech stack:\n- Out of scope:\n\n"
-            "## 3. Acceptance Criteria\n- [ ] All tests pass\n",
-            encoding="utf-8",
-        )
-        print(f"[ok] Created starter RFC: {rfc_template}")
+        rfc_template = baton_dir / "00_RFC.md"
+        if not rfc_template.exists():
+            rfc_template.write_text(
+                "# Master RFC (00_RFC.md)\n\n"
+                "## 1. Goal\nDescribe what you want VibeBaton to build.\n\n"
+                "## 2. Constraints & Non-Goals\n- Tech stack:\n- Out of scope:\n\n"
+                "## 3. Acceptance Criteria\n- [ ] All tests pass\n",
+                encoding="utf-8",
+            )
+            print(f"[ok] Created starter RFC: {rfc_template}")
+    except OSError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
 
     print("\nNext steps:")
     print(f"  1. Review/edit {target_cfg}")
@@ -143,9 +163,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader, store = _resolve_store(repo, cfg_path)
+    loaded = _load_store_or_report(args.repo, args.config)
+    if loaded is None:
+        return 1
+    repo, cfg_path, loader, store = loaded
     cfg = loader.current
 
     print(f"VibeBaton Doctor v{__version__}")
@@ -184,7 +205,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     smoke_role = getattr(args, "role", None)
     if smoke_role:
-        role_cfg, prov_cfg = cfg.resolve_role(smoke_role)
+        try:
+            role_cfg, prov_cfg = cfg.resolve_role(smoke_role)
+        except KeyError as exc:
+            print(f"[error] {exc.args[0] if exc.args else exc}", file=sys.stderr)
+            return 1
         if prov_cfg is None:
             print(f"\n[info] Role '{smoke_role}' is host_native (no CLI smoke test needed).")
             return 0
@@ -279,7 +304,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             _parse_approval_preset(getattr(args, "approval_preset", None)),
             cfg.policies.require_human_approval_at,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -388,21 +413,27 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_daemon(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader, store = _resolve_store(repo, cfg_path)
+    loaded = _load_store_or_report(args.repo, args.config)
+    if loaded is None:
+        return 1
+    repo, _, loader, store = loaded
     engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
     status = asyncio.run(engine.execute_run(args.run_id))
     return 0 if status.value in ("READY_FOR_FINAL_GATE", "COMPLETED", "WAITING_HUMAN", "PAUSED") else 1
 
 
-def cmd_status(args: argparse.Namespace) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
+def _reconfigure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
+
+def cmd_status(args: argparse.Namespace) -> int:
+    _reconfigure_stdio()
+    loaded = _load_store_or_report(args.repo, args.config)
+    if loaded is None:
+        return 1
+    _, _, _, store = loaded
     run = store.get_run(args.run_id) if args.run_id else store.get_latest_run()
     if not run:
         if args.run_id:
@@ -472,8 +503,7 @@ def _open_decisions(store: StateStore, run_id: str):
 
 
 def _print_open_decisions(store: StateStore, run_id: str) -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
+    _reconfigure_stdio()
     for row, opening, choices, blocked in _open_decisions(store, run_id):
         print(f"\n  Waiting for your decision on {row['task_id'] or row['milestone_id'] or 'the run'} "
               f"(decision {row['decision_id']})")
@@ -503,10 +533,11 @@ def _typed_yes(prompt: str) -> bool:
 
 
 def cmd_resolve(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     request = _RunRequest(args.run_id) if args.decision_id is None else None
-    loader, store = _resolve_store(repo, cfg_path, request=request)
+    loaded = _load_store_or_report(args.repo, args.config, request=request)
+    if loaded is None:
+        return 1
+    repo, cfg_path, loader, store = loaded
     manual = args.resume and args.decision == "approve" and args.decision_id is None
     observed = request.event_id if request else None
     key = args.idempotency_key
@@ -604,10 +635,16 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             _await_executor_exit(store, args.run_id)
             event_id = store.resume_run(args.run_id, manual_request="Run resume requested via CLI",
                                         observed_event_id=observed)
-        except (ActiveRunError, RunTerminalError) as exc:
+        except ValueError as exc:
             print(f"[error] {exc}", file=sys.stderr)
             return 1
         return launch(event_id=event_id)
+    if not receipt and run is None:
+        print(f"[error] Run '{args.run_id}' not found", file=sys.stderr)
+        return 1
+    if not receipt and run and run["status"] == RunStatus.READY_FOR_FINAL_GATE:
+        print(f"[error] Run {args.run_id} is READY_FOR_FINAL_GATE; use finalize instead of resolve", file=sys.stderr)
+        return 1
     try:
         result = store.record_human_decision(
             args.run_id, args.decision, args.note, preserve_pause=True, require_single=True,
@@ -631,21 +668,24 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
+    _reconfigure_stdio()
+    loaded = _load_store_or_report(args.repo, args.config)
+    if loaded is None:
+        return 1
+    _, _, _, store = loaded
     run = store.get_run(args.run_id) if args.run_id else store.get_latest_run()
     if not run:
         print("No runs found.")
         return 1
     md = generate_battle_report(store, run["id"])
     if args.out:
-        out_path = Path(args.out).resolve()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(md, encoding="utf-8")
+        try:
+            out_path = Path(args.out).resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(md, encoding="utf-8")
+        except OSError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
         print(f"[ok] Wrote battle report to {out_path}")
     else:
         print(md)
@@ -657,9 +697,10 @@ def cmd_export_case(args: argparse.Namespace) -> int:
         print(f"Invalid run ID for the default export filename: {args.run_id!r}", file=sys.stderr)
         return 2
 
-    repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader, store = _resolve_store(repo, cfg_path)
+    loaded = _load_store_or_report(args.repo, args.config)
+    if loaded is None:
+        return 1
+    _, _, loader, store = loaded
     try:
         bundle = case_export.export_sanitized_case(
             store,
@@ -685,7 +726,11 @@ def cmd_export_case(args: argparse.Namespace) -> int:
         return 2
 
     out_path = Path(args.out if args.out is not None else f"{args.run_id}.baton-case.json")
-    pricing._write_json_atomic(out_path, bundle)
+    try:
+        pricing._write_json_atomic(out_path, bundle)
+    except OSError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
     print(f"[ok] Wrote case bundle to {out_path}")
     return 0
 
@@ -791,9 +836,6 @@ def cmd_presets(args: argparse.Namespace) -> int:
     """List workflow presets and optionally report validation for each one."""
     from .presets import list_presets, validate_all_presets
 
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
-
     try:
         summaries = list_presets()
         validations = validate_all_presets() if args.validate else {}
@@ -845,9 +887,6 @@ def cmd_graph(args: argparse.Namespace) -> int:
     from .graph_engine import simulate_graph
     from .graph_schema import GraphValidationResult, validate_graph
     from .presets import load_preset
-
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
 
     try:
         graph = load_preset(args.graph)
@@ -919,9 +958,6 @@ def _print_pricing_table(catalog: pricing.PricingCatalog) -> None:
 def cmd_pricing(args: argparse.Namespace) -> int:
     """Refresh the official pricing cache or show the resolved catalog."""
     from dataclasses import asdict
-
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
 
     try:
         repo = Path(args.repo).resolve()
@@ -1063,12 +1099,23 @@ def cmd_ui(args: argparse.Namespace) -> int:
     from .web_server import VibeBatonWebServer
     from .windows_icon import start_windows_taskbar_icon_guard
 
+    if not (isinstance(args.port, int) and not isinstance(args.port, bool) and 0 <= args.port <= 65535):
+        print(
+            f"[error] Invalid port {args.port}: expected an integer between 0 and 65535.",
+            file=sys.stderr,
+        )
+        return 1
+
     disconnect_grace = float(getattr(args, "disconnect_grace_sec", 8.0))
-    server = VibeBatonWebServer(
-        Path(args.repo), host=args.host, port=args.port,
-        assistant_profile_path=getattr(args, "assistant_profile_path", None),
-        exit_on_disconnect_sec=disconnect_grace if getattr(args, "exit_on_disconnect", False) else None,
-    )
+    try:
+        server = VibeBatonWebServer(
+            Path(args.repo), host=args.host, port=args.port,
+            assistant_profile_path=getattr(args, "assistant_profile_path", None),
+            exit_on_disconnect_sec=disconnect_grace if getattr(args, "exit_on_disconnect", False) else None,
+        )
+    except (ValueError, OSError, OverflowError) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
     icon_guard = None
     try:
         print(f"Listening on {server.url}", flush=True)
@@ -1137,12 +1184,15 @@ def cmd_sandbox(args: argparse.Namespace) -> int:
     """Write Docker Compose and Dev Container sandbox scaffolding into a repository."""
     from .sandbox import init_sandbox_files
 
-    repo = Path(args.repo).resolve()
     try:
+        repo = Path(args.repo).resolve()
         written = init_sandbox_files(repo, force=args.force)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    except OSError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
 
     if not written:
         print(f"[skip] Sandbox files already exist in {repo} (use --force to overwrite)")
@@ -1180,8 +1230,14 @@ def run_notify_test(args: argparse.Namespace, notifier: AttentionNotifier | None
     try:
         cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
         settings = HotReloadConfig(cfg_path).current.notifications
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if args.config is not None:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
         settings = parse_config_dict({}).notifications
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
 
     if args.webhook_url is not None:
         settings = replace(settings, webhook_url=args.webhook_url)
@@ -1424,6 +1480,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command != "mcp":
+        _reconfigure_stdio()
     return int(args.func(args))
 
 

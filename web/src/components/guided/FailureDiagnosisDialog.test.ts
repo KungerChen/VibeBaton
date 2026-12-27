@@ -226,4 +226,43 @@ describe('mounted diagnosis dialog', () => {
     await act(async () => { (refresh.props.onClick as () => void)(); });
     expect(view.full.onRediagnose).toHaveBeenCalledOnce();
   });
+
+  test('switching client clears prior workspace models and selected model immediately', async () => {
+    const modelsA = {
+      models: [{ provider: 'wsA', model: 'alpha', effort: 'high', spec: 'wsA:alpha@high', label: 'Alpha' }],
+      auto_selected: 'wsA:alpha@high',
+    };
+    const modelsB = {
+      models: [{ provider: 'wsB', model: 'beta', effort: 'medium', spec: 'wsB:beta@medium', label: 'Beta' }],
+      auto_selected: 'wsB:beta@medium',
+    };
+    let resolveB!: (result: typeof modelsB) => void;
+    const clientA = { getL0Models: vi.fn(async () => modelsA) };
+    const clientB = { getL0Models: vi.fn(() => new Promise<typeof modelsB>((resolve) => { resolveB = resolve; })) };
+    const view = await mountDialog({ client: clientA });
+
+    const switcher = () => {
+      const node = view.tree().find((el) => el.type === L0ModelSwitcher);
+      assert(node);
+      return node;
+    };
+    expect(switcher().props.models).toEqual(modelsA.models);
+    await act(async () => { (switcher().props.onChange as (spec: string) => void)('wsA:alpha@high'); });
+    expect(switcher().props.selected).toBe('wsA:alpha@high');
+
+    // Switch to clientB while clientB's getL0Models is still pending:
+    // clientA's models and selection must not leak or be submitted for clientB.
+    view.full.client = clientB;
+    await view.refresh();
+    expect(switcher().props.models).toEqual([]);
+    expect(switcher().props.selected).toBeNull();
+    const rediagnose = view.tree().find((node) => node.props.children === MESSAGES.en.guided.m3.diagnosis.dialog.rediagnose);
+    assert(rediagnose);
+    await act(async () => { (rediagnose.props.onClick as () => void)(); });
+    expect(view.full.onRediagnose).toHaveBeenLastCalledWith(null);
+
+    await act(async () => { resolveB(modelsB); });
+    expect(switcher().props.models).toEqual(modelsB.models);
+    expect(switcher().props.selected).toBeNull();
+  });
 });

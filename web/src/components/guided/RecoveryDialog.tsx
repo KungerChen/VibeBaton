@@ -36,7 +36,8 @@ export default function RecoveryDialog({ client, workspacePath, children, readin
   }, [readingRun, sending, diagnosis?.refreshKey]);
   const checks = useMemo(() => [refreshKey, attempt], [refreshKey, attempt]);
   const unavailable = notice === 'unavailable';
-  const busy = !!readingRun || unavailable || panel.busy || panel.disabled || !!sending;
+  const actionBusy = !!readingRun || panel.busy || panel.disabled || !!sending;
+  const busy = actionBusy || unavailable;
   const executable = !children && !!client && !busy && !remote && plan?.state === 'ready'
     && plan.can_execute === true && plan.action !== 'manual' && !!plan.plan_id.trim();
 
@@ -93,7 +94,15 @@ export default function RecoveryDialog({ client, workspacePath, children, readin
     }
   }
 
-  useEffect(() => { void request(); }, [client, runId, attempt, refreshKey]);
+  useEffect(() => {
+    if (!client) {
+      sequence.current++;
+      setPlan(undefined);
+      setNotice(undefined);
+      return;
+    }
+    void request();
+  }, [client, runId, attempt, refreshKey]);
   useEffect(() => {
     if (!plan || sending || !['accepted', 'waiting'].includes(plan.state)) return;
     const timer = setTimeout(refresh, 2000);
@@ -114,7 +123,7 @@ export default function RecoveryDialog({ client, workspacePath, children, readin
           {remote ? <a href={formatRoute(recoveryRoute(runId, workspacePath))}>{copy.desktop}</a>
             : !manual && <Button variant="default" disabled={!executable} onClick={() => { if (executable && plan) void request(plan.plan_id); }}>{copy.title}</Button>}
           <button ref={later} className="context-drawer__button" onClick={onLater}>{copy.later}</button>
-          {client && notice && !plan && <button className="context-drawer__button" onClick={refresh}>{copy.refresh}</button>}
+          {client && notice && !plan && <button className="context-drawer__button" disabled={actionBusy} onClick={refresh}>{copy.refresh}</button>}
         </div>
         {plan && <details>
           <summary>{copy.details}</summary>

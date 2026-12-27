@@ -1118,4 +1118,82 @@ describe('run controls and run decisions name their run', () => {
     expect(mounted.container.find('p', (el) => el.className.includes('context-drawer__policy-error'))).toBeUndefined();
     expect(mounted.container.textContent).toContain(approvalCopy.version(1));
   });
+
+  test('overview falls back to drawer events when full-history getRun rejects', async () => {
+    const deferral = { id: 2, kind: 'scope_deferred', payload: { deferral_id: 'in-window' } };
+    const filler = Array.from({ length: LIVE_EVENT_LIMIT - 1 }, (_, index) => ({ id: index + 3, kind: 'task_started' }));
+    const shown: RunSnapshot = { ...base, events: [deferral, ...filler] };
+    const getRun = vi.fn<BatonApiClient['getRun']>().mockRejectedValueOnce(new Error('Network down'));
+    const panel = await probe(RunOverviewPanel, {
+      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en', client: { getRun },
+    });
+    expect(getRun).toHaveBeenCalledWith(RUN);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+    expect(panel.html()).toContain(MESSAGES.en.guided.relay.overview.planLint.noRecord);
+  });
+
+  test('RunDecisionPanel scopes pending, error, and draft clearing to each run/decision key', async () => {
+    const pendingApproveA = deferred<boolean>();
+    const pendingRejectB = deferred<boolean>();
+    const onDecide = vi.fn<RunDecisionPanelProps['onDecide']>((id, action) => {
+      if (id === 'run-A' && action === 'approve') return pendingApproveA.promise;
+      if (id === 'run-B' && action === 'reject') return pendingRejectB.promise;
+      return Promise.resolve(true);
+    });
+    const makeProps = (runId: string, decisionId: string): RunDecisionPanelProps => ({
+      runId, decisionId, question: `Question for ${decisionId}`, milestoneId: 'M1', locale: 'en', busy: false,
+      decisionKind: 'milestone_amendment', approvalPolicy: POLICY, onDecide,
+    });
+
+    const panel = await probe(RunDecisionPanel, makeProps('run-A', 'dA'));
+    await act(async () => {
+      (panel.field()!.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Note A' } });
+    });
+
+    // Start submitting Decision A and leave it pending.
+    let decidePromiseA: Promise<void> | undefined;
+    await act(async () => {
+      decidePromiseA = (panel.button(copy.approveRun)!.props.onClick as () => Promise<void>)();
+      await Promise.resolve();
+    });
+    expect(panel.button(copy.approveRun)?.props.disabled).toBe(true);
+
+    // Switch to Decision B in place: Decision B must not be blocked by Decision A.
+    await panel.render(makeProps('run-B', 'dB'));
+    expect(panel.button(copy.approveRun)?.props.disabled).toBe(false);
+    expect(panel.field()?.props.value).toBe('');
+    await act(async () => {
+      (panel.field()!.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Note B' } });
+    });
+
+    // Late resolution of Decision A must NOT wipe Decision B's draft.
+    await act(async () => {
+      pendingApproveA.resolve(true);
+      await decidePromiseA;
+    });
+    expect(panel.field()?.props.value).toBe('Note B');
+
+    // Start rejecting Decision B, then switch to Decision C before Decision B rejects.
+    let decidePromiseB: Promise<void> | undefined;
+    await act(async () => {
+      decidePromiseB = (panel.button(copy.rejectRun)!.props.onClick as () => Promise<void>)();
+      await Promise.resolve();
+    });
+    await panel.render(makeProps('run-C', 'dC'));
+    expect(panel.button(copy.approveRun)?.props.disabled).toBe(false);
+
+    await act(async () => {
+      pendingRejectB.reject(new Error('Decision B failed'));
+      await decidePromiseB;
+    });
+    // Decision B's error must not leak onto Decision C.
+    expect(panel.html()).not.toContain('Decision B failed');
+
+    // And a displayed error on Decision C clears when switching to Decision D.
+    onDecide.mockRejectedValueOnce(new Error('Decision C failed'));
+    await panel.click(copy.approveRun);
+    expect(panel.html()).toContain('Decision C failed');
+    await panel.render(makeProps('run-D', 'dD'));
+    expect(panel.html()).not.toContain('Decision C failed');
+  });
 });
