@@ -283,6 +283,8 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   });
   await click(find('readiness-capsule__refresh'));
   check('checking', 0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(find('readiness-capsule__refresh').getAttribute('data-retry-wait')).toBe('folder');
   await act(async () => finish({ ...repo, path: '/other' }));
   expect(find('readiness-capsule').getAttribute('data-failed')).toBe('true');
   expect(find('readiness-capsule__folder').textContent).toBe('repo');
@@ -303,6 +305,8 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   await click(primary()[0]);
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(find('readiness-capsule__refresh').hasAttribute('data-retry-wait')).toBe(false);
   await show({ active: false });
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();

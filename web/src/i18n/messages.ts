@@ -171,6 +171,9 @@ function workspaceMessages(locale: Locale) {
       /** On the readiness pill, which sits beside the decision inbox and its own count. */
       blocked: text('Cannot build yet', '暂不可施工'),
       checking: text('Checking...', '正在检查…'),
+      session: text('Loading session…', '正在加载会话…'),
+      settings: text('Reading project settings…', '正在读取项目设置…'),
+      folder: text('Checking project folder…', '正在检查项目文件夹…'),
       checkingHint: text('Checking your project folder and coding tools...', '正在检查项目文件夹和编程工具…'),
       refresh: text('Check again', '重新检查'),
       panelTitle: text('Workspace & tools', '工作区与工具'),

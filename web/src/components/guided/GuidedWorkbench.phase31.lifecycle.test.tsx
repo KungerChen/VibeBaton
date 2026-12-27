@@ -1,13 +1,14 @@
 import { act } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { onTestFinished, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type GuidedSession, type LineupProfilesResponse, type SceneModeResponse,
 } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, deferred, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
+import { clickNode, collectElements, deferred, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import {
   button, click, createPhase31Harness, modelList, server, sheet, singlePrimary,
@@ -15,6 +16,40 @@ import {
 
 describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
   const { mount, renderWorkbench, mountApp, open } = createPhase31Harness();
+
+  test('慢会话、设置和扫描逐轮替换，旧失败不覆盖新结果', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { api, client } = server();
+    const late = deferred<never>();
+    api.getGuidedSession.mockReturnValueOnce(late.promise);
+    api.getLineupProfiles.mockReturnValueOnce(late.promise);
+    api.scanCliRegistry.mockReturnValueOnce(late.promise);
+    const container = await mount(client, 'zh');
+    const retry = (root = container) => root.find('*', el => el.hasAttribute('data-retry-wait'));
+    for (const stage of ['session', 'settings', 'tools']) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
+      expect(retry()).toBeUndefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(retry()?.getAttribute('data-retry-wait')).toBe(stage);
+      if (stage === 'settings') {
+        expect(api.scanCliRegistry).not.toHaveBeenCalled();
+        expect(container.textContent).not.toContain(MESSAGES.zh.guided.setup.scanning);
+      }
+      if (stage !== 'tools') await clickNode(retry()!);
+      else {
+        await clickNode(container.find('*', el => el.className === 'readiness-capsule__pill')!);
+        const run = propsOf(retry(sheet(container))!).onClick as (event: object) => void;
+        await act(async () => run({ currentTarget: { offsetHeight: 44 } }));
+        expect(sheet(container).find('*', el => el.className === 'guided-workbench__retry')?.style.minHeight).toBe('44px');
+      }
+    }
+    await act(async () => late.reject(Error('late')));
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('late');
+    expect(retry()).toBeUndefined();
+  });
 
   test.each(['pending', 'preview', 'adopted', 'confirming', 'failed reset'])('preserves RFC formatting across a mobile resize (%s)', async order => {
     const { api, container, toMobile, toDesktop, control, edit } = await mountApp(modelList);
@@ -255,28 +290,35 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
 
-    let finishWorkspace!: (workspace: Awaited<ReturnType<typeof api.getWorkspaceInfo>>) => void;
-    api.getWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishWorkspace = resolve; }));
+    const folder = deferred<Awaited<ReturnType<typeof api.getWorkspaceInfo>>>();
+    api.getWorkspaceInfo.mockReturnValueOnce(folder.promise);
     const scan = await api.scanCliRegistry.mock.results[0].value;
     api.scanCliRegistry.mockResolvedValueOnce({
       ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
     });
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    await clickNode(refresh());
     both('checking', 0);
-    await act(async () => finishWorkspace({ path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false }));
+    const other = { path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false };
+    await act(async () => folder.resolve(other));
+    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
+    expect(api.scanCliRegistry).toHaveBeenCalledOnce();
+    await clickNode(refresh());
+    expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true, expect.any(AbortSignal));
     both('partial', 1);
-    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__folder'))[0].textContent)
-      .toBe('other');
-
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    await clickNode(refresh());
     const failed = both('blocked', 1);
     expect(failed.getAttribute('data-failed')).toBe('true');
 
     api.scanCliRegistry.mockResolvedValueOnce(structuredClone(scan));
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    await clickNode(refresh());
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
+    const workspace = { path: other.path, generation: 4 };
+    api.getWorkspaceInfo.mockResolvedValue(other);
+    api.getGuidedSession.mockResolvedValue({ ...await api.getGuidedSession(), workspace, workspace_path: other.path });
+    await act(async () => dispatchWorkspaceChanged(workspace));
+    expect(container.find('*', el => el.className === 'readiness-capsule__folder')?.textContent).toBe('other');
   });
 
   test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
@@ -304,29 +346,24 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
   });
 
-  test('restored blueprint waits for first-use lookup before launching', async () => {
+  test.each(['first', 'failed'])('restored blueprint waits for lookup (%s)', async outcome => {
     const { client, api, profiles } = server({ draft: true, restored: true });
     const read = deferred<LineupProfilesResponse>();
     api.getLineupProfiles.mockReturnValue(read.promise);
     const container = await mount(client, 'en');
-    const action = button(container, MESSAGES.en.guided.m3.launch.action);
-    expect(propsOf(action).disabled).toBe(true);
-    await act(async () => read.resolve({ ...profiles, last_used: null }));
-    expect(action.getAttribute('aria-disabled')).toBe('true');
-    expect(api.startRun).not.toHaveBeenCalled();
-  });
-
-  test('a failed lookup releases the restored blueprint', async () => {
-    const { client, api } = server({ draft: true, restored: true });
-    const read = deferred<LineupProfilesResponse>();
-    api.getLineupProfiles.mockReturnValue(read.promise);
-    const container = await mount(client, 'en');
     const copy = MESSAGES.en.guided.m3.launch;
-    expect(propsOf(button(container, copy.action)).disabled).toBe(true);
-    await act(async () => read.reject(new Error('offline')));
-    await click(container, copy.action);
-    await click(container, copy.confirm);
-    expect(api.startRun).toHaveBeenCalledOnce();
+    const action = button(container, copy.action);
+    expect(propsOf(action).disabled).toBe(true);
+    if (outcome === 'first') {
+      await act(async () => read.resolve({ ...profiles, last_used: null }));
+      expect(action.getAttribute('aria-disabled')).toBe('true');
+      expect(api.startRun).not.toHaveBeenCalled();
+    } else {
+      await act(async () => read.reject(new Error('offline')));
+      await click(container, copy.action);
+      await click(container, copy.confirm);
+      expect(api.startRun).toHaveBeenCalledOnce();
+    }
   });
 
   test('a failed preview blocks launch until the project confirms it uses legacy limits', async () => {

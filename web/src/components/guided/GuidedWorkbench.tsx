@@ -1238,6 +1238,31 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     && (!setupReady || (firstUse === 'first' && !enteringBlueprint));
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
+  const waiting = mode !== 'local' || !active || landingPending || workspaceSwitchPending || setupConflict
+    || resetBusy || childBusy || guidedSession.saving || shownRunId ? undefined
+    : session ? setupReport?.waiting : guidedSession.loading && shownStep === 'setup' ? 'session' : undefined;
+  const attempt = useMemo(() => ({ waiting }), [waiting, sessionApi, setupReport?.signal, workspaceGeneration]);
+  const [slow, setSlow] = useState<typeof attempt>();
+  const [retryHeight, setRetryHeight] = useState(0);
+  if (!setupShown && retryHeight) setRetryHeight(0);
+  useEffect(() => {
+    if (!attempt.waiting) return;
+    const timer = setTimeout(() => setSlow(attempt), 4000);
+    return () => clearTimeout(timer);
+  }, [attempt]);
+  const retry = slow === attempt && waiting !== 'session' ? waiting : undefined;
+  const status = waiting === 'tools' ? copy.m3.cliSummary.scanning : waiting && copy.m3.readiness[waiting];
+  function reloadSession() {
+    setSetupReport(null);
+    setSessionAttempt(value => value + 1);
+  }
+  function refreshSetup(event?: { detail: number }) {
+    if ((event?.detail ?? 0) > 1 || (retry && setupReport?.signal?.aborted)) return;
+    if (setupReport) void recheckSetup(setupReport, 'reload');
+    if (!retry && apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
+      void client.refreshQuotas().then(setHealthQuotas);
+    }
+  }
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
   const retainEditor = (childBusy || retainFormat) && blueprintPanel !== null;
   const keepBlueprintInHistory = retainEditor && viewingOther && !runId && step === 'brainstorm';
@@ -2595,12 +2620,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             workspacePath={setupReport?.input.workspace?.path ?? workspacePath} expanded={setupShown}
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
-            onRefresh={() => {
-              if (setupReport) void recheckSetup(setupReport, 'reload');
-              if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
-                void client.refreshQuotas().then(setHealthQuotas);
-              }
-            }} />
+            retry={setupShown ? undefined : retry} status={status} onRefresh={refreshSetup} />
           {session?.kept_draft ? copy.m3.session.keptDraft : null}
           {session ? (confirmReset ? <div role="group" data-confirm-open="true" aria-label={copy.m3.session.reset}>
             <span>{copy.m3.session.resetConfirm}</span>{' '}
@@ -2660,16 +2680,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <div className="guided-workbench__notice" role="alert">
             <span className="guided-workbench__error">{setupConflict ? copy.m3.launch.sessionConflict
               : localizeGuidedError(guidedSession.error, locale)}</span>
-            <button type="button" className="guided-workbench__button" onClick={() => {
-              setSetupReport(null);  // the wizard mounts again with the session and checks from the start
-              setSessionAttempt((attempt) => attempt + 1);
-            }}>
+            <button type="button" className="guided-workbench__button" onClick={reloadSession}>
               {copy.m3.brainstorm.reload}
             </button>
           </div>
         ) : null}
         {shownStep === 'setup' && !session && (guidedSession.loading || apiMode === null) ? (
-          <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
+          slow === attempt && waiting === 'session' ? <section className="guided-workbench__start">
+            <h2 role="status">{status}</h2>
+            <button type="button" className="guided-workbench__button" data-retry-wait={waiting}
+              onClick={reloadSession}>{copy.m3.brainstorm.reload}</button>
+          </section> : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.session}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown && !setupConflict ? (
           needsSetup ? (
@@ -2684,7 +2705,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onClick={() => setSetupOpen(true)}>{copy.m3.readiness.openSetup}</button>
             </section>
           ) : setupReady && guidedSession.error ? null
-            : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
+            : <p className="guided-workbench__hint" role="status">{status || copy.m3.readiness.checkingHint}</p>
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
         {setupMounted ? (
@@ -2692,6 +2713,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             <div className="guided-workbench__setup" hidden={!setupShown}>
               {shownStep !== 'setup' && <button type="button" className="guided-workbench__button"
                 onClick={() => setSetupOpen(false)}>{copy.m3.readiness.hide}</button>}
+              {setupShown && (retry || retryHeight > 0) && (
+                <div className="guided-workbench__retry" style={{ minHeight: retryHeight }}>
+                  {retry ? <button type="button" className="guided-workbench__button" data-retry-wait={retry}
+                    onClick={event => {
+                      // Keep the folder picker out of a second click, even after an instant response.
+                      setRetryHeight(event.currentTarget.offsetHeight);
+                      refreshSetup(event);
+                    }}>{status} {copy.m3.readiness.refresh}</button>
+                    : <span role="status">{status || copy.m3.readiness[launchResult.state]}</span>}
+                </div>
+              )}
               <GuidedSetupStep
                 locale={locale}
                 activePrimary={primaryTarget === 'setup'}
