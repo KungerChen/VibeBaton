@@ -5,28 +5,18 @@ import { graphToFlow } from './flowAdapter';
 import { buildLiveRunGraph, PANEL_SYNTHESIZER_NODE_ID } from './liveRunGraph';
 import { handoffIdForEdge, handoffRefFromNodeId, relayEdges, UNRECORDED_EDGE_STYLE } from './relayHandoffs';
 
-function handoff(id: string, recorded: boolean): RunHandoff {
-  const [from, to] = id.split('>');
-  const ref = (text: string) => {
-    const [kind, ref] = text.split(':');
-    return { kind: kind as RunHandoff['from']['kind'], id: ref ?? null };
-  };
-  return {
-    id, from: ref(from), to: ref(to), recorded, event_ids: recorded ? [1] : [], at: recorded ? 10 : null,
-    invocations: [], changed_files: null, receipts: [], review: null, takeover: { status: null, holder: null }, blocked_reason: null,
-  };
-}
+const handoff = (id: string, recorded: unknown) => ({ id, recorded }) as RunHandoff;
+
+const running = (milestones: LiveRunSnapshot['milestones'], tasks: LiveRunSnapshot['tasks']) => buildLiveRunGraph({
+  run: { id: 'r1', status: 'RUNNING' }, milestones, tasks, events: [], quotas: [],
+}, 'en');
 
 describe('edge to handoff mapping', () => {
   test('live node ids become handoff ends', () => {
-    expect(handoffRefFromNodeId('live-planner')).toBe('planner');
-    expect(handoffRefFromNodeId('live-task-M1-T2')).toBe('task:M1-T2');
-    expect(handoffRefFromNodeId('live-ms-M1')).toBe('milestone:M1');
-    expect(handoffRefFromNodeId('live-final-gate')).toBe('final_gate');
-    expect(handoffRefFromNodeId('live-task-')).toBeNull();
-    expect(handoffRefFromNodeId('live-ms-')).toBeNull();
-    expect(handoffRefFromNodeId(PANEL_SYNTHESIZER_NODE_ID)).toBeNull();
-    expect(handoffRefFromNodeId('live-panel-specialist-a')).toBeNull();
+    expect(['live-planner', 'live-task-M1-T2', 'live-ms-M1', 'live-final-gate'].map(handoffRefFromNodeId))
+      .toEqual(['planner', 'task:M1-T2', 'milestone:M1', 'final_gate']);
+    expect(['live-task-', 'live-ms-', PANEL_SYNTHESIZER_NODE_ID, 'live-panel-specialist-a'].map(handoffRefFromNodeId))
+      .toEqual([null, null, null, null]);
   });
 
   test('every plan edge maps to the server handoff id; panel edges map to nothing', () => {
@@ -41,13 +31,10 @@ describe('edge to handoff mapping', () => {
   });
 
   test('the ids line up with the edges the live graph draws', () => {
-    const snapshot: LiveRunSnapshot = {
-      run: { id: 'r1', status: 'RUNNING' },
-      milestones: [{ id: 'M1', status: 'PASSED' }, { id: 'M2', status: 'RUNNING' }],
-      tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M2', status: 'RUNNING' }],
-      events: [], quotas: [],
-    };
-    const { graph } = buildLiveRunGraph(snapshot, 'en');
+    const { graph } = running(
+      [{ id: 'M1', status: 'PASSED' }, { id: 'M2', status: 'RUNNING' }],
+      [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M2', status: 'RUNNING' }],
+    );
     expect(graph.edges.map(({ source, target }) => handoffIdForEdge(source, target))).toEqual([
       'planner>task:T1', 'task:T1>milestone:M1', 'milestone:M1>task:T2', 'task:T2>milestone:M2', 'milestone:M2>final_gate',
     ]);
@@ -55,13 +42,8 @@ describe('edge to handoff mapping', () => {
 });
 
 describe('recorded and planned-only edges', () => {
-  const snapshot: LiveRunSnapshot = {
-    run: { id: 'r1', status: 'RUNNING' },
-    milestones: [{ id: 'M1', status: 'RUNNING' }],
-    tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', status: 'RUNNING' }],
-    events: [], quotas: [],
-  };
-  const view = buildLiveRunGraph(snapshot, 'en');
+  const view = running([{ id: 'M1', status: 'RUNNING' }],
+    [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', status: 'RUNNING' }]);
   const { edges } = graphToFlow(view.graph, view.nodeStates);
   const byId = <T extends { id: string }>(list: T[], id: string) => list.find((edge) => edge.id === id);
   const intoT1 = 'live-edge-live-planner-to-live-task-T1';
@@ -101,6 +83,20 @@ describe('recorded and planned-only edges', () => {
     const shown = relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, failed);
     expect(shown.failedEdgeIds).toEqual(new Set([intoT1]));
     expect(relayEdges(edges, null, view.activeEdgeIds, view.traversedEdgeIds, failed).failedEdgeIds.size).toBe(0);
+  });
+
+  test('reads the list once however many edges there are, and the first entry for an id wins', () => {
+    let reads = 0;
+    const counted = (id: string, recorded: unknown) => ({ get id() { reads += 1; return id; }, recorded }) as RunHandoff;
+    const ids = Array.from({ length: 100 }, (_, index) => `T${index}`);
+    const many = ids.map((id) => ({ id, source: 'live-planner', target: `live-task-${id}`, label: id }));
+    const handoffs = [counted('planner>task:T0', true), counted('planner>task:T1', false), counted('planner>task:T2', 1),
+      ...ids.map((id) => counted(`planner>task:${id}`, id !== 'T0'))];
+    const shown = relayEdges(many, handoffs, new Set(ids), new Set(), new Set());
+    expect(reads).toBe(handoffs.length);
+    expect(shown.edges.map(({ id, label }) => [id, label])).toEqual(ids.map((id) => [id, id]));
+    expect(ids.filter((id) => !shown.activeEdgeIds.has(id))).toEqual(['T1', 'T2']);
+    expect(shown.edges.filter((edge) => !edge.data?.recorded).map((edge) => edge.id)).toEqual(['T1', 'T2']);
   });
 
   test('a passed node does not make its edge recorded', () => {

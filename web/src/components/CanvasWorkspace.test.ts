@@ -1,9 +1,9 @@
-import { act, createElement, useEffect } from 'react';
+import { act, createElement, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { Edge, ReactFlowProps } from '@xyflow/react';
+import type { Edge, ReactFlowProps, useStoreApi, Viewport } from '@xyflow/react';
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../api/client';
-import { collectElements, stubTestDom, type TestElement } from '../testSupport/reactDom';
+import { stubTestDom, type TestElement } from '../testSupport/reactDom';
 import { CanvasWorkspace, updateWorkspaceReadiness, type CanvasWorkspaceProps } from './CanvasWorkspace';
 import { LeftSidebar } from './LeftSidebar';
 import { useLabState } from './lab/useLabState';
@@ -13,22 +13,29 @@ const renderedNodes = new Map<boolean, BatonFlowNode[]>();
 let renderedEdges: Edge[] = [];
 const screenToFlowPosition = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: (x - 40) / 2, y: (y - 20) / 2 }));
 let initializeViewport = true;
+let flowStore: ReturnType<typeof useStoreApi<BatonFlowNode>>;
 
 vi.mock('@xyflow/react', async (load) => {
   const flow = await load<typeof import('@xyflow/react')>();
   return {
     ...flow,
-    ReactFlow: ({ nodes, edges, nodesDraggable, onInit }: ReactFlowProps<BatonFlowNode>) => {
+    ReactFlow: ({ nodes = [], edges, nodesDraggable, onInit, onNodesChange, children }: ReactFlowProps<BatonFlowNode>) => {
+      const store = flowStore = flow.useStoreApi<BatonFlowNode>();
       const instance = flow.useReactFlow<BatonFlowNode>();
-      renderedNodes.set(nodesDraggable === false, nodes ?? []);
+      renderedNodes.set(nodesDraggable === false, nodes);
       renderedEdges = edges ?? [];
       useEffect(() => {
         if (initializeViewport) onInit?.({ ...instance, screenToFlowPosition });
       }, [instance, onInit]);
-      return null;
+      // The real store adopts controlled nodes and reports sizes just as it does under the real component.
+      useEffect(() => {
+        store.setState({ onNodesChange });
+        store.getState().setNodes(nodes);
+      }, [store, nodes, onNodesChange]);
+      return children;
     },
     Background: () => null,
-    Controls: () => null,
+    Controls: ({ children }: { children?: ReactNode }) => children,
     MiniMap: () => null,
   };
 });
@@ -37,9 +44,7 @@ let container: TestElement;
 let root: Root;
 
 beforeEach(() => {
-  const mounted = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  container = mounted.container;
-  root = mounted.root as unknown as Root;
+  ({ container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal }) as unknown as { container: TestElement; root: Root });
   renderedNodes.clear();
   screenToFlowPosition.mockClear();
   initializeViewport = true;
@@ -51,19 +56,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('keeps Lab provider checks on the editable canvas and out of the read-only canvas', () => {
-  const props: CanvasWorkspaceProps = {
-    nodes: [{ id: 'worker', type: 'baton', position: { x: 0, y: 0 },
-      data: { nodeType: 'worker_node', label: 'Build', provider: 'codex_sub', state: 'active' } }],
-    edges: [],
-    onNodesChange: vi.fn(),
-    onEdgesChange: vi.fn(),
-    onConnect: vi.fn(),
-    onSelectionChange: vi.fn(),
-    activeEdgeIds: new Set(),
-    traversedEdgeIds: new Set(),
-  };
+const worker = (id: string, x = 0): BatonFlowNode => ({ id, type: 'baton', position: { x, y: 0 },
+  data: { nodeType: 'worker_node', label: 'Build', provider: 'codex_sub', state: 'active' } });
+const props: CanvasWorkspaceProps = {
+  nodes: [worker('worker')], edges: [], activeEdgeIds: new Set(), traversedEdgeIds: new Set(),
+  onNodesChange: vi.fn(), onEdgesChange: vi.fn(), onConnect: vi.fn(), onSelectionChange: vi.fn(),
+};
 
+test('a focused canvas moves once its nodes are really measured, and again only for a new target', () => {
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; });
+  Object.assign(window, { DOMMatrixReadOnly, getComputedStyle: () => ({}) });
+  const setViewport = vi.fn(({ x, y, zoom }: Viewport) => flowStore.setState({ transform: [x, y, zoom] }));
+  const show = (selectedIds: string[] = []) => act(() => root.render(createElement(CanvasWorkspace, {
+    ...props, nodes: [worker('near'), worker('far', 15_000)], readOnly: true, focus: { nodeIds: ['near'], selectedIds, locateLabel: 'Locate' },
+  })));
+  const measure = (id: string, offsetHeight = 200) => act(() => flowStore.getState().updateNodeInternals(new Map([[id, {
+    id, nodeElement: { offsetWidth: 272, offsetHeight, getBoundingClientRect: () => ({}), querySelectorAll: () => [] } as unknown as HTMLDivElement,
+  }]])));
+  const at = (x: number) => ({ x: 284 - x, y: 285, zoom: 1 });
+
+  show(['far']);
+  act(() => flowStore.setState({
+    width: 840, height: 770, domNode: { querySelector: () => ({}) } as unknown as HTMLDivElement,
+    panZoom: { setViewport } as unknown as ReturnType<typeof flowStore.getState>['panZoom'],
+  }));
+  measure('near');
+  expect(setViewport).not.toHaveBeenCalled();
+  measure('far');
+  expect(setViewport.mock.calls.map(([view]) => view)).toEqual([at(0), at(15_000)]);
+
+  // Run updates bring new node objects, and a card may grow; neither moves the map or loses a size.
+  setViewport.mockClear();
+  show(['far']);
+  measure('far', 240);
+  show(['far']);
+  expect(setViewport).not.toHaveBeenCalled();
+  expect(flowStore.getState().nodes.map((node) => node.measured?.height)).toEqual([200, 240]);
+  show();
+  expect(setViewport.mock.lastCall?.[0]).toEqual(at(0));
+});
+
+test('keeps Lab provider checks on the editable canvas and out of the read-only canvas', () => {
   act(() => root.render([
     createElement(CanvasWorkspace, { ...props, key: 'lab' }),
     createElement(CanvasWorkspace, { ...props, key: 'live', readOnly: true }),
@@ -81,8 +114,7 @@ describe('edge visual states', () => {
   function edgeStates(count: number, extra: Partial<CanvasWorkspaceProps> = {}) {
     const ids = Array.from({ length: count }, (_, index) => `e${index}`);
     act(() => root.render(createElement(CanvasWorkspace, {
-      nodes: [], edges: [...ids, 'idle'].map((id) => ({ id, source: 'a', target: 'b' })),
-      onNodesChange: vi.fn(), onEdgesChange: vi.fn(), onConnect: vi.fn(), onSelectionChange: vi.fn(),
+      ...props, nodes: [], edges: [...ids, 'idle'].map((id) => ({ id, source: 'a', target: 'b' })),
       activeEdgeIds: new Set([...ids].reverse()), traversedEdgeIds: new Set(['idle']), ...extra,
     })));
     expect(renderedEdges.at(-1)?.data).toMatchObject({ traversed: true, visualState: 'static' });
@@ -108,7 +140,7 @@ describe('edge visual states', () => {
 });
 
 function findElement(predicate: (element: TestElement) => boolean) {
-  const result = collectElements(container, predicate)[0];
+  const result = container.find('*', predicate);
   assert(result);
   return result;
 }
