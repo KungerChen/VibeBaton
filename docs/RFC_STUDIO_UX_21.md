@@ -15,7 +15,7 @@ workflow.guided_settings_roles 是根据设置推导的来源记录，保留跨�
 ## 验收
 
 1. 粘贴推荐和聊天 ready_to_launch 两条路径的派生来源不得额外推进版本。聊天响应 session_revision 继续反映正常聊天写入。真实 PUT、重置、启动和用户编辑仍推进 revision，带旧 revision 仍被拒绝。来源保留已有角色，项目撤回设置、重启与保存上次阵容后原样工作。
-2. 在慢扫描/推荐前捕获真实工作区路径、generation 和会话重置 epoch，回填前在同一次加锁中重验，避免重置空白/清对话或 A→B→A 之后的旧来源污染。旧请求抛出相应 WORKSPACE_CHANGED 或 BRAINSTORM_SESSION_CHANGED，不影响新窗口的编辑。保留保护性重载、大小限制与正确错误映射。
+2. 在慢扫描/推荐前捕获真实工作区路径、generation 和会话重置 epoch，回填前在同一次加锁中重验，避免重置空白/清对话或 A→B→A 之后的旧来源污染。旧请求抛出相应 WORKSPACE_CHANGED 或 BRAINSTORM_SESSION_CHANGED，不影响新窗口的编辑。保留保护性重载、大小限制与正确错误映射。同一个 (role, spec) 并发时按键复核来源，若当前值已不同于本次计算前读取的值且不等于待写值，不能用过时来源覆盖或以重试强写（例如 @low 的真正默认从 @high 变为手选 @medium 后，迟到的旧推荐不能改回 @high）。不同键并发须合并保留。
 3. startReplannedRevision 的 recover 在写 child 时使用刚才验证过的 session.revision（0 是有效值），没有版本保持旧接口。另一窗口先写即 409 SESSION_CONFLICT，恢复 catch 必须原样透传，不能以早先的网络错误取代。保留 pending intent、说明与父子校验、无冲突成功恢复。
 4. 新增确定性回归，复用已有测试准备。宿主复核真实隔离 API 与浏览器 11 组场景、持久化和并发栅栏，回退参考合入前提交。
 
