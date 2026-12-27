@@ -38,13 +38,17 @@ export function lineNumber(line: RunDiffLine, side: AnnotationSide): number | nu
   return side === 'new' ? line.new : line.old;
 }
 
+export type LineRange = Pick<LineAnnotation, 'side' | 'start' | 'end'>;
+
+export function inRange(line: RunDiffLine, { side, start, end }: LineRange): boolean {
+  const number = lineNumber(line, side);
+  return number !== null && number >= start && number <= end;
+}
+
 /** The lines of one hunk whose number on `side` lies from `start` to `end`, as an annotation quotes them. */
 export function annotationQuote(lines: readonly RunDiffLine[], side: AnnotationSide, start: number, end: number): string {
-  const quoted = lines.flatMap((line) => {
-    const number = lineNumber(line, side);
-    if (number === null || number < start || number > end) return [];
-    return [`${line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}${line.text}`];
-  });
+  const quoted = lines.filter((line) => inRange(line, { side, start, end }))
+    .map((line) => `${line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}${line.text}`);
   return quoted.length > QUOTE_LINES
     ? [...quoted.slice(0, QUOTE_LINES), `... (${quoted.length - QUOTE_LINES} more lines)`].join('\n')
     : quoted.join('\n');
@@ -67,13 +71,17 @@ export function addTo<T>(groups: Map<string, T[]>, key: string, item: T): void {
   else groups.set(key, [item]);
 }
 
+export function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
 /** Notes by file. A file whose notes are the same as in `previous` keeps that array, so it need not render again. */
 export function groupAnnotations(annotations: readonly LineAnnotation[], previous: ReadonlyMap<string, readonly LineAnnotation[]>) {
   const groups = new Map<string, LineAnnotation[]>();
   for (const annotation of annotations) addTo(groups, annotation.path, annotation);
   return new Map(Array.from(groups, ([path, group]) => {
     const known = previous.get(path);
-    return [path, known?.length === group.length && known.every((item, index) => item === group[index]) ? known : group] as const;
+    return [path, known && sameItems(known, group) ? known : group] as const;
   }));
 }
 

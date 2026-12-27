@@ -41,14 +41,17 @@ function changedRanges(before: string, after: string): readonly [Range[], Range[
   return same / Math.max(solid(before), solid(after), 1) <= MIN_SAME ? null : [left, right];
 }
 
-/** 每段差异只算一次：展开、写批注都会重渲染整张表。 */
-const cache = new WeakMap<readonly RunDiffLine[], ReadonlyMap<number, readonly Range[]>>();
+/** 一对被替换的行。其中一行要显示时才比较，长文件的首屏不用等全文比完。 */
+interface Pair { del: number; add: number; ranges?: ReturnType<typeof changedRanges> }
+
+/** 每段差异只配对、比较一次：展开、写批注都会重渲染。 */
+const cache = new WeakMap<readonly RunDiffLine[], ReadonlyMap<number, Pair>>();
 
 /** 连续的删除行后面紧跟连续的新增行时，按先后一一配对。 */
-function hunkRanges(lines: readonly RunDiffLine[]): ReadonlyMap<number, readonly Range[]> {
+function hunkPairs(lines: readonly RunDiffLine[]): ReadonlyMap<number, Pair> {
   const known = cache.get(lines);
   if (known) return known;
-  const found = new Map<number, readonly Range[]>();
+  const found = new Map<number, Pair>();
   for (let i = 0; i < lines.length;) {
     if (lines[i].type !== 'del') { i++; continue; }
     const dels = i;
@@ -56,8 +59,8 @@ function hunkRanges(lines: readonly RunDiffLine[]): ReadonlyMap<number, readonly
     const adds = i;
     while (lines[i]?.type === 'add') i++;
     for (let k = 0; k < Math.min(adds - dels, i - adds); k++) {
-      const ranges = changedRanges(lines[dels + k].text, lines[adds + k].text);
-      if (ranges) { found.set(dels + k, ranges[0]); found.set(adds + k, ranges[1]); }
+      const pair = { del: dels + k, add: adds + k };
+      found.set(pair.del, pair).set(pair.add, pair);
     }
   }
   cache.set(lines, found);
@@ -67,7 +70,9 @@ function hunkRanges(lines: readonly RunDiffLine[]): ReadonlyMap<number, readonly
 /** 一行的显示内容：改动的片段包一层 span，其余原样输出。 */
 export function intraline(lines: readonly RunDiffLine[], index: number): ReactNode {
   const { text } = lines[index];
-  const ranges = hunkRanges(lines).get(index);
+  const pair = hunkPairs(lines).get(index);
+  if (pair && pair.ranges === undefined) pair.ranges = changedRanges(lines[pair.del].text, lines[pair.add].text);
+  const ranges = pair?.ranges?.[index === pair.del ? 0 : 1];
   if (!ranges?.length) return text;
   const parts: ReactNode[] = [];
   let at = 0;
