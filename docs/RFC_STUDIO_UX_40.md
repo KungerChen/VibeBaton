@@ -6,7 +6,7 @@
 
 ## 约束
 
-只改 model_catalog.py 及其单元测试。遵循 RFC-004、WIN-020、WIN-023、TEST-009，只用离线替身。不得实际使用用户工具、密钥、联网或执行登录。相对 dcb7b8bc 生产和合计净增各 <=0，可提炼三处相同的 CLI 调用、结果装配和测试准备，不挤行、不删行为与断言、不改超时。
+只改 model_catalog.py 及其单元测试。遵循 RFC-004、WIN-020、WIN-023、TEST-009，只用离线替身。不得实际使用用户工具、密钥、联网或执行登录。相对 4b163b8a 生产和合计净增各 <=0，可提炼三处相同的 CLI 调用、结果装配和测试准备，不挤行、不删行为与断言、不改超时。 用原模拟接口验证，不调用真实模型或登录。保持默认强制复查以及普通与强刷交错的原有隔离。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base dcb7b8bc --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 4b163b8a --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
