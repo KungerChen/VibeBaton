@@ -73,6 +73,8 @@ const lineup = (ready: boolean): RecommendedLineup => ({
 const teamOf = (roles: Record<string, string>): RecommendedLineup => ({
   ready: true, roles, source: 'cli', notes_en: 'Ready.', notes_zh: '就绪。',
 });
+const byRole = (brainstorm_and_final_gate: string, tactical_planner: string, critical_executor: string) =>
+  ({ brainstorm_and_final_gate, tactical_planner, critical_executor });
 const everyRole = (roles: object, provider: string) => Object.fromEntries(Object.keys(roles).map((role) => [role, provider]));
 const readyEntries = (...ids: string[]) => Object.fromEntries(ids.map((id) => [id, entry('ready', id)]));
 
@@ -147,8 +149,7 @@ describe('install consent guard', () => {
 
 describe('initGitAndRefresh', () => {
   test('initializes Git and then re-reads workspace info', async () => {
-    const before: WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
-    const after: WorkspaceInfo = { ...before, is_git_repo: true, branch: 'main', has_commits: true };
+    const after = { ...repo };
     const order: string[] = [];
     const api = {
       initGitWorkspace: vi.fn(async () => { order.push('init'); return { ...after, created: true }; }),
@@ -160,7 +161,7 @@ describe('initGitAndRefresh', () => {
   });
 
   test('binds the request to the folder the page shows', async () => {
-    const shown: WorkspaceInfo = { path: '/repo', generation: 4, is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
+    const shown: WorkspaceInfo = { ...noHistory, generation: 4 };
     const api = {
       initGitWorkspace: vi.fn(async () => ({ ...shown, created: true })),
       getWorkspaceInfo: vi.fn(async () => shown),
@@ -175,7 +176,7 @@ describe('workspace history gate', () => {
     const empty = { ...repo, has_commits: false };
     expect(workspaceHistoryState(empty)).toBe('no-commits');
     expect(historyAllowsBuild(empty)).toBe(false);
-    const notGit = { ...repo, is_git_repo: false, branch: null, has_commits: false };
+    const notGit = { ...noHistory };
     expect(workspaceHistoryState(notGit)).toBe('missing');
     expect(historyAllowsBuild(notGit)).toBe(false);
   });
@@ -222,27 +223,26 @@ describe('GuidedDriverRow', () => {
     expect(open).toContain('npm install -g @deepseek-ai/dsh');
   });
 
+  const login = loginResult({ message_en: 'Started `dsh`. Finish signing in to DSH in the new window, then rescan.' });
+  const signedIn = (official_url = dsh.official_url) =>
+    renderRow({ driver: { ...dsh, official_url }, entry: entry('installed_unauthenticated'), login });
+
   test('after login shows the official URL and the terminal-window note', () => {
-    const login = loginResult({ message_en: 'Started `dsh`. Finish signing in to DSH in the new window, then rescan.' });
-    const html = renderRow({ entry: entry('installed_unauthenticated'), login });
+    const html = signedIn();
     expect(html).toContain('Sign in');
     expect(html).toContain('https://www.npmjs.com/package/@deepseek-ai/dsh');
     expect(html).toContain('in the new window');
   });
 
   test('renders driver.official_url as an anchor only for http/https protocols and renders unsafe schemes as plain text', () => {
-    const login = loginResult({ message_en: 'Finish signing in.' });
-    const renderUrl = (official_url: string) => renderRow({
-      driver: { ...dsh, official_url }, entry: entry('installed_unauthenticated'), login,
-    });
     for (const unsafeUrl of ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>', 'vbscript:msgbox(1)', '//evil.example/login']) {
-      const unsafeHtml = renderUrl(unsafeUrl);
+      const unsafeHtml = signedIn(unsafeUrl);
       expect(unsafeHtml).not.toContain('<a ');
       expect(unsafeHtml).not.toContain('href=');
       expect(unsafeHtml).toContain('<span');
     }
 
-    expect(renderUrl('http://localhost:8080/docs')).toContain('href="http://localhost:8080/docs"');
+    expect(signedIn('http://localhost:8080/docs')).toContain('href="http://localhost:8080/docs"');
   });
 
   test('renders installing progress bar and localized feedback when activeAction matches', () => {
@@ -418,12 +418,7 @@ describe('CLI filtering and team lineup customization helpers', () => {
   });
 
   test('assignAllRoles, assignRoleProvider, assignRoleModelSpec, and isLineupCustomized update roles and overrides immutably', () => {
-    const base = teamOf({
-      brainstorm_and_final_gate: 'gemini_sub',
-      tactical_planner: 'claude_sub',
-      critical_executor: 'codex_sub',
-      bulk_worker: 'dsh_opencode',
-    });
+    const base = teamOf({ ...byRole('gemini_sub', 'claude_sub', 'codex_sub'), bulk_worker: 'dsh_opencode' });
     const tiered = buildTieredLineup(base, ['gemini_sub', 'claude_sub', 'codex_sub', 'dsh_opencode'], BUILTIN_MODEL_CATALOG);
     // Gemini CLI does not offer the Gemini 4 line, so L0 goes to Claude; with no Codex list the offline
     // catalog only vouches for low/medium/high, so Sol's max becomes high.
@@ -648,30 +643,14 @@ describe('effort options', () => {
 
 describe('saved lineup profiles & last-used restoration', () => {
   const baseline: RecommendedLineup = {
-    ...teamOf({
-      brainstorm_and_final_gate: 'agy_sub',
-      tactical_planner: 'claude_sub',
-      critical_executor: 'codex_sub',
-    }),
-    model_overrides: {
-      brainstorm_and_final_gate: 'agy_sub:gemini-4-carbon@medium',
-      tactical_planner: 'claude_sub:claude-opus-5-5@medium',
-      critical_executor: 'codex_sub:gpt-6.2-sol@max',
-    },
+    ...teamOf(byRole('agy_sub', 'claude_sub', 'codex_sub')),
+    model_overrides: byRole('agy_sub:gemini-4-carbon@medium', 'claude_sub:claude-opus-5-5@medium', 'codex_sub:gpt-6.2-sol@max'),
   };
 
   test('applySavedLineup keeps valid saved choices and falls back when a provider is unavailable', () => {
     const saved = {
-      roles: {
-        brainstorm_and_final_gate: 'claude_sub',
-        tactical_planner: 'missing_cli',
-        critical_executor: 'codex_sub',
-      },
-      model_overrides: {
-        brainstorm_and_final_gate: 'claude_sub:claude-fable-5-2@medium',
-        tactical_planner: 'missing_cli:some-model@high',
-        critical_executor: 'codex_sub:gpt-6.2-astra@xhigh',
-      },
+      roles: byRole('claude_sub', 'missing_cli', 'codex_sub'),
+      model_overrides: byRole('claude_sub:claude-fable-5-2@medium', 'missing_cli:some-model@high', 'codex_sub:gpt-6.2-astra@xhigh'),
     };
     const restored = applySavedLineup(baseline, saved, ['agy_sub', 'claude_sub', 'codex_sub'], BUILTIN_MODEL_CATALOG);
     expect(restored.roles).toEqual({
@@ -702,6 +681,7 @@ const claudeDriver: CliDriver = {
   install_cmd: ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
 };
 const repo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
+const noHistory = { ...repo, is_git_repo: false, branch: null, has_commits: false };
 const sixRoles = {
   brainstorm_and_final_gate: 'claude_sub', tactical_planner: 'claude_sub', milestone_reviewer: 'claude_sub',
   critical_executor: 'claude_sub', micro_orchestrator: 'claude_sub', bulk_worker: 'claude_sub',
@@ -763,6 +743,16 @@ async function openInstall(screen: Screen, { label = 'Install', confirm = false 
   return { card, dialog };
 }
 
+async function openSetup(statuses: Parameters<typeof setupApi>[0], prepare?: (api: ReturnType<typeof setupApi>) => void) {
+  const api = setupApi(statuses);
+  prepare?.(api);
+  return { api, screen: await mountSetup(api) };
+}
+
+function refuseLogin(api: ReturnType<typeof setupApi>) {
+  api.loginCli.mockResolvedValue(loginResult({ launched: false, command: [], message_en: 'Unavailable' }));
+}
+
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
   const listeners = new Map<string, Set<EventListener>>();
   const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => {
@@ -819,7 +809,7 @@ const typePath = (screen: Screen, value: string) => act(async () => {
 
 describe('GuidedSetupStep interactions', () => {
   test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
-    const screen = await mountSetup(setupApi(['missing', 'installed_unauthenticated']));
+    const { screen } = await openSetup(['missing', 'installed_unauthenticated']);
     expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
     expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
@@ -827,7 +817,7 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('one ready CLI collapses cards, opens on demand and can collapse again', async () => {
-    const screen = await mountSetup(setupApi(['missing', 'ready']));
+    const { screen } = await openSetup(['missing', 'ready']);
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
     expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
@@ -839,10 +829,8 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('confirmation is required; a successful install highlights Sign In without starting login', async () => {
-    const api = setupApi(['missing', 'missing']);
     const install = deferred<CliInstallResult>();
-    api.installCli.mockReturnValue(install.promise);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['missing', 'missing'], mock => mock.installCli.mockReturnValue(install.promise));
     let { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     expect(api.installCli).not.toHaveBeenCalled();
@@ -864,8 +852,7 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('installing from expanded details keeps the highlighted sign-in visible when another CLI is ready', async () => {
-    const api = setupApi(['missing', 'ready']);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['missing', 'ready']);
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
     const { card } = await openInstall(screen, { confirm: true });
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -873,9 +860,7 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('a failed sign-in launch keeps the post-install action highlighted for retry', async () => {
-    const api = setupApi(['missing', 'missing']);
-    api.loginCli.mockResolvedValue(loginResult({ launched: false, command: [], message_en: 'Unavailable' }));
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['missing', 'missing'], refuseLogin);
     const { card } = await openInstall(screen, { confirm: true });
     await screen.click(screen.button(MESSAGES.en.guided.setup.login, card));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
@@ -885,9 +870,8 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('failed installation stays in the popover and does not offer sign-in', async () => {
-    const api = setupApi(['missing', 'missing']);
-    api.installCli.mockResolvedValue(installResult({ ok: false, returncode: 1, output: 'Install failed' }));
-    const screen = await mountSetup(api);
+    const failed = installResult({ ok: false, returncode: 1, output: 'Install failed' });
+    const { api, screen } = await openSetup(['missing', 'missing'], mock => mock.installCli.mockResolvedValue(failed));
     const { card, dialog } = await openInstall(screen, { confirm: true });
     expect(dialog.textContent).toContain('Install failed');
     expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
@@ -895,8 +879,7 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('focus after sign-in starts exactly one rescan, with no listener after unmount', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
     expect(screen.focusListenerCount()).toBe(1);
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
@@ -916,8 +899,7 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('returns to scanning on each later focus until sign-in is ready', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
@@ -941,10 +923,9 @@ describe('GuidedSetupStep interactions', () => {
   });
 
   test('a focus while login is starting waits for launch and shares any in-flight scan', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
     const login = deferred<CliLoginResult>();
-    api.loginCli.mockReturnValue(login.promise);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
+      mock => mock.loginCli.mockReturnValue(login.promise));
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await act(async () => { screen.focus(); screen.focus(); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
@@ -1222,41 +1203,43 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 });
 
 describe('GuidedSetupStep workspace and scan coordination', () => {
+  const setup = MESSAGES.en.guided.setup;
+  const openFolder = (folder: WorkspaceInfo) =>
+    openSetup(['missing', 'ready'], mock => mock.getWorkspaceInfo.mockResolvedValueOnce(folder));
+  function projectSession(saved: GuidedSession, generation = 1) {
+    const { client } = sessionBackedApi();
+    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation });
+    client.getGuidedSession.mockResolvedValue({ ...saved, workspace: { path: '/repo', generation: 1 } });
+    return client;
+  }
+
   test('Git initialization unlocks continuing once the workspace has a first commit', async () => {
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
-    const screen = await mountSetup(api);
-    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
+    const { api, screen } = await openFolder({ ...noHistory });
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
+    await screen.click(screen.button(setup.initGit));
     expect(api.initGitWorkspace).toHaveBeenCalledOnce();
-    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
+    expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
   });
 
   test('preserves the existing initial role and model overrides when continuing', async () => {
     const api = setupApi(['ready', 'ready']);
-    const screen = await mountSetup(api, vi.fn(), {
-      initialRoles: { tactical_planner: 'dsh_opencode' },
-      initialModelOverrides: { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' },
-    });
-    await screen.click(screen.button(MESSAGES.en.guided.setup.useLineup));
+    const roles = { tactical_planner: 'dsh_opencode' };
+    const overrides = { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' };
+    const screen = await mountSetup(api, vi.fn(), { initialRoles: roles, initialModelOverrides: overrides });
+    await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
-    expect(screen.onReady.mock.calls[0][0]).toMatchObject({
-      roles: { tactical_planner: 'dsh_opencode' },
-      model_overrides: { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' },
-    });
+    expect(screen.onReady.mock.calls[0][0]).toMatchObject({ roles, model_overrides: overrides });
   });
 
   test('creation requires a capable host and a versioned source workspace', async () => {
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 });
-    const screen = await mountSetup(api);
+    const { api, screen } = await openFolder({ ...repo, generation: 1 });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await screen.unmount();
     const createWorkspace = vi.fn();
     const legacyApi = { ...api, createWorkspace };
     const legacy = await mountSetup(legacyApi);
     expect(legacy.container.textContent).not.toContain(MESSAGES.en.unattended.create);
-    await legacy.click(legacy.button(MESSAGES.en.guided.setup.applyPath));
+    await legacy.click(legacy.button(setup.applyPath));
     expect(api.selectWorkspace).toHaveBeenCalledWith(repo.path);
     expect(createWorkspace).not.toHaveBeenCalled();
   });
@@ -1282,44 +1265,34 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(onWorkspaceChanged).not.toHaveBeenCalled();
   });
 
-  test('persists a browsed workspace through the session before continuing, preserving both drafts', async () => {
-    const { client, sessions, calls } = sessionBackedApi();
-    const screen = await mountSetup(client);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
-    expect(calls).toEqual(['browse', 'save:/next:/next']);
-    expect(sessions.get('/repo')?.brainstorm.latest_rfc_draft).toBe('# Old draft');
-    expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
-    expect(sessions.get('/next')?.workspace_path).toBe('/next');
-    await screen.click(screen.button(MESSAGES.en.guided.setup.useLineup));
-    expect(screen.onReady).toHaveBeenCalledOnce();
-    expect(sessions.get('/next')?.workspace_path).toBe('/next');
-  });
-
-  test('persists the selected path under the destination workspace identity', async () => {
-    const { client, sessions } = sessionBackedApi(2);
+  test.each([undefined, 2])('browsing preserves both drafts and saves to the destination before continuing (generation %s)', async generation => {
+    const { client, sessions, calls } = sessionBackedApi(generation);
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
-
-    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
-
-    expect(client.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: '/next' }, { path: '/next', generation: 2 });
-    expect(onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: '/next', generation: 2 }));
+    await screen.click(screen.button(setup.pickFolder));
+    expect(calls).toEqual(['browse', 'save:/next:/next']);
+    expect(onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: '/next', generation }));
+    if (generation) expect(client.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: '/next' }, { path: '/next', generation });
     expect(sessions.get('/repo')?.brainstorm.latest_rfc_draft).toBe('# Old draft');
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
+    expect(sessions.get('/next')?.workspace_path).toBe('/next');
+    await screen.click(screen.button(setup.useLineup));
+    expect(screen.onReady).toHaveBeenCalledOnce();
+    expect(sessions.get('/next')?.workspace_path).toBe('/next');
   });
 
   test('a workspace save failure blocks continuing and can be retried without discarding the destination draft', async () => {
     const { client, sessions } = sessionBackedApi();
     client.saveGuidedSession.mockRejectedValueOnce(new Error('Cannot save workspace'));
     const screen = await mountSetup(client);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    await screen.click(screen.button(setup.pickFolder));
     expect(screen.container.textContent).toContain('Cannot save workspace');
     expect(screen.onReady).not.toHaveBeenCalled();
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.useLineup);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    expect(screen.container.textContent).not.toContain(setup.useLineup);
+    await screen.click(screen.button(setup.applyPath));
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
     expect(sessions.get('/next')?.workspace_path).toBe('/next');
-    await screen.click(screen.button(MESSAGES.en.guided.setup.useLineup));
+    await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
   });
 
@@ -1333,7 +1306,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
 
-    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    await screen.click(screen.button(setup.pickFolder));
 
     expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
@@ -1347,10 +1320,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     ['auto', '/repo', 1], ['auto', null, 1], ['continue', '/old', 1], ['accept', null, 1], ['manual', '/repo', 1], ['continue', '/repo', 2],
     ['handoff', '/repo', 2],
   ] as const)('%s with saved path %s writes through the session that owns the folder (generation %i)', async (action, saved, generation) => {
-    const { client } = sessionBackedApi();
-    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation });
-    const loaded = { ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2, workspace: { path: '/repo', generation: 1 } };
-    client.getGuidedSession.mockResolvedValue(loaded);
+    const client = projectSession({ ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2 }, generation);
     const { accept, manual } = MESSAGES.en.guided.m3.lineup.firstUse;
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), {
@@ -1368,11 +1338,22 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(client.saveGuidedSession.mock.calls).toEqual(generation === 2 ? [target] : saved === '/repo' ? [] : [[...target, 2]]);
   });
 
+  test.each([true, false])('an automatic step paused while the path saves continues once (resumed before the receipt: %s)', async resumed => {
+    const client = projectSession({ ...sessionFor('/repo', ''), workspace_path: null });
+    const receipt = deferred<GuidedSession>();
+    client.saveGuidedSession.mockReturnValueOnce(receipt.promise);
+    const screen = await mountSetup(client, vi.fn(), { autoContinue: true });
+    await screen.rerender({ autoContinue: false });
+    if (resumed) await screen.rerender({ autoContinue: true });
+    await act(async () => receipt.resolve(sessionFor('/repo', '')));
+    expect(screen.onReady).toHaveBeenCalledTimes(resumed ? 1 : 0);
+    await screen.rerender({ autoContinue: true });
+    expect(screen.onReady).toHaveBeenCalledOnce();
+    expect(client.saveGuidedSession).toHaveBeenCalledOnce();
+  });
+
   test('a conflict while saving the owned path keeps the wizard where it is and is not retried', async () => {
-    const { client } = sessionBackedApi();
-    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
-    const loaded = { ...sessionFor('/old', ''), revision: 2, workspace: { path: '/repo', generation: 1 } };
-    client.getGuidedSession.mockResolvedValue(loaded);
+    const client = projectSession({ ...sessionFor('/old', ''), revision: 2 });
     client.saveGuidedSession.mockRejectedValueOnce(new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' }));
     const screen = await mountSetup(client, vi.fn(), { autoContinue: true });
     expect(screen.container.textContent).toContain('Session updated elsewhere');
@@ -1399,17 +1380,16 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
       onWorkspaceChanged: (info) => events.push(`changed:${info.path}`),
     });
     expect(client.getGuidedSession).not.toHaveBeenCalled();
-    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    await screen.click(screen.button(setup.pickFolder));
     expect(events).toEqual(['flush', 'browse', 'save:/next', 'flush', 'changed:/next']);
   });
 
   test('a manual rescan and the sign-in focus share the same in-flight request', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const screen = await mountSetup(api);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
+    await screen.click(screen.button(setup.login));
     const scan = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(scan.promise);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    await screen.click(screen.button(setup.rescan));
     await act(async () => { screen.focus(); screen.focus(); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
@@ -1417,10 +1397,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test.each([['/next', false], ['/repo', true]])('opening %s starts a fresh scan the previous one cannot overwrite', async (path, ready) => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
     const selection = deferred<WorkspaceInfo>();
-    api.selectWorkspace.mockReturnValueOnce(selection.promise);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
+      mock => mock.selectWorkspace.mockReturnValueOnce(selection.promise));
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await typePath(screen, path);
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
@@ -1438,33 +1417,28 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('a sign-in that does not launch does not schedule a focus rescan', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    api.loginCli.mockResolvedValue(loginResult({ launched: false, command: [], message_en: 'Unavailable' }));
-    const screen = await mountSetup(api);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'], refuseLogin);
+    await screen.click(screen.button(setup.login));
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
   });
 
   test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
     const screen = await mountSetup(setupApi(['ready', 'missing']));
-    const input = () => pathField(screen);
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+    expect(screen.container.textContent).not.toContain(setup.resetPath);
 
     await typePath(screen, '/edited/path');
-    expect(propsOf(input()).value).toBe('/edited/path');
-    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.resetPath);
+    expect(propsOf(pathField(screen)).value).toBe('/edited/path');
+    expect(screen.container.textContent).toContain(setup.resetPath);
 
-    await screen.click(screen.button(MESSAGES.en.guided.setup.resetPath));
-    expect(propsOf(input()).value).toBe(repo.path);
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+    await screen.click(screen.button(setup.resetPath));
+    expect(propsOf(pathField(screen)).value).toBe(repo.path);
+    expect(screen.container.textContent).not.toContain(setup.resetPath);
   });
 
   test('a typed path that is not open yet holds every action on the current project', async () => {
-    const api = setupApi(['missing', 'ready']);
-    api.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' });
-    const screen = await mountSetup(api);
-    const setup = MESSAGES.en.guided.setup;
+    const { api, screen } = await openSetup(['missing', 'ready'],
+      mock => mock.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' }));
     await typePath(screen, '/next');
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
     expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
@@ -1492,11 +1466,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('version history is not turned on for the current project while another path is typed', async () => {
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, is_git_repo: false, branch: null, has_commits: false });
-    const screen = await mountSetup(api);
+    const { screen } = await openFolder({ ...noHistory });
     await typePath(screen, '/next');
-    expect(propsOf(screen.button(MESSAGES.en.guided.setup.initGit)).disabled).toBe(true);
+    expect(propsOf(screen.button(setup.initGit)).disabled).toBe(true);
   });
 });
 
@@ -1539,9 +1511,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const channelText = (screen: Screen, part: 'models' | 'window') => screen.container.find('*', (node) => (
     node.getAttribute(`data-channel-${part}`) === 'claude_sub'))?.textContent;
 
-  async function mountReporting(api: ReturnType<typeof setupApi>, extra: Partial<GuidedSetupStepProps> = {}) {
+  async function mountReporting(api = setupApi(['missing', 'ready']), extra: Partial<GuidedSetupStepProps> = {}) {
     const reports: SetupReadinessReport[] = [];
-    return { reports, screen: await mountSetup(api, vi.fn(), { ...extra, onReadiness: (report) => { reports.push(report); } }) };
+    const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
+    return { api, reports, screen };
   }
 
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
@@ -1685,8 +1658,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test.each(['a workspace switch', 'an unmount'])('a check that fails only after %s was replaced and reports no failure', async (event) => {
-    const api = setupApi(['missing', 'ready']);
-    const { screen, reports } = await mountReporting(api);
+    const { api, screen, reports } = await mountReporting();
     const info = deferred<WorkspaceInfo>();
     api.getWorkspaceInfo.mockReturnValueOnce(info.promise);
     let stale: Promise<Rechecked>;
@@ -1701,8 +1673,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('a failed check resolves with no input and shows the error in the wizard', async () => {
-    const api = setupApi(['missing', 'ready']);
-    const { screen, reports } = await mountReporting(api);
+    const { api, screen, reports } = await mountReporting();
     api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
     let fresh: Rechecked;
     await act(async () => { fresh = await reports.at(-1)!.recheck(); });
@@ -1733,13 +1704,12 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(propsOf(pathField(setupScreen)).placeholder).toBe(MESSAGES.en.guided.setup.pathPlaceholder);
     await setupScreen.unmount();
 
-    const onReady = vi.fn();
-    const screen = await mountSetup(setupApi(['missing', 'ready']), onReady, { continueLabel: 'Done' });
+    const screen = await mountSetup(setupApi(['missing', 'ready']), vi.fn(), { continueLabel: 'Done' });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.useLineup);
     // Opened over the blueprint, there is no "next step" to describe.
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.nextStepNote);
     await screen.click(screen.button('Done'));
-    expect(onReady).toHaveBeenCalledOnce();
+    expect(screen.onReady).toHaveBeenCalledOnce();
   });
 
   test('does not continue on its own while something is missing', async () => {
@@ -1748,7 +1718,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await noTeam.unmount();
 
     const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValue({ ...repo, is_git_repo: false, branch: null, has_commits: false });
+    api.getWorkspaceInfo.mockResolvedValue({ ...noHistory });
     const noGit = await mountSetup(api, vi.fn(), { autoContinue: true });
     expect(noGit.onReady).not.toHaveBeenCalled();
   });
@@ -1785,8 +1755,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('ignores Enter on the workspace path input during IME composition', async () => {
-    const api = setupApi(['missing', 'ready']);
-    const screen = await mountSetup(api);
+    const { api, screen } = await openSetup(['missing', 'ready']);
     await typePath(screen, '/next');
     const onKeyDown = propsOf(pathField(screen)).onKeyDown as (event: object) => void;
     const preventDefault = vi.fn();
@@ -1798,7 +1767,6 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(api.selectWorkspace).not.toHaveBeenCalled();
     expect(preventDefault).not.toHaveBeenCalled();
 
-    api.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' });
     await act(async () => {
       onKeyDown({ key: 'Enter', keyCode: 13, nativeEvent: { isComposing: false }, preventDefault });
       await Promise.resolve();
@@ -1810,9 +1778,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('updating initialRoles, initialModelOverrides, onFirstUseRead, or locale does not re-run the initial load or CLI scan', async () => {
     const api = setupApi(['missing', 'ready']);
     const { screen, reports } = await mountReporting(api, { initialRoles: null, initialModelOverrides: null, onFirstUseRead: vi.fn() });
-    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(1);
-    expect(api.getCliRegistry).toHaveBeenCalledTimes(1);
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    const loads = () => [api.getWorkspaceInfo, api.getCliRegistry, api.scanCliRegistry].map((read) => read.mock.calls.length);
+    expect(loads()).toEqual([1, 1, 1]);
     expect(reports.at(-1)?.checking).toBe(false);
     const reportsBefore = reports.length;
 
@@ -1823,9 +1790,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       onFirstUseRead: vi.fn(),
     });
 
-    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(1);
-    expect(api.getCliRegistry).toHaveBeenCalledTimes(1);
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    expect(loads()).toEqual([1, 1, 1]);
     expect(reports.slice(reportsBefore).every((report) => !report.checking)).toBe(true);
   });
 
@@ -1856,7 +1821,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
 
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
     const initGate = deferred<WorkspaceInfo & { created: boolean }>();
-    const nonGit: WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false, generation: 1 };
+    const nonGit: WorkspaceInfo = { ...noHistory, generation: 1 };
     const api = setupApi(['ready', 'ready']);
     api.getWorkspaceInfo.mockResolvedValue(nonGit);
     api.initGitWorkspace.mockReturnValue(initGate.promise);

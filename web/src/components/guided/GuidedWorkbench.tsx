@@ -1231,8 +1231,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
   // A ready workspace still needs the wizard while the first team awaits consent.
   const setupConflict = shownStep === 'setup' && guidedSession.sessionConflict === true;
-  const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error && !setupConflict;
-  const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
+  const setupReady = readiness?.state === 'ready' && !checkFailed && Boolean(session);
+  // The local view already names the next stage, but its write is still queued, in flight or waiting for a retry.
+  const enteringBlueprint = step === 'setup' && !runId && session?.active_stage === 'blueprint';
+  const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed)
+    && (!setupReady || (firstUse === 'first' && !enteringBlueprint));
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
@@ -1320,14 +1323,22 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (active && !runId && shownStep === 'brainstorm' && (checkFailed || workspaceIssue)
       && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
   }, [active, readiness, checkFailed, runId, shownStep]);
-  // Only a new setup requirement opens the wizard. Returning to the page does not.
-  useEffect(() => {
-    if (needsSetup && active && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
-  }, [needsSetup]);
-  // The reload notice is behind the wizard.
+  // Only a new setup requirement opens the wizard. Returning to the page does not. The reload notice is behind it.
   useEffect(() => {
     if (setupConflict) setSetupOpen(false);
-  }, [setupConflict]);
+    else if (needsSetup && active && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
+  }, [needsSetup, setupConflict]);
+  // A delayed receipt must not dismiss a tool panel the user opened during the save.
+  const confirmEntry = enteringBlueprint && !setupOpen && !hydratingSession && !workspaceSwitchPending && !resetBusy
+    && guidedSession.canSave !== false && !guidedSession.saving && !guidedSession.error;
+  useEffect(() => {
+    if (!confirmEntry) return;
+    let current = true;
+    void flushSession().then(saved => {
+      if (current && saved.active_stage === 'blueprint') setStep(nextStep('setup'));
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [confirmEntry, flushSession]);
   useLayoutEffect(() => {
     if (!launchActive && crossReview.confirmation.status === 'confirming') dispatchCrossReview({ type: 'cancel' });
   }, [launchActive, crossReview.confirmation.status]);
@@ -2674,7 +2685,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'open_setup' ? 'true' : undefined}
                 onClick={() => setSetupOpen(true)}>{copy.m3.readiness.openSetup}</button>
             </section>
-          ) : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
+          ) : setupReady && guidedSession.error ? null
+            : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
         {setupMounted ? (
@@ -2710,22 +2722,26 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 initialModelOverrides={lineup?.model_overrides ?? null}
                 onReadiness={reportSetup}
                 deferInitialScan={landingPending}
-                autoContinue={!landingPending && shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
+                autoContinue={!landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
+                  && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}
                 continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
                 onReady={(ready) => {
                   if (switchingWorkspace.current) return;
                   setSetupOpen(false);
                   setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
                   // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                  if (runId || resetBusy || resetInFlight.current || setupConflict) return;
-                  if (blueprintCustomized) return;
+                  if (runId || resetBusy || resetInFlight.current || setupConflict || blueprintCustomized) return;
                   setLineup(ready);
                   // A serialized value replaces the previous selection instead of recursively merging role maps.
                   if (session && guidedSession.canSave !== false) {
-                    saveSession({ active_stage: 'blueprint', workflow: {
-                      guided_selected_lineup: JSON.stringify(ready), guided_selected_run_id: session.active_run_id,
-                    } });
-                    void flushSession().then(() => setStep(nextStep('setup'))).catch(() => {});
+                    const selected = JSON.stringify(ready);
+                    // Continuing again with the same team waits for the write already under way.
+                    if (!enteringBlueprint || session.workflow.guided_selected_lineup !== selected) {
+                      saveSession({ active_stage: 'blueprint', workflow: {
+                        guided_selected_lineup: selected, guided_selected_run_id: session.active_run_id,
+                      } });
+                    }
+                    void flushSession().catch(() => {});
                   } else setStep(nextStep('setup'));
                 }}
               />
