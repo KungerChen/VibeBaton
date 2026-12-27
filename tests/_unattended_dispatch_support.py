@@ -83,7 +83,7 @@ class DispatchTestBase:
             (workdir / "fixed.txt").write_text("fixed")
             text = "repaired"
         elif role == "bulk_worker":
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0)
             output = workdir / "out"
             output.mkdir(exist_ok=True)
             (output / (extra_env["VIBEBATON_TASK_ID"] + ".txt")).write_text("done")

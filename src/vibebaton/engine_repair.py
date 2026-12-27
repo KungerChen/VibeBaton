@@ -573,6 +573,7 @@ class RepairMixin:
             raise _engine.GitError("Wrong candidate repository")
         if candidate.cycle and self.store.unattended_snapshot(node.run_id):
             self._audit_retry_candidate(candidate, spec, task_id, mid)
+        verified_source: str | None = None
         if commands:
             timeout = max(self.cfg.policies.gate_timeout_sec,
                           _engine.diagnosis.extended_gate_timeout(self.store.get_events(node.run_id, limit=-1)) or 0)
@@ -611,6 +612,7 @@ class RepairMixin:
                     suite = await _engine.run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
                                                        on_command_start=start, capture_command_errors=True)
                 isolated_checkout = check()
+                verified_source = _engine.evidence._checkout_digest(common, workdir, attachment)
                 self.store.log_event(node.run_id, "gate_commands_finished", task_id=task_id, milestone_id=mid,
                                      payload=dict(gate_owner, passed=bool(suite.passed and len(suite.results) == len(commands)
                                          and all(_engine.evidence.receipt_payload(node.node_kind, node.target_id, r)["passed"]
@@ -628,7 +630,7 @@ class RepairMixin:
         return _engine.evidence.index_gate_suite(
             validation, self.store.get_events(node.run_id, limit=-1),
             workdir=workdir, require_receipts=require_receipts,
-            expected_attachment=attachment,
+            expected_attachment=attachment, _verified_source=verified_source,
         )
 
     def _read_repair_receipt(self, row: dict, baseline: _engine.rr.RepairBaseline) -> tuple[_engine.rr.RepairReceipt, bytes]:

@@ -2037,10 +2037,16 @@ def _record_background_approval_failure(
 
 
 def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
-    is_git = is_git_repository(repo)
+    # Loose abbreviation names the branch exactly as ``symbolic-ref --short`` does.
+    probe = _git(repo, "rev-parse", "--is-inside-work-tree", "--abbrev-ref=loose", "--quiet", "--verify", "HEAD")
+    lines = probe.stdout.split("\n") if probe is not None else []
+    is_git = lines[0] == "true" if lines else is_git_repository(repo)
     branch = None
     has_commits = False
-    if is_git:
+    if (is_git and len(lines) == 3 and lines[1] not in ("", "HEAD") and not lines[2]
+            and probe.returncode == 0 and not probe.stderr):
+        branch, has_commits = lines[1].strip() or None, True
+    elif is_git:  # unborn, detached or ambiguous HEAD, or an unreliable combined answer
         head = _git(repo, "symbolic-ref", "--short", "-q", "HEAD")  # also names an unborn branch
         if head is not None and head.returncode == 0:
             branch = head.stdout.strip() or None
@@ -2245,11 +2251,16 @@ def _display_command(command: list[str], literals: tuple[re.Pattern[str], ...]) 
     return shown
 
 
-def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+def _provider_names_payload(config: BatonConfig) -> dict[str, dict[str, str]]:
     from . import dsh_profiles
 
-    literals = case_export._literal_secret_patterns(None, credentials_path, config)
     display_names = dsh_profiles.discovered_dsh_display_names()
+    return {name: {"display_name": display_names[name]} if name in display_names else {} for name in config.providers}
+
+
+def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+    literals = case_export._literal_secret_patterns(None, credentials_path, config)
+    names = _provider_names_payload(config)
     return {
         "config_path": str(path),
         "providers": {
@@ -2257,7 +2268,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
                 "max_concurrency": provider.max_concurrency,
                 "command": _display_command(provider.command, literals),
                 **({"billing_kind": provider.billing_kind} if provider.billing_kind is not None else {}),
-                **({"display_name": display_names[name]} if name in display_names else {}),
+                **names[name],
             }
             for name, provider in config.providers.items()
         },
@@ -4014,6 +4025,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # Same-origin checks cannot stop clickjacking, so no other site may frame Studio.
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         # Polling and SSE would print an access line every few seconds; keep failures unless VIBEBATON_ACCESS_LOG=1.
@@ -4791,6 +4803,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {key: result[key] for key in ("status", "visited_nodes", "trace")})
 
     def _get_config_roles(self) -> None:
+        if parse_qs(urlsplit(self.path).query).get("providers") == ["1"]:
+            # The setup wizard only needs the configured names; the full reply below also checks every provider.
+            with self.server.config_lock:
+                config = self.server.loader.current
+                workspace = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
+            self._send_json(200, {"workspace": workspace, "providers": _provider_names_payload(config)})
+            return
         with self.server.config_lock:
             config = self.server.loader.current
             payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
@@ -5972,13 +5991,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_workspace_worktree_presets(self) -> None:
         with self.server.config_lock:
-            payload = _worktree_presets_payload(
-                self.server.repo_path,
-                self.server.loader.path,
-                self.server.loader.current.worktree,
-                self.server.workspace_generation,
-            )
-        self._send_json(200, payload)
+            repo, path = self.server.repo_path, self.server.loader.path
+            settings = deepcopy(self.server.loader.current.worktree)
+            generation = self.server.workspace_generation
+        self._send_json(200, _worktree_presets_payload(repo, path, settings, generation))
 
     def _put_workspace_worktree_presets(self) -> None:
         payload = self._read_json_body()
@@ -8864,7 +8880,7 @@ class VibeBatonWebServer:
             url_host = unbracketed
         self.url = f"http://{url_host}:{self.server.server_address[1]}"
 
-    def serve_forever(self) -> None:
+    def serve_forever(self, poll_interval: float | None = None) -> None:
         cache = _model_catalog_cache_path(self.server.credentials_path)
         model_catalog.start_daily_sync(
             cache_path=cache,
@@ -8888,7 +8904,7 @@ class VibeBatonWebServer:
 
             watcher = threading.Thread(target=_watch_disconnect, name="studio-disconnect-watcher", daemon=True)
             watcher.start()
-        self.server.serve_forever()
+        self.server.serve_forever() if poll_interval is None else self.server.serve_forever(poll_interval=poll_interval)
 
     def shutdown(self) -> None:
         try:

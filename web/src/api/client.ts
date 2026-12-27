@@ -122,6 +122,10 @@ type WireRoleConfig = Omit<RoleConfig, 'fallback'> & {
   fallback: (string | { provider: string; model: string })[];
 };
 
+/** The configured providers, ready or not; older servers answer with the full roles config instead. */
+export type ConfiguredProvidersResponse = Pick<RolesConfigResponse, 'workspace' | 'provider_display_names'>
+  & { providers: Record<string, { display_name?: string }> };
+
 type WireRolesConfigResponse = Omit<RolesConfigResponse, 'roles'> & {
   roles: Record<string, WireRoleConfig>;
 };
@@ -344,6 +348,7 @@ export interface RestartStudioResult {
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  providers: Record<string, BaseRolesConfigResponse['providers'][string] & { display_name?: string }>;
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
@@ -2404,11 +2409,31 @@ export class BatonApiClient {
     return this.requestJson('/api/graph/simulate', { method: 'POST', body: { graph, scenario } });
   }
 
-  async getRoles(): Promise<RolesConfigResponse | null> {
-    return this.mode === 'demo' ? null : this.getRolesConfig();
+  async getRoles(signal?: AbortSignal): Promise<RolesConfigResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig(undefined, signal);
   }
 
-  async getRolesConfig(): Promise<RolesConfigResponse> {
+  /** Only the configured provider names, without the checks behind the full roles config. */
+  async getConfiguredProviders(signal?: AbortSignal): Promise<ConfiguredProvidersResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig('providers', signal);
+  }
+
+  /** Registers the provider display names a response carries, on its own field or on each provider. */
+  private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
+    path: string, write?: { method: 'POST'; body: object }, signal?: AbortSignal,
+  ): Promise<T> {
+    const result = await this.requestJson<T>(path, write, signal);
+    registerProviderDisplayNames(result.provider_display_names);
+    registerProviderDisplayNames(Object.fromEntries(
+      Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
+    ));
+    return result;
+  }
+
+  getRolesConfig(only: 'providers', signal?: AbortSignal): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(only: undefined, signal?: AbortSignal): Promise<RolesConfigResponse>;
+  getRolesConfig(): Promise<RolesConfigResponse>;
+  async getRolesConfig(only?: 'providers', signal?: AbortSignal): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
     if (this.mode === 'demo') {
       return {
         ...structuredClone(DEMO_ROLES_CONFIG),
@@ -2417,16 +2442,9 @@ export class BatonApiClient {
         policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
-    const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    if (only) return this.readProviderNames<ConfiguredProvidersResponse>('/api/config/roles?providers=1', undefined, signal);
+    const config = await this.readProviderNames<WireRolesConfigResponse>('/api/config/roles', undefined, signal);
     if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
-    const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
-    for (const [name, entry] of Object.entries(config.providers ?? {})) {
-      const displayName = (entry as { display_name?: unknown }).display_name;
-      if (typeof displayName === 'string' && displayName.trim()) {
-        providerDisplayNames[name] = displayName;
-      }
-    }
-    registerProviderDisplayNames(providerDisplayNames);
     return {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
@@ -2878,8 +2896,8 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval-policy`, { method: 'POST', body });
   }
 
-  getCliRegistry(): Promise<CliRegistry> {
-    return this.requestJson('/api/cli-registry');
+  getCliRegistry(signal?: AbortSignal): Promise<CliRegistry> {
+    return this.requestJson('/api/cli-registry', undefined, signal);
   }
 
   /** The workspace this device sends with an organization-scoped Anthropic key; empty when unset. */
@@ -2970,13 +2988,11 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  async scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
-    const res = await this.requestJson<CliRegistryScanResponse>('/api/cli-registry/scan', {
+  scanCliRegistry(repoPath?: string, force?: boolean, signal?: AbortSignal): Promise<CliRegistryScanResponse> {
+    return this.readProviderNames('/api/cli-registry/scan', {
       method: 'POST',
       body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
-    });
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
+    }, signal);
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {
@@ -2989,8 +3005,8 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry/login', { method: 'POST', body: { id: cliId } });
   }
 
-  getWorkspaceInfo(): Promise<WorkspaceInfo> {
-    return this.requestJson('/api/workspace/info');
+  getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {
+    return this.requestJson('/api/workspace/info', undefined, signal);
   }
 
   getLaunchBase(): Promise<LaunchBase> {
@@ -3083,9 +3099,9 @@ export class BatonApiClient {
     });
   }
 
-  getLineupProfiles(): Promise<LineupProfilesResponse> {
+  getLineupProfiles(signal?: AbortSignal): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson('/api/lineup-profiles');
+    return this.requestJson('/api/lineup-profiles', undefined, signal);
   }
 
   saveLineupProfile(payload: {
@@ -3136,9 +3152,9 @@ export class BatonApiClient {
     return this.requestJson('/api/brainstorm/chat', { method: 'POST', body: payload });
   }
 
-  async getGuidedSession(): Promise<GuidedSessionSnapshot> {
+  async getGuidedSession(signal?: AbortSignal): Promise<GuidedSessionSnapshot> {
     const { session, workspace } = await this.requestJson<{ session: GuidedSession; workspace?: WorkspaceIdentity }>(
-      '/api/guided/session',
+      '/api/guided/session', undefined, signal,
     );
     return workspace ? { ...session, workspace } : session;
   }
@@ -3199,10 +3215,8 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  async getModelCatalog(): Promise<ModelCatalogResponse> {
-    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
+  getModelCatalog(signal?: AbortSignal): Promise<ModelCatalogResponse> {
+    return this.readProviderNames('/api/models/catalog', undefined, signal);
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {

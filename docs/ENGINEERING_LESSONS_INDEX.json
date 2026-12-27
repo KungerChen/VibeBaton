@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sha256": "9f15e6a065aa37701daec6ae7b470b91740c1d02663a3754c82c6cf64dfc03f8",
+  "sha256": "455c2bf612fbb9cb25999a1a2ffb23f0287e0ed4b0b4a7b13b2e4cea1f5e793b",
   "entries": [
     {
       "id": "HTTP-001",
@@ -721,6 +721,41 @@
       "end": 158
     },
     {
+      "id": "GIT-008",
+      "title": "生产修复提交与封存候选路径的零风险 Git 子进程去重（守住跨变更 TOCTOU 边界）",
+      "section": "5. 自举与分支交付纪律",
+      "tags": [
+        "git_ops",
+        "TOCTOU",
+        "write-tree",
+        "_repair_dirty",
+        "switch_before_index",
+        "merge-base",
+        "rev-list",
+        "rev-parse",
+        "check_sealed_candidate",
+        "_verified_source",
+        "_read_verified_head_tree_fast",
+        "_review_workspace",
+        "去重",
+        "性能"
+      ],
+      "files": [
+        "src/vibebaton/git_ops.py",
+        "src/vibebaton/engine_review.py",
+        "src/vibebaton/engine_repair.py",
+        "src/vibebaton/evidence.py",
+        "src/vibebaton/repair_material.py",
+        "tests/test_git_ops.py"
+      ],
+      "related": [
+        "GIT-006",
+        "TEST-008"
+      ],
+      "start": 161,
+      "end": 162
+    },
+    {
       "id": "CLI-001",
       "title": "旧版 Codex 过滤可用模型",
       "section": "6. 命令行调外部模型做只读评审",
@@ -732,8 +767,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 162,
-      "end": 162
+      "start": 166,
+      "end": 166
     },
     {
       "id": "CLI-002",
@@ -747,8 +782,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 164,
-      "end": 164
+      "start": 168,
+      "end": 168
     },
     {
       "id": "CLI-003",
@@ -762,8 +797,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 166,
-      "end": 166
+      "start": 170,
+      "end": 170
     },
     {
       "id": "CLI-004",
@@ -784,8 +819,8 @@
       "related": [
         "ENG-001"
       ],
-      "start": 169,
-      "end": 171
+      "start": 173,
+      "end": 175
     },
     {
       "id": "CLI-005",
@@ -806,8 +841,8 @@
         "CLI-004",
         "ENG-001"
       ],
-      "start": 174,
-      "end": 176
+      "start": 178,
+      "end": 180
     },
     {
       "id": "CLI-006",
@@ -831,8 +866,8 @@
       "related": [
         "CLI-002"
       ],
-      "start": 179,
-      "end": 180
+      "start": 183,
+      "end": 184
     },
     {
       "id": "WIN-003",
@@ -848,8 +883,8 @@
         "src/vibebaton/cli_runner.py"
       ],
       "related": [],
-      "start": 188,
-      "end": 188
+      "start": 192,
+      "end": 192
     },
     {
       "id": "WIN-004",
@@ -867,8 +902,8 @@
       "related": [
         "WIN-002"
       ],
-      "start": 190,
-      "end": 190
+      "start": 194,
+      "end": 194
     },
     {
       "id": "WIN-002",
@@ -888,8 +923,8 @@
         "tests/test_gate_process_cleanup.py"
       ],
       "related": [],
-      "start": 192,
-      "end": 194
+      "start": 196,
+      "end": 198
     },
     {
       "id": "WIN-005",
@@ -905,8 +940,8 @@
         "src/vibebaton/desktop_app.py"
       ],
       "related": [],
-      "start": 196,
-      "end": 196
+      "start": 200,
+      "end": 200
     },
     {
       "id": "WIN-006",
@@ -922,8 +957,8 @@
         "src/vibebaton/cli_runner.py"
       ],
       "related": [],
-      "start": 198,
-      "end": 198
+      "start": 202,
+      "end": 202
     },
     {
       "id": "WIN-001",
@@ -945,8 +980,8 @@
       "related": [
         "WIN-007"
       ],
-      "start": 202,
-      "end": 205
+      "start": 206,
+      "end": 209
     },
     {
       "id": "WIN-007",
@@ -966,8 +1001,8 @@
         "tests/test_search_lessons.py"
       ],
       "related": [],
-      "start": 207,
-      "end": 210
+      "start": 211,
+      "end": 214
     },
     {
       "id": "WIN-019",
@@ -995,8 +1030,8 @@
       "related": [
         "WIN-007"
       ],
-      "start": 212,
-      "end": 213
+      "start": 216,
+      "end": 217
     },
     {
       "id": "WIN-008",
@@ -1008,8 +1043,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 217,
-      "end": 217
+      "start": 221,
+      "end": 221
     },
     {
       "id": "WIN-009",
@@ -1022,8 +1057,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 219,
-      "end": 219
+      "start": 223,
+      "end": 223
     },
     {
       "id": "WIN-010",
@@ -1040,8 +1075,8 @@
         "AGENTS.md"
       ],
       "related": [],
-      "start": 221,
-      "end": 221
+      "start": 225,
+      "end": 225
     },
     {
       "id": "WIN-016",
@@ -1062,8 +1097,8 @@
         "src/vibebaton/studio_build.py"
       ],
       "related": [],
-      "start": 223,
-      "end": 223
+      "start": 227,
+      "end": 227
     },
     {
       "id": "WIN-011",
@@ -1078,8 +1113,8 @@
         "LOG.md"
       ],
       "related": [],
-      "start": 225,
-      "end": 225
+      "start": 229,
+      "end": 229
     },
     {
       "id": "WIN-012",
@@ -1094,8 +1129,8 @@
         "src/vibebaton/desktop_app.py"
       ],
       "related": [],
-      "start": 229,
-      "end": 229
+      "start": 233,
+      "end": 233
     },
     {
       "id": "WIN-013",
@@ -1110,8 +1145,8 @@
         "tests/process_tree_probe.py"
       ],
       "related": [],
-      "start": 231,
-      "end": 231
+      "start": 235,
+      "end": 235
     },
     {
       "id": "WIN-014",
@@ -1130,8 +1165,8 @@
         "src/vibebaton/studio_build.py"
       ],
       "related": [],
-      "start": 233,
-      "end": 235
+      "start": 237,
+      "end": 239
     },
     {
       "id": "WIN-015",
@@ -1151,8 +1186,8 @@
         "tests/test_review_parts.py"
       ],
       "related": [],
-      "start": 237,
-      "end": 238
+      "start": 241,
+      "end": 242
     },
     {
       "id": "WIN-017",
@@ -1174,8 +1209,8 @@
       "related": [
         "WIN-004"
       ],
-      "start": 241,
-      "end": 243
+      "start": 245,
+      "end": 247
     },
     {
       "id": "WIN-018",
@@ -1201,8 +1236,8 @@
       "related": [
         "DATA-003"
       ],
-      "start": 245,
-      "end": 247
+      "start": 249,
+      "end": 251
     },
     {
       "id": "WIN-020",
@@ -1230,8 +1265,8 @@
         "WIN-018",
         "TEST-009"
       ],
-      "start": 250,
-      "end": 251
+      "start": 254,
+      "end": 255
     },
     {
       "id": "WIN-021",
@@ -1258,8 +1293,8 @@
         "WIN-003",
         "WIN-004"
       ],
-      "start": 254,
-      "end": 255
+      "start": 258,
+      "end": 259
     },
     {
       "id": "WIN-022",
@@ -1286,8 +1321,8 @@
         "WIN-007",
         "WIN-018"
       ],
-      "start": 258,
-      "end": 259
+      "start": 262,
+      "end": 263
     },
     {
       "id": "WIN-023",
@@ -1322,8 +1357,8 @@
         "WIN-021",
         "SAFE-003"
       ],
-      "start": 262,
-      "end": 263
+      "start": 266,
+      "end": 267
     },
     {
       "id": "TEST-001",
@@ -1343,8 +1378,8 @@
         "tests/test_run_tests_parallel.py"
       ],
       "related": [],
-      "start": 271,
-      "end": 276
+      "start": 275,
+      "end": 280
     },
     {
       "id": "TEST-003",
@@ -1365,8 +1400,8 @@
       "related": [
         "ENG-006"
       ],
-      "start": 278,
-      "end": 280
+      "start": 282,
+      "end": 284
     },
     {
       "id": "TEST-004",
@@ -1381,8 +1416,8 @@
         "scripts/run_tests_parallel.py"
       ],
       "related": [],
-      "start": 282,
-      "end": 282
+      "start": 286,
+      "end": 286
     },
     {
       "id": "TEST-005",
@@ -1401,8 +1436,8 @@
         "src/vibebaton/cli_runner.py"
       ],
       "related": [],
-      "start": 286,
-      "end": 289
+      "start": 290,
+      "end": 293
     },
     {
       "id": "TEST-006",
@@ -1418,8 +1453,8 @@
         "src/vibebaton/web_auth.py"
       ],
       "related": [],
-      "start": 291,
-      "end": 293
+      "start": 295,
+      "end": 297
     },
     {
       "id": "TEST-002",
@@ -1439,8 +1474,8 @@
         "TEST-005",
         "TEST-006"
       ],
-      "start": 295,
-      "end": 297
+      "start": 299,
+      "end": 301
     },
     {
       "id": "TEST-007",
@@ -1455,8 +1490,8 @@
         "src/vibebaton/gates.py"
       ],
       "related": [],
-      "start": 301,
-      "end": 301
+      "start": 305,
+      "end": 305
     },
     {
       "id": "TEST-008",
@@ -1472,8 +1507,41 @@
         "scripts/run_tests_parallel.py"
       ],
       "related": [],
-      "start": 303,
-      "end": 303
+      "start": 307,
+      "end": 307
+    },
+    {
+      "id": "TEST-018",
+      "title": "高并发回归测试防抖与进程内 Git 模板目录缓存",
+      "section": "3. 基于度量做性能优化，不被直觉误导",
+      "tags": [
+        "并发",
+        "抖动",
+        "flake",
+        "poll_interval",
+        "thread.join",
+        "copytree",
+        "模板缓存",
+        "git_init",
+        "lineage_fixtures",
+        "test_assistant_telemetry"
+      ],
+      "files": [
+        "tests/test_assistant_telemetry.py",
+        "tests/test_cli_error_boundaries.py",
+        "tests/test_credentials.py",
+        "tests/lineage_fixtures.py",
+        "tests/test_repair_scope.py",
+        "tests/test_repair_milestones.py",
+        "tests/test_milestone_recovery.py"
+      ],
+      "related": [
+        "TEST-001",
+        "TEST-008",
+        "TEST-017"
+      ],
+      "start": 310,
+      "end": 311
     },
     {
       "id": "TEST-009",
@@ -1502,8 +1570,8 @@
       "related": [
         "TEST-005"
       ],
-      "start": 307,
-      "end": 317
+      "start": 315,
+      "end": 325
     },
     {
       "id": "TEST-010",
@@ -1532,8 +1600,8 @@
         "TEST-003",
         "TEST-004"
       ],
-      "start": 321,
-      "end": 335
+      "start": 329,
+      "end": 343
     },
     {
       "id": "TEST-011",
@@ -1559,8 +1627,8 @@
         "TEST-003",
         "TEST-004"
       ],
-      "start": 339,
-      "end": 342
+      "start": 347,
+      "end": 350
     },
     {
       "id": "TEST-012",
@@ -1584,8 +1652,8 @@
         "TEST-009",
         "TEST-011"
       ],
-      "start": 346,
-      "end": 348
+      "start": 354,
+      "end": 356
     },
     {
       "id": "TEST-013",
@@ -1609,8 +1677,8 @@
         "TEST-010",
         "TEST-011"
       ],
-      "start": 352,
-      "end": 354
+      "start": 360,
+      "end": 362
     },
     {
       "id": "TEST-014",
@@ -1632,8 +1700,8 @@
         "TEST-011",
         "TEST-013"
       ],
-      "start": 359,
-      "end": 361
+      "start": 367,
+      "end": 369
     },
     {
       "id": "TEST-015",
@@ -1653,8 +1721,8 @@
         "web/src/testSupport/reactDom.ts"
       ],
       "related": [],
-      "start": 365,
-      "end": 365
+      "start": 373,
+      "end": 373
     },
     {
       "id": "TEST-016",
@@ -1675,8 +1743,8 @@
       "related": [
         "TEST-015"
       ],
-      "start": 368,
-      "end": 369
+      "start": 376,
+      "end": 377
     },
     {
       "id": "TEST-017",
@@ -1706,8 +1774,8 @@
         "TEST-011",
         "TEST-015"
       ],
-      "start": 372,
-      "end": 373
+      "start": 380,
+      "end": 381
     },
     {
       "id": "UI-001",
@@ -1725,8 +1793,8 @@
       "related": [
         "UI-003"
       ],
-      "start": 381,
-      "end": 381
+      "start": 389,
+      "end": 389
     },
     {
       "id": "UI-002",
@@ -1745,8 +1813,8 @@
         "tests/test_http_provider_engine.py"
       ],
       "related": [],
-      "start": 383,
-      "end": 385
+      "start": 391,
+      "end": 393
     },
     {
       "id": "UI-003",
@@ -1763,8 +1831,8 @@
         "src/vibebaton/web_assistant.py"
       ],
       "related": [],
-      "start": 387,
-      "end": 387
+      "start": 395,
+      "end": 395
     },
     {
       "id": "UI-019",
@@ -1793,8 +1861,8 @@
         "UI-001",
         "UI-003"
       ],
-      "start": 389,
-      "end": 391
+      "start": 397,
+      "end": 399
     },
     {
       "id": "UI-004",
@@ -1812,8 +1880,8 @@
       "related": [
         "HTTP-007"
       ],
-      "start": 395,
-      "end": 396
+      "start": 403,
+      "end": 404
     },
     {
       "id": "UI-020",
@@ -1836,8 +1904,8 @@
       "related": [
         "UI-004"
       ],
-      "start": 398,
-      "end": 399
+      "start": 406,
+      "end": 407
     },
     {
       "id": "UI-005",
@@ -1854,8 +1922,8 @@
         "web/src/engine/liveRunGraph.ts"
       ],
       "related": [],
-      "start": 403,
-      "end": 405
+      "start": 411,
+      "end": 413
     },
     {
       "id": "UI-006",
@@ -1870,8 +1938,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 407,
-      "end": 409
+      "start": 415,
+      "end": 417
     },
     {
       "id": "UI-007",
@@ -1884,8 +1952,8 @@
       ],
       "files": [],
       "related": [],
-      "start": 411,
-      "end": 411
+      "start": 419,
+      "end": 419
     },
     {
       "id": "UI-008",
@@ -1901,8 +1969,8 @@
         "web/src/components/ui/MarkdownView.css"
       ],
       "related": [],
-      "start": 413,
-      "end": 413
+      "start": 421,
+      "end": 421
     },
     {
       "id": "UI-009",
@@ -1921,8 +1989,8 @@
       "related": [
         "UI-010"
       ],
-      "start": 415,
-      "end": 418
+      "start": 423,
+      "end": 426
     },
     {
       "id": "UI-010",
@@ -1942,8 +2010,8 @@
       "related": [
         "UI-009"
       ],
-      "start": 420,
-      "end": 422
+      "start": 428,
+      "end": 430
     },
     {
       "id": "UI-017",
@@ -1967,8 +2035,8 @@
         "src/vibebaton/studio_startup.py"
       ],
       "related": [],
-      "start": 425,
-      "end": 425
+      "start": 433,
+      "end": 433
     },
     {
       "id": "UI-018",
@@ -1988,8 +2056,8 @@
         "web/src/components/QuickStartModal.css"
       ],
       "related": [],
-      "start": 427,
-      "end": 427
+      "start": 435,
+      "end": 435
     },
     {
       "id": "UI-021",
@@ -2017,8 +2085,8 @@
         "UI-005",
         "UI-020"
       ],
-      "start": 430,
-      "end": 431
+      "start": 438,
+      "end": 439
     },
     {
       "id": "UI-022",
@@ -2050,8 +2118,8 @@
         "UI-015",
         "UI-019"
       ],
-      "start": 434,
-      "end": 435
+      "start": 442,
+      "end": 443
     },
     {
       "id": "UI-011",
@@ -2069,8 +2137,8 @@
         "web/src/components/settings/AssistantSettings.tsx"
       ],
       "related": [],
-      "start": 439,
-      "end": 440
+      "start": 447,
+      "end": 448
     },
     {
       "id": "UI-012",
@@ -2085,8 +2153,8 @@
         "web/src/components/assistant/assistantStore.ts"
       ],
       "related": [],
-      "start": 442,
-      "end": 442
+      "start": 450,
+      "end": 450
     },
     {
       "id": "UI-013",
@@ -2103,8 +2171,8 @@
         "src/vibebaton/web_assistant.py"
       ],
       "related": [],
-      "start": 444,
-      "end": 444
+      "start": 452,
+      "end": 452
     },
     {
       "id": "SAFE-001",
@@ -2120,8 +2188,8 @@
         "src/vibebaton/web_server.py"
       ],
       "related": [],
-      "start": 452,
-      "end": 453
+      "start": 460,
+      "end": 461
     },
     {
       "id": "SAFE-002",
@@ -2140,8 +2208,8 @@
         "src/vibebaton/web_assistant.py"
       ],
       "related": [],
-      "start": 457,
-      "end": 458
+      "start": 465,
+      "end": 466
     },
     {
       "id": "SAFE-003",
@@ -2167,8 +2235,8 @@
         "SAFE-002",
         "DATA-003"
       ],
-      "start": 460,
-      "end": 463
+      "start": 468,
+      "end": 471
     },
     {
       "id": "SAFE-004",
@@ -2192,8 +2260,8 @@
         "WIN-018",
         "SAFE-003"
       ],
-      "start": 465,
-      "end": 466
+      "start": 473,
+      "end": 474
     },
     {
       "id": "SAFE-005",
@@ -2222,8 +2290,8 @@
       "related": [
         "SAFE-004"
       ],
-      "start": 469,
-      "end": 470
+      "start": 477,
+      "end": 478
     },
     {
       "id": "SAFE-006",
@@ -2250,8 +2318,8 @@
         "SAFE-001",
         "DATA-004"
       ],
-      "start": 473,
-      "end": 474
+      "start": 481,
+      "end": 482
     },
     {
       "id": "SAFE-007",
@@ -2279,8 +2347,8 @@
         "SAFE-001",
         "SAFE-006"
       ],
-      "start": 477,
-      "end": 478
+      "start": 485,
+      "end": 486
     },
     {
       "id": "SAFE-008",
@@ -2307,8 +2375,8 @@
       "related": [
         "SAFE-003"
       ],
-      "start": 481,
-      "end": 482
+      "start": 489,
+      "end": 490
     },
     {
       "id": "SAFE-009",
@@ -2341,8 +2409,8 @@
         "SAFE-003",
         "SAFE-008"
       ],
-      "start": 485,
-      "end": 486
+      "start": 493,
+      "end": 494
     },
     {
       "id": "DATA-001",
@@ -2357,8 +2425,8 @@
         "src/vibebaton/assistant_memory.py"
       ],
       "related": [],
-      "start": 490,
-      "end": 490
+      "start": 498,
+      "end": 498
     },
     {
       "id": "DATA-002",
@@ -2373,8 +2441,8 @@
         "src/vibebaton/credentials.py"
       ],
       "related": [],
-      "start": 492,
-      "end": 492
+      "start": 500,
+      "end": 500
     },
     {
       "id": "DATA-003",
@@ -2393,8 +2461,8 @@
         "tests/test_web_server.py"
       ],
       "related": [],
-      "start": 494,
-      "end": 496
+      "start": 502,
+      "end": 504
     },
     {
       "id": "DATA-005",
@@ -2414,8 +2482,8 @@
         "web/src/components/guided/GuidedBrainstormStep.tsx"
       ],
       "related": [],
-      "start": 499,
-      "end": 501
+      "start": 507,
+      "end": 509
     },
     {
       "id": "DATA-006",
@@ -2442,8 +2510,8 @@
         "ENG-005",
         "DATA-005"
       ],
-      "start": 504,
-      "end": 505
+      "start": 512,
+      "end": 513
     },
     {
       "id": "DATA-007",
@@ -2470,8 +2538,8 @@
         "DATA-001",
         "DATA-002"
       ],
-      "start": 508,
-      "end": 511
+      "start": 516,
+      "end": 519
     },
     {
       "id": "DATA-008",
@@ -2501,8 +2569,8 @@
       "related": [
         "DATA-006"
       ],
-      "start": 514,
-      "end": 515
+      "start": 522,
+      "end": 523
     },
     {
       "id": "DATA-009",
@@ -2526,8 +2594,8 @@
         "DATA-003",
         "DATA-008"
       ],
-      "start": 518,
-      "end": 519
+      "start": 526,
+      "end": 527
     },
     {
       "id": "DATA-010",
@@ -2556,8 +2624,8 @@
         "WIN-019",
         "ENG-008"
       ],
-      "start": 522,
-      "end": 523
+      "start": 530,
+      "end": 531
     },
     {
       "id": "DATA-011",
@@ -2582,8 +2650,8 @@
       "related": [
         "DATA-007"
       ],
-      "start": 526,
-      "end": 527
+      "start": 534,
+      "end": 535
     },
     {
       "id": "DATA-012",
@@ -2611,8 +2679,8 @@
         "DATA-008",
         "DATA-009"
       ],
-      "start": 530,
-      "end": 531
+      "start": 538,
+      "end": 539
     },
     {
       "id": "DATA-013",
@@ -2645,8 +2713,8 @@
         "DATA-012",
         "SAFE-005"
       ],
-      "start": 534,
-      "end": 537
+      "start": 542,
+      "end": 545
     },
     {
       "id": "RFC-001",
@@ -2664,8 +2732,8 @@
         "src/vibebaton/plan_lint.py"
       ],
       "related": [],
-      "start": 545,
-      "end": 546
+      "start": 553,
+      "end": 554
     },
     {
       "id": "RFC-002",
@@ -2685,8 +2753,8 @@
       "related": [
         "WIN-001"
       ],
-      "start": 550,
-      "end": 550
+      "start": 558,
+      "end": 558
     },
     {
       "id": "RFC-003",
@@ -2706,8 +2774,8 @@
         "HTTP-002",
         "HTTP-005"
       ],
-      "start": 554,
-      "end": 559
+      "start": 562,
+      "end": 567
     },
     {
       "id": "RFC-004",
@@ -2724,8 +2792,8 @@
         "src/vibebaton/model_catalog.py"
       ],
       "related": [],
-      "start": 563,
-      "end": 563
+      "start": 571,
+      "end": 571
     },
     {
       "id": "RFC-005",
@@ -2740,8 +2808,8 @@
         "src/vibebaton/rfc_format.py"
       ],
       "related": [],
-      "start": 565,
-      "end": 565
+      "start": 573,
+      "end": 573
     },
     {
       "id": "ENGINE-001",
@@ -2759,8 +2827,8 @@
         "src/vibebaton/db.py"
       ],
       "related": [],
-      "start": 569,
-      "end": 569
+      "start": 577,
+      "end": 577
     },
     {
       "id": "UI-014",
@@ -2781,8 +2849,8 @@
         "web/src/components/guided/signOffLineage.ts"
       ],
       "related": [],
-      "start": 571,
-      "end": 571
+      "start": 579,
+      "end": 579
     },
     {
       "id": "DATA-004",
@@ -2803,8 +2871,8 @@
         "src/vibebaton/assistant_actions_run.py"
       ],
       "related": [],
-      "start": 573,
-      "end": 573
+      "start": 581,
+      "end": 581
     },
     {
       "id": "UI-015",
@@ -2822,8 +2890,8 @@
         "web/src/components/assistant/AssistantRoot.tsx"
       ],
       "related": [],
-      "start": 576,
-      "end": 576
+      "start": 584,
+      "end": 584
     },
     {
       "id": "UI-016",
@@ -2841,8 +2909,8 @@
         "web/src/i18n/messages.ts"
       ],
       "related": [],
-      "start": 579,
-      "end": 579
+      "start": 587,
+      "end": 587
     },
     {
       "id": "ENGINE-002",
@@ -2868,8 +2936,8 @@
         "src/vibebaton/mcp_server.py"
       ],
       "related": [],
-      "start": 582,
-      "end": 585
+      "start": 590,
+      "end": 593
     }
   ]
 }

@@ -56,6 +56,7 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     return saved;
   });
   vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue(workspace);
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   vi.spyOn(client, 'getLaunchBase').mockResolvedValue({ branch: 'main', sha: '1a2b3c4d5e6f', current_branch: 'main', uncommitted: 0 });
   vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [codex], tags: [] });
   vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({
@@ -283,14 +284,18 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await click(find('readiness-capsule__refresh'));
   check('checking', 0);
   await act(async () => finish({ ...repo, path: '/other' }));
-  expect(find('readiness-capsule__folder').textContent).toBe('other');
+  expect(find('readiness-capsule').getAttribute('data-failed')).toBe('true');
+  expect(find('readiness-capsule__folder').textContent).toBe('repo');
+  expect(client.scanCliRegistry).toHaveBeenCalledTimes(1);
+  await click(find('readiness-capsule__refresh'));
+  expect(client.scanCliRegistry).toHaveBeenCalledTimes(2);
+  expect(client.scanCliRegistry).toHaveBeenLastCalledWith(repo.path, true, expect.any(AbortSignal));
   check('partial', 1);
 });
 
 test('Leaving during launch verification cancels confirmation and prevents stale launch', async () => {
   const { client, click, primary, find, show } = await mountShell();
   const start = vi.spyOn(client, 'startRun');
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const scans = vi.mocked(client.scanCliRegistry);
   scans.mockClear();
   let finish!: (workspace: WorkspaceInfo) => void;
@@ -302,7 +307,8 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
   await act(async () => finish({ ...repo, has_commits: false }));
-  expect(scans).toHaveBeenCalledWith(repo.path, true);
+  expect(vi.mocked(client.getWorkspaceInfo).mock.lastCall).toEqual([]);
+  expect(scans.mock.calls).toEqual([[repo.path, true]]);
   expect(start).not.toHaveBeenCalled();
   expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
@@ -310,7 +316,6 @@ test('Leaving during launch verification cancels confirmation and prevents stale
 
 test('Launch timeout error renders inside the open confirmation modal', async () => {
   const { client, click, primary, find } = await mountShell();
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   vi.spyOn(client, 'startRun').mockRejectedValueOnce(new Error('network timeout'));
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
@@ -323,7 +328,6 @@ test('Launch timeout error renders inside the open confirmation modal', async ()
 async function confirmWithPolicy(provider?: string) {
   const shell = await mountShell(repo, [], provider);
   const { client, click, primary, find, doc } = shell;
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
   await click(primary()[0]);
   const [slot] = collectElements(doc.body, el => el.getAttribute('data-launch-policy-slot') === 'true');
@@ -348,7 +352,6 @@ test('Lab 带入蓝图后使用实际接纳的阵容预检', async () => {
 
 test('评审阵容收敛后重新预检并按新阵容开始施工', async () => {
   const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'strict');
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
   const replacement = 'codex_sub:gpt-6.2-sol@high';
   vi.mocked(client.previewLaunchReview).mockResolvedValueOnce({
@@ -369,7 +372,6 @@ test('评审阵容收敛后重新预检并按新阵容开始施工', async () =>
 test('旧项目切换到严格策略后，开始施工和重试沿用已保存的策略', async () => {
   const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'relaxed');
   const put = vi.spyOn(client, 'putConfigReviewSeparation').mockResolvedValue({ review_separation: 'strict' });
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
   await click(primary()[0]);
   expect(find('launch-policy__upgrade')).toBeDefined();
@@ -437,7 +439,6 @@ test('server policy refusal shows the blocked channels and releases the pending 
 
 test('project lock includes configured fallbacks and can be overridden for one launch', async () => {
   const { client, click, primary, find } = await mountShell(repo, [], 'codex_sub', true);
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
   await click(primary()[0]);
   expect(find('launch-policy__fallback').textContent).toContain('openai_http:model');

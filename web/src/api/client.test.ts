@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import { useHashRoute, type Route } from '../lib/hashRoute';
 import { TestDocument } from '../testSupport/reactDom';
+import { formatProviderDisplay } from '../i18n/presets';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { filterPresets } from '../components/recipePlaza';
@@ -456,7 +457,8 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   const { client, fetchImpl } = await localClient(
     { session }, { session }, { session }, models, turn, { session, workspace }, { session }, { session },
   );
-  await expect(client.getGuidedSession()).resolves.toEqual(session);
+  const { signal } = new AbortController();
+  await expect(client.getGuidedSession(signal)).resolves.toEqual(session);
   await expect(client.saveGuidedSession(patch)).resolves.toEqual(session);
   await expect(client.resetGuidedSession()).resolves.toEqual(session);
   await expect(client.getL0Models()).resolves.toEqual(models);
@@ -470,7 +472,7 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   fetchImpl.mockResolvedValueOnce(Response.json({ session }));
   await expect(client.resetGuidedSession(snapshot.workspace, snapshot)).resolves.toEqual(session);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
-    ['/api/guided/session', { method: 'GET' }],
+    ['/api/guided/session', { method: 'GET', signal }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch })],
     ['/api/guided/session/reset', jsonRequest('POST', {})],
     ['/api/guided/l0-models', { method: 'GET' }],
@@ -767,6 +769,25 @@ test('reads and updates roles with CLI-style fallback targets', async () => {
     ['/api/config/roles', { method: 'GET' }],
     ['/api/config/roles/bulk_worker', jsonRequest('PUT', payload)],
   ]);
+});
+
+test('reads configured provider names from the light query, and from the full config an older server sends', async () => {
+  const light = {
+    workspace: { path: '/repo', generation: 2 },
+    providers: { claude_sub: {}, dsh_light_fixture: { display_name: 'Light fixture' } },
+  };
+  const older = {
+    config_path: '.baton/baton.toml', roles: {}, budget_profile: 'balanced', model_catalog: [],
+    provider_display_names: { dsh_older_fixture: 'Top-level name' },
+    providers: { dsh_older_fixture: { command: ['dsh'], max_concurrency: 1, display_name: ' ' } },
+  };
+  const { client, fetchImpl } = await localClient(light, older);
+  await expect(client.getConfiguredProviders()).resolves.toEqual(light);
+  expect(formatProviderDisplay('dsh_light_fixture')).toBe('Light fixture');
+  expect(Object.keys((await client.getConfiguredProviders())!.providers)).toEqual(['dsh_older_fixture']);
+  expect(formatProviderDisplay('dsh_older_fixture')).toBe('Top-level name');
+  expect(fetchImpl.mock.calls.slice(1)).toEqual(Array(2).fill(['/api/config/roles?providers=1', { method: 'GET' }]));
+  await expect(demoClient().client.getConfiguredProviders()).resolves.toBeNull();
 });
 
 test('reads the roles and model catalog and saves the budget profile over HTTP', async () => {
@@ -1542,9 +1563,10 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
   const { client, fetchImpl } = await localClient(...responses);
 
   const messages = [{ role: 'user', content: 'Build a todo app' }] as const;
-  await expect(client.getCliRegistry()).resolves.toEqual(registry);
+  const { signal } = new AbortController();
+  await expect(client.getCliRegistry(signal)).resolves.toEqual(registry);
   await expect(client.scanCliRegistry()).resolves.toEqual(scan);
-  await expect(client.scanCliRegistry('/other')).resolves.toEqual(scan);
+  await expect(client.scanCliRegistry('/other', undefined, signal)).resolves.toEqual(scan);
   await expect(client.installCli({ cliId: 'codex', confirmed: true })).resolves.toEqual(installed);
   await expect(client.loginCli('codex')).resolves.toEqual(login);
   await expect(client.getWorkspaceInfo()).resolves.toEqual(workspace);
@@ -1557,9 +1579,9 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
   await expect(client.finalizeRun(runId, { action: 'revise', note: 'Add tests' })).resolves.toEqual(revised);
 
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
-    ['/api/cli-registry', { method: 'GET' }],
+    ['/api/cli-registry', { method: 'GET', signal }],
     ['/api/cli-registry/scan', jsonRequest('POST', {})],
-    ['/api/cli-registry/scan', jsonRequest('POST', { repo_path: '/other' })],
+    ['/api/cli-registry/scan', { ...jsonRequest('POST', { repo_path: '/other' }), signal }],
     ['/api/cli-registry/install', jsonRequest('POST', { id: 'codex', confirmed: true })],
     ['/api/cli-registry/login', jsonRequest('POST', { id: 'codex' })],
     ['/api/workspace/info', { method: 'GET' }],
