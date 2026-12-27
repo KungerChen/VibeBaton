@@ -871,23 +871,40 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
-  test('focus after sign-in starts exactly one rescan, with no listener after unmount', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
+  test.each(['focus', 'manual rescan', 'StrictMode', 'starting'])('sign-in shares one scan and releases its focus listener: %s', async source => {
+    const strict = source === 'StrictMode';
+    const api = setupApi(['installed_unauthenticated', 'missing']);
+    const screen = await mountSetup(api, vi.fn(), {}, strict);
+    const { scanCliRegistry } = api;
     expect(screen.focusListenerCount()).toBe(1);
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    if (source === 'focus') await act(async () => screen.focus());
+    expect(scanCliRegistry).toHaveBeenCalledTimes(1);
+    const login = source === 'starting' ? deferNext<CliLoginResult>(api.loginCli) : null;
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    const scan = strict ? null : deferNext<CliRegistryScanResponse>(scanCliRegistry);
+    if (source === 'manual rescan') await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    await act(async () => {
+      screen.focus();
+      if (!strict) screen.focus();
+    });
+    if (login) {
+      expect(scanCliRegistry).toHaveBeenCalledTimes(1);
+      await act(async () => login.resolve(loginResult()));
+    }
+    expect(scanCliRegistry).toHaveBeenCalledTimes(2);
+    if (scan) {
+      await act(async () => {
+        if (login) screen.focus();
+        scan.resolve(scanResponse(['ready', 'missing']));
+      });
+      if (source === 'focus') await act(async () => screen.focus());
+      expect(scanCliRegistry).toHaveBeenCalledTimes(2);
+      expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    }
     await screen.unmount();
     expect(screen.focusListenerCount()).toBe(0);
     screen.focus();
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(scanCliRegistry).toHaveBeenCalledTimes(2);
   });
 
   test('returns to scanning on each later focus until sign-in is ready', async () => {
@@ -902,31 +919,6 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
   });
 
-  test('StrictMode leaves one focus listener and removes it on unmount', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const screen = await mountSetup(api, vi.fn(), {}, true);
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
-    expect(screen.focusListenerCount()).toBe(1);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await screen.unmount();
-    expect(screen.focusListenerCount()).toBe(0);
-  });
-
-  test('a focus while login is starting waits for launch and shares any in-flight scan', async () => {
-    const login = deferred<CliLoginResult>();
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
-      mock => mock.loginCli.mockReturnValue(login.promise));
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await act(async () => { login.resolve(loginResult()); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { screen.focus(); scan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
 });
 
 function sessionFor(path: string, draft: string): GuidedSession {
@@ -1368,17 +1360,6 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(events).toEqual(['flush', 'browse', 'save:/next', 'flush', 'changed:/next']);
   });
 
-  test('a manual rescan and the sign-in focus share the same in-flight request', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
-    await screen.click(screen.button(setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await screen.click(screen.button(setup.rescan));
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
-
   test.each([['/next', false], ['/repo', true]])('opening %s starts a fresh scan the previous one cannot overwrite', async (path, ready) => {
     const selection = deferred<WorkspaceInfo>();
     const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
@@ -1505,6 +1486,21 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
     return { api, reports, screen };
   }
+
+  test.each([true, false])('accepting a team across two checks remembers a visible block (%s)', async blocked => {
+    const saved = deferred<void>();
+    const accept = vi.fn(() => saved.promise);
+    const { api, reports, screen } = await mountReporting(undefined, { firstUse: 'first', onAcceptRecommendation: accept });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: !blocked });
+    for (const state of [blocked ? 'blocked' : 'ready', 'ready']) {
+      await act(async () => { await reports.at(-1)!.recheck(); });
+      expect(workspaceReadiness(reports.at(-1)!.input)?.state).toBe(state);
+    }
+    await act(async () => saved.resolve());
+    expect(accept).toHaveBeenCalledOnce();
+    expect(screen.onReady).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  });
 
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
     const { api, screen, reports } = await mountReporting(mock =>

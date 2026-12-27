@@ -1054,6 +1054,7 @@ function GuidedSetupBody({
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const entryInFlight = useRef(false);
+  const lastBlock = useRef(0);
   const autoContinued = useRef(false);
 
   const loadProps = { locale, onFirstUseRead, hasTeam: initialRoles !== null || initialModelOverrides !== null };
@@ -1529,7 +1530,8 @@ function GuidedSetupBody({
   const confirm = (action: 'auto' | 'continue' | 'accept' | 'manual') => {
     if (!lineupWithStatus?.ready || cannotContinue || entryInFlight.current || firstUse === 'loading') return;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current;
+    const consent = lastBlock.current;
+    const current = () => mounted.current && epoch === workspaceEpoch.current && consent === lastBlock.current;
     entryInFlight.current = true;
     if (action !== 'auto') setConfirming(action);
     setRecommendationError(null);
@@ -1558,17 +1560,15 @@ function GuidedSetupBody({
   }, [handoff, isBusy, cannotContinue, workspace, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
-  const previousReadyCount = useRef(0);
-  useEffect(() => {
-    if (readyCount === 0 || previousReadyCount.current === 0) setDetailsOpen(false);
-    previousReadyCount.current = readyCount;
-  }, [readyCount]);
+  const hasReadyDriver = readyCount > 0;
+  useEffect(() => setDetailsOpen(false), [hasReadyDriver]);
   const visibleDrivers = filterDrivers(drivers, entries, driverFilter);
 
   const checking = isBusy || deferredScan !== null;
   useEffect(() => {
+    if (readiness?.state === 'blocked') lastBlock.current += 1;
     onReadiness?.({ input: readinessInput, checking, recheck, draftAllowed });
-  }, [checking, onReadiness, readinessInput, recheck, draftAllowed]);
+  }, [checking, onReadiness, readinessInput, readiness?.state, recheck, draftAllowed]);
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
@@ -1581,7 +1581,7 @@ function GuidedSetupBody({
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
-  const showDrivers = providersOnly || readyCount === 0 || detailsOpen;
+  const showDrivers = providersOnly || !hasReadyDriver || detailsOpen;
   const lineupReady = effectiveLineup?.ready && canContinue && workspaceSettled;
   const primaryDriver = showDrivers && historyState === 'ready' ? visibleDrivers.find((driver) => {
     const status = entries[driver.id]?.status;

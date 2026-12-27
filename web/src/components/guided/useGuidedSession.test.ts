@@ -190,52 +190,41 @@ describe('useGuidedSession', () => {
     expect(state.error).toBeNull();
   });
 
-  test('reset waits for an in-flight save and discards queued edits', async () => {
+  test.each(['saved', 'queued', 'failed'])('reset waits for in-flight writes and discards edits only on success (%s)', async mode => {
+    const saving = mode !== 'queued';
     const write = deferred<GuidedSession>();
-    const resetResult = initialSession();
-    const { api } = await mountSession(sessionApi(loaded, vi.fn().mockReturnValue(write.promise), vi.fn().mockResolvedValue(resetResult)));
-    await startWrite({ brainstorm: { latest_rfc_draft: '# old' } });
-    edit({ active_stage: 'blueprint' });
-    let resetPromise!: Promise<GuidedSession>;
-    act(() => { resetPromise = state.reset(); });
-    expect(api.resetGuidedSession).not.toHaveBeenCalled();
-    await act(async () => { write.resolve(loaded); await resetPromise; });
-    expect(api.resetGuidedSession).toHaveBeenCalledOnce();
-    expect(api.saveGuidedSession).toHaveBeenCalledOnce();
-    expect(state.session).toEqual(resetResult);
-  });
-
-  test('keeps queued edits available for retry if reset fails', async () => {
-    const edited = { ...loaded, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# draft' } };
+    const draft = { brainstorm: { latest_rfc_draft: mode === 'saved' ? '# old' : '# draft' } };
+    const stage = { active_stage: 'blueprint' } as const;
+    const first = { ...loaded, brainstorm: { ...loaded.brainstorm, ...draft.brainstorm } };
+    const final = { ...first, ...stage };
+    const fresh = initialSession();
     const failure = new Error('reset failed');
-    const { api } = await mountSession(sessionApi(loaded, vi.fn().mockResolvedValue(edited), vi.fn().mockRejectedValue(failure)));
-    edit({ brainstorm: { latest_rfc_draft: '# draft' } });
-    await act(async () => { await expect(state.reset()).rejects.toBe(failure); });
-    expect(state.session?.brainstorm.latest_rfc_draft).toBe('# draft');
+    const reset = mode === 'saved' ? vi.fn().mockResolvedValue(fresh) : vi.fn().mockRejectedValue(failure);
+    const save = vi.fn();
+    if (saving) save.mockReturnValueOnce(write.promise);
+    await mountSession(sessionApi(loaded, save.mockResolvedValueOnce(first).mockResolvedValueOnce(final), reset));
+    if (saving) {
+      await startWrite(draft);
+      edit(stage);
+    } else edit(draft);
+    let result!: Promise<GuidedSession>;
+    act(() => { result = state.reset(); });
+    if (saving) expect(reset).not.toHaveBeenCalled();
+    if (mode === 'saved') {
+      await act(async () => { write.resolve(loaded); await result; });
+      expect(reset).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      return expect(state.session).toEqual(fresh);
+    }
+    await act(async () => {
+      if (saving) write.reject(new Error('write failed'));
+      await expect(result).rejects.toBe(failure);
+    });
+    expect(state.session).toMatchObject(saving ? { ...stage, ...draft } : draft);
     await act(async () => { await state.flush(); });
-    expect(api.saveGuidedSession).toHaveBeenCalledWith({ brainstorm: { latest_rfc_draft: '# draft' } });
+    expect(save.mock.calls).toEqual(saving ? [[draft], [draft], [stage]] : [[draft]]);
+    expect(state.session).toEqual(saving ? final : first);
     expect(state.error).toBeNull();
-  });
-
-  test('a failed in-flight save and failed reset preserve both older and newer edits', async () => {
-    const write = deferred<GuidedSession>();
-    const firstSaved = { ...loaded, brainstorm: { ...loaded.brainstorm, latest_rfc_draft: '# draft' } };
-    const finalSaved = { ...firstSaved, active_stage: 'blueprint' as const };
-    const resetFailure = new Error('reset failed');
-    const { api } = await mountSession(sessionApi(loaded, vi.fn().mockReturnValueOnce(write.promise)
-      .mockResolvedValueOnce(firstSaved).mockResolvedValueOnce(finalSaved), vi.fn().mockRejectedValue(resetFailure)));
-    await startWrite({ brainstorm: { latest_rfc_draft: '# draft' } });
-    edit({ active_stage: 'blueprint' });
-    let resetPromise!: Promise<GuidedSession>;
-    act(() => { resetPromise = state.reset(); });
-    await act(async () => { write.reject(new Error('write failed')); await expect(resetPromise).rejects.toBe(resetFailure); });
-    expect(state.session).toMatchObject({ active_stage: 'blueprint', brainstorm: { latest_rfc_draft: '# draft' } });
-    await act(async () => { await state.flush(); });
-    expect(api.saveGuidedSession.mock.calls.slice(1)).toEqual([
-      [{ brainstorm: { latest_rfc_draft: '# draft' } }],
-      [{ active_stage: 'blueprint' }],
-    ]);
-    expect(state.session).toEqual(finalSaved);
   });
 
   test('an old client response cannot overwrite or save edits in a new client session', async () => {

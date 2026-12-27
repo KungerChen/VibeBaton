@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, type BatonApiClient, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 
@@ -48,10 +48,11 @@ type LaunchCheckContext = {
   pendingLaunchId?: string | null;
 };
 type QueuedSave = { patch: GuidedSessionPatch; edits: BlueprintDraft; checkLaunch?: LaunchCheckContext };
-type SaveSource = 'rfc-seed';
+type SaveSource = 'rfc-seed' | { guided_input: string };
 
 export function blueprintEdits(patch: GuidedSessionPatch, source?: SaveSource): BlueprintDraft {
-  const draft: BlueprintDraft = {};
+  // Keep the input until the stage is acknowledged, without sending the text twice.
+  const draft: BlueprintDraft = typeof source === 'object' ? { ...source } : {};
   const edit = patch.brainstorm;
   if (typeof edit?.guided_input === 'string') {
     draft.guided_input = edit.guided_input;
@@ -219,6 +220,8 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     if (Object.keys(draft).length) preserveDraft(source, draft);
   }, [preserveDraft]);
 
+  // Transfer edits before the next workspace installs its leave guard, even on a mobile resize.
+  useLayoutEffect(() => keepEdits, [api, keepEdits]);
   useEffect(() => {
     const currentGeneration = ++generation.current;
     mounted.current = true;
@@ -244,7 +247,6 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       mounted.current = false;
       if (generation.current === currentGeneration) generation.current += 1;
       clearTimeout(timer.current);
-      keepEdits();
       queue.current = [];
       resetQueue.current = [];
       sessionRef.current = null;
@@ -267,8 +269,6 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       await inFlight.current;
       if (generation.current !== currentGeneration || resetting.current) throw new Error('Session changed during save');
       if (queue.current.length) return flush();
-      if (!sessionRef.current) throw new Error('Session is not loaded');
-      return sessionRef.current;
     }
     if (!sessionRef.current) throw new Error('Session is not loaded');
     if (!queue.current.length) return sessionRef.current;
