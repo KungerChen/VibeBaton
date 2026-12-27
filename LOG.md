@@ -9378,3 +9378,10 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 契约与体量：`gen_studio_locations.py --check`、`search_lessons.py --check`（134 条）、`size_budget.py` 全部通过。
   - 前端全量（`c24d07f8`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（零警告）、`vite build` 0 警告。
   - Python 双平台独立全量（`c24d07f8`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时 **75.3s**，回执 `c24d07f89740-de62d0940a3a`）。
+
+## 20261226-234135-studio-entry-waits
+
+- 2026-12-26 23:41 PST，按持续优化授权在 ux/studio-ready-1226 合入主线第 54 和 55 波至 dcb7b8bc。仅在独立工作树与 D:\Projects\VibeBaton-ux-evidence-1226 验证，不写用户活动项目或替换其服务。回退参考上一整合点 8f6da2a9。
+- WSL2 定向回归通过 296 项（sync55-py.log），位置与 134 条经验索引检查通过。相对 daddda1c 生产 −198 行、测试 +149 行，合计 −49 行。统一入口 --standalone 执行 359 模块，WSL2 355、Windows 22（有重叠），5390 项通过、7 项因环境跳过（真实数据库 1、effort 4、Docker 2）。sync55-full.log 与 dcb7b8bc3629-f74030cc1441 报告核对 11 份附件，报告 SHA256 783d4d647658ee07703e2ea7311eab2876c0daabdfa8a5dd2320b1a8f5a19429。启动器隔离启动 6153 ms，核对 11 个资源（launch-probe-ready55.json）。
+- 以下均为隔离实验，未进入 dcb7b8bc。重查时替换挂起的请求、只采纳最后一轮返回，slow-states-contract1.json 原样例通过 3 项、失败 6 项，调整后 slow-states-refresh-v1-check.json 9 项通过，前端定向通过 312 项。将重试按钮放在原状态栏避免推移输入区。第一次 22 例有一项预期和 RFC_STUDIO_WORKBENCH_P31 第 78 行不符，保留 wait-access-proof1.json 记录。可选阵容请求失败保持不覆盖、不冒出首用提示，必要会话、目录、注册表和扫描各加故障覆盖。wait-access-header1.json 共 25 项通过，可量草稿的 15 项位移 0 px，定向 347+28 项、类型、构建、early-goal-header55.json 36 项和 wait-refresh55.log 9 项通过。
+- 真实 HTTP 持有多个响应后，单次可恢复，6 条会话请求不返回时后续读取被占满，连续扫描也会阻塞。见 wait-http-loop1.json、loop6 与 loop7scan 同组记录。下一步仅替换失效的读取，保留用户输入和在途写入。另试过提前启动引导页，首次可见 930→485 ms，但总计 5329→5344 ms 且 4 种导入异常表现倒退，不采纳（first-window 系列）。为刷新目录和场景读取各准备独立自举规范 cd3ed178、c07eac82，尚未发车。当前独立评审及执行因额度等待，未跳过审查或签收。
