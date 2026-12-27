@@ -302,7 +302,7 @@ class TestBenchmarkHarness(unittest.TestCase):
 
         def run_with_short_timeout(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
             if (kwargs.get("env") or {}).get("VIBEBATON_BENCH_TARGET") == str(stalled_arm):
-                kwargs["timeout"] = 1
+                kwargs["timeout"] = 0.2
             return run(command, **kwargs)
 
         for scenario, error in (("eval-timeout", "timeout"), ("eval-output", "invalid_summary")):
