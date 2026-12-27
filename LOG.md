@@ -9346,3 +9346,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`a7aabaf1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **75.0s（1 分 15 秒）**，累计较第 18 波 351.8s 提速 **276.8s / -78.7% / 4.69x**；回执 `a7aabaf17066-3e3998861be1`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
+
+## 20261226-231004-studio-entry-trace
+
+- 2026-12-26 23:10 PST。按用户的持续优化授权，在 ux/studio-ready-1226 合流 0df81682 至 820a77c1。上游对 test_inbox_briefing_api 的 7 处改动均为缩短 serve_forever 轮询，核对原文后在共用 _serving 保留一次。主工作区、运行实例、远端和最终签收均未改动。整合前 86c9d64f 可供对照。
+- 实际代码与测试。WSL2 定向 test_inbox_briefing_api、test_repair_git、test_web_server、test_studio_launcher、test_guided_session_api 共 208 通过，回执 3f02370443e4-6f17e7bbf99a。位置索引和体量通过，相对 0df81682 生产 -198 行、测试 +149 行、合计 -49 行。沿用上轮无改动的前端构建。独立全量最近一次覆盖 8594283a。
+- 证据保存在 D:/Projects/VibeBaton-ux-evidence-1226。launch-probe-ready53.json 使用临时 Git、用户目录和空闲端口启动 ready 程序，到服务就绪 5609 ms，首页和 11 个资源全部匹配，只结束本轮子进程。folder-entry-ready53a.json 用 Chrome 在就绪服务打开临时项目 572 ms 出现编辑区，5 次切换小仓库中位 500 ms。未计真实账号、真实长期仓库和用户桌面窗口启动。
+- 对照实验。folder-entry-ready53b.json、folder-entry-merge24a.json 以同一构建和 3000 模型、8 个模拟服务商各 25 ms 进行 5 次切换，编辑区中位 921→659 ms，5 次均进入一次且草稿相同。后者只归档合并树 b67d2267（820a77c1 与待审 1d51ef44），未写入 ready。单键仍触发 3004 次查找和 4576566 次匹配。37 在独立工作树准备按需读取默认值并预热工具，参见 guided-defaults-warm-reviewed.json。
+- 隔离样例。目标目录只由新会话带版本保存，按路径保存单独控制抽屉，解决重试被遮挡。path-entry-dftog-v2、df2rep、df2round 共 34 例通过。early-goal-df2full.json 等待检查时可先写目标，36 例通过，33 个慢检查样本首次可输入中位 1142 ms。recommend-lineup-stale-r2-*.json 的 21 例 89 项验证中，21 早期候选仍有 17 项偏差，仅比较开始和保存时的阵容仍有 4 项，加入实际计算阵容后为 0 项。样例未替代正式施工或评审。
+- 后续继续验证首次读取失败、强制复查失败后重扫、检查慢时的真实可操作性。19 和 25 等待引擎记录的额度恢复，21 和 24 等待按原候选重试评审。未替用户签收。
