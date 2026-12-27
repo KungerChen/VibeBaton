@@ -1070,6 +1070,7 @@ function GuidedSetupBody({
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const autoContinued = useRef(false);
+  const lastBlock = useRef(0);
 
   const loadProps = {
     locale, onFirstUseRead, owner: guidedSession?.workspace, hasTeam: initialRoles !== null || initialModelOverrides !== null,
@@ -1571,7 +1572,9 @@ function GuidedSetupBody({
   const confirm = (action: 'auto' | 'continue' | 'accept' | 'manual') => {
     if (!lineupWithStatus?.ready || cannotContinue || firstUse === 'loading') return;
     setRecommendationError(null);
-    void run(action, async current => {
+    const consent = lastBlock.current;
+    void run(action, async active => {
+      const current = () => active() && consent === lastBlock.current;
       if (!await rememberWorkspace(workspace) || !current()) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
@@ -1600,8 +1603,9 @@ function GuidedSetupBody({
 
   const checking = isBusy || deferredScan !== null;
   useEffect(() => {
+    if (readiness?.state === 'blocked') lastBlock.current += 1;
     onReadiness?.({ input: readinessInput, checking, recheck, draftAllowed, workspacePending: !workspaceSettled });
-  }, [checking, onReadiness, readinessInput, recheck, draftAllowed, workspaceSettled]);
+  }, [checking, onReadiness, readinessInput, readiness?.state, recheck, draftAllowed, workspaceSettled]);
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {

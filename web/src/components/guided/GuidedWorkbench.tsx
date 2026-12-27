@@ -971,12 +971,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       const fresh = await guidedSession.reset(visible);
       if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
-      if (recoveredDraft && draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
-        for (const [key, value] of recoveredFields) {
-          if (visible && key === 'selected_l0_model') continue;
-          if (recoveredDraft[key] === value) delete recoveredDraft[key];
-        }
-      }
+      const kept = draftRecovery?.get(loadedWorkspace.path);
+      if (visible && kept?.selected_l0_model !== undefined) draftRecovery?.set(loadedWorkspace.path, { selected_l0_model: kept.selected_l0_model });
+      else draftRecovery?.delete(loadedWorkspace.path);
       return fresh;
     } finally { unsubscribe(); }
   }
@@ -1024,9 +1021,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [findingCurrent, setFindingCurrent] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const saveSession = useCallback((patch: Parameters<typeof rawSaveSession>[0]) => {
+  const saveSession = useCallback<typeof rawSaveSession>((patch, source) => {
     if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
-    rawSaveSession(patch);
+    rawSaveSession(patch, source);
   }, [rawSaveSession, guidedSession.canSave]);
   const [resetError, setResetError] = useState<string | null>(null);
   const [childBusy, setChildBusy] = useState(false);
@@ -1054,7 +1051,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     };
   }, [childBusy, flushSession, hasSession]);
   const [setupReport, setSetupReport] = useState<SetupReadinessReport | null>(null);
-  const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), [sessionAttempt]);
+  const reportSetup = useCallback((report: SetupReadinessReport) => {
+    if (setupOwner === setupEpoch.current) setSetupReport(report);
+  }, [setupOwner]);
   const [setupOpen, setSetupOpen] = useState(false);
   const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
@@ -1242,14 +1241,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const enteringBlueprint = step === 'setup' && !runId && session?.active_stage === 'blueprint';
   const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed)
     && (!setupReady || (firstUse === 'first' && !enteringBlueprint));
-  const [warm, setWarm] = useState<'visible' | 'editing' | 'entering'>();
+  const [warm, setWarm] = useState<'visible' | 'editing' | 'entering' | 'restoring' | 'restored'>();
   const goalId = useId();
   const text = session?.brainstorm;
   const path = loadedWorkspace?.path;
   const goal = typeof text?.guided_input === 'string' ? text.guided_input : '';
   const ownsFolder = isWorkspaceIdentity(loadedWorkspace) && path?.trim() && (!selectedWorkspace || sameWorkspace(selectedWorkspace, loadedWorkspace))
     && (!setupInput?.workspace || (isWorkspaceIdentity(setupInput.workspace) && sameWorkspace(setupInput.workspace, loadedWorkspace)));
-  const waiting = active && shownStep === 'setup' && mode === 'local' && ownsFolder && guidedSession.canSave
+  const waiting = active && shownStep === 'setup' && mode === 'local' && !client.remoteAuthInfo?.is_remote && ownsFolder && guidedSession.canSave
     && session?.active_stage === 'setup' && Number.isSafeInteger(session.revision)
     && (!session.workspace_path || session.workspace_path === path)
     && !session.active_run_id && !runId && !session.kept_draft && !canRestoreDraft && !carriedDraft && !labLineup
@@ -1264,20 +1263,18 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     const timer = setTimeout(() => setWarm(current => current ?? 'visible'), 700);
     return () => clearTimeout(timer);
   }, [waiting, warm, sessionApi, loadedWorkspace]);
-  const engaged = warm === 'editing' || warm === 'entering';
-  const locked = warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
+  // A check can veto the click while the draft is still flushing. A later success needs a new click.
+  if (warm === 'entering' && !enteringBlueprint && !setupReady && (!checking || readiness || checkFailed)) setWarm('editing');
+  if (warm === 'restoring' && !guidedSession.pendingInput) setWarm(setupConflict ? undefined : 'restored');
+  const engaged = warm === 'editing' || warm === 'entering' || warm === 'restored';
+  const locked = warm === 'restoring' || warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
   const editable = ownsFolder && setupReport?.draftAllowed;
   const toolsNeeded = needsSetup || !editable;
+  const protectInput = useCallback(() => restoreText || guidedSession.pendingInput || Array.from(draftRecovery ?? []).some(
+    ([folder, draft]) => draft.guided_input !== undefined && (folder !== path || !hasSession || guidedSession.sessionConflict)),
+  [restoreText, guidedSession.pendingInput, draftRecovery, path, hasSession, guidedSession.sessionConflict]);
   useLayoutEffect(() => {
-    // The receipt can arrive while history is covering the setup screen.
-    if (engaged && guidedSession.sessionConflict && loadedWorkspace) preserveDraft(loadedWorkspace, { guided_input: goal });
-  }, [engaged, goal, guidedSession.sessionConflict, loadedWorkspace, preserveDraft]);
-  const protectInput = restoreText || ((!session || guidedSession.sessionConflict)
-    && Array.from(draftRecovery?.values() ?? []).some(draft => draft.guided_input !== undefined))
-    || guidedSession.pendingInput || (engaged && (guidedSession.sessionConflict
-    || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error))));
-  useLayoutEffect(() => {
-    if (!protectInput) return;
+    if (!protectInput()) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener?.('beforeunload', warn);
     return () => window.removeEventListener?.('beforeunload', warn);
@@ -1285,11 +1282,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
-  const retainEditor = engaged || ((childBusy || retainFormat) && blueprintPanel !== null);
-  const keepBlueprintInHistory = retainEditor && viewingOther && !runId && step === 'brainstorm';
+  const retainEditor = resetBusy || engaged || ((childBusy || retainFormat) && blueprintPanel !== null);
+  const keepBlueprintInHistory = viewingOther && !runId && step === 'brainstorm' && (retainEditor || protectInput());
   useLayoutEffect(() => {
-    if (retainEditor || !guidedSession.saving) onBlueprintPending?.(retainEditor);
-  }, [retainEditor, guidedSession.saving, session, onBlueprintPending]);
+    const pending = retainEditor || protectInput();
+    if (pending || !guidedSession.saving) onBlueprintPending?.(pending);
+  }, [retainEditor, protectInput, guidedSession.saving, session, onBlueprintPending]);
   useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
@@ -2361,7 +2359,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       return false;
     } finally {
       resetInFlight.current = false;
-      if (mounted.current && !retainFormat) onBlueprintPending?.(false);
       setResetBusy(false);
     }
   }
@@ -2689,6 +2686,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
               const changes = Object.fromEntries(unsaved);
+              if (shownStep === 'setup' && ownsFolder && mode === 'local' && !client.remoteAuthInfo?.is_remote
+                && typeof changes.guided_input === 'string' && !changes.guided_entry && !changes.guided_pasted_rfc) setWarm('restoring');
               if (changes.guided_input !== undefined && recoveredDraft?.guided_carried_draft_token !== undefined) {
                 changes.guided_carried_draft_token = recoveredDraft.guided_carried_draft_token;
               }
@@ -2718,7 +2717,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown && (!setupConflict || engaged) ? (
-          engaged || (warm && waiting) ? (
+          engaged || warm === 'restoring' || (warm && waiting) ? (
             <section className="guided-workbench__start">
               <label htmlFor={goalId} title={path}>
                 <strong>{path?.split(/[\\/]/).filter(Boolean).at(-1) || path}</strong> · {locale === 'zh' ? '先写下你想做的事' : 'What do you want to build?'}
@@ -2728,6 +2727,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onFocus={() => { if (!locked) setWarm('editing'); }}
                 onChange={event => {
                   if (locked || !editable) return;
+                  onBlueprintPending?.(true);
                   setWarm('editing');
                   saveBlueprint({ brainstorm: { guided_input: event.target.value } });
                 }} />
@@ -2788,8 +2788,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onReadiness={reportSetup}
                 retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
                 deferInitialScan={landingPending}
-                autoContinue={warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
-                  && !enteringBlueprint && !setupOpen && !workspaceSwitchPending}
+                autoContinue={warm !== 'restoring' && warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
+                  && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}
                 continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
                 onReady={(ready) => {
                   if (switchingWorkspace.current || setupOwner !== setupEpoch.current) return;
@@ -2805,7 +2805,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                     if (!enteringBlueprint || session.workflow.guided_selected_lineup !== selected) {
                       saveSession({ active_stage: 'blueprint', workflow: {
                         guided_selected_lineup: selected, guided_selected_run_id: session.active_run_id,
-                      } });
+                      } }, engaged && typeof text?.guided_input === 'string' ? { guided_input: goal } : undefined);
                     }
                     void flushSession().catch(() => {});
                   } else setStep(nextStep('setup'));

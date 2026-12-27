@@ -1406,6 +1406,21 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(dshCard(screen).textContent).not.toContain(MESSAGES.en.guided.setup.needsLogin);
   });
 
+  test.each([true, false])('accepting a team across two checks remembers a visible block (%s)', async blocked => {
+    const saved = deferred<void>();
+    const accept = vi.fn(() => saved.promise);
+    const { api, reports, screen } = await mountReporting(undefined, { firstUse: 'first', onAcceptRecommendation: accept });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: !blocked });
+    for (const state of [blocked ? 'blocked' : 'ready', 'ready']) {
+      await act(async () => { await reports.at(-1)!.recheck(); });
+      expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe(state);
+    }
+    await act(async () => saved.resolve());
+    expect(accept).toHaveBeenCalledOnce();
+    expect(screen.onReady).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  });
+
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
     const { api, screen, reports } = await mountReporting(mock =>
       mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: false }));
