@@ -1552,6 +1552,41 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertIn(("bulk_worker", "M1-T1", "M1"), [(c.role, c.task_id, c.milestone_id) for c in self.calls])
         self.assertEqual(self.store.get_task(self.run_id, "M1-T1")["status"], TaskStatus.PASSED.value)
 
+    async def test_handoff_cleanup_failure_pauses_run_instead_of_failing_pending_milestone(self) -> None:
+        self.use_plan()
+        self.fail_run()
+        wt = Path(self.prepare()["worktree_path"])
+        (wt / "manual.txt").write_text("manual fix\n", encoding="utf-8")
+        self.git("-C", str(wt), "add", "manual.txt")
+        self.git("-C", str(wt), "commit", "-m", "Manual handoff fix")
+        head = self.git("-C", str(wt), "rev-parse", "HEAD").strip()
+        info = self.inspect()
+        changed = handoff.changed_files_between(self.repo, info["baseline_sha"], head)
+        self.store.return_handoff_run(
+            self.run_id,
+            milestone_id="M1",
+            branch_name=self.branches["M1"],
+            baseline_sha=info["baseline_sha"],
+            handoff_sha=head,
+            changed_files=changed,
+            resume_message="Run resumed after manual handoff",
+        )
+        m1_status = lambda: next(m for m in self.store.get_milestones(self.run_id) if m["id"] == "M1")["status"]
+        self.assertEqual(m1_status(), TaskStatus.PENDING.value)
+        with patch.object(
+            handoff, "cleanup_takeover_worktrees",
+            side_effect=handoff.HandoffConflictError("HANDOFF_DIRTY", "locked takeover worktree"),
+        ):
+            status = await self.engine.execute_run(self.run_id)
+        self.assertEqual(status, RunStatus.PAUSED)
+        run = self.store.get_run(self.run_id)
+        self.assertEqual(run["status"], RunStatus.PAUSED.value)
+        self.assertIn("locked takeover worktree", run["summary"])
+        self.assertEqual(m1_status(), TaskStatus.PENDING.value)
+        events = self.store.get_events(self.run_id, limit=-1)
+        self.assertTrue(any(e["kind"] == "human_attention_required" for e in events))
+        self.assertFalse(any(e["kind"] == "run_exception" for e in events))
+
 
 if __name__ == "__main__":
     unittest.main()

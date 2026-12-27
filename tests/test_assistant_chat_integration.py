@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -560,6 +561,33 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         status, history = self.get(f"{CHAT}/{first['session_id']}/telemetry")
         self.assertEqual(status, 200)
         self.assertEqual(history["turns"], [current, cost])
+
+    def test_telemetry_enforces_expected_workspace_query_parameter(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([completion("Ready.")]))
+        self.api_settings(upstream)
+        session_id = self.done(self.ask("Ping"), "Ready.")["session_id"]
+
+        valid = urllib.parse.urlencode({
+            "expected_workspace": json.dumps({
+                "path": str(self.studio.repo_path), "generation": self.studio.workspace_generation,
+            }),
+        })
+        status, body = self.get(f"{CHAT}/{session_id}/telemetry?{valid}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["turns"]), 1)
+
+        stale = urllib.parse.urlencode({
+            "expected_workspace": json.dumps({
+                "path": str(self.studio.repo_path), "generation": self.studio.workspace_generation + 1,
+            }),
+        })
+        status, body = self.get(f"{CHAT}/{session_id}/telemetry?{stale}")
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
+
+        invalid = urllib.parse.urlencode({"expected_workspace": "{not-json"})
+        status, body = self.get(f"{CHAT}/{session_id}/telemetry?{invalid}")
+        self.assertEqual(status, 400, body)
 
     def test_manual_compaction_preserves_archived_text_and_can_only_run_once_per_turn(self) -> None:
         original = "Recoverable early evidence. " * 50

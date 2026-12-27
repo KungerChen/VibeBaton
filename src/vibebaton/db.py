@@ -882,10 +882,17 @@ class StateStore:
 
         One with a recorded merge stays as it is. A plain retry settles that merge, a new cycle could not.
         """
-        conn.execute("UPDATE milestones SET status='FAILED' WHERE status='RUNNING' "
-                     "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') "
-                     "AND (run_id, id) NOT IN (SELECT run_id, target_id FROM review_repair_state "
-                     "WHERE node_kind='milestone' AND json_extract(state_json, '$.merge_intent') IS NOT NULL)")
+        conn.execute(
+            "UPDATE milestones SET status='FAILED' "
+            "WHERE (status='RUNNING' OR (status='WAITING_HUMAN' "
+            "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id=milestones.run_id AND status='open' "
+            "AND (milestone_id=milestones.id OR milestone_id IS NULL)) "
+            "AND (run_id, id) NOT IN (SELECT run_id, target_id FROM review_repair_state "
+            "WHERE node_kind='milestone' AND json_extract(state_json, '$.pending.kind')='review_wait'))) "
+            "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') "
+            "AND (run_id, id) NOT IN (SELECT run_id, target_id FROM review_repair_state "
+            "WHERE node_kind='milestone' AND json_extract(state_json, '$.merge_intent') IS NOT NULL)"
+        )
 
     def _publish_receipts(self, conn: sqlite3.Connection) -> None:
         """Publish each saved result, its limit decision and any diagnosis unlock atomically."""

@@ -139,6 +139,8 @@ def _plan(workspace: _Workspace, rid: str) -> _Plan:
         return show("派发中断，继续已登记的工作。", "resume", "ready")
     if status != "FAILED":
         return show("请检查当前运行状态。")
+    if pending and pending["kind"] == milestone_recovery.STARTED:
+        return show("请核实已开始的隔离修复和接管目录，再受控交还。")
     if info and info["can_return"]:
         view["paths"] = list(handoff.changed_files_between(repo, info["baseline_sha"], info["head_sha"]))
         return show("交还已提交的修改，按原归属和门禁验证。", "handoff", "ready")
@@ -146,8 +148,6 @@ def _plan(workspace: _Workspace, rid: str) -> _Plan:
         return show("请核对接管分支与基准，保留现场并完成提交后交还。")
     failed = [t for t in tasks if t["status"] == "FAILED"]
     if not failed and any(m["status"] == "FAILED" for m in milestones):
-        if pending and pending["kind"] == milestone_recovery.STARTED:
-            return show("请核实已开始的隔离修复和接管目录，再受控交还。")
         preview = milestone_recovery.preview(store, repo, cfg, rid)
         if preview:
             view.update({k: preview[k] for k in ("problem", "preserved", "authorization", "paths", "evidence")})

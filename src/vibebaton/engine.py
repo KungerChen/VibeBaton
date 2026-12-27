@@ -2925,6 +2925,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     await self._emit_attention(run_id, "failed", "error", "Run failed",
                                                self.store.get_run(run_id)["summary"], "")
                     return RunStatus.FAILED
+                latest_retry = next(
+                    (e for e in reversed(self.store.get_events(run_id, limit=-1)) if e["kind"] == "failure_retried"),
+                    None,
+                )
+                if latest_retry and json.loads(latest_retry["payload_json"] or "{}").get("mode") == "handoff":
+                    summary = f"Takeover worktree cleanup failed after handoff: {exc}"
+                    self.store.pause_run(run_id, summary=summary)
+                    await self._emit_attention(
+                        run_id, "paused", "warning", "Run paused", summary,
+                        "Resolve the takeover worktree and resume the run.",
+                    )
+                    return RunStatus.PAUSED
                 raise
 
             if self._attention_run_id == run_id:
