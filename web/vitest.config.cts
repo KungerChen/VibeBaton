@@ -7,5 +7,10 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    pool: 'threads',
+    poolMatchGlobs: [
+      ['**/AssistantSettings.test.ts', 'forks'],
+      ['**/launchShell.build.test.ts', 'forks'],
+    ],
   },
 });
