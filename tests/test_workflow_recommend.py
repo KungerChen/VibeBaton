@@ -25,7 +25,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vibebaton import cli_registry
+from vibebaton import cli_registry, model_catalog
 from vibebaton.config import parse_config_dict
 from vibebaton.panel import build_default_panel_settings
 from vibebaton.workflow_recommend import (
@@ -33,6 +33,7 @@ from vibebaton.workflow_recommend import (
     ProviderReadiness,
     ReadinessSnapshot,
     build_readiness_snapshot,
+    chosen_role_specs,
     plan_flow,
     recommend_workflow,
     rescan_auth_decision,
@@ -426,6 +427,66 @@ class SnapshotAndLaunchTests(unittest.TestCase):
                 })
                 credentials_path.write_text(json.dumps({"DEEPSEEK_API_KEY": "test-deepseek-key"}), encoding="utf-8")
                 self.assertIsNone(rescan_auth_decision(payload, Path(directory), cfg, credentials_path))
+
+    def test_discovered_dsh_provider_matches_registry_in_snapshot_and_rescan(self) -> None:
+        discovered = "dsh_custom_discovered"
+        cfg = parse_config_dict({
+            "providers": {
+                discovered: {"command": ["dsh"]},
+            },
+            "roles": {
+                "bulk_worker": {"provider": discovered, "model": "deepseek-v4.1-flash"},
+            },
+        })
+        orig_ids = cli_registry._driver_provider_ids
+
+        def fake_driver_ids(driver):
+            ids = orig_ids(driver)
+            return (*ids, discovered) if driver["id"] == "dsh" else ids
+
+        missing_scan = example_scan(())
+        with patch("vibebaton.cli_registry._driver_provider_ids", side_effect=fake_driver_ids), \
+             patch("vibebaton.credentials.probe_role_or_provider", return_value={"ok": True}) as probe:
+            snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=missing_scan)
+            provider = next(p for p in snapshot.providers if p.provider_id == discovered)
+            self.assertFalse(provider.provider_ready)
+            self.assertFalse(provider.credential_ready)
+            probe.assert_not_called()
+
+            ready_scan = example_scan(("dsh",))
+            ready_snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=ready_scan)
+            ready_provider = next(p for p in ready_snapshot.providers if p.provider_id == discovered)
+            self.assertTrue(ready_provider.provider_ready)
+            self.assertTrue(ready_provider.credential_ready)
+            probe.assert_not_called()
+
+            with patch("vibebaton.cli_registry.rescan_drivers", return_value=missing_scan):
+                issue = rescan_auth_decision(
+                    {"reason": "auth_expired", "provider": discovered}, Path("."), cfg,
+                )
+            self.assertIsNotNone(issue)
+            self.assertEqual(issue["provider"], discovered)
+            self.assertEqual(issue["reason"], "not_installed")
+            probe.assert_not_called()
+
+    def test_chosen_role_specs_accepts_single_pass_ready_iterable(self) -> None:
+        cfg = parse_config_dict({
+            "providers": {
+                "claude_sub": {"command": ["claude"]},
+                "codex_sub": {"command": ["codex"]},
+            },
+            "roles": {
+                "tactical_planner": {"provider": "claude_sub", "model": "claude-sonnet-4-6@high"},
+                "critical_executor": {"provider": "claude_sub", "model": "claude-sonnet-4-6@medium"},
+                "bulk_worker": {"provider": "codex_sub", "model": "gpt-5.3-codex@medium"},
+            },
+        })
+        catalog = model_catalog.ensure_resolved(list(model_catalog.BUNDLED_MODELS))
+        ready_iter = (name for name in ("claude_sub", "codex_sub"))
+        specs = chosen_role_specs(cfg, ready_iter, catalog)
+        self.assertIn("tactical_planner", specs)
+        self.assertIn("critical_executor", specs)
+        self.assertIn("bulk_worker", specs)
 
 
 class PlanFlowTests(unittest.TestCase):

@@ -9099,3 +9099,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`c6b0a4e7`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,497/4,497 passed**、`vite build` 0 警告。
   - Python 双平台独立全量（`c6b0a4e7`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,333 passed / 0 failed / 7 skipped**，耗时 **95.4s**，回执 `c6b0a4e78368-0e05ebaac189`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
+
+
+## 20261226-201100-opt-wave44-handoff-workflow-planlint
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@ddb53d50`，代码提交 `9a3bf9c0`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **工作流推荐、接管事务与计划重叠修复（`9a3bf9c0`）**：
+    - `workflow_recommend.py`：`rescan_auth_decision` 与 `build_readiness_snapshot` 改用 `cli_registry._driver_provider_ids(driver)` 匹配动态发现的 DSH 提供方（不再绕过 `scan_result`/`dsh_refs` 回落到子进程探测）；`chosen_role_specs` 先将 `ready` 物化为 `set` 避免消耗单次迭代器。
+    - `handoff.py`：向 `inspect_handoff` 透传可选 `_conn`，使 `prepare_takeover_worktree(..., _conn=conn)` 在未提交写事务内也能读取刚写入的 `handoff_worktree_prepared` 事件与正确 `baseline_sha`；`release_takeover` 在分离 `HEAD` 前先校验 `git_dir` 非空，且 `_OWNER_MARKER` 缺失时仍落盘 `_RELEASED_MARKER`。
+    - `plan_lint.py`：`_paths_overlap` 在一侧为目录前缀、另一侧为目录内通配符（如 `src/foo/` 与 `src/foo/*.py`）时正确返回重叠。
+- **验证**：
+  - Python 双平台独立全量（`9a3bf9c0`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,338 passed / 0 failed / 7 skipped**，耗时 **92.9s**，回执 `9a3bf9c0ffd0-81903979ca0f`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
