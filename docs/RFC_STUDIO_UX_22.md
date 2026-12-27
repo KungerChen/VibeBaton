@@ -6,7 +6,7 @@
 
 ## 约束
 
-只改桌面签收差异查看器与直接关联的样式、测试。保留目录查找、浏览器原生查找、完整源码复制、行内变更高亮、逐块显示、批注、剪裁提示、移动页及键盘语义。生产与合计相对 17745b82 净增各 <=0，可复用本职责渲染和测试准备，不缩减断言、不挤行或改超时。
+只改桌面签收差异查看器与直接关联的样式、测试。保留目录查找、浏览器原生查找、完整源码复制、行内变更高亮、逐块显示、批注、剪裁提示、移动页及键盘语义。生产与合计相对 0a533e29 净增各 <=0，可复用本职责渲染和测试准备，不缩减断言、不挤行或改超时。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base 17745b82 --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 0a533e29 --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
