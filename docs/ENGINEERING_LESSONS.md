@@ -157,6 +157,10 @@
 - 宿主机器若在全局 `~/.gitconfig` 开启了 `commit.gpgsign=true` 或 `tag.gpgSign=true`，无人值守的压缩合入（`_integrate_commits`）或备份标签创建（`create_backup_tag`）会触发 GPG 签名或弹出 `pinentry` 密码框，在无头环境中直接失败或无限挂起；未配置 `user.name`/`user.email` 的仓库也会让 `git commit` 报错。
 - 凡无人值守执行的 `git commit` 与 `git tag`，均须显式传入 `-c commit.gpgsign=false`（并固定 `-c user.name=VibeBaton -c user.email=vibebaton@localhost`）或 `-c tag.gpgSign=false`（标签名前加 `--` 分隔），确保完全不依赖宿主全局签名与身份配置（`c65a6bd5`）。
 
+<!-- lesson: GIT-008 | 生产修复提交与封存候选路径的零风险 Git 子进程去重（守住跨变更 TOCTOU 边界） | git_ops TOCTOU write-tree _repair_dirty switch_before_index merge-base rev-list rev-parse check_sealed_candidate _verified_source _read_verified_head_tree_fast _review_workspace 去重 性能 | src/vibebaton/git_ops.py, src/vibebaton/engine_review.py, src/vibebaton/engine_repair.py, src/vibebaton/evidence.py, src/vibebaton/repair_material.py, tests/test_git_ops.py | GIT-006 TEST-008 -->
+- 跨变更边界必须完整保留所有 TOCTOU 守卫——包括修复提交前后的 `write-tree` / `_repair_dirty` 核验，以及空命令路径的 `switch_before_index` 校验，严禁为提速省略跨写入窗口的状态复核。
+- 在不可变 SHA 或零写入跨度内，可零风险削减冗余 Git 子进程：消除自反 `merge-base`/`rev-list`/`diff(T, T)`，将提交后校验合并为单次 `rev-parse HEAD^{commit} HEAD^ HEAD^{tree}` 并缓存已验证提交/祖先，复用 `_verified_source` 的 64 位十六进制签出摘要，对已核验存在的候选目录跳过重复 `check_sealed_candidate`，并为 `_review_workspace` 使用纯 Python 快速路径 `_read_verified_head_tree_fast`（Waves 53–54 累计削减约 10,700 次 Git 调用，单次修复提交子进程数下降 54%：`a7aabaf1`、`e6b61825`）。
+
 ### 6. 命令行调外部模型做只读评审
 <!-- lesson: CLI-001 | 旧版 Codex 过滤可用模型 | model_not_in_accessible_catalog 缓存 升级 tar -->
 - **`codex` 旧版拿不到新模型（`20261212-214420-assistant-council`）**：`codex exec -m gpt-6.3-astra` 报 `model_not_in_accessible_catalog`，起初误判成账号没有权限。根因是 PATH 上的 CLI 版本太旧，服务端按客户端版本过滤模型目录；模型清单缓存会被不同版本的客户端轮流覆盖，不能当证据。升级后正常。`codex update` 要从 PowerShell 跑，Git Bash 里会用到 Git 自带的 `tar`，把盘符当成远程主机而解包失败。
@@ -301,6 +305,10 @@
 - **反例证伪（`20261209-184500-gate-bytecode-experiment`）**：曾怀疑禁用字节码缓存（`-B`）拖慢门禁，实验对比后证伪（不是主因），果断不改；
 <!-- lesson: TEST-008 | 度量并减少重复的 Git 和门禁命令 | 性能 提速 metrics-dir | src/vibebaton/git_ops.py, scripts/run_tests_parallel.py -->
 - **真正有效的提速（`20261211-103532-gate-speedup`、`20261209-174000-final-gate-dedupe`）**：通过 `--metrics-dir` 度量 Git 调用次数与耗时分布，砍掉冗余 Git 子进程（每处少起一个进程）、消除终审门禁重复命令、将旧仓库目录查询减量，才真正拿到稳定提速。
+
+<!-- lesson: TEST-018 | 高并发回归测试防抖与进程内 Git 模板目录缓存 | 并发 抖动 flake poll_interval thread.join copytree 模板缓存 git_init lineage_fixtures test_assistant_telemetry | tests/test_assistant_telemetry.py, tests/test_cli_error_boundaries.py, tests/test_credentials.py, tests/lineage_fixtures.py, tests/test_repair_scope.py, tests/test_repair_milestones.py, tests/test_milestone_recovery.py | TEST-001 TEST-008 TEST-017 -->
+- 在 20 路高并发 CPU 争用下，过短的线程同步等待（如 `test_assistant_telemetry.py` 原 `0.15s`）会引发两位数抖动率（48 轮中失败 8 次 / 16.7%）；应改为充裕的 `2.0s` 等待（正常路径零额外耗时），并为测试用 HTTP 服务器统一传入 `poll_interval=0.01` 与 `thread.join(timeout=5)`，兼顾收敛速度与回收确定性。
+- 面向高频创建临时 Git 仓库的测试夹具（`lineage_fixtures.py`、`test_repair_scope.py`、`test_repair_milestones.py`、`test_milestone_recovery.py`），可在进程内缓存已初始化的 `.git` 模板目录并通过 `shutil.copytree` 克隆，在保持 100% 真实 Git 覆盖的前提下消除数千次重复 `git init`/`commit` 子进程开销（Wave 52 15 个定向模块减少 7,189 次 Git 调用，`21982fd5`）。
 
 ### 4. 拆分模块时保持测试替换生效
 <!-- lesson: TEST-009 | 拆分模块后测试替换失效 | patch patch.object mock 拆分 搬迁 重构 mixin 循环导入 转出 体量 | src/vibebaton/engine.py, src/vibebaton/engine_repair.py, src/vibebaton/engine_review.py, src/vibebaton/review_repair.py, src/vibebaton/evidence.py, src/vibebaton/repair_material.py | TEST-005 -->

@@ -1,6 +1,10 @@
 """Offline Phase 31 M1 replay with real milestone integration refs and duplicate commands."""
+import atexit
 import json
+import shutil
+import subprocess
 import tempfile
+import threading
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -36,21 +40,63 @@ def exit_during_validation(repo, config, database, checkout, raw, stop):
         asyncio.run(engine.validate_candidate(candidate, Path(checkout)))
 
 
+_MILESTONE_TEMPLATE_LOCK = threading.Lock()
+_MILESTONE_TEMPLATE_DIRS: list[tempfile.TemporaryDirectory[str]] = []
+_MILESTONE_TEMPLATES: dict[str, tuple] = {}
+
+
+def _get_milestone_template(initial: str):
+    with _MILESTONE_TEMPLATE_LOCK:
+        cached = _MILESTONE_TEMPLATES.get(initial)
+        if cached is not None and cached[0].exists():
+            return cached
+        tmp = tempfile.TemporaryDirectory(prefix="baton-ms-tpl-")
+        atexit.register(tmp.cleanup)
+        _MILESTONE_TEMPLATE_DIRS.append(tmp)
+        repo = Path(tmp.name) / "repo"
+        tpl_repo, start = scope._get_scoped_template_repo()
+        shutil.copytree(tpl_repo, repo)
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=repo, check=True, capture_output=True, encoding="utf8",
+            ).stdout.rstrip("\n")
+
+        run_git("branch", "dev", start)
+        (repo / scope.FILE).write_text(initial + " preset\n")
+        run_git("commit", "-qam", "delivery")
+        run_git("branch", "ms", start)
+        child = rr.NodeKey("run", "task", "T1")
+        candidate = rr.Candidate(child, 0, "delivery", start, run_git("rev-parse", "HEAD"),
+                                 run_git("write-tree"))
+        source = "sampletask"
+        checkout = Path(tmp.name) / "child"
+        run_git("worktree", "add", "-q", "-b", source, str(checkout), "HEAD")
+        intent = git_ops.prepare_merge_intent(checkout, candidate, rr.MergePath.TASK, source, "ms")
+        facts = rr.ProgressFacts(candidate, (), None, (), ())
+        proof = git_ops.merge_branch_into(checkout, source, "ms", "delivery", Path(tmp.name) / "trees",
+                                          intent=intent, source_sha=candidate.candidate_sha)
+        run_git("worktree", "remove", "--force", str(checkout))
+        entry = (repo, start, candidate, intent, facts, proof)
+        _MILESTONE_TEMPLATES[initial] = entry
+        return entry
+
+
 class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
     def prepare(self, initial="broken", *, extra=()):
         case = self.case = scope.ScopedEngineTests()
         case.enterContext = self.enterContext
-        case.setUp()
+        case.setUp(create_candidate_worktree=False, init_git=False)
         case.root = case.repo
+        tpl_repo, start, candidate, intent, facts, proof = _get_milestone_template(initial)
+        shutil.copytree(tpl_repo, case.repo, dirs_exist_ok=True)
+        case.start = start
         for name in case.git:
             if hasattr(git_ops, name):
                 self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
         self.git = case.git_command
-        self.git("branch", "dev", case.start)
-        path = case.repo / scope.FILE
-        path.write_text(initial + " preset\n")
-        self.git("commit", "-qam", "delivery")
-        self.git("branch", "ms", case.start)
         case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Check cross review.\n2. Keep preset.\n")
         self.store = case.store
         self.store.create_run(case.repo, case.rfc_path, run_id="run")
@@ -62,18 +108,8 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
             conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
         self.store.freeze_merge_branches("run", "trunk", "dev")
-        child = rr.NodeKey("run", "task", "T1")
-        candidate = rr.Candidate(child, 0, "delivery", case.start, self.git("rev-parse", "HEAD"),
-                                 self.git("write-tree"))
-        source = "sampletask"
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        checkout = scratch / "child"
-        self.git("worktree", "add", "-q", "-b", source, str(checkout), "HEAD")
-        intent = git_ops.prepare_merge_intent(checkout, candidate, rr.MergePath.TASK, source, "ms")
-        facts = rr.ProgressFacts(candidate, (), None, (), ())
+        child = candidate.node
         ready = self.store.record_merge_intent(rr.NodeState(child, 0, 1, candidate), facts, intent)
-        proof = git_ops.merge_branch_into(checkout, source, "ms", "delivery", scratch / "trees",
-                                          intent=intent, source_sha=candidate.candidate_sha)
         self.store.complete_task("run", "M1", "T1", actor="worker", message="delivery", duration_sec=0,
                                  self_heals=0, rejects=0, escalated=False, summary="", verified_state=ready,
                                  commit_sha=proof.result_sha, merge_base_sha=case.start, facts=facts)

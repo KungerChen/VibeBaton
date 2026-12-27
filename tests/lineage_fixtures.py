@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import TracebackType
 
@@ -13,6 +16,41 @@ from types import TracebackType
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from vibebaton.db import StateStore
+
+_TEMPLATE_LOCK = threading.Lock()
+_TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
+_TEMPLATE_REPO: Path | None = None
+_TEMPLATE_SHA: str = ""
+
+
+def _get_template_repo(git_env: dict[str, str]) -> tuple[Path, str]:
+    global _TEMPLATE_DIR, _TEMPLATE_REPO, _TEMPLATE_SHA
+    with _TEMPLATE_LOCK:
+        if _TEMPLATE_REPO is not None and _TEMPLATE_REPO.exists():
+            return _TEMPLATE_REPO, _TEMPLATE_SHA
+        tmp = tempfile.TemporaryDirectory(prefix="baton-lineage-tpl-")
+        atexit.register(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=repo, env=git_env,
+                check=True, capture_output=True, text=True, encoding="utf-8",
+            ).stdout.strip()
+
+        run_git("init", "-b", "main")
+        run_git("config", "--local", "user.name", "VibeBaton Lineage Test")
+        run_git("config", "--local", "user.email", "lineage-test@vibebaton.local")
+        run_git("config", "--local", "commit.gpgsign", "false")
+        (repo / "README.md").write_text("Initial state\n", encoding="utf-8")
+        run_git("add", "--", "README.md")
+        run_git("commit", "-m", "Initial commit")
+        sha = run_git("rev-parse", "HEAD")
+        _TEMPLATE_DIR = tmp
+        _TEMPLATE_REPO = repo
+        _TEMPLATE_SHA = sha
+        return repo, sha
 
 
 class LineageFixture:
@@ -27,7 +65,6 @@ class LineageFixture:
         self._tempdir = tempfile.TemporaryDirectory(prefix="baton-lineage-")
         self.root = Path(self._tempdir.name)
         self.repo = self.root / "repo"
-        self.repo.mkdir()
         self._git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self._git_env.update({
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -35,11 +72,8 @@ class LineageFixture:
             "GIT_TERMINAL_PROMPT": "0",
         })
         try:
-            self.git("init", "-b", "main")
-            self.git("config", "--local", "user.name", "VibeBaton Lineage Test")
-            self.git("config", "--local", "user.email", "lineage-test@vibebaton.local")
-            self.git("config", "--local", "commit.gpgsign", "false")
-            self.initial_sha = self.add_commit("README.md", "Initial state\n", "Initial commit")
+            template_repo, self.initial_sha = _get_template_repo(self._git_env)
+            shutil.copytree(template_repo, self.repo)
         except BaseException:
             self.cleanup()
             raise
