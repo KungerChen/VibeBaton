@@ -9417,3 +9417,8 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）交还 91e48686，resume_event_id 45。预置后台读取保持锁内设置快照，表单增删以编辑起点为准，保留其他入口已保存的补充。定向 13 项与锁快照单例通过，见 b6d5aab29b13-3c7e5b9a01ba。450 ms 延迟下各切换只取 1 次预置，编辑器先可用且无额外写入。try25a 缺少测试辅助文件、try25b 非 Git 散包作废，后续均用完整交接树。原预置脚本在旧工作台的 A→B→A 上切换标题先于目标编辑器，提示框有概率刚开即关，take25final 和 take25supplement 各 1 项失败。另加目标归属、阶段回执和编辑可用性前置检查，setup-presets-after-entry-take25confirmed.json 10 组通过。仍须原脚本在 19、32 整合后联测。
 - 32 的 0c658f89 预检，临时 Git 和 Chrome 19 组打开及 3 组往返通过，早期 12 组强化检查中 6 组路径保存错误被工具面板遮挡，见 path-entry-early32{round,replay,verify}.json。后续需结合 19 处理首次同意和缺工具，保留手动打开的意图。另有跨窗口旧元数据与当前会话不符会暂时锁住输入，见 entry-duo-tab-base.json。维持严格的草稿归属检查。
 - 44 run-20261227-002942-2f88041df9de47778d1bc7ad5bd4aedb，36 已从 8d768da5 重新登记和导出干净种子，fa52aa6d 启动 run-20261227-003740-2fab6de35602488a9858126b649b1044。47 已在 bd707d00 准备。26、20+30 已自测，待用户验收。其余为独立工作树验证或流程在途。回退参考为各自集成之前的本地提交，未提交到主线、未推送。
+
+## 20261227-053442-ux68-ascii
+
+2026-12-27 05:34 PST，baton/839756/ms-m1。按 UX 68 门禁反馈修复 web/src/i18n/messages.ts 三个等待提示的英文省略号，中文及扫描行为不变。web/src/i18n/i18n.test.ts 增加三项文案比对，用 flatMap 遍历预置以保留原检查和零净增。
+原 ASCII 用例在 session 复现，新断言同时复现 settings、folder。修复后 npm.cmd --prefix web test -- src/i18n/i18n.test.ts 通过 26/26，git diff --check 通过。已自测待用户验收，完整门禁由引擎执行。回退可对照当前 HEAD 撤销这两个文件的本轮差异。
