@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from tests import test_repair_review as reviews, test_run_recovery as recovery
+from tests import _run_recovery_support as recovery, test_repair_review as reviews
+from tests._run_recovery_support import answer
 from tests.test_repair_scope import FILE
-from tests.test_run_recovery import answer
 from vibebaton.cli_runner import CLIResult
 from vibebaton.db import DecisionConflictError
 from vibebaton.schemas import RunStatus
@@ -26,11 +26,11 @@ def limit_all(case, seconds=90_000):
 
 
 class LimitedRepairTests(unittest.IsolatedAsyncioTestCase):
-    task = recovery.TaskRecoveryTests.task
-    write_then = staticmethod(recovery.TaskRecoveryTests.write_then)
-    milestone = recovery.MilestoneRecoveryTests.milestone
-    finish = recovery.MilestoneRecoveryTests.finish
-    writer = recovery.MilestoneRecoveryTests.writer
+    task = recovery.TaskRecoveryBase.task
+    write_then = staticmethod(recovery.TaskRecoveryBase.write_then)
+    milestone = recovery.MilestoneRecoveryBase.milestone
+    finish = recovery.MilestoneRecoveryBase.finish
+    writer = recovery.MilestoneRecoveryBase.writer
 
     async def wait_out(self, case, enter, role, *, unfinished=False):
         """An early approval and a refusal both lead back to the question. Neither spends a call."""
