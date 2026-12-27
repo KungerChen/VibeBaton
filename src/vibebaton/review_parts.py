@@ -58,7 +58,7 @@ def _sections(text: str, artifacts: Mapping[str, str]) -> Iterator[tuple[str, st
         for fragment in re.split(r"(?m)\n(?=diff --git )", value):
             section = prefix + json.dumps(fragment, ensure_ascii=False)[1:-1]
             cursor += len(section)
-            suffix = '"' if text[cursor] == '"' else r"\n"
+            suffix = '"' if text[cursor:cursor + 1] == '"' else r"\n"
             if not text.startswith(section + suffix, cursor - len(section)):
                 raise ValueError("审核材料与证据不一致")
             yield key, section + suffix

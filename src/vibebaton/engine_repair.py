@@ -396,7 +396,7 @@ class RepairMixin:
         if not isinstance(confirmed, dict):
             return False, None
         try:
-            if confirmed["workspace"]["path"] != str(self.repo_path):
+            if not isinstance(confirmed["workspace"]["path"], str) or not _engine.rr._same_workspace_path(confirmed["workspace"]["path"], self.repo_path):
                 return False, {}
             shown = {key: _engine.rr.decode_repair_snapshot(plan) for key, plan in confirmed["plans"].items()}
         except (AttributeError, KeyError, TypeError, _engine.SchemaValidationError):

@@ -83,6 +83,11 @@ class ReviewPartsTests(unittest.TestCase):
         with self.assertRaises(SplitError):
             packet.verify()
 
+    def test_create_raises_split_error_on_truncated_artifacts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with self.assertRaises(SplitError):
+            ReviewParts.create(root, '{"a":1,"artifacts":{"k":"x"}}', {"k": "x" * 10})
+
     def test_icacls_localized_output(self):
         from unittest.mock import patch
 
