@@ -84,7 +84,8 @@ class ConcurrentScanTests(HostScanTestCase):
             self.waiting.release()
             return Future.result(future, WAIT_SEC)
 
-        self.enterContext(fake_cli_env(installed={"node", "claude", "codex"}))
+        self.installed = {"node", "claude", "codex"}
+        self.enterContext(fake_cli_env(installed=self.installed))
         self.enterContext(patch.object(cli_registry, "Future", type("SharedFuture", (Future,), {"result": result})))
         self.enterContext(patch.object(cli_registry, "_probe_drivers", side_effect=self.probe))
         self.pool = self.enterContext(ThreadPoolExecutor(16))
@@ -98,6 +99,9 @@ class ConcurrentScanTests(HostScanTestCase):
             raise held.outcome
         return {"drivers": [{"id": driver["id"], "version": held.outcome,
                              "binary_path": cli_registry.resolve_cli_binary(driver["binary"])} for driver in drivers]}
+
+    def toggle_claude(self) -> None:
+        self.installed ^= {"claude"}  # In place: the faked host reads this very set.
 
     def rescan(self, driver_id: str) -> dict:
         return cli_registry.rescan_drivers([driver_id], self.repo, self.cfg, self.credentials_path)
@@ -146,6 +150,7 @@ class ConcurrentScanTests(HostScanTestCase):
             "invalidate": cli_registry.invalidate_scan_cache,
             "force": lambda: self.hold("forced", self.scan, 0),
             "rescan": lambda: self.hold("partial", self.rescan, "claude"),
+            "path change": self.toggle_claude,
         }.items():
             for old_age in (600, 0):
                 with self.subTest(name=name, old_age=old_age):
@@ -161,6 +166,24 @@ class ConcurrentScanTests(HostScanTestCase):
                     if superseding is not None:
                         superseding.finish()
                     self.assert_versions(self.scan(600), "new", "new")  # A late finish must not win.
+
+    def test_scan_whose_path_changed_after_keying_is_delivered_but_not_cached(self) -> None:
+        other = self.repo / "other.json"
+        for change, old_age in (("remove", 600), ("install", 600), ("remove", 0), ("install", 0)):
+            with self.subTest(change=change, old_age=old_age):
+                cli_registry.invalidate_scan_cache()
+                self.hold("other", self.scan, 600, other).finish()
+                old = self.hold("old", self.scan, old_age)
+                waiters = [self.join()] if old_age else []
+                self.toggle_claude()
+                for result in (old.finish(), *(waiter.result(WAIT_SEC) for waiter in waiters)):
+                    self.assert_versions(result, "old", "old")
+                self.toggle_claude()  # Back to the path the old scan was keyed by.
+                self.assertEqual(cli_registry._SCAN_FLIGHTS, {})
+                self.assert_versions(self.scan(600, other), "other", "other")
+                self.assert_versions(self.hold("new", self.scan, 600).finish(), "new", "new")
+                self.assert_versions(self.scan(600), "new", "new")
+            self.toggle_claude()  # The next case starts from the opposite state.
 
     def test_overlapping_rescans_keep_the_newest_entry_of_each_driver_and_the_scan_time(self) -> None:
         self.hold("full", self.scan, 600).finish()

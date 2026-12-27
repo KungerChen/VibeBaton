@@ -51,8 +51,8 @@ _PROBE_TIMEOUT_SEC = 10.0
 _ScanCacheKey = tuple[str, tuple[tuple[str, str | None], ...], frozenset[str], frozenset[str]]
 # The last full scan: when it was taken, its result, and the ticket of the probe behind each driver's entry.
 _SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult, dict[str, int]]] = {}
-# Tickets number probes in start order. A running full scan may be cached only while it is listed here;
-# its Future is None when it was forced and must not be shared.
+# Tickets number probes in start order. A running full scan may be cached only while it is listed here
+# and if it saw the paths in its key; its Future is None when it was forced and must not be shared.
 _SCAN_TICKETS = itertools.count(1)
 _SCAN_FLIGHTS: dict[int, tuple[_ScanCacheKey, Future[CliScanResult] | None]] = {}
 _SCAN_CACHE_LOCK = threading.Lock()  # Guards the three above; never held while probing or waiting.
@@ -486,11 +486,11 @@ def scan_host_clis(
     if joined is not None:
         return copy.deepcopy(joined.result())
     try:
-        result = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
-        snapshot = copy.deepcopy(result)
+        snapshot = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
+        observed = tuple((entry["id"], entry["binary_path"]) for entry in snapshot["drivers"])
         with _SCAN_CACHE_LOCK:
             newest = max((started for entry in _SCAN_CACHE.values() for started in entry[2].values()), default=0)
-            if _SCAN_FLIGHTS.pop(ticket, None) and ticket > newest:
+            if _SCAN_FLIGHTS.pop(ticket, None) and ticket > newest and observed == cache_key[1]:
                 _SCAN_CACHE.clear()
                 _SCAN_CACHE[cache_key] = (time.monotonic(), snapshot, {driver["id"]: ticket for driver in drivers})
     except BaseException as exc:
@@ -499,7 +499,7 @@ def scan_host_clis(
         future.set_exception(exc)
         raise
     future.set_result(snapshot)
-    return result
+    return copy.deepcopy(snapshot)
 
 
 def rescan_drivers(
