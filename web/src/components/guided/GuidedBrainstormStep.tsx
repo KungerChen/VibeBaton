@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
-import { memo, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -48,6 +48,7 @@ import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
+import { cooldownProviderSet } from '../../lib/providerQuota';
 import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
 import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchStart, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
@@ -1541,17 +1542,24 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setPreset(nextPreset);
   }
 
-  function changeModel(next: string | null) {
+  // The model picker is memoized: its props must keep their identity while a draft is typed.
+  const { save: saveSession, flush: flushSession } = guidedSession;
+  const hasSession = !!session;
+  const changeModel = useCallback((next: string | null) => {
     if (controlsDisabled) return;
     setModelChoice(next);
-    if (session) {
-      guidedSession.save({ brainstorm: { selected_l0_model: next } });
-      void guidedSession.flush().catch(() => {});
+    if (hasSession) {
+      saveSession({ brainstorm: { selected_l0_model: next } });
+      void flushSession().catch(() => {});
     }
-  }
+  }, [controlsDisabled, hasSession, saveSession, flushSession]);
+  const retryModels = useCallback(() => setModelsAttempt((value) => value + 1), []);
+  // The picker's clock moves only when the set of cooling channels changes.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cooling = [...cooldownProviderSet(quotas, nowSec)].join('\0');
+  const quotaNowSec = useMemo(() => nowSec, [quotas, cooling]);
 
-  function requestContext(text: string): Pick<BrainstormChatRequest,
-    'requested_l0_model' | 'revision_context' | 'failure_context' | 'previous_lineup'> {
+  function requestContext(text: string) {
     return brainstormRequestContext(session, revisionPrior.current, text, modelChoice, models.auto_selected);
   }
 
@@ -1865,10 +1873,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     </button>
   );
 
-  const formatModels = useMemo(() => models.models.map((option) => ({
-    ...option,
-    cost_tier: option.cost_tier ?? catalog.models.find((model) => model.id === option.model)?.cost_tier,
-  })), [models.models, catalog.models]);
+  const formatModels = useMemo(() => {
+    // Reversed, so the first entry of a repeated model ID wins.
+    const tiers = new Map([...catalog.models].reverse().map((model) => [model.id, model.cost_tier]));
+    return models.models.map((option) => ({ ...option, cost_tier: option.cost_tier ?? tiers.get(option.model) }));
+  }, [models.models, catalog.models]);
   const formatDisabledReason = modelsLoading || !catalogLoaded ? m3.l0Model.loading
     : modelError ?? (budget === null ? m3.launch.budgetLoading : undefined);
   const pasteDraftActions = {
@@ -1891,7 +1900,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
               <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
-                  onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
+                  nowSec={quotaNowSec} onChange={changeModel} onRetry={retryModels} />
               </fieldset>
               {started ? (
                 <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={controlsDisabled}>
@@ -1960,16 +1969,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             {busyAction === 'send' ? (
               <p className="guided-brainstorm__waiting" role="status" aria-live="polite">{waitingText}</p>
             ) : null}
-            {!typing && retryError && !busy ? (
+            {!typing && (retryError || turn?.error) && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
-                <p>{m3.brainstorm.offlineGuard} {retryError}</p>
-                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{m3.brainstorm.retry}</button>
-              </div>
-            ) : null}
-            {!typing && !retryError && turn?.error && !busy ? (
-              <div className="guided-brainstorm__failure" role="alert">
-                <p>{labels.liveFailed(turn.error)}</p>
-                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
+                <p>{retryError ? `${m3.brainstorm.offlineGuard} ${retryError}` : labels.liveFailed(turn!.error!)}</p>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>
+                  {retryError ? m3.brainstorm.retry : labels.retry}
+                </button>
               </div>
             ) : null}
           </>

@@ -145,13 +145,10 @@ describe('L0ModelSwitcher', () => {
   });
 
   test('does not recommend a model that is no longer ready', () => {
-    renderSwitcher('en', { autoSelected: MODELS[1].spec });
+    const html = renderSwitcher('en', { autoSelected: MODELS[1].spec });
     const picker = lastPicker();
     expect(picker.options[1].disabledReason).toBe('Sign in <required>');
     expect(picker.options.some((option) => option.badge)).toBe(false);
-    const html = renderToStaticMarkup(createElement(I18nProvider, {
-      children: createElement(L0ModelSwitcher, { ...baseProps, autoSelected: MODELS[1].spec }),
-    }));
     expect(html).toContain(`<strong>${MESSAGES.en.guided.m3.l0Model.auto}</strong>`);
   });
 
@@ -235,10 +232,8 @@ describe('L0ModelSwitcher', () => {
   test('renders custom thinking effort selector when catalog is passed and emits updated effort spec', () => {
     const onChange = vi.fn();
     const html = renderSwitcher('zh', { catalog: BUILTIN_MODEL_CATALOG, onChange });
-    const effortSelect = vi.mocked(Select).mock.calls
-      .map((call) => call[0])
-      .find((props) => props['aria-label'] === MESSAGES.zh.guided.m3.lineup.effort);
-    expect(effortSelect).toBeTruthy();
+    const effortSelect = vi.mocked(Select).mock.lastCall?.[0];
+    expect(effortSelect?.['aria-label']).toBe(MESSAGES.zh.guided.m3.lineup.effort);
     expect(html).toContain('value="high"');
     expect(html).toContain('value="xhigh"');
 
@@ -259,15 +254,29 @@ describe('L0ModelSwitcher', () => {
 
   test('passes active quota cooldowns into the picker sort context', () => {
     renderSwitcher('en', {
-      quotas: [{
-        provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
-        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
-      }],
+      quotas: [{ provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60 }],
       nowSec: LAUNCH_NOW_SEC,
     });
     const picker = lastPicker();
-    expect(picker.sortContext?.readyProviders).toEqual(['codex_sub', 'gemini_sub']);
+    expect(Array.from(picker.sortContext?.readyProviders ?? [])).toEqual(['codex_sub', 'gemini_sub']);
     expect(Array.from(picker.sortContext?.cooldownProviders ?? [])).toEqual(['codex_sub']);
+  });
+
+  test('looks up every option without rescanning the catalog and keeps the order of repeated models', () => {
+    let reads = 0;
+    const entry = { ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-test', providers: ['codex_sub'], provider_efforts: undefined };
+    const fillers = Array.from({ length: 100 }, () => ({ ...entry, get id() { reads += 1; return 'other'; } }));
+    const html = renderSwitcher('en', {
+      models: Array.from({ length: 100 }, (_, index) => ({ ...MODELS[0], spec: index ? `${RECOMMENDED}${index}` : RECOMMENDED })),
+      catalog: { efforts: [], models: [...fillers,
+        { ...entry, providers: ['claude_sub'], context_window: 1 },
+        { ...entry, rank: 2, context_window: 2, provider_context_windows: { codex_sub: 0 }, efforts: ['low'] },
+        { ...entry, rank: 1, context_window: 3, provider_context_windows: undefined, efforts: ['max'] }] },
+    });
+    expect(lastPicker().options.every((option) => option.contextWindow === 0)).toBe(true);
+    expect(html).toContain('value="max"');
+    expect(html).not.toContain('value="low"');
+    expect(reads).toBeLessThan(1000);
   });
 
   test.each(['auto', 'saved', 'standard', 'other provider'])('keep advertised speed options with the effort (%s)', mode => {
