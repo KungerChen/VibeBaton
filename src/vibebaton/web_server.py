@@ -964,6 +964,14 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
+_LOCAL_DESKTOP_ONLY = {
+    "error": "This action is restricted to the local desktop Studio.",
+    "code": "LOCAL_DESKTOP_ONLY",
+}
+_PLAINTEXT_LAN_DISABLED = {
+    "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
+    "code": "PLAINTEXT_LAN_DISABLED",
+}
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_notification_settings",
     "_post_run_recovery",
@@ -4018,6 +4026,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     server: _CanvasHTTPServer
 
     def handle_one_request(self) -> None:
+        self._project_check = False
         self._headers_sent = False
         self._json_body: bytes | None = None
         super().handle_one_request()
@@ -4113,7 +4122,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         *,
         cors: bool = False,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
+    ) -> Literal[False] | None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -4122,8 +4131,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
         if cors:
             self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            if getattr(self, "_project_check", False) is not True:
+                raise
+            self.close_connection = True
+            return False
 
     def _send_json(
         self,
@@ -4131,9 +4146,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload: Mapping[str, Any] | list[credentials.CredentialStatus],
         *,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
+    ) -> Literal[False] | None:
         data = dict(payload) if isinstance(payload, Mapping) else payload
-        self._send_bytes(
+        return self._send_bytes(
             status,
             "application/json",
             json.dumps(data).encode("utf-8"),
@@ -4353,13 +4368,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     continue
                 if handler_name in _LOCAL_DESKTOP_ONLY_HANDLERS and not self._is_trusted_local_request():
                     self._discard_request_body()
-                    self._send_json(
-                        403,
-                        {
-                            "error": "This action is restricted to the local desktop Studio.",
-                            "code": "LOCAL_DESKTOP_ONLY",
-                        },
-                    )
+                    self._send_json(403, _LOCAL_DESKTOP_ONLY)
                     return
                 # Exempt routes are decided before any session lookup.
                 if (
@@ -4374,13 +4383,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     and self._remote_auth_required()
                 ):
                     if not self._transport_allowed():
-                        self._send_json(
-                            403,
-                            {
-                                "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
-                                "code": "PLAINTEXT_LAN_DISABLED",
-                            },
-                        )
+                        self._send_json(403, _PLAINTEXT_LAN_DISABLED)
                         return
                     if self._current_remote_session() is None:
                         self._send_json(401, {"error": "Authentication required", "code": "AUTH_REQUIRED"})
@@ -4390,6 +4393,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 expected = (_expected_workspace_query(target.query)
                             if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore", "/api/briefing") else None)
                 self._run_expected = expected
+                self._project_check = handler_name in {
+                    "_get_guided_session", "_get_workspace_info", "_get_workspace_worktree_presets",
+                    "_get_lineup_profiles", "_get_cli_registry", "_post_cli_registry_scan",
+                }
                 handler = getattr(self, handler_name)
                 if handler_name == "_get_run_stream":
                     self._get_run_stream(expected)
@@ -4545,13 +4552,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_remote_auth_login(self) -> None:
         if not self._transport_allowed():
-            self._send_json(
-                403,
-                {
-                    "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
-                    "code": "PLAINTEXT_LAN_DISABLED",
-                },
-            )
+            self._send_json(403, _PLAINTEXT_LAN_DISABLED)
             return
         code, label = self._read_login_body()
         try:
@@ -5558,21 +5559,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_lineup_profiles(self) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
         result = _correct_lineup_store(path, self._catalog_models(), persist=False)
-        corrections = result["corrections"]
-        if corrections:
+        added = None
+        if corrections := result["corrections"]:
             try:
                 st = path.stat()
                 file_key = (st.st_mtime_ns, st.st_size)
             except OSError:
                 file_key = (0, 0)
-            sig = (
-                file_key[0],
-                file_key[1],
-                tuple((c["where"], c["role"], c["before"], c["after"], c["reason"]) for c in corrections),
-            )
+            changes = tuple((c["where"], c["role"], c["before"], c["after"], c["reason"]) for c in corrections)
+            sig = (*file_key, changes)
             with _LINEUP_PROFILES_LOCK:
-                shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-                if isinstance(shown_map, dict):
+                if isinstance(shown_map := getattr(self.server, "_shown_lineup_corrections", None), dict):
                     seen = shown_map.setdefault(path.resolve(), set())
                     if sig in seen:
                         result = {**result, "corrections": []}
@@ -5580,6 +5577,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         self.headers.get("Origin"), self.headers.get("Host")
                     ):
                         seen.add(sig)
+                        added = seen
+        if self._send_json(200, result) is False and added is not None:
+            with _LINEUP_PROFILES_LOCK:
+                added.discard(sig)
+
+    def _send_saved_lineup(self, path: Path, result: dict[str, Any]) -> None:
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
         self._send_json(200, result)
 
     def _post_lineup_profile(self) -> None:
@@ -5603,11 +5610,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        _CanvasRequestHandler._send_saved_lineup(self, path, result)
 
     def _post_lineup_last_used(self) -> None:
         payload = self._read_json_body()
@@ -5639,11 +5642,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        _CanvasRequestHandler._send_saved_lineup(self, path, result)
 
     def _delete_lineup_profile(self, profile_id: str) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5664,11 +5663,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if result is None:
             self._send_json(404, {"error": f"Unknown lineup profile: {profile_id}"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        _CanvasRequestHandler._send_saved_lineup(self, path, result)
 
     def _post_rfc_check(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
@@ -5716,7 +5711,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo_path = None
         if "repo_path" in body:
             if not self._is_trusted_local_request():
-                self._send_json(403, {"error": "This action is restricted to the local desktop Studio.", "code": "LOCAL_DESKTOP_ONLY"})
+                self._send_json(403, _LOCAL_DESKTOP_ONLY)
                 return
             repo_path = Path(_text_field(body, "repo_path")).expanduser().resolve()
             if not repo_path.is_dir():

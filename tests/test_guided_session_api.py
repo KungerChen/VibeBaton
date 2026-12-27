@@ -6,6 +6,7 @@ the local CLI scan and model runner are deterministic fakes. No daemon is run.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -59,9 +60,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True)
-        self.scan_patch = patch("vibebaton.cli_registry.scan_host_clis", side_effect=lambda *a, **kw: self.scan)
-        self.scan_patch.start()
-        self.addCleanup(self.scan_patch.stop)
+        self.enterContext(patch("vibebaton.cli_registry.scan_host_clis", side_effect=lambda *a, **kw: self.scan))
         self.enterContext(patch.dict(os.environ, {name: "" for name in brainstorm.OFFLINE_ENV_VARS}))
 
     def test_session_limit_rejects_partial_update_and_protects_existing_oversize_file(self) -> None:
@@ -92,9 +91,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         }
 
     def get_session(self) -> dict:
-        status, body = self._get("/api/guided/session")
-        self.assertEqual(status, 200, body)
-        return body["session"]
+        return self._ok(self.get("/api/guided/session"))["session"]
 
     def chat(self, rfc: str, size: str | None = None, **payload: object) -> dict:
         """A finished turn: the model writes this blueprint and, when given, its size."""
@@ -758,6 +755,28 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         overrides = self.chat(self.LEAN_RFC, "small")["recommendation"]["lineup"]["model_overrides"]
         self.assertEqual(overrides["brainstorm_and_final_gate"], overrides["tactical_planner"])
 
+    def _disconnect(self, request: str, status: int = 200, traces: int = 0, *, body: bool = False) -> None:
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(f"{request} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode())
+        header_error = ConnectionResetError if status == 200 else ConnectionAbortedError
+        sock.sendall.side_effect = [None, BrokenPipeError] if body else [header_error]
+        with patch.object(web_server.traceback, "print_exc") as report:
+            handler = web_server._CanvasRequestHandler(sock, ("127.0.0.1", 1), self.server)
+        self.assertTrue(handler.close_connection)
+        self.assertEqual(report.call_count, traces)
+        self.assertEqual(sock.sendall.call_count, 2 if body else 1)
+        self.assertEqual(int(sock.sendall.call_args_list[0].args[0].split()[1]), status)
+
+    def test_closed_project_checks(self) -> None:
+        for route in ("guided/session", "workspace/info", "workspace/worktree-presets", "cli-registry"):
+            self._disconnect("GET /api/" + route)
+        with patch.object(web_server, "_run_cli_registry_scan", return_value=(200, {})):
+            self._disconnect("POST /api/cli-registry/scan")
+        for exc, status in ((web_server._BadRequest, 400), (web_server._SessionIOError, 500), (RuntimeError, 500)):
+            with patch.object(web_server, "_load_guided_session", side_effect=exc("failed")):
+                self._disconnect("GET /api/guided/session", status, int(exc is RuntimeError))
+        self._disconnect("GET /api/health", traces=1)
+
     def test_saved_teams_with_impossible_efforts_are_corrected_once(self) -> None:
         path = self.credentials_path.parent / "lineup_profiles.json"
         path.write_text(json.dumps({"profiles": [], "last_used": {
@@ -765,20 +784,20 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             "model_overrides": {"bulk_worker": "dsh_opencode:deepseek-v4.1-flash@medium",
                                 "brainstorm_and_final_gate": "codex_sub:gpt-6.2-astra@high"},
         }}), encoding="utf-8")
-        status, body = self._get("/api/lineup-profiles")
-        self.assertEqual(status, 200, body)
+        self._disconnect("GET /api/lineup-profiles", body=True)
+        body = self._ok(self.get("/api/lineup-profiles"))
         self.assertEqual(body["last_used"]["model_overrides"]["bulk_worker"], "dsh_opencode:deepseek-v4.1-flash@low")
         self.assertEqual(body["last_used"]["model_overrides"]["brainstorm_and_final_gate"], "codex_sub:gpt-6.2-astra@high")
         self.assertEqual(body["corrections"], [{
             "where": "last_used", "role": "bulk_worker", "before": "dsh_opencode:deepseek-v4.1-flash@medium",
             "after": "dsh_opencode:deepseek-v4.1-flash@low", "reason": "effort_adjusted",
         }])
+        self._disconnect("GET /api/lineup-profiles")
         self.assertEqual(self._get("/api/lineup-profiles")[1]["corrections"], [])  # saved: shown once
         # A new save cannot reintroduce the impossible effort.
-        status, saved = self._post("/api/lineup-profiles/last-used", {
+        saved = self._ok(self.send_json("/api/lineup-profiles/last-used", {
             "roles": {"bulk_worker": "dsh_opencode"}, "model_overrides": {"bulk_worker": "dsh_opencode:deepseek-v4.1-flash@medium"},
-        })
-        self.assertEqual(status, 200, saved)
+        }))
         self.assertEqual(saved["last_used"]["model_overrides"]["bulk_worker"], "dsh_opencode:deepseek-v4.1-flash@low")
 
     def test_launch_refuses_an_effort_the_tool_does_not_offer_and_suggests_one(self) -> None:
@@ -980,8 +999,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self.assertEqual(shown[0]["model_overrides"], before["model_overrides"] | {role: f"claude_sub:{model}"})
                 self.assertEqual(shown[1]["model_overrides"], before["model_overrides"])
                 launched = {key: shown[0][key] for key in ("roles", "model_overrides")}
-                status, body = self._post("/api/lineup-profiles/last-used", launched)
-                self.assertEqual(status, 200, body)
+                body = self._ok(self.send_json("/api/lineup-profiles/last-used", launched))
                 self.assertEqual(body["last_used"]["model_overrides"], before["model_overrides"])
                 self.assertEqual(body["last_used"]["roles"], before["roles"])
 
