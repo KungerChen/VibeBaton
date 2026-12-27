@@ -414,12 +414,8 @@ def _with_l0_choice(recommendation: dict[str, Any], selected: object, readiness:
 
 def _setup_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
     """The team setup handed over: today's recommendation, or the one remembered from the last run."""
-    setup = session["workflow"].get("guided_selected_lineup")
-    try:
-        setup = json.loads(setup) if isinstance(setup, str) else setup
-    except (ValueError, RecursionError):
-        setup = None
-    if not isinstance(setup, dict) or not isinstance(setup.get("roles"), dict) or not setup["roles"]:
+    setup = _json_object(session["workflow"].get("guided_selected_lineup"))
+    if not isinstance(setup.get("roles"), dict) or not setup["roles"]:
         return None
     overrides = setup.get("model_overrides")
     return {"roles": setup["roles"], "model_overrides": overrides if isinstance(overrides, dict) else {},
@@ -1089,11 +1085,11 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
 
 
 def _check_brainstorm_unchanged(repo: Path, epoch: int, current: Mapping[str, Any] = {},
-                                previous: Mapping[str, Any] = {}) -> None:
-    """Refuse a late result after a reset or, given both drafts, a newer conversation. The caller holds the session lock."""
+                                previous: Mapping[str, Any] = {}, *, teams: Sequence[object] = ()) -> None:
+    """Refuse a late result after a reset or when the given drafts or teams differ. The caller holds the session lock."""
     if _SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != epoch or any(current.get(field) != previous.get(field) for field in (
         "messages", "checklist", "latest_rfc_draft", "has_online_draft",
-    )):
+    )) or any(team != teams[0] for team in teams):
         raise _LineageError("BRAINSTORM_SESSION_CHANGED",
                             "The brainstorm session changed during this turn; reload it before retrying")
 
@@ -6103,10 +6099,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         """The recommendation for a ready blueprint; the chat and the pasted-RFC lane share it."""
         if session["active_run_id"] in _json_object(session["brainstorm"].get("replan_contexts")):
             readiness = replace(readiness, chosen_roles={})  # A revision keeps its parent's team.
-        basis = "model"
-        if size not in ("small", "medium", "large"):
+        basis = "model" if size in ("small", "medium", "large") else "estimated"
+        if basis == "estimated":
             size = estimate_project_size(rfc_markdown, repo_is_empty=_repo_is_empty(repo))
-            basis = "estimated"
         recommendation = _with_l0_choice(asdict(recommend_workflow(
             size, readiness, previous_lineup=previous, size_basis=basis,
         )), session["brainstorm"].get("selected_l0_model"), readiness)
@@ -6115,21 +6110,25 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
             laid = {role: {spec: own[role]} for role, spec in lineup["model_overrides"].items()
                     if role in (*readiness.chosen_roles, "milestone_reviewer") and spec != own.get(role, spec)}
-            self._record_settings_roles(repo, laid, started)
+            self._record_settings_roles(repo, laid, session, *started)
         # The flow the engine picks for this RFC when launched as recommended with the lean switch on.
         recommendation["flow"], recommendation["flow_reason"] = plan_flow(
             recommendation["size"], recommendation["mode"], rfc_markdown,
         )
         return recommendation
 
-    def _record_settings_roles(self, repo: Path, laid: dict[str, dict[str, str]],
-                               started: tuple[int, int, dict[str, Any]]) -> None:
-        """Merge what the settings replaced, except where another request has recorded a newer source since the start."""
-        generation, epoch, before = started
+    def _record_settings_roles(self, repo: Path, laid: dict[str, dict[str, str]], computed: dict[str, Any],
+                               generation: int, epoch: int, before: dict[str, Any]) -> None:
+        """Merge what the settings replaced in a team that never changed, except where a newer source was recorded since."""
         with self.server.config_lock, _session_lock(repo):
             self._check_run_workspace((str(repo), generation))
-            _check_brainstorm_unchanged(repo, epoch)
             session = _load_guided_session(repo)
+            bases = [_recommendation_base_lineup(item) for item in (before, computed, session) if laid]
+            # Only what shapes the recommendation: the page also saves the project size with a team.
+            _check_brainstorm_unchanged(repo, epoch, teams=[base and (
+                base["roles"], base["model_overrides"], base.get("budget", "balanced"),
+                base.get("customized") is True, bool(base.get("remembered")),
+            ) for base in bases])
             held, known = (_json_object(item["workflow"].get("guided_settings_roles")) for item in (session, before))
             fresh = {role: {spec: own} for role, specs in laid.items() for spec, own in specs.items()
                      if own != _json_object(held.get(role)).get(spec) == _json_object(known.get(role)).get(spec)}
