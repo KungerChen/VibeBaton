@@ -1556,14 +1556,15 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
 
 @contextmanager
 def _hold_verified_ref(
-    repo: Path, ref: str, sha: str, *, on_moved: Callable[[str | None], _LineageError] | None = None,
+    repo: Path, ref: str, sha: str, *,
+    on_moved: Callable[[str | None], _LineageError] | None = None, lock_timeout_ms: int = 5000,
 ) -> Iterator[None]:
     """Keep ``ref`` locked at ``sha`` for the body, with a conflict if it no longer points there."""
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     with tempfile.TemporaryFile() as diagnostics:
         # Wait out a short-lived lock (gc, pack-refs) instead of mistaking it for a moved base.
         git = subprocess.Popen(
-            ["git", "-C", str(repo), "-c", "core.filesRefLockTimeout=5000", "update-ref", "--stdin"],
+            ["git", "-C", str(repo), "-c", f"core.filesRefLockTimeout={lock_timeout_ms}", "update-ref", "--stdin"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
             env=_sanitized_git_env(), **win_no_window,
         )
