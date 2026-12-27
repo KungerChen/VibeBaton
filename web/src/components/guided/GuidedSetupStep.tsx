@@ -1065,7 +1065,7 @@ function GuidedSetupBody({
   const [signal, setSignal] = useState<AbortSignal>();
   const [entering, setEntering] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
-  const activeRun = useRef<{ key: string; refresh?: () => void } | null>(null);
+  const activeRun = useRef<{ key: string; refresh?: () => void; sourceChanged?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const entryInFlight = useRef(false);
@@ -1077,9 +1077,11 @@ function GuidedSetupBody({
   const latest = useRef(loadProps);
   latest.current = loadProps;
 
+  const checkingWorkspace = () => activeRun.current?.key === 'check' || activeRun.current?.key === 'launch';
   const clearOnConflict = (failure: unknown) => {
     if (!(failure instanceof ApiError && failure.code === 'WORKSPACE_CHANGED')) return;
-    if (activeRun.current) activeRun.current.refresh = undefined;
+    scanGeneration.current += 1;
+    if (activeRun.current) activeRun.current.sourceChanged = true;
     signInRefresh.current = null;
     setScanResult(null);
   };
@@ -1120,7 +1122,7 @@ function GuidedSetupBody({
       if (current()) {
         if (!entry) activeRun.current = null;
         setBusy(null);
-        operation.refresh?.();
+        if (!operation.sourceChanged) operation.refresh?.();
       }
     }
   }, []);
@@ -1161,9 +1163,10 @@ function GuidedSetupBody({
     const probe = async (): Promise<CliRegistryScanResponse | undefined> => {
       // A focus scan can still be checking the source. Only the selected folder consumes a pending key refresh.
       const refresh = Boolean(destination?.refresh);
-      if (destination) destination.refresh = undefined;
       const version = credentialVersion.current;
-      const result = await requestScan(api, info, force || refresh, signal);
+      const request = requestScan(api, info, force || refresh, signal);
+      if (refresh && destination) destination.refresh = undefined;
+      const result = await request;
       if (!current()) return;
       // Changes made during the POST require a newer snapshot, shared by all callers of this check.
       if (destination?.refresh || version !== credentialVersion.current) return probe();
@@ -1202,7 +1205,7 @@ function GuidedSetupBody({
     const onFocus = () => {
       const pending = signInRefresh.current;
       if (pending?.state === 'starting') pending.state = 'requested';
-      else if (pending?.state === 'waiting') void rescanOrShowError(true);
+      else if (pending?.state === 'waiting' && !checkingWorkspace()) void rescanOrShowError(true);
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
@@ -1334,6 +1337,7 @@ function GuidedSetupBody({
     if (!sameFolder(workspace, info)) clearProjectCache(api);
     setWorkspaceSaved(false);
     stopReads();
+    setError(null);
     setWorkspace(info);
     setPathInput(info.path);
     setCustomRoles(null);
@@ -1449,7 +1453,7 @@ function GuidedSetupBody({
       await runInstall(api, { prereq: prereqId, confirmed: true });
       if (!mounted.current) return;
       setPrereqOpen(null);
-      const result = await rescanOrShowError(false);  // An install does not change the model catalog.
+      const result = await (checkingWorkspace() ? scanInFlight.current?.promise : rescanOrShowError(false));
       if (!mounted.current) return;
       // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
       if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
@@ -1468,7 +1472,7 @@ function GuidedSetupBody({
     setHighlightSignIn(current => ({ ...current, [driver.id]: false }));
     const requested = signInRefresh.current?.state === 'requested';
     signInRefresh.current.state = 'waiting';
-    if (requested && workspace) await scanRegistry(workspace, { force: true });
+    if (requested && !checkingWorkspace()) await rescanOrShowError(true);
   });
 
   const selectableProviders = useMemo(
@@ -1558,7 +1562,7 @@ function GuidedSetupBody({
       }
       credentialVersion.current += 1;
     }
-    if (loaded.current && (active?.key === 'check' || active?.key === 'launch')) return;
+    if (loaded.current && checkingWorkspace()) return;
     if (latest.current.retryCheck) return latest.current.retryCheck();
     const info = readinessInputRef.current.workspace;
     if (!loaded.current || !info) return recheck();
