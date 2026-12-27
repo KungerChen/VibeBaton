@@ -3613,7 +3613,7 @@ def _node_models_body(
 ) -> dict[str, Any]:
     """Each node's current choice and whether it may still change, read without side effects."""
     run_id = run["id"]
-    events = store.get_events(run_id, limit=-1)
+    events = store.get_events_by_kinds(run_id, ("node_model_updated",))
     editable = run.get("archived_at") is None and run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
     settled = (TaskStatus.PASSED.value, TaskStatus.FAILED.value, TaskStatus.SKIPPED.value)
 
@@ -6368,7 +6368,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_handoffs(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
         _require_run(store, run_id)
-        events = store.get_events(run_id, limit=-1)
+        events = store.get_events_by_kinds(run_id, evidence.HANDOFF_EVENT_KINDS)
         receipts = evidence.gate_receipts(events)
         handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id), receipts=receipts)
         self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": receipts})

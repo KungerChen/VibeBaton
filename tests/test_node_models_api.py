@@ -16,6 +16,7 @@ from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import make_readiness_snapshot
 from tests.test_failure_diagnosis_web import _ServerCase
 from vibebaton import scene_mode, web_server
+from vibebaton.db import StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 CONFIG = """\
@@ -133,6 +134,28 @@ class NodeModelsReadTests(NodeModelsApiCase):
         # The cached scan is enough: the route never forces a rescan.
         self.assertEqual(self.readiness.call_count, 1)
         self.assertNotIn("force_refresh", self.readiness.call_args.kwargs)
+
+    def test_get_reads_only_choices_and_launch_selections(self) -> None:
+        def choose(execute: object, review: object = None) -> tuple[str, dict[str, Any]]:
+            return "node_model_updated", {
+                "node_kind": "task", "target_id": "M1-T1", "execute_model": execute, "review_model": review}
+
+        milestone = {"node_kind": "milestone", "target_id": "M1", "review_model": AGY, "fix_model": CODEX}
+        for entries, chosen, metered in (
+            ([choose(AGY), choose(CODEX, AGY), choose(7), ("node_model_updated", milestone),  # 7 is no model
+              ("guided_launch_selection", {"subscription_only": False}),
+              ("guided_launch_selection", {"subscription_only": True})], [CODEX, AGY], False),
+            ([choose(None), ("guided_launch_selection", {})], [None, None], True),  # cleared, back to the configuration
+        ):
+            for kind, payload in entries:
+                self.store.log_event(self.run_id, kind, payload=payload)
+                self.store.log_event(self.run_id, "gate_progress", message="Still running")
+            with self.subTest(chosen=chosen), patch.object(StateStore, "get_events", side_effect=AssertionError("full history")):
+                status, body = self.request("GET", self.path)
+                self.assertEqual(status, 200, body)
+                self.assertEqual([body["tasks"][0][key] for key in ("execute_model", "review_model")], chosen)
+                self.assertEqual([body["milestones"][0][key] for key in ("review_model", "fix_model")], [AGY, CODEX])
+                self.assertEqual("dsh_deepseek" in {option["provider"] for option in body["options"]["review"]}, metered)
 
     def test_a_run_still_planning_has_no_nodes(self) -> None:
         rfc = self.fixture.root / "rfc.md"

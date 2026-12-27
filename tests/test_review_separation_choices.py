@@ -28,7 +28,7 @@ class ReviewOptionTests(unittest.TestCase):
         option = {"provider": "claude_sub", "model": "claude-opus-5-5", "efforts": ["high"], "default_effort": "high"}
         with patch.object(cli_runner, "resolve_cli_binary", return_value="/opt/versions/2.0.14"):
             offered = review_separation.review_options(
-                Mock(**{"get_events.return_value": []}), "run", load_config(RESOURCE_ROOT / "baton.example.toml"), [option])
+                Mock(**{"get_events_by_kinds.return_value": []}), "run", load_config(RESOURCE_ROOT / "baton.example.toml"), [option])
         self.assertEqual(offered, [option])
 
 
