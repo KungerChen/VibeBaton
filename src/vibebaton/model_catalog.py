@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import json
 import math
 from datetime import date, datetime, timezone
@@ -950,7 +951,10 @@ def _build_vendor_models_request(vendor: str, url: str, token: str) -> urllib.re
         headers["x-goog-api-key"] = token
     else:
         headers["Authorization"] = f"Bearer {token}"
-    return urllib.request.Request(url, headers=headers, method="GET")
+    request = urllib.request.Request(url, method="GET")
+    for name, value in headers.items():
+        request.add_unredirected_header(name, value)
+    return request
 
 
 def _fetch_json_request(
@@ -1001,7 +1005,7 @@ def probe_vendor_api_models(
                 if entry["id"] not in seen_ids:
                     seen_ids.add(entry["id"])
                     discovered.append(entry)
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
             continue
     return discovered
 

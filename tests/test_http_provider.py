@@ -19,6 +19,7 @@ from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from vibebaton.cli_runner import CLIResult, invoke_provider
 from vibebaton.config import HotReloadConfig, ProviderConfig
 from vibebaton.http_provider import (
+    _SafeRedirectHandler,
     _post_chat_completions,
     build_chat_completions_request,
     compute_token_cost_usd,
@@ -873,5 +874,40 @@ class TestAnthropicMessagesProvider(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(seen_headers.get("x-opencode-session"))
             else:
                 self.assertNotIn("x-opencode-session", seen_headers)
+
+    async def test_ftp_redirect_rejected_and_malformed_auth_error_regex_handled(self) -> None:
+        fp = BytesIO(b"")
+        req = Request("https://api.example.invalid/v1/chat/completions", method="POST")
+        with self.assertRaises(ValueError):
+            _SafeRedirectHandler().redirect_request(req, fp, 302, "Found", {}, "ftp://evil.invalid/steal")
+        self.assertTrue(fp.closed)
+
+        provider = ProviderConfig(
+            name="bad_regex_http",
+            type="http",
+            base_url="https://api.example.invalid/v1",
+            api_key_env=_KEY_ENV,
+            auth_error_regex="[unterminated",
+        )
+        err = HTTPError(
+            "https://api.example.invalid/v1/chat/completions",
+            403,
+            "Forbidden",
+            Message(),
+            BytesIO(b'{"error":{"message":"invalid token"}}'),
+        )
+        with patch.dict(os.environ, {_KEY_ENV: _SECRET}), patch("urllib.request.urlopen", side_effect=err):
+            res = await run_http_provider(
+                provider,
+                prompt="Hi",
+                model="gpt-5",
+                effort=None,
+                output_file=None,
+                cwd=self.folder,
+                credentials_path=self.credentials_path,
+                review=True,
+            )
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.exit_code, 403)
 
 

@@ -155,6 +155,16 @@ def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> b
         return False
 
 
+def _is_auth_error(provider: ProviderConfig, signals: tuple[str, ...]) -> bool:
+    pattern = provider.auth_error_regex
+    if not pattern:
+        return False
+    try:
+        return any(re.search(pattern, signal, re.IGNORECASE) for signal in signals)
+    except re.error:
+        return False
+
+
 def _extract_rate_limit_headers(response_headers: object) -> dict[str, str]:
     if response_headers is None:
         return {}
@@ -183,6 +193,19 @@ def _retry_after_sec(value: str | None, body_text: str) -> float | None:
         return None
 
 
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            if fp is not None and hasattr(fp, "close"):
+                fp.close()
+            raise ValueError("HTTP provider redirected to an unsupported URL.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _post_chat_completions_with_headers(
     url: str, payload: bytes, headers: Mapping[str, str], timeout_sec: float,
 ) -> tuple[int, dict[str, str], bytes]:
@@ -191,8 +214,13 @@ def _post_chat_completions_with_headers(
     # values to this request so urllib never copies them to a redirect target.
     for name, value in headers.items():
         request.add_unredirected_header(name, value)
+    open_url = (
+        urllib.request.build_opener(_SafeRedirectHandler()).open
+        if urllib.request.urlopen is _DEFAULT_URLOPEN
+        else urllib.request.urlopen
+    )
     try:
-        response = urllib.request.urlopen(request, timeout=timeout_sec)
+        response = open_url(request, timeout=timeout_sec)
     except urllib.error.HTTPError as exc:
         response = exc
     with response:
@@ -493,8 +521,7 @@ async def run_http_provider(
         if body_text:
             message = f"{message}: {body_text}"
         signals = (body_text, *diagnostics)
-        if http_status == 401 or (review and provider.auth_error_regex and any(
-                re.search(provider.auth_error_regex, signal, re.IGNORECASE) for signal in signals)):
+        if http_status == 401 or (review and _is_auth_error(provider, signals)):
             return failure("auth_failed", message, http_status)
         if http_status != 403 and any(_is_rate_limited(provider, http_status, signal) for signal in signals):
             quota_info = quota_parser.parse_quota_signal(

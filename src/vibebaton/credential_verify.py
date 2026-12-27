@@ -7,6 +7,7 @@ appears in it.
 
 from __future__ import annotations
 
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -81,9 +82,27 @@ def _endpoint_for(
     return _KNOWN.get(key_name)
 
 
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            if fp is not None and hasattr(fp, "close"):
+                fp.close()
+            raise ValueError("Credential verification redirected to an unsupported URL.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _open(request: urllib.request.Request, timeout: float) -> tuple[int, str]:
+    open_url = (
+        urllib.request.build_opener(_SafeRedirectHandler()).open
+        if urllib.request.urlopen is _DEFAULT_URLOPEN
+        else urllib.request.urlopen
+    )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_url(request, timeout=timeout) as response:
             return int(response.status), ""
     except urllib.error.HTTPError as exc:
         with exc:
@@ -132,10 +151,12 @@ def verify_credential(
     if urllib.parse.urlsplit(url).hostname == studio_settings.ANTHROPIC_API_HOST:
         # The native models endpoint needs a version header even when a provider authenticates with Bearer.
         headers.setdefault("anthropic-version", _ANTHROPIC_VERSION)
-    request = urllib.request.Request(url, method="GET", headers=headers)
+    request = urllib.request.Request(url, method="GET")
+    for name, value in headers.items():
+        request.add_unredirected_header(name, value)
     try:
         code, body = opener(request, timeout_sec)
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
         return result("unknown", url, reason="network")
     if 200 <= code < 300:
         return result("valid", url, code)
