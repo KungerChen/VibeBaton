@@ -1065,8 +1065,8 @@ class AssistantUsageRouteTests(AssistantChatCase):
         status, body = self.get(self.URL + "?days=7")
         self.assertEqual([entry["model"] for entry in body["models"]], ["large", "small"])
         self.assertEqual((body["calls"], body["tokens"], body["reported_cost_usd"]), (3, 213, 0.3))
-        for days in ("0", "-1", "week"):
-            with self.subTest(days=days):
+        for days in ("0", "-1", "week", "9" * 4301):
+            with self.subTest(days=days[:16]):
                 self.assertEqual(self.get(f"{self.URL}?days={days}")[0], 400)
 
     def test_usage_can_be_limited_to_a_range_that_includes_its_start_and_not_its_end(self) -> None:

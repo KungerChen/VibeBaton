@@ -669,12 +669,13 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
     const own = PROVIDER_COPY[locale];
     const cards = [...driverCards.filter((card) => !missing.has(card.key ?? '')), ...standaloneCards];
     const connected = cards.filter((card) => card.props.ready);
+    const connectedCount = connected.length + (custom?.ready ? 1 : 0);
     const waiting = cards.filter((card) => !card.props.ready);
     const otherKeys = (statuses ?? []).map(({ provider_key }) => provider_key).filter((key) => !shownKeys.has(key));
     return <>
       <section id="settings-tools" className="settings-group provider-tools" data-provider-cards="true">
         <div className="settings-group__head provider-tools__toolbar">
-          <h3>{own.connected}{connected.length > 0 && ` (${connected.length + (custom?.ready ? 1 : 0)})`}</h3>
+          <h3>{own.connected}{connectedCount > 0 && ` (${connectedCount})`}</h3>
           <div className="guided-setup__actions">
             <Button size="sm" variant="ghost" disabled={isBusy} onClick={onScan}>{scanning ? copy.scanning : copy.rescan}</Button>
             {onSyncModels && <Button size="sm" variant="ghost" disabled={isBusy} onClick={onSyncModels}>

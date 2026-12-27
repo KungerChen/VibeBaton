@@ -1,10 +1,10 @@
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse, type SceneTable } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
-import { SceneModeSettings } from './SceneModeSettings';
+import { SceneModeSettings, type SceneModeSettingsProps } from './SceneModeSettings';
 
 afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
@@ -261,5 +261,55 @@ describe('SceneModeSettings', () => {
     ]);
     expect(rows.at(-1)?.textContent).toContain('Cooling down');
     expect(rows[0].textContent).not.toContain('Cooling down');
+  });
+
+  test('switching client clears previous workspace table immediately and ignores stale in-flight save', async () => {
+    let resolveSaveA!: (res: SceneModeResponse) => void;
+    let rejectLoadB!: (err: Error) => void;
+    const clientA: SceneModeSettingsProps['client'] = {
+      getSceneMode: vi.fn(async () => baseResponse({ state: 'on' })),
+      updateSceneMode: vi.fn(() => new Promise<SceneModeResponse>((resolve) => { resolveSaveA = resolve; })),
+    };
+    const clientB: SceneModeSettingsProps['client'] = {
+      getSceneMode: vi.fn(() => new Promise<SceneModeResponse>((_, reject) => { rejectLoadB = reject; })),
+      updateSceneMode: vi.fn(async () => baseResponse({ state: 'off' })),
+    };
+    const onSaved = vi.fn();
+    let setClient!: (next: SceneModeSettingsProps['client']) => void;
+    function Harness() {
+      const [client, updateClient] = useState<SceneModeSettingsProps['client']>(clientA);
+      setClient = updateClient;
+      return createElement(SceneModeSettings, { client, onSaved, describedBy: 'scope-device' });
+    }
+    const { container } = await mount(createElement(I18nProvider, null, createElement(Harness)), { locale: 'en' });
+    await act(async () => { await Promise.resolve(); });
+
+    // Workspace A table is rendered.
+    expect(collectElements(container, (el) => el.tagName === 'TABLE')).toHaveLength(1);
+
+    // Start an in-flight save on Workspace A.
+    const [toggle] = collectElements(container, (el) => el.attributes['data-scene-mode-switch'] === 'true');
+    assert(toggle);
+    await click(toggle);
+
+    // Switch to Workspace B while Workspace B is still loading.
+    await act(async () => { setClient(clientB); });
+    expect(collectElements(container, (el) => el.tagName === 'TABLE')).toHaveLength(0);
+
+    // Workspace B load fails -> must show load error state, never Workspace A's table.
+    await act(async () => {
+      rejectLoadB(new Error('ws-b failed'));
+      await Promise.resolve();
+    });
+    expect(collectElements(container, (el) => el.tagName === 'TABLE')).toHaveLength(0);
+    expect(collectElements(container, (el) => el.attributes.role === 'alert').length).toBeGreaterThan(0);
+
+    // Stale Workspace A save resolves -> must not restore table or call onSaved.
+    await act(async () => {
+      resolveSaveA(baseResponse({ state: 'on' }));
+      await Promise.resolve();
+    });
+    expect(collectElements(container, (el) => el.tagName === 'TABLE')).toHaveLength(0);
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

@@ -250,4 +250,77 @@ describe('Notifications settings', () => {
     expect(propsOf(pref(remoteContainer, 'quiet_hours_enabled')).disabled).toBe(true);
     expect(remoteContainer.textContent).toContain(MESSAGES.en.settings.quietHoursLocalOnly);
   });
+
+  test('switching client clears previous workspace test results and ignores stale in-flight save/test responses', async () => {
+    let resolveSaveA!: (saved: NotificationSettingsResponse) => void;
+    let resolveTestA!: (res: { channels: { channel: string; status: string }[] }) => void;
+    const clientA = {
+      getNotificationSettings: vi.fn(async () => sampleSettings({
+        workspace: { path: '/ws-a', generation: 1 },
+        quiet_hours_enabled: true,
+        quiet_hours_start: '20:00',
+        on_paused: true,
+      })),
+      putNotificationSettings: vi.fn(() => new Promise<NotificationSettingsResponse>((resolve) => { resolveSaveA = resolve; })),
+      testNotifications: vi.fn()
+        .mockResolvedValueOnce({ channels: [{ channel: 'desktop_toast', status: 'sent' }] })
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveTestA = resolve; })),
+    } as unknown as BatonApiClient;
+
+    const clientB = {
+      getNotificationSettings: vi.fn(async () => sampleSettings({
+        workspace: { path: '/ws-b', generation: 2 },
+        quiet_hours_enabled: true,
+        quiet_hours_start: '23:00',
+        on_paused: false,
+      })),
+      putNotificationSettings: vi.fn(async (patch: object) => sampleSettings(patch)),
+      testNotifications: vi.fn(async () => ({ channels: [] })),
+    } as unknown as BatonApiClient;
+
+    let setClient!: (next: BatonApiClient) => void;
+    function Harness() {
+      const [client, updateClient] = useState<BatonApiClient>(clientA);
+      setClient = updateClient;
+      return createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local: true });
+    }
+    const { container } = await mount(createElement(I18nProvider, null,
+      createElement(SettingsDraftsProvider, { value: { forms: new Map(), changed: () => {} } }, createElement(Harness))));
+    await act(async () => { await Promise.resolve(); });
+
+    // Run a test on Workspace A so result renders.
+    const testBtn = () => collectElements(container, (el) => el.hasAttribute('data-notifications-test'))[0];
+    await click(testBtn());
+    expect(container.textContent).toContain(MESSAGES.en.settings.sent);
+
+    // Start an in-flight save and an in-flight test on Workspace A.
+    await click(pref(container, 'on_paused'));
+    await click(testBtn());
+
+    // Switch to Workspace B before Workspace A's requests settle.
+    await act(async () => { setClient(clientB); });
+    await act(async () => { await Promise.resolve(); });
+
+    // Workspace A's test result must be cleared and Workspace B's settings loaded.
+    expect(container.textContent).not.toContain(MESSAGES.en.settings.sent);
+    expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('false');
+    const startPicker = () => collectElements(container, (el) => propsOf(el)['data-quiet-hours'] === 'quiet_hours_start')[0];
+    expect(startPicker().textContent).toBe('23:00');
+
+    // Now resolve Workspace A's stale save and test calls — Workspace B must not be clobbered.
+    await act(async () => {
+      resolveSaveA(sampleSettings({
+        workspace: { path: '/ws-a', generation: 1 },
+        quiet_hours_enabled: true,
+        quiet_hours_start: '20:00',
+        on_paused: true,
+      }));
+      resolveTestA({ channels: [{ channel: 'desktop_toast', status: 'sent' }] });
+      await Promise.resolve();
+    });
+
+    expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('false');
+    expect(startPicker().textContent).toBe('23:00');
+    expect(container.textContent).not.toContain(MESSAGES.en.settings.sent);
+  });
 });

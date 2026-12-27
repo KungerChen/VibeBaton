@@ -4316,11 +4316,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 raise _BadRequest("Invalid request path") from exc
             path = unquote(target.path)
-            # Run reads and writes and Sign-Off workspace actions can carry the source identity.
-            run_route = path == "/api/runs" or path.startswith("/api/runs/")
-            expected = (_expected_workspace_query(target.query)
-                        if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore", "/api/briefing") else None)
-            self._run_expected = expected
             for method, pattern, handler_name in ROUTES:
                 if self.command != method:
                     continue
@@ -4361,6 +4356,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     if self._current_remote_session() is None:
                         self._send_json(401, {"error": "Authentication required", "code": "AUTH_REQUIRED"})
                         return
+                # Run reads and writes and Sign-Off workspace actions can carry the source identity.
+                run_route = path == "/api/runs" or path.startswith("/api/runs/")
+                expected = (_expected_workspace_query(target.query)
+                            if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore", "/api/briefing") else None)
+                self._run_expected = expected
                 handler = getattr(self, handler_name)
                 if handler_name == "_get_run_stream":
                     self._get_run_stream(expected)

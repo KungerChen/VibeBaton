@@ -808,6 +808,269 @@ class TestDbCompositeIndexes(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], _SCHEMA_USER_VERSION)
             indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
             self.assertIn("idx_runs_launch_request_id", indexes)
+            self.assertIn("idx_milestones_running", indexes)
+            self.assertIn("idx_events_run_activity", indexes)
+            self.assertIn("idx_runs_parent", indexes)
+
+    def test_init_schema_fast_path_skips_write_lock_for_merge_intent_and_foreign_receipt(self) -> None:
+        store = StateStore(self.db_path)
+        run_a = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-reconcile-a")
+        run_b = store.create_run(self.repo_b, self.repo_b / "RFC.md", run_id="run-reconcile-b")
+        store.register_plan(
+            run_a,
+            PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+                MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+            ]),
+        )
+
+        # Verify needs_reconcile milestone query uses idx_milestones_running and does not SCAN runs.
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            plan = " | ".join(_explain_details(
+                conn,
+                "SELECT 1 FROM milestones m WHERE m.status='RUNNING' "
+                "AND EXISTS (SELECT 1 FROM runs r WHERE r.id = m.run_id AND r.status='FAILED') "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM review_repair_state s WHERE s.run_id = m.run_id "
+                "AND s.node_kind='milestone' AND s.target_id = m.id "
+                "AND json_extract(s.state_json, '$.merge_intent') IS NOT NULL"
+                ") LIMIT 1",
+                (),
+            ))
+            self.assertIn("idx_milestones_running", plan)
+            self.assertNotIn("SCAN runs", plan)
+            self.assertNotIn("SCAN review_repair_state", plan)
+
+        # Put run_a into FAILED with a RUNNING milestone that has a recorded merge_intent.
+        m_node = NodeKey(run_a, "milestone", "M1")
+        state_with_intent = fx.awaiting_review(1, node=m_node)
+        state_payload = asdict(state_with_intent)
+        state_payload["merge_intent"] = {"path": "milestone", "source_sha": "abc123"}
+        with store._connect() as conn, conn:
+            conn.execute("UPDATE runs SET status = 'FAILED' WHERE id = ?", (run_a,))
+            conn.execute("UPDATE milestones SET status = 'RUNNING' WHERE run_id = ? AND id = 'M1'", (run_a,))
+            conn.execute(
+                "INSERT INTO review_repair_state(run_id, node_kind, target_id, revision, state_json) "
+                "VALUES (?, 'milestone', 'M1', ?, ?)",
+                (run_a, state_with_intent.revision, json.dumps(state_payload)),
+            )
+
+        # Also add a phase_receipt belonging to repo_b.
+        with store._connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO phase_receipts(run_id, call_id, fields_json) VALUES (?, ?, ?)",
+                (run_b, "call-b1", json.dumps({"message": "done", "actor": "worker", "payload": {"call_id": "call-b1"}})),
+            )
+
+        real_connect = sqlite3.connect
+
+        def open_and_trace(workspace: Path | None) -> list[str]:
+            traced: list[str] = []
+
+            def factory(*args: object, **kwargs: object) -> sqlite3.Connection:
+                conn = real_connect(*args, **kwargs)
+                conn.set_trace_callback(traced.append)
+                return conn
+
+            with patch("vibebaton.db.sqlite3.connect", side_effect=factory):
+                StateStore(self.db_path, workspace=workspace)
+            return traced
+
+        # Opening for repo_a must NOT take BEGIN IMMEDIATE:
+        # - run_a's RUNNING milestone has merge_intent so it is excluded
+        # - phase_receipts row belongs to repo_b, not repo_a
+        queries_a = open_and_trace(self.repo_a)
+        self.assertFalse(any("BEGIN IMMEDIATE" in q.upper() for q in queries_a), msg=f"Unexpected write lock: {queries_a}")
+        with store._connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT status FROM milestones WHERE run_id=? AND id='M1'", (run_a,)).fetchone()[0],
+                "RUNNING",
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM phase_receipts WHERE run_id=?", (run_b,)).fetchone()[0],
+                1,
+            )
+
+        # Opening for repo_b DOES take BEGIN IMMEDIATE and publishes repo_b's receipt.
+        queries_b = open_and_trace(self.repo_b)
+        self.assertTrue(any("BEGIN IMMEDIATE" in q.upper() for q in queries_b))
+        with store._connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM phase_receipts WHERE run_id=?", (run_b,)).fetchone()[0],
+                0,
+            )
+
+    def test_last_activity_queries_use_covering_partial_index(self) -> None:
+        store = StateStore(self.db_path)
+        r1 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-act-1")
+        r2 = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-act-2")
+        store.log_event(r1, "task_started", message="start")
+        store.log_event(r2, "task_started", message="start")
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            single_plan = " | ".join(_explain_details(
+                conn,
+                "SELECT MAX(created_at) FROM events "
+                "WHERE run_id = ? AND kind NOT IN ('run_archived', 'run_unarchived')",
+                (r1,),
+            ))
+            self.assertIn("idx_events_run_activity", single_plan)
+            self.assertNotIn("SCAN events", single_plan)
+
+            batch_plan = " | ".join(_explain_details(
+                conn,
+                "SELECT run_id, MAX(created_at) AS max_ts, MAX(id) AS max_id FROM events "
+                "WHERE run_id IN (?, ?) AND kind NOT IN ('run_archived', 'run_unarchived') "
+                "GROUP BY run_id",
+                (r1, r2),
+            ))
+            self.assertIn("idx_events_run_activity", batch_plan)
+            self.assertNotIn("SCAN events", batch_plan)
+
+        run1 = store.get_run(r1)
+        run2 = store.get_run(r2)
+        assert run1 is not None and run2 is not None
+        ts_single = store.get_last_activity_ts(run1)
+        ts_batch = store.get_last_activity_timestamps([run1, run2])
+        self.assertEqual(ts_batch[r1], ts_single)
+        self.assertGreaterEqual(ts_batch[r2], float(run2["created_at"]))
+
+    def test_multi_kind_events_helper_uses_union_all_and_preserves_order_and_limit(self) -> None:
+        store = StateStore(self.db_path)
+        run_id = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-union-1")
+        store.log_event(run_id, "milestone_passed", milestone_id="M1", payload={"seq": 1})
+        store.log_event(run_id, "milestone_signoff_recorded", milestone_id="M1", payload={"seq": 2})
+        store.log_event(run_id, "human_decision", payload={"decision": "approve"})
+        store.log_event(run_id, "daemon_spawned", message="pid=1")
+
+        # Verify EXPLAIN QUERY PLAN for UNION ALL DESC LIMIT 1 uses idx_events_run_kind without TEMP B-TREE.
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            plan = " | ".join(_explain_details(
+                conn,
+                "SELECT id, kind, payload_json FROM events WHERE run_id = ? AND kind = ? "
+                "UNION ALL "
+                "SELECT id, kind, payload_json FROM events WHERE run_id = ? AND kind = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (run_id, "human_decision", run_id, "daemon_spawned"),
+            ))
+            self.assertIn("idx_events_run_kind", plan)
+            self.assertNotIn("TEMP B-TREE", plan)
+            self.assertNotIn("SCAN events", plan)
+
+        # Trace milestone_checkpoint and latest_launch_event_id to confirm UNION ALL is used and shape is exact.
+        _, queries, orig = self._trace_store(store)
+        try:
+            cp = store.milestone_checkpoint(run_id, "M1")
+            launch_id = store.latest_launch_event_id(run_id)
+        finally:
+            store._connect = orig  # type: ignore[method-assign]
+
+        self.assertIsNotNone(cp)
+        assert cp is not None
+        self.assertEqual(set(cp.keys()), {"kind", "payload_json"})
+        self.assertEqual(cp["kind"], "milestone_signoff_recorded")
+        self.assertIsNotNone(launch_id)
+        event_queries = [q for q in queries if "FROM events" in q]
+        self.assertTrue(event_queries)
+        for q in event_queries:
+            self.assertIn("UNION ALL", q)
+            self.assertNotIn("kind IN", q)
+
+    def test_workspace_isolation_get_events_after_and_get_run_progress_counts(self) -> None:
+        unscoped = StateStore(self.db_path)
+        scoped_a = StateStore(self.db_path, workspace=self.repo_a)
+        scoped_b = StateStore(self.db_path, workspace=self.repo_b)
+
+        run_a = unscoped.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-iso-a")
+        run_b = unscoped.create_run(self.repo_b, self.repo_b / "RFC.md", run_id="run-iso-b")
+        with unscoped._connect() as conn, conn:
+            conn.execute("UPDATE runs SET launch_request_id = 'req-a' WHERE id = ?", (run_a,))
+            conn.execute("UPDATE runs SET launch_request_id = 'req-b' WHERE id = ?", (run_b,))
+        plan = PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+            MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="M1-T1", title="T1")]),
+        ])
+        unscoped.register_plan(run_a, plan)
+        unscoped.register_plan(run_b, plan)
+        unscoped.log_event(run_a, "custom_evt", message="a")
+        unscoped.log_event(run_b, "custom_evt", message="b")
+
+        # get_events_after with explicit run_ids must still enforce self.workspace.
+        self.assertEqual(
+            {e["run_id"] for e in scoped_a.get_events_after(0, run_ids=[run_a, run_b])},
+            {run_a},
+        )
+        self.assertEqual(scoped_a.get_events_after(0, run_ids=[run_b]), [])
+        self.assertEqual(
+            {e["run_id"] for e in scoped_b.get_events_after(0, run_ids=[run_a, run_b])},
+            {run_b},
+        )
+        self.assertEqual(
+            {e["run_id"] for e in unscoped.get_events_after(0, run_ids=[run_a, run_b])},
+            {run_a, run_b},
+        )
+
+        # get_run_progress_counts must filter out foreign-workspace run_ids when workspace is set.
+        counts_a = scoped_a.get_run_progress_counts([run_a, run_b])
+        self.assertEqual(set(counts_a.keys()), {run_a})
+        self.assertEqual(counts_a[run_a]["tasks_total"], 1)
+        self.assertEqual(scoped_a.get_run_progress_counts([run_b]), {})
+        counts_all = unscoped.get_run_progress_counts([run_a, run_b])
+        self.assertEqual(set(counts_all.keys()), {run_a, run_b})
+
+        # get_run_by_launch_request_id remains intentionally unscoped for LAUNCH_KEY_CONFLICT.
+        found_b = scoped_a.get_run_by_launch_request_id("req-b")
+        self.assertIsNotNone(found_b)
+        assert found_b is not None
+        self.assertEqual(found_b["id"], run_b)
+
+    def test_runs_parent_index_and_run_repair_states_single_query(self) -> None:
+        store = StateStore(self.db_path)
+        parent = store.create_run(self.repo_a, self.repo_a / "RFC.md", run_id="run-parent")
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            plan = " | ".join(_explain_details(
+                conn,
+                "SELECT id FROM runs WHERE parent_run_id = ? AND status NOT IN (?, ?) ORDER BY id LIMIT 1",
+                (parent, "COMPLETED", "SUPERSEDED"),
+            ))
+            self.assertIn("idx_runs_parent", plan)
+            self.assertNotIn("SCAN runs", plan)
+
+        nodes = [
+            NodeKey(parent, "milestone", "M1"),
+            NodeKey(parent, "task", "M1-T1"),
+            NodeKey(parent, "task", "M1-T2"),
+        ]
+        with store._connect() as conn, conn:
+            for idx, node in enumerate(nodes, start=1):
+                state = fx.awaiting_review(idx, node=node)
+                conn.execute(
+                    "INSERT INTO review_repair_state(run_id, node_kind, target_id, revision, state_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (parent, node.node_kind, node.target_id, state.revision, json.dumps(asdict(state))),
+                )
+
+        queries: list[str] = []
+        with store._connect() as conn:
+            conn.set_trace_callback(queries.append)
+            try:
+                states = store._run_repair_states(conn, parent)
+            finally:
+                conn.set_trace_callback(None)
+
+        repair_queries = [q for q in queries if "FROM review_repair_state" in q]
+        self.assertEqual(len(repair_queries), 1, msg=f"Expected single query, got: {repair_queries}")
+        self.assertEqual(len(states), 3)
+        self.assertEqual({s.node for s in states}, set(nodes))
+
+        # Revision mismatch still raises SchemaValidationError.
+        with store._connect() as conn, conn:
+            conn.execute(
+                "UPDATE review_repair_state SET revision = revision + 99 WHERE run_id = ? AND target_id = 'M1-T1'",
+                (parent,),
+            )
+        with store._connect() as conn:
+            with self.assertRaises(SchemaValidationError):
+                store._run_repair_states(conn, parent)
 
 
 if __name__ == "__main__":

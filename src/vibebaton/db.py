@@ -244,6 +244,9 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_run_kind ON events(run_id, kind, id);
+CREATE INDEX IF NOT EXISTS idx_events_run_activity ON events(run_id, created_at, id)
+    WHERE kind NOT IN ('run_archived', 'run_unarchived');
+CREATE INDEX IF NOT EXISTS idx_milestones_running ON milestones(run_id) WHERE status = 'RUNNING';
 CREATE INDEX IF NOT EXISTS idx_tasks_run_status ON tasks(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_path, created_at);
 
@@ -300,7 +303,7 @@ CREATE TABLE IF NOT EXISTS run_resolve_idempotency (
 );
 """
 
-_SCHEMA_USER_VERSION = 1
+_SCHEMA_USER_VERSION = 2
 _REQUIRED_SCHEMA_OBJECTS = frozenset({
     ("table", "runs"),
     ("table", "milestones"),
@@ -320,10 +323,13 @@ _REQUIRED_SCHEMA_OBJECTS = frozenset({
     ("table", "run_resolve_idempotency"),
     ("index", "idx_events_run"),
     ("index", "idx_events_run_kind"),
+    ("index", "idx_events_run_activity"),
+    ("index", "idx_milestones_running"),
     ("index", "idx_tasks_run_status"),
     ("index", "idx_runs_repo_created"),
     ("index", "idx_run_decisions_open"),
     ("index", "idx_runs_launch_request_id"),
+    ("index", "idx_runs_parent"),
 })
 
 _LINEAGE_COLUMNS = ("parent_run_id", "base_ref", "start_sha", "result_sha", "launch_request_id")
@@ -791,14 +797,31 @@ class StateStore:
                     ).fetchall()
                 }
                 if _REQUIRED_SCHEMA_OBJECTS.issubset(existing):
-                    if request is not None and request.event_id is None:
-                        request.event_id = _latest_event_id(conn, request.run_id)
-                    needs_reconcile = (
-                        conn.execute("SELECT 1 FROM phase_receipts LIMIT 1").fetchone() is not None
-                        or conn.execute(
-                            "SELECT 1 FROM milestones WHERE status='RUNNING' "
-                            "AND run_id IN (SELECT id FROM runs WHERE status='FAILED') LIMIT 1"
-                        ).fetchone() is not None
+                    if self.workspace is None:
+                        has_receipts = (
+                            conn.execute("SELECT 1 FROM phase_receipts LIMIT 1").fetchone() is not None
+                        )
+                    else:
+                        has_receipts = (
+                            conn.execute(
+                                "SELECT 1 FROM phase_receipts p "
+                                "WHERE EXISTS (SELECT 1 FROM runs r WHERE r.id = p.run_id AND r.repo_path = ?) "
+                                "LIMIT 1",
+                                (self.workspace,),
+                            ).fetchone()
+                            is not None
+                        )
+                    needs_reconcile = has_receipts or (
+                        conn.execute(
+                            "SELECT 1 FROM milestones m WHERE m.status='RUNNING' "
+                            "AND EXISTS (SELECT 1 FROM runs r WHERE r.id = m.run_id AND r.status='FAILED') "
+                            "AND NOT EXISTS ("
+                            "SELECT 1 FROM review_repair_state s WHERE s.run_id = m.run_id "
+                            "AND s.node_kind='milestone' AND s.target_id = m.id "
+                            "AND json_extract(s.state_json, '$.merge_intent') IS NOT NULL"
+                            ") LIMIT 1"
+                        ).fetchone()
+                        is not None
                     )
                     if needs_reconcile:
                         conn.execute("BEGIN IMMEDIATE")
@@ -835,6 +858,10 @@ class StateStore:
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_launch_request_id "
                 "ON runs(launch_request_id) WHERE launch_request_id IS NOT NULL"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_parent "
+                "ON runs(parent_run_id) WHERE parent_run_id IS NOT NULL"
             )
             quota_columns = {row["name"] for row in conn.execute("PRAGMA table_info(provider_quotas)")}
             for col_name, col_def in (
@@ -948,12 +975,51 @@ class StateStore:
                          (node.run_id, request.review_id))
             return False
 
+    @staticmethod
+    def _query_events_by_kinds(
+        conn: sqlite3.Connection,
+        run_id: str,
+        kinds: Sequence[str],
+        *,
+        columns: str = "*",
+        extra_where: str = "",
+        extra_params: Sequence[Any] = (),
+        order: Literal["ASC", "DESC"] | None = "ASC",
+        limit: int | None = None,
+    ) -> sqlite3.Cursor:
+        """Query events for one run across multiple kinds via UNION ALL on idx_events_run_kind."""
+        unique_kinds = tuple(dict.fromkeys(str(k) for k in kinds))
+        if not unique_kinds:
+            return conn.execute("SELECT 1 WHERE 0")
+        where = f"run_id = ? AND kind = ?{f' AND ({extra_where})' if extra_where else ''}"
+        select_cols = columns
+        if len(unique_kinds) > 1 and order is not None and columns != "*":
+            col_names = {c.strip().split()[-1].split(".")[-1] for c in columns.split(",")}
+            if "id" not in col_names:
+                select_cols = f"{columns}, id"
+        tail = f" ORDER BY id {order}" if order is not None else ""
+        if limit is not None:
+            tail += " LIMIT ?"
+        if len(unique_kinds) == 1:
+            sql = f"SELECT {select_cols} FROM events WHERE {where}{tail}"
+            params: list[Any] = [run_id, unique_kinds[0], *extra_params]
+        else:
+            branches = " UNION ALL ".join(
+                f"SELECT {select_cols} FROM events WHERE {where}" for _ in unique_kinds
+            )
+            sql = f"{branches}{tail}"
+            params = []
+            for kind in unique_kinds:
+                params.extend((run_id, kind, *extra_params))
+        if limit is not None:
+            params.append(limit)
+        return conn.execute(sql, params)
+
     def audit_review_waivers(self, run_id: str) -> None:
         from .unattended_audit import audit_review_separation
 
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN "
-                                "('human_decision','review_separation_waived') ORDER BY id", (run_id,))
+            rows = self._query_events_by_kinds(conn, run_id, ("human_decision", "review_separation_waived"))
             events = [dict(row) for row in rows]
         if any(e["kind"] == "review_separation_waived" for e in events):
             passed = audit_review_separation(events)
@@ -1067,10 +1133,11 @@ class StateStore:
     def pending_task_merge(self, node: NodeKey) -> NodeState | None:
         """Ordinary tasks without a review persist their only merge intent in the event stream."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? "
-                "AND kind IN ('task_merge_prepared','task_passed') ORDER BY id DESC LIMIT 1",
-                (node.run_id, node.target_id)).fetchone()
+            row = self._query_events_by_kinds(
+                conn, node.run_id, ("task_merge_prepared", "task_passed"),
+                columns="kind, payload_json", extra_where="task_id = ?", extra_params=(node.target_id,),
+                order="DESC", limit=1,
+            ).fetchone()
             if not row or row["kind"] != "task_merge_prepared":
                 return None
             prepared = decode_state(row["payload_json"])
@@ -1213,10 +1280,9 @@ class StateStore:
                        round=item.round, candidate_id=item.input_candidate.candidate_id)
         first = None
         calls, done = {}, {}
-        for row in conn.execute(
-            "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? AND "
-            "kind IN ('repair_round_registered','role_invoked','role_completed') ORDER BY id",
-            (node.run_id, node.target_id),
+        for row in StateStore._query_events_by_kinds(
+            conn, node.run_id, ("repair_round_registered", "role_invoked", "role_completed"),
+            columns="kind, payload_json", extra_where="task_id = ?", extra_params=(node.target_id,),
         ):
             data = json.loads(row["payload_json"])
             if any(data.get(k) != v for k, v in binding.items()):
@@ -1283,9 +1349,11 @@ class StateStore:
             # Unknown or only partially paired calls remain in flight. A receipt is not
             # evidence of completion unless it belongs to the actual final writer.
             calls, done = {}, {}
-            for row in conn.execute(
-                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id IS ? AND milestone_id=? "
-                "AND kind IN ('role_invoked','role_completed') ORDER BY id", (node.run_id, tid, mid)):
+            for row in self._query_events_by_kinds(
+                conn, node.run_id, ("role_invoked", "role_completed"),
+                columns="kind, payload_json", extra_where="task_id IS ? AND milestone_id = ?",
+                extra_params=(tid, mid),
+            ):
                 data = json.loads(row["payload_json"])
                 if (data.get("purpose") != node.node_kind + "_repair" or data.get("target_id") != node.target_id
                         or data.get("cycle") != expected.cycle or data.get("round") != item.round
@@ -1386,10 +1454,11 @@ class StateStore:
         calls, invoked = {}, {}
         started = failed = None
         environment = False
-        for row in conn.execute(
-            "SELECT kind,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
-            "AND kind IN ('role_invoked','role_completed','repair_scope_checked','gate_started','gate_receipt') "
-            "ORDER BY id", (node.run_id, node.target_id),
+        for row in StateStore._query_events_by_kinds(
+            conn, node.run_id,
+            ("role_invoked", "role_completed", "repair_scope_checked", "gate_started", "gate_receipt"),
+            columns="kind, payload_json", extra_where="milestone_id = ? AND task_id IS NULL",
+            extra_params=(node.target_id,),
         ):
             data = json.loads(row["payload_json"])
             if row["kind"] == "gate_started":
@@ -1470,10 +1539,10 @@ class StateStore:
                 return False
             calls, starts = {}, {}
             environment = False
-            for row in conn.execute(
-                "SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN "
-                "('role_invoked','role_completed','repair_scope_checked','repair_heal_voided') ORDER BY id",
-                (node.run_id,),
+            for row in self._query_events_by_kinds(
+                conn, node.run_id,
+                ("role_invoked", "role_completed", "repair_scope_checked", "repair_heal_voided"),
+                columns="kind, payload_json",
             ):
                 data = json.loads(row["payload_json"])
                 if (data.get("node_kind"), data.get("target_id"), data.get("cycle")) != (*key[1:], state.cycle):
@@ -1828,9 +1897,9 @@ class StateStore:
         marked = read_snapshot(conn, run_id)
         executor_id = hashlib.sha256(token.encode()).hexdigest()
         pending = {}
-        for event in conn.execute(
-            "SELECT kind,actor,task_id,milestone_id,payload_json FROM events WHERE run_id=? "
-            "AND kind IN ('role_invoked','role_completed') ORDER BY id", (run_id,),
+        for event in self._query_events_by_kinds(
+            conn, run_id, ("role_invoked", "role_completed"),
+            columns="kind, actor, task_id, milestone_id, payload_json",
         ):
             payload = json.loads(event["payload_json"])
             key = payload.get("call_id")
@@ -2222,8 +2291,9 @@ class StateStore:
 
     def writer_ledger(self, run_id: str) -> rs.WriterLedger:
         with self._connect() as conn:
-            rows = conn.execute("SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN (?,?) ORDER BY id",
-                                (run_id, rs.WRITER_EVENT, rs.REVIEWER_EVENT))
+            rows = self._query_events_by_kinds(
+                conn, run_id, (rs.WRITER_EVENT, rs.REVIEWER_EVENT), columns="kind, payload_json",
+            )
             return rs.replay((row[0], json.loads(row[1])) for row in rows)
 
     def _log_run_creation(
@@ -2388,9 +2458,10 @@ class StateStore:
             return None
         node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
         answer_kind = "review_separation_resolved" if verified_review else "human_decision"
-        since = [dict(row) for row in conn.execute(
-            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND id>? "
-            "AND kind IN (?, 'failure_retried') ORDER BY id", (run_id, opening["id"], answer_kind))]
+        since = [dict(row) for row in self._query_events_by_kinds(
+            conn, run_id, (answer_kind, "failure_retried"),
+            columns="id, kind, payload_json", extra_where="id > ?", extra_params=(opening["id"],),
+        )]
         answers = (json.loads(row["payload_json"]) for row in since if row["kind"] == answer_kind)
         answer = next((a for a in answers if a.get("decision_id") == prior["decision_id"]), None)
         if node_cycle(since, node) or not answer or answer.get("decision") not in ("reject", "revise"):
@@ -2480,10 +2551,11 @@ class StateStore:
                 return True
             # Approval writes review_requested and the answer together. Any later
             # dispatch for this task invalidates that evidence, even before settlement.
-            pair = conn.execute(
-                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? AND kind IN "
-                "('role_invoked','review_requested','human_decision','auto_approved') ORDER BY id DESC LIMIT 2",
-                (run_id, tid)).fetchall()
+            pair = self._query_events_by_kinds(
+                conn, run_id, ("role_invoked", "review_requested", "human_decision", "auto_approved"),
+                columns="kind, payload_json", extra_where="task_id = ?", extra_params=(tid,),
+                order="DESC", limit=2,
+            ).fetchall()
             if (len(pair) != 2 or pair[0]["kind"] not in ("human_decision", "auto_approved")
                     or pair[1]["kind"] != "review_requested"):
                 return True
@@ -2585,9 +2657,10 @@ class StateStore:
             return
         node = facts.candidate.node
         validation = ValidationRound(facts.candidate, facts.gates.gate_suite_id, facts.commands)
-        rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN ('gate_started','gate_receipt') "
-                            "AND (task_id=? OR milestone_id=?) ORDER BY id",
-                            (node.run_id, node.target_id, node.target_id))
+        rows = StateStore._query_events_by_kinds(
+            conn, node.run_id, ("gate_started", "gate_receipt"),
+            extra_where="task_id = ? OR milestone_id = ?", extra_params=(node.target_id, node.target_id),
+        )
         if evidence._index_gate_events(validation, map(dict, rows)).suite != facts.gates:
             raise SchemaValidationError("Gate receipts changed")
 
@@ -2606,10 +2679,11 @@ class StateStore:
                       candidate_id=state.candidate.candidate_id, review_id=request.review_id,
                       review_kind=request.review_kind, correction=request.correction, artifact_key=review.artifact_key)
         records = []
-        for row in conn.execute(
-                "SELECT kind, milestone_id, task_id, payload_json FROM events WHERE run_id=? "
-                "AND kind IN ('role_invoked','role_completed','review_issues_updated') "
-                "AND task_id IS ? ORDER BY id", (node.run_id, node.target_id if task else None)):
+        for row in StateStore._query_events_by_kinds(
+            conn, node.run_id, ("role_invoked", "role_completed", "review_issues_updated"),
+            columns="kind, milestone_id, task_id, payload_json",
+            extra_where="task_id IS ?", extra_params=(node.target_id if task else None,),
+        ):
             payload = json.loads(row["payload_json"])
             if not all(payload.get(k) == v for k, v in wanted.items()):
                 continue
@@ -2949,9 +3023,18 @@ class StateStore:
 
     @staticmethod
     def _run_repair_states(conn: sqlite3.Connection, run_id: str) -> list[NodeState]:
-        rows = conn.execute("SELECT node_kind,target_id FROM review_repair_state WHERE run_id=? "
-                            "ORDER BY node_kind,target_id", (run_id,)).fetchall()
-        states = [StateStore._repair_state(conn, NodeKey(run_id, kind, target)) for kind, target in rows]
+        rows = conn.execute(
+            "SELECT node_kind, target_id, revision, state_json FROM review_repair_state WHERE run_id=? "
+            "ORDER BY node_kind, target_id",
+            (run_id,),
+        ).fetchall()
+        states: list[NodeState] = []
+        for row in rows:
+            node = NodeKey(run_id, row["node_kind"], row["target_id"])
+            state = decode_state(row["state_json"])
+            if state.node != node or state.revision != row["revision"]:
+                raise SchemaValidationError("Inconsistent repair state")
+            states.append(state)
         for event in conn.execute("SELECT task_id,payload_json FROM events "
                                   "WHERE run_id=? AND kind='task_merge_prepared' ORDER BY id", (run_id,)):
             prepared = decode_state(event["payload_json"])
@@ -4123,10 +4206,11 @@ class StateStore:
         if intent.path == MergePath.INTERNAL:
             node = intent.candidate.node
             with (nullcontext(conn) if conn is not None else self._connect()) as db:
-                last = db.execute(
-                    "SELECT kind, payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
-                    "AND kind IN ('merge_intent', 'manual_handoff_returned') AND id>? ORDER BY id DESC LIMIT 1",
-                    (node.run_id, node.target_id, intent.candidate.cycle)).fetchone()
+                last = self._query_events_by_kinds(
+                    db, node.run_id, ("merge_intent", "manual_handoff_returned"),
+                    columns="kind, payload_json", extra_where="milestone_id = ? AND task_id IS NULL AND id > ?",
+                    extra_params=(node.target_id, intent.candidate.cycle), order="DESC", limit=1,
+                ).fetchone()
                 if last and last["kind"] == "manual_handoff_returned":
                     handoff = json.loads(last["payload_json"])
                     if (intent.target_ref != "refs/heads/" + handoff["branch_name"]
@@ -4265,9 +4349,10 @@ class StateStore:
             if not row or (row["task_id"] or row["milestone_id"]) != node.target_id or (
                     bool(row["task_id"]) != (node.node_kind == "task")):
                 return None
-            for event in conn.execute(
-                "SELECT payload_json FROM events WHERE run_id=? AND kind IN ('human_decision','auto_approved') "
-                "ORDER BY id DESC", (node.run_id,)):
+            for event in self._query_events_by_kinds(
+                conn, node.run_id, ("human_decision", "auto_approved"),
+                columns="payload_json", order="DESC",
+            ):
                 payload = json.loads(event[0])
                 if payload.get("decision_id") != binding.decision_id:
                     continue
@@ -4737,10 +4822,10 @@ class StateStore:
         decisions: list[RunDecision],
     ) -> None:
         """An answer without an ID must not follow a changing question while it waits."""
-        if observed_event_id is not None and conn.execute(
-            "SELECT 1 FROM events WHERE run_id=? AND id>? AND (? IS NULL OR task_id=?) "
-            "AND kind IN ('waiting_human_decision','human_decision','auto_approved') LIMIT 1",
-            (run["id"], observed_event_id, task_id, task_id),
+        if observed_event_id is not None and self._query_events_by_kinds(
+            conn, run["id"], ("waiting_human_decision", "human_decision", "auto_approved"),
+            columns="1", extra_where="id > ? AND (? IS NULL OR task_id = ?)",
+            extra_params=(observed_event_id, task_id, task_id), order=None, limit=1,
         ).fetchone():
             raise DecisionConflictError(
                 "Pending decisions changed. Refresh and select a decision_id.",
@@ -5033,11 +5118,12 @@ class StateStore:
 
     @staticmethod
     def _launch_event(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
-        return conn.execute(
-            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind IN "
-            "('human_decision','auto_approved','run_resumed','daemon_spawned',"
-            "'recovery_accepted','milestone_recovery_accepted') ORDER BY id DESC LIMIT 1",
-            (run_id,)).fetchone()
+        return StateStore._query_events_by_kinds(
+            conn, run_id,
+            ("human_decision", "auto_approved", "run_resumed", "daemon_spawned",
+             "recovery_accepted", "milestone_recovery_accepted"),
+            columns="id, kind, payload_json", order="DESC", limit=1,
+        ).fetchone()
 
     def latest_launch_event_id(self, run_id: str) -> int | None:
         with self._connect() as conn:
@@ -5466,11 +5552,10 @@ class StateStore:
 
     @staticmethod
     def _pending_milestone_signoff(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
-        checkpoint = conn.execute(
-            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? AND task_id IS NULL "
-            "AND kind IN ('milestone_passed', 'waiting_human_decision', 'milestone_signoff_recorded') "
-            "ORDER BY id DESC LIMIT 1",
-            (run_id,),
+        checkpoint = StateStore._query_events_by_kinds(
+            conn, run_id, ("milestone_passed", "waiting_human_decision", "milestone_signoff_recorded"),
+            columns="kind, milestone_id, payload_json", extra_where="task_id IS NULL",
+            order="DESC", limit=1,
         ).fetchone()
         if checkpoint is None or checkpoint["kind"] != "waiting_human_decision":
             return None
@@ -5571,6 +5656,19 @@ class StateStore:
         unique_ids = tuple(counts.keys())
         placeholders = ",".join("?" for _ in unique_ids)
         with self._connect() as conn:
+            if self.workspace is not None:
+                allowed = {
+                    str(r["id"])
+                    for r in conn.execute(
+                        f"SELECT id FROM runs WHERE id IN ({placeholders}) AND repo_path = ?",
+                        (*unique_ids, self.workspace),
+                    ).fetchall()
+                }
+                counts = {rid: entry for rid, entry in counts.items() if rid in allowed}
+                if not counts:
+                    return counts
+                unique_ids = tuple(counts.keys())
+                placeholders = ",".join("?" for _ in unique_ids)
             for row in conn.execute(
                 f"SELECT run_id, COUNT(*) AS total, "
                 f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
@@ -5637,12 +5735,12 @@ class StateStore:
     def milestone_checkpoint(self, run_id: str, milestone_id: str) -> dict[str, Any] | None:
         """Read the latest pass or signoff for a completed milestone."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT kind, payload_json FROM events WHERE run_id = ? AND milestone_id = ? "
-                "AND kind IN ('milestone_passed', 'milestone_signoff_recorded') ORDER BY id DESC LIMIT 1",
-                (run_id, milestone_id),
+            row = self._query_events_by_kinds(
+                conn, run_id, ("milestone_passed", "milestone_signoff_recorded"),
+                columns="kind, payload_json", extra_where="milestone_id = ?", extra_params=(milestone_id,),
+                order="DESC", limit=1,
             ).fetchone()
-            return dict(row) if row is not None else None
+            return {"kind": row["kind"], "payload_json": row["payload_json"]} if row is not None else None
 
     def wait_for_milestone_signoff(self, run_id: str, milestone_id: str, prompt: str, *, commit_sha: str) -> bool:
         """Atomically publish the run-level signoff for a passed milestone."""
@@ -6090,9 +6188,9 @@ class StateStore:
                 if save_prompt is not None:
                     save_prompt()
             elif kind == STARTED or payload["trigger"] != "chat":
-                events = [dict(event) for event in conn.execute(
-                    "SELECT kind,created_at,payload_json FROM events WHERE run_id=? "
-                    "AND kind IN (?,?,?,?,'failure_retried') ORDER BY id", (run_id, STARTED, COMPLETED, FAILED, SKIPPED),
+                events = [dict(event) for event in self._query_events_by_kinds(
+                    conn, run_id, (STARTED, COMPLETED, FAILED, SKIPPED, "failure_retried"),
+                    columns="kind, created_at, payload_json",
                 )]
                 identity = next_diagnosis_id(run_id, row["status"], events, payload["trigger"], payload["failure_epoch"])
                 if identity is None:
@@ -6323,11 +6421,10 @@ class StateStore:
     def _open_scope_deferrals_in_conn(
         conn: sqlite3.Connection, run_id: str, milestone_id: str,
     ) -> dict[str, dict[str, Any]]:
-        rows = conn.execute(
-            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? "
-            "AND (milestone_id = ? OR milestone_id IS NULL) "
-            "AND kind IN ('scope_deferred', 'scope_deferred_resolved') ORDER BY id",
-            (run_id, milestone_id),
+        rows = StateStore._query_events_by_kinds(
+            conn, run_id, ("scope_deferred", "scope_deferred_resolved"),
+            columns="kind, milestone_id, payload_json",
+            extra_where="milestone_id = ? OR milestone_id IS NULL", extra_params=(milestone_id,),
         )
         pending: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -6365,24 +6462,8 @@ class StateStore:
             return [dict(r) for r in reversed(rows)]
 
     def get_events_by_kinds(self, run_id: str, kinds: Sequence[str]) -> list[dict[str, Any]]:
-        unique_kinds = tuple(dict.fromkeys(str(k) for k in kinds))
-        if not unique_kinds:
-            return []
         with self._connect() as conn:
-            if len(unique_kinds) == 1:
-                rows = conn.execute(
-                    "SELECT * FROM events WHERE run_id = ? AND kind = ? ORDER BY id ASC",
-                    (run_id, unique_kinds[0]),
-                ).fetchall()
-            else:
-                branches = " UNION ALL ".join(
-                    "SELECT * FROM events WHERE run_id = ? AND kind = ?" for _ in unique_kinds
-                )
-                params: list[Any] = []
-                for kind in unique_kinds:
-                    params.extend((run_id, kind))
-                rows = conn.execute(f"{branches} ORDER BY id ASC", params).fetchall()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in self._query_events_by_kinds(conn, run_id, kinds).fetchall()]
 
     def get_events_after(
         self,
@@ -6405,9 +6486,17 @@ class StateStore:
                         (after_id, self.workspace),
                     ).fetchall()
             else:
-                placeholders = ", ".join("?" for _ in run_ids)
-                rows = conn.execute(
-                    f"SELECT * FROM events WHERE id > ? AND run_id IN ({placeholders}) ORDER BY id ASC",
-                    (after_id, *run_ids),
-                ).fetchall()
+                unique_ids = tuple(dict.fromkeys(str(rid) for rid in run_ids))
+                placeholders = ", ".join("?" for _ in unique_ids)
+                if self.workspace is None:
+                    rows = conn.execute(
+                        f"SELECT * FROM events WHERE id > ? AND run_id IN ({placeholders}) ORDER BY id ASC",
+                        (after_id, *unique_ids),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM events WHERE id > ? AND run_id IN "
+                        f"(SELECT id FROM runs WHERE id IN ({placeholders}) AND repo_path = ?) ORDER BY id ASC",
+                        (after_id, *unique_ids, self.workspace),
+                    ).fetchall()
             return [dict(r) for r in rows]

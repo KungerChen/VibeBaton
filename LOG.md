@@ -9046,3 +9046,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`44c2792c`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,482/4,482 passed**（20.60s）、`vite build` 9.62s 0 警告。
   - Python 双平台独立全量（`5b43ad51`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,310 passed / 0 failed / 7 skipped**，耗时 **93.3s**，回执 `5b43ad515bd6-3a49c79b8c70`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +6、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-193800-opt-wave40-sse-revocation-db-indexes-fe-settings
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@1fc358f6`，代码提交 `9ab4e8de`..`4a246074`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **助手 SSE 远端撤销实时中断与查询鉴权顺序修复（`9ab4e8de`）**：`web_assistant.py:post_chat` 的 `emit()` 每次发帧前检查 `_stream_access_revoked()`，远端会话被吊销或关闭远端访问时立即停止生成并关闭连接；`get_usage` 对超长 `days`（如 4301 位数字）前置长度校验返回 400 而非 500；`web_server.py:_dispatch`（净增 0 行）将 `_expected_workspace_query` 后置到路由匹配及 `_LOCAL_DESKTOP_ONLY_HANDLERS`/`_remote_auth_required` 之后，避免未认证请求先报 400。
+  - **SQLite 查询计划优化、写锁消除与跨工作区隔离（`4a246074`）**：`db.py` 升级 `_SCHEMA_USER_VERSION` 至 2，新增 3 个部分索引（`idx_milestones_running`、`idx_events_run_activity`、`idx_runs_parent`）；修复 `_init_schema` 快路径因遗漏 `merge_intent` 排除与未按 `self.workspace` 限定 `phase_receipts` 导致只读打开永久加 `BEGIN IMMEDIATE` 写锁；多 `kind` 事件查询统一走 `_query_events_by_kinds` `UNION ALL` 命中 `idx_events_run_kind`（实测 45.8x 提速）；`get_last_activity_ts`/`get_last_activity_timestamps` 命中覆盖索引（实测 239x 提速）；`get_events_after`/`get_run_progress_counts` 传 `run_ids` 时补齐 `self.workspace` 隔离；`_run_repair_states` 消除循环 N+1 查询；补齐 `tests/test_db_indexes.py` `EXPLAIN QUERY PLAN` 回归断言。
+  - **前端设置页 5 处切工作区竞态、焦点与计数修复（`b631ca8c`）**：`WorktreePresetsSettings.tsx` 切换 `client`/工作区时重置 `seeded` 与草稿并核验 `writeProjectCache` 返回值；`Notifications.tsx` 与 `SceneModeSettings.tsx` 切工作区清空旧态并按序列号拦截过期在途保存/测试回写；`settingsDrafts.tsx:SettingsSaveBar` 在表单阻塞离开时聚焦「留下」按钮而非禁用的保存按钮，恢复 `Escape` 关闭提示；`ProviderTools.tsx` 已连接数计入仅自定义提供方就绪场景。
+- **验证**：
+  - 前端全量（`b631ca8c`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,487/4,487 passed**、`vite build` 8.77s 0 警告。
+  - Python 双平台独立全量（`4a246074`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,317 passed / 0 failed / 7 skipped**，耗时 **93.8s**，回执 `4a2460743be0-ad40c7b42b5e`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
