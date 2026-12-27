@@ -257,7 +257,12 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     left, lsummary = linux() if wsl else ({}, {})
     supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())}
     if full:
-        for name in ("test_conflict_resolver_engine.py", "test_conflict_resolver_gate.py", "test_conflict_resolver_merge.py"):
+        for name in (
+            "test_conflict_resolver_engine.py",
+            "test_conflict_resolver_gate.py",
+            "test_conflict_resolver_merge.py",
+            "test_conflict_resolver_merge_direct.py",
+        ):
             if name in expected:
                 supplemental.add(name)
     native = native | supplemental
