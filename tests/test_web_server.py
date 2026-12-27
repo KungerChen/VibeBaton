@@ -119,9 +119,7 @@ class WebServerTestCase(unittest.TestCase):
     """Run each test against a fresh loopback server and a temporary repository."""
 
     def setUp(self) -> None:
-        temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(temp_dir.cleanup)
-        self.repo = Path(temp_dir.name).resolve()
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.config_path = self.repo / ".baton" / "baton.toml"
         self.config_path.parent.mkdir()
         self.example_path = Path(__file__).resolve().parents[1] / "baton.example.toml"
@@ -1225,8 +1223,8 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual(delete(new["updated_at"])[0], 409)
 
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
-        status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
-        self.assertEqual(status, 200)
+        route = "/api/lineup-profiles"
+        empty = self._ok(self._request(Request(self.base + route)))
         self.assertEqual(empty, {"profiles": [], "last_used": None, "corrections": []})  # corrections: additive field
 
         bad_status, _, _ = self.send_json("/api/lineup-profiles", {"name": "  ", "roles": {"l0": "agy_sub"}})
@@ -1239,40 +1237,29 @@ class TestCredentialsApi(WebServerTestCase):
             "brainstorm_and_final_gate": "agy_sub:gemini-4-carbon@medium",
             "tactical_planner": "claude_sub:claude-opus-5-5@medium",
         }
-        save_status, _, saved = self.send_json("/api/lineup-profiles", {
-            "name": "Ultra + Opus",
-            "roles": roles,
-            "model_overrides": overrides,
-        })
-        self.assertEqual(save_status, 200)
+        team = {"roles": roles, "model_overrides": overrides}
+        saved = self._ok(self.send_json(route, {"name": "Ultra + Opus", **team}))
         profile_id = saved["profile"]["id"]
         self.assertEqual(saved["profile"]["name"], "Ultra + Opus")
         self.assertEqual(len(saved["profiles"]), 1)
 
         # Updating same name (case-insensitive) overwrites in place instead of duplicating.
-        upd_status, _, updated = self.send_json("/api/lineup-profiles", {
+        updated = self._ok(self.send_json(route, {
             "name": "ultra + opus",
             "roles": {**roles, "bulk_worker": "dsh_opencode"},
             "model_overrides": {**overrides, "bulk_worker": "dsh_opencode:deepseek-v4.1-flash@max"},
-        })
-        self.assertEqual(upd_status, 200)
+        }))
         self.assertEqual(len(updated["profiles"]), 1)
         self.assertEqual(updated["profiles"][0]["id"], profile_id)
         self.assertEqual(updated["profiles"][0]["roles"]["bulk_worker"], "dsh_opencode")
 
-        last_status, _, last_body = self.send_json("/api/lineup-profiles/last-used", {
-            "roles": roles,
-            "model_overrides": overrides,
-            "profile_id": profile_id,
-            "profile_name": "ultra + opus",
-        })
-        self.assertEqual(last_status, 200)
+        last = dict(team, profile_id=profile_id, profile_name="ultra + opus")
+        last_body = self._ok(self.send_json(route + "/last-used", last))
         self.assertEqual(last_body["last_used"]["profile_id"], profile_id)
         self.assertEqual(last_body["last_used"]["model_overrides"], overrides)
 
         del_req = Request(self.base + f"/api/lineup-profiles/{profile_id}", method="DELETE")
-        del_status, _, after_del = self._request(del_req)
-        self.assertEqual(del_status, 200)
+        after_del = self._ok(self._request(del_req))
         self.assertEqual(after_del["profiles"], [])
         self.assertIsNone(after_del["last_used"]["profile_id"])
         self.assertEqual(after_del["last_used"]["roles"], roles)
