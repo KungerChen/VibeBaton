@@ -9294,3 +9294,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`740c2ef2`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **85.7s**，回执 `740c2ef240e2-69902e00d184`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +2、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-222100-opt-wave51-lessons5-132-full-audit-closeout
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@30f79f84`，代码提交 `85141bd1`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **第 45–50 波 5 条新工程经验入库（`85141bd1`）**：新增 `ENG-018`（跨模块恢复状态机守卫顺序与 `DEFERRED` 降级）、`WIN-023`（Windows CWD 可执行文件劫持防护与 SystemRoot 解析）、`TEST-017`（高核数 Windows Vitest 进程池上限与双平台并发重叠）、`SAFE-009`（远端失权全标签即时锁屏与配对码锁内复核）、`DATA-013`（Studio 读热路径单连接批查与解析前预过滤），经验库增至 **132 条**，通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+  - **全仓收尾核验（0 缺陷）**：前端剩余 `web/src/lib/`、`web/src/data/`、`web/src/types/`、`web/src/main.tsx` 审计确认 0 缺陷；`gen_studio_locations.py --check`、`install.ps1 -DryRun`、`pyproject.toml`/`scripts/_build.py`/`launch-studio.ps1`/`launch_studio.pyw`/`size_budget.py` 与 12 个随包脚本静态依赖核验全部通过。
+- **验证**：
+  - Python 双平台独立全量（`85141bd1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **78.0s**，回执 `85141bd10e8f-cc53e55d72f8`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
