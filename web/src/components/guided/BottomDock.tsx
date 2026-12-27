@@ -2,7 +2,7 @@ import { receiptHistory, receiptDetail, receiptView, closesGate } from './gateRe
 import './BottomDock.css';
 import {
   memo, useEffect, useId, useMemo, useRef, useState,
-  type CSSProperties, type KeyboardEvent, type PointerEvent,
+  type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject,
 } from 'react';
 import {
   ApiError, type GateLiveLog, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
@@ -39,16 +39,8 @@ export function clampDockHeight(height: number, max = MAX_DOCK_HEIGHT_PX): numbe
 }
 
 /** The dock tab of each page, in registry order. */
-export const LANDING_IDS = [
-  'run.build.dock.timeline',
-  'run.build.dock.terminal',
-  'run.build.dock.gates',
-  'run.build.dock.relay',
-  'run.signoff.dock.timeline',
-  'run.signoff.dock.terminal',
-  'run.signoff.dock.gates',
-  'run.signoff.dock.relay',
-] as const;
+export const LANDING_IDS = (['build', 'signoff'] as const)
+  .flatMap((stage) => DOCK_TABS.map((tab) => `run.${stage}.dock.${tab}` as const));
 
 /** The tab buttons on screen; a landing can only highlight a button that is rendered. */
 const tabButtons = new Map<DockTab, HTMLButtonElement>();
@@ -65,25 +57,18 @@ const ArtifactMarkdown = memo(function ArtifactMarkdown({ text }: { text: string
 type DockState = { open: boolean; tab: DockTab };
 const listeners = new Set<(dock: DockState) => void>();
 
+function recall(key: string): string | null {
+  try { return browserStorage()?.getItem(key) ?? null; } catch { return null; /* Storage may be unavailable. */ }
+}
+
 /** What the user last chose; collapsed on the Timeline when nothing is stored. */
 function readDock(): DockState {
-  try {
-    const storage = browserStorage();
-    const tab = storage?.getItem(DOCK_TAB_KEY);
-    return { open: storage?.getItem(DOCK_OPEN_KEY) === 'open', tab: DOCK_TABS.find((item) => item === tab) ?? 'timeline' };
-  } catch {
-    return { open: false, tab: 'timeline' };
-  }
+  const tab = recall(DOCK_TAB_KEY);
+  return { open: recall(DOCK_OPEN_KEY) === 'open', tab: DOCK_TABS.find((item) => item === tab) ?? 'timeline' };
 }
 
 function readDockHeight(): number {
-  try {
-    const raw = browserStorage()?.getItem(DOCK_HEIGHT_KEY);
-    if (raw === null || raw === undefined || raw.trim() === '') return DEFAULT_DOCK_HEIGHT_PX;
-    return clampDockHeight(Number(raw));
-  } catch {
-    return DEFAULT_DOCK_HEIGHT_PX;
-  }
+  return clampDockHeight(Number(recall(DOCK_HEIGHT_KEY)?.trim() || NaN));
 }
 
 function maxDockHeight(dockEl: HTMLElement | null): number {
@@ -108,19 +93,12 @@ export function isDockMounted(): boolean {
   return listeners.size > 0;
 }
 
-function tabButton(tab: DockTab): HTMLButtonElement | null {
-  const remembered = tabButtons.get(tab);
-  if (remembered) return remembered;
-  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
-  return document.querySelector<HTMLButtonElement>(`.bottom-dock__tab[data-tab="${tab}"]`);
-}
-
 function landDockTab(tab: DockTab): LandingResult {
   // A landing can only touch the preferences and buttons of a dock that is actually on screen.
   if (!isDockMounted()) return 'pending';
   openDockTab(tab);
   // A collapsed dock has not rendered its tab buttons yet; the dock's open effect retries this landing.
-  const button = tabButton(tab);
+  const button = tabButtons.get(tab);
   if (!button) return 'pending';
   highlightElement(button);
   return 'done';
@@ -188,15 +166,7 @@ function describeEvent(event: Record<string, unknown>, locale: Locale) {
 }
 
 // Each 1s clock tick or resize drag re-renders the dock; skip formatting and inline Markdown for unchanged rows.
-const TimelineRow = memo(function TimelineRow({
-  event,
-  locale,
-  originalNoteLabel,
-}: {
-  event: Record<string, unknown>;
-  locale: Locale;
-  originalNoteLabel: string;
-}) {
+const TimelineRow = memo(function TimelineRow({ event, locale }: { event: Record<string, unknown>; locale: Locale }) {
   const item = describeEvent(event, locale);
   return (
     <li data-event-id={text(event.id)} className="bottom-dock__event">
@@ -205,14 +175,100 @@ const TimelineRow = memo(function TimelineRow({
       {item.taskId ? <code>{item.taskId}</code> : null}
       <span><MarkdownInline text={item.summary} locale={locale} disableLinks /></span>
       {item.rawDetail ? (
-        <details className="bottom-dock__raw">
-          <summary>{originalNoteLabel}</summary>
+        <details className="bottom-dock__raw basis-full">
+          <summary>{MESSAGES[locale].inspector.originalNote}</summary>
           <pre className="bottom-dock__text">{item.rawDetail}</pre>
         </details>
       ) : null}
     </li>
   );
 });
+
+/** The first text of a row that contains `needle`: its kind, task, summary or original note, not its time or labels. */
+function matchedText(row: Element, needle: string): Element | undefined {
+  return [...row.querySelectorAll('strong, code, span, pre')].find((part) => part.textContent?.toLowerCase().includes(needle));
+}
+
+/** Lowercasing can expand a letter such as İ. DOM ranges count offsets in the original text. */
+function matchOffset(text: string, needle: string) {
+  const folded = text.toLowerCase();
+  let remaining = folded.indexOf(needle);
+  if (folded.length === text.length) return remaining;
+  let offset = 0;
+  for (const letter of text) {
+    remaining -= letter.toLowerCase().length;
+    if (remaining < 0) break;
+    offset += letter.length;
+  }
+  return offset;
+}
+
+/** Finds text in the rows already on screen, so typing neither re-renders nor re-formats them. */
+function TimelineFind({ list, events, locale, onLand, onClear, unread, onNewest }: {
+  unread: number | null;
+  onNewest(): void;
+  list: RefObject<HTMLOListElement | null>;
+  events: LiveRunSnapshot['events'];
+  locale: Locale;
+  onLand(row: Element, match: Element, needle: string): void;
+  onClear(): void;
+}) {
+  const copy = MESSAGES[locale].guided.dock;
+  const [query, setQuery] = useState('');
+  const [{ at, total }, setPlace] = useState({ at: 0, total: 0 });
+  const current = useRef<Element | null>(null);
+  const needle = query.trim().toLowerCase();
+
+  /** Counts the matches again; a `step` also lands on the next (1) or previous (-1) one, going around at the ends. */
+  function search(step: -1 | 0 | 1) {
+    const rows = needle ? [...list.current?.querySelectorAll('.bottom-dock__event') ?? []].filter((row) => matchedText(row, needle)) : [];
+    let index = current.current ? rows.indexOf(current.current) : -1;
+    if (step) index = index < 0 && step < 0 ? rows.length - 1 : (index + step + rows.length) % rows.length;
+    const row = rows[index] ?? null;
+    current.current?.removeAttribute('aria-current');
+    row?.setAttribute('aria-current', 'true');
+    current.current = row;
+    setPlace({ at: index + 1, total: rows.length });
+    if (!step || !row) return;
+    const match = matchedText(row, needle)!;
+    const note = match.closest('details');
+    if (note) note.open = true;
+    onLand(row, match, needle);
+  }
+  useEffect(() => search(0), [needle, events, locale]);
+
+  function change(next: string) {
+    setQuery(next);
+    if (!next) onClear();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (total) search(event.shiftKey ? -1 : 1);
+    } else if (event.key === 'Escape' && query) {
+      event.preventDefault();
+      event.stopPropagation();
+      change('');
+    }
+  }
+
+  return (
+    <div className="bottom-dock__find flex min-w-0 grow basis-80 items-center gap-1.5">
+      <input type="search" className="min-w-0 basis-72" value={query} placeholder={copy.find} aria-label={copy.find}
+        onChange={(event) => change(event.currentTarget.value)} onKeyDown={handleKeyDown} />
+      <button type="button" aria-label={copy.findPrevious} title={copy.findPrevious} disabled={!total} onClick={() => search(-1)}>↑</button>
+      <button type="button" aria-label={copy.findNext} title={copy.findNext} disabled={!total} onClick={() => search(1)}>↓</button>
+      <span className="bottom-dock__muted whitespace-nowrap" role="status">{needle ? copy.findStatus(at, total) : ''}</span>
+      {unread !== null && (
+        <button type="button" className="bottom-dock__unread" aria-label={copy.newestEvent(unread)} onClick={onNewest}>
+          ↓ {unread}
+        </button>
+      )}
+    </div>
+  );
+}
 
 type ArtifactState =
   | { phase: 'loading' }
@@ -222,39 +278,7 @@ type ArtifactState =
 
 type RelayState = { runId: string; timeline: RelayTimelineResponse | null };
 
-function setArtifactRecord(
-  current: Record<string, ArtifactState>,
-  key: string,
-  value: ArtifactState,
-): Record<string, ArtifactState> {
-  const next = Object.assign(Object.create(null) as Record<string, ArtifactState>, current);
-  next[key] = value;
-  return next;
-}
-
 type GateSelection = { kind: 'live' | 'receipt'; eventId: number } | null;
-
-const gateUiCopy = {
-  en: {
-    running: 'Running',
-    backToList: 'Back to list',
-    noOutput: 'No output recorded.',
-    runningBadge: (count: number) => `${count} running`,
-    announced: (verdict: string, scope: string, target: string) => `${scope} ${target}: ${verdict}`,
-  },
-  zh: {
-    running: '运行中',
-    backToList: '返回列表',
-    noOutput: '暂无输出内容',
-    runningBadge: (count: number) => `${count} 条运行中`,
-    announced: (verdict: string, scope: string, target: string) => `${scope} ${target}：${verdict}`,
-  },
-} as const;
-
-const dockResizeCopy = {
-  en: { label: 'Resize bottom panel', hint: 'Drag to resize, double-click to reset' },
-  zh: { label: '调整底部面板高度', hint: '拖拽调整高度，双击恢复默认' },
-} as const;
 
 /** The one action beside the latest event. The workbench decides what it is; the dock only shows it. */
 export interface DockAction {
@@ -288,19 +312,10 @@ export interface BottomDockProps {
 
 // Isolate the 1s running-gate clock so neither GuidedWorkbench nor BottomDock re-renders every second.
 const DockLiveGate = memo(function DockLiveGate({
-  runId,
-  gate,
-  locale,
-  snapshot,
-  nowSec,
-  loadLog,
-}: {
-  runId: string;
+  runId, gate, locale, snapshot, nowSec, loadLog,
+}: Pick<BottomDockProps, 'runId' | 'locale' | 'snapshot' | 'nowSec'> & {
   gate: RunningGateItem;
-  locale: Locale;
-  snapshot: LiveRunSnapshot;
-  nowSec?: number;
-  loadLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
+  loadLog: BottomDockProps['loadGateLog'];
 }) {
   const active = nowSec === undefined
     && snapshot.run?.status !== 'PAUSED'
@@ -330,8 +345,6 @@ export const BottomDock = memo(function BottomDock({
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
   const relay = messages.guided.relay;
-  const gateCopy = gateUiCopy[locale];
-  const resizeCopy = dockResizeCopy[locale];
   const id = useId();
   const [{ open, tab }, setDock] = useState(readDock);
   const [bodyHeight, setBodyHeight] = useState(readDockHeight);
@@ -340,9 +353,7 @@ export const BottomDock = memo(function BottomDock({
   const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
   const [shownCall, setShownCall] = useState<number | null>(null);
   const [artifactViewMode, setArtifactViewMode] = useState<ArtifactViewMode>('markdown');
-  const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>(
-    () => Object.create(null) as Record<string, ArtifactState>,
-  );
+  const [artifacts, setArtifacts] = useState<ReadonlyMap<string, ArtifactState>>(new Map());
   const [relayState, setRelayState] = useState<RelayState | null>(null);
   // The call whose live output is asked for (`live` false) or followed (`live` true).
   const [liveCall, setLiveCall] = useState<{ id: number; live: boolean } | null>(null);
@@ -358,6 +369,8 @@ export const BottomDock = memo(function BottomDock({
   const [unread, setUnread] = useState<number | null>(null);
   // The newest event already counted. IDs, not the list length: a full list drops its oldest events.
   const countedTo = useRef<number | null>(null);
+  // Where a found match is being read. Only scrolling down from there to the bottom follows the newest event again.
+  const readingFrom = useRef<number | null>(null);
   const events = snapshot.events;
   const latest = events.at(-1);
   const latestId = latest?.id;
@@ -437,7 +450,7 @@ export const BottomDock = memo(function BottomDock({
       const completed = sortedReceipts.find(r => closesGate(r, prev));
       if (completed) {
         const verdict = receiptView(completed, locale).label;
-        setGateAnnouncement(gateCopy.announced(verdict, relay.handoff.scopes[completed.scope], completed.target_id));
+        setGateAnnouncement(`${relay.handoff.scopes[completed.scope]} ${completed.target_id}${locale === 'en' ? ': ' : '：'}${verdict}`);
       }
     }
     if (gateSelection?.kind === 'live') {
@@ -449,7 +462,7 @@ export const BottomDock = memo(function BottomDock({
     } else if (!gateSelectionLocked && activeGates.length > 0) {
       setGateSelection({ kind: 'live', eventId: activeGates[0].event_id });
     }
-  }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, locale, relay.handoff.scopes]);
+  }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, locale, relay.handoff.scopes]);
 
   // A live view ends with the Terminal tab. Its call is deselected, so opening it again asks afresh
   // whether it still runs instead of following a call that ended meanwhile.
@@ -475,15 +488,55 @@ export const BottomDock = memo(function BottomDock({
 
   function followTimeline() {
     countedTo.current = null;
+    readingFrom.current = null;
     setUnread(null);
   }
 
+  function atTimelineEnd(list: HTMLOListElement) {
+    return list.scrollHeight - list.scrollTop - list.clientHeight <= TIMELINE_FOLLOW_PX;
+  }
+
+  function holdTimeline() {
+    if (countedTo.current !== null) return;
+    countedTo.current = newestEventId();
+    setUnread(0);
+  }
+
   function handleTimelineScroll(list: HTMLOListElement) {
-    if (list.scrollHeight - list.scrollTop - list.clientHeight <= TIMELINE_FOLLOW_PX) followTimeline();
-    else if (countedTo.current === null) {
-      countedTo.current = newestEventId();
-      setUnread(0);
+    if (atTimelineEnd(list) && (readingFrom.current === null || list.scrollTop > readingFrom.current)) return followTimeline();
+    if (readingFrom.current !== null) readingFrom.current = list.scrollTop;
+    holdTimeline();
+  }
+
+  /** Move only the list, centring the matched part if the expanded row no longer fits. */
+  function showFoundEvent(row: Element, match: Element, needle: string) {
+    const list = timeline.current;
+    if (!list) return;
+    let rect = row.getBoundingClientRect();
+    if (rect.height > list.clientHeight) rect = match.getBoundingClientRect();
+    if (rect.height > list.clientHeight) {
+      // A long original note or Markdown summary can span several screens. Locate its first matching line.
+      const walker = document.createTreeWalker(match, NodeFilter.SHOW_TEXT);
+      let offset = matchOffset(match.textContent!, needle);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const size = node.textContent!.length;
+        if (offset < size) {
+          const cursor = document.createRange();
+          cursor.setStart(node, offset);
+          rect = cursor.getBoundingClientRect();
+          break;
+        }
+        offset -= size;
+      }
     }
+    list.scrollTop += rect.top - list.getBoundingClientRect().top - Math.max(0, (list.clientHeight - rect.height) / 2);
+    readingFrom.current = list.scrollTop;
+    holdTimeline();
+  }
+
+  function endFind() {
+    readingFrom.current = null;
+    if (timeline.current && atTimelineEnd(timeline.current)) followTimeline();
   }
 
   function showNewestEvent() {
@@ -554,15 +607,16 @@ export const BottomDock = memo(function BottomDock({
   function openCall(call: ModelCall) {
     setShownCall(call.eventId);
     const key = call.artifactKey;
-    const existing = key && Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
+    const existing = key ? artifacts.get(key) : undefined;
     // A call still running has no output yet, so read it again on the next open.
     const settled = existing && existing.phase !== 'error' && !(existing.phase === 'ready' && !existing.response.output);
     if (!key || settled) return;
-    setArtifacts((all) => setArtifactRecord(all, key, { phase: 'loading' }));
+    const record = (state: ArtifactState) => setArtifacts((all) => new Map(all).set(key, state));
+    record({ phase: 'loading' });
     loadArtifact(key).then(
-      (response) => setArtifacts((all) => setArtifactRecord(all, key, { phase: 'ready', response })),
-      (failure: unknown) => setArtifacts((all) => setArtifactRecord(all, key, failure instanceof ApiError && failure.status === 404
-        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) })),
+      (response) => record({ phase: 'ready', response }),
+      (failure: unknown) => record(failure instanceof ApiError && failure.status === 404
+        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) }),
     );
   }
 
@@ -599,9 +653,7 @@ export const BottomDock = memo(function BottomDock({
           })} />
       );
     }
-    const state = call.artifactKey
-      ? (Object.hasOwn(artifacts, call.artifactKey) ? artifacts[call.artifactKey] : undefined)
-      : { phase: 'missing' as const };
+    const state = call.artifactKey ? artifacts.get(call.artifactKey) : { phase: 'missing' as const };
     if (!state || state.phase === 'loading') return <p className="bottom-dock__muted">{relay.handoff.loading}</p>;
     if (state.phase === 'error') return <p className="bottom-dock__error" role="alert">{state.message}</p>;
     if (state.phase === 'missing') return <p className="bottom-dock__muted">{relay.notRecorded}</p>;
@@ -636,60 +688,42 @@ export const BottomDock = memo(function BottomDock({
   }
 
   function timelinePanel() {
+    if (!events.length) return <p className="bottom-dock__muted">{copy.noEvents}</p>;
     return (
-      <>
-        {events.length ? (
-          <ol ref={timeline} tabIndex={-1} className="bottom-dock__scroll bottom-dock__timeline"
-            aria-label={messages.inspector.eventLogAria} onScroll={(event) => handleTimelineScroll(event.currentTarget)}>
-            {events.map((event, index) => (
-              <TimelineRow
-                key={text(event.id) || `event-${index}`}
-                event={event}
-                locale={locale}
-                originalNoteLabel={messages.inspector.originalNote}
-              />
-            ))}
-          </ol>
-        ) : <p className="bottom-dock__muted">{copy.noEvents}</p>}
-        {events.length && unread !== null ? (
-          <button type="button" className="bottom-dock__unread" aria-label={copy.newestEvent(unread)} onClick={showNewestEvent}>
-            ↓ {unread}
-          </button>
-        ) : null}
-      </>
+      <ol key={runId} ref={timeline} tabIndex={-1} className="bottom-dock__scroll bottom-dock__timeline"
+        aria-label={messages.inspector.eventLogAria} onScroll={(event) => handleTimelineScroll(event.currentTarget)}>
+        {events.map((event, index) => <TimelineRow key={text(event.id) || `event-${index}`} event={event} locale={locale} />)}
+      </ol>
     );
   }
 
   function terminalPanel() {
+    if (!calls.length) return <p className="bottom-dock__muted">{copy.noCalls}</p>;
     return (
-      <>
-        {calls.length ? (
-          <div className="bottom-dock__terminal">
-            <ul className="bottom-dock__scroll bottom-dock__calls">
-              {calls.map((call) => (
-                <li key={call.eventId}>
-                  <button type="button" className="bottom-dock__call" data-call={call.eventId}
-                    data-running={runningIds.has(call.eventId) || undefined}
-                    aria-pressed={shownCall === call.eventId}
-                    onClick={() => (loadLiveOutput ? openLiveOrSavedCall(call, loadLiveOutput) : openCall(call))}>
-                    {call.at !== null ? <time className="bottom-dock__time">{clock(call.at, locale)}</time> : null}
-                    <strong>{translateRole(call.role, locale)}</strong>
-                    {runningIds.has(call.eventId) && (
-                      <span className="bottom-dock__running-status">
-                        <span className="gate-activity__pulse" aria-hidden="true" />
-                        {gateCopy.running}
-                      </span>
-                    )}
-                    <code>{formatProviderModel(null, call.model) || relay.unknown}</code>
-                    {call.scopeId ? <code>{call.scopeId}</code> : null}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="bottom-dock__scroll bottom-dock__artifact" data-field="artifact">{artifactView()}</div>
-          </div>
-        ) : <p className="bottom-dock__muted">{copy.noCalls}</p>}
-      </>
+      <div className="bottom-dock__terminal">
+        <ul className="bottom-dock__scroll bottom-dock__calls">
+          {calls.map((call) => (
+            <li key={call.eventId}>
+              <button type="button" className="bottom-dock__call" data-call={call.eventId}
+                data-running={runningIds.has(call.eventId) || undefined}
+                aria-pressed={shownCall === call.eventId}
+                onClick={() => (loadLiveOutput ? openLiveOrSavedCall(call, loadLiveOutput) : openCall(call))}>
+                {call.at !== null ? <time className="bottom-dock__time">{clock(call.at, locale)}</time> : null}
+                <strong>{translateRole(call.role, locale)}</strong>
+                {runningIds.has(call.eventId) && (
+                  <span className="bottom-dock__running-status">
+                    <span className="gate-activity__pulse" aria-hidden="true" />
+                    {copy.running}
+                  </span>
+                )}
+                <code>{formatProviderModel(null, call.model) || relay.unknown}</code>
+                {call.scopeId ? <code>{call.scopeId}</code> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="bottom-dock__scroll bottom-dock__artifact" data-field="artifact">{artifactView()}</div>
+      </div>
     );
   }
 
@@ -709,49 +743,44 @@ export const BottomDock = memo(function BottomDock({
 
     return (
       <>
-        <span className="bottom-dock__sr-only" role="status" aria-live="polite">{gateAnnouncement}</span>
+        <span className="sr-only" role="status" aria-live="polite">{gateAnnouncement}</span>
         {hasItems ? (
           <div className="bottom-dock__terminal bottom-dock__gates" data-detail-open={gateDetailOpen ? 'true' : 'false'}>
             <ul className="bottom-dock__scroll bottom-dock__calls bottom-dock__gate-list">
-              {activeGates.map((gate) => {
-                return (
-                  <li key={`live-${gate.scope}-${gate.target_id}-${gate.event_id}`} data-field="gate-live-row">
-                    <button type="button" className="bottom-dock__call bottom-dock__gate-row"
-                      aria-pressed={resolvedLive?.event_id === gate.event_id} onClick={() => pickGate('live', gate.event_id)}>
-                      <span className="bottom-dock__gate-live-dot" aria-hidden="true" />
-                      <strong className="bottom-dock__gate-live-label">{gateCopy.running}</strong>
-                      <span>{relay.handoff.scopes[gate.scope]}</span>
-                      <code>{gate.target_id}</code>
-                      <span>{`${gate.index}/${gate.total}`}</span>
-                      <code className="bottom-dock__gate-cmd">{gate.command}</code>
-                    </button>
-                  </li>
-                );
-              })}
-              {history.map(({ receipt, flag, label, suffix }) => {
-                const environmentError = receipt.environment_error;
-                return (
-                  <li data-field="receipt" data-passed={flag} key={receipt.event_id}
-                    data-gate-environment-error={environmentError ? 'true' : undefined}>
-                    <button type="button" className="bottom-dock__call bottom-dock__gate-row"
-                      aria-pressed={resolvedReceipt?.event_id === receipt.event_id}
-                      onClick={() => pickGate('receipt', receipt.event_id)}>
-                      <strong className={'bottom-dock__' + suffix}>
-                        {label}
-                      </strong>
-                      <span>{relay.handoff.scopes[receipt.scope]}</span>
-                      <code>{receipt.target_id}</code>
-                      <span>{receiptDetail(receipt, relay.handoff)}</span>
-                      <span>{formatDurationSec(receipt.duration_sec, locale)}</span>
-                      <code className="bottom-dock__gate-cmd">{receipt.command}</code>
-                    </button>
-                  </li>
-                );
-              })}
+              {activeGates.map((gate) => (
+                <li key={`live-${gate.scope}-${gate.target_id}-${gate.event_id}`} data-field="gate-live-row">
+                  <button type="button" className="bottom-dock__call bottom-dock__gate-row"
+                    aria-pressed={resolvedLive?.event_id === gate.event_id} onClick={() => pickGate('live', gate.event_id)}>
+                    <span className="bottom-dock__gate-live-dot" aria-hidden="true" />
+                    <strong className="bottom-dock__gate-live-label">{copy.running}</strong>
+                    <span>{relay.handoff.scopes[gate.scope]}</span>
+                    <code>{gate.target_id}</code>
+                    <span>{`${gate.index}/${gate.total}`}</span>
+                    <code className="bottom-dock__gate-cmd">{gate.command}</code>
+                  </button>
+                </li>
+              ))}
+              {history.map(({ receipt, flag, label, suffix }) => (
+                <li data-field="receipt" data-passed={flag} key={receipt.event_id}
+                  data-gate-environment-error={receipt.environment_error ? 'true' : undefined}>
+                  <button type="button" className="bottom-dock__call bottom-dock__gate-row"
+                    aria-pressed={resolvedReceipt?.event_id === receipt.event_id}
+                    onClick={() => pickGate('receipt', receipt.event_id)}>
+                    <strong className={'bottom-dock__' + suffix}>
+                      {label}
+                    </strong>
+                    <span>{relay.handoff.scopes[receipt.scope]}</span>
+                    <code>{receipt.target_id}</code>
+                    <span>{receiptDetail(receipt, relay.handoff)}</span>
+                    <span>{formatDurationSec(receipt.duration_sec, locale)}</span>
+                    <code className="bottom-dock__gate-cmd">{receipt.command}</code>
+                  </button>
+                </li>
+              ))}
             </ul>
             <div className="bottom-dock__scroll bottom-dock__artifact bottom-dock__gate-detail" data-field="gate-detail">
               <button type="button" className="bottom-dock__gate-back" onClick={() => setGateDetailOpen(false)}>
-                {gateCopy.backToList}
+                {copy.backToList}
               </button>
               {resolvedLive ? (
                 <div className="bottom-dock__gate-live-wrap">
@@ -776,7 +805,7 @@ export const BottomDock = memo(function BottomDock({
                   {resolvedReceipt.output_tail ? (
                     <pre className="bottom-dock__text bottom-dock__gate-tail" tabIndex={0} role="region"
                       aria-label={relay.handoff.outputTail}>{resolvedReceipt.output_tail}</pre>
-                  ) : <p className="bottom-dock__muted">{gateCopy.noOutput}</p>}
+                  ) : <p className="bottom-dock__muted">{copy.noOutput}</p>}
                 </div>
               ) : null}
             </div>
@@ -817,8 +846,8 @@ export const BottomDock = memo(function BottomDock({
           aria-valuenow={bodyHeight}
           aria-valuemin={MIN_DOCK_HEIGHT_PX}
           aria-valuemax={maxHeight}
-          aria-label={resizeCopy.label}
-          title={resizeCopy.hint}
+          aria-label={copy.resizeLabel}
+          title={copy.resizeHint}
           tabIndex={0}
           className="bottom-dock__resize"
           data-dragging={dragging}
@@ -868,7 +897,7 @@ export const BottomDock = memo(function BottomDock({
               {action.label}
             </button>
             {action.disabledReason
-              ? <span id={`${id}-action-reason`} className="bottom-dock__sr-only">{action.disabledReason}</span> : null}
+              ? <span id={`${id}-action-reason`} className="sr-only">{action.disabledReason}</span> : null}
           </>
         ) : null}
         <button type="button" className="bottom-dock__toggle" aria-expanded={open} aria-controls={`${id}-body`} onClick={toggle}>
@@ -877,8 +906,8 @@ export const BottomDock = memo(function BottomDock({
       </div>
       {open ? (
         <div id={`${id}-body`} className="bottom-dock__body">
-          <div className="bottom-dock__tabs-bar">
-            <div className="bottom-dock__tabs" role="tablist" aria-label={copy.tabsAria}>
+          <div className="bottom-dock__tabs-bar flex min-w-0 flex-none flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 pt-1.5">
+            <div className="bottom-dock__tabs flex flex-none gap-1.5" role="tablist" aria-label={copy.tabsAria}>
               {DOCK_TABS.map((item) => (
                 <button key={item} type="button" role="tab" id={`${id}-tab-${item}`} aria-selected={item === tab}
                   ref={(button: HTMLButtonElement | null) => {
@@ -888,7 +917,7 @@ export const BottomDock = memo(function BottomDock({
                   aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
                   {copy.tabs[item]}
                   {runningCount[item] ? (
-                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(runningCount[item])}>
+                    <span className="bottom-dock__tab-count" aria-label={copy.runningBadge(runningCount[item])}>
                       {runningCount[item]}
                     </span>
                   ) : null}
@@ -896,9 +925,13 @@ export const BottomDock = memo(function BottomDock({
               ))}
             </div>
             <p id={`${id}-note`} className="bottom-dock__note" title={activeNote}>{activeNote}</p>
+            {tab === 'timeline' && events.length > 0 && (
+              <TimelineFind key={runId} list={timeline} events={events} locale={locale} unread={unread}
+                onLand={showFoundEvent} onClear={endFind} onNewest={showNewestEvent} />
+            )}
           </div>
           <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`} aria-describedby={`${id}-note`}
-            data-tab={tab} className="bottom-dock__panel">
+            data-tab={tab} className="bottom-dock__panel relative flex min-h-0 flex-1 flex-col gap-1.5 px-3 py-2">
             {tab === 'timeline' ? timelinePanel() : tab === 'terminal' ? terminalPanel()
               : tab === 'gates' ? gatesPanel() : relayPanel()}
           </div>
