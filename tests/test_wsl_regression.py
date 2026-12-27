@@ -471,7 +471,12 @@ class PlatformPlanTests(unittest.TestCase):
                     run_native(SHA, out, {NAME})
 
     def test_dual_report_schedules_all_conflict_resolver_modules_on_full_run(self):
-        expected = {NAME, "test_conflict_resolver_gate.py", "test_conflict_resolver_merge.py"}
+        expected = {
+            NAME,
+            "test_conflict_resolver_gate.py",
+            "test_conflict_resolver_merge.py",
+            "test_conflict_resolver_merge_direct.py",
+        }
         manifest = dict(mode="standalone", gate=None, candidate=SHA, source_ref="HEAD",
                         diagnostic=False, backend="wsl2", enabled=True, expected=sorted(expected), executor={})
         seen_native = []
