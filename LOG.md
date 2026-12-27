@@ -9008,3 +9008,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`38330837`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,305 passed / 0 failed / 7 skipped**，耗时 **106.3s**，回执 `38330837ee48-65d989ccbb79`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`brainstorm.py` 1,495 行）。
+
+
+## 20261226-190900-opt-wave37-92s-regression-20s-vitest
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@d3fe61af`，代码提交 `8c706e4f`..`dd7ed2e9`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Python 双平台全量回归突破 95 秒（`8c706e4f`）**：`scripts/run_tests_parallel.py` 补齐 `COLD_PRIORITY` 涵盖全部 25 个 `>=10s` 与拆分慢模块（消除 `test_run_recovery_milestones` 15.5s 独自尾跑），并将 `test_conflict_resolver_merge.py` 按自然边界拆分为 `test_conflict_resolver_merge.py`（2 个全流水线用例，22.3s）与 `test_conflict_resolver_merge_direct.py`（3 个直接合并用例，8.9s，100% 保留全部用例与断言），同步登记入 `scripts/run_wsl_regression.py` Windows `supplemental` 与 `HEAVY`。
+  - **前端全量 Vitest 提速至 20s（`dd7ed2e9`）**：`web/vitest.config.cts` 启用 `pool: 'threads'` 并通过 `poolMatchGlobs` 将仅有的 2 个修改环境变量文件（`AssistantSettings.test.ts`、`launchShell.build.test.ts`）隔离至 `forks`。
+- **验证**：
+  - Python 双平台独立全量（`8c706e4f`，后续提交仅改 `web/vitest.config.cts`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,305 passed / 0 failed / 7 skipped**，总耗时骤降至 **92.1s（1 分 32 秒）**，累计较第 18 波 351.8s 提速 **259.7s / -73.8% / 3.82x**；Windows 关键路径降至 **22.3s / -85.0% / 6.66x**；回执 `8c706e4f7278-a3b138bf5794`）。
+  - 前端全量（`dd7ed2e9`）：连续 2 轮 `vitest run` 零抖动通过（257/257 文件 **4,479/4,479 passed**，**20.02s / 21.62s**）、`tsc --noEmit` 0 错误、`vite build` 0 警告。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
