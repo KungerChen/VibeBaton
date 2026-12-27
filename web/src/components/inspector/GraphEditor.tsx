@@ -25,13 +25,15 @@ type EditableFieldProps = {
 
 function EditableField(props: EditableFieldProps) {
   const { name, label, type = 'text', placeholder, list } = props;
+  const inputId = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const savedValue = props.value?.toString() ?? '';
 
   return (
-    <label className="right-inspector__field">
-      <Label className="pointer-events-none">{label}</Label>
+    <div className="right-inspector__field">
+      <Label htmlFor={inputId}>{label}</Label>
       <Input
+        id={inputId}
         name={name}
         type={type}
         value={draft ?? savedValue}
@@ -54,7 +56,7 @@ function EditableField(props: EditableFieldProps) {
           }
         }}
       />
-    </label>
+    </div>
   );
 }
 
