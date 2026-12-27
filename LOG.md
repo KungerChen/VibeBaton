@@ -8838,3 +8838,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`57491dc9`，后续提交未改前端）：`tsc --noEmit` 0 错误、`vitest run` 251/251 文件 **4,439/4,439 passed**、`vite build` 0 警告。
   - Python 双平台独立全量（`2ae75e0f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（348 模块，344 WSL2 + 17 Windows，**5,231 passed / 0 failed / 7 skipped**，耗时 **240.5s**，回执 `2ae75e0fd257-16118b24d0c4`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +18、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-171100-opt-wave25-git-speed4-repair-dedup-fe-render-vitest
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@f40d41df`，代码提交 `b7ee717b`..`73e041c1`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Git 子进程第 4 轮削减（`73e041c1`）**：`git_ops.py` 加固 `_resolve_dot_git_fast`（排除 `GIT_OBJECT_DIRECTORY`/`GIT_ALTERNATE_OBJECT_DIRECTORIES`），新增有界 LRU `_VERIFIED_COMMITS` 与无缓存实时读盘 fast-path（严格保留 `refs/heads/<40-hex>` 本地分支优先级），加速 `_check_sealed_candidate_checkout` / `repair_checkout` / `check_candidate_ref`，新增不可变 `HEAD` 树软链缓存 `_HEAD_TREE_SYMLINKS`，并在 `_inspect_worktree_presets`、`create_worktree`（条件 `worktree prune`）与 `_audit_base`（`base == HEAD` 短路）中去除冗余子进程；新增 `tests/test_git_ops.py`。
+  - **门禁校验去重（`a105c354`）**：`engine_repair.py:validate_candidate` 与 `evidence.py:record_gate_receipts` 复用刚通过的隔离工作树校验摘要（保留直接调用路径完整校验与非法摘要拦截）。
+  - **前端渲染定时器隔离与记忆化（`b7ee717b`、`bc611d16`）**：`GuidedWorkbench.tsx` 稳定 `selectRelay` 与 dock 回调引用并将运行中门禁 1 秒时钟下沉至 `BottomDock.tsx` 局部 `DockLiveGate`（`BottomDock` 包裹 `React.memo`）；`GuidedSignOffPanel.tsx` 与 `GateActivity.tsx` 将 1 秒时钟下沉至 `LiveGate` 并记忆化派生摘要；`GuidedBrainstormStep.tsx` 以 5s/45s 两次 `setTimeout` 替代 1 秒 `setInterval`，外提场景过滤并包裹 `BrainstormTurn` 为 `React.memo`。
+  - **Vitest 并行度与假时钟提速（`a604edf8`）**：拆分 `launchShell.build.test.ts` 与 3 份 `GuidedWorkbench.phase31.*.test.tsx`，替换 `guidedLoop.test.ts` 900ms 真实等待为假时钟（100% 保留全部用例与断言）；前端全量 Vitest 降至 **24.96s**。
+- **验证**：
+  - 前端全量（`a105c354`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 254/254 文件 **4,441/4,441 passed**（**24.96s**）、`vite build` 8.62s 0 警告。
+  - Python 双平台独立全量（`73e041c1`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,236 passed / 0 failed / 7 skipped**，总耗时降至 **212.5s**，累计较第 18 波提速 **139.3s / -39.6%**；Windows `test_conflict_resolver_engine` 降至 **59.5s**，累计提速 **60.0%**；回执 `73e041c12ba9-f450aebc0d14`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
