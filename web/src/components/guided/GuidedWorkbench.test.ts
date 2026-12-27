@@ -1284,10 +1284,11 @@ describe('GuidedWorkbench live interactions', () => {
   const sheet = () => find((node) => node.type === Sheet);
   const brainstorm = () => find((node) => node.type === GuidedBrainstormStep);
   const shownStep = () => body().props['data-step'];
-  function expectWizard(step: string, open: boolean) {
+  function expectWizard(step: string, open: boolean, autoContinue = false) {
     expect(shownStep()).toBe(step);
     expect(sheet().props.open).toBe(open);
     expect(wizard()).toBeTruthy();
+    expect(wizard().props.autoContinue).toBe(autoContinue);
   }
   const sharedLaunchResult = () => {
     expect(capsule().props.launchResult).toBeDefined();
@@ -1307,11 +1308,6 @@ describe('GuidedWorkbench live interactions', () => {
     setup(snapshot(entry === 'signoff' ? { id: 'r1', status: 'READY_FOR_FINAL_GATE' } : null), entry);
   }
 
-  async function openStage(stage: GuidedSession['active_stage'], input?: SetupReadinessInput) {
-    await mount(stage);
-    if (input) await report(input);
-  }
-
   test('the rail marks the stage of the restored run among its three numbered steps', async () => {
     await mount(snapshot({ id: 'r1', status: 'RUNNING' }));
     const rail = find((node) => node.type === 'ol');
@@ -1322,22 +1318,19 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a new session that is ready goes straight to Blueprint through the saved stage, without showing the wizard', async () => {
-    await openStage('setup');
+    await mount('setup');
     expectWizard('setup', false);
-    expect(wizard().props.autoContinue).toBe(false);
     expect(find((node) => node.props.role === 'status' && node.props.children === readinessCopy.checkingHint)).toBeTruthy();
     await report(readinessInput());
-    expect(wizard().props.autoContinue).toBe(true);
-    expectWizard('setup', false);
+    expectWizard('setup', false, true);
     // autoContinue runs the wizard's own Continue, which hands its team to onReady.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
     expect(stored.active_stage).toBe('blueprint');
     expectWizard('brainstorm', false);
-    expect(wizard().props.autoContinue).toBe(false);
   });
 
   test('a retried first load that cannot read the profiles keeps waiting for the first-use consent', async () => {
-    await openStage('setup');
+    await mount('setup');
     for (const [state, shown] of [['failed', 'failed'], ['first', 'first'], ['failed', 'first'], ['configured', 'configured']]) {
       await act(async () => { (wizard().props.onFirstUseRead as (value: string) => void)(state); });
       expect(wizard().props.firstUse).toBe(shown);
@@ -1359,7 +1352,7 @@ describe('GuidedWorkbench live interactions', () => {
     // Continuing again neither writes nor moves on, and nothing claims a check is still running.
     await ready();
     expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), workspace, 3);
-    expect([shownStep(), sheet().props.open, wizard().props.autoContinue]).toEqual(['setup', false, false]);
+    expectWizard('setup', false);
     expect([shows(sessionConflict), shows(readinessCopy.checkingHint), shows(readinessCopy.openSetup)]).toEqual([true, false, false]);
 
     await pressButton(MESSAGES.en.guided.m3.brainstorm.reload);
@@ -1373,8 +1366,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('shows launch warnings on the live build after a successful launch', async () => {
-    atStage('blueprint');
-    const rerender = await mount(undefined, { onSelectRun: vi.fn() });
+    const rerender = await mount('blueprint', { onSelectRun: vi.fn() });
     await act(async () => {
       (brainstorm().props.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)('r1', [FALLBACK_WARNING]);
     });
@@ -1392,9 +1384,9 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a session left on setup with something missing opens the wizard and names the reason on the capsule', async () => {
-    await openStage('setup', readinessInput({ ready: false }));
+    await mount('setup');
+    await report(readinessInput({ ready: false }));
     expectWizard('setup', true);
-    expect(wizard().props.autoContinue).toBe(false);
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_team' }] });
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(stored.active_stage).toBe('setup');
@@ -1415,7 +1407,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('Blueprint with something missing opens the wizard on entry and blocks the launch with a linked reason', async () => {
-    await openStage('blueprint');
+    await mount('blueprint');
     expectWizard('brainstorm', false);
     expect(brainstorm().props.launchBlock).toBeNull();
     await report(readinessInput({ workspace: { is_git_repo: false, branch: null, has_commits: false } }));
@@ -1431,34 +1423,31 @@ describe('GuidedWorkbench live interactions', () => {
     expect(stored.active_stage).toBe('blueprint');
   });
 
+  const expectLaunchCheck = (allowed: boolean, roles = readyTeam.roles) => act(async () => {
+    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
+    expect(await check({ roles, model_overrides: {} })).toBe(allowed);
+  });
   test('checks again on a manual refresh and right before a launch; only a blocked or failed check stops it', async () => {
-    await openStage('blueprint');
+    await mount('blueprint');
     // Like the real wizard, a successful recheck applies the fresh scan and reports it before resolving.
     const recheck = vi.fn<SetupReadinessReport['recheck']>(async () => null);
     recheck.mockImplementation(scanned(readinessInput(), recheck));
     await report(readinessInput(), recheck);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     recheck.mockImplementationOnce(scanned(readinessInput({ ready: false }), recheck));
-    const team: WorkflowLineup = { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} };
-    const check = () => brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
-    let allowed: boolean | undefined;
-    await act(async () => { allowed = await check()(team); });
+    await expectLaunchCheck(false);
     expect(recheck).toHaveBeenCalledOnce();
-    expect(allowed).toBe(false);
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_team' }] });
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     recheck.mockImplementationOnce(scanned(readinessInput(), recheck));
-    await act(async () => { allowed = await check()(team); });
+    await expectLaunchCheck(true);
     expect(capsule().props.readiness).toEqual({ state: 'ready', reasons: [] });
-    expect(allowed).toBe(true);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     // A tool the launched team uses is not ready: partly ready does not stop it; the server checks the team.
     recheck.mockImplementationOnce(scanned(readinessInput(), recheck));
-    await act(async () => { allowed = await check()({ ...team, roles: { brainstorm_and_final_gate: 'claude_sub' } }); });
-    expect(allowed).toBe(true);
+    await expectLaunchCheck(true, { brainstorm_and_final_gate: 'claude_sub' });
     recheck.mockResolvedValueOnce(null);
-    await act(async () => { allowed = await check()(team); });
-    expect(allowed).toBe(false);
+    await expectLaunchCheck(false);
     expect(capsule().props.failed).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.checkFailed);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
@@ -1490,13 +1479,13 @@ describe('GuidedWorkbench live interactions', () => {
 
     // A launch still needs an answer of its own.
     recheck.mockReset().mockResolvedValueOnce(undefined);
-    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
-    await act(async () => { expect(await check({ roles: readyTeam.roles, model_overrides: {} })).toBe(false); });
+    await expectLaunchCheck(false);
     expect(capsule().props.failed).toBe(false);
   });
 
   test('a changed team is checked against the tools the last scan found', async () => {
-    await openStage('blueprint', readinessInput());
+    await mount('blueprint');
+    await report(readinessInput());
     expect(capsule().props.readiness).toEqual({ state: 'ready', reasons: [] });
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     const owner = brainstorm().props.guidedSession as GuidedSessionState;
@@ -1540,7 +1529,8 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the capsule sits in the row of "Start a new session" and names the folder; Blueprint has no workspace bar', async () => {
-    await openStage('blueprint', readinessInput());
+    await mount('blueprint');
+    await report(readinessInput());
     const bar = find((node) => typeof node.props.className === 'string' && node.props.className.includes('guided-workbench__session-bar'));
     const inBar = elements(bar.props.children as ReactNode);
     expect(inBar.some((node) => node.type === ReadinessCapsule)).toBe(true);
@@ -2317,7 +2307,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the dock is absent in Blueprint and present in Build and Sign-Off, with every receipt of the run', async () => {
-    await openStage('blueprint');
+    await mount('blueprint');
     expect(body().props['data-step']).toBe('brainstorm');
     expect(has((node) => node.type === BottomDock)).toBe(false);
     unmountAll();
@@ -3401,20 +3391,21 @@ describe('entering Blueprint from a ready project', () => {
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
-    return { api, client, container, onBlueprintPending, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save };
+    return { api, client, container, onBlueprintPending, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, scan };
   }
 
-  test.each(['switch-stage', 'switch-input', 'remote', 'reset', 'reset409', 'resetFail', 'manual-save', 'remount', 'untouched', 'focus', 'retry', 'conflict', 'accept', 'offline', 'history', 'restore', 'restore-retry', 'accept-check', 'accept-git', 'accept-blocked', 'card-blocked', 'card-git'])('slow checks with a warm draft: %s', async action => {
+  test.each(['auto-conflict', 'away-input', 'away-stage', 'remount-input', 'switch-stage', 'switch-input', 'remote', 'reset', 'reset409', 'resetFail', 'manual-save', 'remount', 'untouched', 'focus', 'retry', 'conflict', 'accept', 'offline', 'history', 'restore', 'restore-retry', 'accept-check', 'accept-git', 'accept-blocked', 'card-blocked', 'card-git'])('slow checks with a warm draft: %s', async action => {
     vi.useFakeTimers();
     try {
       const accept = action.startsWith('accept');
       const direct = action.startsWith('card-');
-      const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save } = await enter('slow', accept || action === 'focus', action === 'remote');
+      const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save, scan } = await enter('slow', accept || action === 'focus', action === 'remote');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
       expect(field()).toBeUndefined();
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
       const value = 'One\nTwo';
+      const input = { brainstorm: { guided_input: value } };
       const untouched = action === 'untouched' || action === 'remote';
       const draft = field() && propsOf(field()!);
       expect([draft && { value: draft.value }, writes()]).toEqual([action === 'remote' ? undefined : { value: '' }, []]);
@@ -3447,7 +3438,7 @@ describe('entering Blueprint from a ready project', () => {
           if (noGit || blocked || action === 'accept-check') {
             if (noGit) api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, ...workspace, branch: 'main', has_commits: false });
             if (blocked) {
-              const result = await api.scanCliRegistry.getMockImplementation()!('/repo');
+              const result = await scan('/repo');
               api.scanCliRegistry.mockResolvedValueOnce({ ...result, lineup: { ...result.lineup, ready: false } });
             }
             await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, providersVersion: 1 });
@@ -3457,22 +3448,22 @@ describe('entering Blueprint from a ready project', () => {
           await act(async () => pending.resolve(accept ? await api.getGuidedSession() : await save(writes()[0])));
           if (blocked || noGit) {
             expect.soft(propsOf(field()!)).toMatchObject({ readOnly: false, value });
-            expect([step(), writes()]).toEqual(['setup', [{ brainstorm: { guided_input: value } }]]);
+            expect([step(), writes()]).toEqual(['setup', [input]]);
             if (!direct) await click(container, readiness.openSetup);
             await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, providersVersion: 2 });
             expect(writes()).toHaveLength(1);
             await click(container, direct ? 'Open Blueprint' : MESSAGES.en.guided.setup.useLineup);
           }
-          expect(writes()).toEqual([{ brainstorm: { guided_input: value } }, stage]);
+          expect(writes()).toEqual([input, stage]);
           expect(step()).toBe('brainstorm');
           return expect(canLeave()).toBe(true);
         }
         const offline = new ApiError(503, 'Offline');
         const stale = new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' });
-        if (['reset409', 'resetFail', 'history', 'offline'].includes(action)) {
+        if (['reset409', 'resetFail', 'history', 'offline', 'away-input', 'remount-input'].includes(action)) {
           api.saveGuidedSession.mockReturnValueOnce(pending.promise);
           await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-          expect(api.saveGuidedSession).toHaveBeenCalledWith({ brainstorm: { guided_input: value } }, workspace, 2);
+          expect(api.saveGuidedSession).toHaveBeenCalledWith(input, workspace, 2);
           expect(canLeave()).toBe(false);
         }
         if (action.startsWith('reset')) {
@@ -3496,20 +3487,20 @@ describe('entering Blueprint from a ready project', () => {
           await act(async () => pending.reject(stale));
           expect.soft(canLeave()).toBe(false);
           await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { path: '/beta', generation: 4 })));
-          expect(canLeave()).toBe(false);
           expect(onBlueprintPending).toHaveBeenLastCalledWith(true);
-          return expect(recovery.get('/repo')).toEqual({ guided_input: value });
+          return expect([canLeave(), recovery.get('/repo')]).toEqual([false, { guided_input: value }]);
         }
         const entering = action === 'switch-stage';
-        if (action !== 'offline' && action !== 'switch-input') {
+        if (action.endsWith('-input') && action !== 'switch-input') await act(async () => pending.reject(stale));
+        else if (action !== 'offline' && action !== 'switch-input') {
           const saving = api.saveGuidedSession.mockImplementationOnce(save);
           if (entering) saving.mockReturnValueOnce(pending.promise);
           else saving.mockRejectedValueOnce(action === 'retry' ? offline : stale);
           await click(container, 'Open Blueprint');
-          expect(writes()).toEqual([{ brainstorm: { guided_input: value } }, stage]);
+          expect(writes()).toEqual([input, stage]);
         }
-        if (action.startsWith('switch-')) {
-          if (!entering) {
+        if (action.startsWith('switch-') || action.startsWith('away-') || action === 'remount-input') {
+          if (!entering && action !== 'remount-input') {
             await renderWorkbench(client, 'en', undefined, undefined, { active: false, draftRecovery: recovery, onBlueprintPending });
             const beta = deferred<Awaited<ReturnType<typeof api.getGuidedSession>>>();
             api.getGuidedSession.mockImplementationOnce(() => {
@@ -3527,21 +3518,22 @@ describe('entering Blueprint from a ready project', () => {
           await save({ active_stage: 'blueprint', revision: 4, brainstorm: { guided_input: 'Other window' } });
           await act(async () => dispatchWorkspaceChanged({ ...Object.assign(workspace, { path: '/repo', generation: 5 }) }));
           if (entering) await act(async () => pending.reject(stale));
-          expect(recovery.get('/repo')).toEqual({ guided_input: value });
-          expect(writes()).toHaveLength(entering ? 2 : 0);
-          expect(canLeave()).toBe(false);
+          expect([canLeave(), recovery.get('/repo')]).toEqual([false, { guided_input: value }]);
+          expect(writes()).toHaveLength(action.endsWith('-stage') ? 2 : action === 'switch-input' ? 0 : 1);
+          expect((await api.getGuidedSession()).brainstorm.guided_input).toBe('Other window');
           await click(container, session.restoreDraft);
-          expect(api.saveGuidedSession).toHaveBeenLastCalledWith({ brainstorm: { guided_input: value } }, workspace, 4);
+          expect(api.saveGuidedSession).toHaveBeenLastCalledWith(input, workspace, 4);
           return expect(canLeave()).toBe(true);
         }
-        const again = action === 'restore-retry';
+        const again = action === 'restore-retry' || action === 'auto-conflict';
+        const checked = deferred<void>();
         if (action !== 'retry' && action !== 'offline') {
           expect(recovery.get('/repo')).toEqual({ guided_input: value });
           await save({ brainstorm: { guided_input: 'Other window' } });
           const reload = deferred<Awaited<ReturnType<typeof api.getGuidedSession>>>();
           if (again) {
             api.getGuidedSession.mockReturnValueOnce(reload.promise);
-            api.scanCliRegistry.mockImplementationOnce(() => new Promise(() => {}));
+            api.scanCliRegistry.mockImplementationOnce(() => checked.promise.then(() => scan('/repo')));
           }
           if (action === 'remount') await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
           else await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
@@ -3550,33 +3542,42 @@ describe('entering Blueprint from a ready project', () => {
             await act(async () => reload.resolve(await api.getGuidedSession()));
           }
           expect.soft(canLeave()).toBe(false);
+          expect((await api.getGuidedSession()).brainstorm.guided_input).toBe('Other window');
           if (action.startsWith('restore')) api.saveGuidedSession.mockReturnValueOnce(pending.promise);
           await click(container, session.restoreDraft);
         }
-        if (action.startsWith('restore') || action === 'offline') {
+        if (action === 'auto-conflict') {
+          expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(value);
+          expect(propsOf(field()!)).toMatchObject({ value, readOnly: false });
+          await save({ revision: 5, brainstorm: { guided_input: 'Newer window' } });
+          api.saveGuidedSession.mockRejectedValueOnce(stale);
+          await act(async () => checked.resolve());
+          expect(writes()).toEqual([input, stage, input, stage]);
+        } else if (action.startsWith('restore') || action === 'offline') {
+          if (again) expect.soft(propsOf(field()!)).toMatchObject({ value, readOnly: true });
           expect.soft(canLeave()).toBe(false);
           await act(async () => pending.reject(offline));
+          if (again) expect.soft(propsOf(field()!)).toMatchObject({ value, readOnly: true });
           expect(canLeave()).toBe(false);
           const notice = container.find('div', el => el.className === 'guided-workbench__notice' && el.textContent.includes(session.retrySave));
           if (again) api.saveGuidedSession.mockRejectedValueOnce(stale);
           await click(notice!, session.retrySave);
-          if (again) {
-            expect.soft(recovery.get('/repo')).toEqual({ guided_input: value });
-            expect.soft(canLeave()).toBe(false);
-            await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
-            await click(container, session.restoreDraft);
-          }
-          expect(canLeave()).toBe(true);
-          if (action === 'offline') return;
         } else if (action === 'retry') {
           expect(propsOf(field()!).readOnly).toBe(true);
           await click(container, session.retrySave);
         }
+        if (again) {
+          expect.soft([canLeave(), recovery.get('/repo')]).toEqual([false, input.brainstorm]);
+          await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
+          expect((await api.getGuidedSession()).brainstorm.guided_input).toBe(action === 'auto-conflict' ? 'Newer window' : 'Other window');
+          await click(container, session.restoreDraft);
+        }
+        expect(canLeave()).toBe(true);
+        if (action === 'offline') return;
         expect(propsOf(container.find('textarea', el => el.className.includes('guided-brainstorm__input'))!).value).toBe(value);
       } else expect(writes()).toEqual([stage]);
-      expect(step()).toBe('brainstorm');
-      expect(field()).toBeUndefined();
-      expect(api.scanCliRegistry).toHaveBeenCalledTimes(action === 'restore-retry' ? 3 : ['conflict', 'restore', 'remount'].includes(action) ? 2 : 1);
+      expect([step(), field()]).toStrictEqual(['brainstorm', undefined]);
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(['restore-retry', 'auto-conflict'].includes(action) ? 3 : ['conflict', 'restore', 'remount'].includes(action) ? 2 : 1);
     } finally { vi.useRealTimers(); }
   });
 

@@ -1233,7 +1233,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const enteringBlueprint = step === 'setup' && !runId && session?.active_stage === 'blueprint';
   const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed)
     && (!setupReady || (firstUse === 'first' && !enteringBlueprint));
-  const [warm, setWarm] = useState<'visible' | 'editing' | 'entering'>();
+  const [warm, setWarm] = useState<'visible' | 'editing' | 'entering' | 'restoring' | 'restored'>();
   const goalId = useId();
   const text = session?.brainstorm;
   const path = loadedWorkspace?.path;
@@ -1257,8 +1257,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [waiting, warm, sessionApi, loadedWorkspace]);
   // A check can veto the click while the draft is still flushing. A later success needs a new click.
   if (warm === 'entering' && !enteringBlueprint && !setupReady && (!checking || readiness || checkFailed)) setWarm('editing');
-  const engaged = warm === 'editing' || warm === 'entering';
-  const locked = warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
+  if (warm === 'restoring' && !guidedSession.pendingInput) setWarm(setupConflict ? undefined : 'restored');
+  const engaged = warm === 'editing' || warm === 'entering' || warm === 'restored';
+  const locked = warm === 'restoring' || warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
   const editable = ownsFolder && setupReport?.draftAllowed;
   const toolsNeeded = needsSetup || !editable;
   const protectInput = useCallback(() => restoreText || guidedSession.pendingInput || Array.from(draftRecovery ?? []).some(
@@ -2674,6 +2675,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
               const changes = Object.fromEntries(unsaved);
+              if (shownStep === 'setup' && ownsFolder && mode === 'local' && !client.remoteAuthInfo?.is_remote
+                && typeof changes.guided_input === 'string' && !changes.guided_entry && !changes.guided_pasted_rfc) setWarm('restoring');
               if (changes.guided_input !== undefined && recoveredDraft?.guided_carried_draft_token !== undefined) {
                 changes.guided_carried_draft_token = recoveredDraft.guided_carried_draft_token;
               }
@@ -2706,7 +2709,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown && (!setupConflict || engaged) ? (
-          engaged || (warm && waiting) ? (
+          engaged || warm === 'restoring' || (warm && waiting) ? (
             <section className="guided-workbench__start">
               <label htmlFor={goalId} title={path}>
                 <strong>{path?.split(/[\\/]/).filter(Boolean).at(-1) || path}</strong> · {locale === 'zh' ? '先写下你想做的事' : 'What do you want to build?'}
@@ -2776,7 +2779,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 initialModelOverrides={lineup?.model_overrides ?? null}
                 onReadiness={setSetupReport}
                 deferInitialScan={landingPending}
-                autoContinue={warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
+                autoContinue={warm !== 'restoring' && warm !== 'editing' && (!engaged || !toolsNeeded) && !landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
                   && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}
                 continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
                 onReady={(ready) => {
