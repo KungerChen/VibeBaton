@@ -869,6 +869,7 @@ def provider_hints(
     ``api_key_env``; ``dsh_refs`` defaults to the key names in DSH's credential file.
     """
     drivers = (registry or cli_registry.load_cli_registry())["drivers"]
+    driver_provider_ids = {driver["id"]: cli_registry._driver_provider_ids(driver) for driver in drivers}
     entries = {entry["id"]: entry for entry in scan["drivers"] if _installed_cli(entry)}
     available = {facts.provider_id for facts in snapshot.providers if facts.provider_ready}
     keys = set(scan["http_api_keys_present"])
@@ -878,7 +879,7 @@ def provider_hints(
         if provider.type == "http":
             hints[name] = ProviderHint(installed=name in available, api_key_env=provider.api_key_env or None)
             continue
-        registered = [driver for driver in drivers if name in driver["provider_ids"]] if provider.type == "cli" else []
+        registered = [driver for driver in drivers if name in driver_provider_ids[driver["id"]]] if provider.type == "cli" else []
         if not registered:
             hints[name] = ProviderHint(installed=name in available)
             continue
@@ -886,12 +887,12 @@ def provider_hints(
         installed = [driver for driver in matching if driver["id"] in entries]
         login_driver = (installed or matching or registered)[0]
         missing_key = None
-        if installed and name in credentials.PROVIDER_KEY_MAP:
+        required = credentials.provider_required_keys(name) if installed else None
+        if installed and required:
             if refs is None:
                 refs = credentials.read_dsh_credential_refs()
             if not credentials.provider_keys_ready(name, keys, refs, provider.env):
-                missing_key = next(key for key in credentials.PROVIDER_KEY_MAP[name]
-                                   if key not in keys and not provider.env.get(key))
+                missing_key = next((key for key in required if key not in keys and not provider.env.get(key)), None)
         hints[name] = ProviderHint(
             auth_verified=any(entries[driver["id"]]["status"] == "ready"
                               and entries[driver["id"]].get("auth_verified", False) for driver in installed),

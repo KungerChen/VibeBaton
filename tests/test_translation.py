@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import sys
 import tempfile
@@ -113,6 +114,35 @@ class TranslateTextsTests(unittest.TestCase):
     def test_rejects_an_unknown_mode(self) -> None:
         with self.assertRaises(ValueError):
             translation.translate_texts(["x"], "zh", cache_path=self.cache, dispatch=None, mode="summarize")
+
+    def test_later_batch_error_reports_partial_and_preserves_first_batch(self) -> None:
+        texts = [f"Task number {index}" for index in range(translation.BATCH_SIZE + 2)]
+        calls = 0
+
+        def dispatch(prompt: str):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                items = json.loads(prompt.split("Items:\n", 1)[1])
+                return "p", "m", reply({item["id"]: "任务 " + item["text"].split()[-1] for item in items})
+            raise RuntimeError("codex_sub returned error: rate limit")
+
+        result = translation.translate_texts(texts, "zh", cache_path=self.cache, dispatch=dispatch)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(len(result["translations"]), translation.BATCH_SIZE)
+        self.assertIn("rate limit", result["error"])
+        self.assertTrue(self.cache.is_file())
+
+    def test_cache_write_oserror_does_not_fail_successful_translation_and_releases_lock(self) -> None:
+        with patch.object(translation, "_write_cache", side_effect=OSError("disk full")):
+            result = translation.translate_texts(
+                ["Add the export button"], "zh", cache_path=self.cache,
+                dispatch=self.dispatch_with({1: "添加导出按钮"}),
+            )
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["translations"], {"Add the export button": "添加导出按钮"})
+        gc.collect()
+        self.assertNotIn(self.cache.resolve(), translation._locks)
 
 
 class RunTranslationsApiTests(bindings_api.CriterionBindingsApiTests):

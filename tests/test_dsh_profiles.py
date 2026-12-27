@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vibebaton import allocation, cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format
+from vibebaton import allocation, cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format, workflow_recommend
 from vibebaton.engine_repair import RepairMixin
 from vibebaton.panel_isolation import panel_read_only_provider, read_only_cli_flags
 from vibebaton.review_repair import RepairTarget
@@ -353,6 +353,31 @@ class DshProfilesUnitTests(unittest.TestCase):
         (fresh_home / "profiles").mkdir()
         after = [p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers(fresh_home)]
         self.assertEqual(after, ["dsh_account", "dsh_deepseek"])
+
+    def test_provider_hints_reports_missing_key_for_discovered_dsh_provider(self) -> None:
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        (self.dsh_home / ".credentials.yaml").write_text(
+            "version: 1\nrefs:\n  QIANWEN_API_KEY: secret\n",
+            encoding="utf-8",
+        )
+        cfg = config.parse_config_dict({"providers": {"dsh_qianwen": {"command": ["dsh"]}}})
+        scan: cli_registry.CliScanResult = {
+            "drivers": [{"id": "dsh", "status": "ready", "binary_path": "dsh", "version": "1.0",
+                         "prereq_missing": [], "reason_en": "ok", "reason_zh": "ok"}],
+            "http_api_keys_present": [],
+            "scanned_at": 0.0,
+        }
+        snapshot = workflow_recommend.ReadinessSnapshot(providers=(
+            workflow_recommend.ProviderReadiness("dsh_qianwen", "cli", True, False),
+        ))
+        missing_hint = workflow_recommend.provider_hints(snapshot, scan, cfg, dsh_refs=())["dsh_qianwen"]
+        self.assertTrue(missing_hint.installed)
+        self.assertEqual(missing_hint.login_cmd, "dsh")
+        self.assertEqual(missing_hint.api_key_env, "QIANWEN_API_KEY")
+
+        ready_hint = workflow_recommend.provider_hints(snapshot, scan, cfg, dsh_refs=("QIANWEN_API_KEY",))["dsh_qianwen"]
+        self.assertTrue(ready_hint.installed)
+        self.assertIsNone(ready_hint.api_key_env)
 
 
 if __name__ == "__main__":
