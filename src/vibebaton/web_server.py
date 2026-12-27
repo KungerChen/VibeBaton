@@ -2915,17 +2915,13 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     if data is None:
         return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
                 "approval_policy": None, "open_decisions": []}
+    approval = _run_approval_state(store, data.pop("decision_state"))
     run, events, milestones, tasks = data["run"], data["events"], data["milestones"], data["tasks"]
-    approval = _run_approval_state(store, data["decision_state"])
     telemetry = compute_run_telemetry(
         store, run["id"], run=run, milestones=milestones, tasks=tasks, events=events,
     )
     return {
-        "run": run,
-        "milestones": milestones,
-        "tasks": tasks,
-        "events": events,
-        "quotas": data["quotas"],
+        **cast(_RunSnapshot, data),
         "telemetry": telemetry,
         **web_unattended.checklist(store, run, events, approval["open_decisions"], telemetry),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
@@ -2943,6 +2939,8 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
 # The Studio keeps this many too (LIVE_EVENT_LIMIT in web/src/state/runStore.ts). The whole history of a long
 # run is over 1 MB, and the stream sends a snapshot on every change.
 STREAM_EVENT_LIMIT = 200
+# The Studio overview reads these kinds from the whole run (OVERVIEW_EVENT_KINDS in ContextDrawer.tsx).
+_OVERVIEW_EVENT_KINDS = ("scope_deferred", "scope_deferred_resolved", "plan_lint_reported", "plan_lint_failed")
 
 
 def _recent_events(snapshot: _RunSnapshot) -> _RunSnapshot:
@@ -6338,8 +6336,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             )
         self._send_json(200, {"runs": items})
 
+    def _run_events_view(self) -> str | None:
+        """The one ``events`` view a run read names; a missing or repeated parameter reads everything."""
+        views = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("events", [])
+        return views[0] if len(views) == 1 else None
+
+    def _send_run_snapshot(self, snapshot: _RunSnapshot) -> None:
+        self._send_json(200, _recent_events(snapshot) if self._run_events_view() == "recent" else snapshot)
+
     def _get_latest_run(self, workspace: _RunReadWorkspace) -> None:
-        self._send_json(200, _latest_run_snapshot(workspace.store))
+        self._send_run_snapshot(_latest_run_snapshot(workspace.store))
 
     def _check_run_workspace(self, expected: tuple[str, int] | None) -> None:
         """Check the selected workspace while holding the launch or configuration lock."""
@@ -6350,11 +6356,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*_run_not_found(run_id))
 
     def _get_run(self, workspace: _RunReadWorkspace, run_id: str) -> None:
-        snapshot = _run_snapshot(workspace.store, run_id)
-        if snapshot["run"] is None:
-            self._send_run_not_found(run_id)
+        store = workspace.store
+        if self._run_events_view() == "overview":
+            _require_run(_HandoffReadStore(store), run_id)  # Reads without reaping executor locks.
+            self._send_json(200, {"events": store.get_events_by_kinds(run_id, _OVERVIEW_EVENT_KINDS)})
             return
-        self._send_json(200, snapshot)
+        snapshot = _run_snapshot(store, run_id)
+        if snapshot["run"] is None:
+            raise _UnknownRun(run_id)
+        self._send_run_snapshot(snapshot)
 
     def _get_run_report(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store

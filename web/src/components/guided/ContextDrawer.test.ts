@@ -337,6 +337,16 @@ describe('run controls and run decisions name their run', () => {
   const copy = MESSAGES.en.guided.relay;
   const base: LiveRunSnapshot = { run: { id: RUN, status: 'RUNNING' }, milestones: [], tasks: [], events: [], quotas: [] };
 
+  const overview = <P extends object>(snapshot: RunSnapshot, props = {} as P, locale: Locale = 'en') =>
+    ({ snapshot, view: buildLiveRunGraph(snapshot, locale), locale, ...props });
+  const overviewHtml = (...args: Parameters<typeof overview>) =>
+    renderToStaticMarkup(createElement(RunOverviewPanel, overview(...args)));
+  const policyApply = (decision_id: string) => ({
+    decision: 'approve', decision_id, expected_policy_version: 2, idempotency_key: expect.any(String), source: 'policy_apply',
+  });
+  const windowEvents = (firstId: number) =>
+    Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + firstId, kind: 'task_started' }));
+
   async function probe<P>(component: (props: P) => ReactNode, props: P) {
     let view: ReactNode;
     let current = props;
@@ -369,10 +379,9 @@ describe('run controls and run decisions name their run', () => {
       const shown = { ...base, run: { id: RUN, status: 'PAUSED', archived_at } };
       const row = { id: RUN, status: 'PAUSED', mode: 'interactive', created_at: 1, updated_at: 12, finished_at: null,
         elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, archived_at: previous };
-      const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
-        snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
+      const html = overviewHtml(shown, {
         controls: { busy: false, synced: true, changeRun: vi.fn() }, history: { runs: [row], onSelect: vi.fn() },
-      }));
+      });
       expect(html.includes(MESSAGES.en.guided.inbox.archived + '</option>')).toBe(archived);
       expect(html.includes(copy.overview.resumeRun)).toBe(!archived);
     },
@@ -391,8 +400,7 @@ describe('run controls and run decisions name their run', () => {
   ] as const)('a %s run offers %s and sends the shown run', async (status, action, label) => {
     const changeRun = vi.fn();
     const shown = { ...base, run: { id: RUN, status } };
-    const panel = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
-      controls: { busy: false, synced: true, changeRun } });
+    const panel = await probe(RunOverviewPanel, overview(shown, { controls: { busy: false, synced: true, changeRun } }));
     const control = panel.button(label);
     assert(control, `Expected ${label}`);
     expect(control.props.disabled).toBe(false);
@@ -401,8 +409,7 @@ describe('run controls and run decisions name their run', () => {
     unmountAll();
 
     for (const controls of [{ busy: true, synced: true }, { busy: false, synced: false }]) {
-      const blocked = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
-        controls: { ...controls, changeRun } });
+      const blocked = await probe(RunOverviewPanel, overview(shown, { controls: { ...controls, changeRun } }));
       expect(blocked.button(label)?.props.disabled).toBe(true);
       unmountAll();
     }
@@ -411,12 +418,11 @@ describe('run controls and run decisions name their run', () => {
   test('other statuses and an overview without controls offer neither pause nor resume', async () => {
     for (const status of ['WAITING_HUMAN', 'FAILED', 'COMPLETED']) {
       const shown = { ...base, run: { id: RUN, status } };
-      const html = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'),
-        locale: 'en', controls: { busy: false, synced: true, changeRun: vi.fn() } }));
+      const html = overviewHtml(shown, { controls: { busy: false, synced: true, changeRun: vi.fn() } });
       expect(html, status).not.toContain(copy.overview.pauseRun);
       expect(html, status).not.toContain(copy.overview.resumeRun);
     }
-    const bare = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: base, view: buildLiveRunGraph(base, 'en'), locale: 'en' }));
+    const bare = overviewHtml(base);
     expect(bare).not.toContain(copy.overview.pauseRun);
   });
 
@@ -460,7 +466,7 @@ describe('run controls and run decisions name their run', () => {
     client.mode = 'local';
     const onPolicyUpdated = vi.fn();
     const shown: RunSnapshot = { ...base, approval_policy: POLICY, open_decisions: [] };
-    const props = { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, client, onPolicyUpdated };
+    const props = overview(shown, { client, onPolicyUpdated });
     const panel = await probe(RunOverviewPanel, props);
 
     expect(panel.html()).toContain(approvalCopy.presets.smart_guard);
@@ -503,10 +509,7 @@ describe('run controls and run decisions name their run', () => {
       .mockResolvedValueOnce({ ...POLICY, version: 3, open_decisions: [], newly_exempt_decision_ids: [] });
     const onApprovalRefresh = vi.fn();
     const shown: RunSnapshot = { ...base, approval_policy: POLICY, open_decisions: [] };
-    const props = {
-      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const,
-      client: { updateRunApprovalPolicy }, onApprovalRefresh,
-    };
+    const props = overview(shown, { client: { updateRunApprovalPolicy }, onApprovalRefresh });
     const panel = await probe(RunOverviewPanel, props);
 
     await panel.click(approvalCopy.changeForRun);
@@ -538,10 +541,9 @@ describe('run controls and run decisions name their run', () => {
     const resolveRun = vi.fn(async () => ({ run_id: RUN, decision: 'approve' as const, daemon_pid: 42 }));
     const shown: RunSnapshot = { ...base, run: { id: RUN, status: 'WAITING_HUMAN' }, approval_policy: POLICY,
       open_decisions: updated.open_decisions };
-    const props = {
-      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, primaryAction: true,
-      onExportCase: vi.fn(), client: { updateRunApprovalPolicy, resolveRun },
-    };
+    const props = overview(shown, {
+      primaryAction: true, onExportCase: vi.fn(), client: { updateRunApprovalPolicy, resolveRun },
+    });
     const panel = await probe(RunOverviewPanel, props);
     expect(panel.html()).not.toContain('data-primary="true"');
 
@@ -565,14 +567,8 @@ describe('run controls and run decisions name their run', () => {
     await panel.render(props);
 
     await panel.click(applyLabel);
-    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, {
-      decision: 'approve', decision_id: 'd1', expected_policy_version: 2,
-      idempotency_key: expect.any(String), source: 'policy_apply',
-    });
-    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, {
-      decision: 'approve', decision_id: 'd2', expected_policy_version: 2,
-      idempotency_key: expect.any(String), source: 'policy_apply',
-    });
+    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, policyApply('d1'));
+    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, policyApply('d2'));
     expect(panel.button(applyLabel)).toBeUndefined();
     expect(panel.html()).not.toContain('data-primary="true"');
   });
@@ -584,10 +580,7 @@ describe('run controls and run decisions name their run', () => {
       { id: 3, kind: 'scope_deferred_resolved', payload_json: JSON.stringify({ deferral_ids: ['a'] }) },
       { id: 4, kind: 'scope_deferred_resolved', payload_json: JSON.stringify({ deferral_ids: ['unknown'] }) },
     ];
-    const shown: RunSnapshot = { ...base, events };
-    const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
-      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
-    }));
+    const html = overviewHtml({ ...base, events });
     expect(html).toContain(approvalCopy.openDeferrals(1));
     expect(html).toContain('data-field="open-deferrals"');
 
@@ -602,14 +595,14 @@ describe('run controls and run decisions name their run', () => {
 
   test('the overview counts deferrals that predate the workbench event window', async () => {
     const old = { id: 1, kind: 'scope_deferred', payload: { deferral_id: 'older' } };
-    const events = Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + 2, kind: 'task_started' }));
+    const events = windowEvents(2);
     const shown = { ...base, events };
     const getRun = vi.fn<BatonApiClient['getRun']>()
       .mockResolvedValueOnce({ ...shown, events: [old, ...events] })
       .mockResolvedValueOnce({ ...shown, events: [old, ...events, {
         id: LIVE_EVENT_LIMIT + 2, kind: 'scope_deferred_resolved', payload: { deferral_ids: ['older'] },
       }] });
-    const props = { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, client: { getRun } };
+    const props = overview(shown, { client: { getRun } });
     const panel = await probe(RunOverviewPanel, props);
     expect(getRun).toHaveBeenCalledWith(RUN);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
@@ -621,6 +614,31 @@ describe('run controls and run decisions name their run', () => {
     await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('scope_deferred_resolved') } });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
+  });
+
+  test('the overview reads only its own events and never shows another client\'s history', async () => {
+    const deferral = (id: number) => ({ id, kind: 'scope_deferred', payload: { deferral_id: `d${id}` } });
+    const events = windowEvents(9);
+    const shown = { ...base, events };
+    const reader = () => ({ getRun: vi.fn<BatonApiClient['getRun']>(), getRunOverviewEvents: vi.fn<BatonApiClient['getRunOverviewEvents']>() });
+    const [first, second, offline] = [reader(), reader(), reader()];
+    const late = deferred<Pick<RunSnapshot, 'events'>>();
+    first.getRunOverviewEvents.mockResolvedValueOnce({ events: [deferral(1)] }).mockReturnValueOnce(late.promise);
+    // An older service ignores the view and sends the whole run.
+    second.getRunOverviewEvents.mockResolvedValue({ ...shown, events: [deferral(1), deferral(2), ...events] } as RunSnapshot);
+    offline.getRunOverviewEvents.mockRejectedValue(new Error('offline'));
+    const panel = await probe(RunOverviewPanel, overview(shown, { client: first }));
+    expect(first.getRunOverviewEvents).toHaveBeenCalledWith(RUN);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+
+    await panel.render(overview(shown, { client: offline }));
+    expect(panel.html()).not.toContain('data-field="open-deferrals"');
+    await panel.render(overview(shown, { client: first }));
+    await panel.render(overview(shown, { client: second }));
+    late.resolve({ events: [] });
+    await panel.render(overview(shown, { client: second }));
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(2));
+    for (const { getRun } of [first, second, offline]) expect(getRun).not.toHaveBeenCalled();
   });
 
   describe('plan check in the run overview', () => {
@@ -653,10 +671,7 @@ describe('run controls and run decisions name their run', () => {
     const rechecked = { id: 3, kind: 'plan_lint_reported', payload: emptyReport };
 
     function renderOverview(events: RunSnapshot['events'], locale: Locale) {
-      const snapshot = { ...base, events };
-      const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
-        snapshot, view: buildLiveRunGraph(snapshot, locale), locale, primaryAction: true, onExportCase: vi.fn(),
-      }));
+      const html = overviewHtml({ ...base, events }, { primaryAction: true, onExportCase: vi.fn() }, locale);
       expect(html.match(/<button\b/g)).toHaveLength(2);
       expect(html).not.toContain('data-primary="true"');
       return html;
@@ -714,13 +729,13 @@ describe('run controls and run decisions name their run', () => {
     });
 
     test('keeps a plan check that predates the event window and detects a newer hash', async () => {
-      const events = Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + 2, kind: 'task_started' }));
+      const events = windowEvents(2);
       const latest = { ...rechecked, id: LIVE_EVENT_LIMIT + 2 };
       const snapshot = { ...base, events };
       const getRun = vi.fn<BatonApiClient['getRun']>()
         .mockResolvedValueOnce({ ...base, events: [reported, ...events] })
         .mockResolvedValueOnce({ ...base, events: [reported, ...events, latest] });
-      const props = { snapshot, view: buildLiveRunGraph(snapshot, 'en'), locale: 'en' as const, client: { getRun } };
+      const props = overview(snapshot, { client: { getRun } });
       const panel = await probe(RunOverviewPanel, props);
       expect(getRun).toHaveBeenCalledWith(RUN);
       expect(panel.html()).toContain('tests/test_routes.py');
@@ -875,14 +890,8 @@ describe('run controls and run decisions name their run', () => {
     const retryLabel = approvalCopy.applyPolicyAndContinue(1);
     expect(panel.button(retryLabel)?.props['data-primary']).toBe('true');
     await panel.click(retryLabel);
-    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, {
-      decision: 'approve', decision_id: 'd1', expected_policy_version: 2,
-      idempotency_key: expect.any(String), source: 'policy_apply',
-    });
-    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, {
-      decision: 'approve', decision_id: 'd2', expected_policy_version: 2,
-      idempotency_key: expect.any(String), source: 'policy_apply',
-    });
+    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, policyApply('d1'));
+    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, policyApply('d2'));
     expect(resolveRun.mock.calls[2]).toEqual(resolveRun.mock.calls[1]);
     expect(onDecide).not.toHaveBeenCalled();
     expect(onApprovalRefresh).toHaveBeenCalledWith(RUN);
@@ -947,19 +956,11 @@ describe('run controls and run decisions name their run', () => {
       events: [],
       quotas: [],
     };
-    const enHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
-      snapshot: snap,
-      view: buildLiveRunGraph(snap, 'en'),
-      locale: 'en',
-    }));
+    const enHtml = overviewHtml(snap);
     expect(enHtml).toContain('· Frontend</span>');
     expect(enHtml).toContain('· Writing</span>');
 
-    const zhHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
-      snapshot: snap,
-      view: buildLiveRunGraph(snap, 'zh'),
-      locale: 'zh',
-    }));
+    const zhHtml = overviewHtml(snap, {}, 'zh');
     expect(zhHtml).toContain('· 前端</span>');
     expect(zhHtml).toContain('· 文案</span>');
   });
@@ -987,13 +988,9 @@ describe('run controls and run decisions name their run', () => {
         approval_policy: NEXT_POLICY,
         open_decisions: [open(decisionId)],
       };
-      return {
-        snapshot: snap,
-        view: buildLiveRunGraph(snap, 'en'),
-        locale: 'en' as const,
-        newlyExemptDecisionIds: [decisionId],
-        client: { updateRunApprovalPolicy: vi.fn(), resolveRun },
-      };
+      return overview(snap, {
+        newlyExemptDecisionIds: [decisionId], client: { updateRunApprovalPolicy: vi.fn(), resolveRun },
+      });
     };
 
     const panel = await probe(RunOverviewPanel, makeProps(runA, 'dA'));
@@ -1047,13 +1044,7 @@ describe('run controls and run decisions name their run', () => {
         approval_policy: POLICY,
         open_decisions: [],
       };
-      return createElement(RunOverviewPanel, {
-        snapshot: snap,
-        view: buildLiveRunGraph(snap, 'en'),
-        locale: 'en',
-        client: { updateRunApprovalPolicy },
-        onPolicyUpdated,
-      });
+      return createElement(RunOverviewPanel, overview(snap, { client: { updateRunApprovalPolicy }, onPolicyUpdated }));
     };
 
     const mounted = await mount(makeElement(runA));

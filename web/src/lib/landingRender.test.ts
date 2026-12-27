@@ -51,6 +51,7 @@ const snapshot: LiveRunSnapshot = {
 
 const workspace = { path: '/repo', generation: 1 };
 const runQuery = '?' + new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+const runUrl = '/api/runs/r1?events=recent&' + runQuery.slice(1);
 const session: GuidedSession = {
   schema_version: 1, active_stage: 'build', workspace_path: '/repo', active_run_id: 'r1',
   brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
@@ -135,7 +136,7 @@ function pausedRun(includeWorkspace = true) {
     requests(`${init?.method ?? 'GET'} ${path}`);
     if (path === '/api/health') return Response.json({ status: 'ok' });
     if (path === '/api/guided/session') return Response.json(includeWorkspace ? { session, workspace } : { session });
-    if (path === '/api/runs/r1' + runQuery) return Response.json({ ...snapshot, run: { id: 'r1', status: 'PAUSED' } });
+    if (path === runUrl) return Response.json({ ...snapshot, run: { id: 'r1', status: 'PAUSED' } });
     if (path === '/api/runs/r1/handoffs' + runQuery) return Response.json({ handoffs: [], receipts: [] });
     return new Response(null, { status: 404 });
   });
@@ -205,7 +206,7 @@ test('Build registers task landings and the App dispatches a corrected address o
       case '/api/guided/session': return Response.json({ session, workspace });
       case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
       case '/api/runs' + runQuery: return Response.json({ runs: [] });
-      case '/api/runs/r1' + runQuery: return Response.json(await run);
+      case runUrl: return Response.json(await run);
       case '/api/runs/r1/handoffs' + runQuery: return Response.json({ handoffs: [], receipts: [] });
       case '/api/inbox': return Response.json({ window: 20, items: [] });
       case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
@@ -258,7 +259,7 @@ test('an export-case address waits for the lazy dialog, highlights it and is con
   vi.stubGlobal('fetch', async (path: string) => {
     if (path === '/api/health') return Response.json({ status: 'ok' });
     if (path === '/api/guided/session') return Response.json({ session, workspace });
-    if (path === '/api/runs/r1' + runQuery) return Response.json(snapshot);
+    if (path === runUrl) return Response.json(snapshot);
     return new Response(null, { status: 404 });
   });
   await render(createElement(App));
@@ -274,7 +275,7 @@ test('a sign-off address waits for the lazy page, highlights its section and is 
   vi.stubGlobal('fetch', async (path: string) => {
     if (path === '/api/health') return Response.json({ status: 'ok' });
     if (path === '/api/guided/session') return Response.json({ session: { ...session, active_stage: 'signoff' }, workspace });
-    if (path === '/api/runs/r1' + runQuery) return Response.json({ ...snapshot, run: { id: 'r1', status: 'READY_FOR_FINAL_GATE' } });
+    if (path === runUrl) return Response.json({ ...snapshot, run: { id: 'r1', status: 'READY_FOR_FINAL_GATE' } });
     return new Response(null, { status: 404 });
   });
   const section = () => collectElements(container, (el) => el.getAttribute('id') === 'signoff-evidence')[0];

@@ -10,7 +10,7 @@ export type RunSyncStatus = 'synced' | 'loading' | 'error';
 export type RunStoreClient = Pick<
   BatonApiClient,
   'streamUrl' | 'listRuns' | 'getRun' | 'getLatestRun' | 'controlRun' | 'resolveRun' | 'retryRun'
->;
+> & Partial<Pick<BatonApiClient, 'withRecentRunEvents'>>;
 
 export interface RunStoreState {
   /** Snapshot of the viewed run, with at most LIVE_EVENT_LIMIT events. */
@@ -162,6 +162,12 @@ export function createRunStore({
   let historySent = 0;
   let historyApplied = 0;
   let closeStream: (() => void) | null = null;
+  const reader = client.withRecentRunEvents?.() ?? client;
+
+  /** Read a run, or the latest one, with the window of events the workbench keeps. */
+  async function readRun(id: string | null): Promise<LiveRunSnapshot> {
+    return withRecentEvents(await (id ? reader.getRun(id) : reader.getLatestRun()));
+  }
 
   function setState(patch: Partial<RunStoreState>) {
     const keys = Object.keys(patch) as (keyof RunStoreState)[];
@@ -266,7 +272,7 @@ export function createRunStore({
       const stillSelected = () => active && requestSeq === seq && state.selectedRunId === id && state.latestRunId !== id;
       pollingSeq = seq;
       try {
-        const updated = withRecentEvents(await client.getRun(id));
+        const updated = await readRun(id);
         if (!stillSelected() || runIdOf(updated) !== id) return;
         adopt(updated);
         if (historyChanged(snapshot?.run, state.snapshot?.run)) refreshRecentRuns(stillSelected);
@@ -321,10 +327,11 @@ export function createRunStore({
   }
 
   async function loadRun(runId: string, followLatest: boolean) {
+    if (!runId) return;
     const req = ++requestSeq;
     setState({ selectedRunId: runId, followLatest, syncStatus: 'loading' });
     try {
-      const snapshot = withRecentEvents(await client.getRun(runId));
+      const snapshot = await readRun(runId);
       if (req !== requestSeq || state.selectedRunId !== runId) return;
       adopt(snapshot);
       refreshRecentRuns(() => req === requestSeq);
@@ -337,16 +344,10 @@ export function createRunStore({
   }
 
   /** The user opens a run from the run history; `pinned` keeps it even when a newer run starts. */
-  async function selectRun(runId: string, pinned = false) {
-    if (!runId) return;
-    await loadRun(runId, !pinned && runId === state.latestRunId);
-  }
+  const selectRun = (runId: string, pinned = false) => loadRun(runId, !pinned && runId === state.latestRunId);
 
   /** The workbench launched or restored its own run. */
-  async function followRun(runId: string) {
-    if (!runId) return;
-    await loadRun(runId, true);
-  }
+  const followRun = (runId: string) => loadRun(runId, true);
 
   async function backToLatest() {
     if (state.latestRunId) {
@@ -361,9 +362,7 @@ export function createRunStore({
     try {
       const targetId = state.selectedRunId;
       const useSelectedRun = Boolean(targetId && (!state.followLatest || targetId !== state.latestRunId));
-      const snapshot = withRecentEvents(useSelectedRun
-        ? await client.getRun(targetId!)
-        : await client.getLatestRun());
+      const snapshot = await readRun(useSelectedRun ? targetId : null);
       if (req !== requestSeq) return;
       adopt(snapshot, useSelectedRun ? {} : { selectedRunId: runIdOf(snapshot) });
       refreshRecentRuns(() => req === requestSeq);

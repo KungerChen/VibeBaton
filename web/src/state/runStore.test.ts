@@ -1,6 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { BatonApiClient } from '../api/client';
 import { deferred } from '../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 import { createRunStore, useRunStore, type RunStore, type RunStoreClient, type RunStoreState } from './runStore';
@@ -86,6 +87,13 @@ function connected(initial?: LiveRunSnapshot, { timed = false } = {}) {
   fixture.store.connect();
   if (initial) fixture.source().emit('snapshot', initial);
   return fixture;
+}
+
+/** Leave the next read unanswered until the test settles it. */
+function holdNext(read: { mockReturnValueOnce(value: Promise<LiveRunSnapshot>): unknown }) {
+  const pending = deferred<LiveRunSnapshot>();
+  read.mockReturnValueOnce(pending.promise);
+  return pending;
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -338,8 +346,7 @@ describe('runStore returning to a visible page', () => {
   test('an older selection still polling cannot block a foreground refresh or replace it later', async () => {
     const { store, client } = fixture;
     await store.selectRun('active', true);
-    const poll = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(poll.promise);
+    const poll = holdNext(client.getRun);
     returnToPage();
     expect(client.getRun).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(3000);
@@ -371,8 +378,7 @@ describe('runStore follow latest', () => {
   test('a delayed historical poll cannot replace another selection or update after disconnect', async () => {
     const { store, client } = connected(snapshot('latest', 'FAILED'), { timed: true });
     await store.selectRun('old');
-    const waiting = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(waiting.promise);
+    const waiting = holdNext(client.getRun);
     await vi.advanceTimersByTimeAsync(6100);
     expect(client.getRun).toHaveBeenCalledTimes(2);
     await store.selectRun('next');
@@ -440,8 +446,7 @@ describe('runStore follow latest', () => {
     await store.selectRun('run-older');
     expect(store.getState().followLatest).toBe(false);
 
-    const launched = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(launched.promise);
+    const launched = holdNext(client.getRun);
     const following = store.followRun('run-new');
     expect(store.getState()).toMatchObject({ selectedRunId: 'run-new', followLatest: true, syncStatus: 'loading' });
 
@@ -464,8 +469,7 @@ describe('runStore follow latest', () => {
 
   test('ignores events while another run is being loaded', async () => {
     const { store, source, client } = connected(snapshot('run-1', 'RUNNING', [event(1, 'run-1')]));
-    const pending = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(pending.promise);
+    const pending = holdNext(client.getRun);
     const selecting = store.selectRun('run-0');
     source().emit('event', event(2, 'run-1'));
     expect(store.getState().snapshot?.events.map(({ id }) => id)).toEqual([1]);
@@ -499,6 +503,32 @@ describe('runStore requests', () => {
     await flush();
     expect(store.getState().snapshot?.events).toHaveLength(200);
     expect(store.getState().recentRuns).toEqual(runsList);
+  });
+
+  test('opening, refreshing and polling ask for recent events; an older service sending all of them is trimmed', async () => {
+    const all = Array.from({ length: 205 }, (_, index) => event(index));
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const { pathname } = new URL(String(input), 'http://studio.test');
+      if (pathname === '/api/health') return Response.json({ status: 'ok' });
+      return Response.json(pathname === '/api/runs' ? { runs: runsList } : snapshot(pathname.split('/')[3], 'RUNNING', all));
+    });
+    const client = new BatonApiClient('', fetchImpl);
+    const source = new FakeEventSource('');
+    const store = createRunStore({ client, onError: vi.fn(), createEventSource: () => source as unknown as EventSource });
+    await client.init(); // Studio creates the store before it finds the local server.
+    vi.useFakeTimers();
+    onTestFinished(() => { store.disconnect(); vi.useRealTimers(); });
+    await store.refresh();
+    expect(store.getState().snapshot?.events).toEqual(all.slice(-200));
+    store.connect();
+    source.emit('snapshot', snapshot('latest'));
+    await store.selectRun('old', true);
+    await store.refresh();
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(store.getState().snapshot?.events).toEqual(all.slice(-200));
+    expect(fetchImpl.mock.calls.map(([url]) => url).filter((url) => String(url).startsWith('/api/runs/'))).toEqual([
+      '/api/runs/latest?events=recent', ...Array(3).fill('/api/runs/old?events=recent'),
+    ]);
   });
 
   test('a failed run request sets the error status and reports the error', async () => {
@@ -540,8 +570,7 @@ describe('runStore requests', () => {
 
   test('a failed refresh of a run that is not shown yet sets the error status', async () => {
     const { store, client, onError } = setup();
-    const pending = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(pending.promise);
+    const pending = holdNext(client.getRun);
     void store.selectRun('run-1');
     client.getRun.mockRejectedValueOnce(new Error('offline'));
     await store.refresh();
@@ -552,8 +581,7 @@ describe('runStore requests', () => {
   test('invalidates a slow in-flight loadRun when SSE advances to a newer run while following latest', async () => {
     const { store, source, client } = connected(snapshot('run-1', 'RUNNING'));
 
-    const slowRun1 = deferred<LiveRunSnapshot>();
-    client.getRun.mockReturnValueOnce(slowRun1.promise);
+    const slowRun1 = holdNext(client.getRun);
     const loadingRun1 = store.followRun('run-1');
     expect(store.getState()).toMatchObject({ selectedRunId: 'run-1', followLatest: true, syncStatus: 'loading' });
 
@@ -600,8 +628,7 @@ describe('runStore requests', () => {
     const stopped = { ...base, run: { ...base.run, updated_at: 20, status: 'SUPERSEDED' } };
     store.connect();
     source().emit('snapshot', waiting);
-    const stale = deferred<LiveRunSnapshot>();
-    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const stale = holdNext(client.getLatestRun);
     const refreshing = store.refresh();
     source().emit('snapshot', stopped);
     stale.resolve(waiting);
@@ -621,8 +648,7 @@ describe('runStore requests', () => {
     });
     store.connect();
     source().emit('snapshot', run('/a', 20));
-    const stale = deferred<LiveRunSnapshot>();
-    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const stale = holdNext(client.getLatestRun);
     const refreshing = store.refresh();
     store.reset();
     store.connect();
@@ -640,8 +666,7 @@ describe('runStore requests', () => {
     source().emit('snapshot', at(snapshot('run-1', 'RUNNING', [event(1), event(2)]), 10));
 
     // Read while the run was at event 2; the stream then pushes event 3 before the response lands.
-    const stale = deferred<LiveRunSnapshot>();
-    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const stale = holdNext(client.getLatestRun);
     const refreshing = store.refresh();
     const pushed = at(snapshot('run-1', 'PAUSED', [event(1), event(2), event(3)]), 11);
     source().emit('snapshot', pushed);
