@@ -541,7 +541,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
             return parsed
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         pass
 
     # 2. Try markdown ```json ... ``` blocks (prefer the last valid one)
@@ -551,7 +551,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
             parsed = json.loads(candidate)
             if isinstance(parsed, dict):
                 return parsed
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             continue
 
     # 3. Try the outermost slice, then skip prose and whole decoded objects.
@@ -562,7 +562,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
             parsed = json.loads(text[start : end + 1])
             if isinstance(parsed, dict):
                 return parsed
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             pass
 
     decoder = json.JSONDecoder()
@@ -570,7 +570,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     while start != -1:
         try:
             parsed, end = decoder.raw_decode(text, start)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             start = text.find("{", start + 1)
             continue
         if isinstance(parsed, dict):

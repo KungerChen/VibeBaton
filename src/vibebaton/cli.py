@@ -973,7 +973,7 @@ def _is_valid_port(port: Any) -> bool:
 def _parse_studio_health(status: int, raw: bytes) -> str | bool:
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return False
     if not isinstance(payload, dict):
         return False

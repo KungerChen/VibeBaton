@@ -248,6 +248,12 @@ class TestConfigAndSchemas(unittest.TestCase):
         self.assertEqual(verdict.verdict, VerdictKind.PASS)
         self.assertEqual(verdict.target_id, "T1")
 
+    def test_extract_json_deeply_nested_raises_schema_error(self) -> None:
+        deep = '{"a":' + "[" * 12000 + "]" * 12000 + "}"
+        for sample in (deep, f"```json\n{deep}\n```"):
+            with self.assertRaises(SchemaValidationError):
+                extract_json_object(sample)
+
 
 class TestDBAndQuotas(unittest.TestCase):
     def test_late_success_and_window_limit_do_not_clear_billing_exhaustion(self) -> None:

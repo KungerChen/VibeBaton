@@ -80,7 +80,7 @@ def _parse_receipt_object(raw_reply: str) -> dict:
         document = body[:-3]
     try:
         parsed = json.loads(document)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SplitError("审核回复不是合法 JSON，无法校验 read_receipt") from exc
     if not isinstance(parsed, dict):
         raise SplitError("审核回复必须为 JSON 对象")

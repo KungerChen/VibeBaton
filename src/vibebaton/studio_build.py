@@ -35,7 +35,7 @@ def web_packages_match(web: Path) -> bool:
     try:
         wanted, installed = (json.loads(path.read_text(encoding="utf-8"))["packages"] for path in (
             web / "package-lock.json", web / "node_modules/.package-lock.json"))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
     if not isinstance(wanted, dict) or not isinstance(installed, dict):
         return False
