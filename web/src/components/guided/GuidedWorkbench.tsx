@@ -930,7 +930,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   // The shared client starts in demo mode until App's health check finishes.
   // Recreate the session adapter when that mode changes so an early failed read is retried.
   const sessionApi = useMemo(() => ({
-    getGuidedSession: () => client.getGuidedSession(),
+    getGuidedSession: (signal?: AbortSignal) => client.getGuidedSession(signal),
     saveGuidedSession: (...args: Parameters<BatonApiClient['saveGuidedSession']>) => client.saveGuidedSession(...args),
     resetGuidedSession: (...args: Parameters<BatonApiClient['resetGuidedSession']>) => client.resetGuidedSession(...args),
   }), [client, apiMode, sessionAttempt]);
@@ -1062,12 +1062,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [recheckFailed, setRecheckFailed] = useState(false);
   const recheckRound = useRef(0);
   /** Only the newest check reports a failure or reloads the tools; the wizard's own retries can replace it too (undefined). */
-  const recheckSetup = useCallback(async (report: SetupReadinessReport, reloadTools = false) => {
+  const recheckSetup = useCallback(async (report: SetupReadinessReport, mode?: 'reload' | 'launch') => {
     const round = ++recheckRound.current;
-    const fresh = await report.recheck();
+    const fresh = await report.recheck(mode === 'launch' ? mode : undefined);
     if (!mounted.current || round !== recheckRound.current || fresh === undefined) return;
     setRecheckFailed(fresh === null);
-    if (fresh && reloadTools) setToolChecks(count => count + 1);
+    if (fresh && mode === 'reload') setToolChecks(count => count + 1);
     return fresh;
   }, []);
   const entryChecked = useRef(false);
@@ -1252,7 +1252,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const launchBlock = checkFailed || readiness?.state === 'blocked'
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
   const checkBeforeLaunch = setupReport ? async (launchTeam: WorkflowLineup): Promise<boolean> => {
-    const fresh = await recheckSetup(setupReport);
+    const fresh = await recheckSetup(setupReport, 'launch');
     const verdict = fresh && !switchingWorkspace.current ? workspaceReadiness(fresh, launchTeam.roles) : null;
     return verdict !== null && verdict.state !== 'blocked';
   } : undefined;
@@ -2596,7 +2596,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => {
-              if (setupReport) void recheckSetup(setupReport, true);
+              if (setupReport) void recheckSetup(setupReport, 'reload');
               if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
                 void client.refreshQuotas().then(setHealthQuotas);
               }
@@ -2719,7 +2719,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 initialRoles={lineup?.roles ?? null}
                 initialModelOverrides={lineup?.model_overrides ?? null}
                 onReadiness={setSetupReport}
-                retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
+                retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, 'reload') : undefined}
                 deferInitialScan={landingPending}
                 autoContinue={!landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
                   && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}

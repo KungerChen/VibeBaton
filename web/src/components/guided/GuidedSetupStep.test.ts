@@ -438,24 +438,20 @@ describe('scheduleStaleCatalogRefetch', () => {
 
   test('re-reads a stale catalog once after the delay and can be cancelled', () => {
     vi.useFakeTimers();
-    try {
-      const refetch = vi.fn();
-      const cancel = Setup.scheduleStaleCatalogRefetch(cache(true), refetch);
-      expect(cancel).toBeTypeOf('function');
-      vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS - 1);
-      expect(refetch).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(refetch).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS * 5);
-      expect(refetch).toHaveBeenCalledTimes(1);
+    const refetch = vi.fn();
+    const cancel = Setup.scheduleStaleCatalogRefetch(cache(true), refetch);
+    expect(cancel).toBeTypeOf('function');
+    vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS - 1);
+    expect(refetch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(refetch).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS * 5);
+    expect(refetch).toHaveBeenCalledTimes(1);
 
-      const cancelledRefetch = vi.fn();
-      Setup.scheduleStaleCatalogRefetch(cache(true), cancelledRefetch)?.();
-      vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS);
-      expect(cancelledRefetch).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    const cancelledRefetch = vi.fn();
+    Setup.scheduleStaleCatalogRefetch(cache(true), cancelledRefetch)?.();
+    vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS);
+    expect(cancelledRefetch).not.toHaveBeenCalled();
   });
 
   test('does nothing for a fresh catalog or when the catalog is unavailable', () => {
@@ -719,6 +715,7 @@ async function mountSetup<T extends SetupClient>(api: T, onReady = vi.fn(), extr
 
 afterEach(() => {
   unmountAll();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -932,7 +929,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', false, expect.any(AbortSignal)], ['/repo', true]]);
     expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
@@ -986,7 +983,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ prereq: 'node', confirmed: true });
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', false, expect.any(AbortSignal)], ['/repo', true]]);
     expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
     expect(card.textContent).toContain('Installed, restart Studio to use it');
     expect(card.textContent).toContain('Download Node.js');
@@ -1059,7 +1056,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     await saveKey(screen, 'DEEPSEEK_API_KEY', ' sk-new ');
     expect(api.saveCredentials).toHaveBeenLastCalledWith({ DEEPSEEK_API_KEY: 'sk-new' });
     expect(onToast).toHaveBeenLastCalledWith(copy.savedToast, 'ok');
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', false, expect.any(AbortSignal)], ['/repo', true]]);
     expect(screen.container.textContent).toContain(`${copy.savedAs} sk-...0000`);
 
     await screen.click(attr('data-credential-clear', 'OPENAI_API_KEY')!);
@@ -1109,7 +1106,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
     const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
     await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', false, expect.any(AbortSignal)], ['/repo', true]]);
     // The scan from before the save answers last and is dropped.
     await act(async () => { earlier.resolve(before); });
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
@@ -1407,12 +1404,16 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
   const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
+  async function applyFolder(screen: Screen, path = '/next') {
+    await typePath(screen, path);
+    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+  }
   async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
     const api = source && typeof source !== 'function' ? source : setupApi(['missing', 'ready']);
     if (typeof source === 'function') source(api);
     const reports: Setup.SetupReadinessReport[] = [];
     const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
-    return { api, reports, screen };
+    return { api, reports, screen, providers: () => reports.at(-1)!.input.configuredProviders };
   }
 
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
@@ -1493,6 +1494,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     });
     const scanned = scanResponse(['prereq_missing', 'ready'], { prereq_missing: ['node'] });
     api.scanCliRegistry.mockResolvedValue(scanned);
+    api.getLineupProfiles.mockReturnValueOnce(new Promise(() => {}));
     api[first].mockRejectedValueOnce(new Error('First read failed'));
     const onFirstUseRead = vi.fn();
     const { screen, reports } = await mountReporting(api, { autoContinue: true, onFirstUseRead });
@@ -1511,7 +1513,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
 
     await retry();
     expect(screen.container.textContent).not.toContain('read failed');
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true]]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true, expect.any(AbortSignal)]]);
     expect(propsOf(pathField(screen)).value).toBe('/repo');
     const complete = readinessFor(scanned, { configuredProviders: ['claude_sub'] });
     expect(reports.at(-1)).toMatchObject({ checking: false, input: complete });
@@ -1540,8 +1542,12 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const late = deferNext<CliRegistryScanResponse | WorkspaceInfo>(post ? api.scanCliRegistry : api.getWorkspaceInfo);
     await typePath(screen, '/typed');
     const { recheck, stale } = await startCheck(reports.at(-1)!);
+    const [signal] = api.getWorkspaceInfo.mock.lastCall!;
+    if (post) expect(api.scanCliRegistry.mock.lastCall![2]).toBe(signal);
     if (newer !== 'saved key') await act(async () => { await recheck(); });
     else await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+    expect(signal.aborted).toBe(true);
+    expect(api.scanCliRegistry.mock.lastCall![2].aborted).toBe(false);
     expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
     await act(async () => {
       if (ending === 'resolve') late.resolve(post ? scanResponse(['missing', 'missing']) : { ...repo, path: '/old' });
@@ -1551,7 +1557,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(reports.at(-1)!.input.workspace).toEqual(repo);
     expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
     if (loaded) expect(api.scanCliRegistry).toHaveBeenCalledTimes(post ? 3 : 2);
-    else expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true]]);
+    else expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true, expect.any(AbortSignal)]]);
     expect(screen.container.textContent).not.toContain('Late failure');
     expect(propsOf(pathField(screen)).value).toBe('/typed');
     expect(api.selectWorkspace).not.toHaveBeenCalled();
@@ -1573,6 +1579,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       expect(await stale).toBeUndefined();
     });
     expect(screen.container.textContent).not.toContain('Late failure');
+    expect(api.getWorkspaceInfo.mock.lastCall![0].aborted).toBe(true);
     if (failed) return;
     expect(reports.at(-1)!.input.scan).toBeNull();
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(stage === 'scan' ? 1 : 0);
@@ -1702,13 +1709,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(screen.onReady).toHaveBeenCalledOnce();
   });
 
-  test('does not continue on its own while something is missing', async () => {
-    const noTeam = await mountSetup(setupApi(['missing', 'missing']), vi.fn(), { autoContinue: true });
-    expect(noTeam.onReady).not.toHaveBeenCalled();
-    await noTeam.unmount();
-
-    const noGit = await mountSetup(setupApi(['missing', 'ready'], { ...noHistory }), vi.fn(), { autoContinue: true });
-    expect(noGit.onReady).not.toHaveBeenCalled();
+  test.each(['team', 'history'])('does not continue on its own without %s', async missing => {
+    const api = missing === 'team' ? setupApi(['missing', 'missing']) : setupApi(['missing', 'ready'], { ...noHistory });
+    const { screen } = await mountReporting(api, { autoContinue: true });
+    expect(screen.onReady).not.toHaveBeenCalled();
   });
 
   test('checking latest models syncs the catalog and rescanning refreshes the catalog', async () => {
@@ -1723,6 +1727,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(syncModelCatalog).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
     expect(syncModelCatalog).toHaveBeenCalledWith(true);
+    expect(syncModelCatalog.mock.contexts[0]).toBe(api);
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(0));
 
     const catalogCallsBeforeScan = getModelCatalog.mock.calls.length;
@@ -1733,9 +1738,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('preset discovery does not hold the first scan or a workspace switch', async () => {
     const gate = deferred<null>();
     const { api, ...screen } = await mountSetup(readyApi({ getWorktreePresets: vi.fn().mockReturnValue(gate.promise) }));
-    expect(api.scanCliRegistry).toHaveBeenCalledWith(repo.path);
-    await typePath(screen, '/next');
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    expect(api.scanCliRegistry).toHaveBeenCalledWith(repo.path, false, expect.any(AbortSignal));
+    await applyFolder(screen);
     expect(api.getWorktreePresets).toHaveBeenCalledTimes(2);
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.folderSelected);
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
@@ -1800,21 +1804,17 @@ describe('GuidedSetupStep readiness for the workbench', () => {
         .mockResolvedValueOnce({ providers: { claude_sub: {}, dsh_opencode: {} } })
         .mockResolvedValueOnce({ providers: { dsh_opencode: {} } }),
     });
-    const onReadiness = vi.fn<(report: Setup.SetupReadinessReport) => void>();
-    const configured = () => onReadiness.mock.lastCall![0].input.configuredProviders;
-    const screen = await mountSetup(api, vi.fn(), { onReadiness });
-    expect(configured()).toEqual(['claude_sub', 'dsh_opencode']);
-    await typePath(screen, '/next');
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
-    expect(configured()).toEqual(['dsh_opencode']);
+    const { screen, providers } = await mountReporting(api);
+    expect(providers()).toEqual(['claude_sub', 'dsh_opencode']);
+    await applyFolder(screen);
+    expect(providers()).toEqual(['dsh_opencode']);
     expect(api.getConfiguredProviders).toHaveBeenCalledTimes(2);
     expect(api.getRoles).not.toHaveBeenCalled();
     await screen.unmount();
 
-    const settings = await mountSetup(api, vi.fn(), { onReadiness, providersOnly: true });
-    expect(configured()).toEqual(['codex_sub']);
+    const settings = await mountReporting(api, { providersOnly: true });
+    expect(settings.providers()).toEqual(['codex_sub']);
     expect(api.getConfiguredProviders).toHaveBeenCalledTimes(2);
-    await settings.unmount();
   });
 
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
@@ -1825,29 +1825,24 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
     expect(api.initGitWorkspace).toHaveBeenCalledTimes(1);
 
-    // An external workspace switch advances workspaceEpoch before initGit settles.
     await act(async () => {
       dispatchWorkspaceChanged({ path: '/other', generation: 2 });
       initGate.resolve({ ...nonGit, is_git_repo: true, has_commits: true, created: true });
-      await Promise.resolve();
-      await Promise.resolve();
+      await initGate.promise;
     });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.gitEnabledDone);
-    await screen.unmount();
   });
 
   // Clients without the light read fall back to the full roles config, behind the same switch check.
   test.each(['getConfiguredProviders', 'getRoles'])('a list from %s that arrives after another switch is dropped', async (read) => {
     const rolesGate = deferred<{ providers: Record<string, unknown> }>();
     const presetsGate = deferred<Pick<WorktreePresetsResponse, 'workspace' | 'shared_dirs' | 'copy_files' | 'candidates'>>();
-    const onReadiness = vi.fn<(report: Setup.SetupReadinessReport) => void>();
-    const screen2 = await mountSetup(readyApi({
+    const { screen, providers } = await mountReporting(readyApi({
       [read]: delayedRead({ providers: { claude_sub: {} } }, rolesGate.promise),
       getWorktreePresets: delayedRead(null, presetsGate.promise),
-    }), vi.fn(), { onReadiness });
-    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toEqual(['claude_sub']);
-    await typePath(screen2, '/next');
-    await screen2.click(screen2.button(MESSAGES.en.guided.setup.applyPath));
+    }));
+    expect(providers()).toEqual(['claude_sub']);
+    await applyFolder(screen);
     await act(async () => {
       dispatchWorkspaceChanged({ path: '/third', generation: 3 });
       rolesGate.resolve({ providers: { codex_sub: {} } });
@@ -1857,39 +1852,44 @@ describe('GuidedSetupStep readiness for the workbench', () => {
         copy_files: ['.env'],
         candidates: { shared_dirs: [], copy_files: [] },
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await Promise.all([rolesGate.promise, presetsGate.promise]);
     });
-    expect(screen2.container.textContent).not.toContain(MESSAGES.en.guided.setup.folderSelected);
-    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toBeUndefined();
-    await screen2.unmount();
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.folderSelected);
+    expect(providers()).toBeUndefined();
   });
 
-  test('cancels and ignores stale 30s catalog refetch when api changes', async () => {
+  test.each(['api change', 'failed recheck', 'new scan', 'folder change'])('30s catalog refetch after %s', async scenario => {
     vi.useFakeTimers();
-    try {
-      const staleRefetchGate = deferred<ReturnType<typeof catalogOf>>();
-      const apiA = readyApi({ getModelCatalog: delayedRead(catalogOf(true, opus), staleRefetchGate.promise) });
-      const apiB = readyApi({ getModelCatalog: vi.fn().mockResolvedValue(catalogOf(false, opus, sonnet)) });
-
-      const screen = await mountSetup(apiA, vi.fn(), { providersOnly: true });
-      // Trigger the 30s stale refetch for apiA so it is in flight.
-      await act(async () => { vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS); });
-      expect(apiA.getModelCatalog).toHaveBeenCalledTimes(2);
-
-      // Switch to apiB before apiA's refetch resolves.
-      await screen.rerender({ api: apiB });
-      expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
-
-      // Resolving apiA's stale refetch must not overwrite apiB's catalog.
-      await act(async () => {
-        staleRefetchGate.resolve(catalogOf(false, opus));
-        await Promise.resolve();
-      });
-      expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
-      await screen.unmount();
-    } finally {
-      vi.useRealTimers();
+    const late = deferred<ReturnType<typeof catalogOf>>();
+    const initial = catalogOf(true, opus);
+    const fresh = catalogOf(false, opus, sonnet);
+    const api = readyApi({ getModelCatalog: delayedRead(initial, late.promise) });
+    const folder = scenario === 'folder change';
+    const { screen, reports } = await mountReporting(api, { providersOnly: !folder, firstUse: 'first' });
+    if (scenario === 'failed recheck') {
+      api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable'));
+      expect(await act(reports.at(-1)!.recheck)).toBeNull();
     }
+    await act(async () => { vi.advanceTimersByTime(Setup.STALE_CATALOG_REFETCH_MS); });
+    expect(api.getModelCatalog).toHaveBeenCalledTimes(2);
+    if (folder) {
+      await applyFolder(screen);
+      expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/next');
+      await act(async () => late.resolve(catalogOf(false, sonnet)));
+      expect(screen.container.textContent).toContain(opus.label);
+      return;
+    }
+    const count = MESSAGES.en.settings.providerCards.modelsCount;
+    if (scenario === 'api change') {
+      await screen.rerender({ api: readyApi({ getModelCatalog: vi.fn().mockResolvedValue(fresh) }) });
+    } else if (scenario === 'new scan') {
+      api.getModelCatalog.mockResolvedValue(fresh);
+      await act(reports.at(-1)!.recheck);
+    }
+    const failed = scenario === 'failed recheck';
+    expect(channelText(screen, 'models')).toBe(count(failed ? 1 : 2));
+    await act(async () => late.resolve(failed ? fresh : catalogOf(false, opus)));
+    expect(channelText(screen, 'models')).toBe(count(2));
+    if (failed) expect(screen.container.textContent).toContain('Folder unavailable');
   });
 });

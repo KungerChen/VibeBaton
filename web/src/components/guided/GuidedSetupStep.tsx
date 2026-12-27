@@ -1,6 +1,6 @@
 import { clearProjectCache, hasPresetSuggestions, invalidateProjectModelCatalog, useWorktreePresets } from '../settings/projectCache';
 import './GuidedSetupStep.css';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -754,7 +754,7 @@ export interface SetupReadinessReport {
   /** Loading, scanning, or another action of this step is still running. */
   checking: boolean;
   /** Reads the folder and scans the tools again; null when that check failed (the step shows why), undefined when it was replaced. */
-  recheck(): Promise<SetupReadinessInput | null | undefined>;
+  recheck(mode?: 'launch'): Promise<SetupReadinessInput | null | undefined>;
 }
 
 /** Hands the lineup to the next step only when it is ready; returns whether `onReady` fired. */
@@ -1002,29 +1002,18 @@ function GuidedSetupBody({
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | undefined>(undefined);
-  const [modelCatalog, setModelCatalog] = useState<Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>>(
-    () => BUILTIN_MODEL_CATALOG,
-  );
+  const [modelCatalog, setModelCatalog] = useState(BUILTIN_MODEL_CATALOG);
   const cancelCatalogRefetch = useRef<(() => void) | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
   const [profiles, setProfiles] = useState<Awaited<ReturnType<BatonApiClient['getLineupProfiles']>>>();
   const savedCorrections = profiles?.corrections ?? [];
-  // Restoring the session can supply initialRoles while the first profile read is still pending.
-  const readProfiles = useMemo(() => {
-    let pending: ReturnType<BatonApiClient['getLineupProfiles']> | undefined;
-    return () => {
-      if (providersOnly || !api.getLineupProfiles) return Promise.resolve(null);
-      pending ??= api.getLineupProfiles().finally(() => { pending = undefined; });
-      return pending.catch(() => null);
-    };
-  }, [api, apiMode, providersOnly]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
   const entries = useMemo(() => Object.fromEntries((scanResult?.drivers ?? []).map(entry => [entry.id, entry])), [scanResult]);
   const httpApiKeysPresent = scanResult?.http_api_keys_present;
-  const [deferredScan, setDeferredScan] = useState<{ api: GuidedSetupApi; path: string } | null>(null);
+  const [deferredScan, setDeferredScan] = useState<{ path: string; signal?: AbortSignal } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [installOpen, setInstallOpen] = useState<string | null>(null);
@@ -1043,11 +1032,24 @@ function GuidedSetupBody({
   const mounted = useRef(true);
   // An external switch can win before React unmounts the old workbench.
   const workspaceEpoch = useRef(0);
-  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current += 1; scanGeneration.current += 1; }), []);
+  const checkRead = useRef<AbortController | null>(null);
+  const retireStaleCatalog = useCallback((replacement?: ModelCatalogResponse) => {
+    cancelCatalogRefetch.current?.();
+    cancelCatalogRefetch.current = null;
+    if (replacement) setModelCatalog(replacement);
+  }, []);
+  const stopReads = useCallback(() => {
+    scanGeneration.current += 1;
+    checkRead.current?.abort();
+    retireStaleCatalog();
+  }, [retireStaleCatalog]);
+  useEffect(() => subscribeWorkspaceChanged(() => {
+    workspaceEpoch.current += 1;
+    stopReads();
+  }), [stopReads]);
   const workspacePath = useRef<string | undefined>(undefined);
   // The folder and the tool list were both read; until then an explicit retry repeats the whole first load.
   const loaded = useRef(false);
-  const loadRound = useRef(0);
   const signInRefresh = useRef<{ driverId: string; state: 'starting' | 'waiting' | 'requested' } | null>(null);
   const installInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
@@ -1067,25 +1069,35 @@ function GuidedSetupBody({
   const autoContinued = useRef(false);
 
   const loadProps = {
-    locale, onFirstUseRead, owner: guidedSession?.workspace, hasTeam: initialRoles !== null || initialModelOverrides !== null,
+    locale, deferInitialScan, onFirstUseRead, owner: guidedSession?.workspace, hasTeam: initialRoles !== null || initialModelOverrides !== null,
   };
   const latest = useRef(loadProps);
   latest.current = loadProps;
 
-  const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
+  const run = useCallback(async <T,>(key: string, task: (current: () => boolean, signal?: AbortSignal) => Promise<T>, install = false) => {
     const operation = { key };
+    const read = key === 'load' || key === 'check' ? new AbortController() : null;
+    if (read || key === 'launch') {
+      checkRead.current?.abort();
+      checkRead.current = read;
+      scanGeneration.current += 1;
+      scanInFlight.current = null;
+      setScanning(false);
+      setDeferredScan(null);
+    }
     // A refresh can replace another check, never a pending entry write.
     const entry = key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
     const setBusy = entry ? setEntering : setActivity;
     if (!entry) activeRun.current = operation;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && (entry || operation === activeRun.current);
+    const current = () => mounted.current && epoch === workspaceEpoch.current
+      && (entry || (operation === activeRun.current && !read?.signal.aborted));
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
     setCreateError(null);
     try {
-      const result = await task(current);
+      const result = await task(current, read?.signal);
       return current() ? result : undefined;
     } catch (failure) {
       if (!current()) return;
@@ -1103,9 +1115,9 @@ function GuidedSetupBody({
   /** Re-reads the model catalog while `current` still holds; a failed read keeps the list on screen. */
   const rereadCatalog = useCallback((current: () => boolean) => {
     void api.getModelCatalog?.().then((catalog) => {
-      if (catalog && current()) setModelCatalog(catalog);
+      if (catalog && current()) retireStaleCatalog(catalog);
     }).catch(() => {});
-  }, [api]);
+  }, [api, retireStaleCatalog]);
 
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
   const applyScan = useCallback((result: CliRegistryScanResponse, refreshCatalog: boolean) => {
@@ -1124,16 +1136,17 @@ function GuidedSetupBody({
   }, [api, rereadCatalog]);
 
   /** Only equivalent scans share a request. Installs skip the catalog refresh. Superseded scans resolve undefined. */
-  const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
+  const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force, signal?: AbortSignal): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
     if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current
       && (inFlight.force || !force)) return inFlight.promise;
     const generation = ++scanGeneration.current;
     setScanning(true);
-    const current = () => mounted.current && generation === scanGeneration.current;
+    const current = () => !signal?.aborted && mounted.current && generation === scanGeneration.current;
     const probe = async (): Promise<CliRegistryScanResponse | undefined> => {
       const version = credentialVersion.current;
-      const result = await (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath));
+      const result = await (signal ? api.scanCliRegistry(repoPath, force, signal)
+        : force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath));
       if (!current()) return;
       // Changes made during the POST require a newer snapshot, shared by all callers of this check.
       if (version !== credentialVersion.current) return probe();
@@ -1184,48 +1197,40 @@ function GuidedSetupBody({
     return () => window.removeEventListener('focus', onFocus);
   }, [rescanOrShowError]);
 
-  const syncModels = useCallback(() => {
-    if (typeof api.syncModelCatalog !== 'function') return Promise.resolve();
-    const syncCatalog = api.syncModelCatalog;
-    return run('syncModels', async () => {
-      setModelsFeedback(null);
-      try {
-        const res = await syncCatalog(true);
-        if (!mounted.current) return;
-        if (res.catalog) setModelCatalog(res.catalog);
-        invalidateProjectModelCatalog(api);
-        onCatalogSynced?.();
-        setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
-      } catch {
-        if (!mounted.current) return;
-        setModelsFeedback(copy.modelsSyncFailed);
-      }
-    });
-  }, [api, copy, locale, onCatalogSynced, run]);
-
-  const scanAfterLoad = useEffectEvent((path: string) => {
-    if (!deferInitialScan) return scanRegistry(path);
-    setDeferredScan({ api, path });
+  const syncModels = () => run('syncModels', async () => {
+    if (!api.syncModelCatalog) return;
+    setModelsFeedback(null);
+    try {
+      const res = await api.syncModelCatalog(true);
+      if (!mounted.current) return;
+      if (res.catalog) retireStaleCatalog(res.catalog);
+      invalidateProjectModelCatalog(api);
+      onCatalogSynced?.();
+      setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
+    } catch {
+      if (mounted.current) setModelsFeedback(copy.modelsSyncFailed);
+    }
   });
+
   useEffect(() => {
     if (deferInitialScan || !deferredScan) return;
     setDeferredScan(null);
-    if (deferredScan.api === api && deferredScan.path === workspace?.path) {
-      void run('load', () => scanRegistry(deferredScan.path));
-    }
-  }, [api, deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
+    const { path, signal } = deferredScan;
+    if (signal?.aborted || path !== workspace?.path) return;
+    void run('deferred', () => scanRegistry(path, false, false, signal));
+  }, [deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
 
   /** The wizard only needs names; settings and older clients read the full roles config. */
-  const readConfiguredProviders = useCallback(async () => {
-    const reading = !providersOnly && api.getConfiguredProviders ? api.getConfiguredProviders() : api.getRoles?.();
-    const config = await reading?.catch(() => null);
+  const readConfiguredProviders = useCallback(async (signal?: AbortSignal) => {
+    const config = await (!providersOnly && api.getConfiguredProviders
+      ? api.getConfiguredProviders(signal) : api.getRoles?.(signal))?.catch(() => null);
     return config ? Object.keys(config.providers) : undefined;
   }, [api, providersOnly]);
 
   // Another window can switch projects before this one receives the event.
-  const readWorkspace = useCallback(async (shown?: WorkspaceInfo | null) => {
+  const readWorkspace = useCallback(async (signal?: AbortSignal, shown?: WorkspaceInfo | null) => {
     const owner = latest.current.owner ?? shown;
-    const info = await api.getWorkspaceInfo();
+    const info = await (signal ? api.getWorkspaceInfo(signal) : api.getWorkspaceInfo());
     if (owner && (owner.path !== info.path || (owner.generation !== undefined
       && info.generation !== undefined && owner.generation !== info.generation))) {
       throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
@@ -1234,19 +1239,16 @@ function GuidedSetupBody({
   }, [api]);
 
   /** Reads the required setup data; null when a newer load, a workspace switch or an unmount replaced it. */
-  const loadSetup = useCallback(async () => {
-    const round = ++loadRound.current;
-    const epoch = workspaceEpoch.current;
-    const current = () => round === loadRound.current && epoch === workspaceEpoch.current;
-    const profiles = readProfiles();
+  const loadSetup = useCallback(async (current: () => boolean, signal?: AbortSignal) => {
+    const profiles = providersOnly || !api.getLineupProfiles ? Promise.resolve(null) : api.getLineupProfiles(signal).catch(() => null);
     void profiles.then(store => {
-      if (current()) latest.current.onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+      if (signal ? !signal.aborted : current()) latest.current.onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
     });
     const [info, registry, providers, remoteCatalog, lineupStore] = await Promise.all([
-      readWorkspace(),
-      api.getCliRegistry(),
-      readConfiguredProviders(),
-      api.getModelCatalog?.().catch(() => null),
+      readWorkspace(signal),
+      api.getCliRegistry(signal),
+      readConfiguredProviders(signal),
+      api.getModelCatalog?.(signal).catch(() => null),
       profiles,
     ]);
     if (!current()) return null;
@@ -1266,24 +1268,25 @@ function GuidedSetupBody({
       }
     }
     if (remoteCatalog) {
-      setModelCatalog(remoteCatalog);
-      cancelCatalogRefetch.current?.();
-      cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(
-        remoteCatalog, () => rereadCatalog(() => round === loadRound.current),
-      );
+      retireStaleCatalog(remoteCatalog);
+      const cancel = scheduleStaleCatalogRefetch(remoteCatalog, () =>
+        rereadCatalog(() => cancelCatalogRefetch.current === cancel));
+      cancelCatalogRefetch.current = cancel;
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
-  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog]);
+  }, [api, providersOnly, readConfiguredProviders, readWorkspace, rereadCatalog, retireStaleCatalog]);
 
   useEffect(() => {
     if (apiMode === null) return;
     loaded.current = false;
-    void run('load', async () => {
-      const first = await loadSetup();
-      if (first) await scanAfterLoad(first.workspace.path);
+    void run('load', async (current, signal) => {
+      const first = await loadSetup(current, signal);
+      if (!first || !current()) return;
+      if (latest.current.deferInitialScan) setDeferredScan({ signal, path: first.workspace.path });
+      else await scanRegistry(first.workspace.path, false, false, signal);
     });
-    return () => { loadRound.current += 1; cancelCatalogRefetch.current?.(); };
-  }, [apiMode, loadSetup, run]);
+    return stopReads;
+  }, [apiMode, loadSetup, run, scanRegistry, stopReads]);
 
   const initialCatalogVersion = useRef(catalogVersion);
   useEffect(() => {
@@ -1320,9 +1323,7 @@ function GuidedSetupBody({
     if (!currentSwitch()) return;
     if (workspacePath.current !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
     setWorkspaceSaved(false);
-    scanGeneration.current += 1;
-    // A retried first load still in flight read the folder this one replaces.
-    if (!loaded.current) loadRound.current += 1;
+    stopReads();
     workspacePath.current = info.path;
     setWorkspace(info);
     setPathInput(info.path);
@@ -1537,18 +1538,13 @@ function GuidedSetupBody({
   const readinessInputRef = useRef(readinessInput);
   readinessInputRef.current = readinessInput;
 
-  const recheck = useCallback(() => run('check', async current => {
+  const recheck = useCallback((mode?: 'launch') => run(mode ?? 'check', async (current, signal) => {
     gitRead.current = {};
-    // A new full check supersedes even a forced scan from before its workspace read.
-    scanGeneration.current += 1;
-    scanInFlight.current = null;
-    setScanning(false);
-    setDeferredScan(null);
     const data = loaded.current
-      ? { ...readinessInputRef.current, workspace: await readWorkspace(readinessInputRef.current.workspace) }
-      : await loadSetup();
+      ? { ...readinessInputRef.current, workspace: await readWorkspace(signal, readinessInputRef.current.workspace) }
+      : await loadSetup(current, signal);
     if (!data?.workspace || !current()) return;
-    const scanned = await scanRegistry(data.workspace.path, true);
+    const scanned = await scanRegistry(data.workspace.path, true, true, signal);
     if (!scanned || !current()) return;
     const newer = gitRead.current.info;
     const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
@@ -1560,7 +1556,7 @@ function GuidedSetupBody({
     void scan(workspacePath.current);
   };
   const scan = (repoPath?: string) => {
-    if (loaded.current && activeRun.current?.key === 'check') return;
+    if (loaded.current && (activeRun.current?.key === 'check' || activeRun.current?.key === 'launch')) return;
     if (retryCheck) return retryCheck();
     return loaded.current ? run('scan', () => scanRegistry(repoPath, true)) : recheck();
   };
