@@ -853,6 +853,64 @@ class ChatTests(unittest.TestCase):
             stream.write(b'{"role":"user","content":"Third?"}\n{"role":"assistant"')
         self.assertEqual(ask("Fourth?", "Four"), 4)
 
+    def test_read_chat_rejects_symlink_and_junction_redirects(self):
+        run, path, _ = self._conversation()
+        outside = run.repo.parent / "outside_chat"
+        outside.mkdir(exist_ok=True)
+        secret_file = outside / "chat.jsonl"
+        secret_file.write_bytes(b'{"role":"user","content":"SECRET"}\n')
+
+        # 1) Symlinked chat.jsonl file (when platform permits file symlinks).
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tested = False
+        try:
+            path.symlink_to(secret_file)
+        except (NotImplementedError, OSError):
+            pass
+        else:
+            tested = True
+            self.assertEqual(diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1"), [])
+            path.unlink()
+
+        # 2) Redirected diagnosis directory (symlink or Windows directory junction).
+        diag_parent = run.run_dir / "diagnosis"
+        outside_diag = outside / "diag_root"
+        (outside_diag / "diagnosis_1").mkdir(parents=True, exist_ok=True)
+        (outside_diag / "diagnosis_1" / "chat.jsonl").write_bytes(b'{"role":"user","content":"SECRET_DIR"}\n')
+        import shutil
+        shutil.rmtree(diag_parent)
+        try:
+            diag_parent.symlink_to(outside_diag, target_is_directory=True)
+        except (NotImplementedError, OSError):
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(outside_diag), str(diag_parent))
+                tested = True
+        else:
+            tested = True
+        if not tested:
+            self.skipTest("Symlinks and junctions are unavailable")
+        self.assertEqual(diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1"), [])
+
+    def test_read_chat_bounds_oversized_file_and_drops_partial_final_line(self):
+        run, path, _ = self._conversation()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line1 = b'{"role":"user","content":"First"}\n'
+        line2 = b'{"role":"assistant","content":"Second"}\n'
+        line3 = '{"role":"user","content":"Third \u4e2d\u6587 payload"}\n'.encode("utf-8")
+        line4 = b'{"role":"assistant","content":"Fourth"}\n'
+        path.write_bytes(line1 + line2 + line3 + line4)
+
+        # Cap cuts right through the multibyte UTF-8 sequence in line3.
+        cap = len(line1) + len(line2) + 33
+        with patch.object(diagnosis, "_MAX_CHAT_BYTES", cap):
+            turns = diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1")
+        self.assertEqual([t["content"] for t in turns], ["First", "Second"])
+
+        # Cap smaller than the first line returns empty cleanly.
+        with patch.object(diagnosis, "_MAX_CHAT_BYTES", 10):
+            self.assertEqual(diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1"), [])
+
     def test_chat_turns_are_metered_saved_and_run_outside_the_repo(self) -> None:
         run = FailedRun(self)
         run.diagnose(FakeDiagnostician())
