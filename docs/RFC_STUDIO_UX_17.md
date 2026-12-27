@@ -6,7 +6,7 @@
 
 ## 约束
 
-只处理 node_models 的读取与 /node-models 已有响应，复用原来的事件解码与合法性规则。不得改模型选项、职责分离、写入、锁、配置、表结构、发车、分派、前端或其他功能。基准 17745b82，生产与总行数净增均须 <=0。可合并本功能重复准备与解析，勿挤行、删检查或扩写无关文件。
+只处理 node_models 的读取与 /node-models 已有响应，复用原来的事件解码与合法性规则。不得改模型选项、职责分离、写入、锁、配置、表结构、发车、分派、前端或其他功能。基准 0a533e29，生产与总行数净增均须 <=0。可合并本功能重复准备与解析，勿挤行、删检查或扩写无关文件。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base 17745b82 --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 0a533e29 --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
