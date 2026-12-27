@@ -191,7 +191,7 @@ function NoteEditor({ source, shared }: { source: Editor; shared: SharedProps })
         }} />
       {tooLong && <p className="signoff-diff__notice" data-tone="error" role="alert">{copy.limitText(MAX_ANNOTATION_CHARS)}</p>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="signoff-diff__editor-count" data-over={tooLong ? 'true' : undefined}>
+        <span className="signoff-diff__editor-count mr-auto text-xs text-muted-foreground tabular-nums" data-over={tooLong ? 'true' : undefined}>
           {copy.charCount(length, MAX_ANNOTATION_CHARS)}
         </span>
         <Button variant="secondary" size="xs" data-action="save" disabled={length === 0 || tooLong || (source.id === null && limitReached)}
@@ -280,19 +280,87 @@ function splitBlocks(hunks: readonly RunDiffHunk[], clippedMark: string) {
   const digits = String(longest((line) => Math.max(line.old ?? 0, line.new ?? 0))).length;
   // Four more columns hold the space and the border around the mark of a clipped line.
   const columns = longest((line) => columnsOf(line.text) + (line.clipped ? columnsOf(clippedMark) + 4 : 0));
-  return { blocks, lineCount: lines.length, style: { '--columns': columns, '--digits': digits } as CSSProperties };
+  return { blocks, lines, style: { '--columns': columns, '--digits': digits } as CSSProperties };
 }
 
 const touches = (block: Block, range: LineRange) => block.lines.some((line) => inRange(line, range));
 
+/** A search field with its result line. Enter in the field goes on, and Esc clears a query; both leave a word being composed alone. */
+function SearchBox({ className, query, label, clearLabel, status, buttons, children, onQuery, onEnter }: {
+  className: string; query: string; label: string; clearLabel: string; status: string; buttons?: ReactNode; children?: ReactNode;
+  onQuery(query: string): void; onEnter?(back: boolean): void;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+
+  function clear() {
+    onQuery('');
+    field.current?.focus();
+  }
+
+  function handleKey(event: KeyboardEvent) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && query) {
+      event.preventDefault();
+      event.stopPropagation();
+      clear();
+    } else if (event.key === 'Enter' && event.target === field.current && onEnter) {
+      event.preventDefault();
+      onEnter(event.shiftKey);
+    }
+  }
+
+  return (
+    <div className={`grid min-w-0 gap-2 ${className}`} role="search" onKeyDown={handleKey}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="w-auto flex-1 basis-48" ref={field} value={query} placeholder={label} aria-label={label}
+          autoComplete="off" spellCheck={false} onChange={(event) => onQuery(event.currentTarget.value)} />
+        {buttons}
+        {query && <Button variant="ghost" size="xs" data-action="locate-clear" onClick={clear}>{clearLabel}</Button>}
+      </div>
+      <p className="signoff-diff__notice" role="status">{status}</p>
+      {children}
+    </div>
+  );
+}
+
+/** The line a search went to, by its place in the file; a new object each time, so the same line can be gone to again. */
+type Found = { at: number } | null;
+
+/** Finds code in the lines of one file, drawn or not. It owns the query, so typing renders this bar alone. */
+const CodeFinder = memo(function CodeFinder({ lines, found, copy, onFind }: {
+  lines: readonly RunDiffLine[]; found: Found; copy: DiffCopy; onFind(found: Found): void;
+}) {
+  const [query, setQuery] = useState('');
+  const hits = useMemo(() => {
+    const number = /^:(\d+)$/.exec(query)?.[1];
+    const wanted = query.toLowerCase();
+    const matches = (line: RunDiffLine) => number ? line.new === Number(number) : line.text.toLowerCase().includes(wanted);
+    return query ? lines.flatMap((line, at) => matches(line) ? [at] : []) : [];
+  }, [lines, query]);
+  const position = found ? hits.indexOf(found.at) : -1;
+  const go = (back: boolean) => onFind({ at: hits.at(back ? Math.max(position, 0) - 1 : (position + 1) % hits.length)! });
+
+  return (
+    <SearchBox className="sticky top-0 z-[1] bg-card py-1" query={query} label={copy.find} clearLabel={copy.locateClear}
+      onQuery={(value) => { setQuery(value); onFind(null); }} onEnter={hits.length > 0 ? go : undefined}
+      status={query && copy.findCount(position + 1, hits.length)}
+      buttons={([['find-previous', copy.findPrevious, true], ['find-next', copy.findNext, false]] as const).map(([action, label, back]) => (
+        <Button key={action} variant="secondary" size="xs" data-action={action} disabled={hits.length === 0} onClick={() => go(back)}>{label}</Button>
+      ))} />
+  );
+});
+
 /** The rows of one block. Once shown they stay, also when what asked for them early has gone. */
-const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes, editor, shared }: FileProps & {
-  path: string; block: Block; ready: boolean;
+const DiffBlock = memo(function DiffBlock({ path, block, ready, found, instance, notes, editor, shared }: FileProps & {
+  path: string; block: Block; ready: boolean; found: Found;
 }) {
   const { locale, canAnnotate, limitReached, actions } = shared;
   const copy = MESSAGES[locale].guided.signOff.diff;
   const [shown, setShown] = useState(ready);
   if (ready && !shown) setShown(true);
+  const foundRow = useRef<HTMLTableRowElement>(null);
+  const foundLine = found && block.lines[found.at % BLOCK_LINES];
+  useEffect(() => { if (found) foundRow.current?.scrollIntoView?.({ block: 'center' }); }, [found]);
   if (!shown) return null;
   const noteEditor = editor && (
     <NoteEditor key={`${editor.id}:${editor.side}:${editor.start}:${editor.end}`} source={editor} shared={shared} />
@@ -301,8 +369,8 @@ const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes,
   function renderNote(note: LineAnnotation) {
     if (editor?.id === note.id) return noteEditor;
     return (
-      <div className="signoff-diff__annotation" data-annotation={note.id}>
-        <p className="signoff-diff__annotation-range">{copy.range(note.side, note.start, note.end)}</p>
+      <div className="signoff-diff__annotation rounded-sm border border-l-[3px] border-l-ring bg-card p-2" data-annotation={note.id}>
+        <p className="text-xs text-muted-foreground">{copy.range(note.side, note.start, note.end)}</p>
         <MarkdownAuto className="signoff-diff__annotation-text" text={note.text} locale={locale} />
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Button variant="ghost" size="xs" data-action="edit" onClick={() => actions.editNote(note, instance)}>
@@ -319,7 +387,7 @@ const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes,
       <tbody>
         {block.parts.map(({ hunk, hunkIndex, from, to }) => (
           <Fragment key={hunkIndex}>
-            {from === 0 && <tr className="signoff-diff__hunk"><td colSpan={3}>{hunk.header}</td></tr>}
+            {from === 0 && <tr className="signoff-diff__hunk"><td className="bg-[var(--panel-subtle)] px-2 py-1 font-mono whitespace-pre text-muted-foreground" colSpan={3}>{hunk.header}</td></tr>}
             {hunk.lines.slice(from, to).map((line, offset) => {
               const index = from + offset;
               const side: AnnotationSide = line.type === 'del' ? 'old' : 'new';
@@ -341,6 +409,7 @@ const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes,
               return (
                 <Fragment key={index}>
                   <tr className="signoff-diff__line" data-line-type={line.type}
+                    ref={line === foundLine ? foundRow : undefined} aria-current={line === foundLine || undefined}
                     data-annotated={annotated ? 'true' : undefined} data-selected={selected ? 'true' : undefined}>
                     <td className="signoff-diff__num">
                       {side === 'old' ? lineCell : line.old}
@@ -350,7 +419,7 @@ const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes,
                     <td className="signoff-diff__code">
                       <span className="signoff-diff__sign">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
                       {intraline(hunk.lines, index)}
-                      {line.clipped ? <span className="signoff-diff__clipped">{copy.lineClipped}</span> : null}
+                      {line.clipped ? <span className="ml-2 rounded-sm border border-dashed border-border-strong px-1 text-muted-foreground">{copy.lineClipped}</span> : null}
                     </td>
                   </tr>
                   {anchored.map((note) => (
@@ -365,7 +434,7 @@ const DiffBlock = memo(function DiffBlock({ path, block, ready, instance, notes,
       </tbody>
     </table>
   );
-}, (before, after) => before.block === after.block && before.ready === after.ready && before.editor === after.editor
+}, (before, after) => before.block === after.block && before.ready === after.ready && before.found === after.found && before.editor === after.editor
   && before.shared === after.shared && sameItems(before.notes, after.notes));
 
 /** One file's lines, memoized apart from its header: opening a path in the system changes every header. */
@@ -373,9 +442,11 @@ const DiffTable = memo(function DiffTable({ path, hunks, target, instance, notes
   path: string; hunks: RunDiffHunk[]; target?: LineAnnotation;
 }) {
   const copy = MESSAGES[shared.locale].guided.signOff.diff;
-  const { blocks, lineCount, style } = useMemo(() => splitBlocks(hunks, copy.lineClipped), [hunks, copy.lineClipped]);
+  const { blocks, lines, style } = useMemo(() => splitBlocks(hunks, copy.lineClipped), [hunks, copy.lineClipped]);
   const blockNotes = useMemo(() => blocks.map((block) => notes.filter((note) => touches(block, note))), [blocks, notes]);
   const [count, setCount] = useState(1);
+  const [found, setFound] = useState<Found>(null);
+  const foundBlock = found && Math.floor(found.at / BLOCK_LINES);
   const large = blocks.length > 1;
   const loading = count < blocks.length;
   useEffect(() => {
@@ -385,21 +456,23 @@ const DiffTable = memo(function DiffTable({ path, hunks, target, instance, notes
   }, [loading, count]);
 
   return (
-    <>
-      {large && <p className="signoff-diff__notice" role="status">{loading ? copy.linesLoading(lineCount) : copy.linesShown(lineCount)}</p>}
+    // Not a grid: the search bar stays in view as long as the box it sits in, which would be its own grid row.
+    <div className="min-w-0 space-y-2">
+      {large && <p className="signoff-diff__notice" role="status">{loading ? copy.linesLoading(lines.length) : copy.linesShown(lines.length)}</p>}
+      {large && <CodeFinder lines={lines} found={found} copy={copy} onFind={setFound} />}
       <div className="signoff-diff__scroll">
         <div className={large ? 'signoff-diff__blocks' : undefined} style={large ? style : undefined}>
           {blocks.map((block, index) => (
             <div key={index} style={large ? { '--rows': block.lines.length + block.parts.filter(({ from }) => from === 0).length } as CSSProperties : undefined}>
-              {/* The open field, the line it gives the focus back to and a followed note do not wait for their turn. */}
-              <DiffBlock path={path} block={block} instance={instance} shared={shared}
-                ready={index < count || [editor, editor && { ...editor, end: editor.returnLine }, target].some((range) => range && touches(block, { ...range, start: range.end }))}
+              {/* The line found, the open field, the line it gives the focus back to and a followed note do not wait for their turn. */}
+              <DiffBlock path={path} block={block} instance={instance} shared={shared} found={foundBlock === index ? found : null}
+                ready={index < count || foundBlock === index || [editor, editor && { ...editor, end: editor.returnLine }, target].some((range) => range && touches(block, { ...range, start: range.end }))}
                 notes={blockNotes[index]} editor={editor && touches(block, editor) ? editor : null} />
             </div>
           ))}
         </div>
       </div>
-    </>
+    </div>
   );
 });
 
@@ -441,18 +514,18 @@ const DiffFile = memo(function DiffFile({ file, open, load, target, opening, can
   }
 
   return (
-    <section className="signoff-diff__file" data-diff-file={file.path} data-open={open ? 'true' : 'false'}>
+    <section className="min-w-0 rounded-md border bg-card" data-diff-file={file.path} data-open={open ? 'true' : 'false'}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-2 py-1.5">
-        <button type="button" className="signoff-diff__toggle" data-action="toggle" aria-expanded={open}
+        <button type="button" className="signoff-diff__toggle inline-flex min-w-0 flex-[1_1_12rem] items-center gap-1 text-left text-text-strong" data-action="toggle" aria-expanded={open}
           onClick={() => actions.setOpen(file.path, !open)}>
           <Chevron open={open} />
           <code className="signoff-diff__path">{file.path}</code>
         </button>
         <LineCounts additions={file.additions} deletions={file.deletions} copy={copy} />
         {file.reasons.length > 0 && (
-          <ul className="signoff-diff__badges">
+          <ul className="flex flex-wrap gap-1">
             {file.reasons.map((reason, index) => (
-              <li key={index} className="signoff-diff__badge" data-reason={reason.kind}>{reasonLabel(reason, copy.reasons, titles)}</li>
+              <li key={index} className="signoff-diff__badge rounded-sm border bg-[var(--panel-subtle)] px-1.5 text-2xs leading-[1.6] text-muted-foreground" data-reason={reason.kind}>{reasonLabel(reason, copy.reasons, titles)}</li>
             ))}
           </ul>
         )}
@@ -474,7 +547,6 @@ const comparablePath = (path: string) => path.replaceAll('\\', '/').toLowerCase(
 /** Finds a file by part of its path. It owns the query, so typing renders this box alone. */
 function FileLocator({ files, copy, onLocate }: { files: readonly RunDiffFile[]; copy: DiffCopy; onLocate(path: string): void }) {
   const [query, setQuery] = useState('');
-  const field = useRef<HTMLInputElement>(null);
   const paths = useMemo(() => files.map(({ path }) => ({ path, comparable: comparablePath(path) })), [files]);
   const wanted = comparablePath(query.trim());
   const hits = useMemo(() => {
@@ -483,44 +555,22 @@ function FileLocator({ files, copy, onLocate }: { files: readonly RunDiffFile[];
     return found.sort((a, b) => Number(b.comparable === wanted) - Number(a.comparable === wanted));
   }, [paths, wanted]);
 
-  function clear() {
-    setQuery('');
-    field.current?.focus();
-  }
-
-  function handleKey(event: KeyboardEvent) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape' && query) {
-      event.preventDefault();
-      event.stopPropagation();
-      clear();
-    } else if (event.key === 'Enter' && event.target === field.current && hits.length > 0) {
-      event.preventDefault();
-      onLocate(hits[0].path);
-    }
-  }
-
   return (
-    <div className="signoff-diff__locator basis-full" role="search" onKeyDown={handleKey}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input className="w-auto flex-1 basis-48" ref={field} value={query} placeholder={copy.locate} aria-label={copy.locate}
-          autoComplete="off" spellCheck={false} onChange={(event) => setQuery(event.currentTarget.value)} />
-        {query && <Button variant="ghost" size="xs" data-action="locate-clear" onClick={clear}>{copy.locateClear}</Button>}
-      </div>
-      <p className="signoff-diff__notice" role="status">{wanted && copy.locateCount(hits.length, LOCATOR_MAX_HITS)}</p>
+    <SearchBox className="basis-full" query={query} label={copy.locate} clearLabel={copy.locateClear} onQuery={setQuery}
+      onEnter={hits.length > 0 ? () => onLocate(hits[0].path) : undefined} status={wanted && copy.locateCount(hits.length, LOCATOR_MAX_HITS)}>
       {hits.length > 0 && (
         // The padding keeps the focus ring inside the scrolling list.
         <ul className="grid max-h-56 gap-1 overflow-y-auto p-[3px]">
           {hits.slice(0, LOCATOR_MAX_HITS).map(({ path }) => (
             <li key={path}>
-              <button type="button" className="signoff-diff__note-link" data-action="locate-file" onClick={() => onLocate(path)}>
+              <button type="button" className="signoff-diff__note-link flex min-w-0 text-left text-text-strong" data-action="locate-file" onClick={() => onLocate(path)}>
                 <code className="signoff-diff__path">{path}</code>
               </button>
             </li>
           ))}
         </ul>
       )}
-    </div>
+    </SearchBox>
   );
 }
 
@@ -771,8 +821,8 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
           {sorted.length === 0 ? <p className="signoff-diff__notice">{copy.notesHint}</p> : (
             <ol className="grid gap-1">
               {sorted.map((note) => (
-                <li key={note.id} className="signoff-diff__note-item" data-annotation-item={note.id}>
-                  <button type="button" className="signoff-diff__note-link" data-action="locate" onClick={() => locate(note.path, note)}>
+                <li key={note.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 rounded-sm border px-2 py-1.5" data-annotation-item={note.id}>
+                  <button type="button" className="signoff-diff__note-link flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-left text-xs text-text-strong" data-action="locate" onClick={() => locate(note.path, note)}>
                     <code className="signoff-diff__path">{note.path}</code>
                     <span>{copy.range(note.side, note.start, note.end)}</span>
                   </button>
