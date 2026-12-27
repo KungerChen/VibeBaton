@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO, TypedDict
 from zoneinfo import ZoneInfo
 
+from .cli_runner import windows_system_binary
 from .config import NotificationSettings
 
 
@@ -338,7 +339,7 @@ def _start_windows_toast(title: str, message: str) -> bool:
     encoded_script = base64.b64encode(build_toast_script(title, message).encode("utf-16le"))
     try:
         subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand",
+            [windows_system_binary("powershell.exe"), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand",
              encoded_script.decode("ascii")],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

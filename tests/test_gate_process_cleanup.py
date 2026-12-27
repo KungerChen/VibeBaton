@@ -350,7 +350,7 @@ subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.DEVNULL,
                     with self.assertRaises(asyncio.CancelledError):
                         await gate
                     self.assertFalse(alive())
-                self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/F", "/PID", str(pid)])
+                self.assertEqual(run.call_args.args[0], [cli_runner.windows_system_binary("taskkill"), "/T", "/F", "/PID", str(pid)])
                 self.assertIsNotNone(children[0].returncode)
                 self.assertEqual(gates.read_gate_live_log(self.log)["exit_code"], -1)
             finally:

@@ -12,10 +12,11 @@ from . import case_export
 from .assistant_tools_repo import is_allowed_relative_path
 from .db import StateStore
 from .evidence import gate_receipts
+from .git_ops import resolve_git_executable
 from .run_queries import ReadOnlyRunStore, _open_decisions_with_scope
 
 CHANGED_FILE_LIMIT, _GIT_TIMEOUT_SEC = 50, 10
-_GIT = ("git", "--no-optional-locks", "-c", "core.quotepath=false")
+_GIT_ARGS = ("--no-optional-locks", "-c", "core.quotepath=false")
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 # Each entry is (English, Chinese). Unknown statuses use the "" entry.
@@ -46,7 +47,7 @@ def _clean(value: Any, literals: tuple[re.Pattern[str], ...] | None = None) -> A
 def _git(repo_root: Path, *arguments: str) -> str:
     """Return the output of one read-only Git command, or "" when Git cannot answer."""
     try:
-        result = subprocess.run([*_GIT, *arguments], cwd=repo_root, capture_output=True, encoding="utf-8",
+        result = subprocess.run([resolve_git_executable(), *_GIT_ARGS, *arguments], cwd=repo_root, capture_output=True, encoding="utf-8",
                                 errors="replace", timeout=_GIT_TIMEOUT_SEC, check=False, **_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return ""

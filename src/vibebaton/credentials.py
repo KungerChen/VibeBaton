@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from .allocation import parse_model_spec
 from ._atomic_fs import atomic_replace, suppress_unlink
-from .cli_runner import resolve_cli_binary
+from .cli_runner import _is_bare_executable_name, resolve_cli_binary
 from .config import BatonConfig, ProviderConfig
 
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
@@ -328,7 +328,11 @@ def _check_cli(
     subscription = _SUBSCRIPTION_CLI.get(provider.name)
     args = subscription[0] if subscription else ("--version",)
     try:
-        binary = resolve_cli_binary(provider.command[0]) or provider.command[0]
+        exe = provider.command[0]
+        resolved = resolve_cli_binary(exe)
+        if resolved is None and os.name == "nt" and _is_bare_executable_name(exe):
+            raise FileNotFoundError(exe)
+        binary = resolved or exe
         env = os.environ.copy()
         for key in SUPPORTED_KEYS:
             env.pop(key, None)

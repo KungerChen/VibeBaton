@@ -31,6 +31,8 @@ from .assistant_tools import (
     reject,
     resolve_repo_path,
 )
+from .cli_runner import _which_without_curdir
+from .git_ops import resolve_git_executable
 
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -43,7 +45,7 @@ _MAX_REPO_TEXT_BYTES = 4 * 1024 * 1024
 _MAX_SEARCH_FILES = 2000
 _MAX_SEARCH_BYTES = 32 * 1024 * 1024
 _GIT_TIMEOUT_SEC = 10
-_GIT = ("git", "--no-optional-locks")
+_GIT_ARGS = ("--no-optional-locks",)
 _COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/~^@-]+$")
 _CONVENTIONS = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".baton/conventions.md")
 _CONVENTION_BYTES, _CONVENTION_LINES, _CONVENTION_HEADINGS, _CONVENTION_EXCERPT = 16 * 1024, 120, 20, 1000
@@ -377,7 +379,7 @@ def _git_unavailable(message: str) -> ToolResult:
 
 def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [*_GIT, *arguments],
+        [resolve_git_executable(), *_GIT_ARGS, *arguments],
         cwd=root,
         capture_output=True,
         text=True,
@@ -395,7 +397,7 @@ def _get_git_summary(context: ToolContext, arguments: Mapping[str, object]) -> T
     if problem is not None:
         return reject("get_git_summary", problem)
     root = resolve_repo_path(context.repo_root, ".")
-    if shutil.which("git") is None:
+    if _which_without_curdir("git") is None:
         return _git_unavailable("Git is not installed or not available on PATH.")
 
     try:
@@ -525,7 +527,7 @@ def _get_git_diff(context: ToolContext, arguments: Mapping[str, object]) -> Tool
         return reject(name, str(exc))
 
     root = resolve_repo_path(context.repo_root, ".")
-    if shutil.which("git") is None:
+    if _which_without_curdir("git") is None:
         return _git_unavailable("Git is not installed or not available on PATH.")
 
     pathspec: tuple[str, ...] = ("--", filter_path) if filter_path and filter_path != "." else ()

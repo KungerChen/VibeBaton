@@ -170,8 +170,16 @@ def run_module(root, path, env, scratch, measure, collect=False):
         env.pop("OPENCODE_API_KEY", None)
         with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_NO_WINDOW) as proc:
-            output, _ = proc.communicate()
-            record.update(pid=proc.pid, exit_code=proc.returncode)
+            try:
+                output, _ = proc.communicate()
+                record.update(pid=proc.pid, exit_code=proc.returncode)
+            except BaseException:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                proc.wait()
+                raise
     except OSError as exc:
         output = f"Could not launch module: {exc}\n".encode("utf-8")
         record.update(pid=None, exit_code=None, launch_error=type(exc).__name__)
